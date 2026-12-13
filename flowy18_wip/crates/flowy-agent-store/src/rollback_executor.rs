@@ -259,6 +259,16 @@ impl RollbackExecutor {
                     active_id,
                 ));
             }
+            let pre_entries = self.store().list_mutation_wal(tid)?;
+            if let Some(jseq) =
+                rollback_quarantine::find_live_step_journal_for_seqs(
+                    self.cas.cas_root_path(),
+                    tid,
+                    unsettled_wal_seqs(&pre_entries),
+                )?
+            {
+                return Err(live_step_journal_err(tid, jseq, None));
+            }
             if exists_before_lock {
                 let mut active_plan_hit: Option<String> = None;
                 let res = self.cas.commit_file_backup_with_tx(
@@ -278,6 +288,28 @@ impl RollbackExecutor {
                                 task_id: tid.as_str().to_owned(),
                                 expected_next: 0,
                                 got: 0,
+                            });
+                        }
+                        let unsettled =
+                            list_unsettled_wal_seqs_in_tx(&tx.tx, tid)?;
+                        if let Some(jseq) =
+                            rollback_quarantine::find_live_step_journal_for_seqs(
+                                self.cas.cas_root_path(),
+                                tid,
+                                unsettled,
+                            )
+                            .map_err(|err| StoreError::CasIntegrityFailed {
+                                digest: rec.digest.to_hex(),
+                                reason: err.to_string(),
+                            })?
+                        {
+                            return Err(StoreError::CasIntegrityFailed {
+                                digest: rec.digest.to_hex(),
+                                reason: format!(
+                                    "pending rollback quarantine journal exists for ({}, seq {}); resume rollback recovery first",
+                                    tid.as_str(),
+                                    jseq.as_u64()
+                                ),
                             });
                         }
                         let latest = tx.latest_wal_seq(tid)?;
@@ -331,6 +363,22 @@ impl RollbackExecutor {
                         tid.as_str().into(),
                         ex,
                     )));
+                }
+                let unsettled = list_unsettled_wal_seqs_in_tx(&tx.tx, tid)?;
+                if let Some(jseq) =
+                    rollback_quarantine::find_live_step_journal_for_seqs(
+                        self.cas.cas_root_path(),
+                        tid,
+                        unsettled,
+                    )
+                    .map_err(|err| {
+                        StoreError::CasIntegrityFailed {
+                            digest: "none".to_owned(),
+                            reason: err.to_string(),
+                        }
+                    })?
+                {
+                    return Ok(Err(live_step_journal_err(tid, jseq, None)));
                 }
                 let latest = tx.latest_wal_seq(tid)?;
                 let entry = MutationWalEntry {
@@ -388,7 +436,9 @@ impl RollbackExecutor {
         next_state: W,
     ) -> RbRes<()> {
         let _io_guard = self.store().lock_cas_io()?;
-        let Some(entry) = self.load_wal_entry(tid, seq)? else {
+        let entries = self.store().list_mutation_wal(tid)?;
+        let Some(entry) = entries.iter().find(|item| item.wal_seq == seq)
+        else {
             return Err(E::MutationNotPrepared(
                 tid.as_str().into(),
                 seq.as_u64(),
@@ -408,23 +458,15 @@ impl RollbackExecutor {
                 seq.as_u64(),
             ));
         }
-        self.verify_wal_entry_owned(&entry)?;
-        if rollback_quarantine::has_step_journal(
-            self.cas.cas_root_path(),
-            tid,
-            seq,
-        )? {
-            return Err(StoreError::CasIntegrityFailed {
-                digest: entry
-                    .before_sha256
-                    .map_or_else(|| "none".to_owned(), |d| d.to_hex()),
-                reason: format!(
-                    "pending rollback quarantine journal exists for ({}, seq {}); resume rollback recovery first",
-                    tid.as_str(),
-                    seq.as_u64()
-                ),
-            }
-            .into());
+        self.verify_wal_entry_owned(entry)?;
+        if let Some(jseq) =
+            rollback_quarantine::find_live_step_journal_for_seqs(
+                self.cas.cas_root_path(),
+                tid,
+                unsettled_wal_seqs(&entries),
+            )?
+        {
+            return Err(live_step_journal_err(tid, jseq, entry.before_sha256));
         }
         let (hex, seq_db) = (after.to_hex(), to_db_u64(seq.as_u64()));
         let (target_state, prep) =
@@ -473,7 +515,9 @@ impl RollbackExecutor {
         seq: WalSeq,
     ) -> RbRes<()> {
         let _io_guard = self.store().lock_cas_io()?;
-        let Some(entry) = self.load_wal_entry(tid, seq)? else {
+        let entries = self.store().list_mutation_wal(tid)?;
+        let Some(entry) = entries.iter().find(|item| item.wal_seq == seq)
+        else {
             return Err(E::MutationNotPrepared(
                 tid.as_str().into(),
                 seq.as_u64(),
@@ -485,27 +529,19 @@ impl RollbackExecutor {
                 seq.as_u64(),
             ));
         }
-        self.verify_wal_entry_owned(&entry)?;
-        if rollback_quarantine::has_step_journal(
-            self.cas.cas_root_path(),
-            tid,
-            seq,
-        )? {
-            return Err(StoreError::CasIntegrityFailed {
-                digest: entry
-                    .before_sha256
-                    .map_or_else(|| "none".to_owned(), |d| d.to_hex()),
-                reason: format!(
-                    "pending rollback quarantine journal exists for ({}, seq {}); resume rollback recovery first",
-                    tid.as_str(),
-                    seq.as_u64()
-                ),
-            }
-            .into());
+        self.verify_wal_entry_owned(entry)?;
+        if let Some(jseq) =
+            rollback_quarantine::find_live_step_journal_for_seqs(
+                self.cas.cas_root_path(),
+                tid,
+                unsettled_wal_seqs(&entries),
+            )?
+        {
+            return Err(live_step_journal_err(tid, jseq, entry.before_sha256));
         }
 
         let target = PathBuf::from(&entry.target_path);
-        verify_target_unmutated_for_abort(&entry, &target)?;
+        verify_target_unmutated_for_abort(entry, &target)?;
 
         let seq_db = to_db_u64(seq.as_u64());
         let (failed, prep) = (W::Failed.as_db_str(), W::Prepared.as_db_str());
@@ -1160,18 +1196,6 @@ impl RollbackExecutor {
         Ok(())
     }
 
-    fn load_wal_entry(
-        &self,
-        tid: &TaskId,
-        seq: WalSeq,
-    ) -> RbRes<Option<MutationWalEntry>> {
-        Ok(self
-            .store()
-            .list_mutation_wal(tid)?
-            .into_iter()
-            .find(|item| item.wal_seq == seq))
-    }
-
     fn lookup_voucher(
         &self,
         tid: &TaskId,
@@ -1628,6 +1652,52 @@ fn save_conditional_plan_state(
             expected_seq_db
         ],
     )
+}
+
+fn unsettled_wal_seqs(
+    entries: &[MutationWalEntry],
+) -> impl Iterator<Item = WalSeq> + '_ {
+    entries
+        .iter()
+        .filter(|e| e.intent_state != W::RolledBack)
+        .map(|e| e.wal_seq)
+}
+
+fn list_unsettled_wal_seqs_in_tx(
+    conn: &Connection,
+    tid: &TaskId,
+) -> StoreResult<Vec<WalSeq>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT wal_seq FROM mutation_wal
+             WHERE task_id = ?1 AND intent_state != 'rolled_back'
+             ORDER BY wal_seq ASC",
+        )
+        .map_err(db_err)?;
+    let mut rows = stmt.query(params![tid.as_str()]).map_err(db_err)?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(db_err)? {
+        let raw: i64 = row.get(0).map_err(db_err)?;
+        out.push(WalSeq::new(from_db_u64(raw)));
+    }
+    Ok(out)
+}
+
+fn live_step_journal_err(
+    tid: &TaskId,
+    seq: WalSeq,
+    before_sha256: Option<Digest>,
+) -> RollbackError {
+    StoreError::CasIntegrityFailed {
+        digest: before_sha256
+            .map_or_else(|| "none".to_owned(), |d| d.to_hex()),
+        reason: format!(
+            "pending rollback quarantine journal exists for ({}, seq {}); resume rollback recovery first",
+            tid.as_str(),
+            seq.as_u64()
+        ),
+    }
+    .into()
 }
 
 pub(crate) fn external_err(

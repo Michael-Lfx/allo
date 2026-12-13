@@ -4585,15 +4585,18 @@ fn crash_after_detach_subprocess_entry() {
 #[test]
 fn real_subprocess_crash_after_quarantine_detach_recovers_all_modes_and_concurrent_recreate()
  {
-    // Codex Required A regression: real subprocess killed immediately after
-    // `.flw.q.*` quarantine detach across all 4 `(existing, explicit)` modes
-    // PLUS a 5th case where an external file is created at `target` while dead.
+    // Codex Required A + Exploit #1 regression: real subprocess killed
+    // immediately after `.flw.q.*` quarantine detach across all 8
+    // `(existing, explicit, recreate_while_dead)` combinations.
     let cases = [
         (true, true, false),
         (false, true, false),
         (true, false, false),
         (false, false, false),
         (true, true, true),
+        (false, true, true),
+        (true, false, true),
+        (false, false, true),
     ];
     for (existing, explicit, recreate_while_dead) in cases {
         let mut verified = false;
@@ -4695,12 +4698,28 @@ fn real_subprocess_crash_after_quarantine_detach_recovers_all_modes_and_concurre
                 assert_eq!(first.completed.len(), 0);
                 assert_eq!(first.failed_task_ids, vec![tid]);
                 assert_eq!(post.state, RollbackPlanState::Failed);
+                assert_ne!(wal[0].intent_state, WalIntentState::RolledBack);
                 assert_eq!(
                     fs::read(&path).expect("recreated file kept"),
                     b"external new file"
                 );
-                assert_eq!(copies.len(), 1, "conflict copy must be preserved");
-                assert_eq!(fs::read(&copies[0]).expect("copy bytes"), payload);
+                if explicit {
+                    assert_eq!(
+                        copies.len(),
+                        1,
+                        "conflict copy must be preserved"
+                    );
+                    assert_eq!(
+                        fs::read(&copies[0]).expect("copy bytes"),
+                        payload
+                    );
+                } else {
+                    assert_eq!(
+                        copies.len(),
+                        0,
+                        "clean-match recreate must not leave spurious conflict copy"
+                    );
+                }
             } else {
                 assert_eq!(first.completed.len(), 1);
                 assert_eq!(first.failed_task_ids.len(), 0);

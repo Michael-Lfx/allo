@@ -184,6 +184,28 @@ pub fn has_step_journal(
     Ok(probe_symlink_metadata(&path)?.is_some())
 }
 
+/// Returns the first live step journal `wal_seq` among `unsettled_seqs` for
+/// `task_id` under `<cas_root>/.rb-journal/`, validating directory safety first.
+/// Callers MUST pass only non-`RolledBack` WAL sequences so a residual journal
+/// from a crash between Step 5 commit and `remove_step_journal` never bricks
+/// later mutations on the same task.
+pub fn find_live_step_journal_for_seqs(
+    cas_root: &Path,
+    task_id: &TaskId,
+    unsettled_seqs: impl IntoIterator<Item = WalSeq>,
+) -> RbRes<Option<WalSeq>> {
+    if !validate_journal_dir_if_present(cas_root)? {
+        return Ok(None);
+    }
+    for seq in unsettled_seqs {
+        let path = journal_path(cas_root, task_id, seq);
+        if probe_symlink_metadata(&path)?.is_some() {
+            return Ok(Some(seq));
+        }
+    }
+    Ok(None)
+}
+
 /// Removes the durable step journal after Step 5 `SQLite` commit succeeds.
 pub fn remove_step_journal(cas_root: &Path, task_id: &TaskId, wal_seq: WalSeq) {
     if !matches!(validate_journal_dir_if_present(cas_root), Ok(true)) {
@@ -487,7 +509,7 @@ fn resume_from_journal(
 
     match journal.phase {
         JournalPhase::DiskCommitted => {
-            let _ = remove_readonly_file(&quarantine);
+            let _ = unlink_quarantine_preserving_peer_readonly(&quarantine);
             let preserved_copy =
                 reconstruct_preserved_copy(entry.wal_seq, target, &journal)?;
             Ok(StepApplyOutcome {
@@ -505,7 +527,7 @@ fn resume_from_journal(
                 // `FailClosed` compensation published a safety-net conflict copy
                 // and crashed before clearing the journal; never convert a
                 // `FailClosed` rejection into a completed rollback on restart.
-                let _ = remove_readonly_file(&quarantine);
+                let _ = unlink_quarantine_preserving_peer_readonly(&quarantine);
                 remove_step_journal(
                     cas.cas_root_path(),
                     &entry.task_id,
@@ -588,11 +610,13 @@ fn try_finish_already_restored_on_resume(
         )
         .is_none()
     {
-        journal.phase = JournalPhase::DiskCommitted;
-        write_step_journal(ctx.cas.cas_root_path(), journal)?;
-        let _ = remove_readonly_file(quarantine);
         #[cfg(unix)]
         sync_parent_dir(ctx.target)?;
+        journal.phase = JournalPhase::DiskCommitted;
+        write_step_journal(ctx.cas.cas_root_path(), journal)?;
+        let _ = unlink_quarantine_preserving_peer_readonly(quarantine);
+        #[cfg(unix)]
+        let _ = sync_parent_dir(ctx.target);
         return Ok(Some(StepApplyOutcome {
             disk_mutated: false,
             preserved_copy: None,
@@ -610,17 +634,19 @@ fn try_finish_already_restored_on_resume(
         q_obs,
     )?;
     if ctx.conflict_mode == ConflictMode::PreserveCurrentCopy {
-        journal.phase = JournalPhase::DiskCommitted;
-        write_step_journal(ctx.cas.cas_root_path(), journal)?;
-        let _ = remove_readonly_file(quarantine);
         #[cfg(unix)]
         sync_parent_dir(ctx.target)?;
+        journal.phase = JournalPhase::DiskCommitted;
+        write_step_journal(ctx.cas.cas_root_path(), journal)?;
+        let _ = unlink_quarantine_preserving_peer_readonly(quarantine);
+        #[cfg(unix)]
+        let _ = sync_parent_dir(ctx.target);
         return Ok(Some(StepApplyOutcome {
             disk_mutated: false,
             preserved_copy: Some(copy),
         }));
     }
-    let _ = remove_readonly_file(quarantine);
+    let _ = unlink_quarantine_preserving_peer_readonly(quarantine);
     remove_step_journal(
         ctx.cas.cas_root_path(),
         &ctx.entry.task_id,
@@ -679,7 +705,7 @@ fn finish_quarantined_restore(
                 Ok(StepApplyOutcome::no_op())
             }
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                let _ = remove_readonly_file(&quarantine);
+                let _ = unlink_quarantine_preserving_peer_readonly(&quarantine);
                 remove_step_journal(
                     cas_root,
                     &ctx.entry.task_id,
@@ -775,12 +801,17 @@ fn finish_quarantined_restore(
     };
     match hard_link_non_clobbering(&tmp, ctx.target) {
         Ok(()) => {
-            journal.phase = JournalPhase::DiskCommitted;
-            write_step_journal(cas_root, journal)?;
+            // Unlink the private staging link immediately so no dangling peer
+            // hard link remains if journal persistence fails before Step 5.
             let _ = remove_readonly_file(&tmp);
-            let _ = remove_readonly_file(&quarantine);
+            journal.staged_tmp_path = None;
             #[cfg(unix)]
             sync_parent_dir(ctx.target)?;
+            journal.phase = JournalPhase::DiskCommitted;
+            write_step_journal(cas_root, journal)?;
+            let _ = unlink_quarantine_preserving_peer_readonly(&quarantine);
+            #[cfg(unix)]
+            let _ = sync_parent_dir(ctx.target);
             Ok(StepApplyOutcome {
                 disk_mutated: true,
                 preserved_copy: None,
@@ -788,7 +819,7 @@ fn finish_quarantined_restore(
         }
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
             let _ = remove_readonly_file(&tmp);
-            let _ = remove_readonly_file(&quarantine);
+            let _ = unlink_quarantine_preserving_peer_readonly(&quarantine);
             remove_step_journal(
                 cas_root,
                 &ctx.entry.task_id,
@@ -830,11 +861,29 @@ fn finish_after_conflict_copy_published(
 ) -> RbRes<StepApplyOutcome> {
     let cas_root = ctx.cas.cas_root_path();
     let Some(before) = ctx.entry.before_sha256 else {
-        journal.phase = JournalPhase::DiskCommitted;
-        write_step_journal(cas_root, journal)?;
-        let _ = remove_readonly_file(quarantine);
+        if let Some(tmp) = pre_staged_tmp.take() {
+            let _ = remove_readonly_file(&tmp);
+        }
+        if probe_symlink_metadata(ctx.target)?.is_some() {
+            let _ = unlink_quarantine_preserving_peer_readonly(quarantine);
+            remove_step_journal(
+                cas_root,
+                &ctx.entry.task_id,
+                ctx.entry.wal_seq,
+            );
+            return Err(external_err(
+                ctx.target,
+                ctx.trusted_after,
+                "<concurrent-write>",
+            ));
+        }
         #[cfg(unix)]
         sync_parent_dir(ctx.target)?;
+        journal.phase = JournalPhase::DiskCommitted;
+        write_step_journal(cas_root, journal)?;
+        let _ = unlink_quarantine_preserving_peer_readonly(quarantine);
+        #[cfg(unix)]
+        let _ = sync_parent_dir(ctx.target);
         return Ok(StepApplyOutcome {
             disk_mutated: true,
             preserved_copy: Some(copy),
@@ -852,17 +901,19 @@ fn finish_after_conflict_copy_published(
             && stream_hash_regular_file(ctx.target)
                 .is_ok_and(|(obs, _)| obs == before)
         {
-            journal.phase = JournalPhase::DiskCommitted;
-            write_step_journal(cas_root, journal)?;
-            let _ = remove_readonly_file(quarantine);
             #[cfg(unix)]
             sync_parent_dir(ctx.target)?;
+            journal.phase = JournalPhase::DiskCommitted;
+            write_step_journal(cas_root, journal)?;
+            let _ = unlink_quarantine_preserving_peer_readonly(quarantine);
+            #[cfg(unix)]
+            let _ = sync_parent_dir(ctx.target);
             return Ok(StepApplyOutcome {
                 disk_mutated: false,
                 preserved_copy: Some(copy),
             });
         }
-        let _ = remove_readonly_file(quarantine);
+        let _ = unlink_quarantine_preserving_peer_readonly(quarantine);
         remove_step_journal(cas_root, &ctx.entry.task_id, ctx.entry.wal_seq);
         return Err(external_err(
             ctx.target,
@@ -888,12 +939,15 @@ fn finish_after_conflict_copy_published(
 
     match hard_link_non_clobbering(&tmp, ctx.target) {
         Ok(()) => {
-            journal.phase = JournalPhase::DiskCommitted;
-            write_step_journal(cas_root, journal)?;
             let _ = remove_readonly_file(&tmp);
-            let _ = remove_readonly_file(quarantine);
+            journal.staged_tmp_path = None;
             #[cfg(unix)]
             sync_parent_dir(ctx.target)?;
+            journal.phase = JournalPhase::DiskCommitted;
+            write_step_journal(cas_root, journal)?;
+            let _ = unlink_quarantine_preserving_peer_readonly(quarantine);
+            #[cfg(unix)]
+            let _ = sync_parent_dir(ctx.target);
             Ok(StepApplyOutcome {
                 disk_mutated: true,
                 preserved_copy: Some(copy),
@@ -901,7 +955,7 @@ fn finish_after_conflict_copy_published(
         }
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
             let _ = remove_readonly_file(&tmp);
-            let _ = remove_readonly_file(quarantine);
+            let _ = unlink_quarantine_preserving_peer_readonly(quarantine);
             remove_step_journal(
                 cas_root,
                 &ctx.entry.task_id,
@@ -1002,13 +1056,27 @@ fn finish_quarantined_delete(
         };
     }
 
+    if probe_symlink_metadata(ctx.target)?.is_some() {
+        let _ = unlink_quarantine_preserving_peer_readonly(&quarantine);
+        remove_step_journal(cas_root, &ctx.entry.task_id, ctx.entry.wal_seq);
+        return Err(external_err(
+            ctx.target,
+            ctx.trusted_after,
+            "<concurrent-write>",
+        ));
+    }
+
     // Persist `DiskCommitted` BEFORE unlinking the verified clean-match
-    // `quarantine` so crashing either before or after unlink finishes cleanly.
-    journal.phase = JournalPhase::DiskCommitted;
-    write_step_journal(cas_root, journal)?;
-    remove_readonly_file(&quarantine)?;
+    // `quarantine` so crashing either before or after unlink finishes cleanly,
+    // and never propagate post-`DiskCommitted` cleanup errors that would mark
+    // an already-deleted step `Failed`.
     #[cfg(unix)]
     sync_parent_dir(ctx.target)?;
+    journal.phase = JournalPhase::DiskCommitted;
+    write_step_journal(cas_root, journal)?;
+    let _ = unlink_quarantine_preserving_peer_readonly(&quarantine);
+    #[cfg(unix)]
+    let _ = sync_parent_dir(ctx.target);
     Ok(StepApplyOutcome {
         disk_mutated: true,
         preserved_copy: None,
@@ -1045,7 +1113,7 @@ fn handle_fail_closed_quarantine_conflict(
             )
             .is_ok()
             {
-                let _ = remove_readonly_file(quarantine);
+                let _ = unlink_quarantine_preserving_peer_readonly(quarantine);
                 remove_step_journal(
                     cas_root,
                     &ctx.entry.task_id,
@@ -1073,11 +1141,12 @@ fn commit_staged_tmp_to_absent_target(
     let cas_root = ctx.cas.cas_root_path();
     match hard_link_non_clobbering(tmp, ctx.target) {
         Ok(()) => {
-            journal.phase = JournalPhase::DiskCommitted;
-            write_step_journal(cas_root, journal)?;
             let _ = remove_readonly_file(tmp);
+            journal.staged_tmp_path = None;
             #[cfg(unix)]
             sync_parent_dir(ctx.target)?;
+            journal.phase = JournalPhase::DiskCommitted;
+            write_step_journal(cas_root, journal)?;
             Ok(StepApplyOutcome {
                 disk_mutated: true,
                 preserved_copy: None,
@@ -1402,30 +1471,50 @@ fn hash_quarantined_regular_file(
     Ok(obs)
 }
 
-fn unlink_hard_link_preserving_readonly(
-    unlink_path: &Path,
-    surviving_link: &Path,
-) -> io::Result<()> {
+/// Unlinks a quarantined user file without stripping `FILE_ATTRIBUTE_READONLY`
+/// from any surviving NTFS peer hard link (on Windows, clearing readonly on
+/// the path mutates the shared MFT record, so we hold an attribute handle and
+/// restore `readonly` before closing it).
+fn unlink_quarantine_preserving_peer_readonly(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
-    let was_readonly = fs::symlink_metadata(unlink_path).is_ok_and(|m| {
-        !is_unsafe_link_metadata(unlink_path, &m)
-            && m.is_file()
-            && m.permissions().readonly()
-    });
-    let res = remove_readonly_file(unlink_path);
-    #[cfg(windows)]
-    if was_readonly
-        && let Ok(meta) = fs::symlink_metadata(surviving_link)
-        && !is_unsafe_link_metadata(surviving_link, &meta)
-        && meta.is_file()
     {
-        let mut perms = meta.permissions();
-        perms.set_readonly(true);
-        let _ = fs::set_permissions(surviving_link, perms);
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+        if let Ok(meta) = fs::symlink_metadata(path)
+            && !is_unsafe_link_metadata(path, &meta)
+            && meta.is_file()
+            && meta.permissions().readonly()
+        {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+                .share_mode(SHARE_ALL)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+            if let Ok(handle) = fs::open_with(path, &opts)
+                && let Ok(hmeta) = handle.metadata()
+                && !hmeta.file_type().is_symlink()
+                && hmeta.is_file()
+            {
+                let mut writable = hmeta.permissions();
+                #[expect(
+                    clippy::permissions_set_readonly_false,
+                    reason = "Windows requires clearing FILE_ATTRIBUTE_READONLY before unlinking; restored immediately on the open handle for surviving peer hard links"
+                )]
+                writable.set_readonly(false);
+                let _ = handle.set_permissions(writable);
+                let res = fs::remove_file(path);
+                let mut readonly = hmeta.permissions();
+                readonly.set_readonly(true);
+                let _ = handle.set_permissions(readonly);
+                drop(handle);
+                return res;
+            }
+        }
     }
-    #[cfg(not(windows))]
-    let _ = surviving_link;
-    res
+    remove_readonly_file(path)
 }
 
 /// Strictly non-clobbering restore of `quarantine -> target`.
@@ -1435,7 +1524,7 @@ fn restore_quarantine_strict(
     target: &Path,
 ) -> io::Result<()> {
     hard_link_non_clobbering(quarantine, target)?;
-    let _ = unlink_hard_link_preserving_readonly(quarantine, target);
+    let _ = unlink_quarantine_preserving_peer_readonly(quarantine);
     #[cfg(unix)]
     let _ = sync_parent_dir(target);
     Ok(())
@@ -1866,7 +1955,11 @@ fn cleanup_validated_private_path(
     if validate_same_parent_private_path(candidate, target, expected_prefix)
         .is_ok()
     {
-        let _ = remove_readonly_file(candidate);
+        if expected_prefix == ".flw.q." {
+            let _ = unlink_quarantine_preserving_peer_readonly(candidate);
+        } else {
+            let _ = remove_readonly_file(candidate);
+        }
     }
 }
 
@@ -1977,14 +2070,18 @@ mod tests {
     use flowy_core::fs;
 
     use super::test_fault_injection::{FaultGuard, HardLinkFault};
+    #[cfg(windows)]
+    use super::unlink_quarantine_preserving_peer_readonly;
     use super::{
         JournalPhase, PendingRollbackJournal, PersistedConflictMode,
-        journal_path, write_step_journal,
+        has_step_journal, journal_path, write_step_journal,
     };
     use crate::capability::HostImmutableConfig;
     use crate::cas_store::CasStore;
     use crate::ids::{BootId, ContentDigest, TaskId, WalSeq};
-    use crate::rollback_executor::{RollbackExecutor, RollbackPlanState};
+    use crate::rollback_executor::{
+        RollbackError as E, RollbackExecutor, RollbackPlanState,
+    };
     use crate::sqlite_runtime::{RuntimeStore, WalIntentState};
 
     struct UnitWs(PathBuf);
@@ -2460,5 +2557,342 @@ mod tests {
             WalIntentState::Prepared
         );
         assert_eq!(fs::read(&q).expect("q intact"), b"user-new-bytes");
+
+        // Exploit #3 regression: `record_prepared_mutation` must also fail
+        // closed while a live step journal exists for `tid` (both when target
+        // is absent after detach and when a replacement file exists at target).
+        assert!(
+            exec.record_prepared_mutation(&tid, &target, None).is_err(),
+            "record_prepared_mutation must fail closed while step journal is live (absent target)"
+        );
+        fs::write(&target, b"replacement-after-detach").expect("write repl");
+        assert!(
+            exec.record_prepared_mutation(&tid, &target, None).is_err(),
+            "record_prepared_mutation must fail closed while step journal is live (present target)"
+        );
+        assert_eq!(
+            store.list_mutation_wal(&tid).expect("wal count").len(),
+            1,
+            "no wal_seq=2 may be appended while step journal is live"
+        );
+
+        // Re-audit Required #1 regression: a residual journal file on an
+        // already-`RolledBack` row (crash strictly between Step 5 commit and
+        // `remove_step_journal`) MUST NOT brick subsequent mutations on `tid`.
+        {
+            let ws_rb = UnitWs::new("residual-rolled-back-journal");
+            let (store_rb, cas_rb, exec_rb) = ws_rb.open("rb-res");
+            let doc = ws_rb.0.join("doc.txt");
+            let tid_rb = TaskId::new("tid-rb-res").expect("tid");
+            fs::write(&doc, b"v0").expect("seed");
+            let w1 = exec_rb
+                .record_prepared_mutation(&tid_rb, &doc, None)
+                .expect("prep 1");
+            fs::write(&doc, b"v1").expect("write 1");
+            exec_rb
+                .commit_mutation(
+                    &tid_rb,
+                    w1.wal_seq,
+                    ContentDigest::from_bytes(b"v1"),
+                )
+                .expect("commit 1");
+            let plan_rb =
+                exec_rb.plan_rollback(&tid_rb, WalSeq::ZERO).expect("plan");
+            exec_rb.execute_plan(&plan_rb.plan_id).expect("undo 1");
+            write_step_journal(
+                cas_rb.cas_root_path(),
+                &PendingRollbackJournal {
+                    version: 1,
+                    plan_id: plan_rb.plan_id,
+                    task_id: tid_rb.as_str().to_owned(),
+                    wal_seq: w1.wal_seq.as_u64(),
+                    target_path: doc.to_string_lossy().into_owned(),
+                    conflict_mode: PersistedConflictMode::FailClosed,
+                    before_sha256: w1.before_sha256.map(|d| d.to_hex()),
+                    quarantine_path: ws_rb
+                        .0
+                        .join(".flw.q.9.9.abcdef01.tmp")
+                        .to_string_lossy()
+                        .into_owned(),
+                    staged_tmp_path: None,
+                    conflict_staging_path: None,
+                    preserved_copy_path: None,
+                    preserved_copy_sha256: None,
+                    phase: JournalPhase::DiskCommitted,
+                },
+            )
+            .expect("write residual");
+            let w2 = exec_rb
+                .record_prepared_mutation(&tid_rb, &doc, None)
+                .expect(
+                    "residual RolledBack journal must not block new prepare",
+                );
+            assert_eq!(w2.wal_seq, WalSeq::new(2));
+            fs::write(&doc, b"v2").expect("write 2");
+            exec_rb
+                .commit_mutation(
+                    &tid_rb,
+                    w2.wal_seq,
+                    ContentDigest::from_bytes(b"v2"),
+                )
+                .expect(
+                    "commit 2 must succeed past residual RolledBack journal",
+                );
+            assert_eq!(
+                store_rb.list_mutation_wal(&tid_rb).expect("wals").len(),
+                2
+            );
+        }
+
+        // Re-audit Required #2 regression: a live journal at `seq = 2` on a
+        // `Failed` plan MUST block `abort_prepared_mutation`, `commit_mutation`,
+        // and `record_prepared_written_digest` on earlier `seq = 1`.
+        {
+            let ws_hi = UnitWs::new("higher-seq-journal-blocks-lower");
+            let (store_hi, cas_hi, exec_hi) = ws_hi.open("hi-j");
+            let doc = ws_hi.0.join("shared.txt");
+            let tid_hi = TaskId::new("tid-hi-j").expect("tid");
+            let w1 = exec_hi
+                .record_prepared_mutation(&tid_hi, &doc, None)
+                .expect("prep 1");
+            fs::write(&doc, b"v1-partial").expect("write 1");
+            let w2 = exec_hi
+                .record_prepared_mutation(&tid_hi, &doc, None)
+                .expect("prep 2");
+            fs::write(&doc, b"v2-committed").expect("write 2");
+            exec_hi
+                .commit_mutation(
+                    &tid_hi,
+                    w2.wal_seq,
+                    ContentDigest::from_bytes(b"v2-committed"),
+                )
+                .expect("commit 2");
+            let plan_hi =
+                exec_hi.plan_rollback(&tid_hi, WalSeq::ZERO).expect("plan");
+            let q2 = ws_hi.0.join(".flw.q.8.8.11223344.tmp");
+            fs::rename(&doc, &q2).expect("detach");
+            let conn = store_hi.lock_conn().expect("conn");
+            conn.execute(
+                "UPDATE rollback_plans SET state = 'failed', last_error = 'injected' WHERE plan_id = ?1",
+                rusqlite::params![&plan_hi.plan_id],
+            )
+            .expect("mark failed");
+            drop(conn);
+            write_step_journal(
+                cas_hi.cas_root_path(),
+                &PendingRollbackJournal {
+                    version: 1,
+                    plan_id: plan_hi.plan_id,
+                    task_id: tid_hi.as_str().to_owned(),
+                    wal_seq: w2.wal_seq.as_u64(),
+                    target_path: doc.to_string_lossy().into_owned(),
+                    conflict_mode: PersistedConflictMode::FailClosed,
+                    before_sha256: w2.before_sha256.map(|d| d.to_hex()),
+                    quarantine_path: q2.to_string_lossy().into_owned(),
+                    staged_tmp_path: None,
+                    conflict_staging_path: None,
+                    preserved_copy_path: None,
+                    preserved_copy_sha256: None,
+                    phase: JournalPhase::Detaching,
+                },
+            )
+            .expect("write seq2 journal");
+            assert!(
+                exec_hi
+                    .abort_prepared_mutation(&tid_hi, w1.wal_seq)
+                    .is_err(),
+                "live seq=2 journal must block abort on seq=1"
+            );
+            assert!(
+                exec_hi
+                    .commit_mutation(
+                        &tid_hi,
+                        w1.wal_seq,
+                        ContentDigest::from_bytes(b"v1-partial"),
+                    )
+                    .is_err(),
+                "live seq=2 journal must block commit on seq=1"
+            );
+            assert!(
+                exec_hi
+                    .record_prepared_written_digest(
+                        &tid_hi,
+                        w1.wal_seq,
+                        ContentDigest::from_bytes(b"v1-partial"),
+                    )
+                    .is_err(),
+                "live seq=2 journal must block record_prepared_written_digest on seq=1"
+            );
+            assert_eq!(
+                store_hi.list_mutation_wal(&tid_hi).expect("wal")[0]
+                    .intent_state,
+                WalIntentState::Prepared
+            );
+        }
+    }
+
+    #[test]
+    fn new_file_recreated_while_quarantined_fails_closed_without_completing() {
+        // Exploit #1 regression: brand-new file delete (`before_sha256 == None`)
+        // in both `Detaching` (clean match & PreserveCurrentCopy) and
+        // `ConflictCopyPublished` (including `FailClosed -> PreserveCurrentCopy`
+        // upgrade) MUST detect an externally recreated `target` and fail closed
+        // instead of marking WAL `RolledBack` + plan `Completed`.
+        for (explicit, start_published) in
+            [(true, false), (false, false), (true, true)]
+        {
+            let ws = UnitWs::new(&format!(
+                "newfile-recreate-{explicit}-{start_published}"
+            ));
+            let (store, cas, exec) = ws.open("nf-rec");
+            let target = ws.0.join("new_doc.txt");
+            let tid = TaskId::new("tid-nf-rec").expect("tid");
+            let w = exec
+                .record_prepared_mutation(&tid, &target, None)
+                .expect("prep");
+            fs::write(&target, b"human-a").expect("write a");
+            if !explicit {
+                exec.commit_mutation(
+                    &tid,
+                    w.wal_seq,
+                    ContentDigest::from_bytes(b"human-a"),
+                )
+                .expect("commit");
+            }
+            let plan = exec.plan_rollback(&tid, WalSeq::ZERO).expect("plan");
+            let q = ws.0.join(".flw.q.1.1.deadbeef.tmp");
+            fs::rename(&target, &q).expect("detach");
+            fs::write(&target, b"human-b").expect("recreate");
+
+            let conn = store.lock_conn().expect("conn");
+            conn.execute(
+                "UPDATE rollback_plans SET state = 'in_progress' WHERE plan_id = ?1",
+                rusqlite::params![&plan.plan_id],
+            )
+            .expect("in_progress");
+            drop(conn);
+
+            let copy_path = if start_published {
+                let cp = ws.0.join("new_doc.txt.flowy-conflict.1.1.1.bak");
+                fs::write(&cp, b"human-a").expect("seed copy");
+                Some(cp)
+            } else {
+                None
+            };
+            let journal = PendingRollbackJournal {
+                version: 1,
+                plan_id: plan.plan_id.clone(),
+                task_id: tid.as_str().to_owned(),
+                wal_seq: w.wal_seq.as_u64(),
+                target_path: target.to_string_lossy().into_owned(),
+                conflict_mode: if explicit && !start_published {
+                    PersistedConflictMode::PreserveCurrentCopy
+                } else {
+                    PersistedConflictMode::FailClosed
+                },
+                before_sha256: None,
+                quarantine_path: q.to_string_lossy().into_owned(),
+                staged_tmp_path: None,
+                conflict_staging_path: None,
+                preserved_copy_path: copy_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned()),
+                preserved_copy_sha256: copy_path
+                    .as_ref()
+                    .map(|_| ContentDigest::from_bytes(b"human-a").to_hex()),
+                phase: if start_published {
+                    JournalPhase::ConflictCopyPublished
+                } else {
+                    JournalPhase::Detaching
+                },
+            };
+            write_step_journal(cas.cas_root_path(), &journal)
+                .expect("write journal");
+            drop((exec, cas, store));
+
+            let (store2, _, exec2) = ws.open("nf-rec-reopen");
+            if start_published {
+                let err = exec2
+                    .execute_plan_preserving_conflicts(&plan.plan_id)
+                    .expect_err("recreated target must fail closed even on PreserveCurrentCopy upgrade");
+                assert!(matches!(err, E::TargetModifiedExternally { .. }));
+            } else {
+                let rep =
+                    exec2.resume_incomplete_plans_report().expect("resume");
+                assert_eq!(rep.completed.len(), 0);
+                assert_eq!(rep.failed_task_ids, vec![tid.clone()]);
+            }
+            assert_eq!(
+                exec2
+                    .get_plan(&plan.plan_id)
+                    .expect("get")
+                    .expect("plan")
+                    .state,
+                RollbackPlanState::Failed
+            );
+            assert_ne!(
+                store2.list_mutation_wal(&tid).expect("wal")[0].intent_state,
+                WalIntentState::RolledBack
+            );
+            assert_eq!(fs::read(&target).expect("human-b kept"), b"human-b");
+            assert!(!fs::exists(&q).expect("q cleaned"));
+            let cas_root = ws.0.join(".flowy").join("cas");
+            assert!(
+                !has_step_journal(&cas_root, &tid, w.wal_seq)
+                    .expect("journal check")
+            );
+            if let Some(cp) = copy_path {
+                assert_eq!(fs::read(&cp).expect("copy kept"), b"human-a");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_quarantine_unlink_preserves_peer_readonly_and_deletes_single_link()
+     {
+        let ws = UnitWs::new("win-peer-ro");
+        // Single-link readonly file must still delete cleanly without lingering.
+        let single = ws.0.join(".flw.q.single.tmp");
+        fs::write(&single, b"solo").expect("write solo");
+        let mut perms =
+            fs::symlink_metadata(&single).expect("meta").permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&single, perms).expect("set ro");
+        unlink_quarantine_preserving_peer_readonly(&single)
+            .expect("unlink solo readonly");
+        assert!(!fs::exists(&single).expect("solo gone"));
+        fs::write(&single, b"recreated").expect("recreate at same path");
+
+        // Peer hard link must keep FILE_ATTRIBUTE_READONLY after rollback unlinks quarantine.
+        let (_, _, exec) = ws.open("win-peer-ro-open");
+        let target = ws.0.join("mydoc.txt");
+        let peer = ws.0.join("other-name.txt");
+        let tid = TaskId::new("tid-peer-ro").expect("tid");
+        fs::write(&target, b"orig").expect("orig");
+        exec.record_prepared_mutation(&tid, &target, None)
+            .expect("prep");
+        fs::write(&target, b"edited").expect("edit");
+        fs::hard_link(&target, &peer).expect("peer link");
+        let mut p = fs::symlink_metadata(&target).expect("tmeta").permissions();
+        p.set_readonly(true);
+        fs::set_permissions(&target, p).expect("set target ro");
+        assert!(
+            fs::symlink_metadata(&peer)
+                .expect("pmeta")
+                .permissions()
+                .readonly()
+        );
+
+        let plan = exec.plan_rollback(&tid, WalSeq::ZERO).expect("plan");
+        exec.execute_plan_preserving_conflicts(&plan.plan_id)
+            .expect("undo");
+        assert!(
+            fs::symlink_metadata(&peer)
+                .expect("pmeta after")
+                .permissions()
+                .readonly(),
+            "peer hard link must retain FILE_ATTRIBUTE_READONLY after rollback"
+        );
     }
 }
