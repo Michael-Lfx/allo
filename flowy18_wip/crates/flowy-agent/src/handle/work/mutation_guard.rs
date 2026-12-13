@@ -347,6 +347,39 @@ pub(in crate::handle) fn execute_verified_rollback(
     task_id: &str,
     target_wal_seq: u64,
 ) -> Result<RollbackReport, String> {
+    execute_verified_rollback_inner(
+        store,
+        workspace_root,
+        task_id,
+        target_wal_seq,
+        false,
+    )
+}
+
+/// Host-only explicit conflict-preserving rollback execution invoked from
+/// `AgentHandle::undo_verified_mutation_preserving_conflicts`.
+pub(in crate::handle) fn execute_verified_rollback_preserving_conflicts(
+    store: Arc<RuntimeStore>,
+    workspace_root: &Path,
+    task_id: &str,
+    target_wal_seq: u64,
+) -> Result<RollbackReport, String> {
+    execute_verified_rollback_inner(
+        store,
+        workspace_root,
+        task_id,
+        target_wal_seq,
+        true,
+    )
+}
+
+fn execute_verified_rollback_inner(
+    store: Arc<RuntimeStore>,
+    workspace_root: &Path,
+    task_id: &str,
+    target_wal_seq: u64,
+    preserve_conflicts: bool,
+) -> Result<RollbackReport, String> {
     let tid = TaskId::new(task_id).map_err(|e| e.to_string())?;
     let cas = CasStore::for_workspace(workspace_root, store)
         .map_err(|e| e.to_string())?;
@@ -354,9 +387,15 @@ pub(in crate::handle) fn execute_verified_rollback(
     let plan = executor
         .plan_rollback(&tid, WalSeq::new(target_wal_seq))
         .map_err(|e| e.to_string())?;
-    executor
-        .execute_plan(&plan.plan_id)
-        .map_err(|e| e.to_string())
+    if preserve_conflicts {
+        executor
+            .execute_plan_preserving_conflicts(&plan.plan_id)
+            .map_err(|e| e.to_string())
+    } else {
+        executor
+            .execute_plan(&plan.plan_id)
+            .map_err(|e| e.to_string())
+    }
 }
 
 /// Evaluates live 1-byte freshness for `record` against disk bytes and WAL,
@@ -943,15 +982,42 @@ mod tests {
         assert_eq!(session_targets.len(), 1);
         assert_eq!(session_targets[0].target_wal_seq, 0);
 
-        // 3B: Executing verified rollback with UI's target_wal_seq restores original v0 and 0 B quota.
-        let report = execute_verified_rollback(
+        // 3B: Ordinary rollback rolls back committed seq 2 -> restores `corrupt-partial`,
+        // then fails closed at unverified seq 1 without clobbering unknown disk bytes.
+        let ordinary_err = execute_verified_rollback(
             Arc::clone(&store),
             &ws,
             task_id,
             session_targets[0].target_wal_seq,
         )
-        .expect("undo full task");
-        assert_eq!(report.steps_executed, 2);
+        .expect_err(
+            "unverified seq 1 Prepared must fail closed on ordinary undo",
+        );
+        assert!(
+            ordinary_err.contains("has no verified post-write digest"),
+            "expected PreparedContentUnverified message, got: {ordinary_err}"
+        );
+        assert_eq!(
+            std::fs::read(&target).expect("partial preserved"),
+            b"corrupt-partial"
+        );
+        assert_eq!(collect_undo_targets_for_task(&store, &tid).len(), 1);
+
+        // 3C: Explicit conflict-preserving rollback saves `corrupt-partial` into a sibling
+        // backup copy, restores original v0, and settles rollback quota to 0 B.
+        let report = execute_verified_rollback_preserving_conflicts(
+            Arc::clone(&store),
+            &ws,
+            task_id,
+            session_targets[0].target_wal_seq,
+        )
+        .expect("conflict-preserving undo full task");
+        assert_eq!(report.preserved_copies.len(), 1);
+        assert_eq!(
+            std::fs::read(&report.preserved_copies[0].copy_path)
+                .expect("read preserved copy"),
+            b"corrupt-partial"
+        );
         assert_eq!(std::fs::read(&target).expect("read v0"), b"v0");
         assert_eq!(collect_undo_targets_for_task(&store, &tid).len(), 0);
         let cas =

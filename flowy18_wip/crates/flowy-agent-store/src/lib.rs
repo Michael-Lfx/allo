@@ -7,6 +7,7 @@ pub mod cas_store;
 pub mod ids;
 mod local_file_io;
 pub mod rollback_executor;
+mod rollback_quarantine;
 pub mod schema;
 pub mod session_jsonl;
 pub mod sqlite_runtime;
@@ -31,8 +32,9 @@ pub use local_file_io::{
     lexical_path_is_under_root, normalize_lexical_abs_path, wal_paths_match,
 };
 pub use rollback_executor::{
-    RollbackError, RollbackExecutor, RollbackPlanRecord, RollbackPlanState,
-    RollbackReport, RollbackResumeReport, RollbackStepOutcome,
+    PreservedConflictCopy, RollbackError, RollbackExecutor, RollbackPlanRecord,
+    RollbackPlanState, RollbackReport, RollbackResumeReport,
+    RollbackStepOutcome,
 };
 pub use schema::{
     CURRENT_SCHEMA_VERSION, DEFAULT_TOTAL_QUOTA_BYTES,

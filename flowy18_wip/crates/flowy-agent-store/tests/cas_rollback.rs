@@ -4,8 +4,8 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Barrier};
 
 use flowy_agent_store::{
     BootId, CasStore, CheckOutcome, ContentDigest,
@@ -58,21 +58,24 @@ impl ScratchWorkspace {
 
 impl Drop for ScratchWorkspace {
     fn drop(&mut self) {
-        // Clear read-only flags inside .flowy/cas so Windows temp cleanup succeeds.
+        // Clear read-only flags inside workspace root & .flowy/cas so Windows temp cleanup succeeds.
         #[cfg(windows)]
         {
             let cas_dir = self.0.join(".flowy").join("cas");
-            if let Ok(entries) = fs::read_dir(&cas_dir) {
-                for entry in entries.flatten() {
-                    if let Ok(meta) = entry.metadata() {
-                        let mut perms = meta.permissions();
-                        if perms.readonly() {
-                            #[expect(
-                                clippy::permissions_set_readonly_false,
-                                reason = "Windows test teardown clears read-only CAS files before remove_dir_all"
-                            )]
-                            perms.set_readonly(false);
-                            let _ = fs::set_permissions(entry.path(), perms);
+            for dir in [&cas_dir, &self.0] {
+                if let Ok(entries) = fs::read_dir(dir) {
+                    for entry in entries.flatten() {
+                        if let Ok(meta) = entry.metadata() {
+                            let mut perms = meta.permissions();
+                            if perms.readonly() {
+                                #[expect(
+                                    clippy::permissions_set_readonly_false,
+                                    reason = "Windows test teardown clears read-only test files before remove_dir_all"
+                                )]
+                                perms.set_readonly(false);
+                                let _ =
+                                    fs::set_permissions(entry.path(), perms);
+                            }
                         }
                     }
                 }
@@ -304,13 +307,48 @@ fn five_edits_and_crash_at_third_prepared_intent_rollback_with_zero_false_positi
         // Killed before commit_mutation!
     }
     {
-        let (_, _, exec) = ws.open_stack("boot-c2");
+        let (store, cas, exec) = ws.open_stack("boot-c2");
         let plan = exec
             .plan_rollback(&post_rename_task, WalSeq::ZERO)
             .expect("plan");
-        let report = exec.execute_plan(&plan.plan_id).expect("rollback");
+        // Ordinary undo MUST fail closed when post-rename crash left no verified after_sha256.
+        let ordinary_err = exec.execute_plan(&plan.plan_id).expect_err(
+            "unverified post-rename Prepared must fail closed on ordinary undo",
+        );
+        assert!(
+            matches!(
+                ordinary_err,
+                RollbackError::PreparedContentUnverified { .. }
+            ),
+            "expected PreparedContentUnverified, got {ordinary_err:?}"
+        );
+        assert_eq!(
+            fs::read(&post_file).expect("unverified bytes preserved"),
+            b"edit-3-uncommitted"
+        );
+        assert_eq!(
+            store.list_mutation_wal(&post_rename_task).expect("wal")[2]
+                .intent_state,
+            WalIntentState::Prepared
+        );
+
+        // Explicit conflict-preserving recovery saves current bytes to a sibling copy,
+        // restores original pre-image, and frees rollback quota cleanly to 0 B.
+        let recovery_plan = exec
+            .plan_rollback(&post_rename_task, WalSeq::ZERO)
+            .expect("plan recovery");
+        let report = exec
+            .execute_plan_preserving_conflicts(&recovery_plan.plan_id)
+            .expect("conflict-preserving rollback");
         assert_eq!(report.plan.state, RollbackPlanState::Completed);
+        assert_eq!(report.preserved_copies.len(), 1);
+        assert_eq!(
+            fs::read(&report.preserved_copies[0].copy_path)
+                .expect("read preserved conflict copy"),
+            b"edit-3-uncommitted"
+        );
         assert_eq!(fs::read(&post_file).expect("restored"), b"orig");
+        assert_eq!(cas.quota_snapshot().expect("quota").used_rollback_bytes, 0);
     }
 }
 
@@ -2316,13 +2354,43 @@ fn abort_after_disk_replacement_must_reject_and_preserve_backup_for_undo() {
     assert_eq!(cas.quota_snapshot().expect("quota").used_rollback_bytes, 6);
     cas.verify_object(&digest).expect("backup preserved");
 
-    // Explicit rollback still restores original bytes and releases the pin to 0 B.
+    // Ordinary rollback fails closed when Prepared has no trusted after_sha256,
+    // preserving disk bytes, WAL, voucher, backup, and rollback quota.
+    let ordinary_plan = executor
+        .plan_rollback(&task, WalSeq::ZERO)
+        .expect("plan ordinary rollback");
+    let ordinary_err = executor
+        .execute_plan(&ordinary_plan.plan_id)
+        .expect_err("unverified Prepared must fail closed on ordinary undo");
+    assert!(
+        matches!(
+            ordinary_err,
+            RollbackError::PreparedContentUnverified { .. }
+        ),
+        "expected PreparedContentUnverified, got {ordinary_err:?}"
+    );
+    assert_eq!(fs::read(&path).expect("bytes untouched"), b"changed");
+    assert_eq!(
+        st.list_mutation_wal(&task).expect("wal")[0].intent_state,
+        WalIntentState::Prepared
+    );
+    assert_eq!(count_wal_vouchers(&conn, Some(task.as_str())), 1);
+    assert_eq!(cas.quota_snapshot().expect("quota").used_rollback_bytes, 6);
+
+    // Explicit conflict-preserving recovery saves current bytes to a sibling copy,
+    // restores original bytes, and releases the pin to 0 B.
     let plan = executor
         .plan_rollback(&task, WalSeq::ZERO)
         .expect("plan rollback");
-    executor
-        .execute_plan(&plan.plan_id)
-        .expect("execute rollback");
+    let report = executor
+        .execute_plan_preserving_conflicts(&plan.plan_id)
+        .expect("execute conflict-preserving rollback");
+    assert_eq!(report.preserved_copies.len(), 1);
+    assert_eq!(
+        fs::read(&report.preserved_copies[0].copy_path)
+            .expect("preserved copy bytes"),
+        b"changed"
+    );
     assert_eq!(fs::read(&path).expect("restored"), b"before");
     assert_eq!(count_wal_vouchers(&conn, None), 0);
     assert!(cas.get_object(&digest).expect("obj gone").is_none());
@@ -2715,12 +2783,32 @@ fn ownership_edge_cases_nested_flowy_aliases_nonstandard_open_and_wrong_root_cal
             .is_err(),
         "abort must reject when new file already appeared on disk"
     );
+    let p_new_ord = exec_parent
+        .plan_rollback(&t_new, WalSeq::ZERO)
+        .expect("plan new ordinary");
+    assert!(
+        matches!(
+            exec_parent.execute_plan(&p_new_ord.plan_id),
+            Err(RollbackError::PreparedContentUnverified { .. })
+        ),
+        "ordinary undo must refuse deleting unverified new-file Prepared entry"
+    );
+    assert_eq!(
+        fs::read(&created_doc).expect("created file preserved"),
+        b"created-before-sync-err"
+    );
     let p_new = exec_parent
         .plan_rollback(&t_new, WalSeq::ZERO)
-        .expect("plan new");
-    exec_parent
-        .execute_plan(&p_new.plan_id)
-        .expect("undo deletes created file");
+        .expect("plan new conflict-preserving");
+    let rep_new = exec_parent
+        .execute_plan_preserving_conflicts(&p_new.plan_id)
+        .expect("conflict-preserving undo backs up and deletes created file");
+    assert_eq!(rep_new.preserved_copies.len(), 1);
+    assert_eq!(
+        fs::read(&rep_new.preserved_copies[0].copy_path)
+            .expect("read preserved new-file copy"),
+        b"created-before-sync-err"
+    );
     assert!(!flowy_core::fs::exists(&created_doc).expect("removed"));
 
     // 6. Non-standard `CasStore::open(custom_cas_dir)` owns its OWN vouchered plans, NOT unknown plans.
@@ -3073,6 +3161,12 @@ fn l2_hardening_missing_wal_wrong_root_commit_race_and_nonstandard_open_lifecycl
             .record_prepared_mutation(&task, &doc, None)
             .expect("prep");
         atomic_write_durable(&doc, b"new-h1").expect("write h1");
+        exec.record_prepared_written_digest(
+            &task,
+            wal.wal_seq,
+            ContentDigest::from_bytes(b"new-h1"),
+        )
+        .expect("record trusted post-write digest");
         let plan = exec.plan_rollback(&task, WalSeq::ZERO).expect("plan");
         drop((cas, exec));
 
@@ -3721,5 +3815,1050 @@ fn interrogate_regressions_prepare_gate_nonstandard_hijack_and_damaged_resume()
                 .state,
             RollbackPlanState::Planned
         );
+    }
+}
+
+#[test]
+fn prepared_undo_guards_external_edits_resume_trusted_digest_and_conflict_copy()
+{
+    let ws = ScratchWorkspace::new("p0-prepared-store-guards");
+    let (store, cas, exec) = ws.open_stack("p0-store-1");
+
+    // 1. Trusted writer-recorded post-write digest (`record_prepared_written_digest`):
+    //    - Matches disk -> ordinary undo succeeds with 0 conflict copies & 0 B quota.
+    let trusted_ok_file = ws.path("trusted_ok.txt");
+    fs::write(&trusted_ok_file, b"orig-ok").expect("seed trusted_ok");
+    let t_ok = TaskId::new("task-trusted-ok").expect("t_ok");
+    let w_ok = exec
+        .record_prepared_mutation(&t_ok, &trusted_ok_file, None)
+        .expect("prep trusted_ok");
+    atomic_write_durable(&trusted_ok_file, b"writer-known-bytes")
+        .expect("write trusted_ok");
+    exec.record_prepared_written_digest(
+        &t_ok,
+        w_ok.wal_seq,
+        ContentDigest::from_bytes(b"writer-known-bytes"),
+    )
+    .expect("record trusted post-write digest");
+    let p_ok = exec
+        .plan_rollback(&t_ok, WalSeq::ZERO)
+        .expect("plan trusted_ok");
+    let r_ok = exec.execute_plan(&p_ok.plan_id).expect("exec trusted_ok");
+    assert_eq!(r_ok.plan.state, RollbackPlanState::Completed);
+    assert_eq!(r_ok.preserved_copies.len(), 0);
+    assert_eq!(fs::read(&trusted_ok_file).expect("restored ok"), b"orig-ok");
+    assert_eq!(cas.quota_snapshot().expect("q ok").used_rollback_bytes, 0);
+
+    // 2. Trusted digest recorded, THEN user edits file afterwards -> ordinary undo
+    //    rejects with TargetModifiedExternally and preserves user bytes + backup + quota.
+    let trusted_drift_file = ws.path("trusted_drift.txt");
+    fs::write(&trusted_drift_file, b"orig-drift").expect("seed drift");
+    let t_drift = TaskId::new("task-trusted-drift").expect("t_drift");
+    let w_drift = exec
+        .record_prepared_mutation(&t_drift, &trusted_drift_file, None)
+        .expect("prep drift");
+    atomic_write_durable(&trusted_drift_file, b"writer-known")
+        .expect("write drift");
+    exec.record_prepared_written_digest(
+        &t_drift,
+        w_drift.wal_seq,
+        ContentDigest::from_bytes(b"writer-known"),
+    )
+    .expect("record trusted drift digest");
+    fs::write(&trusted_drift_file, b"later-human-edit")
+        .expect("human edit after write");
+    let p_drift = exec
+        .plan_rollback(&t_drift, WalSeq::ZERO)
+        .expect("plan drift");
+    let err_drift = exec
+        .execute_plan(&p_drift.plan_id)
+        .expect_err("external edit after trusted digest must reject");
+    assert!(
+        matches!(err_drift, RollbackError::TargetModifiedExternally { .. }),
+        "expected TargetModifiedExternally, got {err_drift:?}"
+    );
+    assert_eq!(
+        fs::read(&trusted_drift_file).expect("human edit kept"),
+        b"later-human-edit"
+    );
+    assert_eq!(
+        store.list_mutation_wal(&t_drift).expect("wal")[0].intent_state,
+        WalIntentState::Prepared
+    );
+    assert_eq!(
+        cas.quota_snapshot().expect("q drift").used_rollback_bytes,
+        10
+    );
+
+    // 3. Reopen + `resume_incomplete_plans_report` MUST ALSO fail closed on an
+    //    unverified Prepared entry without mutating disk or losing the backup.
+    let resume_file = ws.path("resume_unverified.txt");
+    fs::write(&resume_file, b"resume-base").expect("seed resume");
+    let t_res = TaskId::new("task-resume-unverified").expect("t_res");
+    let _w_res = exec
+        .record_prepared_mutation(&t_res, &resume_file, None)
+        .expect("prep resume");
+    fs::write(&resume_file, b"human-before-resume").expect("edit resume");
+    let p_res = exec
+        .plan_rollback(&t_res, WalSeq::ZERO)
+        .expect("plan resume");
+    drop((exec, cas, store));
+
+    let (store2, cas2, exec2) = ws.open_stack("p0-store-2");
+    let resume_report = exec2
+        .resume_incomplete_plans_report()
+        .expect("resume incomplete plans");
+    assert_eq!(resume_report.completed.len(), 0);
+    assert_eq!(resume_report.failed_task_ids, vec![t_res.clone()]);
+    assert_eq!(
+        exec2
+            .get_plan(&p_res.plan_id)
+            .expect("get plan")
+            .expect("plan exists")
+            .state,
+        RollbackPlanState::Failed
+    );
+    assert_eq!(
+        fs::read(&resume_file).expect("resume file preserved"),
+        b"human-before-resume"
+    );
+    assert_eq!(
+        store2.list_mutation_wal(&t_res).expect("wal")[0].intent_state,
+        WalIntentState::Prepared
+    );
+
+    // 4. Idempotent unmutated new-file Prepared entry (file still absent) succeeds on ordinary undo.
+    let absent_new = ws.path("never_created.txt");
+    let t_abs = TaskId::new("task-absent-new").expect("t_abs");
+    let _w_abs = exec2
+        .record_prepared_mutation(&t_abs, &absent_new, None)
+        .expect("prep absent new");
+    let p_abs = exec2
+        .plan_rollback(&t_abs, WalSeq::ZERO)
+        .expect("plan absent");
+    let r_abs = exec2
+        .execute_plan(&p_abs.plan_id)
+        .expect("idempotent absent");
+    assert_eq!(r_abs.plan.state, RollbackPlanState::Completed);
+    assert_eq!(r_abs.files_mutated, 0);
+    assert_eq!(r_abs.preserved_copies.len(), 0);
+
+    // Clean up both conflict-preserved tasks via explicit conflict-preserving recovery -> 0 B quota.
+    for (tid, path, expected_copy, expected_restored) in [
+        (
+            &t_drift,
+            &trusted_drift_file,
+            b"later-human-edit".as_slice(),
+            b"orig-drift".as_slice(),
+        ),
+        (
+            &t_res,
+            &resume_file,
+            b"human-before-resume".as_slice(),
+            b"resume-base".as_slice(),
+        ),
+    ] {
+        let p = exec2
+            .plan_rollback(tid, WalSeq::ZERO)
+            .expect("plan preserve");
+        let rep = exec2
+            .execute_plan_preserving_conflicts(&p.plan_id)
+            .expect("preserve and restore");
+        assert_eq!(rep.preserved_copies.len(), 1);
+        assert_eq!(
+            fs::read(&rep.preserved_copies[0].copy_path).expect("copy bytes"),
+            expected_copy
+        );
+        assert_eq!(fs::read(path).expect("restored bytes"), expected_restored);
+    }
+    assert_eq!(
+        cas2.quota_snapshot().expect("q zero").used_rollback_bytes,
+        0
+    );
+
+    // 5. L2 Attack A (aborted later retry W::Failed) & Attack B (unverified partial
+    //    conflict-preserving undo): neither may grant trust to seq=1 Prepared on ordinary undo!
+    let atk_a_file = ws.path("attack_a.txt");
+    fs::write(&atk_a_file, b"orig-a").expect("seed a");
+    let t_atk_a = TaskId::new("task-l2-attack-a").expect("t_atk_a");
+    let _w1_a = exec2
+        .record_prepared_mutation(&t_atk_a, &atk_a_file, None)
+        .expect("prep a1");
+    fs::write(&atk_a_file, b"partial-a1").expect("partial a1");
+    fs::write(&atk_a_file, b"human-work-a").expect("human edit a");
+    let w2_a = exec2
+        .record_prepared_mutation(&t_atk_a, &atk_a_file, None)
+        .expect("prep a2");
+    exec2
+        .abort_prepared_mutation(&t_atk_a, w2_a.wal_seq)
+        .expect("abort a2 unmutated -> Failed");
+    let p_atk_a = exec2
+        .plan_rollback(&t_atk_a, WalSeq::ZERO)
+        .expect("plan atk_a");
+    let err_atk_a = exec2
+        .execute_plan(&p_atk_a.plan_id)
+        .expect_err("Attack A: rolled-back Failed seq=2 must NOT authorize overwriting human-work-a");
+    assert!(
+        matches!(err_atk_a, RollbackError::PreparedContentUnverified { .. }),
+        "expected PreparedContentUnverified for Attack A, got {err_atk_a:?}"
+    );
+    assert_eq!(
+        fs::read(&atk_a_file).expect("human a kept"),
+        b"human-work-a"
+    );
+
+    // Attack B: unverified Prepared seq=2 rolled back via conflict-preserving partial undo (target=1)
+    // must NOT authorize ordinary undo of seq=1 back to target=0!
+    let atk_b_file = ws.path("attack_b.txt");
+    fs::write(&atk_b_file, b"orig-b").expect("seed b");
+    let t_atk_b = TaskId::new("task-l2-attack-b").expect("t_atk_b");
+    let _w1_b = exec2
+        .record_prepared_mutation(&t_atk_b, &atk_b_file, None)
+        .expect("prep b1");
+    fs::write(&atk_b_file, b"human-work-b").expect("human edit b");
+    let _w2_b = exec2
+        .record_prepared_mutation(&t_atk_b, &atk_b_file, None)
+        .expect("prep b2");
+    fs::write(&atk_b_file, b"partial-b2").expect("partial b2");
+    let p_b_part = exec2
+        .plan_rollback(&t_atk_b, WalSeq::new(1))
+        .expect("plan b partial");
+    let rep_b_part = exec2
+        .execute_plan_preserving_conflicts(&p_b_part.plan_id)
+        .expect("conflict-preserving partial undo restores human-work-b");
+    assert_eq!(rep_b_part.preserved_copies.len(), 1);
+    assert_eq!(fs::read(&atk_b_file).expect("human b"), b"human-work-b");
+    let p_b_full = exec2
+        .plan_rollback(&t_atk_b, WalSeq::ZERO)
+        .expect("plan b full");
+    let err_atk_b = exec2
+        .execute_plan(&p_b_full.plan_id)
+        .expect_err("Attack B: unverified RolledBack seq=2 (after_sha256=None) must NOT authorize overwriting human-work-b");
+    assert!(
+        matches!(err_atk_b, RollbackError::PreparedContentUnverified { .. }),
+        "expected PreparedContentUnverified for Attack B, got {err_atk_b:?}"
+    );
+    assert_eq!(
+        fs::read(&atk_b_file).expect("human b kept"),
+        b"human-work-b"
+    );
+
+    // 6. W::Failed arm under PreserveCurrentCopy must NOT wedge recovery when user edited/deleted
+    //    target after seq=1 Prepared -> seq=2 Failed.
+    let wedge_file = ws.path("failed_wedge.txt");
+    fs::write(&wedge_file, b"wedge-v0").expect("seed wedge");
+    let t_wedge = TaskId::new("task-failed-wedge").expect("t_wedge");
+    let _w1_w = exec2
+        .record_prepared_mutation(&t_wedge, &wedge_file, None)
+        .expect("prep w1");
+    fs::write(&wedge_file, b"wedge-partial").expect("partial w1");
+    let w2_w = exec2
+        .record_prepared_mutation(&t_wedge, &wedge_file, None)
+        .expect("prep w2");
+    exec2
+        .abort_prepared_mutation(&t_wedge, w2_w.wal_seq)
+        .expect("abort w2 -> Failed");
+    fs::write(&wedge_file, b"wedge-human-edit").expect("human edit wedge");
+    let p_w_ord = exec2
+        .plan_rollback(&t_wedge, WalSeq::ZERO)
+        .expect("plan w ord");
+    assert!(
+        matches!(
+            exec2.execute_plan(&p_w_ord.plan_id),
+            Err(RollbackError::TargetModifiedExternally { .. })
+        ),
+        "ordinary undo must still fail closed on modified W::Failed target"
+    );
+    let p_w_pres = exec2
+        .plan_rollback(&t_wedge, WalSeq::ZERO)
+        .expect("plan w pres");
+    let rep_w = exec2
+        .execute_plan_preserving_conflicts(&p_w_pres.plan_id)
+        .expect("conflict-preserving undo must bypass W::Failed gate and preserve copy at seq=1");
+    assert_eq!(rep_w.preserved_copies.len(), 1);
+    assert_eq!(
+        fs::read(&rep_w.preserved_copies[0].copy_path).expect("wedge copy"),
+        b"wedge-human-edit"
+    );
+    assert_eq!(fs::read(&wedge_file).expect("wedge v0"), b"wedge-v0");
+
+    // 7. Long CJK filename (75 chars = 225 UTF-8 bytes) conflict copy must stay <= 255 UTF-8 bytes.
+    let cjk_name = format!("{}.txt", "中文测试档".repeat(15));
+    let cjk_file = ws.path(&cjk_name);
+    fs::write(&cjk_file, b"cjk-base").expect("seed cjk");
+    let t_cjk = TaskId::new("task-cjk-conflict-copy").expect("t_cjk");
+    let _w_cjk = exec2
+        .record_prepared_mutation(&t_cjk, &cjk_file, None)
+        .expect("prep cjk");
+    fs::write(&cjk_file, b"cjk-human-edit").expect("edit cjk");
+    let p_cjk = exec2.plan_rollback(&t_cjk, WalSeq::ZERO).expect("plan cjk");
+    let rep_cjk = exec2
+        .execute_plan_preserving_conflicts(&p_cjk.plan_id)
+        .expect("conflict copy on 75-char CJK name must succeed");
+    assert_eq!(rep_cjk.preserved_copies.len(), 1);
+    let copy_name_bytes = rep_cjk.preserved_copies[0]
+        .copy_path
+        .file_name()
+        .expect("copy name")
+        .to_string_lossy()
+        .len();
+    assert!(
+        copy_name_bytes <= 255,
+        "conflict copy file name must fit <= 255 UTF-8 bytes, got {copy_name_bytes}"
+    );
+    assert_eq!(
+        fs::read(&rep_cjk.preserved_copies[0].copy_path).expect("cjk copy"),
+        b"cjk-human-edit"
+    );
+    assert_eq!(fs::read(&cjk_file).expect("cjk restored"), b"cjk-base");
+
+    // Clean up Attack A & B via conflict-preserving recovery -> 0 B rollback quota overall.
+    for (tid, path, expected_restored) in [
+        (&t_atk_a, &atk_a_file, b"orig-a".as_slice()),
+        (&t_atk_b, &atk_b_file, b"orig-b".as_slice()),
+    ] {
+        let p = exec2.plan_rollback(tid, WalSeq::ZERO).expect("plan clean");
+        exec2
+            .execute_plan_preserving_conflicts(&p.plan_id)
+            .expect("clean recovery");
+        assert_eq!(fs::read(path).expect("restored"), expected_restored);
+    }
+    assert_eq!(
+        cas2.quota_snapshot()
+            .expect("q zero final")
+            .used_rollback_bytes,
+        0
+    );
+}
+
+#[test]
+fn concurrent_external_save_during_restore_never_loses_user_bytes() {
+    // Codex Required 2 regression: real concurrent external save during 8 MiB restore
+    // (proven by write-then-read-back while `.flw.rb.*` is still alive) MUST NEVER
+    // lose user bytes in either ordinary or conflict-preserving mode!
+    for explicit in [false, true] {
+        let mut strict_overlap_verified = false;
+        for attempt in 0..5 {
+            let ws = ScratchWorkspace::new(&format!(
+                "p0-concurrent-save-{}-{attempt}",
+                if explicit { "explicit" } else { "ordinary" }
+            ));
+            let (store, cas, exec) = ws.open_stack("concurrent-save");
+            let tid = TaskId::new("task-concurrent-save").expect("tid");
+            let path = ws.path("note.txt");
+            fs::write(&path, vec![b'a'; 8 * 1024 * 1024]).expect("seed 8MiB");
+            let entry = exec
+                .record_prepared_mutation(&tid, &path, None)
+                .expect("prep");
+            fs::write(&path, b"tool bytes").expect("tool write");
+            if !explicit {
+                exec.record_prepared_written_digest(
+                    &tid,
+                    entry.wal_seq,
+                    ContentDigest::from_bytes(b"tool bytes"),
+                )
+                .expect("record trusted digest");
+            }
+            let plan = exec
+                .plan_rollback(&tid, WalSeq::ZERO)
+                .expect("plan rollback");
+            let human = b"human saved during restore";
+            let editor_path = path.clone();
+            let ready = Arc::new(Barrier::new(2));
+            let ready_bg = Arc::clone(&ready);
+            let editor = std::thread::spawn(move || {
+                let start = std::time::Instant::now();
+                ready_bg.wait();
+                while start.elapsed().as_secs() < 15 {
+                    if let Ok(entries) = flowy_core::fs::read_dir(
+                        editor_path.parent().expect("dir"),
+                    ) && let Some(tmp_path) =
+                        entries.flatten().find_map(|e| {
+                            e.file_name()
+                                .to_string_lossy()
+                                .starts_with(".flw.rb.")
+                                .then(|| e.path())
+                        })
+                    {
+                        if fs::write(&editor_path, human).is_err() {
+                            return (false, false);
+                        }
+                        let read_back = fs::read(&editor_path).ok().as_deref()
+                            == Some(human.as_slice());
+                        let tmp_still_present =
+                            flowy_core::fs::exists(&tmp_path).unwrap_or(false);
+                        return (read_back, read_back && tmp_still_present);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                (false, false)
+            });
+            ready.wait();
+            let undo = if explicit {
+                exec.execute_plan_preserving_conflicts(&plan.plan_id)
+            } else {
+                exec.execute_plan(&plan.plan_id)
+            };
+            let (wrote, strict_overlap) = editor.join().expect("join editor");
+
+            let disk_kept =
+                fs::read(&path).ok().as_deref() == Some(human.as_slice());
+            let copy_saved = undo.as_ref().is_ok_and(|report| {
+                report.preserved_copies.iter().any(|c| {
+                    fs::read(&c.copy_path).ok().as_deref()
+                        == Some(human.as_slice())
+                })
+            });
+            if wrote {
+                assert!(
+                    disk_kept || copy_saved,
+                    "[explicit={explicit} attempt={attempt}] concurrent external save lost! undo={undo:?}, disk_kept={disk_kept}, copy_saved={copy_saved}, wal={:?}, quota={:?}",
+                    store.list_mutation_wal(&tid),
+                    cas.quota_snapshot()
+                );
+            }
+            let leftover_tmps: Vec<_> =
+                flowy_core::fs::read_dir(path.parent().expect("dir"))
+                    .expect("read dir")
+                    .flatten()
+                    .filter(|e| {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        name.starts_with(".flw.rb.")
+                            || name.starts_with(".flw.q.")
+                    })
+                    .collect();
+            assert_eq!(
+                leftover_tmps.len(),
+                0,
+                "[explicit={explicit}] leftover temp/quarantine files: {leftover_tmps:?}"
+            );
+            if !strict_overlap {
+                continue;
+            }
+            if !explicit {
+                assert!(
+                    undo.is_err(),
+                    "ordinary fail-closed undo must reject strict-overlap external save"
+                );
+                assert!(
+                    disk_kept,
+                    "ordinary fail-closed rejection must keep human bytes on disk"
+                );
+                assert_eq!(
+                    store.list_mutation_wal(&tid).expect("wal")[0].intent_state,
+                    WalIntentState::Prepared
+                );
+                assert_eq!(
+                    cas.quota_snapshot().expect("q").used_rollback_bytes,
+                    8 * 1024 * 1024
+                );
+            } else if undo.is_ok() && !disk_kept {
+                assert!(
+                    copy_saved,
+                    "explicit conflict-preserving completion must capture the final human save in preserved_copies"
+                );
+                assert_eq!(
+                    fs::read(&path).expect("restored 8MiB").len(),
+                    8 * 1024 * 1024
+                );
+                assert_eq!(
+                    cas.quota_snapshot().expect("q0").used_rollback_bytes,
+                    0
+                );
+            }
+            strict_overlap_verified = true;
+            break;
+        }
+        assert!(
+            strict_overlap_verified,
+            "[explicit={explicit}] failed to observe strict Phase-2 write-then-read-back overlap across 5 attempts"
+        );
+    }
+}
+
+#[test]
+fn concurrent_external_delete_and_new_file_quarantine_preserve_user_state() {
+    // 1. Concurrent external deletion during 8 MiB restore (strict Phase-2 overlap):
+    //    - ordinary FailClosed MUST reject with <absent> and NOT resurrect the file;
+    //    - explicit PreserveCurrentCopy MUST restore cleanly with 0 conflict copies.
+    for explicit in [false, true] {
+        let mut strict_overlap_verified = false;
+        for attempt in 0..5 {
+            let ws = ScratchWorkspace::new(&format!(
+                "p0-concurrent-delete-{}-{attempt}",
+                if explicit { "explicit" } else { "ordinary" }
+            ));
+            let (store, cas, exec) = ws.open_stack("concurrent-delete");
+            let tid = TaskId::new("task-concurrent-delete").expect("tid");
+            let path = ws.path("note.txt");
+            fs::write(&path, vec![b'b'; 8 * 1024 * 1024]).expect("seed 8MiB");
+            let entry = exec
+                .record_prepared_mutation(&tid, &path, None)
+                .expect("prep");
+            fs::write(&path, b"tool bytes").expect("tool write");
+            if !explicit {
+                exec.record_prepared_written_digest(
+                    &tid,
+                    entry.wal_seq,
+                    ContentDigest::from_bytes(b"tool bytes"),
+                )
+                .expect("record trusted digest");
+            }
+            let plan = exec
+                .plan_rollback(&tid, WalSeq::ZERO)
+                .expect("plan rollback");
+            let editor_path = path.clone();
+            let ready = Arc::new(Barrier::new(2));
+            let ready_bg = Arc::clone(&ready);
+            let editor = std::thread::spawn(move || {
+                let start = std::time::Instant::now();
+                ready_bg.wait();
+                while start.elapsed().as_secs() < 15 {
+                    if let Ok(entries) = flowy_core::fs::read_dir(
+                        editor_path.parent().expect("dir"),
+                    ) && let Some(tmp_path) =
+                        entries.flatten().find_map(|e| {
+                            e.file_name()
+                                .to_string_lossy()
+                                .starts_with(".flw.rb.")
+                                .then(|| e.path())
+                        })
+                    {
+                        if flowy_core::fs::remove_file(&editor_path).is_err() {
+                            return false;
+                        }
+                        let absent = matches!(
+                            flowy_core::fs::exists(&editor_path),
+                            Ok(false)
+                        );
+                        let tmp_still_present =
+                            flowy_core::fs::exists(&tmp_path).unwrap_or(false);
+                        return absent && tmp_still_present;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                false
+            });
+            ready.wait();
+            let undo = if explicit {
+                exec.execute_plan_preserving_conflicts(&plan.plan_id)
+            } else {
+                exec.execute_plan(&plan.plan_id)
+            };
+            let strict_overlap = editor.join().expect("join editor");
+            let leftover_tmps: Vec<_> =
+                flowy_core::fs::read_dir(path.parent().expect("dir"))
+                    .expect("read dir")
+                    .flatten()
+                    .filter(|e| {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        name.starts_with(".flw.rb.")
+                            || name.starts_with(".flw.q.")
+                    })
+                    .collect();
+            assert_eq!(
+                leftover_tmps.len(),
+                0,
+                "[explicit={explicit}] leftover temp/quarantine files: {leftover_tmps:?}"
+            );
+            if !strict_overlap {
+                continue;
+            }
+            if explicit {
+                let rep =
+                    undo.expect("explicit restore after concurrent delete");
+                assert_eq!(rep.preserved_copies.len(), 0);
+                assert_eq!(
+                    fs::read(&path).expect("restored 8MiB").len(),
+                    8 * 1024 * 1024
+                );
+                assert_eq!(
+                    cas.quota_snapshot().expect("q0").used_rollback_bytes,
+                    0
+                );
+            } else {
+                let err = undo.expect_err(
+                    "ordinary fail-closed undo must reject concurrent delete",
+                );
+                assert!(
+                    matches!(
+                        err,
+                        RollbackError::TargetModifiedExternally {
+                            ref observed,
+                            ..
+                        } if observed == "<absent>"
+                    ),
+                    "expected TargetModifiedExternally(<absent>), got {err:?}"
+                );
+                assert!(
+                    !flowy_core::fs::exists(&path).expect("exists"),
+                    "ordinary fail-closed undo must not resurrect deleted file"
+                );
+                assert_eq!(
+                    store.list_mutation_wal(&tid).expect("wal")[0].intent_state,
+                    WalIntentState::Prepared
+                );
+                assert_eq!(
+                    cas.quota_snapshot().expect("q kept").used_rollback_bytes,
+                    8 * 1024 * 1024
+                );
+            }
+            strict_overlap_verified = true;
+            break;
+        }
+        assert!(
+            strict_overlap_verified,
+            "[explicit={explicit}] failed to observe strict Phase-2 delete overlap across 5 attempts"
+        );
+    }
+
+    // 2. Brand-new file deletion (`before_sha256 == None`) quarantine path:
+    //    covers read-only attribute preservation on fail-closed reject, DB reopen
+    //    resume, explicit conflict-preserving backup, and clean trusted deletion.
+    let ws = ScratchWorkspace::new("p0-delete-quarantine-ro");
+    let (store, cas, exec) = ws.open_stack("delete-quarantine");
+    let new_file = ws.path("brand_new_ro.txt");
+    let tid = TaskId::new("task-new-file-quarantine").expect("tid");
+    let entry = exec
+        .record_prepared_mutation(&tid, &new_file, None)
+        .expect("prep new");
+    fs::write(&new_file, b"tool-new").expect("tool write");
+    exec.record_prepared_written_digest(
+        &tid,
+        entry.wal_seq,
+        ContentDigest::from_bytes(b"tool-new"),
+    )
+    .expect("record trusted new digest");
+    fs::write(&new_file, b"human-new-ro").expect("human overwrite");
+    let mut perms = flowy_core::fs::symlink_metadata(&new_file)
+        .expect("meta")
+        .permissions();
+    perms.set_readonly(true);
+    flowy_core::fs::set_permissions(&new_file, perms).expect("set readonly");
+
+    let p1 = exec.plan_rollback(&tid, WalSeq::ZERO).expect("plan 1");
+    let err = exec
+        .execute_plan(&p1.plan_id)
+        .expect_err("ordinary delete must reject edited new file");
+    assert!(
+        matches!(err, RollbackError::TargetModifiedExternally { .. }),
+        "expected TargetModifiedExternally, got {err:?}"
+    );
+    assert_eq!(fs::read(&new_file).expect("kept"), b"human-new-ro");
+    assert!(
+        flowy_core::fs::symlink_metadata(&new_file)
+            .expect("meta after reject")
+            .permissions()
+            .readonly(),
+        "read-only attribute must survive quarantine restore on fail-closed reject"
+    );
+
+    // Reopen across restart: resume_incomplete_plans_report must stay fail-closed.
+    let p_reopen = exec.plan_rollback(&tid, WalSeq::ZERO).expect("plan reopen");
+    drop((exec, cas, store));
+    let (store2, cas2, exec2) = ws.open_stack("delete-quarantine-2");
+    let resume = exec2
+        .resume_incomplete_plans_report()
+        .expect("resume report");
+    assert_eq!(resume.completed.len(), 0);
+    assert_eq!(resume.failed_task_ids, vec![tid.clone()]);
+    assert_eq!(
+        exec2
+            .get_plan(&p_reopen.plan_id)
+            .expect("get plan")
+            .expect("plan")
+            .state,
+        RollbackPlanState::Failed
+    );
+    assert_eq!(
+        fs::read(&new_file).expect("kept after reopen"),
+        b"human-new-ro"
+    );
+
+    // Explicit conflict-preserving undo promotes human-new-ro to conflict copy & deletes target.
+    let p_pres = exec2.plan_rollback(&tid, WalSeq::ZERO).expect("plan pres");
+    let rep = exec2
+        .execute_plan_preserving_conflicts(&p_pres.plan_id)
+        .expect("explicit conflict-preserving delete");
+    assert_eq!(rep.preserved_copies.len(), 1);
+    assert_eq!(
+        fs::read(&rep.preserved_copies[0].copy_path).expect("copy bytes"),
+        b"human-new-ro"
+    );
+    assert!(
+        flowy_core::fs::symlink_metadata(&rep.preserved_copies[0].copy_path)
+            .expect("copy meta")
+            .permissions()
+            .readonly(),
+        "promoted conflict copy must preserve read-only attribute"
+    );
+    assert!(!flowy_core::fs::exists(&new_file).expect("target removed"));
+    assert_eq!(
+        store2.list_mutation_wal(&tid).expect("wal")[0].intent_state,
+        WalIntentState::RolledBack
+    );
+    assert_eq!(cas2.quota_snapshot().expect("q0").used_rollback_bytes, 0);
+
+    // Clean trusted new-file deletion removes target with 0 copies and 0 leftover temps.
+    let clean_file = ws.path("brand_new_clean.txt");
+    let tid_clean = TaskId::new("task-new-file-clean").expect("tid clean");
+    let e_clean = exec2
+        .record_prepared_mutation(&tid_clean, &clean_file, None)
+        .expect("prep clean");
+    fs::write(&clean_file, b"tool-clean").expect("write clean");
+    exec2
+        .record_prepared_written_digest(
+            &tid_clean,
+            e_clean.wal_seq,
+            ContentDigest::from_bytes(b"tool-clean"),
+        )
+        .expect("record clean");
+    let p_clean = exec2
+        .plan_rollback(&tid_clean, WalSeq::ZERO)
+        .expect("plan clean");
+    let rep_clean = exec2
+        .execute_plan(&p_clean.plan_id)
+        .expect("clean trusted delete");
+    assert_eq!(rep_clean.preserved_copies.len(), 0);
+    assert!(!flowy_core::fs::exists(&clean_file).expect("clean removed"));
+    let leftover_tmps: Vec<_> =
+        flowy_core::fs::read_dir(clean_file.parent().expect("dir"))
+            .expect("read dir")
+            .flatten()
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.starts_with(".flw.rb.") || name.starts_with(".flw.q.")
+            })
+            .collect();
+    assert_eq!(
+        leftover_tmps.len(),
+        0,
+        "leftover temp/quarantine files: {leftover_tmps:?}"
+    );
+}
+
+#[expect(clippy::expect_used, reason = "integration test helper")]
+fn find_ws_paths_containing(
+    ws: &ScratchWorkspace,
+    needle: &str,
+) -> Vec<PathBuf> {
+    flowy_core::fs::read_dir(&ws.0)
+        .expect("read ws dir")
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().contains(needle))
+        .map(|entry| entry.path())
+        .collect()
+}
+
+fn wait_for_quarantine_file(ws: &ScratchWorkspace) -> Option<PathBuf> {
+    let start = std::time::Instant::now();
+    while start.elapsed().as_secs() < 12 {
+        if let Some(q) =
+            find_ws_paths_containing(ws, ".flw.q.").into_iter().next()
+        {
+            return Some(q);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    None
+}
+
+#[test]
+#[ignore = "spawned explicitly by real_subprocess_crash_after_quarantine_detach_recovers_all_modes_and_concurrent_recreate"]
+fn crash_after_detach_subprocess_entry() {
+    let ws_dir: PathBuf = std::env::var_os("FLOWY_CRASH_R2_WS")
+        .expect("FLOWY_CRASH_R2_WS")
+        .into();
+    let plan_id =
+        std::env::var("FLOWY_CRASH_R2_PLAN").expect("FLOWY_CRASH_R2_PLAN");
+    let mode =
+        std::env::var("FLOWY_CRASH_R2_MODE").expect("FLOWY_CRASH_R2_MODE");
+    let ws = std::mem::ManuallyDrop::new(ScratchWorkspace(ws_dir));
+    let (_, _, exec) = ws.open_stack("crash-child");
+    let _res = if mode == "ordinary" {
+        exec.execute_plan(&plan_id)
+    } else {
+        exec.execute_plan_preserving_conflicts(&plan_id)
+    };
+}
+
+#[test]
+fn real_subprocess_crash_after_quarantine_detach_recovers_all_modes_and_concurrent_recreate()
+ {
+    // Codex Required A + Exploit #1 regression: real subprocess killed
+    // immediately after `.flw.q.*` quarantine detach across all 8
+    // `(existing, explicit, recreate_while_dead)` combinations.
+    let cases = [
+        (true, true, false),
+        (false, true, false),
+        (true, false, false),
+        (false, false, false),
+        (true, true, true),
+        (false, true, true),
+        (true, false, true),
+        (false, false, true),
+    ];
+    for (existing, explicit, recreate_while_dead) in cases {
+        let mut verified = false;
+        for attempt in 0..3 {
+            let ws = ScratchWorkspace::new(&format!(
+                "r2-crash-{existing}-{explicit}-{recreate_while_dead}-{attempt}"
+            ));
+            let path = ws.path("mydoc");
+            if existing {
+                fs::write(&path, b"original bytes").expect("seed base");
+            }
+            let tid = TaskId::new("tid-r2-crash").expect("tid");
+            let payload_byte = if explicit { b'U' } else { b'T' };
+            let payload = vec![payload_byte; 16 * 1024 * 1024];
+            let plan_id = {
+                let (_, _, exec) = ws.open_stack("r2-seed");
+                let entry = exec
+                    .record_prepared_mutation(&tid, &path, None)
+                    .expect("prep");
+                if explicit {
+                    fs::write(&path, b"partial write").expect("partial");
+                    assert!(
+                        exec.abort_prepared_mutation(&tid, entry.wal_seq)
+                            .is_err()
+                    );
+                }
+                fs::write(&path, &payload).expect("write 16MiB");
+                if !explicit {
+                    exec.commit_mutation(
+                        &tid,
+                        entry.wal_seq,
+                        ContentDigest::from_bytes(&payload),
+                    )
+                    .expect("commit");
+                }
+                exec.plan_rollback(&tid, WalSeq::ZERO)
+                    .expect("plan")
+                    .plan_id
+            };
+
+            let mut child = std::process::Command::new(
+                std::env::current_exe().expect("current_exe"),
+            )
+            .args([
+                "--ignored",
+                "--exact",
+                "crash_after_detach_subprocess_entry",
+                "--nocapture",
+            ])
+            .env("FLOWY_CRASH_R2_WS", &ws.0)
+            .env("FLOWY_CRASH_R2_PLAN", &plan_id)
+            .env(
+                "FLOWY_CRASH_R2_MODE",
+                if explicit { "copy" } else { "ordinary" },
+            )
+            .spawn()
+            .expect("spawn child");
+
+            let Some(q) = wait_for_quarantine_file(&ws) else {
+                let _ = child.kill();
+                let _ = child.wait();
+                continue;
+            };
+            let _ = child.kill();
+            let exit = child.wait().expect("wait child");
+            if exit.success()
+                || !flowy_core::fs::is_file(&q)
+                || flowy_core::fs::exists(&path).expect("exists")
+            {
+                continue;
+            }
+
+            if recreate_while_dead {
+                fs::write(&path, b"external new file").expect("recreate");
+            }
+
+            let (store, cas, exec) = ws.open_stack("r2-reopen");
+            let pre =
+                exec.get_plan(&plan_id).expect("get pre").expect("pre plan");
+            assert_eq!(pre.state, RollbackPlanState::InProgress);
+
+            let first =
+                exec.resume_incomplete_plans_report().expect("first resume");
+            let post = exec
+                .get_plan(&plan_id)
+                .expect("get post")
+                .expect("post plan");
+            let wal = store.list_mutation_wal(&tid).expect("wal");
+            let copies = find_ws_paths_containing(&ws, ".flowy-conflict.");
+            let q_left = find_ws_paths_containing(&ws, ".flw.q.").len();
+            let rb_left = find_ws_paths_containing(&ws, ".flw.rb.").len();
+            let cs_left = find_ws_paths_containing(&ws, ".flw.cs.").len();
+
+            assert_eq!(q_left, 0, "quarantine file must be cleaned up");
+            assert_eq!(rb_left, 0, "restore tmp must be cleaned up");
+            assert_eq!(cs_left, 0, "conflict staging tmp must be cleaned up");
+
+            if recreate_while_dead {
+                assert_eq!(first.completed.len(), 0);
+                assert_eq!(first.failed_task_ids, vec![tid]);
+                assert_eq!(post.state, RollbackPlanState::Failed);
+                assert_ne!(wal[0].intent_state, WalIntentState::RolledBack);
+                assert_eq!(
+                    fs::read(&path).expect("recreated file kept"),
+                    b"external new file"
+                );
+                if explicit {
+                    assert_eq!(
+                        copies.len(),
+                        1,
+                        "conflict copy must be preserved"
+                    );
+                    assert_eq!(
+                        fs::read(&copies[0]).expect("copy bytes"),
+                        payload
+                    );
+                } else {
+                    assert_eq!(
+                        copies.len(),
+                        0,
+                        "clean-match recreate must not leave spurious conflict copy"
+                    );
+                }
+            } else {
+                assert_eq!(first.completed.len(), 1);
+                assert_eq!(first.failed_task_ids.len(), 0);
+                assert_eq!(post.state, RollbackPlanState::Completed);
+                assert_eq!(wal[0].intent_state, WalIntentState::RolledBack);
+                assert_eq!(
+                    cas.quota_snapshot().expect("q0").used_rollback_bytes,
+                    0
+                );
+                if existing {
+                    assert_eq!(
+                        fs::read(&path).expect("target restored"),
+                        b"original bytes"
+                    );
+                } else {
+                    assert!(!flowy_core::fs::exists(&path).expect("absent"));
+                }
+                if explicit {
+                    assert_eq!(copies.len(), 1);
+                    assert_eq!(
+                        first.completed[0].preserved_copies.len(),
+                        1,
+                        "resume report must expose preserved conflict copy"
+                    );
+                    assert_eq!(
+                        fs::read(&copies[0]).expect("copy 16MiB"),
+                        payload
+                    );
+                } else {
+                    assert_eq!(copies.len(), 0);
+                }
+            }
+
+            let second = exec
+                .resume_incomplete_plans_report()
+                .expect("second resume");
+            assert_eq!(second.completed.len(), 0);
+            assert_eq!(second.failed_task_ids.len(), 0);
+            verified = true;
+            break;
+        }
+        assert!(
+            verified,
+            "failed to capture real post-detach crash for existing={existing} explicit={explicit} recreate={recreate_while_dead}"
+        );
+    }
+}
+
+#[test]
+fn conflict_copy_is_independent_snapshot_across_hard_link_peer_edits_and_reopen()
+ {
+    // Codex Required C regression: mutating another hard link to the original
+    // file (and reopening DB) MUST NEVER mutate or invalidate the conflict copy!
+    for existing in [true, false] {
+        let ws = ScratchWorkspace::new(&format!(
+            "r2-backup-indep-{}",
+            if existing { "existing" } else { "new" }
+        ));
+        let (store, cas, exec) = ws.open_stack("indep-1");
+        let path = ws.path("mydoc");
+        let peer = ws.path("other-name");
+        let tid = TaskId::new("tid-r2-link").expect("tid");
+        if existing {
+            fs::write(&path, b"original").expect("seed");
+        }
+        exec.record_prepared_mutation(&tid, &path, None)
+            .expect("prep");
+        fs::write(&path, b"my edits").expect("edit");
+        flowy_core::fs::hard_link(&path, &peer).expect("create peer hard link");
+        let plan = exec.plan_rollback(&tid, WalSeq::ZERO).expect("plan");
+        let result = exec
+            .execute_plan_preserving_conflicts(&plan.plan_id)
+            .expect("explicit undo");
+        assert_eq!(result.preserved_copies.len(), 1);
+        let copy = result.preserved_copies[0].clone();
+        assert_eq!(fs::read(&copy.copy_path).expect("copy"), b"my edits");
+        assert_eq!(
+            ContentDigest::from_bytes(b"my edits"),
+            copy.observed_sha256
+        );
+
+        // Mutate the peer hard link and reopen RuntimeStore.
+        fs::write(&peer, b"changed peer").expect("mutate peer");
+        drop((exec, cas, store));
+        let (_store2, cas2, _exec2) = ws.open_stack("indep-2");
+        let copy_after =
+            fs::read(&copy.copy_path).expect("copy after peer edit");
+        assert_eq!(
+            copy_after, b"my edits",
+            "conflict copy must remain an independent snapshot when peer hard link is modified"
+        );
+        assert_eq!(
+            ContentDigest::from_bytes(&copy_after),
+            copy.observed_sha256
+        );
+        assert_eq!(cas2.quota_snapshot().expect("q0").used_rollback_bytes, 0);
+        assert_eq!(find_ws_paths_containing(&ws, ".flw.").len(), 0);
+    }
+
+    // Active write handle protection on Windows (`SHARE_READ | SHARE_DELETE`).
+    #[cfg(windows)]
+    for existing in [true, false] {
+        let ws = ScratchWorkspace::new(&format!(
+            "r2-active-writer-{}",
+            if existing { "existing" } else { "new" }
+        ));
+        let (store, _, exec) = ws.open_stack("writer");
+        let path = ws.path("mydoc");
+        if existing {
+            fs::write(&path, b"pre").expect("seed");
+        }
+        let tid = TaskId::new("tid-r2-writer").expect("tid");
+        let w = exec
+            .record_prepared_mutation(&tid, &path, None)
+            .expect("prep");
+        fs::write(&path, b"tool").expect("tool");
+        exec.commit_mutation(
+            &tid,
+            w.wal_seq,
+            ContentDigest::from_bytes(b"tool"),
+        )
+        .expect("commit");
+        let plan = exec.plan_rollback(&tid, WalSeq::ZERO).expect("plan");
+        let mut writer = OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open active writer");
+        assert!(
+            exec.execute_plan(&plan.plan_id).is_err(),
+            "active write handle must fail closed"
+        );
+        writer.write_all(b" new save").expect("writer continues");
+        writer.sync_all().expect("sync writer");
+        drop(writer);
+        assert_eq!(fs::read(&path).expect("kept"), b"tool new save");
+        assert_eq!(
+            store.list_mutation_wal(&tid).expect("wal")[0].intent_state,
+            WalIntentState::Committed
+        );
+        assert_eq!(find_ws_paths_containing(&ws, ".flw.q.").len(), 0);
     }
 }

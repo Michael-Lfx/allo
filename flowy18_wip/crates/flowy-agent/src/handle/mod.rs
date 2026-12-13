@@ -1677,6 +1677,39 @@ impl AgentHandle {
         task_id: &str,
         target_wal_seq: u64,
     ) -> Result<flowy_agent_store::RollbackReport, String> {
+        self.undo_verified_mutation_inner(
+            session_id,
+            task_id,
+            target_wal_seq,
+            false,
+        )
+    }
+
+    /// Host/user-only explicit conflict-preserving rollback.
+    ///
+    /// Saves a non-destructive sibling backup copy of any externally modified
+    /// or unverified `Prepared` file before restoring its pre-image.
+    pub fn undo_verified_mutation_preserving_conflicts(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        target_wal_seq: u64,
+    ) -> Result<flowy_agent_store::RollbackReport, String> {
+        self.undo_verified_mutation_inner(
+            session_id,
+            task_id,
+            target_wal_seq,
+            true,
+        )
+    }
+
+    fn undo_verified_mutation_inner(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        target_wal_seq: u64,
+        preserve_conflicts: bool,
+    ) -> Result<flowy_agent_store::RollbackReport, String> {
         let session_id = session_id.trim();
         let candidate_sessions =
             self.owned_session_scope(session_id).ok_or_else(|| {
@@ -1738,12 +1771,21 @@ impl AgentHandle {
                     workspace_root.display()
                 )
             })?;
-        let result = work::execute_verified_rollback(
-            Arc::clone(&rt_store),
-            &workspace_root,
-            task_id,
-            target_wal_seq,
-        );
+        let result = if preserve_conflicts {
+            work::execute_verified_rollback_preserving_conflicts(
+                Arc::clone(&rt_store),
+                &workspace_root,
+                task_id,
+                target_wal_seq,
+            )
+        } else {
+            work::execute_verified_rollback(
+                Arc::clone(&rt_store),
+                &workspace_root,
+                task_id,
+                target_wal_seq,
+            )
+        };
         // Reconcile persisted verification freshness even when a multi-step
         // rollback fails closed mid-plan after rolling back earlier WAL steps.
         if let Ok(verify_recs) = rt_store.list_verify_reports_for_task(&tid) {

@@ -1,15 +1,16 @@
 //! Crash-resumable 5-step rollback executor backed by `rollback_plans` and `mutation_wal`.
 //!
 //! Host-only undo surface invoked exclusively by explicit user commands; never
-//! registered as a model-callable tool. Steps: (1) plan WAL -> (2) verify target
-//! current `sha256` -> (3) stage immutable CAS to same-dir `.tmp` -> (4) `fsync`,
-//! close handle, atomic `rename` -> (5) mark `rolled_back` & advance plan.
+//! registered as a model-callable tool. Steps: (1) plan WAL -> (2) fast-check,
+//! hard-link capability probe & stage immutable CAS to same-dir `.flw.rb.*` ->
+//! (3) persist durable rollback journal & atomically detach target via same-dir
+//! quarantine `rename` -> (4) verify quarantined bytes and commit via
+//! non-clobbering `hard_link` (or create independent conflict snapshot on
+//! mismatch) -> (5) mark `rolled_back`, advance plan & remove journal.
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-use flowy_core::fs;
 use flowy_core::persistence::ensure_no_symlink_components;
 use rusqlite::{Connection, OptionalExtension, Params, params};
 use thiserror::Error;
@@ -21,15 +22,12 @@ use crate::cas_blob_io::{
 };
 use crate::cas_store::CasStore;
 use crate::ids::{ContentDigest, TaskId, VolumeFileId, WalSeq};
-#[cfg(unix)]
-use crate::local_file_io::sync_dir_if_unix;
 use crate::local_file_io::{
-    copy_stream_with_sha256, create_private_tmp_file, current_epoch_ms,
-    ensure_no_reparse_ancestors, from_db_u64, is_unsafe_link_metadata,
-    open_regular_reader, probe_symlink_metadata, remove_readonly_file,
-    sql_exec, stream_hash_regular_file, to_db_u64,
-    validate_absolute_lexical_path,
+    current_epoch_ms, ensure_no_reparse_ancestors, from_db_u64,
+    is_unsafe_link_metadata, probe_symlink_metadata, sql_exec,
+    stream_hash_regular_file, to_db_u64, validate_absolute_lexical_path,
 };
+use crate::rollback_quarantine;
 use crate::sqlite_runtime::{
     MutationWalEntry, QuotaReservationKind, RuntimeStore, WalIntentState as W,
 };
@@ -39,7 +37,6 @@ use RollbackError as E;
 use RollbackPlanState as S;
 use RollbackStepOutcome as O;
 
-static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 type RbRes<T> = Result<T, RollbackError>;
 type Digest = ContentDigest;
 type Plan = RollbackPlanRecord;
@@ -102,6 +99,36 @@ pub struct RollbackPlanRecord {
     pub updated_at_ms: i64,
 }
 
+/// Non-destructive backup copy created before an explicit conflict-preserving
+/// rollback overwrites or removes an externally edited or unverified target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreservedConflictCopy {
+    pub wal_seq: WalSeq,
+    pub target_path: PathBuf,
+    pub copy_path: PathBuf,
+    pub observed_sha256: ContentDigest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConflictMode {
+    FailClosed,
+    PreserveCurrentCopy,
+}
+
+pub(crate) struct StepApplyOutcome {
+    pub(crate) disk_mutated: bool,
+    pub(crate) preserved_copy: Option<PreservedConflictCopy>,
+}
+
+impl StepApplyOutcome {
+    pub(crate) const fn no_op() -> Self {
+        Self {
+            disk_mutated: false,
+            preserved_copy: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RollbackStepOutcome {
     Stepped {
@@ -109,6 +136,7 @@ pub enum RollbackStepOutcome {
         wal_seq: WalSeq,
         target_path: PathBuf,
         disk_mutated: bool,
+        preserved_copy: Option<PreservedConflictCopy>,
     },
     AlreadyCompleted(RollbackPlanRecord),
 }
@@ -118,6 +146,7 @@ pub struct RollbackReport {
     pub plan: RollbackPlanRecord,
     pub steps_executed: usize,
     pub files_mutated: usize,
+    pub preserved_copies: Vec<PreservedConflictCopy>,
 }
 
 /// Summary of resuming incomplete rollback plans for a workspace.
@@ -155,6 +184,15 @@ pub enum RollbackError {
     TargetModifiedExternally {
         path: PathBuf,
         expected: String,
+        observed: String,
+    },
+    #[error(
+        "prepared WAL entry ({task_id}, seq {wal_seq}) for '{path}' has no verified post-write digest (observed {observed}); refusing to overwrite or delete without conflict-preserving recovery"
+    )]
+    PreparedContentUnverified {
+        task_id: String,
+        wal_seq: u64,
+        path: PathBuf,
         observed: String,
     },
     #[error("missing WAL entry for {0} seq {1}")]
@@ -221,6 +259,16 @@ impl RollbackExecutor {
                     active_id,
                 ));
             }
+            let pre_entries = self.store().list_mutation_wal(tid)?;
+            if let Some(jseq) =
+                rollback_quarantine::find_live_step_journal_for_seqs(
+                    self.cas.cas_root_path(),
+                    tid,
+                    unsettled_wal_seqs(&pre_entries),
+                )?
+            {
+                return Err(live_step_journal_err(tid, jseq, None));
+            }
             if exists_before_lock {
                 let mut active_plan_hit: Option<String> = None;
                 let res = self.cas.commit_file_backup_with_tx(
@@ -240,6 +288,28 @@ impl RollbackExecutor {
                                 task_id: tid.as_str().to_owned(),
                                 expected_next: 0,
                                 got: 0,
+                            });
+                        }
+                        let unsettled =
+                            list_unsettled_wal_seqs_in_tx(&tx.tx, tid)?;
+                        if let Some(jseq) =
+                            rollback_quarantine::find_live_step_journal_for_seqs(
+                                self.cas.cas_root_path(),
+                                tid,
+                                unsettled,
+                            )
+                            .map_err(|err| StoreError::CasIntegrityFailed {
+                                digest: rec.digest.to_hex(),
+                                reason: err.to_string(),
+                            })?
+                        {
+                            return Err(StoreError::CasIntegrityFailed {
+                                digest: rec.digest.to_hex(),
+                                reason: format!(
+                                    "pending rollback quarantine journal exists for ({}, seq {}); resume rollback recovery first",
+                                    tid.as_str(),
+                                    jseq.as_u64()
+                                ),
                             });
                         }
                         let latest = tx.latest_wal_seq(tid)?;
@@ -294,6 +364,22 @@ impl RollbackExecutor {
                         ex,
                     )));
                 }
+                let unsettled = list_unsettled_wal_seqs_in_tx(&tx.tx, tid)?;
+                if let Some(jseq) =
+                    rollback_quarantine::find_live_step_journal_for_seqs(
+                        self.cas.cas_root_path(),
+                        tid,
+                        unsettled,
+                    )
+                    .map_err(|err| {
+                        StoreError::CasIntegrityFailed {
+                            digest: "none".to_owned(),
+                            reason: err.to_string(),
+                        }
+                    })?
+                {
+                    return Ok(Err(live_step_journal_err(tid, jseq, None)));
+                }
                 let latest = tx.latest_wal_seq(tid)?;
                 let entry = MutationWalEntry {
                     task_id: tid.clone(),
@@ -324,8 +410,35 @@ impl RollbackExecutor {
         seq: WalSeq,
         after: Digest,
     ) -> RbRes<()> {
+        self.update_prepared_wal_after_digest(tid, seq, after, W::Committed)
+    }
+
+    /// Persists a writer-verified post-write `after_sha256` on a `Prepared` WAL
+    /// row without marking it `Committed`.
+    ///
+    /// Must ONLY be called by a writer holding the exact bytes it wrote when a
+    /// post-write step fails before commit; never called from abort or undo to
+    /// promote arbitrary on-disk bytes into trusted evidence.
+    pub fn record_prepared_written_digest(
+        &self,
+        tid: &TaskId,
+        seq: WalSeq,
+        after: Digest,
+    ) -> RbRes<()> {
+        self.update_prepared_wal_after_digest(tid, seq, after, W::Prepared)
+    }
+
+    fn update_prepared_wal_after_digest(
+        &self,
+        tid: &TaskId,
+        seq: WalSeq,
+        after: Digest,
+        next_state: W,
+    ) -> RbRes<()> {
         let _io_guard = self.store().lock_cas_io()?;
-        let Some(entry) = self.load_wal_entry(tid, seq)? else {
+        let entries = self.store().list_mutation_wal(tid)?;
+        let Some(entry) = entries.iter().find(|item| item.wal_seq == seq)
+        else {
             return Err(E::MutationNotPrepared(
                 tid.as_str().into(),
                 seq.as_u64(),
@@ -337,9 +450,27 @@ impl RollbackExecutor {
                 seq.as_u64(),
             ));
         }
-        self.verify_wal_entry_owned(&entry)?;
+        if next_state == W::Prepared
+            && entry.after_sha256.is_some_and(|existing| existing != after)
+        {
+            return Err(E::MutationNotPrepared(
+                tid.as_str().into(),
+                seq.as_u64(),
+            ));
+        }
+        self.verify_wal_entry_owned(entry)?;
+        if let Some(jseq) =
+            rollback_quarantine::find_live_step_journal_for_seqs(
+                self.cas.cas_root_path(),
+                tid,
+                unsettled_wal_seqs(&entries),
+            )?
+        {
+            return Err(live_step_journal_err(tid, jseq, entry.before_sha256));
+        }
         let (hex, seq_db) = (after.to_hex(), to_db_u64(seq.as_u64()));
-        let (done, prep) = (W::Committed.as_db_str(), W::Prepared.as_db_str());
+        let (target_state, prep) =
+            (next_state.as_db_str(), W::Prepared.as_db_str());
         let expected_before_hex = entry.before_sha256.map(|d| d.to_hex());
         let updated = self.store().with_short_write_tx(|tx| {
             let active: Option<String> = tx
@@ -359,7 +490,7 @@ impl RollbackExecutor {
             let rows = sql_exec(
                 &tx.tx,
                 SQL_WAL,
-                params![done, &hex, tid.as_str(), seq_db, prep],
+                params![target_state, &hex, tid.as_str(), seq_db, prep],
             )?;
             Ok(Ok(rows))
         })??;
@@ -384,7 +515,9 @@ impl RollbackExecutor {
         seq: WalSeq,
     ) -> RbRes<()> {
         let _io_guard = self.store().lock_cas_io()?;
-        let Some(entry) = self.load_wal_entry(tid, seq)? else {
+        let entries = self.store().list_mutation_wal(tid)?;
+        let Some(entry) = entries.iter().find(|item| item.wal_seq == seq)
+        else {
             return Err(E::MutationNotPrepared(
                 tid.as_str().into(),
                 seq.as_u64(),
@@ -396,10 +529,19 @@ impl RollbackExecutor {
                 seq.as_u64(),
             ));
         }
-        self.verify_wal_entry_owned(&entry)?;
+        self.verify_wal_entry_owned(entry)?;
+        if let Some(jseq) =
+            rollback_quarantine::find_live_step_journal_for_seqs(
+                self.cas.cas_root_path(),
+                tid,
+                unsettled_wal_seqs(&entries),
+            )?
+        {
+            return Err(live_step_journal_err(tid, jseq, entry.before_sha256));
+        }
 
         let target = PathBuf::from(&entry.target_path);
-        verify_target_unmutated_for_abort(&entry, &target)?;
+        verify_target_unmutated_for_abort(entry, &target)?;
 
         let seq_db = to_db_u64(seq.as_u64());
         let (failed, prep) = (W::Failed.as_db_str(), W::Prepared.as_db_str());
@@ -579,6 +721,29 @@ impl RollbackExecutor {
     /// marks `rolled_back`, consumes the v4 pin voucher, and advances the plan
     /// cursor in Step 5 before vacating any released local CAS blob on disk.
     pub fn execute_next_step(&self, plan_id: &str) -> RbRes<O> {
+        self.execute_next_step_with_mode(plan_id, ConflictMode::FailClosed)
+    }
+
+    /// Executes one rollback step in explicit conflict-preserving recovery mode.
+    ///
+    /// When a target file has unverified `Prepared` content or an external
+    /// modification, durably saves a non-overwriting sibling backup copy before
+    /// restoring the pre-image (or removing a created file).
+    pub fn execute_next_step_preserving_conflicts(
+        &self,
+        plan_id: &str,
+    ) -> RbRes<O> {
+        self.execute_next_step_with_mode(
+            plan_id,
+            ConflictMode::PreserveCurrentCopy,
+        )
+    }
+
+    fn execute_next_step_with_mode(
+        &self,
+        plan_id: &str,
+        conflict_mode: ConflictMode,
+    ) -> RbRes<O> {
         let _io_guard = self.store().lock_cas_io()?;
         let pre_plan = self
             .get_plan(plan_id)?
@@ -639,8 +804,14 @@ impl RollbackExecutor {
             return Err(err);
         };
         let target_path = PathBuf::from(&entry.target_path);
-        let disk_mutated = match self.apply_wal_step(&entry, &target_path) {
-            Ok(m) => m,
+        let apply_outcome = match rollback_quarantine::apply_wal_step(
+            &self.cas,
+            &entry,
+            &plan.plan_id,
+            &target_path,
+            conflict_mode,
+        ) {
+            Ok(outcome) => outcome,
             Err(err) => {
                 let _ = self.mark_failed(&mut plan, step_seq, &err.to_string());
                 return Err(err);
@@ -703,9 +874,12 @@ impl RollbackExecutor {
                         );
                         return Err(err);
                     }
-                    if let Err(err) = self.apply_wal_step(
+                    if let Err(err) = rollback_quarantine::apply_wal_step(
+                        &self.cas,
                         tail_entry,
+                        &plan.plan_id,
                         Path::new(&tail_entry.target_path),
+                        conflict_mode,
                     ) {
                         let _ = self.mark_failed(
                             &mut plan,
@@ -817,23 +991,56 @@ impl RollbackExecutor {
         if let Some(hex) = vacate_hex {
             self.cas.vacate_and_remove_local_blob(&hex);
         }
+        rollback_quarantine::remove_step_journal(
+            self.cas.cas_root_path(),
+            &entry.task_id,
+            entry.wal_seq,
+        );
         Ok(O::Stepped {
             plan: next_plan,
             wal_seq: entry.wal_seq,
             target_path,
-            disk_mutated,
+            disk_mutated: apply_outcome.disk_mutated,
+            preserved_copy: apply_outcome.preserved_copy,
         })
     }
 
     pub fn execute_plan(&self, plan_id: &str) -> RbRes<RollbackReport> {
+        self.execute_plan_with_mode(plan_id, ConflictMode::FailClosed)
+    }
+
+    /// Runs `plan_id` to completion in explicit conflict-preserving mode,
+    /// saving a durable sibling backup copy of any externally edited or
+    /// unverified `Prepared` file before restoring its pre-image.
+    pub fn execute_plan_preserving_conflicts(
+        &self,
+        plan_id: &str,
+    ) -> RbRes<RollbackReport> {
+        self.execute_plan_with_mode(plan_id, ConflictMode::PreserveCurrentCopy)
+    }
+
+    fn execute_plan_with_mode(
+        &self,
+        plan_id: &str,
+        conflict_mode: ConflictMode,
+    ) -> RbRes<RollbackReport> {
         let (mut steps_executed, mut files_mutated) = (0_usize, 0_usize);
+        let mut preserved_copies = Vec::new();
         loop {
-            let plan = match self.execute_next_step(plan_id)? {
+            let plan = match self
+                .execute_next_step_with_mode(plan_id, conflict_mode)?
+            {
                 O::Stepped {
-                    plan, disk_mutated, ..
+                    plan,
+                    disk_mutated,
+                    preserved_copy,
+                    ..
                 } => {
                     steps_executed += 1;
                     files_mutated += usize::from(disk_mutated);
+                    if let Some(copy) = preserved_copy {
+                        preserved_copies.push(copy);
+                    }
                     if plan.state != S::Completed {
                         continue;
                     }
@@ -845,6 +1052,7 @@ impl RollbackExecutor {
                 plan,
                 steps_executed,
                 files_mutated,
+                preserved_copies,
             });
         }
     }
@@ -920,6 +1128,12 @@ impl RollbackExecutor {
                 }
             }
         }
+        if let Ok(_io_guard) = self.store().lock_cas_io() {
+            rollback_quarantine::prune_completed_step_journals(
+                self.cas.cas_root_path(),
+                self.store(),
+            );
+        }
         Ok(outcome)
     }
 
@@ -980,18 +1194,6 @@ impl RollbackExecutor {
             ));
         }
         Ok(())
-    }
-
-    fn load_wal_entry(
-        &self,
-        tid: &TaskId,
-        seq: WalSeq,
-    ) -> RbRes<Option<MutationWalEntry>> {
-        Ok(self
-            .store()
-            .list_mutation_wal(tid)?
-            .into_iter()
-            .find(|item| item.wal_seq == seq))
     }
 
     fn lookup_voucher(
@@ -1347,100 +1549,6 @@ impl RollbackExecutor {
         })?
     }
 
-    fn apply_wal_step(
-        &self,
-        entry: &MutationWalEntry,
-        target: &Path,
-    ) -> RbRes<bool> {
-        validate_target_path(target)?;
-        let exp = entry.after_sha256;
-        let exists = probe_symlink_metadata(target)?.is_some();
-        let strict = match entry.intent_state {
-            W::RolledBack => return Ok(false),
-            W::Failed => {
-                if let Some(before) = entry.before_sha256 {
-                    let (obs, _) = stream_hash_regular_file(target)?;
-                    check_digest(target, true, Some(before), obs)?;
-                } else if exists {
-                    return Err(external_err(target, None, "<present>"));
-                }
-                return Ok(false);
-            }
-            W::Committed => true,
-            W::Prepared => false,
-        };
-        if exists {
-            let (obs, _) = stream_hash_regular_file(target)?;
-            if entry.before_sha256 == Some(obs) {
-                return Ok(false);
-            }
-            check_digest(target, strict, exp, obs)?;
-        } else if entry.before_sha256.is_none() {
-            return Ok(false);
-        } else if strict {
-            return Err(external_err(target, exp, "<absent>"));
-        }
-        if let Some(before) = entry.before_sha256 {
-            self.restore_from_cas_atomic(before, target)?;
-        } else {
-            remove_readonly_file(target)?;
-            #[cfg(unix)]
-            if let Some(p) =
-                target.parent().filter(|p| !p.as_os_str().is_empty())
-            {
-                sync_dir_if_unix(p)?;
-            }
-        }
-        Ok(true)
-    }
-
-    fn restore_from_cas_atomic(
-        &self,
-        digest: Digest,
-        target: &Path,
-    ) -> RbRes<()> {
-        let cas_path = self.cas.object_path(&digest);
-        let cas_ok = matches!(
-            probe_symlink_metadata(&cas_path)?,
-            Some(m) if !is_unsafe_link_metadata(&cas_path, &m) && m.is_file()
-        );
-        if !cas_ok {
-            return Err(E::MissingCasObject(digest));
-        }
-        ensure_no_symlink_components(&cas_path)?;
-        let parent = target.parent().filter(|p| !p.as_os_str().is_empty());
-        let Some(parent) = parent else {
-            return Err(E::UnsafeTargetPath(target.into(), "no parent".into()));
-        };
-        ensure_no_symlink_components(parent)?;
-        fs::create_dir_all(parent)?;
-
-        let (seq, pid) =
-            (TMP_SEQ.fetch_add(1, Ordering::Relaxed), std::process::id());
-        let tmp = target.with_file_name(format!(".flw.rb.{pid:x}.{seq:x}.tmp"));
-        let res = (|| -> RbRes<()> {
-            let mut r = open_regular_reader(&cas_path)?;
-            let mut w = create_private_tmp_file(&tmp)?;
-            let (obs, _) = copy_stream_with_sha256(&mut r, Some(&mut w))?;
-            drop(r);
-            if obs != digest {
-                drop(w);
-                return Err(E::CasIntegrityFailed(digest, obs));
-            }
-            w.sync_all()?;
-            drop(w);
-            validate_target_path(target)?;
-            fs::rename(&tmp, target)?;
-            #[cfg(unix)]
-            sync_dir_if_unix(parent)?;
-            Ok(())
-        })();
-        if res.is_err() {
-            let _ = remove_readonly_file(&tmp);
-        }
-        res
-    }
-
     fn mark_failed(
         &self,
         plan: &mut Plan,
@@ -1546,7 +1654,57 @@ fn save_conditional_plan_state(
     )
 }
 
-fn external_err(p: &Path, exp: Option<Digest>, obs: &str) -> RollbackError {
+fn unsettled_wal_seqs(
+    entries: &[MutationWalEntry],
+) -> impl Iterator<Item = WalSeq> + '_ {
+    entries
+        .iter()
+        .filter(|e| e.intent_state != W::RolledBack)
+        .map(|e| e.wal_seq)
+}
+
+fn list_unsettled_wal_seqs_in_tx(
+    conn: &Connection,
+    tid: &TaskId,
+) -> StoreResult<Vec<WalSeq>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT wal_seq FROM mutation_wal
+             WHERE task_id = ?1 AND intent_state != 'rolled_back'
+             ORDER BY wal_seq ASC",
+        )
+        .map_err(db_err)?;
+    let mut rows = stmt.query(params![tid.as_str()]).map_err(db_err)?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(db_err)? {
+        let raw: i64 = row.get(0).map_err(db_err)?;
+        out.push(WalSeq::new(from_db_u64(raw)));
+    }
+    Ok(out)
+}
+
+fn live_step_journal_err(
+    tid: &TaskId,
+    seq: WalSeq,
+    before_sha256: Option<Digest>,
+) -> RollbackError {
+    StoreError::CasIntegrityFailed {
+        digest: before_sha256
+            .map_or_else(|| "none".to_owned(), |d| d.to_hex()),
+        reason: format!(
+            "pending rollback quarantine journal exists for ({}, seq {}); resume rollback recovery first",
+            tid.as_str(),
+            seq.as_u64()
+        ),
+    }
+    .into()
+}
+
+pub(crate) fn external_err(
+    p: &Path,
+    exp: Option<Digest>,
+    obs: &str,
+) -> RollbackError {
     let expected = exp.map_or_else(|| "<absent>".into(), |d| d.to_hex());
     E::TargetModifiedExternally {
         path: p.to_path_buf(),
@@ -1555,7 +1713,7 @@ fn external_err(p: &Path, exp: Option<Digest>, obs: &str) -> RollbackError {
     }
 }
 
-fn check_digest(
+pub(crate) fn check_digest(
     p: &Path,
     strict: bool,
     exp: Option<Digest>,
@@ -1567,7 +1725,7 @@ fn check_digest(
     Ok(())
 }
 
-fn validate_target_path(path: &Path) -> RbRes<()> {
+pub(crate) fn validate_target_path(path: &Path) -> RbRes<()> {
     let bad = |msg: String| E::UnsafeTargetPath(path.to_path_buf(), msg);
     validate_absolute_lexical_path(path).map_err(bad)?;
     ensure_no_symlink_components(path).map_err(|e| bad(e.to_string()))?;

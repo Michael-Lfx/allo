@@ -68,8 +68,9 @@ pub use flowy_agent_core::{
     },
 };
 pub use flowy_agent_store::{
-    ActionReversibility, CheckOutcome, NamedCheckOutcome, ReportStaleReason,
-    RollbackReport, VerifyReportRecord,
+    ActionReversibility, CheckOutcome, NamedCheckOutcome,
+    PreservedConflictCopy, ReportStaleReason, RollbackReport,
+    VerifyReportRecord,
 };
 pub use flowy_skills::{InstallOrigin, InstalledSkill};
 pub use handle::{
