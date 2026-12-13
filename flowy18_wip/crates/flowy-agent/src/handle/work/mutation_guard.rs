@@ -588,22 +588,28 @@ pub(in crate::handle) fn resolve_report_artifact_path(
 pub(in crate::handle) type TaskWalEntries = (TaskId, Vec<MutationWalEntry>);
 
 /// Collects active rollback anchors for `task_id` from preloaded `mutation_wal`
-/// rows (only when at least one `Committed` WAL entry remains un-rolled-back).
+/// rows (including both `Committed` mutations and un-aborted `Prepared` rows
+/// preserved fail-closed when disk already mutated before a write error).
 pub(in crate::handle) fn collect_undo_targets_from_wal(
     task_id: &TaskId,
     entries: &[MutationWalEntry],
 ) -> Vec<VerifiedUndoTarget> {
-    let committed: Vec<&MutationWalEntry> = entries
+    let active: Vec<&MutationWalEntry> = entries
         .iter()
-        .filter(|e| e.intent_state == WalIntentState::Committed)
+        .filter(|e| {
+            matches!(
+                e.intent_state,
+                WalIntentState::Committed | WalIntentState::Prepared
+            )
+        })
         .collect();
-    let Some(first_committed) = committed.first() else {
+    let Some(first_active) = active.first() else {
         return Vec::new();
     };
-    let target_wal_seq = first_committed.wal_seq.as_u64().saturating_sub(1);
+    let target_wal_seq = first_active.wal_seq.as_u64().saturating_sub(1);
     let mut seen_paths: Vec<PathBuf> = Vec::new();
     let mut targets = Vec::new();
-    for entry in committed.into_iter().rev() {
+    for entry in active.into_iter().rev() {
         let path = PathBuf::from(&entry.target_path);
         if !seen_paths.contains(&path) {
             seen_paths.push(path.clone());
@@ -617,8 +623,8 @@ pub(in crate::handle) fn collect_undo_targets_from_wal(
     targets
 }
 
-/// Collects active rollback anchors for `task_id` (only when at least
-/// one `Committed` WAL entry remains un-rolled-back).
+/// Collects active rollback anchors for `task_id` (including both `Committed`
+/// mutations and un-aborted `Prepared` rows preserved fail-closed).
 pub(in crate::handle) fn collect_undo_targets_for_task(
     store: &RuntimeStore,
     task_id: &TaskId,
@@ -637,15 +643,20 @@ pub(in crate::handle) fn collect_latest_session_undo_targets_from_wals(
 ) -> Vec<VerifiedUndoTarget> {
     let mut candidates: Vec<(i64, u64, VerifiedUndoTarget)> = Vec::new();
     for (task_id, entries) in task_wals {
-        let committed: Vec<&MutationWalEntry> = entries
+        let active: Vec<&MutationWalEntry> = entries
             .iter()
-            .filter(|e| e.intent_state == WalIntentState::Committed)
+            .filter(|e| {
+                matches!(
+                    e.intent_state,
+                    WalIntentState::Committed | WalIntentState::Prepared
+                )
+            })
             .collect();
-        let Some(first_committed) = committed.first() else {
+        let Some(first_active) = active.first() else {
             continue;
         };
-        let target_wal_seq = first_committed.wal_seq.as_u64().saturating_sub(1);
-        for entry in committed {
+        let target_wal_seq = first_active.wal_seq.as_u64().saturating_sub(1);
+        for entry in active {
             candidates.push((
                 entry.recorded_at_ms,
                 entry.wal_seq.as_u64(),
@@ -875,6 +886,77 @@ mod tests {
             !matches!(verdict_dir, FreshnessVerdict::FreshPassed(_)),
             "unreadable directory target must fail closed, got {verdict_dir:?}"
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejected_abort_keeps_prepared_anchor_for_ui_undo_and_full_rollback() {
+        let root = scratch_dir("prepared-undo-anchor");
+        let store = Arc::new(
+            RuntimeStore::open(
+                root.join("runtime.sqlite"),
+                BootId::generate(),
+                HostImmutableConfig::default(),
+            )
+            .expect("open store"),
+        );
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).expect("create ws");
+        let target = ws.join("doc.txt");
+        std::fs::write(&target, b"v0").expect("seed v0");
+
+        let task_id = "task-prepared-undo-1";
+        let tid = TaskId::new(task_id).expect("tid");
+        let (pre_hook, post_hook) = build_live_write_hooks(
+            Arc::clone(&store),
+            task_id.into(),
+            ws.clone(),
+        );
+
+        // Attempt #1 mutates disk partially then fails -> abort rejects, keeping seq 1 Prepared.
+        pre_hook(&target).expect("pre #1");
+        std::fs::write(&target, b"corrupt-partial").expect("partial write");
+        assert!(
+            post_hook(&target, Err("simulated sync error")).is_err(),
+            "post_hook must reject abort when disk already mutated"
+        );
+
+        // 3A: Single un-aborted Prepared entry must still expose Undo down to target_wal_seq = 0.
+        let targets_partial = collect_undo_targets_for_task(&store, &tid);
+        assert_eq!(targets_partial.len(), 1);
+        assert_eq!(targets_partial[0].target_wal_seq, 0);
+
+        // Attempt #2 retries and commits seq 2 -> UI undo anchor must STILL target seq 0 (not 1!).
+        pre_hook(&target).expect("pre #2");
+        std::fs::write(&target, b"v2-good").expect("write v2");
+        post_hook(&target, Ok(b"v2-good")).expect("commit #2");
+
+        let targets_retry = collect_undo_targets_for_task(&store, &tid);
+        assert_eq!(targets_retry.len(), 1);
+        assert_eq!(targets_retry[0].target_wal_seq, 0);
+
+        let session_targets = collect_latest_session_undo_targets(
+            &store,
+            std::slice::from_ref(&tid),
+        );
+        assert_eq!(session_targets.len(), 1);
+        assert_eq!(session_targets[0].target_wal_seq, 0);
+
+        // 3B: Executing verified rollback with UI's target_wal_seq restores original v0 and 0 B quota.
+        let report = execute_verified_rollback(
+            Arc::clone(&store),
+            &ws,
+            task_id,
+            session_targets[0].target_wal_seq,
+        )
+        .expect("undo full task");
+        assert_eq!(report.steps_executed, 2);
+        assert_eq!(std::fs::read(&target).expect("read v0"), b"v0");
+        assert_eq!(collect_undo_targets_for_task(&store, &tid).len(), 0);
+        let cas =
+            CasStore::for_workspace(&ws, Arc::clone(&store)).expect("cas");
+        assert_eq!(cas.quota_snapshot().expect("q0").used_rollback_bytes, 0);
 
         let _ = std::fs::remove_dir_all(&root);
     }

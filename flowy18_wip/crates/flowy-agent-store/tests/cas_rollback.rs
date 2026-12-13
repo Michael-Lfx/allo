@@ -2645,21 +2645,36 @@ fn ownership_edge_cases_nested_flowy_aliases_nonstandard_open_and_wrong_root_cal
         .expect("alias completes nested plan");
     assert_eq!(fs::read(&nested_doc).expect("read"), b"nested-v0");
 
-    // 3. Incomplete inner `.flowy` (without `cas/`) stops parent ownership walk fail-closed.
+    // 3. Incomplete inner `.flowy` (without `cas/`) stops parent ownership walk fail-closed
+    //    both at prepare time (before any backup/WAL/quota) and if added later before commit.
     let inc_file = sub_incomplete.join("blocked.txt");
+    fs::write(&inc_file, b"inner-12byte").expect("seed inner");
     let t_inc = TaskId::new("task-incomplete-inner").expect("t_inc");
-    let w_inc = exec_parent
-        .record_prepared_mutation(&t_inc, &inc_file, None)
-        .expect("record new file");
+    assert!(
+        exec_parent
+            .record_prepared_mutation(&t_inc, &inc_file, None)
+            .is_err(),
+        "inner .flowy without cas/ must reject prepare before charging quota or writing WAL"
+    );
+    assert_eq!(store.list_mutation_wal(&t_inc).expect("wal").len(), 0);
+
+    let sub_late = parent.join("sub_late_flowy");
+    fs::create_dir_all(&sub_late).expect("sub_late");
+    let late_file = sub_late.join("late.txt");
+    let t_late = TaskId::new("task-late-inner").expect("t_late");
+    let w_late = exec_parent
+        .record_prepared_mutation(&t_late, &late_file, None)
+        .expect("record before inner .flowy existed");
+    fs::create_dir_all(sub_late.join(".flowy")).expect("add inner .flowy");
     assert!(
         exec_parent
             .commit_mutation(
-                &t_inc,
-                w_inc.wal_seq,
+                &t_late,
+                w_late.wal_seq,
                 ContentDigest::from_bytes(b"x")
             )
             .is_err(),
-        "inner .flowy without cas/ must block parent ownership fallthrough"
+        "inner .flowy created after prepare must still block commit fail-closed"
     );
 
     // 4. Wrong root cannot commit or abort a live Prepared entry even when holding same digest.
@@ -3333,5 +3348,378 @@ fn l2_hardening_missing_wal_wrong_root_commit_race_and_nonstandard_open_lifecycl
         assert_eq!(rep_b.completed.len(), 1);
         assert_eq!(fs::read(&doc_b).expect("read b"), b"b-orig");
         assert_eq!(cb.quota_snapshot().expect("q0 b").used_rollback_bytes, 0);
+    }
+}
+
+#[test]
+fn interrogate_regressions_prepare_gate_nonstandard_hijack_and_damaged_resume()
+{
+    // 1A. Existing file inside nested `.flowy` fails closed at `record_prepared_mutation`
+    //     with zero WAL rows, zero vouchers, and zero trapped rollback quota.
+    {
+        let ws = ScratchWorkspace::new("pr4c2-reg-1a");
+        let parent = ws.path("parent");
+        let sub = parent.join("sub_inner");
+        fs::create_dir_all(sub.join(".flowy")).expect("inner .flowy");
+        let doc = sub.join("doc.txt");
+        fs::write(&doc, b"original-12b").expect("seed doc");
+
+        let (store, _, _) = ws.open_stack("boot-reg-1a");
+        let cas =
+            CasStore::for_workspace(&parent, Arc::clone(&store)).expect("cas");
+        let exec = RollbackExecutor::new(cas.clone());
+        let tid = TaskId::new("task-reg-1a").expect("tid");
+
+        assert!(matches!(
+            exec.record_prepared_mutation(&tid, &doc, None),
+            Err(RollbackError::UnsafeTargetPath(_, _))
+        ));
+        assert_eq!(store.list_mutation_wal(&tid).expect("wal").len(), 0);
+        assert_eq!(cas.quota_snapshot().expect("q0").used_rollback_bytes, 0);
+    }
+
+    // 1B. `record_prepared_mutation` rejects with `ActivePlanExists` while a plan is active
+    //     (both existing-file and new-file branches), preventing stale-Prepared undo clobber.
+    {
+        let ws = ScratchWorkspace::new("pr4c2-reg-1b");
+        let (store, cas, exec) = ws.open_stack("boot-reg-1b");
+        let doc = ws.path("doc.txt");
+        let new_file = ws.path("new.txt");
+        fs::write(&doc, b"v0").expect("v0");
+        let tid = TaskId::new("task-reg-1b").expect("tid");
+        apply_committed_edit(&exec, &tid, &doc, b"v1");
+        let p1 = exec.plan_rollback(&tid, WalSeq::ZERO).expect("plan 1");
+        let quota_before = cas.quota_snapshot().expect("q").used_rollback_bytes;
+
+        assert!(matches!(
+            exec.record_prepared_mutation(&tid, &doc, None),
+            Err(RollbackError::ActivePlanExists(_, _))
+        ));
+        assert!(matches!(
+            exec.record_prepared_mutation(&tid, &new_file, None),
+            Err(RollbackError::ActivePlanExists(_, _))
+        ));
+        assert_eq!(store.list_mutation_wal(&tid).expect("wal").len(), 1);
+        assert_eq!(
+            cas.quota_snapshot()
+                .expect("q unchanged")
+                .used_rollback_bytes,
+            quota_before
+        );
+
+        exec.execute_plan(&p1.plan_id).expect("exec p1");
+        assert_eq!(fs::read(&doc).expect("read v0"), b"v0");
+        assert_eq!(cas.quota_snapshot().expect("q0").used_rollback_bytes, 0);
+    }
+
+    // 1C. Non-standard `CasStore::open` rejects unvouchered new-file prepare up front so
+    //     prior vouchered mutations remain fully rollbackable with zero quota leak.
+    {
+        let ws = ScratchWorkspace::new("pr4c2-reg-1c");
+        let custom_cas_dir = ws.path("custom_cas");
+        let work_dir = ScratchWorkspace::new("pr4c2-reg-1c-work");
+        let existing = work_dir.path("a.txt");
+        let new_file = work_dir.path("new.txt");
+        fs::write(&existing, b"before").expect("seed");
+
+        let (store, _, _) = ws.open_stack("boot-reg-1c");
+        let cas = CasStore::open(custom_cas_dir, Arc::clone(&store))
+            .expect("open custom");
+        let exec = RollbackExecutor::new(cas.clone());
+        let tid = TaskId::new("task-reg-1c").expect("tid");
+        apply_committed_edit(&exec, &tid, &existing, b"after!");
+
+        assert!(matches!(
+            exec.record_prepared_mutation(&tid, &new_file, None),
+            Err(RollbackError::UnsafeTargetPath(_, _))
+        ));
+        let plan = exec.plan_rollback(&tid, WalSeq::ZERO).expect("plan");
+        exec.execute_plan(&plan.plan_id).expect("undo seq 1");
+        assert_eq!(fs::read(&existing).expect("read"), b"before");
+        assert_eq!(cas.quota_snapshot().expect("q0").used_rollback_bytes, 0);
+    }
+
+    // 2A+2B. Non-standard `CasStore::open` never leaves a voucherless `InProgress` plan,
+    //        owner boot resume completes its own plan, and unrelated `exec_b` cannot hijack
+    //        even a manually seeded voucherless `InProgress` row.
+    {
+        let ws = ScratchWorkspace::new("pr4c2-reg-2ab");
+        let db_path = ws.path("runtime.sqlite3");
+        let work_dir = ScratchWorkspace::new("pr4c2-reg-2ab-work");
+        let doc = work_dir.path("doc.txt");
+        fs::write(&doc, b"alpha").expect("seed");
+
+        let store = Arc::new(
+            RuntimeStore::open(
+                &db_path,
+                BootId::new("boot-reg-2ab").expect("boot"),
+                HostImmutableConfig::default(),
+            )
+            .expect("open"),
+        );
+        let cas_a = CasStore::open(ws.path("custom_a"), Arc::clone(&store))
+            .expect("cas_a");
+        let cas_b = CasStore::open(ws.path("custom_b"), Arc::clone(&store))
+            .expect("cas_b");
+        let exec_a = RollbackExecutor::new(cas_a.clone());
+        let exec_b = RollbackExecutor::new(cas_b);
+        let tid = TaskId::new("task-reg-2ab").expect("tid");
+
+        let w1 = exec_a
+            .record_prepared_mutation(&tid, &doc, None)
+            .expect("prep 1");
+        exec_a
+            .abort_prepared_mutation(&tid, w1.wal_seq)
+            .expect("abort 1");
+        apply_committed_edit(&exec_a, &tid, &doc, b"beta!");
+
+        // Owner resumes Planned plan via resume_incomplete_plans_report; unrelated B skips it.
+        let plan = exec_a.plan_rollback(&tid, WalSeq::ZERO).expect("plan");
+        assert!(exec_b.execute_next_step(&plan.plan_id).is_err());
+        let rep_b = exec_b.resume_incomplete_plans_report().expect("resume b");
+        assert_eq!(rep_b.completed.len(), 0);
+        assert_eq!(rep_b.failed_task_ids.len(), 0);
+
+        let step = exec_a
+            .execute_next_step(&plan.plan_id)
+            .expect("step coalesces trailing Failed seq 1");
+        assert!(matches!(
+            step,
+            RollbackStepOutcome::Stepped { plan: p, .. }
+                if p.state == RollbackPlanState::Completed
+                    && p.current_wal_seq == WalSeq::ZERO
+        ));
+        assert_eq!(fs::read(&doc).expect("read"), b"alpha");
+        assert_eq!(cas_a.quota_snapshot().expect("q0").used_rollback_bytes, 0);
+
+        // Even if a legacy/crashed DB row exists as voucherless InProgress, unrelated B must reject it.
+        let conn = open_isolated_sqlite(&db_path);
+        conn.execute(
+            "INSERT INTO rollback_plans (plan_id, task_id, target_wal_seq, current_wal_seq, state, last_error, updated_at_ms)
+             VALUES ('rb-voucherless-inprog', ?1, 0, 1, 'in_progress', NULL, 200)",
+            [tid.as_str()],
+        )
+        .expect("seed voucherless in_progress");
+        assert!(exec_b.execute_next_step("rb-voucherless-inprog").is_err());
+        assert_eq!(
+            exec_a
+                .get_plan("rb-voucherless-inprog")
+                .expect("q")
+                .expect("exists")
+                .state,
+            RollbackPlanState::InProgress
+        );
+    }
+
+    // 2C (store-level). Damaged workspace-owned `InProgress` plan is isolated to `Failed`
+    //     and reported in `failed_task_ids` by its true owner, while other roots skip it.
+    {
+        let ws = ScratchWorkspace::new("pr4c2-reg-2c");
+        let ws_a = ws.path("ws_a");
+        let sub = ws_a.join("sub");
+        let ws_b = ws.path("ws_b");
+        fs::create_dir_all(&sub).expect("sub");
+        fs::create_dir_all(&ws_b).expect("ws_b");
+        let alpha = sub.join("alpha.txt");
+        let beta = ws_a.join("beta.txt");
+        fs::write(&alpha, b"alpha-v0").expect("a0");
+        fs::write(&beta, b"beta-v0").expect("b0");
+
+        let (store, _, _) = ws.open_stack("boot-reg-2c");
+        let cas_a =
+            CasStore::for_workspace(&ws_a, Arc::clone(&store)).expect("cas_a");
+        let cas_b =
+            CasStore::for_workspace(&ws_b, Arc::clone(&store)).expect("cas_b");
+        let exec_a = RollbackExecutor::new(cas_a);
+        let exec_b = RollbackExecutor::new(cas_b);
+        let tid = TaskId::new("task-reg-2c").expect("tid");
+        apply_committed_edit(&exec_a, &tid, &alpha, b"alpha-v1");
+        apply_committed_edit(&exec_a, &tid, &beta, b"beta-v1");
+        let plan = exec_a.plan_rollback(&tid, WalSeq::ZERO).expect("plan");
+        exec_a.execute_next_step(&plan.plan_id).expect("step beta");
+        assert_eq!(fs::read(&beta).expect("beta"), b"beta-v0");
+
+        // Damage step 1 ownership boundary before resume.
+        fs::create_dir_all(sub.join(".flowy")).expect("inner .flowy");
+
+        // Wrong root B silently skips without mutating A's plan.
+        let rep_b = exec_b.resume_incomplete_plans_report().expect("resume b");
+        assert_eq!(rep_b.completed.len(), 0);
+        assert_eq!(rep_b.failed_task_ids.len(), 0);
+        assert_eq!(
+            exec_a
+                .get_plan(&plan.plan_id)
+                .expect("qa")
+                .expect("pa")
+                .state,
+            RollbackPlanState::InProgress
+        );
+
+        // True owner A isolates damaged plan to Failed and reports `tid` for freshness sync.
+        let rep_a = exec_a.resume_incomplete_plans_report().expect("resume a");
+        assert_eq!(rep_a.completed.len(), 0);
+        assert_eq!(rep_a.failed_task_ids, vec![tid]);
+        assert_eq!(
+            exec_a
+                .get_plan(&plan.plan_id)
+                .expect("qa2")
+                .expect("pa2")
+                .state,
+            RollbackPlanState::Failed
+        );
+    }
+
+    // L2-R3 Trigger A & B: wrong root must NEVER classify another root's unvouchered
+    // new-file plan (or parent 2-new-file plan with late nested `.flowy/cas`) as OwnedDamaged.
+    {
+        let ws = ScratchWorkspace::new("pr4c2-reg-l2-classify");
+        let ws_a = ws.path("ws_a");
+        let ws_b = ws.path("ws_b");
+        let parent = ws.path("parent");
+        let sub = parent.join("sub");
+        fs::create_dir_all(&ws_a).expect("ws_a");
+        fs::create_dir_all(&ws_b).expect("ws_b");
+        fs::create_dir_all(&sub).expect("sub");
+
+        let (store, _, _) = ws.open_stack("boot-reg-l2-classify");
+        let cas_a =
+            CasStore::for_workspace(&ws_a, Arc::clone(&store)).expect("cas_a");
+        let cas_b =
+            CasStore::for_workspace(&ws_b, Arc::clone(&store)).expect("cas_b");
+        let cas_custom =
+            CasStore::open(ws.path("custom_a"), Arc::clone(&store))
+                .expect("custom_a");
+        let exec_a = RollbackExecutor::new(cas_a);
+        let exec_b = RollbackExecutor::new(cas_b);
+        let exec_custom = RollbackExecutor::new(cas_custom);
+
+        // Trigger A (standard ws_a + ws_b): seq 1 on ws_a, seq 2 new file on ws_b;
+        // ws_b plans target=1..=2 -> ws_a resume must skip and keep plan_b Planned!
+        let tid_cross = TaskId::new("task-cross-new").expect("tid_cross");
+        let a_doc = ws_a.join("a.txt");
+        fs::write(&a_doc, b"a-orig").expect("seed a");
+        apply_committed_edit(&exec_a, &tid_cross, &a_doc, b"a-edit");
+
+        let b_new = ws_b.join("b_new.txt");
+        let w_b = exec_b
+            .record_prepared_mutation(&tid_cross, &b_new, None)
+            .expect("prep b_new");
+        atomic_write_durable(&b_new, b"b-created").expect("write b_new");
+        exec_b
+            .commit_mutation(
+                &tid_cross,
+                w_b.wal_seq,
+                ContentDigest::from_bytes(b"b-created"),
+            )
+            .expect("commit b_new");
+        let plan_b = exec_b
+            .plan_rollback(&tid_cross, WalSeq::new(1))
+            .expect("plan_b");
+
+        let rep_a = exec_a.resume_incomplete_plans_report().expect("resume a");
+        assert_eq!(rep_a.completed.len(), 0);
+        assert_eq!(rep_a.failed_task_ids.len(), 0);
+        assert_eq!(
+            exec_b
+                .get_plan(&plan_b.plan_id)
+                .expect("qb")
+                .expect("pb")
+                .state,
+            RollbackPlanState::Planned
+        );
+        exec_b
+            .execute_plan(&plan_b.plan_id)
+            .expect("owner b executes intact plan_b");
+        assert!(!flowy_core::fs::exists(&b_new).expect("b_new removed"));
+
+        // Trigger A (non-standard custom_a + ws_b)
+        let standalone = ScratchWorkspace::new("pr4c2-reg-l2-standalone");
+        let c_doc = standalone.path("c.txt");
+        fs::write(&c_doc, b"c-orig").expect("seed c");
+        let tid_cross_custom =
+            TaskId::new("task-cross-custom").expect("tid_cross_custom");
+        apply_committed_edit(&exec_custom, &tid_cross_custom, &c_doc, b"c-new");
+        let b_new2 = ws_b.join("b_new2.txt");
+        let w_b2 = exec_b
+            .record_prepared_mutation(&tid_cross_custom, &b_new2, None)
+            .expect("prep b_new2");
+        atomic_write_durable(&b_new2, b"b2").expect("write b2");
+        exec_b
+            .commit_mutation(
+                &tid_cross_custom,
+                w_b2.wal_seq,
+                ContentDigest::from_bytes(b"b2"),
+            )
+            .expect("commit b2");
+        let plan_b2 = exec_b
+            .plan_rollback(&tid_cross_custom, WalSeq::new(1))
+            .expect("plan_b2");
+        let rep_custom = exec_custom
+            .resume_incomplete_plans_report()
+            .expect("resume custom");
+        assert_eq!(rep_custom.completed.len(), 0);
+        assert_eq!(rep_custom.failed_task_ids.len(), 0);
+        assert_eq!(
+            exec_b
+                .get_plan(&plan_b2.plan_id)
+                .expect("qb2")
+                .expect("pb2")
+                .state,
+            RollbackPlanState::Planned
+        );
+        exec_b
+            .execute_plan(&plan_b2.plan_id)
+            .expect("owner b executes plan_b2");
+
+        // Trigger B: parent creates 2 new files (top.txt + sub/inner.txt), plans 0..=2,
+        // then nested sub/.flowy/cas opens -> exec_sub must skip without mutating parent's plan!
+        let cas_parent = CasStore::for_workspace(&parent, Arc::clone(&store))
+            .expect("cas_parent");
+        let exec_parent = RollbackExecutor::new(cas_parent);
+        let tid_parent = TaskId::new("task-parent-2new").expect("tid_parent");
+        let top = parent.join("top.txt");
+        let inner = sub.join("inner.txt");
+        let wp1 = exec_parent
+            .record_prepared_mutation(&tid_parent, &top, None)
+            .expect("prep top");
+        atomic_write_durable(&top, b"top").expect("write top");
+        exec_parent
+            .commit_mutation(
+                &tid_parent,
+                wp1.wal_seq,
+                ContentDigest::from_bytes(b"top"),
+            )
+            .expect("commit top");
+        let wp2 = exec_parent
+            .record_prepared_mutation(&tid_parent, &inner, None)
+            .expect("prep inner");
+        atomic_write_durable(&inner, b"inner").expect("write inner");
+        exec_parent
+            .commit_mutation(
+                &tid_parent,
+                wp2.wal_seq,
+                ContentDigest::from_bytes(b"inner"),
+            )
+            .expect("commit inner");
+        let plan_parent = exec_parent
+            .plan_rollback(&tid_parent, WalSeq::ZERO)
+            .expect("plan parent");
+
+        let cas_sub =
+            CasStore::for_workspace(&sub, Arc::clone(&store)).expect("cas_sub");
+        let exec_sub = RollbackExecutor::new(cas_sub);
+        let rep_sub = exec_sub
+            .resume_incomplete_plans_report()
+            .expect("resume sub");
+        assert_eq!(rep_sub.completed.len(), 0);
+        assert_eq!(rep_sub.failed_task_ids.len(), 0);
+        assert_eq!(
+            exec_parent
+                .get_plan(&plan_parent.plan_id)
+                .expect("qp")
+                .expect("pp")
+                .state,
+            RollbackPlanState::Planned
+        );
     }
 }

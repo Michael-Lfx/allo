@@ -1957,3 +1957,125 @@ fn latest_verify_summary_and_undo_targets_matches_split_queries_in_single_pass()
     drop(handle);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn boot_recovery_isolates_damaged_owned_in_progress_plan_and_stales_rolled_back_verify_report()
+ {
+    let raw_root = scratch_dir("boot-damaged-inprog-stale");
+    let root = crate::local_path::strip_verbatim_prefix(
+        &std::fs::canonicalize(&raw_root).unwrap_or(raw_root),
+    );
+    let ws = root.join("ws_boot");
+    let sub = ws.join("sub");
+    std::fs::create_dir_all(&sub).expect("create sub");
+
+    let alpha = sub.join("alpha.txt");
+    let beta = ws.join("beta.pptx");
+    std::fs::write(&alpha, b"alpha-v0").expect("seed alpha");
+    std::fs::write(&beta, b"PK\x03\x04beta-v0").expect("seed beta");
+
+    let tid = flowy_agent_store::TaskId::new("task-damaged-boot").expect("tid");
+    let run_beta =
+        flowy_agent_store::RunId::new("run-damaged-boot-beta").expect("run");
+
+    let plan_id = {
+        let initial = crate::AgentHandle::with_config(
+            root.clone(),
+            crate::LlmConfig::default(),
+        );
+        let sid = initial
+            .create_router_project_session(crate::AgentWorkspace {
+                project_id: "proj-damaged-boot".into(),
+                root: ws.clone(),
+            })
+            .expect("create ws session");
+        initial.select_session(&sid).expect("select");
+
+        let rt_store = initial
+            .work_pool()
+            .runtime_store()
+            .expect("open runtime store");
+        let (pre_hook, post_hook) =
+            super::mutation_guard::build_live_write_hooks(
+                Arc::clone(&rt_store),
+                tid.as_str().to_owned(),
+                ws.clone(),
+            );
+        pre_hook(&alpha).expect("pre alpha");
+        std::fs::write(&alpha, b"alpha-v1").expect("write alpha");
+        post_hook(&alpha, Ok(b"alpha-v1")).expect("commit alpha");
+
+        pre_hook(&beta).expect("pre beta");
+        std::fs::write(&beta, b"PK\x03\x04beta-v1").expect("write beta");
+        post_hook(&beta, Ok(b"PK\x03\x04beta-v1")).expect("commit beta");
+
+        let (persisted, _) =
+            crate::verify::report_binding::persist_live_verify_report(
+                &rt_store,
+                &ws,
+                &beta,
+                &run_beta,
+                &tid,
+                vec![flowy_agent_store::NamedCheckOutcome {
+                    check_name: "ooxml_zip".to_owned(),
+                    outcome: flowy_agent_store::CheckOutcome::Pass,
+                }],
+                1_000,
+            )
+            .expect("persist beta verify report");
+        assert!(persisted.stale_reason.is_none());
+
+        let cas = flowy_agent_store::CasStore::for_workspace(
+            &ws,
+            Arc::clone(&rt_store),
+        )
+        .expect("cas");
+        let exec = flowy_agent_store::RollbackExecutor::new(cas);
+        let plan = exec
+            .plan_rollback(&tid, flowy_agent_store::WalSeq::ZERO)
+            .expect("plan rollback");
+        // Roll back step 2 (`beta.pptx`) then simulate crash at seq 1 (`InProgress`).
+        exec.execute_next_step(&plan.plan_id)
+            .expect("step 2 beta rollback");
+        assert_eq!(
+            std::fs::read(&beta).expect("beta v0"),
+            b"PK\x03\x04beta-v0"
+        );
+
+        // Before reboot, inner `.flowy` appears under `ws/sub/`, damaging step 1 ownership.
+        std::fs::create_dir_all(sub.join(".flowy")).expect("seed inner .flowy");
+        plan.plan_id
+    };
+
+    // Reopen -> boot recovery MUST isolate damaged owned plan to `Failed` and mark `beta` Stale.
+    let reopened = crate::AgentHandle::with_config(
+        root.clone(),
+        crate::LlmConfig::default(),
+    );
+    let rt_store = reopened
+        .work_pool()
+        .existing_runtime_store()
+        .expect("runtime store");
+    let cas =
+        flowy_agent_store::CasStore::for_workspace(&ws, Arc::clone(&rt_store))
+            .expect("reopen cas");
+    let exec = flowy_agent_store::RollbackExecutor::new(cas);
+    assert_eq!(
+        exec.get_plan(&plan_id)
+            .expect("query plan")
+            .expect("plan exists")
+            .state,
+        flowy_agent_store::RollbackPlanState::Failed
+    );
+    let report = rt_store
+        .get_verify_report(&run_beta)
+        .expect("query report")
+        .expect("report exists");
+    assert!(
+        report.stale_reason.is_some() && !report.is_fully_passed(),
+        "boot recovery must mark rolled-back beta report stale even when remaining step ownership is damaged: {report:?}"
+    );
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&root);
+}
