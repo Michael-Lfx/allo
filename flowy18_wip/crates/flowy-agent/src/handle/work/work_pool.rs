@@ -163,6 +163,7 @@ pub(in crate::handle) struct WorkPoolCoordinator {
     memory_probe: Mutex<Arc<dyn MemoryPressureProbe>>,
     last_enqueue_ts_ms: std::sync::atomic::AtomicI64,
     teardown_count: std::sync::atomic::AtomicU64,
+    boot_recovery_deferred: std::sync::atomic::AtomicBool,
 }
 
 impl fmt::Debug for WorkPoolCoordinator {
@@ -273,7 +274,24 @@ impl WorkPoolCoordinator {
             memory_probe: Mutex::new(default_probe),
             last_enqueue_ts_ms: std::sync::atomic::AtomicI64::new(0),
             teardown_count: std::sync::atomic::AtomicU64::new(0),
+            boot_recovery_deferred: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    pub(in crate::handle) fn mark_boot_recovery_deferred(&self) {
+        self.boot_recovery_deferred
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    #[must_use]
+    pub(in crate::handle) fn is_boot_recovery_deferred(&self) -> bool {
+        self.boot_recovery_deferred
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(in crate::handle) fn clear_boot_recovery_deferred(&self) {
+        self.boot_recovery_deferred
+            .store(false, std::sync::atomic::Ordering::Release);
     }
 
     fn next_enqueue_timestamp_ms(&self) -> i64 {
@@ -452,6 +470,29 @@ impl WorkPoolCoordinator {
         mount_business_write: bool,
         configured_limit: usize,
     ) -> Result<Option<WorkSlotLease>, &'static str> {
+        // If boot-time recovery deferred on transient `<db>-writer.lock`
+        // contention, try a synchronous non-blocking exclusive reconcile before
+        // claiming a slot so an orphaned SQLite `running` row cannot poison slot 0.
+        if self.is_boot_recovery_deferred()
+            && let Some(store) = self.existing_store()
+            && let Ok(Some(guard)) = store.try_lock_writer_exclusive()
+        {
+            let queued_ids: std::collections::BTreeSet<String> =
+                flowy_agent_core::AcceptanceQueue::new(self.root.clone())
+                    .all()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|r| {
+                        r.completed_at_ms.is_none()
+                            && !r.cancelled
+                            && !r.dead
+                            && !r.needs_verification
+                    })
+                    .map(|r| r.id)
+                    .collect();
+            let _ = self.reconcile_orphaned_running_rows(&queued_ids);
+            drop(guard);
+        }
         let effective_limit =
             self.effective_concurrency_limit(configured_limit);
         let canonical_ws = workspace_root.map(canonicalize_capability_root);

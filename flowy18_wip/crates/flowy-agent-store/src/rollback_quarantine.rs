@@ -38,7 +38,7 @@ use crate::local_file_io::{
 };
 use crate::rollback_executor::{
     ConflictMode, PreservedConflictCopy, RollbackError as E, StepApplyOutcome,
-    check_digest, external_err, validate_target_path,
+    external_err, validate_target_path,
 };
 use crate::sqlite_runtime::{
     MutationWalEntry, RuntimeStore, WalIntentState as W,
@@ -137,7 +137,10 @@ pub fn apply_wal_step(
                 }
                 .into());
             }
-            return verify_failed_wal_step(entry, target, conflict_mode);
+            // `Failed` WAL entries were proven unmutated when aborted/recovered,
+            // so later user edits to that untouched file must not block undo of
+            // earlier committed steps.
+            return Ok(StepApplyOutcome::no_op());
         }
         // Only the writer's own explicit `after_sha256` is trusted; never
         // infer an earlier entry's output from any subsequent WAL entry's
@@ -1314,27 +1317,6 @@ fn stage_cas_restore_tmp(
             "exhausted restore temp filename retries",
         )
     })))
-}
-
-fn verify_failed_wal_step(
-    entry: &MutationWalEntry,
-    target: &Path,
-    conflict_mode: ConflictMode,
-) -> RbRes<StepApplyOutcome> {
-    if conflict_mode == ConflictMode::PreserveCurrentCopy {
-        return Ok(StepApplyOutcome::no_op());
-    }
-    let exists = probe_symlink_metadata(target)?.is_some();
-    if let Some(before) = entry.before_sha256 {
-        if !exists {
-            return Err(external_err(target, Some(before), "<absent>"));
-        }
-        let (obs, _) = stream_hash_regular_file(target)?;
-        check_digest(target, true, Some(before), obs)?;
-    } else if exists {
-        return Err(external_err(target, None, "<present>"));
-    }
-    Ok(StepApplyOutcome::no_op())
 }
 
 fn classify_observed_conflict(

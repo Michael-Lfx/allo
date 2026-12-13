@@ -1039,9 +1039,10 @@ fn pre_write_hook_records_real_os_file_identity_surviving_rename_and_none_for_ne
     let existing = ws.join("existing.md");
     std::fs::write(&existing, b"v0-original").unwrap();
 
-    let before_rename = crate::scope::probe_existing_file_identity(&existing)
-        .expect("probe existing file identity")
-        .expect("existing file must have real OS identity");
+    let before_rename =
+        flowy_agent_store::probe_regular_file_identity(&existing)
+            .expect("probe existing file identity")
+            .expect("existing file must have real OS identity");
 
     let store = Arc::new(
         flowy_agent_store::RuntimeStore::open(
@@ -1085,7 +1086,7 @@ fn pre_write_hook_records_real_os_file_identity_surviving_rename_and_none_for_ne
     // 3. Renaming the file preserves its real OS volume_id + file_id (NOT a path hash!).
     let renamed = ws.join("renamed_same_inode.md");
     std::fs::rename(&existing, &renamed).expect("rename file");
-    let after_rename = crate::scope::probe_existing_file_identity(&renamed)
+    let after_rename = flowy_agent_store::probe_regular_file_identity(&renamed)
         .expect("probe renamed file identity")
         .expect("renamed file must have identity");
     assert_eq!(
@@ -1101,8 +1102,8 @@ fn pre_write_hook_records_real_os_file_identity_surviving_rename_and_none_for_ne
     let link_res = std::os::windows::fs::symlink_file(&renamed, &link);
     if link_res.is_ok() {
         assert!(
-            crate::scope::probe_existing_file_identity(&link).is_err(),
-            "symlink must be rejected fail-closed by probe_existing_file_identity"
+            flowy_agent_store::probe_regular_file_identity(&link).is_err(),
+            "symlink must be rejected fail-closed by probe_regular_file_identity"
         );
     }
 
@@ -2600,6 +2601,838 @@ fn prepared_undo_supports_conflict_preserving_recovery_retry_and_reopen() {
         }
 
         drop((pre, post, cas, store, handle));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn boot_recovery_preserves_os_distinct_roots_gcs_sessionless_cas_root_and_recovers_unmutated_prepared_tail()
+ {
+    let raw_root = scratch_dir("pr4c3-boot-distinct-and-prepared");
+    let root = crate::local_path::strip_verbatim_prefix(
+        &std::fs::canonicalize(&raw_root).unwrap_or(raw_root),
+    );
+    #[cfg(windows)]
+    let (ws_a, ws_b) =
+        (root.join("team-\u{0130}"), root.join("team-i\u{0307}"));
+    #[cfg(not(windows))]
+    let (ws_a, ws_b) = (root.join("team\\client"), root.join("team/client"));
+    let ws_orphan_gc = root.join("ws_orphan_gc");
+    let ws_prep = root.join("ws_prep");
+    std::fs::create_dir_all(&ws_a).expect("ws_a");
+    std::fs::create_dir_all(&ws_b).expect("ws_b");
+    std::fs::create_dir_all(&ws_orphan_gc).expect("ws_orphan_gc");
+    std::fs::create_dir_all(&ws_prep).expect("ws_prep");
+
+    let doc_a = ws_a.join("a.txt");
+    let doc_b = ws_b.join("b.txt");
+    let doc_prep = ws_prep.join("prep.txt");
+    std::fs::write(&doc_a, b"a-orig").expect("a0");
+    std::fs::write(&doc_b, b"b-orig").expect("b0");
+    std::fs::write(&doc_prep, b"prep-orig-12").expect("p0");
+
+    let tid_a = flowy_agent_store::TaskId::new("task-os-a").expect("ta");
+    let tid_b = flowy_agent_store::TaskId::new("task-os-b").expect("tb");
+    let tid_prep =
+        flowy_agent_store::TaskId::new("task-unmutated-prep").expect("tp");
+
+    let orphan_digest = {
+        let initial = crate::AgentHandle::with_config(
+            root.clone(),
+            crate::LlmConfig::default(),
+        );
+        let rt_store = initial
+            .work_pool()
+            .runtime_store()
+            .expect("open runtime store");
+
+        // 1. Seed incomplete rollback plans on BOTH OS-distinct roots (`ws_a` and `ws_b`).
+        for (ws, doc, tid, edited) in [
+            (&ws_a, &doc_a, &tid_a, b"a-edit".as_slice()),
+            (&ws_b, &doc_b, &tid_b, b"b-edit".as_slice()),
+        ] {
+            let cas = flowy_agent_store::CasStore::for_workspace(
+                ws,
+                Arc::clone(&rt_store),
+            )
+            .expect("cas");
+            let exec = flowy_agent_store::RollbackExecutor::new(cas);
+            let w =
+                exec.record_prepared_mutation(tid, doc, None).expect("prep");
+            std::fs::write(doc, edited).expect("write");
+            exec.commit_mutation(
+                tid,
+                w.wal_seq,
+                flowy_agent_store::ContentDigest::from_bytes(edited),
+            )
+            .expect("commit");
+            exec.plan_rollback(tid, flowy_agent_store::WalSeq::ZERO)
+                .expect("plan");
+        }
+
+        // 2. Seed a sessionless, scope-less, WAL-less unreferenced CAS object in `ws_orphan_gc`.
+        let cas_orphan = flowy_agent_store::CasStore::for_workspace(
+            &ws_orphan_gc,
+            Arc::clone(&rt_store),
+        )
+        .expect("cas_orphan");
+        let rec = cas_orphan
+            .store_bytes(
+                b"orphan-gc-bytes",
+                flowy_agent_store::QuotaReservationKind::Regular,
+            )
+            .expect("store orphan");
+        cas_orphan.release_ref(&rec.digest).expect("release orphan");
+
+        // 3. Seed an unmutated crashed `Prepared` tail via production write hooks (no post_hook!).
+        let (pre_prep, _post_prep) =
+            super::mutation_guard::build_live_write_hooks(
+                Arc::clone(&rt_store),
+                tid_prep.as_str().to_owned(),
+                ws_prep,
+            );
+        pre_prep(&doc_prep).expect("pre_prep");
+        rec.digest
+    };
+
+    // Reopen -> boot recovery must resume BOTH OS-distinct plans, GC `ws_orphan_gc`,
+    // and recover the unmutated crashed `Prepared` tail to `Failed` with 0 B rollback quota.
+    let reopened = crate::AgentHandle::with_config(
+        root.clone(),
+        crate::LlmConfig::default(),
+    );
+    assert_eq!(
+        std::fs::read(&doc_a).expect("read a"),
+        b"a-orig",
+        "OS-distinct root A must resume at boot"
+    );
+    assert_eq!(
+        std::fs::read(&doc_b).expect("read b"),
+        b"b-orig",
+        "OS-distinct root B must NOT be collapsed by lexical dedupe_paths"
+    );
+    assert_eq!(
+        std::fs::read(&doc_prep).expect("read prep"),
+        b"prep-orig-12",
+        "unmutated Prepared target bytes must stay untouched"
+    );
+
+    let rt_store = reopened
+        .work_pool()
+        .existing_runtime_store()
+        .expect("runtime store");
+    let cas_orphan = flowy_agent_store::CasStore::for_workspace(
+        &ws_orphan_gc,
+        Arc::clone(&rt_store),
+    )
+    .expect("reopen cas_orphan");
+    assert!(
+        cas_orphan.get_object(&orphan_digest).expect("q").is_none(),
+        "sessionless cas_object_roots root must be discovered and GC'd at boot"
+    );
+    let wal_prep = rt_store.list_mutation_wal(&tid_prep).expect("wal_prep");
+    assert_eq!(wal_prep.len(), 1);
+    assert_eq!(
+        wal_prep[0].intent_state,
+        flowy_agent_store::WalIntentState::Failed,
+        "unmutated crashed Prepared tail must be recovered to Failed at boot"
+    );
+    assert_eq!(
+        cas_orphan
+            .quota_snapshot()
+            .expect("quota")
+            .used_rollback_bytes,
+        0,
+        "rollback quota must return to 0 B after boot recovery"
+    );
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn boot_recovery_skips_fail_closed_when_writer_shared_guard_held_preserving_running_work_and_prepared_wal()
+ {
+    let root = scratch_dir("boot-live-writer-skip");
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).expect("create ws");
+    let target = ws.join("live.txt");
+    std::fs::write(&target, b"live-before-14").expect("seed live");
+    let tid =
+        flowy_agent_store::TaskId::new("task-boot-live-guard").expect("tid");
+
+    let seed_store = Arc::new(
+        flowy_agent_store::RuntimeStore::open(
+            root.join("runtime.sqlite"),
+            flowy_agent_store::BootId::generate(),
+            HostImmutableConfig::default(),
+        )
+        .expect("open seed store"),
+    );
+    seed_store
+        .with_short_write_tx(|tx| {
+            tx.enqueue_work(&flowy_agent_store::WorkQueueItem {
+                task_id: tid.clone(),
+                session_id: flowy_agent_store::SessionId::new("sess-live")
+                    .expect("sess"),
+                task_scope_id: None,
+                status: WorkQueueStatus::Queued,
+                priority: 0,
+                assigned_slot: None,
+                payload_json: "{}".to_owned(),
+                created_at_ms: 100,
+                updated_at_ms: 100,
+            })?;
+            let claimed = tx.claim_next_queued_work(
+                flowy_agent_store::WorkSlotId::new(1).expect("slot"),
+                101,
+            )?;
+            assert!(claimed.is_some(), "must claim seeded running task");
+            Ok(())
+        })
+        .expect("seed running work_queue row");
+
+    let cas = flowy_agent_store::CasStore::for_workspace(
+        &ws,
+        Arc::clone(&seed_store),
+    )
+    .expect("cas");
+    let exec = flowy_agent_store::RollbackExecutor::new(cas.clone());
+    let live_guard = exec
+        .begin_prepared_mutation(&tid, &target, None)
+        .expect("begin v5 prepared mutation");
+
+    // Peer AgentHandle boots while live_guard holds Level-1 shared lock -> MUST skip fail-closed.
+    let peer_while_live = crate::AgentHandle::with_config(
+        root.clone(),
+        crate::LlmConfig::default(),
+    );
+    assert_eq!(
+        seed_store
+            .get_work_item(&tid)
+            .expect("get work")
+            .expect("work exists")
+            .status,
+        WorkQueueStatus::Running,
+        "boot recovery must NOT wipe live peer running work_queue row while writer lock is held"
+    );
+    let wal_live = seed_store.list_mutation_wal(&tid).expect("list wal live");
+    assert_eq!(wal_live.len(), 1);
+    assert_eq!(
+        wal_live[0].intent_state,
+        flowy_agent_store::WalIntentState::Prepared,
+        "boot recovery must NOT abort live Prepared WAL while writer lock is held"
+    );
+    assert_eq!(
+        cas.quota_snapshot().expect("q live").used_rollback_bytes,
+        14
+    );
+    drop(peer_while_live);
+
+    // Simulate writer crash: drop live_guard without commit/abort, then boot again.
+    drop(live_guard);
+    drop(exec);
+    drop(cas);
+    drop(seed_store);
+
+    let after_crash = crate::AgentHandle::with_config(
+        root.clone(),
+        crate::LlmConfig::default(),
+    );
+    let rt_store = after_crash
+        .work_pool()
+        .existing_runtime_store()
+        .expect("runtime store");
+    assert_ne!(
+        rt_store
+            .get_work_item(&tid)
+            .expect("get work after crash")
+            .expect("work exists")
+            .status,
+        WorkQueueStatus::Running,
+        "boot recovery must reconcile orphaned running row once writer lock is released"
+    );
+    let wal_after = rt_store.list_mutation_wal(&tid).expect("list wal after");
+    assert_eq!(wal_after.len(), 1);
+    assert_eq!(
+        wal_after[0].intent_state,
+        flowy_agent_store::WalIntentState::Failed,
+        "unmutated crashed v5 Prepared tail must recover to Failed on next boot"
+    );
+    let cas_after = flowy_agent_store::CasStore::open_existing(
+        ws.join(".flowy").join("cas"),
+        Arc::clone(&rt_store),
+    )
+    .expect("open existing cas");
+    assert_eq!(
+        cas_after
+            .quota_snapshot()
+            .expect("q after")
+            .used_rollback_bytes,
+        0
+    );
+    assert_eq!(
+        std::fs::read(&target).expect("read target"),
+        b"live-before-14"
+    );
+
+    drop(after_crash);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn boot_discovery_preserves_conflicting_scope_voucher_target_stops_at_incomplete_inner_flowy_and_does_not_resurrect_deleted_ws()
+ {
+    let root = scratch_dir("boot-discovery-fail-closed");
+    let ws_scope = root.join("ws_scope");
+    let ws_target = root.join("ws_target");
+    let ws_outer = root.join("ws_outer");
+    let ws_inner = ws_outer.join("inner");
+    let ws_deleted = root.join("ws_deleted");
+    let ws_order_a = root.join("ws_order_a");
+    let ws_order_b = root.join("ws_order_b");
+    for d in [
+        &ws_scope,
+        &ws_target,
+        &ws_outer,
+        &ws_inner,
+        &ws_deleted,
+        &ws_order_a,
+        &ws_order_b,
+    ] {
+        std::fs::create_dir_all(d).expect("create dir");
+    }
+
+    let tid_conflict =
+        flowy_agent_store::TaskId::new("task-scope-conflict").expect("tid1");
+    let tid_inner =
+        flowy_agent_store::TaskId::new("task-inner-incomplete").expect("tid2");
+    let tid_order_a =
+        flowy_agent_store::TaskId::new("task-order-a").expect("tid3");
+    let tid_order_b =
+        flowy_agent_store::TaskId::new("task-order-b").expect("tid4");
+
+    let conflict_doc = ws_target.join("conflict.txt");
+    std::fs::write(&conflict_doc, b"conflict-v0").expect("seed conflict");
+    let inner_doc = ws_inner.join("inner_new.txt");
+    let order_a_doc = ws_order_a.join("a.txt");
+    let order_b_doc = ws_order_b.join("b.txt");
+    std::fs::write(&order_a_doc, b"order-a-orig").expect("seed a");
+    std::fs::write(&order_b_doc, b"order-b-orig").expect("seed b");
+
+    let (conflict_plan_id, inner_plan_id) = {
+        let store = Arc::new(
+            flowy_agent_store::RuntimeStore::open(
+                root.join("runtime.sqlite"),
+                flowy_agent_store::BootId::generate(),
+                HostImmutableConfig::default(),
+            )
+            .expect("open store"),
+        );
+
+        // 1. Conflicting task_scope (`ws_scope`) vs voucher/target (`ws_target`).
+        let _cas_scope = flowy_agent_store::CasStore::for_workspace(
+            &ws_scope,
+            Arc::clone(&store),
+        )
+        .expect("cas_scope");
+        let cas_target = flowy_agent_store::CasStore::for_workspace(
+            &ws_target,
+            Arc::clone(&store),
+        )
+        .expect("cas_target");
+        let exec_target = flowy_agent_store::RollbackExecutor::new(cas_target);
+        let g = exec_target
+            .begin_prepared_mutation(&tid_conflict, &conflict_doc, None)
+            .expect("prep conflict");
+        std::fs::write(&conflict_doc, b"conflict-v1").expect("write conflict");
+        g.commit(flowy_agent_store::ContentDigest::from_bytes(b"conflict-v1"))
+            .expect("commit conflict");
+        let conflict_plan = exec_target
+            .plan_rollback(&tid_conflict, flowy_agent_store::WalSeq::ZERO)
+            .expect("plan conflict");
+        let conflict_scope_id =
+            flowy_agent_store::TaskScopeId::new("scope-conflict-mismatch")
+                .expect("sid");
+        store
+            .with_short_write_tx(|tx| {
+                tx.register_task_scope(&flowy_agent_store::TaskScopeRecord {
+                    scope_id: conflict_scope_id.clone(),
+                    task_id: tid_conflict.clone(),
+                    resource_kind: flowy_agent_store::TaskResourceKind::Fs,
+                    root_locator: ws_scope.display().to_string(),
+                    members_json: "[]".to_owned(),
+                    created_at_ms: 100,
+                })?;
+                tx.enqueue_work(&flowy_agent_store::WorkQueueItem {
+                    task_id: tid_conflict.clone(),
+                    session_id: flowy_agent_store::SessionId::new(
+                        "sess-conflict",
+                    )
+                    .expect("sess"),
+                    task_scope_id: Some(conflict_scope_id),
+                    status: WorkQueueStatus::Queued,
+                    priority: 0,
+                    assigned_slot: None,
+                    payload_json: "{}".to_owned(),
+                    created_at_ms: 100,
+                    updated_at_ms: 100,
+                })?;
+                tx.update_work_status(
+                    &tid_conflict,
+                    WorkQueueStatus::Completed,
+                    101,
+                )?;
+                Ok(())
+            })
+            .expect("bind conflicting task_scope");
+
+        // 2. Incomplete inner `.flowy` (no `cas`) inside `ws_outer/.flowy/cas`:
+        // seed a file-creation WAL (`before_sha256 == None`, zero vouchers on `ws_outer`)
+        // + incomplete plan via public API, then create incomplete inner `.flowy` before boot.
+        let cas_outer = flowy_agent_store::CasStore::for_workspace(
+            &ws_outer,
+            Arc::clone(&store),
+        )
+        .expect("cas_outer");
+        let exec_outer = flowy_agent_store::RollbackExecutor::new(cas_outer);
+        let g_inner = exec_outer
+            .begin_prepared_mutation(&tid_inner, &inner_doc, None)
+            .expect("prep inner creation");
+        std::fs::write(&inner_doc, b"inner-v1").expect("write inner v1");
+        g_inner
+            .commit(flowy_agent_store::ContentDigest::from_bytes(b"inner-v1"))
+            .expect("commit inner creation");
+        let inner_plan = exec_outer
+            .plan_rollback(&tid_inner, flowy_agent_store::WalSeq::ZERO)
+            .expect("plan inner");
+        // Now introduce an incomplete inner `.flowy` (NO `cas` subdir) before boot.
+        std::fs::create_dir_all(ws_inner.join(".flowy"))
+            .expect("create incomplete inner .flowy");
+
+        // 3. Deleted workspace referenced in `task_scopes` and `cas_object_roots`.
+        let cas_del = flowy_agent_store::CasStore::for_workspace(
+            &ws_deleted,
+            Arc::clone(&store),
+        )
+        .expect("cas_del");
+        let rec_del = cas_del
+            .store_bytes(
+                b"deleted-ws-blob",
+                flowy_agent_store::QuotaReservationKind::Regular,
+            )
+            .expect("store del");
+        cas_del.release_ref(&rec_del.digest).expect("release del");
+        let del_scope_id =
+            flowy_agent_store::TaskScopeId::new("scope-deleted-ws")
+                .expect("del sid");
+        store
+            .with_short_write_tx(|tx| {
+                tx.register_task_scope(&flowy_agent_store::TaskScopeRecord {
+                    scope_id: del_scope_id,
+                    task_id: flowy_agent_store::TaskId::new("task-deleted-ws")
+                        .expect("del tid"),
+                    resource_kind: flowy_agent_store::TaskResourceKind::Fs,
+                    root_locator: ws_deleted.display().to_string(),
+                    members_json: "[]".to_owned(),
+                    created_at_ms: 300,
+                })?;
+                Ok(())
+            })
+            .expect("register deleted scope");
+
+        // 4. Two valid sessionless vouchered roots seeded in reverse order (`ws_order_b` then `ws_order_a`).
+        for (ws_dir, tid_x, doc_x) in [
+            (&ws_order_b, &tid_order_b, &order_b_doc),
+            (&ws_order_a, &tid_order_a, &order_a_doc),
+        ] {
+            let cas_x = flowy_agent_store::CasStore::for_workspace(
+                ws_dir,
+                Arc::clone(&store),
+            )
+            .expect("cas_x");
+            let exec_x = flowy_agent_store::RollbackExecutor::new(cas_x);
+            let _uncommitted = exec_x
+                .begin_prepared_mutation(tid_x, doc_x, None)
+                .expect("prep order");
+        }
+
+        (conflict_plan.plan_id, inner_plan.plan_id)
+    };
+
+    std::fs::remove_dir_all(&ws_deleted)
+        .expect("delete ws_deleted before boot");
+    assert!(!flowy_core::fs::exists(&ws_deleted).expect("check deleted"));
+
+    let reopened = crate::AgentHandle::with_config(
+        root.clone(),
+        crate::LlmConfig::default(),
+    );
+    let rt_store = reopened
+        .work_pool()
+        .existing_runtime_store()
+        .expect("runtime store");
+
+    let cas_target = flowy_agent_store::CasStore::open_existing(
+        ws_target.join(".flowy").join("cas"),
+        Arc::clone(&rt_store),
+    )
+    .expect("reopen cas_target");
+    let exec_target = flowy_agent_store::RollbackExecutor::new(cas_target);
+    assert_eq!(
+        exec_target
+            .get_plan(&conflict_plan_id)
+            .expect("q conflict")
+            .expect("conflict plan exists")
+            .state,
+        flowy_agent_store::RollbackPlanState::Planned,
+        "conflicting task_scope vs voucher/target plan must stay Planned fail-closed"
+    );
+    assert_eq!(
+        std::fs::read(&conflict_doc).expect("read conflict doc"),
+        b"conflict-v1"
+    );
+
+    assert_eq!(
+        exec_target
+            .get_plan(&inner_plan_id)
+            .expect("q inner")
+            .expect("inner plan exists")
+            .state,
+        flowy_agent_store::RollbackPlanState::Planned,
+        "incomplete inner .flowy must stop fail-closed without falling through to outer parent"
+    );
+    assert_eq!(std::fs::read(&inner_doc).expect("read inner"), b"inner-v1");
+
+    assert!(
+        !flowy_core::fs::exists(&ws_deleted).expect("check not resurrected"),
+        "boot recovery must NEVER resurrect a deleted workspace directory via create_dir_all"
+    );
+
+    for tid_x in [&tid_order_a, &tid_order_b] {
+        let wal = rt_store.list_mutation_wal(tid_x).expect("list wal order");
+        assert_eq!(wal.len(), 1);
+        assert_eq!(
+            wal[0].intent_state,
+            flowy_agent_store::WalIntentState::Failed
+        );
+    }
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn boot_writer_lock_preserves_live_peer_recovers_after_wouldblock_and_isolates_unvouchered_plan()
+ {
+    // 1. F4a: Live peer holding WriterSharedGuard -> boot MUST preserve BOTH work_queue Running
+    //    AND AcceptanceQueue lease.
+    {
+        let root = scratch_dir("f4a-live-peer-lock");
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).expect("ws");
+        let doc = ws.join("live.txt");
+        std::fs::write(&doc, b"live-v0").expect("seed");
+
+        let now = u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(1_000, |d| d.as_millis()),
+        )
+        .unwrap_or(u64::MAX);
+        let aq = flowy_agent_core::AcceptanceQueue::new(root.clone());
+        let accepted = aq
+            .accept(Some("sess-live"), "live write", now)
+            .expect("accept");
+        let taken = aq
+            .take(&accepted.id, "att-live", now, 600_000)
+            .expect("take")
+            .expect("receipt");
+        assert!(taken.lease.is_some());
+
+        let tid = flowy_agent_store::TaskId::new(&accepted.id).expect("tid");
+        let seed_store = Arc::new(
+            flowy_agent_store::RuntimeStore::open(
+                root.join("runtime.sqlite"),
+                flowy_agent_store::BootId::generate(),
+                HostImmutableConfig::default(),
+            )
+            .expect("open"),
+        );
+        seed_store
+            .with_short_write_tx(|tx| {
+                tx.enqueue_work(&flowy_agent_store::WorkQueueItem {
+                    task_id: tid.clone(),
+                    session_id: flowy_agent_store::SessionId::new("sess-live")
+                        .expect("sid"),
+                    task_scope_id: None,
+                    status: WorkQueueStatus::Queued,
+                    priority: 0,
+                    assigned_slot: None,
+                    payload_json: "{}".to_owned(),
+                    created_at_ms: 100,
+                    updated_at_ms: 100,
+                })?;
+                assert!(
+                    tx.claim_next_queued_work(
+                        flowy_agent_store::WorkSlotId::new(0).expect("slot 0"),
+                        101,
+                    )?
+                    .is_some()
+                );
+                Ok(())
+            })
+            .expect("seed work");
+        let cas = flowy_agent_store::CasStore::for_workspace(
+            &ws,
+            Arc::clone(&seed_store),
+        )
+        .expect("cas");
+        let exec = flowy_agent_store::RollbackExecutor::new(cas);
+        let live_guard = exec
+            .begin_prepared_mutation(&tid, &doc, None)
+            .expect("live guard");
+
+        let peer = crate::AgentHandle::with_config(
+            root.clone(),
+            crate::LlmConfig::default(),
+        );
+        let work_after = seed_store
+            .get_work_item(&tid)
+            .expect("get work")
+            .expect("exists");
+        let receipt_after =
+            aq.get(&accepted.id).expect("get receipt").expect("exists");
+        assert_eq!(work_after.status, WorkQueueStatus::Running);
+        assert!(receipt_after.lease.is_some());
+
+        drop(peer);
+        drop(live_guard);
+        drop(exec);
+        drop(seed_store);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // 2. F4b: Transient WouldBlock during boot retries once lock clears and frees orphaned slot 0.
+    {
+        let root = scratch_dir("f4b-transient-wouldblock");
+        let seed_store = Arc::new(
+            flowy_agent_store::RuntimeStore::open(
+                root.join("runtime.sqlite"),
+                flowy_agent_store::BootId::generate(),
+                HostImmutableConfig::default(),
+            )
+            .expect("open"),
+        );
+        let orphan_tid =
+            flowy_agent_store::TaskId::new("orphan-slot0-f4b").expect("tid");
+        seed_store
+            .with_short_write_tx(|tx| {
+                tx.enqueue_work(&flowy_agent_store::WorkQueueItem {
+                    task_id: orphan_tid.clone(),
+                    session_id: flowy_agent_store::SessionId::new(
+                        "sess-orphan",
+                    )
+                    .expect("sid"),
+                    task_scope_id: None,
+                    status: WorkQueueStatus::Queued,
+                    priority: 0,
+                    assigned_slot: None,
+                    payload_json: "{}".to_owned(),
+                    created_at_ms: 100,
+                    updated_at_ms: 100,
+                })?;
+                assert!(
+                    tx.claim_next_queued_work(
+                        flowy_agent_store::WorkSlotId::new(0).expect("slot 0"),
+                        101,
+                    )?
+                    .is_some()
+                );
+                Ok(())
+            })
+            .expect("seed orphan");
+
+        let transient = seed_store.lock_writer_shared().expect("shared");
+        let handle = crate::AgentHandle::with_config(
+            root.clone(),
+            crate::LlmConfig::default(),
+        );
+        drop(transient);
+
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if seed_store
+                .get_work_item(&orphan_tid)
+                .expect("get orphan")
+                .is_some_and(|w| w.status != WorkQueueStatus::Running)
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let orphan_after = seed_store
+            .get_work_item(&orphan_tid)
+            .expect("get orphan")
+            .expect("exists");
+        assert_ne!(
+            orphan_after.status,
+            WorkQueueStatus::Running,
+            "deferred boot recovery retry must reconcile orphaned slot 0"
+        );
+        let claimed = seed_store
+            .with_short_write_tx(|tx| {
+                tx.enqueue_work(&flowy_agent_store::WorkQueueItem {
+                    task_id: flowy_agent_store::TaskId::new("fresh-slot0-f4b")
+                        .expect("fresh"),
+                    session_id: flowy_agent_store::SessionId::new("sess-fresh")
+                        .expect("sid"),
+                    task_scope_id: None,
+                    status: WorkQueueStatus::Queued,
+                    priority: 0,
+                    assigned_slot: None,
+                    payload_json: "{}".to_owned(),
+                    created_at_ms: 200,
+                    updated_at_ms: 200,
+                })?;
+                tx.claim_next_queued_work(
+                    flowy_agent_store::WorkSlotId::new(0).expect("slot 0"),
+                    201,
+                )
+            })
+            .expect("claim slot 0");
+        assert!(claimed.is_some(), "slot 0 must be claimable after recovery");
+
+        drop(handle);
+        drop(seed_store);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // 3. F7: Damaged unvouchered in_progress plan (before_sha256 == None, empty voucher_roots)
+    //    is isolated to Failed and its rolled-back VerifyReportRecord is marked stale on boot.
+    {
+        let root = scratch_dir("f7-damaged-unvouchered-plan");
+        let ws = root.join("ws_boot");
+        let sub = ws.join("sub");
+        std::fs::create_dir_all(&sub).expect("sub");
+        let new_file = sub.join("new.txt");
+        let beta = ws.join("beta.pptx");
+        std::fs::write(&beta, b"PK\x03\x04beta-v0").expect("seed beta");
+        let tid =
+            flowy_agent_store::TaskId::new("task-f7-unvouchered").expect("tid");
+        let run_beta =
+            flowy_agent_store::RunId::new("run-f7-beta").expect("run");
+
+        let plan_id = {
+            let initial = crate::AgentHandle::with_config(
+                root.clone(),
+                crate::LlmConfig::default(),
+            );
+            let sid = initial
+                .create_router_project_session(crate::AgentWorkspace {
+                    project_id: "proj-f7".to_owned(),
+                    root: ws.clone(),
+                })
+                .expect("create session");
+            initial.select_session(&sid).expect("select");
+            let rt = Arc::new(
+                flowy_agent_store::RuntimeStore::open(
+                    root.join("runtime.sqlite"),
+                    flowy_agent_store::BootId::generate(),
+                    HostImmutableConfig::default(),
+                )
+                .expect("open"),
+            );
+            rt.with_short_write_tx(|tx| {
+                tx.register_task_scope(&flowy_agent_store::TaskScopeRecord {
+                    scope_id: flowy_agent_store::TaskScopeId::new("scope-f7")
+                        .expect("sid"),
+                    task_id: tid.clone(),
+                    resource_kind: flowy_agent_store::TaskResourceKind::Fs,
+                    root_locator: ws.to_string_lossy().into_owned(),
+                    members_json: "[]".to_owned(),
+                    created_at_ms: 100,
+                })
+            })
+            .expect("scope");
+            let cas = flowy_agent_store::CasStore::for_workspace(
+                &ws,
+                Arc::clone(&rt),
+            )
+            .expect("cas");
+            let exec = flowy_agent_store::RollbackExecutor::new(cas);
+            let g1 = exec
+                .begin_prepared_mutation(&tid, &new_file, None)
+                .expect("prep1");
+            std::fs::write(&new_file, b"brand-new-v1").expect("w1");
+            g1.commit(flowy_agent_store::ContentDigest::from_bytes(
+                b"brand-new-v1",
+            ))
+            .expect("c1");
+            let g2 = exec
+                .begin_prepared_mutation(&tid, &beta, None)
+                .expect("prep2");
+            std::fs::write(&beta, b"PK\x03\x04beta-v1").expect("w2");
+            let beta_v1 = flowy_agent_store::ContentDigest::from_bytes(
+                b"PK\x03\x04beta-v1",
+            );
+            g2.commit(beta_v1).expect("c2");
+            rt.with_short_write_tx(|tx| {
+                tx.save_verify_report_for_path(
+                    &flowy_agent_store::VerifyReportRecord {
+                        run_id: run_beta.clone(),
+                        task_id: tid.clone(),
+                        wal_seq: flowy_agent_store::WalSeq::new(2),
+                        artifact_sha256: beta_v1,
+                        outcomes: vec![flowy_agent_store::NamedCheckOutcome {
+                            check_name: "ooxml_zip".to_owned(),
+                            outcome: flowy_agent_store::CheckOutcome::Pass,
+                        }],
+                        stale_reason: None,
+                    },
+                    Some(&beta.to_string_lossy()),
+                    1_000,
+                )
+            })
+            .expect("save report");
+            let plan = exec
+                .plan_rollback(&tid, flowy_agent_store::WalSeq::ZERO)
+                .expect("plan");
+            exec.execute_next_step(&plan.plan_id).expect("step 2");
+            std::fs::create_dir_all(sub.join(".flowy")).expect("inner .flowy");
+            plan.plan_id
+        };
+
+        let reopened = crate::AgentHandle::with_config(
+            root.clone(),
+            crate::LlmConfig::default(),
+        );
+        let rt2 = reopened.work_pool().existing_runtime_store().expect("rt2");
+        let cas2 = flowy_agent_store::CasStore::open_existing(
+            ws.join(".flowy").join("cas"),
+            Arc::clone(&rt2),
+        )
+        .expect("cas2");
+        let exec2 = flowy_agent_store::RollbackExecutor::new(cas2);
+        assert_eq!(
+            exec2
+                .get_plan(&plan_id)
+                .expect("get plan")
+                .expect("plan exists")
+                .state,
+            flowy_agent_store::RollbackPlanState::Failed
+        );
+        assert!(
+            rt2.get_verify_report(&run_beta)
+                .expect("get report")
+                .expect("report exists")
+                .stale_reason
+                .is_some(),
+            "rolled-back VerifyReportRecord must be marked stale on boot"
+        );
+        drop(exec2);
+        drop(reopened);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

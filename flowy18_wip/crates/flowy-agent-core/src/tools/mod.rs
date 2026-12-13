@@ -16,9 +16,12 @@ mod todo_list;
 
 pub use adapter::RegistryTool;
 pub use builtin::{
-    PostWriteCommitHook, PreWriteBackupHook, has_reserved_device_component,
-    is_windows_reparse_point, is_windows_reserved_device_name,
-    register_builtin_tools, register_builtin_tools_with_backup,
+    GuardedWriteHook, PostWriteCommitHook, PreWriteBackupHook,
+    PreparedWriteToken, guarded_write_from_split_hooks,
+    has_reserved_device_component, is_windows_reparse_point,
+    is_windows_reserved_device_name, register_builtin_tools,
+    register_builtin_tools_with_backup,
+    register_builtin_tools_with_guarded_write,
     register_builtin_tools_with_hooks, resolve_tool_path,
 };
 pub use file_read::sensitive_credential_path_reason;

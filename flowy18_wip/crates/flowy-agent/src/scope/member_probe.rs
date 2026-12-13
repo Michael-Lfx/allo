@@ -7,9 +7,7 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use flowy_agent_core::safe_file::{
-    open_pinned_absolute, open_pinned_relative_allowing_cloud,
-};
+use flowy_agent_core::safe_file::open_pinned_relative_allowing_cloud;
 use flowy_agent_core::tools::has_reserved_device_component;
 use flowy_agent_store::{ContentDigest, VolumeFileId};
 use sha2::{Digest, Sha256};
@@ -219,37 +217,6 @@ fn stream_hash_bounded(
         hex.push(HEX[usize::from(b & 0x0f)] as char);
     }
     Ok((ContentDigest::from_hex(&hex)?, total))
-}
-
-/// Probes the real OS volume + file identity of an existing regular file
-/// without following symlinks or unsafe reparse points.
-///
-/// Returns `Ok(None)` when `target` does not exist yet (e.g. brand-new file
-/// creation).
-pub(super) fn probe_existing_file_identity(
-    target: &Path,
-) -> Result<Option<VolumeFileId>, ScopeError> {
-    let meta = match fs::symlink_metadata(target) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(ScopeError::Io(err)),
-    };
-    if !meta.is_file() || is_link_or_unsafe_reparse(target, &meta) {
-        return Err(ScopeError::SymlinkOrReparseRejected {
-            path: target.to_path_buf(),
-        });
-    }
-    let pinned = open_pinned_absolute(target)
-        .map_err(|err| map_pinned_open_error(target, err))?;
-    let handle_meta = pinned.file.metadata()?;
-    if !handle_meta.is_file() {
-        return Err(ScopeError::SymlinkOrReparseRejected {
-            path: target.to_path_buf(),
-        });
-    }
-    let identity = probe_handle_volume_file_id(&pinned.file, &handle_meta)?;
-    drop(pinned);
-    Ok(Some(identity))
 }
 
 #[cfg_attr(

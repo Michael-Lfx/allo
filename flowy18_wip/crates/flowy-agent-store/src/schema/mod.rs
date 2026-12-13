@@ -6,13 +6,13 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use crate::store_error::{StoreError, StoreResult};
 
 /// Latest schema version created by this binary.
-pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 
 /// Highest `min_reader_version` supported by this binary.
-pub const READER_SCHEMA_VERSION: u32 = 4;
+pub const READER_SCHEMA_VERSION: u32 = 5;
 
 /// Minimum reader version stamped into newly initialized databases.
-pub const INITIAL_MIN_READER_VERSION: u32 = 4;
+pub const INITIAL_MIN_READER_VERSION: u32 = 5;
 
 /// Default total CAS quota budget (1 GiB) seeded when initializing `quota_ledger`.
 pub const DEFAULT_TOTAL_QUOTA_BYTES: u64 = 1024 * 1024 * 1024;
@@ -23,6 +23,9 @@ const V2_VERIFY_REPORT_TARGET_PATH_SQL: &str =
 const V3_CAS_ROOTS_AND_INDEXES_SQL: &str =
     include_str!("v3_cas_roots_and_indexes.sql");
 const V4_WAL_ROLLBACK_PINS_SQL: &str = include_str!("v4_wal_rollback_pins.sql");
+const V5_WRITER_PROTOCOL_COLUMN_SQL: &str = "ALTER TABLE wal_rollback_pins ADD COLUMN writer_protocol INTEGER NOT NULL DEFAULT 4 CHECK (writer_protocol >= 4);";
+const V5_WAL_WRITER_PROTOCOL_COLUMN_SQL: &str = "ALTER TABLE mutation_wal ADD COLUMN writer_protocol INTEGER NOT NULL DEFAULT 4 CHECK (writer_protocol >= 4);";
+const V5_WRITER_PROTOCOL_SQL: &str = include_str!("v5_writer_protocol.sql");
 
 /// Metadata read from `schema_meta` for compatibility checks and diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,8 +54,8 @@ pub(crate) fn apply_migrations(
     rollback_reserve_bytes: u64,
     now_ms: i64,
 ) -> StoreResult<SchemaMetadata> {
-    // A v3 connection can outlive the migration. Only v4-aware connections
-    // register the capability required by the persistent CAS and WAL triggers.
+    // Pre-v5 connections can outlive the migration. Only v5-aware connections
+    // register the capability required by the persistent CAS, WAL, and plan triggers.
     conn.create_scalar_function(
         "flowy_store_writer_version",
         0,
@@ -154,6 +157,34 @@ pub(crate) fn apply_migrations(
         tx.execute(
             "INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?1, ?2, ?3)",
             params![4_i64, "v4_wal_rollback_pins", now_ms],
+        )
+        .map_err(StoreError::from_sqlite)?;
+    }
+
+    if !table_has_column(&tx, "wal_rollback_pins", "writer_protocol")? {
+        tx.execute_batch(V5_WRITER_PROTOCOL_COLUMN_SQL)
+            .map_err(StoreError::from_sqlite)?;
+    }
+    if !table_has_column(&tx, "mutation_wal", "writer_protocol")? {
+        tx.execute_batch(V5_WAL_WRITER_PROTOCOL_COLUMN_SQL)
+            .map_err(StoreError::from_sqlite)?;
+    }
+
+    let v5_applied: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 5",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(StoreError::from_sqlite)?;
+
+    tx.execute_batch(V5_WRITER_PROTOCOL_SQL)
+        .map_err(StoreError::from_sqlite)?;
+    if v5_applied.is_none() {
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?1, ?2, ?3)",
+            params![5_i64, "v5_writer_protocol", now_ms],
         )
         .map_err(StoreError::from_sqlite)?;
     }

@@ -3,8 +3,8 @@
 use std::sync::Mutex;
 
 use flowy_agent_core::tools::{
-    PostWriteCommitHook, PreWriteBackupHook, evaluate_shell_command,
-    register_builtin_tools_with_hooks,
+    GuardedWriteHook, evaluate_shell_command,
+    register_builtin_tools_with_guarded_write,
 };
 use flowy_skills::{InstalledSkill, SkillId};
 
@@ -73,7 +73,7 @@ pub(super) fn scoped_write_tool_registry(
     skills: &[InstalledSkill],
     active_skills: Vec<SkillId>,
     authorized_attachments: AuthorizedReadAttachments,
-    write_hooks: Option<(PreWriteBackupHook, PostWriteCommitHook)>,
+    guarded_write: Option<GuardedWriteHook>,
 ) -> ToolRegistry {
     tool_registry_with_attachments_and_hooks(
         business_write.workspace_root(),
@@ -81,7 +81,7 @@ pub(super) fn scoped_write_tool_registry(
         skills,
         active_skills,
         authorized_attachments,
-        write_hooks,
+        guarded_write,
     )
 }
 
@@ -108,20 +108,13 @@ fn tool_registry_with_attachments_and_hooks(
     skills: &[InstalledSkill],
     active_skills: Vec<SkillId>,
     authorized_attachments: AuthorizedReadAttachments,
-    write_hooks: Option<(PreWriteBackupHook, PostWriteCommitHook)>,
+    guarded_write: Option<GuardedWriteHook>,
 ) -> ToolRegistry {
     let registry = ToolRegistry::new();
-    let (pre_hook, post_hook) = match write_hooks {
-        Some((pre, post)) => (Some(pre), Some(post)),
-        None => (None, None),
-    };
-    register_builtin_tools_with_hooks(
-        &registry,
-        pre_hook.clone(),
-        post_hook.clone(),
-    );
+    register_builtin_tools_with_guarded_write(&registry, guarded_write.clone());
     crate::office_read::install_office_read_file(&registry);
-    registry.register(crate::pptx::definition_with_hooks(pre_hook, post_hook));
+    registry
+        .register(crate::pptx::definition_with_guarded_write(guarded_write));
     registry.register(pi_shell_definition_for_host(cwd, data_root));
     // The app has no todo surface yet; expose only tools whose results the
     // host can satisfy instead of advertising one that always fails.

@@ -856,18 +856,19 @@ impl AgentRuntime {
                         map_capability_err("project.folder_unavailable")
                     })?;
                 let ws_root = business_write.workspace_root().to_path_buf();
-                let write_hooks = Some(super::work::build_live_write_hooks(
-                    Arc::clone(&live_runtime_store),
-                    pool_task_id.clone(),
-                    ws_root.clone(),
-                ));
+                let guarded_write =
+                    Some(super::work::build_guarded_write_hook(
+                        Arc::clone(&live_runtime_store),
+                        pool_task_id.clone(),
+                        ws_root.clone(),
+                    ));
                 run_config.registry = scoped_write_tool_registry(
                     business_write,
                     &state.root,
                     &skills,
                     active_skills,
                     authorized_attachments,
-                    write_hooks,
+                    guarded_write,
                 );
                 work_slot_lease = Some(lease);
                 ws_root
@@ -878,18 +879,19 @@ impl AgentRuntime {
                 )
                 .map_err(map_capability_err)?;
                 let ws_root = cap.workspace_root().to_path_buf();
-                let write_hooks = Some(super::work::build_live_write_hooks(
-                    Arc::clone(&live_runtime_store),
-                    pool_task_id.clone(),
-                    ws_root.clone(),
-                ));
+                let guarded_write =
+                    Some(super::work::build_guarded_write_hook(
+                        Arc::clone(&live_runtime_store),
+                        pool_task_id.clone(),
+                        ws_root.clone(),
+                    ));
                 run_config.registry = scoped_write_tool_registry(
                     &cap,
                     &state.root,
                     &skills,
                     active_skills,
                     authorized_attachments,
-                    write_hooks,
+                    guarded_write,
                 );
                 direct_business_write = Some(cap);
                 ws_root
@@ -1935,46 +1937,12 @@ impl AgentRuntime {
                                     .into_iter()
                                     .map(|entry| entry.path)
                                     .collect();
-                                // Union authoritative host WAL committed mutations
-                                // for this task so no committed disk write (especially
-                                // Office artifacts) can disappear from the terminal gate.
-                                if let Some(wal_entries) =
-                                    rt_store_opt.as_deref().and_then(|store| {
-                                        let tid = flowy_agent_store::TaskId::new(
-                                            &pool_task_id,
-                                        )
-                                        .ok()?;
-                                        store.list_mutation_wal(&tid).ok()
-                                    })
-                                {
-                                    for wal in wal_entries {
-                                        if wal.intent_state
-                                            != flowy_agent_store::WalIntentState::Committed
-                                        {
-                                            continue;
-                                        }
-                                        let wal_path =
-                                            PathBuf::from(&wal.target_path);
-                                        if super::work::is_deterministic_office_extension(
-                                            &wal_path,
-                                        ) && !office_paths.iter().any(
-                                            |existing| {
-                                                crate::verify::report_binding::paths_match_normalized(
-                                                    existing, &wal_path,
-                                                ) || existing == &wal_path
-                                            },
-                                        ) {
-                                            office_paths.push(wal_path.clone());
-                                        }
-                                        if !mutated.iter().any(|existing| {
-                                            crate::verify::report_binding::paths_match_normalized(
-                                                existing, &wal_path,
-                                            ) || existing == &wal_path
-                                        }) {
-                                            mutated.push(wal_path);
-                                        }
-                                    }
-                                }
+                                union_terminal_gate_wal_mutations(
+                                    rt_store_opt.as_deref(),
+                                    &pool_task_id,
+                                    &mut office_paths,
+                                    &mut mutated,
+                                );
                                 // Include any expected Office deliverable present on
                                 // disk inside `cwd` (from both `work_contract` and
                                 // subdirectory `expected_write_paths`) so shell/script
@@ -2983,6 +2951,49 @@ fn submission_invoked_mutating_file_tool(
     })
 }
 
+/// Unions authoritative host WAL `Committed` and unsettled `Prepared`
+/// mutations for `task_id` into the terminal verification gate so no disk write
+/// (especially Office artifacts) can bypass deterministic verification.
+fn union_terminal_gate_wal_mutations(
+    rt_store: Option<&flowy_agent_store::RuntimeStore>,
+    task_id: &str,
+    office_paths: &mut Vec<PathBuf>,
+    mutated: &mut Vec<PathBuf>,
+) {
+    let Some(wal_entries) = rt_store.and_then(|store| {
+        let tid = flowy_agent_store::TaskId::new(task_id).ok()?;
+        store.list_mutation_wal(&tid).ok()
+    }) else {
+        return;
+    };
+    for wal in wal_entries {
+        if !matches!(
+            wal.intent_state,
+            flowy_agent_store::WalIntentState::Committed
+                | flowy_agent_store::WalIntentState::Prepared
+        ) {
+            continue;
+        }
+        let wal_path = PathBuf::from(&wal.target_path);
+        if super::work::is_deterministic_office_extension(&wal_path)
+            && !office_paths.iter().any(|existing| {
+                crate::verify::report_binding::paths_match_normalized(
+                    existing, &wal_path,
+                ) || existing == &wal_path
+            })
+        {
+            office_paths.push(wal_path.clone());
+        }
+        if !mutated.iter().any(|existing| {
+            crate::verify::report_binding::paths_match_normalized(
+                existing, &wal_path,
+            ) || existing == &wal_path
+        }) {
+            mutated.push(wal_path);
+        }
+    }
+}
+
 #[cfg(test)]
 mod mutated_path_tests {
     use std::path::{Path, PathBuf};
@@ -3316,5 +3327,71 @@ mod mutated_path_tests {
         assert_eq!(result, Err("notice.agent_failed"));
         drop(handle);
         let _ = flowy_core::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn terminal_gate_wal_union_includes_prepared_and_committed_office_only() {
+        let store = flowy_agent_store::RuntimeStore::open_in_memory(
+            flowy_agent_store::BootId::generate(),
+            flowy_agent_store::HostImmutableConfig::default(),
+        )
+        .expect("in-memory store");
+        let tid = flowy_agent_store::TaskId::new("task-office-wal-union")
+            .expect("tid");
+        store
+            .with_short_write_tx(|tx| {
+                for (seq, path, state) in [
+                    (
+                        1_u32,
+                        "/ws/prepared.xlsx",
+                        flowy_agent_store::WalIntentState::Prepared,
+                    ),
+                    (
+                        2_u32,
+                        "/ws/committed.pptx",
+                        flowy_agent_store::WalIntentState::Committed,
+                    ),
+                    (
+                        3_u32,
+                        "/ws/aborted.docx",
+                        flowy_agent_store::WalIntentState::Failed,
+                    ),
+                    (
+                        4_u32,
+                        "/ws/rolled_back.xlsx",
+                        flowy_agent_store::WalIntentState::RolledBack,
+                    ),
+                ] {
+                    tx.append_mutation_wal(
+                        &flowy_agent_store::MutationWalEntry {
+                            task_id: tid.clone(),
+                            wal_seq: flowy_agent_store::WalSeq::new(u64::from(
+                                seq,
+                            )),
+                            target_path: path.to_owned(),
+                            before_sha256: None,
+                            after_sha256: None,
+                            intent_state: state,
+                            volume_file_id: None,
+                            recorded_at_ms: 100 + i64::from(seq),
+                        },
+                    )?;
+                }
+                Ok(())
+            })
+            .expect("seed wal");
+
+        let mut office_paths = Vec::new();
+        let mut mutated = Vec::new();
+        super::union_terminal_gate_wal_mutations(
+            Some(&store),
+            tid.as_str(),
+            &mut office_paths,
+            &mut mutated,
+        );
+        let got: Vec<&str> =
+            office_paths.iter().filter_map(|p| p.to_str()).collect();
+        assert_eq!(got, vec!["/ws/prepared.xlsx", "/ws/committed.pptx"]);
+        assert_eq!(mutated.len(), 2);
     }
 }

@@ -1,11 +1,12 @@
-//! Boot-time crash-resumable rollback recovery, CAS garbage collection, and
-//! passive SQLite WAL checkpointing wired into `AgentHandle` lifecycle paths.
+//! Boot-time crash-resumable rollback recovery, unmutated `Prepared` tail
+//! recovery, CAS garbage collection, and passive SQLite WAL checkpointing
+//! wired into `AgentHandle` lifecycle paths.
 //!
 //! All disk and SQLite operations run outside `HostState` locks to preserve
-//! strict lock ordering (`cas_io_lock -> sqlite conn`, never holding outer host
-//! locks across I/O).
+//! strict lock ordering (`L1 <db>-writer.lock -> L2 <db>-cas.lock -> L3 sqlite
+//! conn`, never holding outer host locks across I/O).
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -13,30 +14,42 @@ use flowy_agent_core::Engine;
 use flowy_agent_store::{
     CasStore, DEFAULT_TOTAL_QUOTA_BYTES,
     DEFAULT_WAL_CHECKPOINT_THRESHOLD_FRAMES, RollbackExecutor, RuntimeStore,
-    TaskId, lexical_path_is_under_root, normalize_lexical_abs_path,
+    TaskId, TaskResourceKind, WriterExclusiveGuard,
+    dedupe_existing_safe_cas_roots, find_innermost_safe_cas_dir,
+    probe_existing_safe_cas_dir, probe_existing_safe_workspace_cas_dir,
+    same_physical_dir,
 };
-use flowy_core::fs;
 
 use super::mutation_guard::{
     evaluate_live_freshness, resolve_report_artifact_path,
 };
 use crate::handle::{HostState, lock};
-use crate::local_path::{
-    has_unc_or_device_prefix, is_link_or_unsafe_reparse, resolve_safe_local_dir,
-};
+use crate::local_path::has_unc_or_device_prefix;
 
-const MAX_CAS_ANCESTOR_HOPS: usize = 16;
-
-/// Resumes incomplete rollback plans left by a mid-rollback crash, reclaims
-/// unreferenced CAS blobs across discovered workspace roots, and runs a
-/// passive SQLite WAL checkpoint check if needed.
+/// Runs boot-time crash recovery, CAS GC, and passive SQLite WAL checkpointing
+/// under a caller-held exclusive [`WriterExclusiveGuard`].
+///
+/// Discovers existing safe CAS roots read-only while already holding exclusive
+/// `<db>-writer.lock`, reconciles orphaned `work_queue` `running` rows, resumes
+/// incomplete rollback plans (refreshing verification freshness for affected
+/// tasks), recovers provably unmutated v5 `Prepared` WAL tails, reclaims
+/// unreferenced CAS blobs across all discovered roots, releases the exclusive
+/// writer lock, and runs a passive SQLite WAL checkpoint if needed.
 ///
 /// Never panics and never holds `HostState` mutexes across disk or SQLite I/O.
-pub(in crate::handle) fn run_boot_recovery(state: &HostState, engine: &Engine) {
+pub(in crate::handle) fn run_boot_recovery_with_guard(
+    state: &HostState,
+    engine: &Engine,
+    queued_acceptance_ids: &BTreeSet<String>,
+    exclusive_guard: WriterExclusiveGuard,
+) {
     let Some(rt_store) = state.work_pool.existing_runtime_store() else {
+        drop(exclusive_guard);
         return;
     };
 
+    // Phase 1 (under caller-held exclusive `<db>-writer.lock`): read-only
+    // OS-native root discovery (zero create_dir_all).
     let session_roots = collect_session_workspace_roots(state, engine);
     let incomplete_tasks = match rt_store.list_incomplete_rollback_task_ids() {
         Ok(ids) => ids,
@@ -50,53 +63,67 @@ pub(in crate::handle) fn run_boot_recovery(state: &HostState, engine: &Engine) {
         }
     };
 
-    let mut rollback_roots = Vec::new();
+    let mut raw_rollback_cas_roots = Vec::new();
     for tid in &incomplete_tasks {
-        if let Some(root) =
-            resolve_workspace_root_for_task(&rt_store, tid, &session_roots)
-        {
-            rollback_roots.push(root);
+        if let Some(cas_dir) = resolve_cas_root_for_task(&rt_store, tid) {
+            raw_rollback_cas_roots.push(cas_dir);
         } else {
             tracing::warn!(
                 target: "flowy.storage",
                 task_id = %tid,
-                "could not resolve workspace root for incomplete rollback plan at boot"
+                "preserving incomplete rollback plan fail-closed: workspace/CAS root could not be uniquely verified at boot"
             );
         }
     }
-    let unique_rollback_roots = dedupe_paths(rollback_roots);
-    for ws_root in &unique_rollback_roots {
-        let Some(safe_ws_root) = validate_existing_safe_workspace_root(ws_root)
-        else {
-            tracing::warn!(
-                target: "flowy.storage",
-                workspace = %ws_root.display(),
-                "skipping non-existent or unsafe workspace root during boot rollback recovery"
-            );
-            continue;
-        };
-        let cas = match CasStore::for_workspace(
-            &safe_ws_root,
+    let unique_rollback_cas_roots =
+        dedupe_existing_safe_cas_roots(&raw_rollback_cas_roots);
+
+    let mut workspace_candidates = session_roots;
+    workspace_candidates.push(state.root.clone());
+    let direct_cas_candidates: Vec<PathBuf> = unique_rollback_cas_roots
+        .iter()
+        .map(|(dir, _)| dir.clone())
+        .collect();
+    let discovered_cas_roots = discover_safe_cas_roots(
+        &rt_store,
+        workspace_candidates,
+        direct_cas_candidates,
+    );
+
+    // Phase 2: clear orphaned SQLite `work_queue` `running` rows now that no
+    // compliant peer process holds `<db>-writer.lock`.
+    let _ = state
+        .work_pool
+        .reconcile_orphaned_running_rows(queued_acceptance_ids);
+
+    // Phase 3: resume incomplete rollback plans per uniquely verified CAS root
+    // without recreating any missing directory, and sync verification freshness.
+    for (cas_dir, _) in &unique_rollback_cas_roots {
+        let cas = match CasStore::open_existing(
+            cas_dir.clone(),
             Arc::clone(&rt_store),
         ) {
             Ok(cas) => cas,
             Err(err) => {
                 tracing::warn!(
                     target: "flowy.storage",
-                    workspace = %safe_ws_root.display(),
+                    cas_root = %cas_dir.display(),
                     error = %err,
-                    "could not open CAS store to resume incomplete rollback plans"
+                    "skipping missing or unsafe CAS root while resuming incomplete rollback plans"
                 );
                 continue;
             }
         };
+        let ws_root_for_verify = cas.workspace_root().map(Path::to_path_buf);
         let executor = RollbackExecutor::new(cas);
-        match executor.resume_incomplete_plans_report() {
+        match executor
+            .resume_incomplete_plans_report_with_guard(&exclusive_guard)
+        {
             Ok(outcome) => {
                 if !outcome.completed.is_empty() {
                     tracing::info!(
                         target: "flowy.storage",
-                        workspace = %safe_ws_root.display(),
+                        cas_root = %cas_dir.display(),
                         resumed_plans = outcome.completed.len(),
                         "resumed incomplete rollback plans at startup"
                     );
@@ -104,7 +131,7 @@ pub(in crate::handle) fn run_boot_recovery(state: &HostState, engine: &Engine) {
                 for task_id in outcome.affected_task_ids() {
                     refresh_resumed_task_verify_freshness(
                         &rt_store,
-                        &safe_ws_root,
+                        ws_root_for_verify.as_deref(),
                         task_id,
                     );
                 }
@@ -112,7 +139,7 @@ pub(in crate::handle) fn run_boot_recovery(state: &HostState, engine: &Engine) {
             Err(err) => {
                 tracing::warn!(
                     target: "flowy.storage",
-                    workspace = %safe_ws_root.display(),
+                    cas_root = %cas_dir.display(),
                     error = %err,
                     "incomplete rollback plan resumption encountered an error at startup"
                 );
@@ -120,19 +147,71 @@ pub(in crate::handle) fn run_boot_recovery(state: &HostState, engine: &Engine) {
         }
     }
 
-    let mut gc_candidates = unique_rollback_roots;
-    gc_candidates.extend(session_roots);
-    gc_candidates.push(state.root.clone());
-    extend_store_discovered_workspace_roots(&rt_store, &mut gc_candidates);
+    // Phase 5: recover provably unmutated v5 tail `Prepared` mutations across
+    // every discovered existing safe CAS root (never overwriting target files).
+    for (cas_dir, _) in &discovered_cas_roots {
+        let cas = match CasStore::open_existing(
+            cas_dir.clone(),
+            Arc::clone(&rt_store),
+        ) {
+            Ok(cas) => cas,
+            Err(err) => {
+                tracing::warn!(
+                    target: "flowy.storage",
+                    cas_root = %cas_dir.display(),
+                    error = %err,
+                    "skipping missing or unsafe CAS root during prepared mutation recovery"
+                );
+                continue;
+            }
+        };
+        let executor = RollbackExecutor::new(cas);
+        match executor.recover_unmutated_prepared_mutations(&exclusive_guard) {
+            Ok(report) => {
+                if report.recovered > 0
+                    || report.errors > 0
+                    || report.skipped_disk_drifted > 0
+                    || report.skipped_unproven_protocol > 0
+                {
+                    tracing::info!(
+                        target: "flowy.storage",
+                        cas_root = %cas_dir.display(),
+                        recovered = report.recovered,
+                        skipped_disk_drifted = report.skipped_disk_drifted,
+                        skipped_unproven_protocol = report.skipped_unproven_protocol,
+                        skipped_non_tail_or_busy = report.skipped_non_tail_or_busy,
+                        skipped_missing_or_unverifiable = report.skipped_missing_or_unverifiable,
+                        skipped_raced = report.skipped_raced,
+                        errors = report.errors,
+                        "completed boot recovery of unmutated prepared WAL entries"
+                    );
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    target: "flowy.storage",
+                    cas_root = %cas_dir.display(),
+                    error = %err,
+                    "boot recovery of unmutated prepared WAL entries failed"
+                );
+            }
+        }
+    }
 
-    let safe_cas_roots = collect_safe_cas_roots(gc_candidates);
+    // Phase 6: cross-root CAS GC under exclusive boot recovery guard, then
+    // release the guard before running passive SQLite WAL checkpointing.
+    let cas_root_paths: Vec<PathBuf> = discovered_cas_roots
+        .into_iter()
+        .map(|(dir, _)| dir)
+        .collect();
     let regular_watermark = regular_gc_watermark(&rt_store);
     collect_cas_garbage_across_roots(
         &rt_store,
-        &safe_cas_roots,
+        &cas_root_paths,
         regular_watermark,
     );
 
+    drop(exclusive_guard);
     checkpoint_runtime_wal_passive(&rt_store);
 }
 
@@ -147,25 +226,33 @@ pub(in crate::handle) fn collect_host_workspace_roots(
         None => collect_live_workspace_roots(state),
     };
     roots.push(state.root.clone());
-    dedupe_paths(roots)
+    roots
 }
 
 /// Runs best-effort multi-workspace CAS garbage collection and passive SQLite
 /// WAL checkpointing after a user-initiated rollback finishes (must be invoked
-/// after releasing any workspace write lease and outer locks).
+/// after releasing any workspace write lease and outer writer lock).
+///
+/// Reuses read-only OS-native CAS root discovery without invoking boot-wide
+/// `Prepared` auto-recovery.
 pub(in crate::handle) fn run_post_undo_housekeeping(
     rt_store: &Arc<RuntimeStore>,
     workspace_root: &Path,
     extra_workspace_roots: &[PathBuf],
 ) {
-    let mut gc_candidates = Vec::with_capacity(extra_workspace_roots.len() + 1);
-    gc_candidates.push(workspace_root.to_path_buf());
-    gc_candidates.extend(extra_workspace_roots.iter().cloned());
-    extend_store_discovered_workspace_roots(rt_store, &mut gc_candidates);
+    let mut workspace_candidates =
+        Vec::with_capacity(extra_workspace_roots.len() + 1);
+    workspace_candidates.push(workspace_root.to_path_buf());
+    workspace_candidates.extend(extra_workspace_roots.iter().cloned());
 
-    let safe_cas_roots = collect_safe_cas_roots(gc_candidates);
+    let discovered_cas_roots =
+        discover_safe_cas_roots(rt_store, workspace_candidates, Vec::new());
+    let cas_root_paths: Vec<PathBuf> = discovered_cas_roots
+        .into_iter()
+        .map(|(dir, _)| dir)
+        .collect();
     let watermark = regular_gc_watermark(rt_store);
-    collect_cas_garbage_across_roots(rt_store, &safe_cas_roots, watermark);
+    collect_cas_garbage_across_roots(rt_store, &cas_root_paths, watermark);
     checkpoint_runtime_wal_passive(rt_store);
 }
 
@@ -174,30 +261,60 @@ const fn regular_gc_watermark(rt_store: &RuntimeStore) -> u64 {
         .saturating_sub(rt_store.config().security().rollback_reserve_bytes())
 }
 
-fn extend_store_discovered_workspace_roots(
+/// Read-only OS-native CAS root discovery across all 6 authoritative sources.
+///
+/// Sources: task scopes, sessions, host root, `cas_object_roots`,
+/// `wal_rollback_pins`, and `mutation_wal` innermost `.flowy/cas` ancestors.
+/// Strictly separates workspace roots (which require `.flowy/cas`) from direct
+/// CAS directory paths (never double-joining `.flowy/cas`) and never calls
+/// `create_dir_all`.
+fn discover_safe_cas_roots(
     rt_store: &RuntimeStore,
-    candidates: &mut Vec<PathBuf>,
-) {
+    mut workspace_candidates: Vec<PathBuf>,
+    mut direct_cas_candidates: Vec<PathBuf>,
+) -> Vec<(PathBuf, String)> {
     if let Ok(scope_roots) = rt_store.list_fs_task_scope_roots() {
-        candidates.extend(scope_roots);
+        workspace_candidates.extend(scope_roots);
+    }
+    if let Ok(cas_roots) = rt_store.list_cas_object_root_paths() {
+        direct_cas_candidates.extend(cas_roots);
+    }
+    if let Ok(pin_roots) = rt_store.list_wal_rollback_pin_roots() {
+        direct_cas_candidates.extend(pin_roots);
     }
     if let Ok(wal_paths) = rt_store.list_distinct_wal_target_paths() {
         for target in wal_paths {
-            if let Some(ws) = find_cas_workspace_ancestor(&target) {
-                candidates.push(ws);
+            if !has_unc_or_device_prefix(&target.to_string_lossy())
+                && let Some((cas_dir, _)) = find_innermost_safe_cas_dir(&target)
+            {
+                direct_cas_candidates.push(cas_dir);
             }
         }
     }
-}
 
-fn collect_safe_cas_roots(candidates: Vec<PathBuf>) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for ws_root in dedupe_paths(candidates) {
-        if let Some(cas_dir) = existing_safe_cas_dir(&ws_root) {
-            out.push(cas_dir);
+    let mut raw_cas_dirs = Vec::with_capacity(
+        workspace_candidates.len() + direct_cas_candidates.len(),
+    );
+    for ws_root in workspace_candidates {
+        if has_unc_or_device_prefix(&ws_root.to_string_lossy()) {
+            continue;
+        }
+        if let Some((cas_dir, _)) =
+            probe_existing_safe_workspace_cas_dir(&ws_root)
+        {
+            raw_cas_dirs.push(cas_dir);
         }
     }
-    dedupe_paths(out)
+    for cas_dir in direct_cas_candidates {
+        if has_unc_or_device_prefix(&cas_dir.to_string_lossy()) {
+            continue;
+        }
+        if let Some((clean_dir, _)) = probe_existing_safe_cas_dir(&cas_dir) {
+            raw_cas_dirs.push(clean_dir);
+        }
+    }
+
+    dedupe_existing_safe_cas_roots(&raw_cas_dirs)
 }
 
 fn collect_cas_garbage_across_roots(
@@ -261,7 +378,7 @@ fn checkpoint_runtime_wal_passive(rt_store: &RuntimeStore) {
 
 fn refresh_resumed_task_verify_freshness(
     rt_store: &RuntimeStore,
-    workspace_root: &Path,
+    workspace_root: Option<&Path>,
     task_id: &TaskId,
 ) {
     let Ok(records) = rt_store.list_verify_reports_for_task(task_id) else {
@@ -271,12 +388,12 @@ fn refresh_resumed_task_verify_freshness(
         if let Some(artifact_path) = resolve_report_artifact_path(
             rt_store,
             &record,
-            Some(workspace_root),
+            workspace_root,
             None,
         ) {
             let _ = evaluate_live_freshness(
                 rt_store,
-                Some(workspace_root),
+                workspace_root,
                 &record,
                 &artifact_path,
             );
@@ -309,87 +426,97 @@ fn collect_session_workspace_roots(
         }
     }
     roots.extend(collect_live_workspace_roots(state));
-    dedupe_paths(roots)
+    roots
 }
 
-fn resolve_workspace_root_for_task(
+fn merge_agreed_cas_root(
+    agreed: &mut Option<(PathBuf, String)>,
+    candidate: Option<(PathBuf, String)>,
+) -> bool {
+    let Some((dir, key)) = candidate else {
+        return false;
+    };
+    match agreed {
+        None => {
+            *agreed = Some((dir, key));
+            true
+        }
+        Some((prev_dir, prev_key)) => {
+            *prev_key == key && same_physical_dir(prev_dir, &dir)
+        }
+    }
+}
+
+/// Resolves the single OS-verified existing safe CAS directory for `task_id`
+/// across `task_scopes`, `wal_rollback_pins`, and `mutation_wal` targets.
+///
+/// Fails closed (`None`) whenever any present source is unsafe/missing, read
+/// queries fail, or sources disagree, never guessing by picking the first path
+/// and never falling through an incomplete/unsafe inner `.flowy` directory to a
+/// parent workspace.
+fn resolve_cas_root_for_task(
     rt_store: &RuntimeStore,
     task_id: &TaskId,
-    session_roots: &[PathBuf],
 ) -> Option<PathBuf> {
-    if let Ok(Some(item)) = rt_store.get_work_item(task_id)
+    let mut agreed: Option<(PathBuf, String)> = None;
+
+    if let Some(item) = rt_store.get_work_item(task_id).ok()?
         && let Some(scope_id) = item.task_scope_id.as_ref()
-        && let Ok(Some(scope)) = rt_store.get_task_scope(scope_id)
-        && !scope.root_locator.trim().is_empty()
     {
-        return Some(PathBuf::from(scope.root_locator));
-    }
-    if let Ok(entries) = rt_store.list_mutation_wal(task_id) {
-        for entry in &entries {
-            let target = Path::new(&entry.target_path);
-            if let Some(ws) = find_cas_workspace_ancestor(target) {
-                return Some(ws);
+        let scope = rt_store.get_task_scope(scope_id).ok()??;
+        if scope.task_id != *task_id {
+            return None;
+        }
+        if scope.resource_kind == TaskResourceKind::Fs {
+            let trimmed = scope.root_locator.trim();
+            if trimmed.is_empty() || has_unc_or_device_prefix(trimmed) {
+                return None;
             }
-            if let Some(matched) = session_roots.iter().find(|root| {
-                lexical_path_is_under_root(
-                    &entry.target_path,
-                    &root.to_string_lossy(),
-                )
-            }) {
-                return Some(matched.clone());
+            let probed =
+                probe_existing_safe_workspace_cas_dir(Path::new(trimmed));
+            if !merge_agreed_cas_root(&mut agreed, probed) {
+                return None;
             }
         }
     }
-    None
-}
 
-fn validate_existing_safe_workspace_root(ws_root: &Path) -> Option<PathBuf> {
-    let raw = ws_root.to_string_lossy();
-    if has_unc_or_device_prefix(&raw) {
-        return None;
-    }
-    resolve_safe_local_dir(ws_root)
-}
-
-fn find_cas_workspace_ancestor(path: &Path) -> Option<PathBuf> {
-    if has_unc_or_device_prefix(&path.to_string_lossy()) {
-        return None;
-    }
-    let start = path.parent()?;
-    for ancestor in start.ancestors().take(MAX_CAS_ANCESTOR_HOPS) {
-        if existing_safe_cas_dir(ancestor).is_some() {
-            return Some(ancestor.to_path_buf());
+    for scope in rt_store.list_task_scopes_for_task(task_id).ok()? {
+        if scope.resource_kind == TaskResourceKind::Fs {
+            let trimmed = scope.root_locator.trim();
+            if trimmed.is_empty() || has_unc_or_device_prefix(trimmed) {
+                return None;
+            }
+            let probed =
+                probe_existing_safe_workspace_cas_dir(Path::new(trimmed));
+            if !merge_agreed_cas_root(&mut agreed, probed) {
+                return None;
+            }
         }
     }
-    None
-}
 
-fn existing_safe_cas_dir(workspace_root: &Path) -> Option<PathBuf> {
-    let safe_root = validate_existing_safe_workspace_root(workspace_root)?;
-    let flowy_dir = safe_root.join(".flowy");
-    let flowy_meta = fs::symlink_metadata(&flowy_dir).ok()?;
-    if !flowy_meta.is_dir()
-        || is_link_or_unsafe_reparse(&flowy_dir, &flowy_meta)
-    {
-        return None;
-    }
-    let cas_dir = flowy_dir.join("cas");
-    let cas_meta = fs::symlink_metadata(&cas_dir).ok()?;
-    (cas_meta.is_dir() && !is_link_or_unsafe_reparse(&cas_dir, &cas_meta))
-        .then_some(cas_dir)
-}
-
-fn dedupe_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for path in paths {
-        let Some(key) = normalize_lexical_abs_path(&path.to_string_lossy())
-        else {
-            continue;
-        };
-        if !key.starts_with("//") && seen.insert(key) {
-            out.push(path);
+    let voucher_roots = rt_store.list_task_wal_pin_roots(task_id).ok()?;
+    for voucher_root in &voucher_roots {
+        if has_unc_or_device_prefix(&voucher_root.to_string_lossy()) {
+            return None;
+        }
+        let probed = probe_existing_safe_cas_dir(voucher_root);
+        if !merge_agreed_cas_root(&mut agreed, probed) {
+            return None;
         }
     }
-    out
+
+    let entries = rt_store.list_mutation_wal(task_id).ok()?;
+    for entry in &entries {
+        if has_unc_or_device_prefix(&entry.target_path) {
+            return None;
+        }
+        let target = Path::new(&entry.target_path);
+        if let Some(found) = find_innermost_safe_cas_dir(target)
+            && !merge_agreed_cas_root(&mut agreed, Some(found))
+        {
+            return None;
+        }
+    }
+
+    agreed.map(|(dir, _)| dir)
 }

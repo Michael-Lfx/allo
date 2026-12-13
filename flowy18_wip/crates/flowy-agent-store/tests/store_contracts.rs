@@ -709,7 +709,7 @@ fn wal_cap_verify_invalidation_quota_isolation_and_schema_guard() {
         mismatch,
         StoreError::SchemaMismatch {
             db_min_reader_version: 99,
-            reader_version: 4,
+            reader_version: flowy_agent_store::READER_SCHEMA_VERSION,
         }
     ));
 
@@ -732,7 +732,7 @@ fn wal_cap_verify_invalidation_quota_isolation_and_schema_guard() {
         overflow_mismatch,
         StoreError::SchemaMismatch {
             db_min_reader_version: u32::MAX,
-            reader_version: 4,
+            reader_version: flowy_agent_store::READER_SCHEMA_VERSION,
         }
     ));
 }
@@ -827,17 +827,24 @@ fn open_raw_sqlite(path: &std::path::Path) -> Connection {
 
 #[expect(
     clippy::expect_used,
-    reason = "raw SQL fixtures exercising v4 constraints"
+    reason = "raw SQL fixtures exercising writer-version triggers"
 )]
-fn enable_v4_fixture_writes(conn: &Connection) {
+fn register_fixture_writer_version(conn: &Connection, version: i64) {
     conn.create_scalar_function(
         "flowy_store_writer_version",
         0,
         rusqlite::functions::FunctionFlags::SQLITE_UTF8
             | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
-        |_| Ok(4_i64),
+        move |_| Ok(version),
     )
-    .expect("register v4 writer");
+    .expect("register fixture writer version");
+}
+
+fn enable_v4_fixture_writes(conn: &Connection) {
+    register_fixture_writer_version(
+        conn,
+        i64::from(flowy_agent_store::CURRENT_SCHEMA_VERSION),
+    );
 }
 
 #[test]
@@ -1376,7 +1383,10 @@ fn v3_migration_creates_three_performance_indexes_and_cas_object_roots_table() {
         "expected schema v3+, got {:?}",
         store.schema_metadata()
     );
-    assert_eq!(store.schema_metadata().min_reader_version, 4);
+    assert_eq!(
+        store.schema_metadata().min_reader_version,
+        flowy_agent_store::CURRENT_SCHEMA_VERSION
+    );
     drop(store);
 
     let conn = open_raw_sqlite(&db_path);
@@ -1659,7 +1669,10 @@ fn legacy_v1_and_v2_databases_upgrade_to_v3_preserving_rows_and_legacy_blobs() {
             store.schema_metadata().current_version,
             flowy_agent_store::CURRENT_SCHEMA_VERSION
         );
-        assert_eq!(store.schema_metadata().min_reader_version, 4);
+        assert_eq!(
+            store.schema_metadata().min_reader_version,
+            flowy_agent_store::CURRENT_SCHEMA_VERSION
+        );
 
         // Existing rows across work_queue, mutation_wal, rollback_plans, verify_reports, and cas_objects survive intact.
         let legacy_task = TaskId::new("task-legacy").expect("valid task");
@@ -3981,9 +3994,15 @@ fn v4_migration_creates_wal_rollback_pins_from_v3_and_enforces_fks() {
         BootId::new("boot-v4-upgrade").expect("valid boot"),
         HostImmutableConfig::default(),
     )
-    .expect("upgrade v3 -> v4");
-    assert_eq!(store.schema_metadata().current_version, 4);
-    assert_eq!(store.schema_metadata().min_reader_version, 4);
+    .expect("upgrade v3 -> current");
+    assert_eq!(
+        store.schema_metadata().current_version,
+        flowy_agent_store::CURRENT_SCHEMA_VERSION
+    );
+    assert_eq!(
+        store.schema_metadata().min_reader_version,
+        flowy_agent_store::CURRENT_SCHEMA_VERSION
+    );
     drop(store);
 
     let conn = open_raw_sqlite(&db_path);
@@ -4095,15 +4114,22 @@ fn v4_fresh_and_preview_databases_enforce_writer_floor_on_reopen() {
         )
         .unwrap()
     };
-    assert_eq!(open().schema_metadata().min_reader_version, 4);
+    assert_eq!(
+        open().schema_metadata().min_reader_version,
+        flowy_agent_store::CURRENT_SCHEMA_VERSION
+    );
     let raw = open_raw_sqlite(&db);
     raw.execute_batch(
         "DROP TRIGGER v4_mutation_wal_insert;
-                       UPDATE schema_meta SET min_reader_version=1",
+         DROP TRIGGER v5_mutation_wal_insert;
+         UPDATE schema_meta SET min_reader_version=1",
     )
     .unwrap();
     for _ in 0..2 {
-        assert_eq!(open().schema_metadata().min_reader_version, 4);
+        assert_eq!(
+            open().schema_metadata().min_reader_version,
+            flowy_agent_store::CURRENT_SCHEMA_VERSION
+        );
         let err=raw.execute("INSERT INTO mutation_wal(task_id,wal_seq,target_path,intent_state,recorded_at_ms)
                       VALUES ('stale',1,'/target','prepared',1000)",[]).unwrap_err();
         assert!(
@@ -4111,4 +4137,296 @@ fn v4_fresh_and_preview_databases_enforce_writer_floor_on_reopen() {
             "{err:?}"
         );
     }
+}
+
+#[test]
+fn v5_triggers_block_stale_connection_writes_to_rollback_plans_and_vouchers() {
+    let dir = ScratchDir::new("v5-rollback-plans-guard");
+    let db = dir.path("runtime.sqlite3");
+    let store = RuntimeStore::open(
+        &db,
+        BootId::new("boot-v5-guard").expect("boot"),
+        HostImmutableConfig::default(),
+    )
+    .expect("open store");
+    drop(store);
+
+    // 1. Pre-v4 connection (no writer_version function registered) is blocked on rollback_plans.
+    let stale_unregistered = open_raw_sqlite(&db);
+    let plan_err = stale_unregistered.execute(
+        "INSERT INTO rollback_plans (plan_id, task_id, target_wal_seq, current_wal_seq, state, last_error, updated_at_ms)
+         VALUES ('rb-stale-v3', 'task-stale', 0, 1, 'planned', NULL, 1000)",
+        [],
+    );
+    assert!(
+        plan_err.as_ref().is_err_and(|e| e
+            .to_string()
+            .contains("flowy_store_writer_version")),
+        "unregistered stale connection must be blocked from writing rollback_plans: {plan_err:?}"
+    );
+
+    // 2. Old v4 connection (flowy_store_writer_version() == 4) is blocked on ALL 10 protected tables.
+    let stale_v4 = open_raw_sqlite(&db);
+    register_fixture_writer_version(&stale_v4, 4);
+    for sql in [
+        "INSERT INTO rollback_plans (plan_id, task_id, target_wal_seq, current_wal_seq, state, last_error, updated_at_ms)
+         VALUES ('rb-stale-v4', 'task-stale', 0, 1, 'planned', NULL, 1000)",
+        "INSERT INTO mutation_wal (task_id, wal_seq, target_path, intent_state, recorded_at_ms)
+         VALUES ('task-stale-v4', 1, '/tmp/a', 'prepared', 1000)",
+        "INSERT INTO cas_object_roots (sha256, cas_root, ref_count, rollback_pin_count, created_at_ms, updated_at_ms)
+         VALUES ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '/tmp/ws/.flowy/cas', 1, 1, 1000, 1000)",
+        "INSERT INTO wal_rollback_pins (task_id, wal_seq, sha256, cas_root, created_at_ms, writer_protocol)
+         VALUES ('task-stale-v4', 1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '/tmp/ws/.flowy/cas', 1000, 4)",
+        "INSERT INTO cas_objects (sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms)
+         VALUES ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 4, 1, 0, 1000)",
+        "UPDATE quota_ledger SET used_rollback_bytes = 0 WHERE ledger_id = 1",
+        "INSERT INTO work_queue (task_id, session_id, status, priority, payload_json, created_at_ms, updated_at_ms)
+         VALUES ('task-stale-wq', 'sess-stale', 'queued', 0, '{}', 1000, 1000)",
+        "INSERT INTO task_scopes (scope_id, task_id, resource_kind, root_locator, members_json, created_at_ms)
+         VALUES ('scope-stale', 'task-stale', 'fs', '/tmp/ws', '[]', 1000)",
+        "INSERT INTO verify_reports (run_id, task_id, wal_seq, artifact_sha256, outcomes_json, created_at_ms)
+         VALUES ('run-stale', 'task-stale', 1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '[]', 1000)",
+        "INSERT INTO approval_tickets (ticket_id, task_id, action_kind, reversibility, boot_id, issued_mono_ms, expires_mono_ms, status)
+         VALUES ('tkt-stale', 'task-stale', 'write', 'reversible_local_write', 'boot-stale', 1, 2, 'pending')",
+    ] {
+        let err = stale_v4
+            .execute(sql, [])
+            .expect_err("v4 writer must be rejected by v5 trigger");
+        assert!(
+            err.to_string().contains("v5 store writer"),
+            "expected v5 trigger message for `{sql}`, got: {err:?}"
+        );
+    }
+
+    // 3. Stale v4 `DELETE FROM cas_objects` MUST NOT cascade-wipe `cas_object_roots`.
+    let ws = dir.path("ws-cascade");
+    std::fs::create_dir_all(&ws).expect("create ws");
+    let store_v5 = Arc::new(
+        RuntimeStore::open(
+            &db,
+            BootId::new("boot-v5-cascade").expect("boot"),
+            HostImmutableConfig::default(),
+        )
+        .expect("reopen v5"),
+    );
+    let cas = flowy_agent_store::CasStore::for_workspace(&ws, store_v5)
+        .expect("open cas");
+    let rec = cas
+        .store_bytes(
+            b"cascade-protected-regular",
+            flowy_agent_store::QuotaReservationKind::Regular,
+        )
+        .expect("store regular");
+    let sha = rec.digest.to_hex();
+    let del_err = stale_v4
+        .execute("DELETE FROM cas_objects WHERE sha256 = ?1", [&sha])
+        .expect_err("v4 DELETE FROM cas_objects must be blocked");
+    assert!(
+        del_err.to_string().contains("v5 store writer"),
+        "expected v5 trigger message on cas_objects DELETE, got: {del_err:?}"
+    );
+    let remaining: i64 = stale_v4
+        .query_row(
+            "SELECT COUNT(*) FROM cas_object_roots WHERE sha256 = ?1",
+            [&sha],
+            |r| r.get(0),
+        )
+        .expect("count roots");
+    assert_eq!(
+        remaining, 1,
+        "cas_object_roots must survive blocked v4 DELETE"
+    );
+}
+
+#[test]
+fn v4_database_upgrades_to_v5_preserving_vouchers_at_protocol_4_and_blocking_stale_v4_writes()
+ {
+    const V1_SQL: &str = include_str!("../src/schema/v1_initial.sql");
+    const V3_SQL: &str =
+        include_str!("../src/schema/v3_cas_roots_and_indexes.sql");
+    const V4_SQL: &str = include_str!("../src/schema/v4_wal_rollback_pins.sql");
+
+    let dir = ScratchDir::new("v4-to-v5-upgrade");
+    let db_path = dir.path("runtime.sqlite3");
+    let sha =
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    // Build an authentic Schema v4 database and keep an open v4 writer connection.
+    let stale_v4 = open_raw_sqlite(&db_path);
+    register_fixture_writer_version(&stale_v4, 4);
+    stale_v4
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .expect("fk on");
+    stale_v4.execute_batch(V1_SQL).expect("v1");
+    stale_v4
+        .execute_batch(
+            "ALTER TABLE verify_reports ADD COLUMN target_path TEXT;",
+        )
+        .expect("v2");
+    stale_v4.execute_batch(V3_SQL).expect("v3");
+    stale_v4.execute_batch(V4_SQL).expect("v4");
+    stale_v4
+        .execute_batch(
+            "INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES
+                (1, 'v1_initial', 100),
+                (2, 'v2_verify_report_target_path', 101),
+                (3, 'v3_cas_object_roots', 102),
+                (4, 'v4_wal_rollback_pins', 103);
+             INSERT INTO schema_meta (id, current_version, min_reader_version, updated_at_ms)
+                VALUES (1, 4, 4, 104);
+             INSERT INTO quota_ledger (ledger_id, total_limit_bytes, rollback_reserve_bytes, used_regular_bytes, used_rollback_bytes, updated_at_ms)
+                VALUES (1, 536870912, 134217728, 0, 12, 105);",
+        )
+        .expect("seed v4 meta");
+    stale_v4
+        .execute(
+            "INSERT INTO cas_objects (sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms)
+             VALUES (?1, 12, 1, 1, 106)",
+            [sha],
+        )
+        .expect("seed cas_objects");
+    stale_v4
+        .execute(
+            "INSERT INTO cas_object_roots (sha256, cas_root, ref_count, rollback_pin_count, created_at_ms, updated_at_ms)
+             VALUES (?1, '/v4/ws/.flowy/cas', 1, 1, 106, 106)",
+            [sha],
+        )
+        .expect("seed cas_object_roots");
+    stale_v4
+        .execute(
+            "INSERT INTO mutation_wal (task_id, wal_seq, target_path, before_sha256, after_sha256, intent_state, volume_id, file_id_hex, recorded_at_ms)
+             VALUES ('task-v4-pre', 1, '/v4/ws/doc.txt', ?1, NULL, 'prepared', NULL, NULL, 107)",
+            [sha],
+        )
+        .expect("seed wal");
+    stale_v4
+        .execute(
+            "INSERT INTO wal_rollback_pins (task_id, wal_seq, sha256, cas_root, created_at_ms)
+             VALUES ('task-v4-pre', 1, ?1, '/v4/ws/.flowy/cas', 108)",
+            [sha],
+        )
+        .expect("seed v4 voucher");
+    stale_v4
+        .execute(
+            "INSERT INTO rollback_plans (plan_id, task_id, target_wal_seq, current_wal_seq, state, last_error, updated_at_ms)
+             VALUES ('rb-v4-pre', 'task-v4-pre', 0, 1, 'planned', NULL, 109)",
+            [],
+        )
+        .expect("seed v4 plan");
+
+    // Interrupted upgrade rollback safety: fail mid-v5 update -> DB remains cleanly at v4.
+    stale_v4
+        .execute_batch(
+            "CREATE TRIGGER interrupt_v5_upgrade
+             BEFORE UPDATE OF min_reader_version ON schema_meta
+             BEGIN SELECT RAISE(ABORT, 'v5_interrupted'); END;",
+        )
+        .expect("install interrupt trigger");
+    let err = RuntimeStore::open(
+        &db_path,
+        BootId::new("boot-v5-interrupted").expect("boot"),
+        HostImmutableConfig::default(),
+    )
+    .expect_err("interrupted v5 upgrade must roll back");
+    assert!(err.to_string().contains("v5_interrupted"), "{err:?}");
+    let pre_state: (i64, i64, i64) = stale_v4
+        .query_row(
+            "SELECT current_version, min_reader_version,
+                    (SELECT COUNT(*) FROM schema_migrations WHERE version = 5)
+             FROM schema_meta WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("read pre-upgrade state");
+    assert_eq!(pre_state, (4, 4, 0));
+    stale_v4
+        .execute_batch("DROP TRIGGER interrupt_v5_upgrade;")
+        .expect("drop interrupt trigger");
+
+    // Upgrade v4 -> v5 succeeds atomically.
+    let store = RuntimeStore::open(
+        &db_path,
+        BootId::new("boot-v5-upgrade").expect("boot"),
+        HostImmutableConfig::default(),
+    )
+    .expect("upgrade v4 -> v5");
+    assert_eq!(store.schema_metadata().current_version, 5);
+    assert_eq!(store.schema_metadata().min_reader_version, 5);
+    drop(store);
+
+    let conn = open_raw_sqlite(&db_path);
+    enable_v4_fixture_writes(&conn);
+    conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+    let integrity: String = conn
+        .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+        .expect("integrity");
+    assert_eq!(integrity, "ok");
+    let fk_errors: i64 = conn
+        .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check;", [], |r| {
+            r.get(0)
+        })
+        .expect("fk check");
+    assert_eq!(fk_errors, 0);
+
+    // Pre-v5 voucher defaults strictly to writer_protocol = 4 (fail-closed against v5 auto-abort).
+    let pre_proto: i64 = conn
+        .query_row(
+            "SELECT writer_protocol FROM wal_rollback_pins WHERE task_id = 'task-v4-pre' AND wal_seq = 1",
+            [],
+            |r| r.get(0),
+        )
+        .expect("query pre-v5 voucher protocol");
+    assert_eq!(pre_proto, 4);
+
+    // CHECK constraint rejects writer_protocol < 4.
+    assert!(
+        conn.execute(
+            "UPDATE wal_rollback_pins SET writer_protocol = 3 WHERE task_id = 'task-v4-pre' AND wal_seq = 1",
+            [],
+        )
+        .is_err(),
+        "writer_protocol < 4 must violate CHECK constraint"
+    );
+
+    // Already-open stale v4 connection is blocked across UPDATE/DELETE/INSERT on all 4 tables.
+    for sql in [
+        "UPDATE cas_object_roots SET rollback_pin_count = 0 WHERE cas_root = '/v4/ws/.flowy/cas'",
+        "UPDATE mutation_wal SET intent_state = 'failed' WHERE task_id = 'task-v4-pre'",
+        "DELETE FROM wal_rollback_pins WHERE task_id = 'task-v4-pre'",
+        "UPDATE rollback_plans SET state = 'failed' WHERE plan_id = 'rb-v4-pre'",
+        "DELETE FROM rollback_plans WHERE plan_id = 'rb-v4-pre'",
+    ] {
+        let err = stale_v4
+            .execute(sql, [])
+            .expect_err("already-open v4 handle must be blocked post-upgrade");
+        assert!(
+            err.to_string().contains("v5 store writer"),
+            "expected v5 trigger block for `{sql}`, got: {err:?}"
+        );
+    }
+    drop(stale_v4);
+
+    // Downgrade guard: future min_reader_version = 6 fails closed with SchemaMismatch.
+    conn.execute(
+        "UPDATE schema_meta SET current_version = 6, min_reader_version = 6 WHERE id = 1",
+        [],
+    )
+    .expect("bump future min_reader_version");
+    drop(conn);
+    let downgrade_err = RuntimeStore::open(
+        &db_path,
+        BootId::new("boot-v5-downgrade").expect("boot"),
+        HostImmutableConfig::default(),
+    )
+    .expect_err("reader v5 must reject min_reader_version = 6");
+    assert!(
+        matches!(
+            downgrade_err,
+            flowy_agent_store::StoreError::SchemaMismatch {
+                db_min_reader_version: 6,
+                reader_version: 5,
+            }
+        ),
+        "expected SchemaMismatch, got {downgrade_err:?}"
+    );
 }

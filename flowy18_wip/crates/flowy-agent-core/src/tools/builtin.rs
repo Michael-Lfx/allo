@@ -25,6 +25,66 @@ pub type PreWriteBackupHook =
 pub type PostWriteCommitHook =
     Arc<dyn Fn(&Path, Result<&[u8], &str>) -> Result<(), String> + Send + Sync>;
 
+/// RAII write-transaction token returned by [`GuardedWriteHook`] before
+/// `write_file`, `edit_file`, or `create_deck` mutates a file on disk.
+///
+/// Implementations hold any cross-process shared writer lock directly on the
+/// blocking write frame so completion or panic unwind always releases it.
+pub trait PreparedWriteToken: Send {
+    /// Commits the final written bytes' digest into the host WAL.
+    fn commit(self: Box<Self>, written_bytes: &[u8]) -> Result<(), String>;
+    /// Safely aborts an unmutated prepared WAL entry after a disk write error.
+    fn abort(self: Box<Self>, reason: &str) -> Result<(), String>;
+}
+
+/// Host hook invoked before a guarded tool mutates a path on disk, returning an
+/// RAII [`PreparedWriteToken`] bound to that exact write call.
+pub type GuardedWriteHook = Arc<
+    dyn Fn(&Path) -> Result<Box<dyn PreparedWriteToken>, String> + Send + Sync,
+>;
+
+struct SplitWriteToken {
+    path: PathBuf,
+    post: Option<PostWriteCommitHook>,
+}
+
+impl PreparedWriteToken for SplitWriteToken {
+    fn commit(self: Box<Self>, written_bytes: &[u8]) -> Result<(), String> {
+        match self.post {
+            Some(post) => post(&self.path, Ok(written_bytes)),
+            None => Ok(()),
+        }
+    }
+
+    fn abort(self: Box<Self>, reason: &str) -> Result<(), String> {
+        match self.post {
+            Some(post) => post(&self.path, Err(reason)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Adapts a legacy `(PreWriteBackupHook, PostWriteCommitHook)` pair into a
+/// single [`GuardedWriteHook`] while preserving zero-overhead `None` wiring.
+#[must_use]
+pub fn guarded_write_from_split_hooks(
+    pre_write_backup: Option<PreWriteBackupHook>,
+    post_write_commit: Option<PostWriteCommitHook>,
+) -> Option<GuardedWriteHook> {
+    if pre_write_backup.is_none() && post_write_commit.is_none() {
+        return None;
+    }
+    Some(Arc::new(move |path: &Path| {
+        if let Some(pre) = &pre_write_backup {
+            pre(path)?;
+        }
+        Ok(Box::new(SplitWriteToken {
+            path: path.to_path_buf(),
+            post: post_write_commit.clone(),
+        }))
+    }))
+}
+
 #[must_use]
 pub fn is_windows_reserved_device_name(name: &str) -> bool {
     let trimmed = name.trim_end_matches([' ', '.']);
@@ -125,12 +185,21 @@ pub fn register_builtin_tools_with_hooks(
     pre_write_backup: Option<PreWriteBackupHook>,
     post_write_commit: Option<PostWriteCommitHook>,
 ) {
+    register_builtin_tools_with_guarded_write(
+        registry,
+        guarded_write_from_split_hooks(pre_write_backup, post_write_commit),
+    );
+}
+
+/// Register every built-in tool, wiring an RAII [`GuardedWriteHook`] into
+/// `write_file` and `edit_file`.
+pub fn register_builtin_tools_with_guarded_write(
+    registry: &ToolRegistry,
+    guarded_write: Option<GuardedWriteHook>,
+) {
     registry.register(read_file_tool());
-    registry.register(write_file_tool(
-        pre_write_backup.clone(),
-        post_write_commit.clone(),
-    ));
-    registry.register(edit_file_tool(pre_write_backup, post_write_commit));
+    registry.register(write_file_tool(guarded_write.clone()));
+    registry.register(edit_file_tool(guarded_write));
     registry.register(glob_tool());
     registry.register(grep_tool());
     registry.register(todo_write_tool());

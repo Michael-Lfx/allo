@@ -12,8 +12,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::tools::builtin::{
-    PostWriteCommitHook, PreWriteBackupHook, has_reserved_device_component,
-    is_windows_reparse_point, resolve_tool_path,
+    GuardedWriteHook, has_reserved_device_component, is_windows_reparse_point,
+    resolve_tool_path,
 };
 use crate::tools::file_read::sensitive_credential_path_reason;
 use crate::tools::registry::ToolDefinition;
@@ -38,8 +38,7 @@ struct EditArgs {
 }
 
 pub(super) fn write_file_tool(
-    pre_write_backup: Option<PreWriteBackupHook>,
-    post_write_commit: Option<PostWriteCommitHook>,
+    guarded_write: Option<GuardedWriteHook>,
 ) -> Arc<ToolDefinition> {
     let parameters = json!({
         "type": "object",
@@ -54,18 +53,16 @@ pub(super) fn write_file_tool(
         "Atomically write a file with the given content, creating parent directories.",
         parameters,
         move |args: ToolCallArgs, run_ctx: ToolRunContext| {
-            let hook = pre_write_backup.clone();
-            let post_hook = post_write_commit.clone();
+            let guarded_write = guarded_write.clone();
             Box::pin(async move {
-                execute_write_file(args, run_ctx, hook, post_hook).await
+                execute_write_file(args, run_ctx, guarded_write).await
             })
         },
     ))
 }
 
 pub(super) fn edit_file_tool(
-    pre_write_backup: Option<PreWriteBackupHook>,
-    post_write_commit: Option<PostWriteCommitHook>,
+    guarded_write: Option<GuardedWriteHook>,
 ) -> Arc<ToolDefinition> {
     let parameters = json!({
         "type": "object",
@@ -82,10 +79,9 @@ pub(super) fn edit_file_tool(
         "Atomically replace old_string with new_string in a file. Fails when old_string is absent.",
         parameters,
         move |args: ToolCallArgs, run_ctx: ToolRunContext| {
-            let hook = pre_write_backup.clone();
-            let post_hook = post_write_commit.clone();
+            let guarded_write = guarded_write.clone();
             Box::pin(async move {
-                execute_edit_file(args, run_ctx, hook, post_hook).await
+                execute_edit_file(args, run_ctx, guarded_write).await
             })
         },
     ))
@@ -94,8 +90,7 @@ pub(super) fn edit_file_tool(
 async fn execute_write_file(
     args: ToolCallArgs,
     run_ctx: ToolRunContext,
-    hook: Option<PreWriteBackupHook>,
-    post_hook: Option<PostWriteCommitHook>,
+    guarded_write: Option<GuardedWriteHook>,
 ) -> ToolExecutionResult {
     let parsed: WriteArgs = match serde_json::from_value(args.arguments) {
         Ok(parsed) => parsed,
@@ -111,8 +106,7 @@ async fn execute_write_file(
     match persist_atomically_with_backup(
         path.clone(),
         parsed.content.into_bytes(),
-        hook,
-        post_hook,
+        guarded_write,
     )
     .await
     {
@@ -130,8 +124,7 @@ async fn execute_write_file(
 async fn execute_edit_file(
     args: ToolCallArgs,
     run_ctx: ToolRunContext,
-    hook: Option<PreWriteBackupHook>,
-    post_hook: Option<PostWriteCommitHook>,
+    guarded_write: Option<GuardedWriteHook>,
 ) -> ToolExecutionResult {
     let parsed: EditArgs = match serde_json::from_value(args.arguments) {
         Ok(parsed) => parsed,
@@ -232,8 +225,7 @@ async fn execute_edit_file(
     match persist_atomically_with_backup(
         path.clone(),
         updated.into_bytes(),
-        hook,
-        post_hook,
+        guarded_write,
     )
     .await
     {
@@ -382,24 +374,33 @@ fn apply_edit_replacement(
 async fn persist_atomically_with_backup(
     path: PathBuf,
     bytes: Vec<u8>,
-    hook: Option<PreWriteBackupHook>,
-    post_hook: Option<PostWriteCommitHook>,
+    guarded_write: Option<GuardedWriteHook>,
 ) -> Result<(), (&'static str, String)> {
     tokio::task::spawn_blocking(move || {
-        if let Some(backup) = hook
-            && let Err(reason) = backup(&path)
-        {
-            return Err(("BACKUP_FAILED", reason));
-        }
+        let token = match guarded_write {
+            Some(begin) => match begin(&path) {
+                Ok(token) => Some(token),
+                Err(reason) => return Err(("BACKUP_FAILED", reason)),
+            },
+            None => None,
+        };
         if let Err(err) = atomic_write_durable(&path, &bytes) {
             let msg = format!("cannot write {}: {err}", path.display());
-            if let Some(commit) = post_hook {
-                let _ = commit(&path, Err(&msg));
+            if let Some(token) = token
+                && let Err(abort_err) = token.abort(&msg)
+            {
+                tracing::warn!(
+                    target: "flowy.storage",
+                    path = %path.display(),
+                    write_error = %msg,
+                    abort_error = %abort_err,
+                    "write failed and post-write abort was rejected; preserving prepared WAL entry"
+                );
             }
             return Err(("WRITE_FAILED", msg));
         }
-        if let Some(commit) = post_hook
-            && let Err(reason) = commit(&path, Ok(&bytes))
+        if let Some(token) = token
+            && let Err(reason) = token.commit(&bytes)
         {
             return Err(("WAL_COMMIT_FAILED", reason));
         }

@@ -2,22 +2,25 @@
 //! verified rollback / summary lookup backed by the single shared `RuntimeStore`.
 //!
 //! Owns:
-//! - Production `PreWriteBackupHook` & `PostWriteCommitHook` wired into
-//!   `write_file`, `edit_file`, and `create_deck`
+//! - Production RAII `GuardedWriteHook` wired into `write_file`, `edit_file`,
+//!   and `create_deck`
 //! - `.flowy/` host metadata & `.flowy/reports/` write hard-rejection
 //! - Volume safety check (blocking exFAT/FAT32/FAT/SMB/UNC/network shares)
 //! - Host-only `execute_verified_rollback` (never exposed as a model tool)
 //! - Live freshness-checked `resolve_latest_verify_summary`
 
+#[cfg(test)]
 use std::collections::{HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use flowy_agent_core::tools::{GuardedWriteHook, PreparedWriteToken};
+#[cfg(test)]
 use flowy_agent_core::tools::{PostWriteCommitHook, PreWriteBackupHook};
 use flowy_agent_store::{
-    CasStore, ContentDigest, MutationWalEntry, ReportStaleReason,
-    RollbackExecutor, RollbackReport, RunId, RuntimeStore, TaskId,
-    VerifyReportRecord, WalIntentState, WalSeq,
+    CasStore, ContentDigest, MutationWalEntry, PreparedMutationGuard,
+    ReportStaleReason, RollbackExecutor, RollbackReport, RunId, RuntimeStore,
+    TaskId, VerifyReportRecord, WalIntentState, WalSeq,
 };
 
 use crate::handle::guards::resolve_deepest_ancestor;
@@ -233,8 +236,109 @@ pub(in crate::handle) fn normalize_mutation_target_path(
     Ok(clean)
 }
 
-/// Builds the paired live `PreWriteBackupHook` and `PostWriteCommitHook` for a
-/// task's `ScopedBusinessWrite` root using the process-local shared `RuntimeStore`.
+struct LivePreparedWriteToken {
+    guard: PreparedMutationGuard,
+    target: PathBuf,
+}
+
+impl PreparedWriteToken for LivePreparedWriteToken {
+    fn commit(self: Box<Self>, written_bytes: &[u8]) -> Result<(), String> {
+        let digest = ContentDigest::from_bytes(written_bytes);
+        self.guard.commit(digest).map_err(|e| e.to_string())
+    }
+
+    fn abort(self: Box<Self>, _reason: &str) -> Result<(), String> {
+        let tid = self.guard.entry().task_id.clone();
+        let wal_seq = self.guard.entry().wal_seq;
+        let target = self.target;
+        if let Err(err) = self.guard.abort() {
+            tracing::warn!(
+                target: "flowy.storage",
+                task_id = %tid,
+                wal_seq = wal_seq.as_u64(),
+                target = %target.display(),
+                error = %err,
+                "post-write abort rejected; preserving prepared WAL entry and rollback backup"
+            );
+            return Err(err.to_string());
+        }
+        Ok(())
+    }
+}
+
+fn begin_live_prepared_mutation(
+    store: &Arc<RuntimeStore>,
+    volume_checked: &Arc<Mutex<Option<Result<(), String>>>>,
+    task_id: &str,
+    workspace_root: &Path,
+    raw_target: &Path,
+) -> Result<(PathBuf, PreparedMutationGuard), String> {
+    if let Some(code) = reserved_flowy_write_denial(workspace_root, raw_target)
+    {
+        return Err(format!(
+            "{code}: model tools cannot write inside .flowy/ host metadata or reports"
+        ));
+    }
+    let vol_result = {
+        let mut guard = lock(volume_checked);
+        if let Some(cached) = guard.as_ref() {
+            cached.clone()
+        } else {
+            let checked = check_workspace_volume_for_write(workspace_root);
+            *guard = Some(checked.clone());
+            checked
+        }
+    };
+    vol_result?;
+
+    let target = normalize_mutation_target_path(workspace_root, raw_target)?;
+    if let Some(code) = reserved_flowy_write_denial(workspace_root, &target) {
+        return Err(format!(
+            "{code}: model tools cannot write inside .flowy/ host metadata or reports"
+        ));
+    }
+    let tid = TaskId::new(task_id).map_err(|e| e.to_string())?;
+    let cas = CasStore::for_workspace(workspace_root, Arc::clone(store))
+        .map_err(|e| e.to_string())?;
+    let executor = RollbackExecutor::new(cas);
+    // Pass `None` so `VolumeFileId` is captured atomically from the exact CAS
+    // backup handle AFTER acquiring Level-1 `WriterSharedGuard`.
+    let guard = executor
+        .begin_prepared_mutation(&tid, &target, None)
+        .map_err(|e| e.to_string())?;
+    Ok((target, guard))
+}
+
+/// Builds the production RAII [`GuardedWriteHook`] for a task's
+/// `ScopedBusinessWrite` root backed by the shared [`RuntimeStore`].
+///
+/// Each invocation acquires the Level-1 shared `<db>-writer.lock`, snapshots
+/// any existing target bytes into CAS with `writer_protocol = 5`, and binds the
+/// guard directly to the blocking write frame so completion or panic unwind
+/// always releases the OS lock cleanly without path-keyed pending maps.
+pub(in crate::handle) fn build_guarded_write_hook(
+    store: Arc<RuntimeStore>,
+    task_id: String,
+    workspace_root: PathBuf,
+) -> GuardedWriteHook {
+    let volume_checked: Arc<Mutex<Option<Result<(), String>>>> =
+        Arc::new(Mutex::new(None));
+    Arc::new(move |raw_target: &Path| {
+        let (target, guard) = begin_live_prepared_mutation(
+            &store,
+            &volume_checked,
+            &task_id,
+            &workspace_root,
+            raw_target,
+        )?;
+        Ok(Box::new(LivePreparedWriteToken { guard, target }))
+    })
+}
+
+/// Test-only split-hook adapter preserving legacy `(PreWriteBackupHook,
+/// PostWriteCommitHook)` test callers on top of the v5 RAII
+/// [`PreparedMutationGuard`].
+#[cfg(test)]
 pub(in crate::handle) fn build_live_write_hooks(
     store: Arc<RuntimeStore>,
     task_id: String,
@@ -242,100 +346,58 @@ pub(in crate::handle) fn build_live_write_hooks(
 ) -> (PreWriteBackupHook, PostWriteCommitHook) {
     let volume_checked: Arc<Mutex<Option<Result<(), String>>>> =
         Arc::new(Mutex::new(None));
-    let pending_seqs: Arc<Mutex<HashMap<PathBuf, VecDeque<WalSeq>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let pending_guards: Arc<
+        Mutex<HashMap<PathBuf, VecDeque<PreparedMutationGuard>>>,
+    > = Arc::new(Mutex::new(HashMap::new()));
 
     let pre_store = Arc::clone(&store);
-    let pre_task_id = task_id.clone();
+    let pre_task_id = task_id;
     let pre_root = workspace_root.clone();
-    let pre_seqs = Arc::clone(&pending_seqs);
+    let pre_guards = Arc::clone(&pending_guards);
     let pre_hook: PreWriteBackupHook = Arc::new(move |raw_target: &Path| {
-        if let Some(code) = reserved_flowy_write_denial(&pre_root, raw_target) {
-            return Err(format!(
-                "{code}: model tools cannot write inside .flowy/ host metadata or reports"
-            ));
-        }
-        let vol_result = {
-            let mut guard = lock(&volume_checked);
-            if let Some(cached) = guard.as_ref() {
-                cached.clone()
-            } else {
-                let checked = check_workspace_volume_for_write(&pre_root);
-                *guard = Some(checked.clone());
-                checked
-            }
-        };
-        vol_result?;
-
-        let target = normalize_mutation_target_path(&pre_root, raw_target)?;
-        if let Some(code) = reserved_flowy_write_denial(&pre_root, &target) {
-            return Err(format!(
-                "{code}: model tools cannot write inside .flowy/ host metadata or reports"
-            ));
-        }
-        let tid = TaskId::new(&pre_task_id).map_err(|e| e.to_string())?;
-        let file_identity = crate::scope::probe_existing_file_identity(&target)
-            .map_err(|e| e.to_string())?;
-        let cas = CasStore::for_workspace(&pre_root, Arc::clone(&pre_store))
-            .map_err(|e| e.to_string())?;
-        let executor = RollbackExecutor::new(cas);
-        let entry = executor
-            .record_prepared_mutation(&tid, &target, file_identity)
-            .map_err(|e| e.to_string())?;
-        lock(&pre_seqs)
+        let (target, guard) = begin_live_prepared_mutation(
+            &pre_store,
+            &volume_checked,
+            &pre_task_id,
+            &pre_root,
+            raw_target,
+        )?;
+        lock(&pre_guards)
             .entry(target)
             .or_default()
-            .push_back(entry.wal_seq);
+            .push_back(guard);
         Ok(())
     });
 
-    let post_hook: PostWriteCommitHook = Arc::new(
-        move |raw_target: &Path, outcome: Result<&[u8], &str>| {
+    let post_hook: PostWriteCommitHook =
+        Arc::new(move |raw_target: &Path, outcome: Result<&[u8], &str>| {
             let target =
                 normalize_mutation_target_path(&workspace_root, raw_target)?;
-            let seq = {
-                let mut map = lock(&pending_seqs);
+            let guard = {
+                let mut map = lock(&pending_guards);
                 let popped = map.get_mut(&target).and_then(VecDeque::pop_back);
                 if map.get(&target).is_some_and(VecDeque::is_empty) {
                     map.remove(&target);
                 }
                 popped
             };
-            let tid = TaskId::new(&task_id).map_err(|e| e.to_string())?;
-            let cas =
-                CasStore::for_workspace(&workspace_root, Arc::clone(&store))
-                    .map_err(|e| e.to_string())?;
-            let executor = RollbackExecutor::new(cas);
             if let Ok(bytes) = outcome {
-                let Some(wal_seq) = seq else {
+                let Some(guard) = guard else {
                     return Err(format!(
                         "WAL_SEQUENCE_MISSING: no prepared WAL entry for {}",
                         target.display()
                     ));
                 };
-                let digest = ContentDigest::from_bytes(bytes);
-                executor
-                    .commit_mutation(&tid, wal_seq, digest)
-                    .map_err(|e| e.to_string())
+                Box::new(LivePreparedWriteToken { guard, target }).commit(bytes)
             } else {
-                if let Some(wal_seq) = seq
-                    && let Err(err) =
-                        executor.abort_prepared_mutation(&tid, wal_seq)
-                {
-                    tracing::warn!(
-                        target: "flowy.storage",
-                        task_id = %tid,
-                        wal_seq = wal_seq.as_u64(),
-                        target = %target.display(),
-                        error = %err,
-                        "post-write abort rejected; preserving prepared WAL entry and rollback backup"
-                    );
-                    return Err(err.to_string());
+                if let Some(guard) = guard {
+                    let reason = outcome.err().unwrap_or("write failed");
+                    Box::new(LivePreparedWriteToken { guard, target })
+                        .abort(reason)?;
                 }
                 Ok(())
             }
-        },
-    );
+        });
 
     (pre_hook, post_hook)
 }
@@ -346,12 +408,14 @@ pub(in crate::handle) fn execute_verified_rollback(
     workspace_root: &Path,
     task_id: &str,
     target_wal_seq: u64,
+    writer_guard: &flowy_agent_store::WriterExclusiveGuard,
 ) -> Result<RollbackReport, String> {
     execute_verified_rollback_inner(
         store,
         workspace_root,
         task_id,
         target_wal_seq,
+        writer_guard,
         false,
     )
 }
@@ -363,12 +427,14 @@ pub(in crate::handle) fn execute_verified_rollback_preserving_conflicts(
     workspace_root: &Path,
     task_id: &str,
     target_wal_seq: u64,
+    writer_guard: &flowy_agent_store::WriterExclusiveGuard,
 ) -> Result<RollbackReport, String> {
     execute_verified_rollback_inner(
         store,
         workspace_root,
         task_id,
         target_wal_seq,
+        writer_guard,
         true,
     )
 }
@@ -378,22 +444,30 @@ fn execute_verified_rollback_inner(
     workspace_root: &Path,
     task_id: &str,
     target_wal_seq: u64,
+    writer_guard: &flowy_agent_store::WriterExclusiveGuard,
     preserve_conflicts: bool,
 ) -> Result<RollbackReport, String> {
     let tid = TaskId::new(task_id).map_err(|e| e.to_string())?;
-    let cas = CasStore::for_workspace(workspace_root, store)
+    let cas = CasStore::open_existing_for_workspace(workspace_root, store)
         .map_err(|e| e.to_string())?;
     let executor = RollbackExecutor::new(cas);
     let plan = executor
-        .plan_rollback(&tid, WalSeq::new(target_wal_seq))
+        .plan_rollback_with_guard(
+            &tid,
+            WalSeq::new(target_wal_seq),
+            writer_guard,
+        )
         .map_err(|e| e.to_string())?;
     if preserve_conflicts {
         executor
-            .execute_plan_preserving_conflicts(&plan.plan_id)
+            .execute_plan_preserving_conflicts_with_guard(
+                &plan.plan_id,
+                writer_guard,
+            )
             .map_err(|e| e.to_string())
     } else {
         executor
-            .execute_plan(&plan.plan_id)
+            .execute_plan_with_guard(&plan.plan_id, writer_guard)
             .map_err(|e| e.to_string())
     }
 }
@@ -984,11 +1058,16 @@ mod tests {
 
         // 3B: Ordinary rollback rolls back committed seq 2 -> restores `corrupt-partial`,
         // then fails closed at unverified seq 1 without clobbering unknown disk bytes.
+        let excl = store
+            .try_lock_writer_exclusive()
+            .expect("try excl")
+            .expect("excl");
         let ordinary_err = execute_verified_rollback(
             Arc::clone(&store),
             &ws,
             task_id,
             session_targets[0].target_wal_seq,
+            &excl,
         )
         .expect_err(
             "unverified seq 1 Prepared must fail closed on ordinary undo",
@@ -1010,8 +1089,10 @@ mod tests {
             &ws,
             task_id,
             session_targets[0].target_wal_seq,
+            &excl,
         )
         .expect("conflict-preserving undo full task");
+        drop(excl);
         assert_eq!(report.preserved_copies.len(), 1);
         assert_eq!(
             std::fs::read(&report.preserved_copies[0].copy_path)
@@ -1023,6 +1104,133 @@ mod tests {
         let cas =
             CasStore::for_workspace(&ws, Arc::clone(&store)).expect("cas");
         assert_eq!(cas.quota_snapshot().expect("q0").used_rollback_bytes, 0);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn guarded_write_hook_releases_writer_shared_lock_on_panic_unwind() {
+        let root = scratch_dir("guarded-hook-panic-unwind");
+        let store = Arc::new(
+            RuntimeStore::open(
+                root.join("runtime.sqlite"),
+                BootId::generate(),
+                HostImmutableConfig::default(),
+            )
+            .expect("open store"),
+        );
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).expect("create ws");
+        let target = ws.join("panic_target.txt");
+        std::fs::write(&target, b"before-panic-bytes").expect("seed target");
+
+        let task_id = "task-guarded-panic-1";
+        let tid = TaskId::new(task_id).expect("tid");
+        let hook = build_guarded_write_hook(
+            Arc::clone(&store),
+            task_id.into(),
+            ws.clone(),
+        );
+
+        let store_check = Arc::clone(&store);
+        let target_clone = target.clone();
+        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            move || {
+                let _token = hook(&target_clone).expect("acquire write token");
+                // While token lives on stack, exclusive boot recovery lock must return None.
+                assert!(
+                    store_check
+                        .try_lock_writer_exclusive()
+                        .expect("try exclusive while live")
+                        .is_none(),
+                    "exclusive lock must be blocked while PreparedWriteToken is live"
+                );
+                panic!("simulated blocking write panic before commit/abort");
+            },
+        ));
+        assert!(panic_res.is_err(), "closure must panic");
+
+        // Unwind immediately released WriterSharedGuard; exclusive boot lock succeeds now.
+        let excl = store
+            .try_lock_writer_exclusive()
+            .expect("try exclusive after unwind")
+            .expect(
+                "exclusive lock must succeed immediately after panic unwind",
+            );
+        let cas = CasStore::open_existing(
+            ws.join(".flowy").join("cas"),
+            Arc::clone(&store),
+        )
+        .expect("open existing cas");
+        let exec = RollbackExecutor::new(cas.clone());
+        let report = exec
+            .recover_unmutated_prepared_mutations(&excl)
+            .expect("recover unmutated prepared tail");
+        assert_eq!(report.recovered, 1);
+        assert_eq!(report.errors, 0);
+        assert_eq!(
+            std::fs::read(&target).expect("read target"),
+            b"before-panic-bytes"
+        );
+        let wal = store.list_mutation_wal(&tid).expect("list wal");
+        assert_eq!(wal.len(), 1);
+        assert_eq!(wal[0].intent_state, WalIntentState::Failed);
+        assert_eq!(cas.quota_snapshot().expect("quota").used_rollback_bytes, 0);
+
+        drop(excl);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn explicit_undo_on_deleted_workspace_fails_closed_without_resurrecting_directory()
+     {
+        let root = scratch_dir("undo-deleted-ws");
+        let store = Arc::new(
+            RuntimeStore::open(
+                root.join("runtime.sqlite"),
+                BootId::generate(),
+                HostImmutableConfig::default(),
+            )
+            .expect("open store"),
+        );
+        let ws = root.join("deleted_ws");
+        std::fs::create_dir_all(&ws).expect("create ws");
+        let target = ws.join("note.txt");
+        std::fs::write(&target, b"v0").expect("seed v0");
+        let task_id = "task-undo-deleted-ws";
+        let hook = build_guarded_write_hook(
+            Arc::clone(&store),
+            task_id.into(),
+            ws.clone(),
+        );
+        let tok = hook(&target).expect("begin");
+        std::fs::write(&target, b"v1").expect("write v1");
+        tok.commit(b"v1").expect("commit");
+
+        std::fs::remove_dir_all(&ws).expect("delete ws before undo");
+        assert!(!flowy_core::fs::exists(&ws).expect("ws gone"));
+
+        let excl = store
+            .try_lock_writer_exclusive()
+            .expect("try excl")
+            .expect("excl");
+        let err = execute_verified_rollback(
+            Arc::clone(&store),
+            &ws,
+            task_id,
+            0,
+            &excl,
+        )
+        .expect_err("explicit undo on deleted workspace must fail closed");
+        drop(excl);
+        assert!(
+            !err.is_empty(),
+            "undo failure should carry diagnostic message"
+        );
+        assert!(
+            !flowy_core::fs::exists(&ws).expect("ws still gone"),
+            "explicit undo must NEVER resurrect a deleted workspace directory"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -215,16 +215,15 @@ fn execute(
     cwd: Option<&str>,
     output_root: Option<&Path>,
 ) -> ToolExecutionResult {
-    execute_with_hooks(available, arguments, cwd, output_root, None, None)
+    execute_with_guarded_write(available, arguments, cwd, output_root, None)
 }
 
-fn execute_with_hooks(
+fn execute_with_guarded_write(
     available: bool,
     arguments: Value,
     cwd: Option<&str>,
     output_root: Option<&Path>,
-    pre_write_backup: Option<&flowy_agent_core::tools::PreWriteBackupHook>,
-    post_write_commit: Option<&flowy_agent_core::tools::PostWriteCommitHook>,
+    guarded_write: Option<&flowy_agent_core::tools::GuardedWriteHook>,
 ) -> ToolExecutionResult {
     if !available {
         return missing_result();
@@ -247,15 +246,19 @@ fn execute_with_hooks(
             format!("could not write {}: {error}", path.display()),
         );
     }
-    if let Some(backup) = pre_write_backup
-        && let Err(reason) = backup(&path)
-    {
-        return ToolExecutionResult::error("BACKUP_FAILED", reason);
-    }
+    let token = match guarded_write {
+        Some(begin) => match begin(&path) {
+            Ok(token) => Some(token),
+            Err(reason) => {
+                return ToolExecutionResult::error("BACKUP_FAILED", reason);
+            }
+        },
+        None => None,
+    };
     match write_deck_bytes(&path, &args.title, &args.slides) {
         Ok(bytes) => {
-            if let Some(commit) = post_write_commit
-                && let Err(reason) = commit(&path, Ok(&bytes))
+            if let Some(token) = token
+                && let Err(reason) = token.commit(&bytes)
             {
                 return ToolExecutionResult::error("WAL_COMMIT_FAILED", reason);
             }
@@ -282,8 +285,16 @@ fn execute_with_hooks(
             )
         }
         Err(error) => {
-            if let Some(commit) = post_write_commit {
-                let _ = commit(&path, Err(&error));
+            if let Some(token) = token
+                && let Err(abort_err) = token.abort(&error)
+            {
+                tracing::warn!(
+                    target: "flowy.storage",
+                    path = %path.display(),
+                    write_error = %error,
+                    abort_error = %abort_err,
+                    "deck write failed and post-write abort was rejected; preserving prepared WAL entry"
+                );
             }
             ToolExecutionResult::error(
                 "PPTX_FAILED",
@@ -295,12 +306,11 @@ fn execute_with_hooks(
 
 #[cfg(test)]
 pub fn definition() -> Arc<ToolDefinition> {
-    definition_with_hooks(None, None)
+    definition_with_guarded_write(None)
 }
 
-pub fn definition_with_hooks(
-    pre_write_backup: Option<flowy_agent_core::tools::PreWriteBackupHook>,
-    post_write_commit: Option<flowy_agent_core::tools::PostWriteCommitHook>,
+pub fn definition_with_guarded_write(
+    guarded_write: Option<flowy_agent_core::tools::GuardedWriteHook>,
 ) -> Arc<ToolDefinition> {
     Arc::new(ToolDefinition::new(
         "create_deck",
@@ -322,21 +332,19 @@ pub fn definition_with_hooks(
             "additionalProperties": false
         }),
         move |args: ToolCallArgs, context: flowy_agent_core::ToolRunContext| {
-            let pre_hook = pre_write_backup.clone();
-            let post_hook = post_write_commit.clone();
+            let guarded_write = guarded_write.clone();
             Box::pin(async move {
                 let available = generator_available();
                 let arguments = args.arguments;
                 let cwd = context.cwd;
                 let output_root = context.output_root;
                 tokio::task::spawn_blocking(move || {
-                    execute_with_hooks(
+                    execute_with_guarded_write(
                         available,
                         arguments,
                         cwd.as_deref(),
                         output_root.as_deref(),
-                        pre_hook.as_ref(),
-                        post_hook.as_ref(),
+                        guarded_write.as_ref(),
                     )
                 })
                 .await

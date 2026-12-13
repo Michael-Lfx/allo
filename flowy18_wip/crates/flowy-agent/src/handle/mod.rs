@@ -1771,12 +1771,23 @@ impl AgentHandle {
                     workspace_root.display()
                 )
             })?;
+        // Hold non-blocking exclusive Level-1 `<db>-writer.lock` across
+        // explicit rollback and verification freshness sync so concurrent live
+        // writers and boot recovery are strictly mutually excluded.
+        let writer_guard = rt_store
+            .try_lock_writer_exclusive()
+            .map_err(|e| format!("UNDO_WRITER_LOCK_FAILED: {e}"))?
+            .ok_or_else(|| {
+                "UNDO_WRITER_BUSY: another write or recovery operation is in progress"
+                    .to_owned()
+            })?;
         let result = if preserve_conflicts {
             work::execute_verified_rollback_preserving_conflicts(
                 Arc::clone(&rt_store),
                 &workspace_root,
                 task_id,
                 target_wal_seq,
+                &writer_guard,
             )
         } else {
             work::execute_verified_rollback(
@@ -1784,6 +1795,7 @@ impl AgentHandle {
                 &workspace_root,
                 task_id,
                 target_wal_seq,
+                &writer_guard,
             )
         };
         // Reconcile persisted verification freshness even when a multi-step
@@ -1809,6 +1821,7 @@ impl AgentHandle {
                 }
             }
         }
+        drop(writer_guard);
         drop(write_lease);
         if result.is_ok() {
             let extra_roots = {
