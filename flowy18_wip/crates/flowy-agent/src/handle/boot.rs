@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use flowy_agent_core::{
     AcceptanceQueue, CorrectionStatus, DispatchOrigin, DispatchRecord, Engine,
@@ -483,12 +484,6 @@ impl AgentHandle {
         hydrate_engine(&engine, &state, &config);
         sync_engine_titles(&engine, &state);
         let mut awaiting_result = BTreeSet::new();
-        let mut receipt_updates = reconcile_committed_acceptances(
-            &state,
-            &engine,
-            &[],
-            &mut awaiting_result,
-        );
         // Desktop is single-instance: any remaining unexpired lease belongs to
         // a crashed predecessor process and must transition immediately to
         // Retrying rather than falsely displaying Running until lease expiry,
@@ -502,88 +497,60 @@ impl AgentHandle {
             })
             .map(|rec| rec.id)
             .collect();
-        // Before releasing crashed leases to Retrying, inspect any unfinished
-        // receipt carrying a non-readonly external side effect: verify first, or
-        // quarantine as Dead/needs_verification so cold restarts never blindly
-        // duplicate mutating actions.
-        let boot_queue = AcceptanceQueue::new(state.root.clone());
-        let boot_verifier = lock(&state.external_effect_verifier).clone();
-        if let Ok(all_boot_receipts) = boot_queue.all() {
-            let now = now_ms();
-            for receipt in all_boot_receipts {
-                if receipt.completed_at_ms.is_some()
-                    || receipt.cancelled
-                    || receipt.needs_verification
-                {
-                    continue;
-                }
-                if awaiting_result.contains(&receipt.id) {
-                    if let Some(sid) = receipt.target_session_id {
-                        waiting_sessions.insert(sid);
-                    }
-                    continue;
-                }
-                if receipt.pending_effects.is_empty() {
-                    continue;
-                }
-                match flowy_agent_core::evaluate_retry_safety(
-                    receipt.last_error.as_deref(),
-                    None,
-                    &receipt.pending_effects,
-                    boot_verifier.as_ref(),
-                ) {
-                    flowy_agent_core::RetrySafetyDecision::AlreadyAppliedSettled {
-                        ..
-                    } => {
-                        if boot_queue
-                            .resolve_dead_verified_complete(&receipt.id, now)
-                            .unwrap_or(false)
-                        {
-                            state.work_pool.settle_task_status(
-                                &receipt.id,
-                                flowy_agent_store::WorkQueueStatus::Completed,
-                            );
-                            receipt_updates
-                                .push((receipt.id, ReceiptState::Completed));
-                        }
-                    }
-                    flowy_agent_core::RetrySafetyDecision::NeedsVerification {
-                        reason,
-                        ..
-                    } => {
-                        if let Some(sid) = receipt
-                            .target_session_id
-                            .as_deref()
-                            .or(receipt.session_hint.as_deref())
-                        {
-                            waiting_sessions.insert(sid.to_owned());
-                        }
-                        if boot_queue
-                            .bury_needs_verification(&receipt.id, &reason, now)
-                            .unwrap_or(false)
-                        {
-                            state.work_pool.settle_task_status(
-                                &receipt.id,
-                                flowy_agent_store::WorkQueueStatus::Failed,
-                            );
-                            receipt_updates
-                                .push((receipt.id, ReceiptState::Dead));
-                        }
-                    }
-                    _ => {}
-                }
-            }
+        // Gate ALL boot-time `AcceptanceQueue` lease releases, `work_queue`
+        // mutations, rollback resumption, and `Prepared` recovery behind
+        // non-blocking exclusive `<db>-writer.lock` BEFORE touching any lease
+        // or queue row so a live peer writer is never disturbed.
+        enum BootWriterLock {
+            NoStore,
+            Acquired(flowy_agent_store::WriterExclusiveGuard),
+            DeferredWouldBlock,
+            UnsafeSkipped,
         }
-        if let Ok(released_ids) = boot_queue
-            .release_uncommitted_leases_except(now_ms(), &waiting_sessions)
+        let boot_writer_lock = if let Some(rt_store) =
+            state.work_pool.existing_runtime_store()
         {
-            for id in released_ids {
-                state.work_pool.settle_task_status(
-                    &id,
-                    flowy_agent_store::WorkQueueStatus::Queued,
-                );
-                receipt_updates.push((id, ReceiptState::Retrying));
+            match rt_store.try_lock_writer_exclusive() {
+                Ok(Some(guard)) => BootWriterLock::Acquired(guard),
+                Ok(None) => {
+                    state.work_pool.mark_boot_recovery_deferred();
+                    tracing::warn!(
+                        target: "flowy.storage",
+                        "deferring boot lease release and recovery because another writer holds runtime.sqlite-writer.lock"
+                    );
+                    BootWriterLock::DeferredWouldBlock
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        target: "flowy.storage",
+                        error = %err,
+                        "skipping boot lease release and recovery because runtime.sqlite-writer.lock could not be verified safely"
+                    );
+                    BootWriterLock::UnsafeSkipped
+                }
             }
+        } else {
+            BootWriterLock::NoStore
+        };
+        let deferred_boot_recovery =
+            matches!(boot_writer_lock, BootWriterLock::DeferredWouldBlock);
+        let boot_queue = AcceptanceQueue::new(state.root.clone());
+        let mut receipt_updates = Vec::new();
+        if matches!(
+            boot_writer_lock,
+            BootWriterLock::NoStore | BootWriterLock::Acquired(_)
+        ) {
+            receipt_updates.extend(reconcile_committed_acceptances(
+                &state,
+                &engine,
+                &[],
+                &mut awaiting_result,
+            ));
+            receipt_updates.extend(reconcile_boot_acceptance_leases(
+                &state,
+                &awaiting_result,
+                &mut waiting_sessions,
+            ));
         }
         // Crash/offline Router recovery: project any committed Worker conclusions
         // whose queue work settled before announcement/UI index write.
@@ -811,8 +778,10 @@ impl AgentHandle {
                 }
             }
             let all_receipts = recovered_receipts;
-            // Clear any orphaned SQLite `work_queue` `running` rows left behind
-            // by a crashed predecessor process so slots can never stay poisoned.
+            // Gate orphaned `work_queue` `running` reconciliation, rollback plan
+            // resumption, unmutated `Prepared` tail recovery, and cross-root GC
+            // behind a non-blocking exclusive `<db>-writer.lock` so a live peer
+            // writer or explicit undo is never disturbed.
             let queued_acceptance_ids: BTreeSet<String> = all_receipts
                 .iter()
                 .filter(|r| {
@@ -823,10 +792,15 @@ impl AgentHandle {
                 })
                 .map(|r| r.id.clone())
                 .collect();
-            let _ = state
-                .work_pool
-                .reconcile_orphaned_running_rows(&queued_acceptance_ids);
-            super::work::run_boot_recovery(&state, &engine);
+            if let BootWriterLock::Acquired(exclusive_guard) = boot_writer_lock
+            {
+                super::work::run_boot_recovery_with_guard(
+                    &state,
+                    &engine,
+                    &queued_acceptance_ids,
+                    exclusive_guard,
+                );
+            }
             // Reconcile receipt-level origin/dispatch lineage into Router
             // `dispatch_requests` and Worker `receipt_attributions` so crash
             // interruption between receipt acceptance and ledger persistence is
@@ -910,6 +884,9 @@ impl AgentHandle {
             }
         }
         *lock(&self.inner.engine) = Some(engine);
+        if deferred_boot_recovery {
+            spawn_deferred_boot_recovery_retry(Arc::downgrade(&self.inner));
+        }
         tracing::debug!(
             target: "flowy.boot",
             stage = "AgentHandle::boot",
@@ -918,6 +895,230 @@ impl AgentHandle {
         );
         receipt_updates
     }
+}
+
+fn reconcile_boot_acceptance_leases(
+    state: &super::HostState,
+    awaiting_result: &BTreeSet<String>,
+    waiting_sessions: &mut BTreeSet<String>,
+) -> Vec<(String, ReceiptState)> {
+    let mut receipt_updates = Vec::new();
+    let boot_queue = AcceptanceQueue::new(state.root.clone());
+    let boot_verifier = lock(&state.external_effect_verifier).clone();
+    if let Ok(all_boot_receipts) = boot_queue.all() {
+        let now = now_ms();
+        for receipt in all_boot_receipts {
+            if receipt.completed_at_ms.is_some()
+                || receipt.cancelled
+                || receipt.needs_verification
+            {
+                continue;
+            }
+            if awaiting_result.contains(&receipt.id) {
+                if let Some(sid) = receipt.target_session_id {
+                    waiting_sessions.insert(sid);
+                }
+                continue;
+            }
+            if receipt.pending_effects.is_empty() {
+                continue;
+            }
+            match flowy_agent_core::evaluate_retry_safety(
+                receipt.last_error.as_deref(),
+                None,
+                &receipt.pending_effects,
+                boot_verifier.as_ref(),
+            ) {
+                flowy_agent_core::RetrySafetyDecision::AlreadyAppliedSettled {
+                    ..
+                } => {
+                    if boot_queue
+                        .resolve_dead_verified_complete(&receipt.id, now)
+                        .unwrap_or(false)
+                    {
+                        state.work_pool.settle_task_status(
+                            &receipt.id,
+                            flowy_agent_store::WorkQueueStatus::Completed,
+                        );
+                        receipt_updates
+                            .push((receipt.id, ReceiptState::Completed));
+                    }
+                }
+                flowy_agent_core::RetrySafetyDecision::NeedsVerification {
+                    reason,
+                    ..
+                } => {
+                    if let Some(sid) = receipt
+                        .target_session_id
+                        .as_deref()
+                        .or(receipt.session_hint.as_deref())
+                    {
+                        waiting_sessions.insert(sid.to_owned());
+                    }
+                    if boot_queue
+                        .bury_needs_verification(&receipt.id, &reason, now)
+                        .unwrap_or(false)
+                    {
+                        state.work_pool.settle_task_status(
+                            &receipt.id,
+                            flowy_agent_store::WorkQueueStatus::Failed,
+                        );
+                        receipt_updates.push((receipt.id, ReceiptState::Dead));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Ok(released_ids) =
+        boot_queue.release_uncommitted_leases_except(now_ms(), waiting_sessions)
+    {
+        for id in released_ids {
+            state.work_pool.settle_task_status(
+                &id,
+                flowy_agent_store::WorkQueueStatus::Queued,
+            );
+            receipt_updates.push((id, ReceiptState::Retrying));
+        }
+    }
+    receipt_updates
+}
+
+fn spawn_deferred_boot_recovery_retry(
+    weak_inner: std::sync::Weak<super::AgentRuntime>,
+) {
+    let Some(inner) = weak_inner.upgrade() else {
+        return;
+    };
+    let runtime = inner.runtime.clone();
+    drop(inner);
+    runtime.spawn(async move {
+        const FAST_BACKOFF_MS: [u64; 10] =
+            [25, 25, 50, 100, 200, 500, 500, 500, 1_000, 1_000];
+        const STEADY_INTERVAL_MS: u64 = 2_000;
+        let mut attempt = 0_usize;
+        loop {
+            let delay_ms = FAST_BACKOFF_MS
+                .get(attempt)
+                .copied()
+                .unwrap_or(STEADY_INTERVAL_MS);
+            if attempt == FAST_BACKOFF_MS.len() {
+                tracing::warn!(
+                    target: "flowy.storage",
+                    "deferred boot recovery still waiting for runtime.sqlite-writer.lock; continuing steady 2s polling"
+                );
+            }
+            attempt = attempt.saturating_add(1);
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            let Some(inner) = weak_inner.upgrade() else {
+                return;
+            };
+            if inner.state.shutdown_requested.load(Ordering::Acquire)
+                || !inner.state.work_pool.is_boot_recovery_deferred()
+            {
+                return;
+            }
+            let Some(engine) = lock(&inner.engine).clone() else {
+                return;
+            };
+            let state = Arc::clone(&inner.state);
+            let step = tokio::task::spawn_blocking(move || {
+                let Some(rt_store) = state.work_pool.existing_runtime_store()
+                else {
+                    state.work_pool.clear_boot_recovery_deferred();
+                    return Ok((true, Vec::new()));
+                };
+                match rt_store.try_lock_writer_exclusive() {
+                    Ok(Some(guard)) => {
+                        let (updates, queued_ids) = {
+                            let _drain = lock(&state.accept_drain);
+                            let mut awaiting = BTreeSet::new();
+                            let mut waiting: BTreeSet<String> = engine
+                                .sessions()
+                                .into_iter()
+                                .filter(|rec| {
+                                    rec.status == TurnState::WaitingForUser
+                                        || !rec.pending_cards.is_empty()
+                                })
+                                .map(|rec| rec.id)
+                                .collect();
+                            let live_attempts: Vec<(String, String)> = {
+                                let claims = lock(&state.active_claims);
+                                for (rid, claim) in claims.iter() {
+                                    awaiting.insert(rid.clone());
+                                    waiting.insert(claim.session_id.clone());
+                                }
+                                claims
+                                    .iter()
+                                    .map(|(rid, claim)| {
+                                        (rid.clone(), claim.attempt_id.clone())
+                                    })
+                                    .collect()
+                            };
+                            let mut updates = reconcile_committed_acceptances(
+                                &state,
+                                &engine,
+                                &live_attempts,
+                                &mut awaiting,
+                            );
+                            updates.extend(reconcile_boot_acceptance_leases(
+                                &state,
+                                &awaiting,
+                                &mut waiting,
+                            ));
+                            let queued_ids: BTreeSet<String> =
+                                AcceptanceQueue::new(state.root.clone())
+                                    .all()
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .filter(|r| {
+                                        r.completed_at_ms.is_none()
+                                            && !r.cancelled
+                                            && !r.dead
+                                            && !r.needs_verification
+                                    })
+                                    .map(|r| r.id)
+                                    .collect();
+                            (updates, queued_ids)
+                        };
+                        super::work::run_boot_recovery_with_guard(
+                            &state,
+                            &engine,
+                            &queued_ids,
+                            guard,
+                        );
+                        state.work_pool.clear_boot_recovery_deferred();
+                        Ok((true, updates))
+                    }
+                    Ok(None) => Ok((false, Vec::new())),
+                    Err(err) => {
+                        tracing::warn!(
+                            target: "flowy.storage",
+                            error = %err,
+                            "aborting deferred boot recovery retry because runtime.sqlite-writer.lock is unsafe"
+                        );
+                        state.work_pool.clear_boot_recovery_deferred();
+                        Err(())
+                    }
+                }
+            })
+            .await;
+            match step {
+                Ok(Ok((true, updates))) => {
+                    if !updates.is_empty() {
+                        push_reconciled_receipt_updates(&inner.state, updates);
+                        if inner.state.autonomous_drain.load(Ordering::Acquire)
+                        {
+                            inner.kick_autonomous_drain();
+                        }
+                    }
+                    return;
+                }
+                Ok(Ok((false, _))) => {}
+                Ok(Err(())) | Err(_) => return,
+            }
+        }
+    });
 }
 
 fn recover_corrupt_history(root: &Path) -> std::io::Result<()> {

@@ -495,6 +495,7 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
             }
         }
         if receipt.lease.is_some()
+            && !state.work_pool.is_boot_recovery_deferred()
             && !receipt.last_attempt_id.as_deref().is_some_and(|att| {
                 live_attempts
                     .iter()

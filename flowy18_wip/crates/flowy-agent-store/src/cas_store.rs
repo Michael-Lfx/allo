@@ -4,7 +4,7 @@
 //! mutable source files. All streaming I/O, hashing, and GC unlinks run outside
 //! `SQLite` short write transactions, keeping `rollback_reserve_bytes` isolated.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,16 +14,17 @@ use flowy_core::persistence::ensure_no_symlink_components;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::cas_blob_io::{
-    PublishOutcome, StagedBlob, canonical_cas_root_key, publish_staged,
-    same_physical_dir, stage_stream, vacate_cas_object, validate_cas_root_path,
+    PublishOutcome, StagedBlob, canonical_cas_root_key,
+    dedupe_existing_safe_cas_roots, probe_existing_safe_workspace_cas_dir,
+    publish_staged, stage_stream, vacate_cas_object, validate_cas_root_path,
 };
 pub use crate::cas_legacy_reconcile::LegacyCasAttributionReport;
-use crate::ids::{ContentDigest, TaskId, WalSeq};
+use crate::ids::{ContentDigest, TaskId, VolumeFileId, WalSeq};
 use crate::local_file_io::{
     current_epoch_ms, ensure_no_reparse_ancestors, from_db_u64,
-    is_unsafe_link_metadata, open_regular_reader, probe_symlink_metadata,
-    remove_readonly_file, sql_exec, sql_i64, stream_hash_regular_file,
-    to_db_u64,
+    is_unsafe_link_metadata, open_regular_reader, probe_handle_volume_file_id,
+    probe_symlink_metadata, remove_readonly_file, sql_exec, sql_i64,
+    stream_hash_regular_file, to_db_u64,
 };
 use crate::sqlite_runtime::{QuotaReservationKind, RuntimeStore, ShortWriteTx};
 use crate::store_error::{StoreError, StoreResult};
@@ -51,6 +52,10 @@ const SQL_DEC_RB: &str = "UPDATE quota_ledger SET used_rollback_bytes = MAX(0, u
 const SQL_GET_RB_USED: &str =
     "SELECT used_rollback_bytes FROM quota_ledger WHERE ledger_id = 1";
 const SQL_SET_RB: &str = "UPDATE quota_ledger SET used_rollback_bytes = ?1, updated_at_ms = ?2 WHERE ledger_id = 1";
+const SQL_SET_QUOTA_SPLIT: &str = "UPDATE quota_ledger SET used_regular_bytes = ?1, used_rollback_bytes = ?2, updated_at_ms = ?3 WHERE ledger_id = 1";
+const SQL_DEMOTE_CAS_PIN: &str =
+    "UPDATE cas_objects SET pinned_for_rollback = 0 WHERE sha256 = ?1";
+const SQL_SUM_ROOT_PINS: &str = "SELECT COALESCE(SUM(rollback_pin_count), 0) FROM cas_object_roots WHERE sha256 = ?1";
 const SQL_GET_ROOT_REC: &str = "SELECT sha256, cas_root, ref_count, rollback_pin_count, created_at_ms, updated_at_ms FROM cas_object_roots WHERE sha256 = ?1 AND cas_root = ?2";
 const SQL_LIST_ROOT_RECS: &str = "SELECT sha256, cas_root, ref_count, rollback_pin_count, created_at_ms, updated_at_ms FROM cas_object_roots WHERE sha256 = ?1 ORDER BY cas_root ASC";
 const SQL_GET_ROOT_COUNTS: &str = "SELECT ref_count, rollback_pin_count FROM cas_object_roots WHERE sha256 = ?1 AND cas_root = ?2";
@@ -63,8 +68,9 @@ const SQL_DEL_ROOT: &str =
     "DELETE FROM cas_object_roots WHERE sha256 = ?1 AND cas_root = ?2";
 const SQL_DEL_UNREF_ROOT: &str = "DELETE FROM cas_object_roots WHERE sha256 = ?1 AND cas_root = ?2 AND ref_count = 0";
 const SQL_UNREF_FOR_ROOT: &str = "SELECT r.sha256 FROM cas_object_roots r INNER JOIN cas_objects o ON o.sha256 = r.sha256 WHERE r.cas_root = ?1 AND r.ref_count = 0 AND o.ref_count <= (SELECT COALESCE(SUM(r2.ref_count), 0) FROM cas_object_roots r2 WHERE r2.sha256 = r.sha256) ORDER BY o.created_at_ms ASC, r.sha256 ASC";
-const SQL_INS_WAL_PIN: &str = "INSERT INTO wal_rollback_pins (task_id, wal_seq, sha256, cas_root, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)";
+const SQL_INS_WAL_PIN: &str = "INSERT INTO wal_rollback_pins (task_id, wal_seq, sha256, cas_root, created_at_ms, writer_protocol) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 const SQL_GET_WAL_PIN_BY_PK: &str = "SELECT sha256, cas_root FROM wal_rollback_pins WHERE task_id = ?1 AND wal_seq = ?2";
+const SQL_GET_WAL_PIN_WITH_PROTO_BY_PK: &str = "SELECT sha256, cas_root, writer_protocol FROM wal_rollback_pins WHERE task_id = ?1 AND wal_seq = ?2";
 const SQL_DEL_WAL_PIN_EXACT: &str = "DELETE FROM wal_rollback_pins WHERE task_id = ?1 AND wal_seq = ?2 AND sha256 = ?3 AND cas_root = ?4";
 const SQL_COUNT_WAL_PINS_FOR_ROOT: &str = "SELECT COUNT(*) FROM wal_rollback_pins WHERE sha256 = ?1 AND cas_root = ?2";
 
@@ -173,6 +179,62 @@ impl CasStore {
         Self::open(clean_root.join(".flowy").join("cas"), store)
     }
 
+    /// Opens an already-existing safe CAS directory WITHOUT calling
+    /// `create_dir_all`, preventing deleted directories from being resurrected
+    /// during boot recovery or housekeeping.
+    pub fn open_existing(
+        cas_root: PathBuf,
+        store: Arc<RuntimeStore>,
+    ) -> Res<Self> {
+        let cas_root = validate_cas_root_path(&cas_root)?;
+        let meta = probe_symlink_metadata(&cas_root)?.ok_or_else(|| {
+            StoreError::InvalidCapabilityPath {
+                reason: format!(
+                    "existing CAS root directory does not exist: '{}'",
+                    cas_root.display()
+                ),
+            }
+        })?;
+        if is_unsafe_link_metadata(&cas_root, &meta) || !meta.is_dir() {
+            return Err(StoreError::InvalidCapabilityPath {
+                reason: format!(
+                    "existing CAS root is not a safe directory: '{}'",
+                    cas_root.display()
+                ),
+            });
+        }
+        let cas_root_key =
+            canonical_cas_root_key(&cas_root).ok_or_else(|| {
+                StoreError::InvalidCapabilityPath {
+                    reason: format!(
+                        "unable to normalize local CAS root '{}'",
+                        cas_root.display()
+                    ),
+                }
+            })?;
+        Ok(Self {
+            cas_root,
+            cas_root_key,
+            store,
+        })
+    }
+
+    /// Opens an already-existing safe `<root>/.flowy/cas` directory without
+    /// creating directories on disk.
+    pub fn open_existing_for_workspace(
+        root: &Path,
+        store: Arc<RuntimeStore>,
+    ) -> Res<Self> {
+        let (cas_dir, _) = probe_existing_safe_workspace_cas_dir(root)
+            .ok_or_else(|| StoreError::InvalidCapabilityPath {
+                reason: format!(
+                    "existing workspace CAS root missing or unsafe: '{}'",
+                    root.display()
+                ),
+            })?;
+        Self::open_existing(cas_dir, store)
+    }
+
     pub const fn runtime_store(&self) -> &Arc<RuntimeStore> {
         &self.store
     }
@@ -188,7 +250,7 @@ impl CasStore {
 
     /// Returns the owning workspace root when `cas_root` follows the standard
     /// `<workspace>/.flowy/cas` layout.
-    pub(crate) fn workspace_root(&self) -> Option<&Path> {
+    pub fn workspace_root(&self) -> Option<&Path> {
         let name_matches = |s: &str, expected: &str| {
             if cfg!(windows) {
                 s.eq_ignore_ascii_case(expected)
@@ -219,16 +281,19 @@ impl CasStore {
         src: &Path,
         kind: QuotaReservationKind,
     ) -> Res<CasObjectRecord> {
-        self.commit_file_backup_with_tx(src, kind, |_, _, _, _| Ok(()))
+        self.commit_file_backup_with_tx(src, kind, |_, _, _, _, _| Ok(()))
             .map(|(rec, ())| rec)
     }
 
     /// Stages `src` outside locks, publishes to CAS under `cas_io_lock`, and
     /// executes CAS ledger accounting plus `after_cas` in one atomic write tx.
     ///
-    /// On transaction failure, SQLite rolls back atomically and a newly created
-    /// disk blob (`PublishOutcome::Created`) is removed before releasing
-    /// `cas_io_lock`; pre-existing (`ReusedHealthy` / `Repaired`) blobs remain.
+    /// Captures [`VolumeFileId`] from the exact open regular-file handle before
+    /// streaming its bytes so callers never suffer a probe-vs-backup TOCTOU
+    /// mismatch. On transaction failure, SQLite rolls back atomically and a
+    /// newly created disk blob (`PublishOutcome::Created`) is removed before
+    /// releasing `cas_io_lock`; pre-existing (`ReusedHealthy` / `Repaired`)
+    /// blobs remain.
     pub(crate) fn commit_file_backup_with_tx<T, F>(
         &self,
         src: &Path,
@@ -236,12 +301,23 @@ impl CasStore {
         after_cas: F,
     ) -> Res<(CasObjectRecord, T)>
     where
-        F: FnOnce(&mut ShortWriteTx<'_>, &CasObjectRecord, &str, i64) -> Res<T>,
+        F: FnOnce(
+            &mut ShortWriteTx<'_>,
+            &CasObjectRecord,
+            &str,
+            i64,
+            VolumeFileId,
+        ) -> Res<T>,
     {
         ensure_no_symlink_components(src)?;
         ensure_no_reparse_ancestors(src)?;
-        let staged = stage_stream(&self.cas_root, open_regular_reader(src)?)?;
-        self.commit_staged_with_tx(staged, kind, after_cas)
+        let file = open_regular_reader(src)?;
+        let handle_meta = file.metadata()?;
+        let handle_vid = probe_handle_volume_file_id(&file, &handle_meta)?;
+        let staged = stage_stream(&self.cas_root, file)?;
+        self.commit_staged_with_tx(staged, kind, |tx, rec, root_key, now| {
+            after_cas(tx, rec, root_key, now, handle_vid)
+        })
     }
 
     /// Inserts an atomic `(task_id, wal_seq)` rollback pin voucher inside an
@@ -254,6 +330,7 @@ impl CasStore {
         sha256_hex: &str,
         cas_root_key: &str,
         now_ms: i64,
+        writer_protocol: u32,
     ) -> Res<()> {
         sql_exec(
             &tx.tx,
@@ -263,13 +340,14 @@ impl CasStore {
                 to_db_u64(wal_seq.as_u64()),
                 sha256_hex,
                 cas_root_key,
-                now_ms
+                now_ms,
+                i64::from(writer_protocol)
             ],
         )?;
         Ok(())
     }
 
-    /// Looks up a persisted v4 rollback pin voucher strictly by `(task_id, wal_seq)`
+    /// Looks up a persisted v4/v5 rollback pin voucher strictly by `(task_id, wal_seq)`
     /// primary key without filtering by `cas_root`, so wrong-root callers are detected
     /// explicitly rather than mistaken for unvouchered rows.
     pub(crate) fn lookup_wal_rollback_pin(
@@ -281,6 +359,27 @@ impl CasStore {
             SQL_GET_WAL_PIN_BY_PK,
             params![task_id.as_str(), to_db_u64(wal_seq.as_u64())],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(StoreError::from_sqlite)
+    }
+
+    /// Looks up a persisted rollback pin voucher along with its `writer_protocol`.
+    pub(crate) fn lookup_wal_rollback_pin_with_protocol(
+        conn: &Connection,
+        task_id: &TaskId,
+        wal_seq: WalSeq,
+    ) -> Res<Option<(String, String, i64)>> {
+        conn.query_row(
+            SQL_GET_WAL_PIN_WITH_PROTO_BY_PK,
+            params![task_id.as_str(), to_db_u64(wal_seq.as_u64())],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
         )
         .optional()
         .map_err(StoreError::from_sqlite)
@@ -614,35 +713,7 @@ impl CasStore {
         cas_roots: &[PathBuf],
         watermark: u64,
     ) -> Res<CasGcReport> {
-        let mut seen_by_key: HashMap<String, usize> = HashMap::new();
-        let mut poisoned_keys: HashSet<String> = HashSet::new();
-        let mut candidates: Vec<(PathBuf, String)> = Vec::new();
-        for root in cas_roots {
-            let Ok(clean) = validate_cas_root_path(root) else {
-                continue;
-            };
-            if let Ok(Some(meta)) = probe_symlink_metadata(&clean)
-                && meta.is_dir()
-                && !is_unsafe_link_metadata(&clean, &meta)
-                && let Some(root_key) = canonical_cas_root_key(&clean)
-            {
-                if poisoned_keys.contains(&root_key) {
-                    continue;
-                }
-                if let Some(&prev_idx) = seen_by_key.get(&root_key) {
-                    if !same_physical_dir(&candidates[prev_idx].0, &clean) {
-                        poisoned_keys.insert(root_key);
-                    }
-                    continue;
-                }
-                seen_by_key.insert(root_key.clone(), candidates.len());
-                candidates.push((clean, root_key));
-            }
-        }
-        let safe_roots: Vec<(PathBuf, String)> = candidates
-            .into_iter()
-            .filter(|(_, key)| !poisoned_keys.contains(key))
-            .collect();
+        let safe_roots = dedupe_existing_safe_cas_roots(cas_roots);
         if safe_roots.is_empty() {
             return Ok(CasGcReport::default());
         }
@@ -807,9 +878,7 @@ impl CasStore {
             Err(err) => {
                 if publish_outcome == PublishOutcome::Created {
                     // Created can also mean that we just restored a missing live blob.
-                    if let Err(cleanup) =
-                        self.cleanup_failed_publish(&hex, &dst)
-                    {
+                    if let Err(cleanup) = self.cleanup_failed_publish(&hex) {
                         tracing::warn!(%cleanup, "could not safely clean up failed CAS publish");
                     }
                 }
@@ -817,9 +886,9 @@ impl CasStore {
             }
         }
     }
-    // Called under the CAS I/O lock after rollback. Only unlink when every
-    // live reference is accounted for elsewhere, in one consistent snapshot.
-    fn cleanup_failed_publish(&self, hex: &str, dst: &Path) -> Res<()> {
+    // Called under the CAS I/O lock after rollback. Only vacate/unlink when
+    // every live reference is accounted for elsewhere, in one consistent snapshot.
+    fn cleanup_failed_publish(&self, hex: &str) -> Res<()> {
         let conn = self.store.lock_conn()?;
         let unowned: bool = conn.query_row(
             "SELECT COALESCE((SELECT ref_count FROM cas_objects WHERE sha256 = ?1), 0)
@@ -834,7 +903,7 @@ impl CasStore {
         ).map_err(StoreError::from_sqlite)?;
         drop(conn);
         if unowned {
-            remove_readonly_file(dst)?;
+            self.vacate_and_remove_local_blob(hex);
         }
         Ok(())
     }
@@ -982,6 +1051,16 @@ fn decrement_root_rollback_pin_in_tx(
             ),
         });
     }
+    if next_root_pins == 0 {
+        maybe_demote_unpinned_object_in_tx(
+            c,
+            hex,
+            len,
+            next_global,
+            unattributed,
+            now,
+        )?;
+    }
     Ok(false)
 }
 
@@ -1032,6 +1111,61 @@ fn settle_vacated_rollback_row(
                 ),
             });
         }
+        // Caller verified `unattributed == 0` before vacating the root row.
+        maybe_demote_unpinned_object_in_tx(c, hex, len, next_global, 0, now)?;
+    }
+    Ok(())
+}
+
+/// Demotes a promoted `cas_objects` row back from `pinned_for_rollback = 1` to
+/// regular quota once zero rollback pins remain anywhere (and zero unattributed
+/// pre-v4 legacy refs exist), provided regular budget can absorb `len` bytes.
+fn maybe_demote_unpinned_object_in_tx(
+    c: &Connection,
+    hex: &str,
+    len: i64,
+    next_global: i64,
+    unattributed: i64,
+    now: i64,
+) -> Res<()> {
+    if unattributed != 0 || next_global <= 0 {
+        return Ok(());
+    }
+    let remaining_pins = sql_i64(c, SQL_SUM_ROOT_PINS, params![hex])?;
+    if remaining_pins != 0 {
+        return Ok(());
+    }
+    let (total_limit, rb_reserve, used_reg, used_rb): (i64, i64, i64, i64) = c
+        .query_row(SQL_GET_QUOTA, [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .map_err(StoreError::from_sqlite)?;
+    if used_rb < len {
+        return Err(StoreError::CasIntegrityFailed {
+            digest: hex.to_owned(),
+            reason: format!(
+                "used_rollback_bytes ({used_rb}) underflows demoted object byte_len ({len})"
+            ),
+        });
+    }
+    let regular_limit = total_limit.saturating_sub(rb_reserve);
+    let Some(next_reg) = used_reg.checked_add(len) else {
+        return Ok(());
+    };
+    if next_reg > regular_limit {
+        return Ok(());
+    }
+    let next_rb = used_rb - len;
+    let upd_cas = sql_exec(c, SQL_DEMOTE_CAS_PIN, params![hex])?;
+    let upd_quota =
+        sql_exec(c, SQL_SET_QUOTA_SPLIT, params![next_reg, next_rb, now])?;
+    if upd_cas != 1 || upd_quota != 1 {
+        return Err(StoreError::CasIntegrityFailed {
+            digest: hex.to_owned(),
+            reason: format!(
+                "expected single-row demotion updates (cas={upd_cas}, quota={upd_quota})"
+            ),
+        });
     }
     Ok(())
 }

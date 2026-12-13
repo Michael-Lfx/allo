@@ -423,6 +423,8 @@ fn router_fast_lane_blocks_flowy_auth_internal_stores_host_creds_and_junctions()
         other_ws_secret.to_string_lossy().into_owned(),
         "sessions/s1.jsonl".to_owned(),
         "automations.sqlite3".to_owned(),
+        "runtime.sqlite-cas.lock".to_owned(),
+        "runtime.sqlite-writer.lock".to_owned(),
         "~/.config/gh/hosts.yml".to_owned(),
         "~/.cargo/credentials.toml".to_owned(),
         "~/.gitconfig".to_owned(),

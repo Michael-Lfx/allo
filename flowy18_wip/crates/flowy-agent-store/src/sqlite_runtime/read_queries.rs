@@ -17,6 +17,21 @@ use crate::verdict::{
     NamedCheckOutcome, ReportStaleReason, VerifyReportRecord,
 };
 
+/// Read-only joined candidate row (`mutation_wal` + `wal_rollback_pins`) used
+/// by [`crate::RollbackExecutor::recover_unmutated_prepared_mutations`].
+pub struct PreparedPinCandidate {
+    pub task_id: TaskId,
+    pub wal_seq: WalSeq,
+    pub target_path: String,
+    pub before_sha256: Option<ContentDigest>,
+    pub volume_file_id: Option<VolumeFileId>,
+    pub voucher_sha256: Option<ContentDigest>,
+    pub writer_protocol: i64,
+    pub is_tail: bool,
+    pub has_active_plan: bool,
+    pub has_running_work: bool,
+}
+
 impl RuntimeStore {
     /// Counts currently queued (`status = 'queued'`) items in `work_queue`.
     pub fn pending_work_count(&self) -> StoreResult<usize> {
@@ -88,43 +103,42 @@ impl RuntimeStore {
                 "SELECT scope_id, task_id, resource_kind, root_locator, members_json, created_at_ms
                  FROM task_scopes WHERE scope_id = ?1",
                 params![scope_id.as_str()],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, String>(4)?,
-                        r.get::<_, i64>(5)?,
-                    ))
-                },
+                read_task_scope_tuple,
             )
             .optional()
             .map_err(StoreError::from_sqlite)?;
         drop(conn);
 
-        row.map(
-            |(
-                scope_id,
-                task_id,
-                resource_kind,
-                root_locator,
-                members_json,
-                created_at_ms,
-            )| {
-                Ok(TaskScopeRecord {
-                    scope_id: TaskScopeId::new(scope_id)?,
-                    task_id: TaskId::new(task_id)?,
-                    resource_kind: TaskResourceKind::from_db_str(
-                        &resource_kind,
-                    )?,
-                    root_locator,
-                    members_json,
-                    created_at_ms,
-                })
-            },
-        )
-        .transpose()
+        row.map(decode_task_scope_tuple).transpose()
+    }
+
+    /// Lists all persisted [`TaskScopeRecord`] rows bound to `task_id`.
+    pub fn list_task_scopes_for_task(
+        &self,
+        task_id: &TaskId,
+    ) -> StoreResult<Vec<TaskScopeRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT scope_id, task_id, resource_kind, root_locator, members_json, created_at_ms
+                 FROM task_scopes
+                 WHERE task_id = ?1
+                 ORDER BY scope_id ASC",
+            )
+            .map_err(StoreError::from_sqlite)?;
+        let mut rows = stmt
+            .query(params![task_id.as_str()])
+            .map_err(StoreError::from_sqlite)?;
+        let mut tuples = Vec::new();
+        while let Some(row) = rows.next().map_err(StoreError::from_sqlite)? {
+            tuples.push(
+                read_task_scope_tuple(row).map_err(StoreError::from_sqlite)?,
+            );
+        }
+        drop(rows);
+        drop(stmt);
+        drop(conn);
+        tuples.into_iter().map(decode_task_scope_tuple).collect()
     }
 
     /// Fetches an approval ticket record by [`TicketId`].
@@ -464,6 +478,252 @@ impl RuntimeStore {
         drop(conn);
         Ok(paths)
     }
+
+    /// Lists distinct `cas_root` directory paths persisted in `cas_object_roots`.
+    pub fn list_cas_object_root_paths(&self) -> StoreResult<Vec<PathBuf>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT cas_root
+                 FROM cas_object_roots
+                 WHERE trim(cas_root) != ''
+                 ORDER BY cas_root ASC",
+            )
+            .map_err(StoreError::from_sqlite)?;
+        let mut rows = stmt.query([]).map_err(StoreError::from_sqlite)?;
+        let mut roots = Vec::new();
+        while let Some(row) = rows.next().map_err(StoreError::from_sqlite)? {
+            roots.push(PathBuf::from(
+                row.get::<_, String>(0).map_err(StoreError::from_sqlite)?,
+            ));
+        }
+        drop(rows);
+        drop(stmt);
+        drop(conn);
+        Ok(roots)
+    }
+
+    /// Lists distinct `cas_root` directory paths persisted in `wal_rollback_pins`.
+    pub fn list_wal_rollback_pin_roots(&self) -> StoreResult<Vec<PathBuf>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT cas_root
+                 FROM wal_rollback_pins
+                 WHERE trim(cas_root) != ''
+                 ORDER BY cas_root ASC",
+            )
+            .map_err(StoreError::from_sqlite)?;
+        let mut rows = stmt.query([]).map_err(StoreError::from_sqlite)?;
+        let mut roots = Vec::new();
+        while let Some(row) = rows.next().map_err(StoreError::from_sqlite)? {
+            roots.push(PathBuf::from(
+                row.get::<_, String>(0).map_err(StoreError::from_sqlite)?,
+            ));
+        }
+        drop(rows);
+        drop(stmt);
+        drop(conn);
+        Ok(roots)
+    }
+
+    /// Lists distinct `cas_root` directory paths recorded in `wal_rollback_pins`
+    /// for a specific `task_id`.
+    pub fn list_task_wal_pin_roots(
+        &self,
+        task_id: &TaskId,
+    ) -> StoreResult<Vec<PathBuf>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT cas_root
+                 FROM wal_rollback_pins
+                 WHERE task_id = ?1 AND trim(cas_root) != ''
+                 ORDER BY cas_root ASC",
+            )
+            .map_err(StoreError::from_sqlite)?;
+        let mut rows = stmt
+            .query(params![task_id.as_str()])
+            .map_err(StoreError::from_sqlite)?;
+        let mut roots = Vec::new();
+        while let Some(row) = rows.next().map_err(StoreError::from_sqlite)? {
+            roots.push(PathBuf::from(
+                row.get::<_, String>(0).map_err(StoreError::from_sqlite)?,
+            ));
+        }
+        drop(rows);
+        drop(stmt);
+        drop(conn);
+        Ok(roots)
+    }
+
+    /// Lists `Prepared` WAL rows for `cas_root_key` (optionally including
+    /// unvouchered brand-new file rows when scanning a standard workspace CAS
+    /// root), annotated with effective writer protocol, tail, active-plan, and
+    /// running-work flags.
+    pub(crate) fn list_prepared_pin_candidates_for_root(
+        &self,
+        cas_root_key: &str,
+        include_unvouchered_new_files: bool,
+    ) -> StoreResult<Vec<PreparedPinCandidate>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT w.task_id, w.wal_seq, w.target_path, w.before_sha256,
+                        w.volume_id, w.file_id_hex, p.sha256,
+                        CASE
+                            WHEN p.writer_protocol IS NOT NULL
+                            THEN MIN(w.writer_protocol, p.writer_protocol)
+                            ELSE w.writer_protocol
+                        END,
+                        CASE WHEN w.wal_seq = (
+                            SELECT COALESCE(MAX(w2.wal_seq), 0)
+                            FROM mutation_wal w2
+                            WHERE w2.task_id = w.task_id
+                        ) THEN 1 ELSE 0 END,
+                        EXISTS(
+                            SELECT 1 FROM rollback_plans rp
+                            WHERE rp.task_id = w.task_id
+                              AND rp.state IN ('planned', 'in_progress')
+                        ),
+                        EXISTS(
+                            SELECT 1 FROM work_queue wq
+                            WHERE wq.task_id = w.task_id
+                              AND wq.status = 'running'
+                        )
+                 FROM mutation_wal w
+                 LEFT JOIN wal_rollback_pins p
+                   ON p.task_id = w.task_id AND p.wal_seq = w.wal_seq
+                 WHERE w.intent_state = 'prepared'
+                   AND (
+                       p.cas_root = ?1
+                       OR (?2 != 0 AND p.cas_root IS NULL AND w.before_sha256 IS NULL)
+                   )
+                 ORDER BY w.task_id ASC, w.wal_seq ASC",
+            )
+            .map_err(StoreError::from_sqlite)?;
+        let mut rows = stmt
+            .query(params![
+                cas_root_key,
+                i64::from(include_unvouchered_new_files)
+            ])
+            .map_err(StoreError::from_sqlite)?;
+        let mut raw_rows = Vec::new();
+        while let Some(row) = rows.next().map_err(StoreError::from_sqlite)? {
+            raw_rows.push((
+                row.get::<_, String>(0).map_err(StoreError::from_sqlite)?,
+                row.get::<_, i64>(1).map_err(StoreError::from_sqlite)?,
+                row.get::<_, String>(2).map_err(StoreError::from_sqlite)?,
+                row.get::<_, Option<String>>(3)
+                    .map_err(StoreError::from_sqlite)?,
+                row.get::<_, Option<i64>>(4)
+                    .map_err(StoreError::from_sqlite)?,
+                row.get::<_, Option<String>>(5)
+                    .map_err(StoreError::from_sqlite)?,
+                row.get::<_, Option<String>>(6)
+                    .map_err(StoreError::from_sqlite)?,
+                row.get::<_, i64>(7).map_err(StoreError::from_sqlite)?,
+                row.get::<_, i64>(8).map_err(StoreError::from_sqlite)?,
+                row.get::<_, i64>(9).map_err(StoreError::from_sqlite)?,
+                row.get::<_, i64>(10).map_err(StoreError::from_sqlite)?,
+            ));
+        }
+        drop(rows);
+        drop(stmt);
+        drop(conn);
+
+        let mut out = Vec::with_capacity(raw_rows.len());
+        for (
+            tid,
+            seq,
+            target_path,
+            before_hex,
+            volume_id,
+            file_id_hex,
+            voucher_hex,
+            writer_protocol,
+            is_tail_raw,
+            has_plan_raw,
+            has_running_raw,
+        ) in raw_rows
+        {
+            let volume_file_id = match (volume_id, file_id_hex) {
+                (Some(vol), Some(hex)) => {
+                    let parsed =
+                        u128::from_str_radix(&hex, 16).map_err(|err| {
+                            StoreError::InvalidIdentifier {
+                                kind: "VolumeFileId",
+                                reason: err.to_string(),
+                            }
+                        })?;
+                    Some(VolumeFileId::new(vol.cast_unsigned(), parsed))
+                }
+                (None, None) => None,
+                _ => {
+                    return Err(StoreError::InvalidIdentifier {
+                        kind: "VolumeFileId",
+                        reason:
+                            "partial volume_id/file_id_hex pair in mutation_wal"
+                                .to_owned(),
+                    });
+                }
+            };
+            out.push(PreparedPinCandidate {
+                task_id: TaskId::new(tid)?,
+                wal_seq: WalSeq::new(seq.max(0) as u64),
+                target_path,
+                before_sha256: before_hex
+                    .as_deref()
+                    .map(ContentDigest::from_hex)
+                    .transpose()?,
+                volume_file_id,
+                voucher_sha256: voucher_hex
+                    .as_deref()
+                    .map(ContentDigest::from_hex)
+                    .transpose()?,
+                writer_protocol,
+                is_tail: is_tail_raw != 0,
+                has_active_plan: has_plan_raw != 0,
+                has_running_work: has_running_raw != 0,
+            });
+        }
+        Ok(out)
+    }
+}
+
+type TaskScopeTuple = (String, String, String, String, String, i64);
+
+fn read_task_scope_tuple(
+    r: &rusqlite::Row<'_>,
+) -> rusqlite::Result<TaskScopeTuple> {
+    Ok((
+        r.get::<_, String>(0)?,
+        r.get::<_, String>(1)?,
+        r.get::<_, String>(2)?,
+        r.get::<_, String>(3)?,
+        r.get::<_, String>(4)?,
+        r.get::<_, i64>(5)?,
+    ))
+}
+
+fn decode_task_scope_tuple(
+    (
+        scope_id,
+        task_id,
+        resource_kind,
+        root_locator,
+        members_json,
+        created_at_ms,
+    ): TaskScopeTuple,
+) -> StoreResult<TaskScopeRecord> {
+    Ok(TaskScopeRecord {
+        scope_id: TaskScopeId::new(scope_id)?,
+        task_id: TaskId::new(task_id)?,
+        resource_kind: TaskResourceKind::from_db_str(&resource_kind)?,
+        root_locator,
+        members_json,
+        created_at_ms,
+    })
 }
 
 type VerifyReportTuple = (String, String, String, i64, String, Option<String>);

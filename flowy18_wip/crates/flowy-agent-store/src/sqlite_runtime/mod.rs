@@ -4,6 +4,7 @@ mod persistence_records;
 mod read_queries;
 mod short_write_tx;
 mod wal_verify_tx;
+mod writer_lock;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -11,7 +12,7 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flowy_core::fs;
@@ -24,7 +25,9 @@ use tracing::warn;
 
 use crate::capability::HostImmutableConfig;
 use crate::ids::{BootId, TicketId};
-use crate::local_file_io::{create_private_tmp_file, open_regular_reader};
+use crate::local_file_io::{
+    create_private_tmp_file, ensure_no_reparse_ancestors, open_regular_reader,
+};
 use crate::schema::{SchemaMetadata, apply_migrations};
 use crate::store_error::{StoreError, StoreResult};
 
@@ -33,7 +36,10 @@ pub use persistence_records::{
     MutationWalEntry, QuotaReservationKind, TaskResourceKind, TaskScopeRecord,
     WalIntentState, WorkQueueItem, WorkQueueStatus,
 };
+pub(crate) use read_queries::PreparedPinCandidate;
 pub use short_write_tx::ShortWriteTx;
+use writer_lock::WriterLockGate;
+pub use writer_lock::{WriterExclusiveGuard, WriterSharedGuard};
 
 /// Hard `SQLite` busy timeout in milliseconds.
 pub const SQLITE_BUSY_TIMEOUT_MS: u32 = 5_000;
@@ -67,16 +73,14 @@ pub(crate) struct CasIoGuard<'a> {
     _local: MutexGuard<'a, ()>,
 }
 
-fn lock_cas_sidecar(db_path: &Path) -> io::Result<File> {
-    let mut name = db_path.as_os_str().to_owned();
-    name.push("-cas.lock");
-    let path = PathBuf::from(name);
-    ensure_no_symlink_components(&path)?;
-    let file = match open_regular_reader(&path) {
+fn open_and_lock_cas_sidecar(path: &Path) -> io::Result<File> {
+    ensure_no_symlink_components(path)?;
+    ensure_no_reparse_ancestors(path)?;
+    let file = match open_regular_reader(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            match create_private_tmp_file(&path) {
+            match create_private_tmp_file(path) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    open_regular_reader(&path)?
+                    open_regular_reader(path)?
                 }
                 result => result?,
             }
@@ -87,10 +91,47 @@ fn lock_cas_sidecar(db_path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+fn lock_cas_sidecar(db_path: &Path) -> io::Result<File> {
+    let mut name = db_path.as_os_str().to_owned();
+    name.push("-cas.lock");
+    let path = PathBuf::from(name);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        for _ in 0..4 {
+            let file = open_and_lock_cas_sidecar(&path)?;
+            let Ok(cur_meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if cur_meta.file_type().is_symlink() || !cur_meta.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "CAS lock sidecar became symlink or non-regular file",
+                ));
+            }
+            let locked_meta = file.metadata()?;
+            if (cur_meta.dev(), cur_meta.ino())
+                == (locked_meta.dev(), locked_meta.ino())
+            {
+                return Ok(file);
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "CAS lock sidecar replaced repeatedly during lock",
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        open_and_lock_cas_sidecar(&path)
+    }
+}
+
 /// Thread-safe handle to Flowy 1.8's `SQLite` WAL persistence runtime.
 pub struct RuntimeStore {
     conn: Mutex<Connection>,
     cas_io_lock: Mutex<()>,
+    writer_lock: Arc<WriterLockGate>,
     db_path: Option<PathBuf>,
     boot_id: BootId,
     config: HostImmutableConfig,
@@ -170,6 +211,7 @@ impl RuntimeStore {
         let store = Self {
             conn: Mutex::new(conn),
             cas_io_lock: Mutex::new(()),
+            writer_lock: Arc::new(WriterLockGate::default()),
             db_path,
             boot_id,
             config,
@@ -208,6 +250,33 @@ impl RuntimeStore {
     /// Returns the schema version metadata verified during open.
     pub const fn schema_metadata(&self) -> SchemaMetadata {
         self.schema
+    }
+
+    /// Acquires the Level-1 per-database shared writer lock (`<db>-writer.lock`).
+    ///
+    /// Compliant v5 writers and explicit user rollbacks hold this guard across
+    /// `Prepared -> disk write -> commit/abort` (or rollback execution) so
+    /// boot-time auto-recovery can never mistake a live writer for a crash.
+    pub fn lock_writer_shared(&self) -> StoreResult<WriterSharedGuard> {
+        self.writer_lock.acquire_shared(self.db_path.as_deref())
+    }
+
+    /// Attempts a strictly non-blocking Level-1 exclusive lock on
+    /// `<db>-writer.lock` for boot-time crash recovery. Returns `Ok(None)`
+    /// immediately if any live writer, explicit undo, or peer recoverer holds
+    /// the lock (in-process or in another OS process).
+    pub fn try_lock_writer_exclusive(
+        &self,
+    ) -> StoreResult<Option<WriterExclusiveGuard>> {
+        self.writer_lock
+            .try_acquire_exclusive(self.db_path.as_deref())
+    }
+
+    pub(crate) fn writer_exclusive_belongs(
+        &self,
+        guard: &WriterExclusiveGuard,
+    ) -> bool {
+        guard.belongs_to(&self.writer_lock)
     }
 
     /// Acquire before any CAS write transaction and hold through disk cleanup.

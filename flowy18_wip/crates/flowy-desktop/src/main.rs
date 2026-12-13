@@ -29,9 +29,7 @@ impl InstanceLock {
     }
 
     fn acquire_file(path: &std::path::Path) -> std::io::Result<Self> {
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).truncate(false).write(true);
-        let file = flowy_core::fs::open_with(path, &options)?;
+        let file = Self::open_safe_lock_file(path)?;
         file.try_lock().map_err(|error| match error {
             std::fs::TryLockError::WouldBlock => std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
@@ -40,6 +38,182 @@ impl InstanceLock {
             std::fs::TryLockError::Error(error) => error,
         })?;
         Ok(Self { _file: file })
+    }
+
+    #[cfg(windows)]
+    fn open_safe_lock_file(
+        path: &std::path::Path,
+    ) -> std::io::Result<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        // `FILE_FLAG_OPEN_REPARSE_POINT` applies strictly to the final leaf
+        // (`instance.lock`), allowing redirected `%LOCALAPPDATA%` ancestor
+        // junctions while eliminating symlink/reparse TOCTOU on the lock file.
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+        match flowy_core::fs::symlink_metadata(path) {
+            Ok(meta)
+                if meta.file_type().is_symlink()
+                    || flowy_core::fs::is_windows_reparse_point(&meta)
+                    || !meta.is_file() =>
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "refusing symlink or non-regular instance lock at {}",
+                        path.display()
+                    ),
+                ));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        let file = flowy_core::fs::open_with(path, &options)?;
+        let handle_meta = file.metadata()?;
+        if !handle_meta.is_file()
+            || handle_meta.file_type().is_symlink()
+            || flowy_core::fs::is_windows_reparse_point(&handle_meta)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "instance lock handle is a reparse point or non-regular file at {}",
+                    path.display()
+                ),
+            ));
+        }
+        Ok(file)
+    }
+
+    #[cfg(unix)]
+    const fn unix_nofollow_nonblock_flags() -> i32 {
+        #[cfg(target_os = "macos")]
+        {
+            0x0004 | 0x0100
+        }
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "x86")
+        ))]
+        {
+            0x0800 | 0x2_0000
+        }
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        {
+            // Linux aarch64 ABI: O_NONBLOCK (0o4000 = 0x0800) | O_NOFOLLOW (0o100000 = 0x8000)
+            0x0800 | 0x8000
+        }
+        #[cfg(not(any(
+            target_os = "macos",
+            all(
+                target_os = "linux",
+                any(
+                    target_arch = "x86_64",
+                    target_arch = "x86",
+                    target_arch = "aarch64"
+                )
+            )
+        )))]
+        {
+            0
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn open_safe_lock_file(
+        path: &std::path::Path,
+    ) -> std::io::Result<std::fs::File> {
+        for _ in 0..2 {
+            match flowy_core::fs::symlink_metadata(path) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    let mut options = std::fs::OpenOptions::new();
+                    options.create_new(true).write(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        options
+                            .mode(0o600)
+                            .custom_flags(Self::unix_nofollow_nonblock_flags());
+                    }
+                    match flowy_core::fs::open_with(path, &options) {
+                        Ok(file) => return Ok(file),
+                        Err(err)
+                            if err.kind()
+                                == std::io::ErrorKind::AlreadyExists => {}
+                        Err(err) => return Err(err),
+                    }
+                }
+                Ok(lmeta) => {
+                    if lmeta.file_type().is_symlink() || !lmeta.is_file() {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!(
+                                "refusing symlink or non-regular instance lock at {}",
+                                path.display()
+                            ),
+                        ));
+                    }
+                    let mut options = std::fs::OpenOptions::new();
+                    options.create(false).truncate(false).write(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        options
+                            .custom_flags(Self::unix_nofollow_nonblock_flags());
+                    }
+                    let file = match flowy_core::fs::open_with(path, &options) {
+                        Ok(file) => file,
+                        Err(err)
+                            if err.kind() == std::io::ErrorKind::NotFound =>
+                        {
+                            continue;
+                        }
+                        Err(err) => return Err(err),
+                    };
+                    let handle_meta = file.metadata()?;
+                    if !handle_meta.is_file()
+                        || handle_meta.file_type().is_symlink()
+                    {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!(
+                                "instance lock handle is not a regular file at {}",
+                                path.display()
+                            ),
+                        ));
+                    }
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        if (lmeta.dev(), lmeta.ino())
+                            != (handle_meta.dev(), handle_meta.ino())
+                        {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidInput,
+                                format!(
+                                    "instance lock replaced during open at {}",
+                                    path.display()
+                                ),
+                            ));
+                        }
+                    }
+                    return Ok(file);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("instance lock raced repeatedly at {}", path.display()),
+        ))
     }
 }
 
@@ -311,7 +485,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::extract_deep_link_args;
+    use super::{InstanceLock, extract_deep_link_args};
 
     #[test]
     fn extract_deep_link_args_filters_non_deep_links_without_brand_init() {
@@ -331,5 +505,46 @@ mod tests {
                 "flowy://open".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn instance_lock_rejects_symlink_lock_path() {
+        let dir = std::env::temp_dir()
+            .join(format!("flowy-desktop-inst-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let link_path = dir.join("instance.lock");
+        #[cfg(unix)]
+        {
+            let real_target = dir.join("real.txt");
+            std::fs::write(&real_target, b"real").expect("seed real");
+            std::os::unix::fs::symlink(&real_target, &link_path)
+                .expect("create unix symlink");
+            let err = InstanceLock::acquire_file(&link_path)
+                .err()
+                .expect("symlink instance.lock must fail closed");
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{err:?}");
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let real_dir = dir.join("real_target_dir");
+            std::fs::create_dir_all(&real_dir).expect("create target dir");
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link_path)
+                .arg(&real_dir)
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .expect("spawn mklink /J");
+            assert!(status.success(), "mklink /J must succeed without admin");
+            let err = InstanceLock::acquire_file(&link_path)
+                .err()
+                .expect("junction instance.lock must fail closed");
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{err:?}");
+            let _ = std::fs::remove_dir(&link_path);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

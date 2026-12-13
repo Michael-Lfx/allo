@@ -18,18 +18,22 @@ use uuid::Uuid;
 
 use crate::cas_blob_io::{
     CasDirProbe, canonical_cas_root_key, find_innermost_cas_dir,
-    same_physical_dir, validate_cas_root_path,
+    probe_existing_safe_workspace_cas_dir, same_physical_dir,
+    validate_cas_root_path,
 };
 use crate::cas_store::CasStore;
 use crate::ids::{ContentDigest, TaskId, VolumeFileId, WalSeq};
 use crate::local_file_io::{
     current_epoch_ms, ensure_no_reparse_ancestors, from_db_u64,
-    is_unsafe_link_metadata, probe_symlink_metadata, sql_exec,
-    stream_hash_regular_file, to_db_u64, validate_absolute_lexical_path,
+    is_unsafe_link_metadata, probe_regular_file_identity,
+    probe_symlink_metadata, sql_exec, stream_hash_regular_file_with_identity,
+    to_db_u64, validate_absolute_lexical_path,
 };
 use crate::rollback_quarantine;
+use crate::schema::CURRENT_SCHEMA_VERSION;
 use crate::sqlite_runtime::{
-    MutationWalEntry, QuotaReservationKind, RuntimeStore, WalIntentState as W,
+    MutationWalEntry, QuotaReservationKind, RuntimeStore, TaskResourceKind,
+    WalIntentState as W, WriterExclusiveGuard, WriterSharedGuard,
 };
 use crate::store_error::{StoreError, StoreResult};
 
@@ -47,10 +51,10 @@ fn db_err(e: rusqlite::Error) -> StoreError {
 
 const SQL_GET: &str = "SELECT plan_id, task_id, target_wal_seq, current_wal_seq, state, last_error, updated_at_ms FROM rollback_plans WHERE plan_id = ?1";
 const SQL_OPEN: &str = "SELECT plan_id, task_id, target_wal_seq, current_wal_seq, state, last_error, updated_at_ms FROM rollback_plans WHERE state IN ('planned', 'in_progress') ORDER BY updated_at_ms ASC, plan_id ASC";
-const SQL_ACT: &str = "SELECT plan_id FROM rollback_plans WHERE task_id = ?1 AND state IN ('planned', 'in_progress') LIMIT 1";
+pub(crate) const SQL_ACT: &str = "SELECT plan_id FROM rollback_plans WHERE task_id = ?1 AND state IN ('planned', 'in_progress') LIMIT 1";
 const SQL_INS: &str = "INSERT INTO rollback_plans (plan_id, task_id, target_wal_seq, current_wal_seq, state, last_error, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)";
 const SQL_WAL: &str = "UPDATE mutation_wal SET intent_state = ?1, after_sha256 = ?2 WHERE task_id = ?3 AND wal_seq = ?4 AND intent_state = ?5";
-const SQL_ABORT_WAL: &str = "UPDATE mutation_wal SET intent_state = ?1 WHERE task_id = ?2 AND wal_seq = ?3 AND intent_state = ?4";
+pub(crate) const SQL_ABORT_WAL: &str = "UPDATE mutation_wal SET intent_state = ?1 WHERE task_id = ?2 AND wal_seq = ?3 AND intent_state = ?4";
 const SQL_RB_COND: &str = "UPDATE mutation_wal SET intent_state = ?1 WHERE task_id = ?2 AND wal_seq = ?3 AND intent_state = ?4";
 const SQL_ST: &str = "UPDATE rollback_plans SET current_wal_seq = ?1, state = ?2, last_error = ?3, updated_at_ms = ?4 WHERE plan_id = ?5";
 const SQL_ST_COND: &str = "UPDATE rollback_plans SET current_wal_seq = ?1, state = ?2, last_error = ?3, updated_at_ms = ?4 WHERE plan_id = ?5 AND state = ?6 AND current_wal_seq = ?7";
@@ -222,6 +226,45 @@ enum PlanOwnership {
     OwnedDamaged(RollbackError),
 }
 
+/// RAII guard holding the Level-1 shared `<db>-writer.lock` across
+/// `record_prepared_mutation -> disk write -> commit/abort`.
+///
+/// Automatically releases the shared OS writer lock on `commit`, `abort`, or
+/// panic unwind, ensuring compliant v5 writes are never falsely auto-aborted
+/// while live and immediately become recoverable after an unmutated crash.
+#[derive(Debug)]
+pub struct PreparedMutationGuard {
+    executor: RollbackExecutor,
+    entry: MutationWalEntry,
+    _writer_guard: WriterSharedGuard,
+}
+
+impl PreparedMutationGuard {
+    /// Returns the persisted `Prepared` [`MutationWalEntry`] bound to this guard.
+    pub const fn entry(&self) -> &MutationWalEntry {
+        &self.entry
+    }
+
+    /// Commits `after` into `mutation_wal` while holding the shared writer lock,
+    /// then releases the guard.
+    pub fn commit(self, after: Digest) -> RbRes<()> {
+        self.executor.commit_mutation_locked(
+            &self.entry.task_id,
+            self.entry.wal_seq,
+            after,
+        )
+    }
+
+    /// Safely aborts this unmutated `Prepared` WAL entry while holding the
+    /// shared writer lock, then releases the guard.
+    pub fn abort(self) -> RbRes<()> {
+        self.executor.abort_prepared_mutation_locked(
+            &self.entry.task_id,
+            self.entry.wal_seq,
+        )
+    }
+}
+
 /// Host-only crash-resumable rollback executor paired with [`CasStore`].
 #[derive(Clone, Debug)]
 pub struct RollbackExecutor {
@@ -233,8 +276,35 @@ impl RollbackExecutor {
         Self { cas }
     }
 
-    fn store(&self) -> &RuntimeStore {
+    pub(crate) fn store(&self) -> &RuntimeStore {
         self.cas.runtime_store()
+    }
+
+    pub(crate) const fn cas(&self) -> &CasStore {
+        &self.cas
+    }
+
+    /// Acquires the Level-1 shared `<db>-writer.lock`, atomically snapshots
+    /// existing bytes into `rollback_reserve_bytes`, appends a `Prepared` WAL
+    /// row, and stamps `writer_protocol = 5` on its rollback pin voucher.
+    pub fn begin_prepared_mutation(
+        &self,
+        tid: &TaskId,
+        target: &Path,
+        volume_file_id: Option<VolumeFileId>,
+    ) -> RbRes<PreparedMutationGuard> {
+        let writer_guard = self.store().lock_writer_shared()?;
+        let entry = self.record_prepared_mutation_with_protocol(
+            tid,
+            target,
+            volume_file_id,
+            CURRENT_SCHEMA_VERSION,
+        )?;
+        Ok(PreparedMutationGuard {
+            executor: self.clone(),
+            entry,
+            _writer_guard: writer_guard,
+        })
     }
 
     /// Atomically snapshots existing bytes into `rollback_reserve_bytes`,
@@ -242,11 +312,30 @@ impl RollbackExecutor {
     ///
     /// Enforces the same workspace/CAS ownership boundary and active-plan
     /// (`SQL_ACT`) serialization BEFORE mutating disk or charging quota.
+    /// Stamps legacy `writer_protocol = 4` because the caller did not supply a
+    /// long-lived [`WriterSharedGuard`]; use [`Self::begin_prepared_mutation`]
+    /// for boot-recoverable v5 writes.
     pub fn record_prepared_mutation(
         &self,
         tid: &TaskId,
         target: &Path,
         volume_file_id: Option<VolumeFileId>,
+    ) -> RbRes<MutationWalEntry> {
+        let _writer_guard = self.store().lock_writer_shared()?;
+        self.record_prepared_mutation_with_protocol(
+            tid,
+            target,
+            volume_file_id,
+            4,
+        )
+    }
+
+    fn record_prepared_mutation_with_protocol(
+        &self,
+        tid: &TaskId,
+        target: &Path,
+        volume_file_id: Option<VolumeFileId>,
+        writer_protocol: u32,
     ) -> RbRes<MutationWalEntry> {
         validate_target_path(target)?;
         let target_path = target.to_string_lossy().into_owned();
@@ -274,7 +363,7 @@ impl RollbackExecutor {
                 let res = self.cas.commit_file_backup_with_tx(
                     target,
                     QuotaReservationKind::RollbackPinned,
-                    |tx, rec, cas_root_key, now| {
+                    |tx, rec, cas_root_key, now, handle_vid| {
                         let active: Option<String> = tx
                             .tx
                             .query_row(SQL_ACT, params![tid.as_str()], |r| {
@@ -320,10 +409,13 @@ impl RollbackExecutor {
                             before_sha256: Some(rec.digest),
                             after_sha256: None,
                             intent_state: W::Prepared,
-                            volume_file_id,
+                            volume_file_id: volume_file_id.or(Some(handle_vid)),
                             recorded_at_ms: now,
                         };
-                        tx.append_mutation_wal(&entry)?;
+                        tx.append_mutation_wal_with_protocol(
+                            &entry,
+                            writer_protocol,
+                        )?;
                         CasStore::insert_wal_rollback_pin_in_tx(
                             tx,
                             tid,
@@ -331,6 +423,7 @@ impl RollbackExecutor {
                             &rec.digest.to_hex(),
                             cas_root_key,
                             now,
+                            writer_protocol,
                         )?;
                         Ok(entry)
                     },
@@ -388,10 +481,10 @@ impl RollbackExecutor {
                     before_sha256: None,
                     after_sha256: None,
                     intent_state: W::Prepared,
-                    volume_file_id,
+                    volume_file_id: None,
                     recorded_at_ms: now,
                 };
-                tx.append_mutation_wal(&entry)?;
+                tx.append_mutation_wal_with_protocol(&entry, writer_protocol)?;
                 Ok(Ok(entry))
             })?;
         }
@@ -410,7 +503,22 @@ impl RollbackExecutor {
         seq: WalSeq,
         after: Digest,
     ) -> RbRes<()> {
-        self.update_prepared_wal_after_digest(tid, seq, after, W::Committed)
+        let _writer_guard = self.store().lock_writer_shared()?;
+        self.commit_mutation_locked(tid, seq, after)
+    }
+
+    fn commit_mutation_locked(
+        &self,
+        tid: &TaskId,
+        seq: WalSeq,
+        after: Digest,
+    ) -> RbRes<()> {
+        self.update_prepared_wal_after_digest_locked(
+            tid,
+            seq,
+            after,
+            W::Committed,
+        )
     }
 
     /// Persists a writer-verified post-write `after_sha256` on a `Prepared` WAL
@@ -425,10 +533,16 @@ impl RollbackExecutor {
         seq: WalSeq,
         after: Digest,
     ) -> RbRes<()> {
-        self.update_prepared_wal_after_digest(tid, seq, after, W::Prepared)
+        let _writer_guard = self.store().lock_writer_shared()?;
+        self.update_prepared_wal_after_digest_locked(
+            tid,
+            seq,
+            after,
+            W::Prepared,
+        )
     }
 
-    fn update_prepared_wal_after_digest(
+    fn update_prepared_wal_after_digest_locked(
         &self,
         tid: &TaskId,
         seq: WalSeq,
@@ -514,6 +628,15 @@ impl RollbackExecutor {
         tid: &TaskId,
         seq: WalSeq,
     ) -> RbRes<()> {
+        let _writer_guard = self.store().lock_writer_shared()?;
+        self.abort_prepared_mutation_locked(tid, seq)
+    }
+
+    fn abort_prepared_mutation_locked(
+        &self,
+        tid: &TaskId,
+        seq: WalSeq,
+    ) -> RbRes<()> {
         let _io_guard = self.store().lock_cas_io()?;
         let entries = self.store().list_mutation_wal(tid)?;
         let Some(entry) = entries.iter().find(|item| item.wal_seq == seq)
@@ -581,10 +704,62 @@ impl RollbackExecutor {
         Ok(())
     }
 
+    fn verify_exclusive_guard(
+        &self,
+        guard: &WriterExclusiveGuard,
+    ) -> RbRes<()> {
+        if !self.store().writer_exclusive_belongs(guard) {
+            return Err(StoreError::InvalidCapabilityPath {
+                reason:
+                    "WriterExclusiveGuard does not belong to this RuntimeStore"
+                        .to_owned(),
+            }
+            .into());
+        }
+        Ok(())
+    }
+
+    fn acquire_rollback_exclusive_guard(&self) -> RbRes<WriterExclusiveGuard> {
+        self.store().try_lock_writer_exclusive()?.ok_or_else(|| {
+            E::Io(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "database writer lock is busy",
+            ))
+        })
+    }
+
+    fn ensure_task_scope_owned(&self, tid: &TaskId) -> RbRes<()> {
+        if !self.task_scope_agrees_with_cas(tid)? {
+            return Err(StoreError::InvalidCapabilityPath {
+                reason: format!(
+                    "task '{}' scope does not belong to CAS root '{}'",
+                    tid.as_str(),
+                    self.cas.cas_root_key()
+                ),
+            }
+            .into());
+        }
+        Ok(())
+    }
+
     /// Step 1: Persists a crash-resumable rollback plan down to `target` after
-    /// verifying ownership across the entire targeted WAL range.
+    /// acquiring the non-blocking exclusive Level-1 writer lock and verifying
+    /// workspace/scope ownership across the entire targeted WAL range.
     pub fn plan_rollback(&self, tid: &TaskId, target: WalSeq) -> RbRes<Plan> {
+        let guard = self.acquire_rollback_exclusive_guard()?;
+        self.plan_rollback_with_guard(tid, target, &guard)
+    }
+
+    /// Step 1 under a caller-held [`WriterExclusiveGuard`].
+    pub fn plan_rollback_with_guard(
+        &self,
+        tid: &TaskId,
+        target: WalSeq,
+        guard: &WriterExclusiveGuard,
+    ) -> RbRes<Plan> {
+        self.verify_exclusive_guard(guard)?;
         let _io_guard = self.store().lock_cas_io()?;
+        self.ensure_task_scope_owned(tid)?;
         let pre_entries = self.store().list_mutation_wal(tid)?;
         let pre_latest = pre_entries
             .last()
@@ -716,12 +891,18 @@ impl RollbackExecutor {
 
     /// Executes exactly one `mutation_wal` rollback step (Steps 2-5) for `plan_id`.
     ///
-    /// Serializes Steps 2-5 under `cas_io_lock`, validates plan workspace/voucher
+    /// Acquires the non-blocking exclusive Level-1 writer lock, serializes
+    /// Steps 2-5 under `cas_io_lock`, validates plan workspace/scope/voucher
     /// ownership BEFORE transitioning `Planned -> InProgress`, and atomically
     /// marks `rolled_back`, consumes the v4 pin voucher, and advances the plan
     /// cursor in Step 5 before vacating any released local CAS blob on disk.
     pub fn execute_next_step(&self, plan_id: &str) -> RbRes<O> {
-        self.execute_next_step_with_mode(plan_id, ConflictMode::FailClosed)
+        let guard = self.acquire_rollback_exclusive_guard()?;
+        self.execute_next_step_with_guard_and_mode(
+            plan_id,
+            &guard,
+            ConflictMode::FailClosed,
+        )
     }
 
     /// Executes one rollback step in explicit conflict-preserving recovery mode.
@@ -733,17 +914,48 @@ impl RollbackExecutor {
         &self,
         plan_id: &str,
     ) -> RbRes<O> {
-        self.execute_next_step_with_mode(
+        let guard = self.acquire_rollback_exclusive_guard()?;
+        self.execute_next_step_with_guard_and_mode(
             plan_id,
+            &guard,
             ConflictMode::PreserveCurrentCopy,
         )
     }
 
-    fn execute_next_step_with_mode(
+    /// Executes one rollback step under a caller-held [`WriterExclusiveGuard`].
+    pub fn execute_next_step_with_guard(
         &self,
         plan_id: &str,
+        guard: &WriterExclusiveGuard,
+    ) -> RbRes<O> {
+        self.execute_next_step_with_guard_and_mode(
+            plan_id,
+            guard,
+            ConflictMode::FailClosed,
+        )
+    }
+
+    /// Executes one conflict-preserving rollback step under a caller-held
+    /// [`WriterExclusiveGuard`].
+    pub fn execute_next_step_preserving_conflicts_with_guard(
+        &self,
+        plan_id: &str,
+        guard: &WriterExclusiveGuard,
+    ) -> RbRes<O> {
+        self.execute_next_step_with_guard_and_mode(
+            plan_id,
+            guard,
+            ConflictMode::PreserveCurrentCopy,
+        )
+    }
+
+    fn execute_next_step_with_guard_and_mode(
+        &self,
+        plan_id: &str,
+        guard: &WriterExclusiveGuard,
         conflict_mode: ConflictMode,
     ) -> RbRes<O> {
+        self.verify_exclusive_guard(guard)?;
         let _io_guard = self.store().lock_cas_io()?;
         let pre_plan = self
             .get_plan(plan_id)?
@@ -757,6 +969,7 @@ impl RollbackExecutor {
             }
             S::Planned | S::InProgress => {}
         }
+        self.ensure_task_scope_owned(&pre_plan.task_id)?;
         let entries = self.store().list_mutation_wal(&pre_plan.task_id)?;
         if pre_plan.current_wal_seq > pre_plan.target_wal_seq {
             self.verify_wal_range_owned(
@@ -803,21 +1016,9 @@ impl RollbackExecutor {
             self.mark_failed(&mut plan, step_seq, &err.to_string())?;
             return Err(err);
         };
-        let target_path = PathBuf::from(&entry.target_path);
-        let apply_outcome = match rollback_quarantine::apply_wal_step(
-            &self.cas,
-            &entry,
-            &plan.plan_id,
-            &target_path,
-            conflict_mode,
-        ) {
-            Ok(outcome) => outcome,
-            Err(err) => {
-                let _ = self.mark_failed(&mut plan, step_seq, &err.to_string());
-                return Err(err);
-            }
-        };
         let prev = step_seq.as_u64().saturating_sub(1);
+        // Pre-validate any non-standard coalesced tails BEFORE mutating `target_path`
+        // so a tail error never leaves disk restored while `step_seq` stays `Committed`.
         let mut coalesced_tails: Vec<(WalSeq, W)> = Vec::new();
         if self.cas.workspace_root().is_none()
             && prev > plan.target_wal_seq.as_u64()
@@ -874,13 +1075,28 @@ impl RollbackExecutor {
                         );
                         return Err(err);
                     }
-                    if let Err(err) = rollback_quarantine::apply_wal_step(
-                        &self.cas,
-                        tail_entry,
-                        &plan.plan_id,
-                        Path::new(&tail_entry.target_path),
-                        conflict_mode,
-                    ) {
+                    if let Err(err) =
+                        validate_target_path(Path::new(&tail_entry.target_path))
+                    {
+                        let _ = self.mark_failed(
+                            &mut plan,
+                            step_seq,
+                            &err.to_string(),
+                        );
+                        return Err(err);
+                    }
+                    if tail_entry.intent_state == W::Failed
+                        && rollback_quarantine::has_step_journal(
+                            self.cas.cas_root_path(),
+                            &tail_entry.task_id,
+                            tail_entry.wal_seq,
+                        )?
+                    {
+                        let err = live_step_journal_err(
+                            &tail_entry.task_id,
+                            tail_entry.wal_seq,
+                            tail_entry.before_sha256,
+                        );
                         let _ = self.mark_failed(
                             &mut plan,
                             step_seq,
@@ -893,6 +1109,20 @@ impl RollbackExecutor {
                 }
             }
         }
+        let target_path = PathBuf::from(&entry.target_path);
+        let apply_outcome = match rollback_quarantine::apply_wal_step(
+            &self.cas,
+            &entry,
+            &plan.plan_id,
+            &target_path,
+            conflict_mode,
+        ) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                let _ = self.mark_failed(&mut plan, step_seq, &err.to_string());
+                return Err(err);
+            }
+        };
         let next_cursor = if coalesced_tails.is_empty() {
             WalSeq::new(prev)
         } else {
@@ -1006,7 +1236,12 @@ impl RollbackExecutor {
     }
 
     pub fn execute_plan(&self, plan_id: &str) -> RbRes<RollbackReport> {
-        self.execute_plan_with_mode(plan_id, ConflictMode::FailClosed)
+        let guard = self.acquire_rollback_exclusive_guard()?;
+        self.execute_plan_with_guard_and_mode(
+            plan_id,
+            &guard,
+            ConflictMode::FailClosed,
+        )
     }
 
     /// Runs `plan_id` to completion in explicit conflict-preserving mode,
@@ -1016,20 +1251,56 @@ impl RollbackExecutor {
         &self,
         plan_id: &str,
     ) -> RbRes<RollbackReport> {
-        self.execute_plan_with_mode(plan_id, ConflictMode::PreserveCurrentCopy)
+        let guard = self.acquire_rollback_exclusive_guard()?;
+        self.execute_plan_with_guard_and_mode(
+            plan_id,
+            &guard,
+            ConflictMode::PreserveCurrentCopy,
+        )
     }
 
-    fn execute_plan_with_mode(
+    /// Executes an entire rollback plan under a caller-held [`WriterExclusiveGuard`].
+    pub fn execute_plan_with_guard(
         &self,
         plan_id: &str,
+        guard: &WriterExclusiveGuard,
+    ) -> RbRes<RollbackReport> {
+        self.execute_plan_with_guard_and_mode(
+            plan_id,
+            guard,
+            ConflictMode::FailClosed,
+        )
+    }
+
+    /// Executes an entire conflict-preserving rollback plan under a caller-held
+    /// [`WriterExclusiveGuard`].
+    pub fn execute_plan_preserving_conflicts_with_guard(
+        &self,
+        plan_id: &str,
+        guard: &WriterExclusiveGuard,
+    ) -> RbRes<RollbackReport> {
+        self.execute_plan_with_guard_and_mode(
+            plan_id,
+            guard,
+            ConflictMode::PreserveCurrentCopy,
+        )
+    }
+
+    fn execute_plan_with_guard_and_mode(
+        &self,
+        plan_id: &str,
+        guard: &WriterExclusiveGuard,
         conflict_mode: ConflictMode,
     ) -> RbRes<RollbackReport> {
+        self.verify_exclusive_guard(guard)?;
         let (mut steps_executed, mut files_mutated) = (0_usize, 0_usize);
         let mut preserved_copies = Vec::new();
         loop {
-            let plan = match self
-                .execute_next_step_with_mode(plan_id, conflict_mode)?
-            {
+            let plan = match self.execute_next_step_with_guard_and_mode(
+                plan_id,
+                guard,
+                conflict_mode,
+            )? {
                 O::Stepped {
                     plan,
                     disk_mutated,
@@ -1068,6 +1339,17 @@ impl RollbackExecutor {
     pub fn resume_incomplete_plans_report(
         &self,
     ) -> RbRes<RollbackResumeReport> {
+        let guard = self.acquire_rollback_exclusive_guard()?;
+        self.resume_incomplete_plans_report_with_guard(&guard)
+    }
+
+    /// Resumes all incomplete workspace-owned rollback plans under a caller-held
+    /// [`WriterExclusiveGuard`].
+    pub fn resume_incomplete_plans_report_with_guard(
+        &self,
+        guard: &WriterExclusiveGuard,
+    ) -> RbRes<RollbackResumeReport> {
+        self.verify_exclusive_guard(guard)?;
         let mut outcome = RollbackResumeReport::default();
         for plan in self.list_incomplete_plans()? {
             match self.classify_plan_ownership(&plan) {
@@ -1112,7 +1394,7 @@ impl RollbackExecutor {
                     continue;
                 }
             }
-            match self.execute_plan(&plan.plan_id) {
+            match self.execute_plan_with_guard(&plan.plan_id, guard) {
                 Ok(report) => outcome.completed.push(report),
                 Err(err) => {
                     tracing::warn!(
@@ -1266,7 +1548,10 @@ impl RollbackExecutor {
         }
     }
 
-    fn verify_wal_entry_owned(&self, entry: &MutationWalEntry) -> RbRes<bool> {
+    pub(crate) fn verify_wal_entry_owned(
+        &self,
+        entry: &MutationWalEntry,
+    ) -> RbRes<bool> {
         let target = Path::new(&entry.target_path);
         validate_target_path(target)?;
         let voucher = self.lookup_voucher(&entry.task_id, entry.wal_seq)?;
@@ -1413,7 +1698,49 @@ impl RollbackExecutor {
         Ok(())
     }
 
+    fn fs_scope_matches_cas(&self, root_locator: &str) -> bool {
+        let Some((scope_cas_dir, scope_key)) =
+            probe_existing_safe_workspace_cas_dir(Path::new(root_locator))
+        else {
+            return false;
+        };
+        scope_key == self.cas.cas_root_key()
+            && same_physical_dir(&scope_cas_dir, self.cas.cas_root_path())
+    }
+
+    pub(crate) fn task_scope_agrees_with_cas(
+        &self,
+        task_id: &TaskId,
+    ) -> RbRes<bool> {
+        if let Some(item) = self.store().get_work_item(task_id)?
+            && let Some(scope_id) = item.task_scope_id.as_ref()
+        {
+            let Some(scope) = self.store().get_task_scope(scope_id)? else {
+                return Ok(false);
+            };
+            if scope.task_id != *task_id {
+                return Ok(false);
+            }
+            if scope.resource_kind == TaskResourceKind::Fs
+                && !self.fs_scope_matches_cas(&scope.root_locator)
+            {
+                return Ok(false);
+            }
+        }
+        for scope in self.store().list_task_scopes_for_task(task_id)? {
+            if scope.resource_kind == TaskResourceKind::Fs
+                && !self.fs_scope_matches_cas(&scope.root_locator)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn classify_plan_ownership(&self, plan: &Plan) -> RbRes<PlanOwnership> {
+        if !self.task_scope_agrees_with_cas(&plan.task_id)? {
+            return Ok(PlanOwnership::OtherRoot);
+        }
         let entries = self.store().list_mutation_wal(&plan.task_id)?;
         let valid_check = if plan.current_wal_seq > plan.target_wal_seq {
             self.verify_wal_range_owned(
@@ -1587,13 +1914,46 @@ fn verify_target_unmutated_for_abort(
                     .to_owned(),
             ));
         }
-        let (observed, _) = stream_hash_regular_file(target)?;
+        let Some(expected_vid) = entry.volume_file_id else {
+            return Err(external_err(
+                target,
+                Some(expected_before),
+                "<missing-file-identity>",
+            ));
+        };
+        let (observed, _, observed_identity) =
+            stream_hash_regular_file_with_identity(target)?;
         if observed != expected_before {
             return Err(external_err(
                 target,
                 Some(expected_before),
                 &observed.to_hex(),
             ));
+        }
+        if observed_identity != expected_vid {
+            return Err(external_err(
+                target,
+                Some(expected_before),
+                "<replaced-file-identity>",
+            ));
+        }
+        validate_target_path(target)?;
+        match probe_regular_file_identity(target)? {
+            Some(after_identity) if after_identity == observed_identity => {}
+            Some(_) => {
+                return Err(external_err(
+                    target,
+                    Some(expected_before),
+                    "<replaced-file-identity>",
+                ));
+            }
+            None => {
+                return Err(external_err(
+                    target,
+                    Some(expected_before),
+                    "<absent>",
+                ));
+            }
         }
     } else if meta.is_some() {
         return Err(external_err(target, None, "<present>"));
@@ -1654,7 +2014,7 @@ fn save_conditional_plan_state(
     )
 }
 
-fn unsettled_wal_seqs(
+pub(crate) fn unsettled_wal_seqs(
     entries: &[MutationWalEntry],
 ) -> impl Iterator<Item = WalSeq> + '_ {
     entries
@@ -1711,18 +2071,6 @@ pub(crate) fn external_err(
         expected,
         observed: obs.to_owned(),
     }
-}
-
-pub(crate) fn check_digest(
-    p: &Path,
-    strict: bool,
-    exp: Option<Digest>,
-    obs: Digest,
-) -> RbRes<()> {
-    if (strict && exp != Some(obs)) || exp.is_some_and(|e| e != obs) {
-        return Err(external_err(p, exp, &obs.to_hex()));
-    }
-    Ok(())
 }
 
 pub(crate) fn validate_target_path(path: &Path) -> RbRes<()> {

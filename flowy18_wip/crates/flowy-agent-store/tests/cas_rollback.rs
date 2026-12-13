@@ -2066,6 +2066,7 @@ fn voucher_failure_retains_local_and_unattributed_repairs_only() {
         reason = "test fixture uses windows_extended_path"
     )]
     let raw = rusqlite::Connection::open(db).unwrap();
+    enable_fixture_writer_version(&raw);
     raw.execute_batch("CREATE TRIGGER fail_voucher BEFORE INSERT ON wal_rollback_pins BEGIN SELECT RAISE(ABORT,'injected voucher failure'); END;").unwrap();
     let path = ws.path("file.txt");
     let task = TaskId::new("rejected").unwrap();
@@ -2124,7 +2125,20 @@ fn open_isolated_sqlite(db_path: &std::path::Path) -> rusqlite::Connection {
         rusqlite::Connection::open(os_path).expect("open isolated sqlite");
     conn.execute_batch("PRAGMA foreign_keys = ON;")
         .expect("enable foreign keys");
+    enable_fixture_writer_version(&conn);
     conn
+}
+
+#[expect(clippy::expect_used, reason = "integration test fixture helper")]
+fn enable_fixture_writer_version(conn: &rusqlite::Connection) {
+    conn.create_scalar_function(
+        "flowy_store_writer_version",
+        0,
+        rusqlite::functions::FunctionFlags::SQLITE_UTF8
+            | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
+        |_| Ok(i64::from(flowy_agent_store::CURRENT_SCHEMA_VERSION)),
+    )
+    .expect("register fixture writer version");
 }
 
 #[expect(clippy::expect_used, reason = "integration test helper")]
@@ -2490,7 +2504,7 @@ fn cross_root_same_digest_mixed_manual_regular_and_legacy_release_isolation() {
     assert!(cas_a.get_object(&d_mm).expect("mm gone").is_none());
     assert_eq!(cas_a.quota_snapshot().expect("q mm").used_rollback_bytes, 0);
 
-    // 3. Mixed Regular + WAL pin (Order A: undo first -> Regular stays in rollback pool, GC frees).
+    // 3. Mixed Regular + WAL pin (Order A: undo first -> demotes back to Regular pool, GC frees).
     let mix_reg = b"regular-plus-wal-a";
     let d_mr = ContentDigest::from_bytes(mix_reg);
     let f_mr = ws_a.path("reg_mix_a.txt");
@@ -2505,18 +2519,25 @@ fn cross_root_same_digest_mixed_manual_regular_and_legacy_release_isolation() {
     let mr_root = cas_a.get_root_ref(&d_mr).expect("r").expect("regular live");
     assert_eq!((mr_root.ref_count, mr_root.rollback_pin_count), (1, 0));
     let mr_obj = cas_a.get_object(&d_mr).expect("o").expect("obj live");
-    assert!(mr_obj.pinned_for_rollback);
+    assert!(
+        !mr_obj.pinned_for_rollback,
+        "releasing the final rollback pin must demote remaining Regular ref back to regular quota"
+    );
     let snap_mr = cas_a.quota_snapshot().expect("snap mr");
     assert_eq!(
         (snap_mr.used_regular_bytes, snap_mr.used_rollback_bytes),
-        (0, mix_reg.len() as u64)
+        (mix_reg.len() as u64, 0)
     );
     cas_a.verify_object(&d_mr).expect("regular blob intact");
     assert_eq!(cas_a.release_ref(&d_mr).expect("release reg"), 0);
     cas_a.collect_garbage(0).expect("gc regular");
+    let snap_mr_after = cas_a.quota_snapshot().expect("q mr 0");
     assert_eq!(
-        cas_a.quota_snapshot().expect("q mr 0").used_rollback_bytes,
-        0
+        (
+            snap_mr_after.used_regular_bytes,
+            snap_mr_after.used_rollback_bytes
+        ),
+        (0, 0)
     );
 
     // 4. Mixed Regular + WAL pin (Order B: release_ref first -> undo vacates immediately).
@@ -2972,10 +2993,18 @@ fn dual_connection_barrier_serialization_for_execute_and_abort() {
                 let e = RollbackExecutor::new(c);
                 b.wait();
                 let mut stepped = 0_usize;
-                for _ in 0..4 {
-                    match e.execute_next_step(&pid).expect("step or done") {
-                        RollbackStepOutcome::Stepped { .. } => stepped += 1,
-                        RollbackStepOutcome::AlreadyCompleted(_) => break,
+                for _ in 0..500 {
+                    match e.execute_next_step(&pid) {
+                        Ok(RollbackStepOutcome::Stepped { .. }) => stepped += 1,
+                        Ok(RollbackStepOutcome::AlreadyCompleted(_)) => break,
+                        Err(RollbackError::Io(err))
+                            if err.kind() == std::io::ErrorKind::WouldBlock =>
+                        {
+                            std::thread::sleep(
+                                std::time::Duration::from_millis(2),
+                            );
+                        }
+                        Err(err) => panic!("unexpected step error: {err:?}"),
                     }
                 }
                 stepped
@@ -3045,11 +3074,17 @@ fn dual_connection_barrier_serialization_for_execute_and_abort() {
                 .expect("open"),
             );
             let e = RollbackExecutor::new(
-                CasStore::for_workspace(&root2, st).expect("cas"),
+                CasStore::for_workspace(&root2, Arc::clone(&st)).expect("cas"),
             );
             b2.wait();
-            if let Ok(plan) = e.plan_rollback(&t2, WalSeq::ZERO) {
-                e.execute_plan(&plan.plan_id).is_ok()
+            if let Ok(Some(excl)) = st.try_lock_writer_exclusive() {
+                if let Ok(plan) =
+                    e.plan_rollback_with_guard(&t2, WalSeq::ZERO, &excl)
+                {
+                    e.execute_plan_with_guard(&plan.plan_id, &excl).is_ok()
+                } else {
+                    false
+                }
             } else {
                 false
             }
@@ -3113,6 +3148,7 @@ fn l2_hardening_missing_wal_wrong_root_commit_race_and_nonstandard_open_lifecycl
         // Seed a `Planned` plan whose WAL range (target=1, current=2) references a missing WAL row
         // (`wal_seq=2` absent): wrong root B MUST NOT flip `Planned -> InProgress/Failed`.
         let conn = open_isolated_sqlite(&db_path);
+        enable_fixture_writer_version(&conn);
         conn.execute(
             "INSERT INTO rollback_plans (plan_id, task_id, target_wal_seq, current_wal_seq, state, last_error, updated_at_ms)
              VALUES ('rb-gap-a', ?1, 1, 2, 'planned', NULL, 100)",
@@ -3209,7 +3245,25 @@ fn l2_hardening_missing_wal_wrong_root_commit_race_and_nonstandard_open_lifecycl
                 CasStore::for_workspace(&root2, st).expect("cas"),
             );
             b2.wait();
-            e.execute_next_step(&pid)
+            let mut last_res = Err(RollbackError::Io(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "not attempted",
+            )));
+            for _ in 0..500 {
+                match e.execute_next_step(&pid) {
+                    Err(RollbackError::Io(err))
+                        if err.kind() == std::io::ErrorKind::WouldBlock =>
+                    {
+                        last_res = Err(RollbackError::Io(err));
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                    other => {
+                        last_res = other;
+                        break;
+                    }
+                }
+            }
+            last_res
         });
 
         let commit_res = h_commit.join().expect("join commit");
@@ -3327,11 +3381,20 @@ fn l2_hardening_missing_wal_wrong_root_commit_race_and_nonstandard_open_lifecycl
                 )
                 .expect("open"),
             );
-            let e = RollbackExecutor::new(CasStore::open(cas2, st).expect("c"));
+            let e = RollbackExecutor::new(
+                CasStore::open(cas2, Arc::clone(&st)).expect("c"),
+            );
             b2.wait();
-            if let Ok(plan) = e.plan_rollback(&tr2, WalSeq::ZERO) {
-                e.execute_plan(&plan.plan_id).expect("planned must execute");
-                true
+            if let Ok(Some(excl)) = st.try_lock_writer_exclusive() {
+                if let Ok(plan) =
+                    e.plan_rollback_with_guard(&tr2, WalSeq::ZERO, &excl)
+                {
+                    e.execute_plan_with_guard(&plan.plan_id, &excl)
+                        .expect("planned must execute");
+                    true
+                } else {
+                    false
+                }
             } else {
                 false
             }
@@ -3588,6 +3651,7 @@ fn interrogate_regressions_prepare_gate_nonstandard_hijack_and_damaged_resume()
 
         // Even if a legacy/crashed DB row exists as voucherless InProgress, unrelated B must reject it.
         let conn = open_isolated_sqlite(&db_path);
+        enable_fixture_writer_version(&conn);
         conn.execute(
             "INSERT INTO rollback_plans (plan_id, task_id, target_wal_seq, current_wal_seq, state, last_error, updated_at_ms)
              VALUES ('rb-voucherless-inprog', ?1, 0, 1, 'in_progress', NULL, 200)",
@@ -4065,9 +4129,9 @@ fn prepared_undo_guards_external_edits_resume_trusted_digest_and_conflict_copy()
     assert!(
         matches!(
             exec2.execute_plan(&p_w_ord.plan_id),
-            Err(RollbackError::TargetModifiedExternally { .. })
+            Err(RollbackError::PreparedContentUnverified { .. })
         ),
-        "ordinary undo must still fail closed on modified W::Failed target"
+        "W::Failed tail is a no-op, and ordinary undo must still fail closed at unverified seq=1 Prepared"
     );
     let p_w_pres = exec2
         .plan_rollback(&t_wedge, WalSeq::ZERO)

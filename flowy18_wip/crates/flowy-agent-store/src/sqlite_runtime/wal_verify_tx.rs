@@ -28,6 +28,14 @@ impl ShortWriteTx<'_> {
         &mut self,
         entry: &MutationWalEntry,
     ) -> StoreResult<WalSeq> {
+        self.append_mutation_wal_with_protocol(entry, 4)
+    }
+
+    pub(crate) fn append_mutation_wal_with_protocol(
+        &self,
+        entry: &MutationWalEntry,
+        writer_protocol: u32,
+    ) -> StoreResult<WalSeq> {
         let current_seq = self.latest_wal_seq(&entry.task_id)?;
         let expected_next = current_seq.next_for_task(&entry.task_id)?;
         let hard_cap = self.config.security().max_wal_entries_per_task();
@@ -59,8 +67,8 @@ impl ShortWriteTx<'_> {
             .execute(
                 "INSERT INTO mutation_wal (
                     task_id, wal_seq, target_path, before_sha256, after_sha256,
-                    intent_state, volume_id, file_id_hex, recorded_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    intent_state, volume_id, file_id_hex, recorded_at_ms, writer_protocol
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     entry.task_id.as_str(),
                     i64::try_from(entry.wal_seq.as_u64()).unwrap_or(i64::MAX),
@@ -71,6 +79,7 @@ impl ShortWriteTx<'_> {
                     volume_id,
                     file_id_hex.as_deref(),
                     entry.recorded_at_ms,
+                    i64::from(writer_protocol),
                 ],
             )
             .map_err(StoreError::from_sqlite)?;

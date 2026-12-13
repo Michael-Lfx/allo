@@ -30,8 +30,8 @@ pub(super) use self::dependency_gate::{
     recover_session_deliveries,
 };
 pub(super) use self::mutation_guard::{
-    LatestVerifyRef, OfficeGateContext, TaskWalEntries, build_live_write_hooks,
-    collect_latest_session_undo_targets,
+    LatestVerifyRef, OfficeGateContext, TaskWalEntries,
+    build_guarded_write_hook, collect_latest_session_undo_targets,
     collect_latest_session_undo_targets_from_wals,
     collect_undo_targets_for_task, collect_undo_targets_from_wal,
     evaluate_live_freshness, execute_verified_rollback,
@@ -45,7 +45,8 @@ pub(super) use self::revision_reconcile::{
     reconcile_partial_work_for_revision, submission_committed_in_session,
 };
 pub(super) use self::runtime_maintenance::{
-    collect_host_workspace_roots, run_boot_recovery, run_post_undo_housekeeping,
+    collect_host_workspace_roots, run_boot_recovery_with_guard,
+    run_post_undo_housekeeping,
 };
 #[cfg(test)]
 pub(super) use self::work_pool::MemoryPressureProbe;

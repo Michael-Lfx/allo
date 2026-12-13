@@ -1,6 +1,7 @@
 //! Non-following CAS blob staging, integrity-verified publishing, atomic
 //! corruption repair, and canonical root-key normalization.
 
+use std::collections::{HashMap, HashSet};
 use std::fs::Metadata;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -300,6 +301,81 @@ pub fn deepest_existing_dir_key(target: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// Validates an existing safe local CAS directory without creating anything on
+/// disk and returns its validated path plus OS-native canonical key.
+pub fn probe_existing_safe_cas_dir(
+    cas_dir: &Path,
+) -> Option<(PathBuf, String)> {
+    let clean = validate_cas_root_path(cas_dir).ok()?;
+    let meta = probe_symlink_metadata(&clean).ok()??;
+    if !meta.is_dir() || is_unsafe_link_metadata(&clean, &meta) {
+        return None;
+    }
+    canonical_cas_root_key(&clean).map(|key| (clean, key))
+}
+
+/// Validates an existing safe `<workspace>/.flowy/cas` directory without
+/// creating any directories on disk.
+pub fn probe_existing_safe_workspace_cas_dir(
+    workspace_root: &Path,
+) -> Option<(PathBuf, String)> {
+    let clean_ws = validate_cas_root_path(workspace_root).ok()?;
+    let ws_meta = probe_symlink_metadata(&clean_ws).ok()??;
+    if !ws_meta.is_dir() || is_unsafe_link_metadata(&clean_ws, &ws_meta) {
+        return None;
+    }
+    let flowy_dir = clean_ws.join(".flowy");
+    let flowy_meta = probe_symlink_metadata(&flowy_dir).ok()??;
+    if !flowy_meta.is_dir() || is_unsafe_link_metadata(&flowy_dir, &flowy_meta)
+    {
+        return None;
+    }
+    probe_existing_safe_cas_dir(&flowy_dir.join("cas"))
+}
+
+/// Walks upward from `target`'s parent to find the innermost safe `.flowy/cas`.
+///
+/// Stops fail-closed at the first `.flowy` boundary without falling through to
+/// any parent workspace.
+pub fn find_innermost_safe_cas_dir(target: &Path) -> Option<(PathBuf, String)> {
+    match find_innermost_cas_dir(target) {
+        CasDirProbe::Found(dir, key) => Some((dir, key)),
+        CasDirProbe::NotFound | CasDirProbe::Unverifiable => None,
+    }
+}
+
+/// Deduplicates existing safe CAS directories using OS-native canonical keys.
+///
+/// Poisons both sides fail-closed if two distinct physical directories ever
+/// collide on the same canonical key.
+pub fn dedupe_existing_safe_cas_roots(
+    cas_roots: &[PathBuf],
+) -> Vec<(PathBuf, String)> {
+    let mut seen_by_key: HashMap<String, usize> = HashMap::new();
+    let mut poisoned_keys: HashSet<String> = HashSet::new();
+    let mut candidates: Vec<(PathBuf, String)> = Vec::new();
+    for root in cas_roots {
+        let Some((clean, root_key)) = probe_existing_safe_cas_dir(root) else {
+            continue;
+        };
+        if poisoned_keys.contains(&root_key) {
+            continue;
+        }
+        if let Some(&prev_idx) = seen_by_key.get(&root_key) {
+            if !same_physical_dir(&candidates[prev_idx].0, &clean) {
+                poisoned_keys.insert(root_key);
+            }
+            continue;
+        }
+        seen_by_key.insert(root_key.clone(), candidates.len());
+        candidates.push((clean, root_key));
+    }
+    candidates
+        .into_iter()
+        .filter(|(_, key)| !poisoned_keys.contains(key))
+        .collect()
 }
 
 pub fn vacate_cas_object(cas_root: &Path, hex: &str) -> Option<PathBuf> {
