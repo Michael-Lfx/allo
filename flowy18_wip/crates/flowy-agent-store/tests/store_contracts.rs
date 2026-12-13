@@ -709,7 +709,7 @@ fn wal_cap_verify_invalidation_quota_isolation_and_schema_guard() {
         mismatch,
         StoreError::SchemaMismatch {
             db_min_reader_version: 99,
-            reader_version: 1,
+            reader_version: 4,
         }
     ));
 
@@ -732,7 +732,7 @@ fn wal_cap_verify_invalidation_quota_isolation_and_schema_guard() {
         overflow_mismatch,
         StoreError::SchemaMismatch {
             db_min_reader_version: u32::MAX,
-            reader_version: 1,
+            reader_version: 4,
         }
     ));
 }
@@ -823,6 +823,21 @@ fn open_raw_sqlite(path: &std::path::Path) -> Connection {
         reason = "test fixture normalizes SQLite path via windows_extended_path"
     )]
     Connection::open(open_path).expect("open raw sqlite")
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "raw SQL fixtures exercising v4 constraints"
+)]
+fn enable_v4_fixture_writes(conn: &Connection) {
+    conn.create_scalar_function(
+        "flowy_store_writer_version",
+        0,
+        rusqlite::functions::FunctionFlags::SQLITE_UTF8
+            | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
+        |_| Ok(4_i64),
+    )
+    .expect("register v4 writer");
 }
 
 #[test]
@@ -1361,10 +1376,11 @@ fn v3_migration_creates_three_performance_indexes_and_cas_object_roots_table() {
         "expected schema v3+, got {:?}",
         store.schema_metadata()
     );
-    assert_eq!(store.schema_metadata().min_reader_version, 1);
+    assert_eq!(store.schema_metadata().min_reader_version, 4);
     drop(store);
 
     let conn = open_raw_sqlite(&db_path);
+    enable_v4_fixture_writes(&conn);
     conn.execute_batch("PRAGMA foreign_keys = ON;")
         .expect("enable foreign keys");
 
@@ -1643,7 +1659,7 @@ fn legacy_v1_and_v2_databases_upgrade_to_v3_preserving_rows_and_legacy_blobs() {
             store.schema_metadata().current_version,
             flowy_agent_store::CURRENT_SCHEMA_VERSION
         );
-        assert_eq!(store.schema_metadata().min_reader_version, 1);
+        assert_eq!(store.schema_metadata().min_reader_version, 4);
 
         // Existing rows across work_queue, mutation_wal, rollback_plans, verify_reports, and cas_objects survive intact.
         let legacy_task = TaskId::new("task-legacy").expect("valid task");
@@ -2401,6 +2417,7 @@ fn v3_migration_is_idempotent_on_reentry_and_never_backfills_post_v3_rows() {
     .expect("seed sentinel blob");
     {
         let raw = open_raw_sqlite(&db_path);
+        enable_v4_fixture_writes(&raw);
         raw.execute(
             "INSERT INTO cas_objects (
                 sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms
@@ -3940,7 +3957,24 @@ fn v4_migration_creates_wal_rollback_pins_from_v3_and_enforces_fks() {
                  VALUES ('task-v3', 1, '/v3/ws/a.txt', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', NULL, 'prepared', 1000);",
         )
         .expect("seed v3 data");
-    drop(raw_v3);
+    raw_v3.execute_batch("CREATE TRIGGER interrupt_upgrade BEFORE UPDATE OF min_reader_version ON schema_meta
+        BEGIN SELECT RAISE(ABORT,'interrupted'); END;").unwrap();
+    let err = RuntimeStore::open(
+        &db_path,
+        BootId::new("interruption").unwrap(),
+        HostImmutableConfig::default(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("interrupted"), "{err:?}");
+    let previous: (i64,i64,i64,i64) = raw_v3.query_row(
+        "SELECT current_version,min_reader_version,
+         (SELECT COUNT(*) FROM schema_migrations WHERE version=4),
+         (SELECT COUNT(*) FROM sqlite_master WHERE name='wal_rollback_pins') FROM schema_meta",[],
+         |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+    assert_eq!(previous, (3, 1, 0, 0));
+    raw_v3
+        .execute_batch("DROP TRIGGER interrupt_upgrade")
+        .unwrap();
 
     let store = RuntimeStore::open(
         &db_path,
@@ -3949,10 +3983,11 @@ fn v4_migration_creates_wal_rollback_pins_from_v3_and_enforces_fks() {
     )
     .expect("upgrade v3 -> v4");
     assert_eq!(store.schema_metadata().current_version, 4);
-    assert_eq!(store.schema_metadata().min_reader_version, 1);
+    assert_eq!(store.schema_metadata().min_reader_version, 4);
     drop(store);
 
     let conn = open_raw_sqlite(&db_path);
+    enable_v4_fixture_writes(&conn);
     conn.execute_batch("PRAGMA foreign_keys = ON;")
         .expect("enable foreign keys");
 
@@ -4017,6 +4052,16 @@ fn v4_migration_creates_wal_rollback_pins_from_v3_and_enforces_fks() {
         [],
     )
     .expect("valid voucher insert");
+    // This handle was opened on v3 and never passed through the v4 open check.
+    for statement in [
+        "UPDATE cas_object_roots SET rollback_pin_count=0 WHERE rollback_pin_count=1",
+        "INSERT INTO mutation_wal(task_id,wal_seq,target_path,before_sha256,intent_state,recorded_at_ms)
+         SELECT 'stale',1,target_path,before_sha256,'prepared',2000 FROM mutation_wal",
+    ] {
+        let err=raw_v3.execute(statement,[]).unwrap_err();
+        assert!(err.to_string().contains("flowy_store_writer_version"),"{err:?}");
+    }
+    drop(raw_v3);
     assert!(
         conn.execute(
             "DELETE FROM cas_object_roots WHERE sha256 = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' AND cas_root = '/v3/ws/.flowy/cas'",
@@ -4036,4 +4081,34 @@ fn v4_migration_creates_wal_rollback_pins_from_v3_and_enforces_fks() {
         .query_row("SELECT COUNT(*) FROM wal_rollback_pins", [], |r| r.get(0))
         .expect("count vouchers after cascade");
     assert_eq!(remaining_vouchers, 0);
+}
+
+#[test]
+fn v4_fresh_and_preview_databases_enforce_writer_floor_on_reopen() {
+    let dir = ScratchDir::new("v4-reentry");
+    let db = dir.path("runtime.sqlite3");
+    let open = || {
+        RuntimeStore::open(
+            &db,
+            BootId::new("reopen").unwrap(),
+            HostImmutableConfig::default(),
+        )
+        .unwrap()
+    };
+    assert_eq!(open().schema_metadata().min_reader_version, 4);
+    let raw = open_raw_sqlite(&db);
+    raw.execute_batch(
+        "DROP TRIGGER v4_mutation_wal_insert;
+                       UPDATE schema_meta SET min_reader_version=1",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert_eq!(open().schema_metadata().min_reader_version, 4);
+        let err=raw.execute("INSERT INTO mutation_wal(task_id,wal_seq,target_path,intent_state,recorded_at_ms)
+                      VALUES ('stale',1,'/target','prepared',1000)",[]).unwrap_err();
+        assert!(
+            err.to_string().contains("flowy_store_writer_version"),
+            "{err:?}"
+        );
+    }
 }

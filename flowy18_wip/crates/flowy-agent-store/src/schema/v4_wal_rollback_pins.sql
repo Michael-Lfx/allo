@@ -19,3 +19,42 @@ CREATE TABLE IF NOT EXISTS wal_rollback_pins (
 
 CREATE INDEX IF NOT EXISTS idx_wal_rollback_pins_digest_root
     ON wal_rollback_pins (sha256, cas_root);
+
+-- The reader floor blocks reopen. An already-open pre-v4 connection has
+-- no flowy_store_writer_version function, so SQLite rejects its writes too.
+CREATE TRIGGER IF NOT EXISTS v4_cas_object_roots_insert
+BEFORE INSERT ON cas_object_roots
+WHEN flowy_store_writer_version() < 4
+BEGIN
+    SELECT RAISE(ABORT, 'v4 store writer required');
+END;
+CREATE TRIGGER IF NOT EXISTS v4_cas_object_roots_update
+BEFORE UPDATE ON cas_object_roots
+WHEN flowy_store_writer_version() < 4
+BEGIN
+    SELECT RAISE(ABORT, 'v4 store writer required');
+END;
+CREATE TRIGGER IF NOT EXISTS v4_cas_object_roots_delete
+BEFORE DELETE ON cas_object_roots
+WHEN flowy_store_writer_version() < 4
+BEGIN
+    SELECT RAISE(ABORT, 'v4 store writer required');
+END;
+CREATE TRIGGER IF NOT EXISTS v4_mutation_wal_insert
+BEFORE INSERT ON mutation_wal
+WHEN flowy_store_writer_version() < 4
+BEGIN
+    SELECT RAISE(ABORT, 'v4 store writer required');
+END;
+CREATE TRIGGER IF NOT EXISTS v4_mutation_wal_update
+BEFORE UPDATE ON mutation_wal
+WHEN flowy_store_writer_version() < 4
+BEGIN
+    SELECT RAISE(ABORT, 'v4 store writer required');
+END;
+CREATE TRIGGER IF NOT EXISTS v4_mutation_wal_delete
+BEFORE DELETE ON mutation_wal
+WHEN flowy_store_writer_version() < 4
+BEGIN
+    SELECT RAISE(ABORT, 'v4 store writer required');
+END;

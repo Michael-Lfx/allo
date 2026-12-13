@@ -691,11 +691,37 @@ impl CasStore {
             Ok(pair) => Ok(pair),
             Err(err) => {
                 if publish_outcome == PublishOutcome::Created {
-                    let _ = remove_readonly_file(&dst);
+                    // Created can also mean that we just restored a missing live blob.
+                    if let Err(cleanup) =
+                        self.cleanup_failed_publish(&hex, &dst)
+                    {
+                        tracing::warn!(%cleanup, "could not safely clean up failed CAS publish");
+                    }
                 }
                 Err(err)
             }
         }
+    }
+    // Called under the CAS I/O lock after rollback. Only unlink when every
+    // live reference is accounted for elsewhere, in one consistent snapshot.
+    fn cleanup_failed_publish(&self, hex: &str, dst: &Path) -> Res<()> {
+        let conn = self.store.lock_conn()?;
+        let unowned: bool = conn.query_row(
+            "SELECT COALESCE((SELECT ref_count FROM cas_objects WHERE sha256 = ?1), 0)
+                    = COALESCE(SUM(ref_count), 0)
+                AND NOT EXISTS (SELECT 1 FROM cas_object_roots
+                                WHERE sha256 = ?1 AND cas_root = ?2 AND ref_count > 0)
+                AND NOT EXISTS (SELECT 1 FROM wal_rollback_pins
+                                WHERE sha256 = ?1 AND cas_root = ?2)
+             FROM cas_object_roots WHERE sha256 = ?1",
+            params![hex, &self.cas_root_key],
+            |row| row.get(0),
+        ).map_err(StoreError::from_sqlite)?;
+        drop(conn);
+        if unowned {
+            remove_readonly_file(dst)?;
+        }
+        Ok(())
     }
 }
 

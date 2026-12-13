@@ -1971,3 +1971,106 @@ fn public_release_rollback_pin_respects_live_wal_voucher_floor() {
         payload.len() as u64
     );
 }
+
+#[test]
+fn wal_cap_failure_preserves_restored_blob_for_existing_owner() {
+    let ws = ScratchWorkspace::new("wal-cap-restore");
+    let (_, cas, exec) = ws.open_stack("restore");
+    let first = TaskId::new("task-owner").unwrap();
+    let path = ws.path("original.txt");
+    let data = b"owner-original";
+    fs::write(&path, data).unwrap();
+    apply_committed_edit(&exec, &first, &path, b"edited");
+    let digest = ContentDigest::from_bytes(data);
+    let other = TaskId::new("task-limit").unwrap();
+    let target = ws.path("next.txt");
+    for _ in 0..256 {
+        let row = exec
+            .record_prepared_mutation(&other, &target, None)
+            .unwrap();
+        exec.abort_prepared_mutation(&other, row.wal_seq).unwrap();
+    }
+    let quota = cas.quota_snapshot().unwrap();
+    fs::write(&target, data).unwrap();
+    fs::rename(
+        cas.object_path(&digest),
+        ws.path(".flowy/cas/simulate-missing"),
+    )
+    .unwrap();
+    let err = exec
+        .record_prepared_mutation(&other, &target, None)
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        RollbackError::Store(StoreError::WalCapReached { .. })
+    ));
+    assert_eq!(cas.quota_snapshot().unwrap(), quota);
+    let owner = cas.get_root_ref(&digest).unwrap().unwrap();
+    assert_eq!((owner.ref_count, owner.rollback_pin_count), (1, 1));
+    cas.verify_object(&digest).unwrap();
+    let plan = exec.plan_rollback(&first, WalSeq::ZERO).unwrap();
+    exec.execute_plan(&plan.plan_id).unwrap();
+    assert_eq!(fs::read(path).unwrap(), data);
+}
+
+#[test]
+fn voucher_failure_retains_local_and_unattributed_repairs_only() {
+    let ws = ScratchWorkspace::new("failed-voucher");
+    let other = ScratchWorkspace::new("other-root");
+    let (store, cas, exec) = ws.open_stack("failed-voucher");
+    let sibling =
+        CasStore::for_workspace(&other.0, Arc::clone(&store)).unwrap();
+    let db = flowy_core::persistence::windows_extended_path(
+        &ws.path("runtime.sqlite3"),
+    );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture uses windows_extended_path"
+    )]
+    let raw = rusqlite::Connection::open(db).unwrap();
+    raw.execute_batch("CREATE TRIGGER fail_voucher BEFORE INSERT ON wal_rollback_pins BEGIN SELECT RAISE(ABORT,'injected voucher failure'); END;").unwrap();
+    let path = ws.path("file.txt");
+    let task = TaskId::new("rejected").unwrap();
+    let data = b"same content";
+    let digest = ContentDigest::from_bytes(data);
+    fs::write(&path, data).unwrap();
+    sibling
+        .store_bytes(data, QuotaReservationKind::Regular)
+        .unwrap();
+    let reject = || {
+        let quota = cas.quota_snapshot().unwrap();
+        let err = exec
+            .record_prepared_mutation(&task, &path, None)
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("injected voucher failure"),
+            "{err:?}"
+        );
+        assert_eq!(cas.quota_snapshot().unwrap(), quota);
+        assert_eq!(store.list_mutation_wal(&task).unwrap().len(), 0);
+        sibling.verify_object(&digest).unwrap();
+    };
+    reject();
+    assert!(!flowy_core::fs::exists(cas.object_path(&digest)).unwrap());
+    cas.store_bytes(data, QuotaReservationKind::Regular)
+        .unwrap();
+    fs::rename(cas.object_path(&digest), ws.path(".flowy/cas/missing"))
+        .unwrap();
+    reject();
+    cas.verify_object(&digest).unwrap();
+    let owner = cas.get_root_ref(&digest).unwrap().unwrap();
+    assert_eq!((owner.ref_count, owner.rollback_pin_count), (1, 0));
+    raw.execute(
+        "UPDATE cas_objects SET ref_count=ref_count+1 WHERE sha256=?1",
+        [digest.to_hex()],
+    )
+    .unwrap();
+    cas.release_ref(&digest).unwrap();
+    fs::rename(
+        cas.object_path(&digest),
+        ws.path(".flowy/cas/missing-again"),
+    )
+    .unwrap();
+    reject();
+    cas.verify_object(&digest).unwrap();
+}
