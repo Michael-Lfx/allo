@@ -1422,24 +1422,11 @@ fn boot_recovery_isolates_tampered_plan_skips_deleted_and_symlink_roots_and_gcs_
     std::fs::create_dir_all(&ws_outside).unwrap();
     let outside_sentinel = ws_outside.join("outside_secret.md");
     std::fs::write(&outside_sentinel, b"must-stay-untouched").unwrap();
+    // Seed an incomplete rollback plan on a legitimate `ws_link` directory first,
+    // then replace `ws_link` with a junction/symlink to `ws_outside` before reboot.
     let ws_link = root.join("ws_link");
-    #[cfg(windows)]
-    let link_created = std::process::Command::new("cmd")
-        .args([
-            "/C",
-            "mklink",
-            "/J",
-            &ws_link.to_string_lossy(),
-            &ws_outside.to_string_lossy(),
-        ])
-        .output()
-        .is_ok_and(|o| o.status.success());
-    #[cfg(unix)]
-    let link_created =
-        std::os::unix::fs::symlink(&ws_outside, &ws_link).is_ok();
-    #[cfg(not(any(windows, unix)))]
-    let link_created = false;
-    if link_created {
+    std::fs::create_dir_all(&ws_link).expect("create real ws_link before swap");
+    {
         let link_store = flowy_agent_store::RuntimeStore::open(
             root.join("runtime.sqlite"),
             flowy_agent_store::BootId::generate(),
@@ -1490,16 +1477,34 @@ fn boot_recovery_isolates_tampered_plan_skips_deleted_and_symlink_roots_and_gcs_
                 Ok(())
             })
             .expect("seed symlink workspace WAL");
-        let cas_tmp = flowy_agent_store::CasStore::for_workspace(
-            &ws_a,
+        let cas_link = flowy_agent_store::CasStore::for_workspace(
+            &ws_link,
             Arc::new(link_store),
         )
-        .expect("cas for plan");
-        let exec_tmp = flowy_agent_store::RollbackExecutor::new(cas_tmp);
-        let _ = exec_tmp
+        .expect("cas for ws_link plan");
+        let exec_link = flowy_agent_store::RollbackExecutor::new(cas_link);
+        let _ = exec_link
             .plan_rollback(&link_task, flowy_agent_store::WalSeq::ZERO)
-            .expect("seed link rollback plan");
+            .expect("seed link rollback plan before symlink swap");
     }
+    std::fs::remove_dir_all(&ws_link)
+        .expect("remove real ws_link before replacing with symlink/junction");
+    #[cfg(windows)]
+    let link_created = std::process::Command::new("cmd")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            &ws_link.to_string_lossy(),
+            &ws_outside.to_string_lossy(),
+        ])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    #[cfg(unix)]
+    let link_created =
+        std::os::unix::fs::symlink(&ws_outside, &ws_link).is_ok();
+    #[cfg(not(any(windows, unix)))]
+    let link_created = false;
 
     let reopened = crate::AgentHandle::with_config(
         root.clone(),

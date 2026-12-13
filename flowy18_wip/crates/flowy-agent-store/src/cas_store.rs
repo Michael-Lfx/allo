@@ -48,6 +48,9 @@ const SQL_UP_PIN: &str = "UPDATE cas_objects SET ref_count = ?1, pinned_for_roll
 const SQL_INS_CAS: &str = "INSERT INTO cas_objects (sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms) VALUES (?1, ?2, 1, ?3, ?4)";
 const SQL_DEC_REG: &str = "UPDATE quota_ledger SET used_regular_bytes = MAX(0, used_regular_bytes - ?1), updated_at_ms = ?2 WHERE ledger_id = 1";
 const SQL_DEC_RB: &str = "UPDATE quota_ledger SET used_rollback_bytes = MAX(0, used_rollback_bytes - ?1), updated_at_ms = ?2 WHERE ledger_id = 1";
+const SQL_GET_RB_USED: &str =
+    "SELECT used_rollback_bytes FROM quota_ledger WHERE ledger_id = 1";
+const SQL_SET_RB: &str = "UPDATE quota_ledger SET used_rollback_bytes = ?1, updated_at_ms = ?2 WHERE ledger_id = 1";
 const SQL_GET_ROOT_REC: &str = "SELECT sha256, cas_root, ref_count, rollback_pin_count, created_at_ms, updated_at_ms FROM cas_object_roots WHERE sha256 = ?1 AND cas_root = ?2";
 const SQL_LIST_ROOT_RECS: &str = "SELECT sha256, cas_root, ref_count, rollback_pin_count, created_at_ms, updated_at_ms FROM cas_object_roots WHERE sha256 = ?1 ORDER BY cas_root ASC";
 const SQL_GET_ROOT_COUNTS: &str = "SELECT ref_count, rollback_pin_count FROM cas_object_roots WHERE sha256 = ?1 AND cas_root = ?2";
@@ -61,6 +64,8 @@ const SQL_DEL_ROOT: &str =
 const SQL_DEL_UNREF_ROOT: &str = "DELETE FROM cas_object_roots WHERE sha256 = ?1 AND cas_root = ?2 AND ref_count = 0";
 const SQL_UNREF_FOR_ROOT: &str = "SELECT r.sha256 FROM cas_object_roots r INNER JOIN cas_objects o ON o.sha256 = r.sha256 WHERE r.cas_root = ?1 AND r.ref_count = 0 AND o.ref_count <= (SELECT COALESCE(SUM(r2.ref_count), 0) FROM cas_object_roots r2 WHERE r2.sha256 = r.sha256) ORDER BY o.created_at_ms ASC, r.sha256 ASC";
 const SQL_INS_WAL_PIN: &str = "INSERT INTO wal_rollback_pins (task_id, wal_seq, sha256, cas_root, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)";
+const SQL_GET_WAL_PIN_BY_PK: &str = "SELECT sha256, cas_root FROM wal_rollback_pins WHERE task_id = ?1 AND wal_seq = ?2";
+const SQL_DEL_WAL_PIN_EXACT: &str = "DELETE FROM wal_rollback_pins WHERE task_id = ?1 AND wal_seq = ?2 AND sha256 = ?3 AND cas_root = ?4";
 const SQL_COUNT_WAL_PINS_FOR_ROOT: &str = "SELECT COUNT(*) FROM wal_rollback_pins WHERE sha256 = ?1 AND cas_root = ?2";
 
 /// Metadata row stored in `cas_objects` for one immutable snapshot.
@@ -177,6 +182,10 @@ impl CasStore {
         &self.cas_root_key
     }
 
+    pub(crate) fn cas_root_path(&self) -> &Path {
+        &self.cas_root
+    }
+
     /// Returns the owning workspace root when `cas_root` follows the standard
     /// `<workspace>/.flowy/cas` layout.
     pub(crate) fn workspace_root(&self) -> Option<&Path> {
@@ -251,6 +260,142 @@ impl CasStore {
             ],
         )?;
         Ok(())
+    }
+
+    /// Looks up a persisted v4 rollback pin voucher strictly by `(task_id, wal_seq)`
+    /// primary key without filtering by `cas_root`, so wrong-root callers are detected
+    /// explicitly rather than mistaken for unvouchered rows.
+    pub(crate) fn lookup_wal_rollback_pin(
+        conn: &Connection,
+        task_id: &TaskId,
+        wal_seq: WalSeq,
+    ) -> Res<Option<(String, String)>> {
+        conn.query_row(
+            SQL_GET_WAL_PIN_BY_PK,
+            params![task_id.as_str(), to_db_u64(wal_seq.as_u64())],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(StoreError::from_sqlite)
+    }
+
+    /// Atomically consumes one `(task_id, wal_seq)` v4 rollback pin voucher inside
+    /// an active `ShortWriteTx` (caller MUST hold `store.lock_cas_io()`).
+    ///
+    /// Returns `Ok(Some(sha256_hex))` iff this root's `cas_object_roots` row was
+    /// removed and the local disk blob should be vacated after commit under the
+    /// still-held `cas_io_lock`. Returns `Err(...)` on any root/digest/accounting
+    /// anomaly so the entire short write transaction rolls back fail-closed.
+    pub(crate) fn consume_wal_rollback_pin_in_tx(
+        &self,
+        tx: &ShortWriteTx<'_>,
+        task_id: &TaskId,
+        wal_seq: WalSeq,
+        expected_before: Option<ContentDigest>,
+        now_ms: i64,
+    ) -> Res<Option<String>> {
+        let Some((voucher_hex, voucher_root)) =
+            Self::lookup_wal_rollback_pin(&tx.tx, task_id, wal_seq)?
+        else {
+            return Ok(None);
+        };
+        if voucher_root != self.cas_root_key {
+            return Err(StoreError::InvalidCapabilityPath {
+                reason: format!(
+                    "rollback voucher for ({}, seq {}) belongs to CAS root '{}', not '{}'",
+                    task_id.as_str(),
+                    wal_seq.as_u64(),
+                    voucher_root,
+                    self.cas_root_key
+                ),
+            });
+        }
+        let expected_hex = expected_before.map(|d| d.to_hex());
+        if expected_hex.as_deref() != Some(voucher_hex.as_str()) {
+            return Err(StoreError::CasIntegrityFailed {
+                digest: voucher_hex,
+                reason: format!(
+                    "WAL ({}, seq {}) before_sha256 {:?} does not match voucher",
+                    task_id.as_str(),
+                    wal_seq.as_u64(),
+                    expected_hex
+                ),
+            });
+        }
+        let active_vouchers = sql_i64(
+            &tx.tx,
+            SQL_COUNT_WAL_PINS_FOR_ROOT,
+            params![&voucher_hex, &self.cas_root_key],
+        )?;
+        if active_vouchers < 1 {
+            return Err(StoreError::CasIntegrityFailed {
+                digest: voucher_hex,
+                reason: "expected live WAL rollback voucher row disappeared"
+                    .to_owned(),
+            });
+        }
+        validate_root_pin_decrement_preconditions(
+            &tx.tx,
+            &voucher_hex,
+            &self.cas_root_key,
+            active_vouchers,
+        )?;
+
+        let deleted = sql_exec(
+            &tx.tx,
+            SQL_DEL_WAL_PIN_EXACT,
+            params![
+                task_id.as_str(),
+                to_db_u64(wal_seq.as_u64()),
+                &voucher_hex,
+                &self.cas_root_key
+            ],
+        )?;
+        if deleted != 1 {
+            return Err(StoreError::CasIntegrityFailed {
+                digest: voucher_hex,
+                reason: format!(
+                    "expected 1 WAL rollback voucher deletion for ({}, seq {}), got {deleted}",
+                    task_id.as_str(),
+                    wal_seq.as_u64()
+                ),
+            });
+        }
+
+        let vacate_local = decrement_root_rollback_pin_in_tx(
+            &tx.tx,
+            &voucher_hex,
+            &self.cas_root_key,
+            active_vouchers - 1,
+            now_ms,
+        )?;
+        Ok(vacate_local.then_some(voucher_hex))
+    }
+
+    /// Vacates and removes a released local CAS blob AFTER SQLite commit while
+    /// the caller still holds `store.lock_cas_io()`. Logs disk errors without
+    /// rolling back committed DB accounting or decrementing again.
+    pub(crate) fn vacate_and_remove_local_blob(&self, hex: &str) {
+        if let Some(tmp) = vacate_cas_object(&self.cas_root, hex) {
+            if let Err(err) = remove_readonly_file(&tmp) {
+                tracing::warn!(
+                    target: "flowy.storage",
+                    digest = %hex,
+                    cas_root = %self.cas_root.display(),
+                    error = %err,
+                    "vacated CAS blob tmp file could not be unlinked after commit"
+                );
+            }
+        } else if let Ok(Some(_)) =
+            probe_symlink_metadata(&self.cas_root.join(hex))
+        {
+            tracing::warn!(
+                target: "flowy.storage",
+                digest = %hex,
+                cas_root = %self.cas_root.display(),
+                "released CAS blob could not be vacated on disk after commit"
+            );
+        }
     }
 
     /// Stores raw bytes into immutable read-only CAS storage under `kind`.
@@ -386,77 +531,40 @@ impl CasStore {
     }
 
     /// Releases a rollback pin owned by this workspace root; commits `SQLite`
-    /// state updates before vacating and unlinking on disk. Unattributed legacy
-    /// pins (not yet reconciled via [`Self::reconcile_unique_legacy_roots`])
-    /// are preserved fail-closed.
+    /// state updates before vacating and unlinking on disk. Live v4 WAL
+    /// vouchers and unattributed legacy pins (not yet reconciled via
+    /// [`Self::reconcile_unique_legacy_roots`]) are preserved fail-closed.
     pub fn release_rollback_pin(&self, digest: &ContentDigest) -> Res<bool> {
         let _io_guard = self.store.lock_cas_io()?;
         let (hex, now) = (digest.to_hex(), current_epoch_ms());
         let vacate_local = self.store.with_short_write_tx(|tx| {
-            let Some((len, global_refs, pin, _)) = query_quad(&tx.tx, &hex)?
+            let Some((_, _, _, _)) = query_quad(&tx.tx, &hex)? else {
+                return Ok(false);
+            };
+            let Some((_, root_pins)) =
+                query_root_counts(&tx.tx, &hex, &self.cas_root_key)?
             else {
                 return Ok(false);
             };
-            if let Some((root_refs, root_pins)) =
-                query_root_counts(&tx.tx, &hex, &self.cas_root_key)?
-            {
-                let active_wal_vouchers = sql_i64(
-                    &tx.tx,
-                    SQL_COUNT_WAL_PINS_FOR_ROOT,
-                    params![&hex, &self.cas_root_key],
-                )?
-                .max(0);
-                if root_pins > active_wal_vouchers {
-                    // `CHECK (rollback_pin_count <= ref_count)` and `root_pins > active_wal_vouchers >= 0`
-                    // guarantee `root_refs >= root_pins >= 1`.
-                    let next_root_refs = root_refs - 1;
-                    let next_root_pins = root_pins - 1;
-                    let next_global = global_refs.saturating_sub(1).max(0);
-
-                    if pin != 0 && next_root_refs == 0 {
-                        let attributed_before =
-                            query_roots_ref_sum(&tx.tx, &hex)?;
-                        let unattributed = global_refs
-                            .saturating_sub(attributed_before)
-                            .max(0);
-                        if unattributed == 0 {
-                            sql_exec(
-                                &tx.tx,
-                                SQL_DEL_ROOT,
-                                params![&hex, &self.cas_root_key],
-                            )?;
-                            settle_vacated_rollback_row(
-                                &tx.tx,
-                                &hex,
-                                len,
-                                next_global,
-                                now,
-                            )?;
-                            return Ok(true);
-                        }
-                    }
-
-                    sql_exec(
-                        &tx.tx,
-                        SQL_SET_ROOT_COUNTS,
-                        params![
-                            next_root_refs,
-                            next_root_pins,
-                            now,
-                            &hex,
-                            &self.cas_root_key
-                        ],
-                    )?;
-                    sql_exec(&tx.tx, SQL_SET_REF, params![next_global, &hex])?;
-                    return Ok(false);
-                }
+            let active_wal_vouchers = sql_i64(
+                &tx.tx,
+                SQL_COUNT_WAL_PINS_FOR_ROOT,
+                params![&hex, &self.cas_root_key],
+            )?
+            .max(0);
+            if root_pins <= active_wal_vouchers {
+                return Ok(false);
             }
-            Ok(false)
+            decrement_root_rollback_pin_in_tx(
+                &tx.tx,
+                &hex,
+                &self.cas_root_key,
+                active_wal_vouchers,
+                now,
+            )
         })?;
-        if vacate_local
-            && let Some(tmp) = vacate_cas_object(&self.cas_root, &hex)
-        {
-            let _ = remove_readonly_file(&tmp);
+        if vacate_local {
+            self.vacate_and_remove_local_blob(&hex);
         }
         Ok(vacate_local)
     }
@@ -749,6 +857,127 @@ fn query_roots_ref_sum(c: &Connection, hex: &str) -> Res<i64> {
     sql_i64(c, SQL_SUM_ROOT_REFS, params![hex])
 }
 
+fn validate_root_pin_decrement_preconditions(
+    c: &Connection,
+    hex: &str,
+    root_key: &str,
+    required_pins: i64,
+) -> Res<(i64, i64, i64, i64, i64)> {
+    let Some((len, global_refs, pin, _)) = query_quad(c, hex)? else {
+        return Err(StoreError::CasIntegrityFailed {
+            digest: hex.to_owned(),
+            reason: "cas_objects row missing during rollback pin release"
+                .to_owned(),
+        });
+    };
+    if len < 0 || pin == 0 || global_refs < 1 {
+        return Err(StoreError::CasIntegrityFailed {
+            digest: hex.to_owned(),
+            reason: format!(
+                "invalid cas_objects state (len={len}, refs={global_refs}, pin={pin})"
+            ),
+        });
+    }
+    let Some((root_refs, root_pins)) = query_root_counts(c, hex, root_key)?
+    else {
+        return Err(StoreError::CasIntegrityFailed {
+            digest: hex.to_owned(),
+            reason: format!(
+                "cas_object_roots row missing for root '{root_key}'"
+            ),
+        });
+    };
+    if required_pins < 1 || root_pins < required_pins || root_refs < root_pins {
+        return Err(StoreError::CasIntegrityFailed {
+            digest: hex.to_owned(),
+            reason: format!(
+                "invalid root pin counts for '{root_key}' (refs={root_refs}, pins={root_pins}, required={required_pins})"
+            ),
+        });
+    }
+    let attributed_before = query_roots_ref_sum(c, hex)?;
+    let Some(unattributed) = global_refs.checked_sub(attributed_before) else {
+        return Err(StoreError::CasIntegrityFailed {
+            digest: hex.to_owned(),
+            reason: format!(
+                "global ref_count {global_refs} underflows attributed root sum {attributed_before}"
+            ),
+        });
+    };
+    if unattributed < 0 {
+        return Err(StoreError::CasIntegrityFailed {
+            digest: hex.to_owned(),
+            reason: format!(
+                "global ref_count {global_refs} is less than attributed root sum {attributed_before}"
+            ),
+        });
+    }
+    Ok((len, global_refs, root_refs, root_pins, unattributed))
+}
+
+fn decrement_root_rollback_pin_in_tx(
+    c: &Connection,
+    hex: &str,
+    root_key: &str,
+    min_remaining_pins: i64,
+    now: i64,
+) -> Res<bool> {
+    let required_pins = min_remaining_pins.checked_add(1).ok_or_else(|| {
+        StoreError::CasIntegrityFailed {
+            digest: hex.to_owned(),
+            reason: "rollback voucher floor overflow".to_owned(),
+        }
+    })?;
+    let (len, global_refs, root_refs, root_pins, unattributed) =
+        validate_root_pin_decrement_preconditions(
+            c,
+            hex,
+            root_key,
+            required_pins,
+        )?;
+    let next_root_refs = root_refs - 1;
+    let next_root_pins = root_pins - 1;
+    let next_global = global_refs - 1;
+
+    if next_root_refs == 0 && unattributed == 0 {
+        if min_remaining_pins != 0 {
+            return Err(StoreError::CasIntegrityFailed {
+                digest: hex.to_owned(),
+                reason: format!(
+                    "cannot vacate root '{root_key}' while {min_remaining_pins} WAL vouchers remain"
+                ),
+            });
+        }
+        let del_root = sql_exec(c, SQL_DEL_ROOT, params![hex, root_key])?;
+        if del_root != 1 {
+            return Err(StoreError::CasIntegrityFailed {
+                digest: hex.to_owned(),
+                reason: format!(
+                    "expected 1 cas_object_roots deletion for '{root_key}', got {del_root}"
+                ),
+            });
+        }
+        settle_vacated_rollback_row(c, hex, len, next_global, now)?;
+        return Ok(true);
+    }
+
+    let upd_root = sql_exec(
+        c,
+        SQL_SET_ROOT_COUNTS,
+        params![next_root_refs, next_root_pins, now, hex, root_key],
+    )?;
+    let upd_cas = sql_exec(c, SQL_SET_REF, params![next_global, hex])?;
+    if upd_root != 1 || upd_cas != 1 {
+        return Err(StoreError::CasIntegrityFailed {
+            digest: hex.to_owned(),
+            reason: format!(
+                "expected single-row count updates (root={upd_root}, cas={upd_cas})"
+            ),
+        });
+    }
+    Ok(false)
+}
+
 fn settle_vacated_rollback_row(
     c: &Connection,
     hex: &str,
@@ -758,10 +987,44 @@ fn settle_vacated_rollback_row(
 ) -> Res<()> {
     let remaining_roots = sql_i64(c, SQL_COUNT_ROOTS, params![hex])?;
     if next_global == 0 && remaining_roots == 0 {
-        sql_exec(c, SQL_DEL_CAS, params![hex])?;
-        sql_exec(c, SQL_DEC_RB, params![len.max(0), now])?;
+        let used_rb = sql_i64(c, SQL_GET_RB_USED, [])?;
+        if used_rb < len {
+            return Err(StoreError::CasIntegrityFailed {
+                digest: hex.to_owned(),
+                reason: format!(
+                    "used_rollback_bytes ({used_rb}) underflows object byte_len ({len})"
+                ),
+            });
+        }
+        let del_cas = sql_exec(c, SQL_DEL_CAS, params![hex])?;
+        if del_cas != 1 {
+            return Err(StoreError::CasIntegrityFailed {
+                digest: hex.to_owned(),
+                reason: format!(
+                    "expected 1 cas_objects deletion, got {del_cas}"
+                ),
+            });
+        }
+        let next_rb = used_rb - len;
+        let upd_quota = sql_exec(c, SQL_SET_RB, params![next_rb, now])?;
+        if upd_quota != 1 {
+            return Err(StoreError::CasIntegrityFailed {
+                digest: hex.to_owned(),
+                reason: format!(
+                    "expected 1 quota_ledger update, got {upd_quota}"
+                ),
+            });
+        }
     } else {
-        sql_exec(c, SQL_SET_REF, params![next_global, hex])?;
+        let upd_cas = sql_exec(c, SQL_SET_REF, params![next_global, hex])?;
+        if upd_cas != 1 {
+            return Err(StoreError::CasIntegrityFailed {
+                digest: hex.to_owned(),
+                reason: format!(
+                    "expected 1 cas_objects ref_count update, got {upd_cas}"
+                ),
+            });
+        }
     }
     Ok(())
 }

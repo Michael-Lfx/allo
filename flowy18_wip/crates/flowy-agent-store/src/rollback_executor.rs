@@ -15,6 +15,10 @@ use rusqlite::{Connection, OptionalExtension, Params, params};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::cas_blob_io::{
+    CasDirProbe, canonical_cas_root_key, find_innermost_cas_dir,
+    same_physical_dir, validate_cas_root_path,
+};
 use crate::cas_store::CasStore;
 use crate::ids::{ContentDigest, TaskId, VolumeFileId, WalSeq};
 #[cfg(unix)]
@@ -22,8 +26,8 @@ use crate::local_file_io::sync_dir_if_unix;
 use crate::local_file_io::{
     copy_stream_with_sha256, create_private_tmp_file, current_epoch_ms,
     ensure_no_reparse_ancestors, from_db_u64, is_unsafe_link_metadata,
-    lexical_path_is_under_root, open_regular_reader, probe_symlink_metadata,
-    remove_readonly_file, sql_exec, stream_hash_regular_file, to_db_u64,
+    open_regular_reader, probe_symlink_metadata, remove_readonly_file,
+    sql_exec, stream_hash_regular_file, to_db_u64,
     validate_absolute_lexical_path,
 };
 use crate::sqlite_runtime::{
@@ -50,8 +54,9 @@ const SQL_ACT: &str = "SELECT plan_id FROM rollback_plans WHERE task_id = ?1 AND
 const SQL_INS: &str = "INSERT INTO rollback_plans (plan_id, task_id, target_wal_seq, current_wal_seq, state, last_error, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)";
 const SQL_WAL: &str = "UPDATE mutation_wal SET intent_state = ?1, after_sha256 = ?2 WHERE task_id = ?3 AND wal_seq = ?4 AND intent_state = ?5";
 const SQL_ABORT_WAL: &str = "UPDATE mutation_wal SET intent_state = ?1 WHERE task_id = ?2 AND wal_seq = ?3 AND intent_state = ?4";
-const SQL_RB: &str = "UPDATE mutation_wal SET intent_state = ?1 WHERE task_id = ?2 AND wal_seq = ?3";
+const SQL_RB_COND: &str = "UPDATE mutation_wal SET intent_state = ?1 WHERE task_id = ?2 AND wal_seq = ?3 AND intent_state = ?4";
 const SQL_ST: &str = "UPDATE rollback_plans SET current_wal_seq = ?1, state = ?2, last_error = ?3, updated_at_ms = ?4 WHERE plan_id = ?5";
+const SQL_ST_IN_PROG: &str = "UPDATE rollback_plans SET current_wal_seq = ?1, state = ?2, last_error = ?3, updated_at_ms = ?4 WHERE plan_id = ?5 AND state = 'in_progress' AND current_wal_seq = ?6";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RollbackPlanState {
@@ -251,41 +256,133 @@ impl RollbackExecutor {
         seq: WalSeq,
         after: Digest,
     ) -> RbRes<()> {
+        let Some(entry) = self.load_wal_entry(tid, seq)? else {
+            return Err(E::MutationNotPrepared(
+                tid.as_str().into(),
+                seq.as_u64(),
+            ));
+        };
+        if entry.intent_state != W::Prepared {
+            return Err(E::MutationNotPrepared(
+                tid.as_str().into(),
+                seq.as_u64(),
+            ));
+        }
+        self.verify_wal_entry_owned(&entry)?;
         let (hex, seq_db) = (after.to_hex(), to_db_u64(seq.as_u64()));
         let (done, prep) = (W::Committed.as_db_str(), W::Prepared.as_db_str());
-        let args = params![done, &hex, tid.as_str(), seq_db, prep];
-        let rows = self
-            .store()
-            .with_short_write_tx(|tx| sql_exec(&tx.tx, SQL_WAL, args))?;
-        if rows != 1 {
-            let (task_key, seq_num) = (tid.as_str().into(), seq.as_u64());
-            return Err(E::MutationNotPrepared(task_key, seq_num));
+        let expected_before_hex = entry.before_sha256.map(|d| d.to_hex());
+        let updated = self.store().with_short_write_tx(|tx| {
+            self.verify_voucher_in_tx(
+                &tx.tx,
+                tid,
+                seq,
+                expected_before_hex.as_deref(),
+            )?;
+            sql_exec(
+                &tx.tx,
+                SQL_WAL,
+                params![done, &hex, tid.as_str(), seq_db, prep],
+            )
+        })?;
+        if updated != 1 {
+            return Err(E::MutationNotPrepared(
+                tid.as_str().into(),
+                seq.as_u64(),
+            ));
         }
         Ok(())
     }
 
-    /// Marks an uncommitted `Prepared` WAL entry as `Failed` when the guarded
-    /// write fails before mutating disk so no orphan `Prepared` row lingers.
+    /// Marks an uncommitted `Prepared` WAL entry as `Failed` and atomically
+    /// consumes its v4 rollback pin voucher ONLY when disk is proven unmutated.
+    ///
+    /// Rejects fail-closed (preserving `Prepared`, voucher, backup, and quota)
+    /// when target bytes already changed on disk, disappeared, became unsafe,
+    /// belong to another workspace root, or an active rollback plan exists.
     pub fn abort_prepared_mutation(
         &self,
         tid: &TaskId,
         seq: WalSeq,
     ) -> RbRes<()> {
+        let _io_guard = self.store().lock_cas_io()?;
+        let Some(entry) = self.load_wal_entry(tid, seq)? else {
+            return Err(E::MutationNotPrepared(
+                tid.as_str().into(),
+                seq.as_u64(),
+            ));
+        };
+        if entry.intent_state != W::Prepared {
+            return Err(E::MutationNotPrepared(
+                tid.as_str().into(),
+                seq.as_u64(),
+            ));
+        }
+        self.verify_wal_entry_owned(&entry)?;
+
+        let target = PathBuf::from(&entry.target_path);
+        verify_target_unmutated_for_abort(&entry, &target)?;
+
         let seq_db = to_db_u64(seq.as_u64());
         let (failed, prep) = (W::Failed.as_db_str(), W::Prepared.as_db_str());
-        let args = params![failed, tid.as_str(), seq_db, prep];
-        let rows = self
-            .store()
-            .with_short_write_tx(|tx| sql_exec(&tx.tx, SQL_ABORT_WAL, args))?;
-        if rows != 1 {
-            let (task_key, seq_num) = (tid.as_str().into(), seq.as_u64());
-            return Err(E::MutationNotPrepared(task_key, seq_num));
+        let now = current_epoch_ms();
+        let vacate_hex = self.store().with_short_write_tx(|tx| {
+            let active: Option<String> = tx
+                .tx
+                .query_row(SQL_ACT, params![tid.as_str()], |r| r.get(0))
+                .optional()
+                .map_err(db_err)?;
+            if let Some(ex) = active {
+                return Ok(Err(E::ActivePlanExists(tid.as_str().into(), ex)));
+            }
+            let rows = sql_exec(
+                &tx.tx,
+                SQL_ABORT_WAL,
+                params![failed, tid.as_str(), seq_db, prep],
+            )?;
+            if rows != 1 {
+                return Ok(Err(E::MutationNotPrepared(
+                    tid.as_str().into(),
+                    seq.as_u64(),
+                )));
+            }
+            let vacate = self.cas.consume_wal_rollback_pin_in_tx(
+                tx,
+                tid,
+                seq,
+                entry.before_sha256,
+                now,
+            )?;
+            Ok(Ok(vacate))
+        })??;
+        if let Some(hex) = vacate_hex {
+            self.cas.vacate_and_remove_local_blob(&hex);
         }
         Ok(())
     }
 
-    /// Step 1: Persists a crash-resumable rollback plan down to `target`.
+    /// Step 1: Persists a crash-resumable rollback plan down to `target` after
+    /// verifying ownership across the entire targeted WAL range.
     pub fn plan_rollback(&self, tid: &TaskId, target: WalSeq) -> RbRes<Plan> {
+        let pre_entries = self.store().list_mutation_wal(tid)?;
+        let pre_latest = pre_entries
+            .last()
+            .map_or(WalSeq::ZERO, |entry| entry.wal_seq);
+        if target <= pre_latest {
+            if pre_latest > target {
+                self.verify_wal_range_owned(
+                    tid,
+                    &pre_entries,
+                    target,
+                    pre_latest,
+                )?;
+            } else if pre_latest.as_u64() > 0
+                && let Some(last_entry) = pre_entries.last()
+            {
+                self.verify_wal_entry_owned(last_entry)?;
+            }
+        }
+
         let id = format!("rb-{}", Uuid::now_v7());
         let (now, ts) = (current_epoch_ms(), tid.as_str());
         self.store().with_short_write_tx(|tx| {
@@ -301,6 +398,40 @@ impl RollbackExecutor {
             let (req, lat) = (target.as_u64(), latest.as_u64());
             if target > latest {
                 return Ok(Err(E::InvalidTargetSeq(ts.into(), req, lat)));
+            }
+            if latest != pre_latest {
+                return Err(StoreError::WalSequenceConflict {
+                    task_id: ts.to_owned(),
+                    expected_next: pre_latest.as_u64(),
+                    got: lat,
+                });
+            }
+            if latest > target {
+                for seq_num in (req + 1)..=lat {
+                    let seq = WalSeq::new(seq_num);
+                    let expected_before = pre_entries
+                        .iter()
+                        .find(|item| item.wal_seq == seq)
+                        .and_then(|item| item.before_sha256)
+                        .map(|d| d.to_hex());
+                    self.verify_voucher_in_tx(
+                        &tx.tx,
+                        tid,
+                        seq,
+                        expected_before.as_deref(),
+                    )?;
+                }
+            } else if lat > 0 {
+                let expected_before = pre_entries
+                    .last()
+                    .and_then(|item| item.before_sha256)
+                    .map(|d| d.to_hex());
+                self.verify_voucher_in_tx(
+                    &tx.tx,
+                    tid,
+                    latest,
+                    expected_before.as_deref(),
+                )?;
             }
             let state = if latest == target {
                 S::Completed
@@ -337,44 +468,107 @@ impl RollbackExecutor {
     }
 
     /// Executes exactly one `mutation_wal` rollback step (Steps 2-5) for `plan_id`.
+    ///
+    /// Serializes Steps 2-5 under `cas_io_lock`, validates plan workspace/voucher
+    /// ownership BEFORE transitioning `Planned -> InProgress`, and atomically
+    /// marks `rolled_back`, consumes the v4 pin voucher, and advances the plan
+    /// cursor in Step 5 before vacating any released local CAS blob on disk.
     pub fn execute_next_step(&self, plan_id: &str) -> RbRes<O> {
+        let _io_guard = self.store().lock_cas_io()?;
+        let pre_plan = self
+            .get_plan(plan_id)?
+            .ok_or_else(|| E::PlanNotFound(plan_id.into()))?;
+        match pre_plan.state {
+            S::Completed => return Ok(O::AlreadyCompleted(pre_plan)),
+            S::Failed => {
+                let msg =
+                    pre_plan.last_error.unwrap_or_else(|| "unknown".into());
+                return Err(E::PlanFailed(pre_plan.plan_id, msg));
+            }
+            S::Planned | S::InProgress => {}
+        }
+        let entries = self.store().list_mutation_wal(&pre_plan.task_id)?;
+        if pre_plan.current_wal_seq > pre_plan.target_wal_seq {
+            self.verify_plan_range_owned_before_prepare(&pre_plan, &entries)?;
+        }
+
         let mut plan = match self.prepare_step(plan_id)? {
             StepPrep::Active(p) => p,
             StepPrep::Done(p) => return Ok(O::AlreadyCompleted(p)),
         };
-        let entry = self
-            .store()
-            .list_mutation_wal(&plan.task_id)?
-            .into_iter()
-            .find(|item| item.wal_seq == plan.current_wal_seq);
+        let step_seq = plan.current_wal_seq;
+        let entry = entries.into_iter().find(|item| item.wal_seq == step_seq);
         let Some(entry) = entry else {
             let t = plan.task_id.as_str().into();
-            let err = E::MissingWalEntry(t, plan.current_wal_seq.as_u64());
-            self.mark_failed(&mut plan, &err.to_string())?;
+            let err = E::MissingWalEntry(t, step_seq.as_u64());
+            self.mark_failed(&mut plan, step_seq, &err.to_string())?;
             return Err(err);
         };
         let target_path = PathBuf::from(&entry.target_path);
         let disk_mutated = match self.apply_wal_step(&entry, &target_path) {
             Ok(m) => m,
             Err(err) => {
-                let _ = self.mark_failed(&mut plan, &err.to_string());
+                let _ = self.mark_failed(&mut plan, step_seq, &err.to_string());
                 return Err(err);
             }
         };
-        let prev = plan.current_wal_seq.as_u64().saturating_sub(1);
-        plan.current_wal_seq = WalSeq::new(prev);
-        let done = plan.current_wal_seq <= plan.target_wal_seq;
-        plan.state = if done { S::Completed } else { S::InProgress };
-        plan.last_error = None;
-        plan.updated_at_ms = current_epoch_ms();
+        let prev = step_seq.as_u64().saturating_sub(1);
+        let mut next_plan = plan;
+        next_plan.current_wal_seq = WalSeq::new(prev);
+        let done = next_plan.current_wal_seq <= next_plan.target_wal_seq;
+        next_plan.state = if done { S::Completed } else { S::InProgress };
+        next_plan.last_error = None;
+        next_plan.updated_at_ms = current_epoch_ms();
         let rb = W::RolledBack.as_db_str();
+        let expected_wal_state = entry.intent_state.as_db_str();
         let e_db = to_db_u64(entry.wal_seq.as_u64());
-        self.store().with_short_write_tx(|tx| {
-            sql_exec(&tx.tx, SQL_RB, params![rb, plan.task_id.as_str(), e_db])?;
-            save_plan_state(&tx.tx, &plan)
+        let expected_seq_db = to_db_u64(step_seq.as_u64());
+        let vacate_hex = self.store().with_short_write_tx(|tx| {
+            let wal_rows = sql_exec(
+                &tx.tx,
+                SQL_RB_COND,
+                params![rb, next_plan.task_id.as_str(), e_db, expected_wal_state],
+            )?;
+            if wal_rows != 1 {
+                return Err(StoreError::CasIntegrityFailed {
+                    digest: entry
+                        .before_sha256
+                        .map_or_else(|| "none".to_owned(), |d| d.to_hex()),
+                    reason: format!(
+                        "WAL ({}, seq {}) changed from '{expected_wal_state}' before Step 5 commit",
+                        next_plan.task_id.as_str(),
+                        entry.wal_seq.as_u64()
+                    ),
+                });
+            }
+            let vacate = self.cas.consume_wal_rollback_pin_in_tx(
+                tx,
+                &next_plan.task_id,
+                entry.wal_seq,
+                entry.before_sha256,
+                next_plan.updated_at_ms,
+            )?;
+            let plan_rows =
+                save_in_progress_plan_state(&tx.tx, &next_plan, expected_seq_db)?;
+            if plan_rows != 1 {
+                return Err(StoreError::CasIntegrityFailed {
+                    digest: entry
+                        .before_sha256
+                        .map_or_else(|| "none".to_owned(), |d| d.to_hex()),
+                    reason: format!(
+                        "rollback plan '{}' no longer in_progress at seq {} during Step 5 commit",
+                        next_plan.plan_id,
+                        step_seq.as_u64()
+                    ),
+                });
+            }
+            Ok(vacate)
         })?;
+        if let Some(hex) = vacate_hex {
+            self.cas.vacate_and_remove_local_blob(&hex);
+        }
         Ok(O::Stepped {
-            plan,
+            plan: next_plan,
             wal_seq: entry.wal_seq,
             target_path,
             disk_mutated,
@@ -416,23 +610,20 @@ impl RollbackExecutor {
     pub fn resume_incomplete_plans_report(
         &self,
     ) -> RbRes<RollbackResumeReport> {
-        let ws_root = self.cas.workspace_root();
         let mut outcome = RollbackResumeReport::default();
         for plan in self.list_incomplete_plans()? {
-            if let Some(root) = ws_root {
-                match self.plan_belongs_to_workspace(&plan.task_id, root) {
-                    Ok(true) => {}
-                    Ok(false) => continue,
-                    Err(err) => {
-                        tracing::warn!(
-                            target: "flowy.storage",
-                            plan_id = %plan.plan_id,
-                            task_id = %plan.task_id,
-                            error = %err,
-                            "skipping rollback plan whose workspace ownership check failed"
-                        );
-                        continue;
-                    }
+            match self.plan_belongs_to_this_cas(&plan) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(err) => {
+                    tracing::warn!(
+                        target: "flowy.storage",
+                        plan_id = %plan.plan_id,
+                        task_id = %plan.task_id,
+                        error = %err,
+                        "skipping rollback plan whose workspace ownership check failed"
+                    );
+                    continue;
                 }
             }
             match self.execute_plan(&plan.plan_id) {
@@ -454,29 +645,236 @@ impl RollbackExecutor {
         Ok(outcome)
     }
 
-    fn plan_belongs_to_workspace(
+    fn load_wal_entry(
         &self,
-        task_id: &TaskId,
-        workspace_root: &Path,
-    ) -> RbRes<bool> {
-        let entries = self.store().list_mutation_wal(task_id)?;
-        if entries.is_empty() {
-            return Ok(false);
+        tid: &TaskId,
+        seq: WalSeq,
+    ) -> RbRes<Option<MutationWalEntry>> {
+        Ok(self
+            .store()
+            .list_mutation_wal(tid)?
+            .into_iter()
+            .find(|item| item.wal_seq == seq))
+    }
+
+    fn lookup_voucher(
+        &self,
+        tid: &TaskId,
+        seq: WalSeq,
+    ) -> RbRes<Option<(String, String)>> {
+        let conn = self.store().lock_conn()?;
+        let row = CasStore::lookup_wal_rollback_pin(&conn, tid, seq)?;
+        drop(conn);
+        Ok(row)
+    }
+
+    fn verify_voucher_in_tx(
+        &self,
+        conn: &Connection,
+        tid: &TaskId,
+        seq: WalSeq,
+        expected_before_hex: Option<&str>,
+    ) -> StoreResult<()> {
+        let Some((voucher_hex, voucher_root)) =
+            CasStore::lookup_wal_rollback_pin(conn, tid, seq)?
+        else {
+            return Ok(());
+        };
+        if voucher_root != self.cas.cas_root_key() {
+            return Err(StoreError::InvalidCapabilityPath {
+                reason: format!(
+                    "rollback voucher for ({}, seq {}) belongs to CAS root '{}', not '{}'",
+                    tid.as_str(),
+                    seq.as_u64(),
+                    voucher_root,
+                    self.cas.cas_root_key()
+                ),
+            });
         }
-        if validate_absolute_lexical_path(workspace_root).is_err()
-            || ensure_no_symlink_components(workspace_root).is_err()
-            || ensure_no_reparse_ancestors(workspace_root).is_err()
+        if expected_before_hex != Some(voucher_hex.as_str()) {
+            return Err(StoreError::CasIntegrityFailed {
+                digest: voucher_hex,
+                reason: format!(
+                    "WAL ({}, seq {}) before_sha256 {:?} mismatches voucher",
+                    tid.as_str(),
+                    seq.as_u64(),
+                    expected_before_hex
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    fn target_matches_standard_cas(&self, target: &Path) -> bool {
+        let Some(ws_root) = self.cas.workspace_root() else {
+            return false;
+        };
+        let Ok(clean_ws) = validate_cas_root_path(ws_root) else {
+            return false;
+        };
+        if canonical_cas_root_key(&clean_ws).is_none() {
+            return false;
+        }
+        match find_innermost_cas_dir(target) {
+            CasDirProbe::Found(found_cas_dir, found_key) => {
+                found_key == self.cas.cas_root_key()
+                    && same_physical_dir(
+                        &found_cas_dir,
+                        self.cas.cas_root_path(),
+                    )
+            }
+            CasDirProbe::NotFound | CasDirProbe::Unverifiable => false,
+        }
+    }
+
+    fn verify_wal_entry_owned(&self, entry: &MutationWalEntry) -> RbRes<()> {
+        let target = Path::new(&entry.target_path);
+        validate_target_path(target)?;
+        let voucher = self.lookup_voucher(&entry.task_id, entry.wal_seq)?;
+        if let Some((voucher_hex, voucher_root)) = voucher {
+            if voucher_root != self.cas.cas_root_key() {
+                return Err(StoreError::InvalidCapabilityPath {
+                    reason: format!(
+                        "WAL ({}, seq {}) belongs to CAS root '{}', not '{}'",
+                        entry.task_id.as_str(),
+                        entry.wal_seq.as_u64(),
+                        voucher_root,
+                        self.cas.cas_root_key()
+                    ),
+                }
+                .into());
+            }
+            let expected_hex = entry.before_sha256.map(|d| d.to_hex());
+            if expected_hex.as_deref() != Some(voucher_hex.as_str()) {
+                return Err(StoreError::CasIntegrityFailed {
+                    digest: voucher_hex,
+                    reason: format!(
+                        "WAL ({}, seq {}) before_sha256 {:?} mismatches voucher",
+                        entry.task_id.as_str(),
+                        entry.wal_seq.as_u64(),
+                        expected_hex
+                    ),
+                }
+                .into());
+            }
+            if self.cas.workspace_root().is_some() {
+                if !self.target_matches_standard_cas(target) {
+                    return Err(E::UnsafeTargetPath(
+                        target.to_path_buf(),
+                        format!(
+                            "target path does not belong to CAS root '{}'",
+                            self.cas.cas_root_key()
+                        ),
+                    ));
+                }
+            } else {
+                match find_innermost_cas_dir(target) {
+                    CasDirProbe::Found(dir, key)
+                        if key != self.cas.cas_root_key()
+                            || !same_physical_dir(
+                                &dir,
+                                self.cas.cas_root_path(),
+                            ) =>
+                    {
+                        return Err(E::UnsafeTargetPath(
+                            target.to_path_buf(),
+                            format!(
+                                "target path belongs to another workspace CAS root '{key}'"
+                            ),
+                        ));
+                    }
+                    CasDirProbe::Unverifiable => {
+                        return Err(E::UnsafeTargetPath(
+                            target.to_path_buf(),
+                            "target workspace CAS boundary is unverifiable"
+                                .to_owned(),
+                        ));
+                    }
+                    CasDirProbe::Found(_, _) | CasDirProbe::NotFound => {}
+                }
+            }
+            return Ok(());
+        }
+
+        if !self.target_matches_standard_cas(target) {
+            return Err(E::UnsafeTargetPath(
+                target.to_path_buf(),
+                format!(
+                    "target path is not provably owned by CAS root '{}'",
+                    self.cas.cas_root_key()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn verify_wal_range_owned(
+        &self,
+        tid: &TaskId,
+        entries: &[MutationWalEntry],
+        target_wal_seq: WalSeq,
+        current_wal_seq: WalSeq,
+    ) -> RbRes<()> {
+        for seq_num in (target_wal_seq.as_u64() + 1)..=current_wal_seq.as_u64()
         {
+            let Some(entry) =
+                entries.iter().find(|item| item.wal_seq.as_u64() == seq_num)
+            else {
+                return Err(E::MissingWalEntry(tid.as_str().into(), seq_num));
+            };
+            self.verify_wal_entry_owned(entry)?;
+        }
+        Ok(())
+    }
+
+    /// Validates ownership of every existing WAL entry in a plan's remaining
+    /// range BEFORE `prepare_step` transitions `Planned -> InProgress`.
+    /// Missing WAL rows are allowed to proceed only when every present entry in
+    /// range is owned by this CAS root (so missing-entry failures surface via
+    /// the plan's normal `MissingWalEntry` handling without cross-root damage).
+    fn verify_plan_range_owned_before_prepare(
+        &self,
+        plan: &Plan,
+        entries: &[MutationWalEntry],
+    ) -> RbRes<()> {
+        let mut saw_owned_entry = false;
+        for seq_num in
+            (plan.target_wal_seq.as_u64() + 1)..=plan.current_wal_seq.as_u64()
+        {
+            if let Some(entry) =
+                entries.iter().find(|item| item.wal_seq.as_u64() == seq_num)
+            {
+                self.verify_wal_entry_owned(entry)?;
+                saw_owned_entry = true;
+            }
+        }
+        if !saw_owned_entry && self.cas.workspace_root().is_none() {
+            return Err(StoreError::InvalidCapabilityPath {
+                reason: format!(
+                    "non-standard CAS root '{}' cannot claim unverified plan '{}'",
+                    self.cas.cas_root_key(),
+                    plan.plan_id
+                ),
+            }
+            .into());
+        }
+        Ok(())
+    }
+
+    fn plan_belongs_to_this_cas(&self, plan: &Plan) -> RbRes<bool> {
+        let entries = self.store().list_mutation_wal(&plan.task_id)?;
+        if entries.is_empty() || plan.current_wal_seq <= plan.target_wal_seq {
             return Ok(false);
         }
-        let root_str = workspace_root.to_string_lossy();
-        for entry in &entries {
-            let target = Path::new(&entry.target_path);
-            if validate_absolute_lexical_path(target).is_err()
-                || !lexical_path_is_under_root(&entry.target_path, &root_str)
-                || ensure_no_symlink_components(target).is_err()
-                || ensure_no_reparse_ancestors(target).is_err()
-            {
+        for seq_num in
+            (plan.target_wal_seq.as_u64() + 1)..=plan.current_wal_seq.as_u64()
+        {
+            let Some(entry) =
+                entries.iter().find(|item| item.wal_seq.as_u64() == seq_num)
+            else {
+                return Ok(false);
+            };
+            if self.verify_wal_entry_owned(entry).is_err() {
                 return Ok(false);
             }
         }
@@ -608,13 +1006,56 @@ impl RollbackExecutor {
         res
     }
 
-    fn mark_failed(&self, plan: &mut Plan, err: &str) -> StoreResult<()> {
+    fn mark_failed(
+        &self,
+        plan: &mut Plan,
+        expected_seq: WalSeq,
+        err: &str,
+    ) -> StoreResult<()> {
         plan.state = S::Failed;
         plan.last_error = Some(err.to_owned());
         plan.updated_at_ms = current_epoch_ms();
-        self.store()
-            .with_short_write_tx(|tx| save_plan_state(&tx.tx, plan))
+        let expected_seq_db = to_db_u64(expected_seq.as_u64());
+        self.store().with_short_write_tx(|tx| {
+            let _ = save_in_progress_plan_state(&tx.tx, plan, expected_seq_db)?;
+            Ok(())
+        })
     }
+}
+
+fn verify_target_unmutated_for_abort(
+    entry: &MutationWalEntry,
+    target: &Path,
+) -> RbRes<()> {
+    validate_target_path(target)?;
+    let meta = probe_symlink_metadata(target)?;
+    if let Some(expected_before) = entry.before_sha256 {
+        let Some(meta) = meta else {
+            return Err(external_err(
+                target,
+                Some(expected_before),
+                "<absent>",
+            ));
+        };
+        if is_unsafe_link_metadata(target, &meta) || !meta.is_file() {
+            return Err(E::UnsafeTargetPath(
+                target.to_path_buf(),
+                "target is not a safe regular file during abort check"
+                    .to_owned(),
+            ));
+        }
+        let (observed, _) = stream_hash_regular_file(target)?;
+        if observed != expected_before {
+            return Err(external_err(
+                target,
+                Some(expected_before),
+                &observed.to_hex(),
+            ));
+        }
+    } else if meta.is_some() {
+        return Err(external_err(target, None, "<present>"));
+    }
+    Ok(())
 }
 
 fn save_plan_state(c: &Connection, p: &Plan) -> StoreResult<()> {
@@ -624,6 +1065,27 @@ fn save_plan_state(c: &Connection, p: &Plan) -> StoreResult<()> {
         params![s, st, p.last_error.as_deref(), p.updated_at_ms, &p.plan_id];
     sql_exec(c, SQL_ST, a)?;
     Ok(())
+}
+
+fn save_in_progress_plan_state(
+    c: &Connection,
+    p: &Plan,
+    expected_seq_db: i64,
+) -> StoreResult<usize> {
+    let s = to_db_u64(p.current_wal_seq.as_u64());
+    let st = p.state.as_db_str();
+    sql_exec(
+        c,
+        SQL_ST_IN_PROG,
+        params![
+            s,
+            st,
+            p.last_error.as_deref(),
+            p.updated_at_ms,
+            &p.plan_id,
+            expected_seq_db
+        ],
+    )
 }
 
 fn external_err(p: &Path, exp: Option<Digest>, obs: &str) -> RollbackError {

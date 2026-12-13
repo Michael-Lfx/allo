@@ -289,8 +289,8 @@ pub(in crate::handle) fn build_live_write_hooks(
         Ok(())
     });
 
-    let post_hook: PostWriteCommitHook =
-        Arc::new(move |raw_target: &Path, outcome: Result<&[u8], &str>| {
+    let post_hook: PostWriteCommitHook = Arc::new(
+        move |raw_target: &Path, outcome: Result<&[u8], &str>| {
             let target =
                 normalize_mutation_target_path(&workspace_root, raw_target)?;
             let seq = {
@@ -318,14 +318,24 @@ pub(in crate::handle) fn build_live_write_hooks(
                     .commit_mutation(&tid, wal_seq, digest)
                     .map_err(|e| e.to_string())
             } else {
-                if let Some(wal_seq) = seq {
-                    executor
-                        .abort_prepared_mutation(&tid, wal_seq)
-                        .map_err(|e| e.to_string())?;
+                if let Some(wal_seq) = seq
+                    && let Err(err) =
+                        executor.abort_prepared_mutation(&tid, wal_seq)
+                {
+                    tracing::warn!(
+                        target: "flowy.storage",
+                        task_id = %tid,
+                        wal_seq = wal_seq.as_u64(),
+                        target = %target.display(),
+                        error = %err,
+                        "post-write abort rejected; preserving prepared WAL entry and rollback backup"
+                    );
+                    return Err(err.to_string());
                 }
                 Ok(())
             }
-        });
+        },
+    );
 
     (pre_hook, post_hook)
 }

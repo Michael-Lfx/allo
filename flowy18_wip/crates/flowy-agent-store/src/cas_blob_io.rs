@@ -38,6 +38,13 @@ pub enum PublishOutcome {
     Repaired,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CasDirProbe {
+    Found(PathBuf, String),
+    NotFound,
+    Unverifiable,
+}
+
 pub fn reject_unc_or_device_cas_root(path: &Path) -> StoreResult<()> {
     let raw = path.as_os_str().as_encoded_bytes();
     if raw.is_empty() || raw.contains(&0) {
@@ -231,6 +238,68 @@ pub fn os_canonical_dir_is_under(child_key: &str, parent_key: &str) -> bool {
                 .is_some_and(|rest| rest.starts_with('/'))
         }
     }
+}
+
+/// Walks upward from `target`'s parent and stops at the innermost `.flowy`
+/// directory boundary without ever falling through past a missing, incomplete,
+/// or unsafe inner `.flowy` directory.
+pub fn find_innermost_cas_dir(target: &Path) -> CasDirProbe {
+    let Ok(clean) = validate_cas_root_path(target) else {
+        return CasDirProbe::Unverifiable;
+    };
+    let Some(parent) = clean.parent() else {
+        return CasDirProbe::NotFound;
+    };
+    for ancestor in parent.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        let flowy_dir = ancestor.join(".flowy");
+        match probe_symlink_metadata(&flowy_dir) {
+            Ok(None) => continue,
+            Ok(Some(meta))
+                if !is_unsafe_link_metadata(&flowy_dir, &meta)
+                    && meta.is_dir() => {}
+            Ok(Some(_)) | Err(_) => return CasDirProbe::Unverifiable,
+        }
+        let cas_dir = flowy_dir.join("cas");
+        match probe_symlink_metadata(&cas_dir) {
+            Ok(None) => return CasDirProbe::NotFound,
+            Ok(Some(meta))
+                if !is_unsafe_link_metadata(&cas_dir, &meta)
+                    && meta.is_dir() =>
+            {
+                return canonical_cas_root_key(&cas_dir)
+                    .map_or(CasDirProbe::Unverifiable, |key| {
+                        CasDirProbe::Found(cas_dir, key)
+                    });
+            }
+            Ok(Some(_)) | Err(_) => return CasDirProbe::Unverifiable,
+        }
+    }
+    CasDirProbe::NotFound
+}
+
+/// Returns the OS-native canonical key for the deepest existing safe ancestor
+/// directory of `target`.
+pub fn deepest_existing_dir_key(target: &Path) -> Option<String> {
+    let clean = validate_cas_root_path(target).ok()?;
+    for ancestor in clean.parent()?.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        match probe_symlink_metadata(ancestor) {
+            Ok(None) => {}
+            Ok(Some(meta))
+                if !is_unsafe_link_metadata(ancestor, &meta)
+                    && meta.is_dir() =>
+            {
+                return canonical_cas_root_key(ancestor);
+            }
+            Ok(Some(_)) | Err(_) => return None,
+        }
+    }
+    None
 }
 
 pub fn vacate_cas_object(cas_root: &Path, hex: &str) -> Option<PathBuf> {

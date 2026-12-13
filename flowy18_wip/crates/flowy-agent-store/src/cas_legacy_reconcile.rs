@@ -17,7 +17,8 @@ use std::sync::Arc;
 use rusqlite::{Connection, params};
 
 use crate::cas_blob_io::{
-    canonical_cas_root_key, os_canonical_dir_is_under, same_physical_dir,
+    CasDirProbe as DirProbe, canonical_cas_root_key, deepest_existing_dir_key,
+    find_innermost_cas_dir, os_canonical_dir_is_under, same_physical_dir,
     validate_cas_root_path,
 };
 use crate::ids::ContentDigest;
@@ -71,12 +72,6 @@ struct DbReconcileSnapshot {
     all_wal_paths: Vec<String>,
     wal_before_by_sha: HashMap<String, Vec<(String, String)>>,
     task_fs_scopes: HashMap<String, Vec<String>>,
-}
-
-enum DirProbe {
-    Found(PathBuf, String),
-    NotFound,
-    Unverifiable,
 }
 
 enum BlobPresence {
@@ -475,43 +470,6 @@ fn probe_workspace_cas_dir(workspace_root: &Path) -> DirProbe {
     probe_existing_cas_dir(&clean_ws.join(".flowy").join("cas"))
 }
 
-fn find_innermost_cas_dir(target: &Path) -> DirProbe {
-    let Ok(clean) = validate_cas_root_path(target) else {
-        return DirProbe::Unverifiable;
-    };
-    let Some(parent) = clean.parent() else {
-        return DirProbe::NotFound;
-    };
-    for ancestor in parent.ancestors() {
-        if ancestor.as_os_str().is_empty() {
-            continue;
-        }
-        let flowy_dir = ancestor.join(".flowy");
-        match probe_symlink_metadata(&flowy_dir) {
-            Ok(None) => continue,
-            Ok(Some(meta))
-                if !is_unsafe_link_metadata(&flowy_dir, &meta)
-                    && meta.is_dir() => {}
-            Ok(Some(_)) | Err(_) => return DirProbe::Unverifiable,
-        }
-        let cas_dir = flowy_dir.join("cas");
-        match probe_symlink_metadata(&cas_dir) {
-            Ok(None) => return DirProbe::NotFound,
-            Ok(Some(meta))
-                if !is_unsafe_link_metadata(&cas_dir, &meta)
-                    && meta.is_dir() =>
-            {
-                return canonical_cas_root_key(&cas_dir)
-                    .map_or(DirProbe::Unverifiable, |key| {
-                        DirProbe::Found(cas_dir, key)
-                    });
-            }
-            Ok(Some(_)) | Err(_) => return DirProbe::Unverifiable,
-        }
-    }
-    DirProbe::NotFound
-}
-
 fn probe_blob_presence(cas_dir: &Path, sha256: &str) -> BlobPresence {
     let path = cas_dir.join(sha256);
     match probe_symlink_metadata(&path) {
@@ -581,24 +539,4 @@ fn wal_row_matches_cas_root(
     }
 
     matched_scope_key.as_deref() == Some(sole_key)
-}
-
-fn deepest_existing_dir_key(target: &Path) -> Option<String> {
-    let clean = validate_cas_root_path(target).ok()?;
-    for ancestor in clean.parent()?.ancestors() {
-        if ancestor.as_os_str().is_empty() {
-            continue;
-        }
-        match probe_symlink_metadata(ancestor) {
-            Ok(None) => {}
-            Ok(Some(meta))
-                if !is_unsafe_link_metadata(ancestor, &meta)
-                    && meta.is_dir() =>
-            {
-                return canonical_cas_root_key(ancestor);
-            }
-            Ok(Some(_)) | Err(_) => return None,
-        }
-    }
-    None
 }
