@@ -2974,3 +2974,364 @@ fn dual_connection_barrier_serialization_for_execute_and_abort() {
         assert_eq!(fk_errors, 0);
     }
 }
+
+#[test]
+fn l2_hardening_missing_wal_wrong_root_commit_race_and_nonstandard_open_lifecycle()
+ {
+    use std::sync::Barrier;
+
+    // 1. Standard wrong root B cannot mutate A's missing-WAL or `current <= target` Planned plans.
+    {
+        let ws = ScratchWorkspace::new("pr4c2-l2-wrong-root-missing");
+        let db_path = ws.path("runtime.sqlite3");
+        let a = ws.path("ws-a");
+        let b = ws.path("ws-b");
+        fs::create_dir_all(&a).expect("a");
+        fs::create_dir_all(&b).expect("b");
+        let store = Arc::new(
+            RuntimeStore::open(
+                &db_path,
+                BootId::new("boot-l2-1").expect("boot"),
+                HostImmutableConfig::default(),
+            )
+            .expect("open"),
+        );
+        let ea = RollbackExecutor::new(
+            CasStore::for_workspace(&a, Arc::clone(&store)).expect("ca"),
+        );
+        let eb = RollbackExecutor::new(
+            CasStore::for_workspace(&b, Arc::clone(&store)).expect("cb"),
+        );
+        let task = TaskId::new("task-a-gap").expect("tid");
+        let doc = a.join("doc.txt");
+        fs::write(&doc, b"v0").expect("seed");
+        apply_committed_edit(&ea, &task, &doc, b"v1");
+
+        // Seed a `Planned` plan whose WAL range (target=1, current=2) references a missing WAL row
+        // (`wal_seq=2` absent): wrong root B MUST NOT flip `Planned -> InProgress/Failed`.
+        let conn = open_isolated_sqlite(&db_path);
+        conn.execute(
+            "INSERT INTO rollback_plans (plan_id, task_id, target_wal_seq, current_wal_seq, state, last_error, updated_at_ms)
+             VALUES ('rb-gap-a', ?1, 1, 2, 'planned', NULL, 100)",
+            [task.as_str()],
+        )
+        .expect("seed missing-wal gap plan");
+        assert!(eb.execute_next_step("rb-gap-a").is_err());
+        let still_planned =
+            ea.get_plan("rb-gap-a").expect("q").expect("exists");
+        assert_eq!(still_planned.state, RollbackPlanState::Planned);
+        assert!(still_planned.last_error.is_none());
+
+        // Seed a `Planned` plan with `current_wal_seq == target_wal_seq` belonging to A:
+        // wrong root B MUST NOT transition it to Completed.
+        let task2 = TaskId::new("task-a-noop").expect("tid2");
+        let doc2 = a.join("doc2.txt");
+        fs::write(&doc2, b"v0").expect("seed2");
+        apply_committed_edit(&ea, &task2, &doc2, b"v1");
+        conn.execute(
+            "INSERT INTO rollback_plans (plan_id, task_id, target_wal_seq, current_wal_seq, state, last_error, updated_at_ms)
+             VALUES ('rb-noop-a', ?1, 1, 1, 'planned', NULL, 100)",
+            [task2.as_str()],
+        )
+        .expect("seed planned noop");
+        assert!(eb.execute_next_step("rb-noop-a").is_err());
+        assert_eq!(
+            ea.get_plan("rb-noop-a").expect("q2").expect("p2").state,
+            RollbackPlanState::Planned
+        );
+        // Owner A can still settle its own plan cleanly.
+        assert!(matches!(
+            ea.execute_next_step("rb-noop-a").expect("owner completes"),
+            RollbackStepOutcome::AlreadyCompleted(p) if p.state == RollbackPlanState::Completed
+        ));
+    }
+
+    // 2. Dual-connection barrier race: `commit_mutation` vs `execute_next_step` never split-brains.
+    {
+        let ws = ScratchWorkspace::new("pr4c2-l2-commit-vs-exec");
+        let db_path = ws.path("runtime.sqlite3");
+        let doc = ws.path("doc.txt");
+        fs::write(&doc, b"orig-h0").expect("seed");
+        let (_, cas, exec) = ws.open_stack("boot-commit-race");
+        let task = TaskId::new("task-commit-race").expect("tid");
+        let wal = exec
+            .record_prepared_mutation(&task, &doc, None)
+            .expect("prep");
+        atomic_write_durable(&doc, b"new-h1").expect("write h1");
+        let plan = exec.plan_rollback(&task, WalSeq::ZERO).expect("plan");
+        drop((cas, exec));
+
+        let barrier = Arc::new(Barrier::new(2));
+        let db1 = db_path.clone();
+        let root1 = ws.0.clone();
+        let t1 = task;
+        let seq = wal.wal_seq;
+        let b1 = Arc::clone(&barrier);
+        let h_commit = std::thread::spawn(move || {
+            let st = Arc::new(
+                RuntimeStore::open(
+                    &db1,
+                    BootId::new("race-commit").expect("boot"),
+                    HostImmutableConfig::default(),
+                )
+                .expect("open"),
+            );
+            let e = RollbackExecutor::new(
+                CasStore::for_workspace(&root1, st).expect("cas"),
+            );
+            b1.wait();
+            e.commit_mutation(&t1, seq, ContentDigest::from_bytes(b"new-h1"))
+        });
+
+        let db2 = db_path;
+        let root2 = ws.0.clone();
+        let pid = plan.plan_id;
+        let b2 = Arc::clone(&barrier);
+        let h_exec = std::thread::spawn(move || {
+            let st = Arc::new(
+                RuntimeStore::open(
+                    &db2,
+                    BootId::new("race-exec").expect("boot"),
+                    HostImmutableConfig::default(),
+                )
+                .expect("open"),
+            );
+            let e = RollbackExecutor::new(
+                CasStore::for_workspace(&root2, st).expect("cas"),
+            );
+            b2.wait();
+            e.execute_next_step(&pid)
+        });
+
+        let commit_res = h_commit.join().expect("join commit");
+        let exec_res = h_exec.join().expect("join exec");
+        assert!(
+            commit_res.is_err(),
+            "commit_mutation MUST fail closed while an active rollback plan exists"
+        );
+        assert!(
+            exec_res.is_ok(),
+            "execute_next_step must complete rollback cleanly: {exec_res:?}"
+        );
+        assert_eq!(fs::read(&doc).expect("restored"), b"orig-h0");
+        let (_, cas_check, _) = ws.open_stack("verify-commit-race");
+        assert_eq!(
+            cas_check.quota_snapshot().expect("q0").used_rollback_bytes,
+            0
+        );
+    }
+
+    // 3. Non-standard `CasStore::open`: partial -> full undo, abort -> retry -> undo, and abort-vs-plan race.
+    {
+        let db_dir = ScratchWorkspace::new("pr4c2-l2-custom-db");
+        let custom_cas = ScratchWorkspace::new("pr4c2-l2-custom-cas");
+        let work_dir = ScratchWorkspace::new("pr4c2-l2-custom-work");
+        let db_path = db_dir.path("runtime.sqlite3");
+        let store = Arc::new(
+            RuntimeStore::open(
+                &db_path,
+                BootId::new("boot-custom-life").expect("boot"),
+                HostImmutableConfig::default(),
+            )
+            .expect("open"),
+        );
+        let cas = CasStore::open(custom_cas.0.clone(), Arc::clone(&store))
+            .expect("open custom");
+        let exec = RollbackExecutor::new(cas.clone());
+
+        // 3a. Partial -> full undo on non-standard CasStore::open (10 -> 6 -> 0 B).
+        let doc1 = work_dir.path("partial.txt");
+        fs::write(&doc1, b"before").expect("seed");
+        let t_part = TaskId::new("task-custom-partial").expect("tp");
+        apply_committed_edit(&exec, &t_part, &doc1, b"next");
+        apply_committed_edit(&exec, &t_part, &doc1, b"latest");
+        assert_eq!(cas.quota_snapshot().expect("q10").used_rollback_bytes, 10);
+        let p_part = exec
+            .plan_rollback(&t_part, WalSeq::new(1))
+            .expect("plan partial");
+        exec.execute_plan(&p_part.plan_id).expect("exec partial");
+        assert_eq!(cas.quota_snapshot().expect("q6").used_rollback_bytes, 6);
+        let p_full = exec
+            .plan_rollback(&t_part, WalSeq::ZERO)
+            .expect("plan full after partial");
+        exec.execute_plan(&p_full.plan_id).expect("exec full");
+        assert_eq!(fs::read(&doc1).expect("read1"), b"before");
+        assert_eq!(cas.quota_snapshot().expect("q0").used_rollback_bytes, 0);
+
+        // 3b. Abort -> retry -> full undo on non-standard CasStore::open.
+        let doc2 = work_dir.path("retry.txt");
+        fs::write(&doc2, b"alpha").expect("seed2");
+        let t_retry = TaskId::new("task-custom-retry").expect("tr");
+        let w1 = exec
+            .record_prepared_mutation(&t_retry, &doc2, None)
+            .expect("prep1");
+        exec.abort_prepared_mutation(&t_retry, w1.wal_seq)
+            .expect("abort1");
+        apply_committed_edit(&exec, &t_retry, &doc2, b"beta");
+        let p_retry = exec
+            .plan_rollback(&t_retry, WalSeq::ZERO)
+            .expect("plan retry");
+        exec.execute_plan(&p_retry.plan_id).expect("exec retry");
+        assert_eq!(fs::read(&doc2).expect("read2"), b"alpha");
+        assert_eq!(
+            cas.quota_snapshot().expect("q0 retry").used_rollback_bytes,
+            0
+        );
+
+        // 3c. Concurrent abort vs plan_rollback on non-standard CasStore::open never leaves stuck Planned plan.
+        let doc3 = work_dir.path("race.txt");
+        fs::write(&doc3, b"gamma").expect("seed3");
+        let t_race = TaskId::new("task-custom-race").expect("trace");
+        let w_race = exec
+            .record_prepared_mutation(&t_race, &doc3, None)
+            .expect("prep3");
+        drop((cas, exec, store));
+
+        let barrier = Arc::new(Barrier::new(2));
+        let db1 = db_path.clone();
+        let cas1 = custom_cas.0.clone();
+        let tr1 = t_race.clone();
+        let b1 = Arc::clone(&barrier);
+        let h_abort = std::thread::spawn(move || {
+            let st = Arc::new(
+                RuntimeStore::open(
+                    &db1,
+                    BootId::new("custom-race-a").expect("boot"),
+                    HostImmutableConfig::default(),
+                )
+                .expect("open"),
+            );
+            let e = RollbackExecutor::new(CasStore::open(cas1, st).expect("c"));
+            b1.wait();
+            e.abort_prepared_mutation(&tr1, w_race.wal_seq).is_ok()
+        });
+        let db2 = db_path.clone();
+        let cas2 = custom_cas.0.clone();
+        let tr2 = t_race;
+        let b2 = Arc::clone(&barrier);
+        let h_plan = std::thread::spawn(move || {
+            let st = Arc::new(
+                RuntimeStore::open(
+                    &db2,
+                    BootId::new("custom-race-p").expect("boot"),
+                    HostImmutableConfig::default(),
+                )
+                .expect("open"),
+            );
+            let e = RollbackExecutor::new(CasStore::open(cas2, st).expect("c"));
+            b2.wait();
+            if let Ok(plan) = e.plan_rollback(&tr2, WalSeq::ZERO) {
+                e.execute_plan(&plan.plan_id).expect("planned must execute");
+                true
+            } else {
+                false
+            }
+        });
+        let a_ok = h_abort.join().expect("join a");
+        let p_ok = h_plan.join().expect("join p");
+        assert!(a_ok ^ p_ok, "exactly one of abort or plan must win");
+        let st_end = Arc::new(
+            RuntimeStore::open(
+                &db_path,
+                BootId::new("custom-race-end").expect("boot"),
+                HostImmutableConfig::default(),
+            )
+            .expect("open"),
+        );
+        let cas_end = CasStore::open(custom_cas.0.clone(), st_end).expect("c");
+        let exec_end = RollbackExecutor::new(cas_end.clone());
+        assert_eq!(exec_end.list_incomplete_plans().expect("plans").len(), 0);
+        assert_eq!(
+            cas_end
+                .quota_snapshot()
+                .expect("q0 end")
+                .used_rollback_bytes,
+            0
+        );
+    }
+
+    // 4. Multi-holder `UPDATE ON cas_object_roots` Step 5 fault & `abort_prepared_mutation` voucher-delete fault.
+    {
+        let ws = ScratchWorkspace::new("pr4c2-l2-extra-faults");
+        let (store, cas, exec) = ws.open_stack("boot-extra-faults");
+        let f1 = ws.path("f1.txt");
+        let f2 = ws.path("f2.txt");
+        fs::write(&f1, b"shared-fault").expect("seed1");
+        fs::write(&f2, b"shared-fault").expect("seed2");
+        let t1 = TaskId::new("task-ef-1").expect("t1");
+        let t2 = TaskId::new("task-ef-2").expect("t2");
+        let w1 = exec.record_prepared_mutation(&t1, &f1, None).expect("p1");
+        apply_committed_edit(&exec, &t2, &f2, b"mutated2");
+
+        let conn = open_isolated_sqlite(&ws.path("runtime.sqlite3"));
+        // 4a. Inject voucher-delete fault during abort -> rolls back WAL state & pin atomically.
+        conn.execute_batch(
+            "CREATE TRIGGER inject_abort_fault BEFORE DELETE ON wal_rollback_pins \
+             BEGIN SELECT RAISE(ABORT, 'injected abort voucher fault'); END;",
+        )
+        .expect("install abort trigger");
+        assert!(exec.abort_prepared_mutation(&t1, w1.wal_seq).is_err());
+        assert_eq!(
+            store.list_mutation_wal(&t1).expect("wal1")[0].intent_state,
+            WalIntentState::Prepared
+        );
+        assert_eq!(count_wal_vouchers(&conn, None), 2);
+        conn.execute_batch("DROP TRIGGER inject_abort_fault;")
+            .expect("drop abort trigger");
+
+        // 4b. Multi-holder UPDATE ON cas_object_roots fault during Step 5 -> rolls back atomically & resumes.
+        let p2 = exec.plan_rollback(&t2, WalSeq::ZERO).expect("plan t2");
+        conn.execute_batch(
+            "CREATE TRIGGER inject_count_upd_fault BEFORE UPDATE ON cas_object_roots \
+             BEGIN SELECT RAISE(ABORT, 'injected root count update fault'); END;",
+        )
+        .expect("install upd trigger");
+        assert!(exec.execute_next_step(&p2.plan_id).is_err());
+        assert_eq!(count_wal_vouchers(&conn, None), 2);
+        assert_eq!(
+            exec.get_plan(&p2.plan_id).expect("q").expect("p").state,
+            RollbackPlanState::InProgress
+        );
+        conn.execute_batch("DROP TRIGGER inject_count_upd_fault;")
+            .expect("drop upd trigger");
+        exec.execute_plan(&p2.plan_id).expect("resume t2");
+        exec.abort_prepared_mutation(&t1, w1.wal_seq)
+            .expect("abort t1");
+        assert_eq!(count_wal_vouchers(&conn, None), 0);
+        assert_eq!(cas.quota_snapshot().expect("q0 ef").used_rollback_bytes, 0);
+    }
+
+    // 5. Swapped-order asymmetric OS roots (B owns, A direct-executes before resume, then B finishes).
+    {
+        let ws = ScratchWorkspace::new("pr4c2-l2-swapped-roots");
+        #[cfg(windows)]
+        let (a, b) = (ws.path("team-\u{0130}"), ws.path("team-i\u{0307}"));
+        #[cfg(not(windows))]
+        let (a, b) = (ws.path("team\\client"), ws.path("team/client"));
+        fs::create_dir_all(&a).expect("a");
+        fs::create_dir_all(&b).expect("b");
+        let (store, _, _) = ws.open_stack("boot-swap");
+        let ca = CasStore::for_workspace(&a, Arc::clone(&store)).expect("ca");
+        let cb = CasStore::for_workspace(&b, Arc::clone(&store)).expect("cb");
+        let (ea, eb) =
+            (RollbackExecutor::new(ca), RollbackExecutor::new(cb.clone()));
+        let tb = TaskId::new("task-owner-b").expect("tb");
+        let doc_b = b.join("doc.txt");
+        fs::write(&doc_b, b"b-orig").expect("seed b");
+        apply_committed_edit(&eb, &tb, &doc_b, b"b-edit");
+        let pb = eb.plan_rollback(&tb, WalSeq::ZERO).expect("plan b");
+
+        assert!(ea.execute_next_step(&pb.plan_id).is_err());
+        let rep_a = ea.resume_incomplete_plans_report().expect("resume a");
+        assert_eq!(rep_a.completed.len(), 0);
+        assert_eq!(rep_a.failed_task_ids.len(), 0);
+        assert_eq!(
+            eb.get_plan(&pb.plan_id).expect("qb").expect("pb").state,
+            RollbackPlanState::Planned
+        );
+        let rep_b = eb.resume_incomplete_plans_report().expect("resume b");
+        assert_eq!(rep_b.completed.len(), 1);
+        assert_eq!(fs::read(&doc_b).expect("read b"), b"b-orig");
+        assert_eq!(cb.quota_snapshot().expect("q0 b").used_rollback_bytes, 0);
+    }
+}

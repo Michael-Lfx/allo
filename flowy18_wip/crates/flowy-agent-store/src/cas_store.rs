@@ -189,16 +189,23 @@ impl CasStore {
     /// Returns the owning workspace root when `cas_root` follows the standard
     /// `<workspace>/.flowy/cas` layout.
     pub(crate) fn workspace_root(&self) -> Option<&Path> {
+        let name_matches = |s: &str, expected: &str| {
+            if cfg!(windows) {
+                s.eq_ignore_ascii_case(expected)
+            } else {
+                s == expected
+            }
+        };
         let is_cas = self
             .cas_root
             .file_name()
             .and_then(|s| s.to_str())
-            .is_some_and(|s| s.eq_ignore_ascii_case("cas"));
+            .is_some_and(|s| name_matches(s, "cas"));
         let flowy_dir = self.cas_root.parent()?;
         let is_flowy = flowy_dir
             .file_name()
             .and_then(|s| s.to_str())
-            .is_some_and(|s| s.eq_ignore_ascii_case(".flowy"));
+            .is_some_and(|s| name_matches(s, ".flowy"));
         (is_cas && is_flowy).then(|| flowy_dir.parent()).flatten()
     }
 
