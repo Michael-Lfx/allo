@@ -1,9 +1,11 @@
 //! Crash-resumable 5-step rollback executor backed by `rollback_plans` and `mutation_wal`.
 //!
 //! Host-only undo surface invoked exclusively by explicit user commands; never
-//! registered as a model-callable tool. Steps: (1) plan WAL -> (2) verify target
-//! current `sha256` -> (3) stage immutable CAS to same-dir `.tmp` -> (4) `fsync`,
-//! close handle, atomic `rename` -> (5) mark `rolled_back` & advance plan.
+//! registered as a model-callable tool. Steps: (1) plan WAL -> (2) fast-check
+//! & stage immutable CAS to same-dir `.flw.rb.*.tmp` -> (3) atomically detach
+//! target via same-dir quarantine `rename` -> (4) verify quarantined bytes and
+//! commit via non-clobbering `hard_link` (or restore/promote conflict copy on
+//! mismatch) -> (5) mark `rolled_back` & advance plan.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,8 +23,6 @@ use crate::cas_blob_io::{
 };
 use crate::cas_store::CasStore;
 use crate::ids::{ContentDigest, TaskId, VolumeFileId, WalSeq};
-#[cfg(windows)]
-use crate::local_file_io::normalize_lexical_abs_path;
 #[cfg(unix)]
 use crate::local_file_io::sync_dir_if_unix;
 use crate::local_file_io::{
@@ -739,18 +739,15 @@ impl RollbackExecutor {
             return Err(err);
         };
         let target_path = PathBuf::from(&entry.target_path);
-        let apply_outcome = match self.apply_wal_step(
-            &entry,
-            &entries,
-            &target_path,
-            conflict_mode,
-        ) {
-            Ok(outcome) => outcome,
-            Err(err) => {
-                let _ = self.mark_failed(&mut plan, step_seq, &err.to_string());
-                return Err(err);
-            }
-        };
+        let apply_outcome =
+            match self.apply_wal_step(&entry, &target_path, conflict_mode) {
+                Ok(outcome) => outcome,
+                Err(err) => {
+                    let _ =
+                        self.mark_failed(&mut plan, step_seq, &err.to_string());
+                    return Err(err);
+                }
+            };
         let prev = step_seq.as_u64().saturating_sub(1);
         let mut coalesced_tails: Vec<(WalSeq, W)> = Vec::new();
         if self.cas.workspace_root().is_none()
@@ -810,7 +807,6 @@ impl RollbackExecutor {
                     }
                     if let Err(err) = self.apply_wal_step(
                         tail_entry,
-                        &entries,
                         Path::new(&tail_entry.target_path),
                         conflict_mode,
                     ) {
@@ -1486,108 +1482,125 @@ impl RollbackExecutor {
     fn apply_wal_step(
         &self,
         entry: &MutationWalEntry,
-        entries: &[MutationWalEntry],
         target: &Path,
         conflict_mode: ConflictMode,
     ) -> RbRes<StepApplyOutcome> {
         validate_target_path(target)?;
-        let exists = probe_symlink_metadata(target)?.is_some();
         let trusted_after = match entry.intent_state {
             W::RolledBack => return Ok(StepApplyOutcome::no_op()),
             W::Failed => {
-                if conflict_mode == ConflictMode::PreserveCurrentCopy {
+                return verify_failed_wal_step(entry, target, conflict_mode);
+            }
+            // Only the writer's own explicit `after_sha256` is trusted; never
+            // infer an earlier entry's output from any subsequent WAL entry's
+            // `before_sha256` (an external human edit may have intervened).
+            W::Committed | W::Prepared => entry.after_sha256,
+        };
+        if let Some(before) = entry.before_sha256 {
+            self.apply_restore_step(
+                entry,
+                before,
+                trusted_after,
+                target,
+                conflict_mode,
+            )
+        } else {
+            apply_delete_step(entry, trusted_after, target, conflict_mode)
+        }
+    }
+
+    fn apply_restore_step(
+        &self,
+        entry: &MutationWalEntry,
+        before: Digest,
+        trusted_after: Option<Digest>,
+        target: &Path,
+        conflict_mode: ConflictMode,
+    ) -> RbRes<StepApplyOutcome> {
+        // Phase 1: fast read-only pre-check to reject obvious conflicts or
+        // idempotent already-restored targets before streaming CAS bytes.
+        match probe_symlink_metadata(target)? {
+            Some(meta) => {
+                if is_unsafe_link_metadata(target, &meta) || !meta.is_file() {
+                    return Err(E::UnsafeTargetPath(
+                        target.to_path_buf(),
+                        "target is not a safe regular file".to_owned(),
+                    ));
+                }
+                let (pre_obs, _) = stream_hash_regular_file(target)?;
+                if pre_obs == before {
                     return Ok(StepApplyOutcome::no_op());
                 }
-                if let Some(before) = entry.before_sha256 {
-                    if !exists {
-                        return Err(external_err(
-                            target,
-                            Some(before),
-                            "<absent>",
-                        ));
-                    }
-                    let (obs, _) = stream_hash_regular_file(target)?;
-                    check_digest(target, true, Some(before), obs)?;
-                } else if exists {
-                    return Err(external_err(target, None, "<present>"));
-                }
-                return Ok(StepApplyOutcome::no_op());
-            }
-            W::Committed => entry.after_sha256,
-            W::Prepared => trusted_prepared_after_digest(entry, entries),
-        };
-        let mut needs_conflict_copy = false;
-        if exists {
-            let (obs, _) = stream_hash_regular_file(target)?;
-            if entry.before_sha256 == Some(obs) {
-                return Ok(StepApplyOutcome::no_op());
-            }
-            let conflict_err = match (entry.intent_state, trusted_after) {
-                (_, Some(exp)) if exp == obs => None,
-                (W::Prepared, None) => Some(E::PreparedContentUnverified {
-                    task_id: entry.task_id.as_str().to_owned(),
-                    wal_seq: entry.wal_seq.as_u64(),
-                    path: target.to_path_buf(),
-                    observed: obs.to_hex(),
-                }),
-                (_, exp) => Some(external_err(target, exp, &obs.to_hex())),
-            };
-            if let Some(err) = conflict_err {
-                match conflict_mode {
-                    ConflictMode::FailClosed => return Err(err),
-                    ConflictMode::PreserveCurrentCopy => {
-                        needs_conflict_copy = true;
-                    }
+                if conflict_mode == ConflictMode::FailClosed
+                    && let Some(err) = classify_observed_conflict(
+                        entry,
+                        target,
+                        trusted_after,
+                        pre_obs,
+                    )
+                {
+                    return Err(err);
                 }
             }
-        } else if entry.before_sha256.is_none() {
-            return Ok(StepApplyOutcome::no_op());
-        } else if conflict_mode == ConflictMode::FailClosed {
-            if entry.intent_state == W::Prepared && trusted_after.is_none() {
-                return Err(E::PreparedContentUnverified {
-                    task_id: entry.task_id.as_str().to_owned(),
-                    wal_seq: entry.wal_seq.as_u64(),
-                    path: target.to_path_buf(),
-                    observed: "<absent>".to_owned(),
-                });
+            None => {
+                if conflict_mode == ConflictMode::FailClosed {
+                    return Err(absent_conflict_err(
+                        entry,
+                        target,
+                        trusted_after,
+                    ));
+                }
             }
-            return Err(external_err(target, trusted_after, "<absent>"));
         }
 
-        if let Some(before) = entry.before_sha256 {
-            self.ensure_cas_object_ready(before)?;
-        }
-        let preserved_copy = if needs_conflict_copy {
-            Some(preserve_conflict_copy(entry.wal_seq, target)?)
-        } else {
-            None
-        };
-        let mut target_mutated = false;
-        let mutate_res = if let Some(before) = entry.before_sha256 {
-            self.restore_from_cas_atomic(before, target, &mut target_mutated)
-        } else {
-            (|| -> RbRes<()> {
-                remove_readonly_file(target)?;
-                target_mutated = true;
-                #[cfg(unix)]
-                if let Some(p) =
-                    target.parent().filter(|p| !p.as_os_str().is_empty())
-                {
-                    sync_dir_if_unix(p)?;
-                }
-                Ok(())
-            })()
-        };
-        if let Err(err) = mutate_res {
-            if !target_mutated && let Some(copy) = &preserved_copy {
-                let _ = remove_readonly_file(&copy.copy_path);
+        // Phase 2: stage verified CAS bytes to a private same-dir temp file
+        // while `target` remains untouched.
+        let tmp = self.stage_cas_restore_tmp(before, target)?;
+
+        // Phase 3 & 4: atomically detach the exact live `target` into a
+        // private quarantine name, verify the quarantined inode's exact bytes,
+        // and place `tmp` with non-clobbering `hard_link`.
+        let res = (|| -> RbRes<StepApplyOutcome> {
+            validate_target_path(target)?;
+            if let Some(meta) = probe_symlink_metadata(target)?
+                && (is_unsafe_link_metadata(target, &meta) || !meta.is_file())
+            {
+                return Err(E::UnsafeTargetPath(
+                    target.to_path_buf(),
+                    "target is not a safe regular file".to_owned(),
+                ));
             }
-            return Err(err);
+            let parent = target_parent(target)?;
+            let quarantine = allocate_quarantine_path(parent)?;
+            let ctx = QuarantineRestoreCtx {
+                entry,
+                before,
+                trusted_after,
+                target,
+                conflict_mode,
+            };
+            match fs::rename(target, &quarantine) {
+                Ok(()) => {
+                    commit_restore_with_quarantine(&ctx, &tmp, &quarantine)
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    if conflict_mode == ConflictMode::FailClosed {
+                        Err(absent_conflict_err(entry, target, trusted_after))
+                    } else {
+                        commit_staged_tmp_to_absent_target(
+                            &tmp,
+                            target,
+                            trusted_after,
+                        )
+                    }
+                }
+                Err(err) => Err(E::Io(err)),
+            }
+        })();
+        if !matches!(&res, Ok(outcome) if outcome.disk_mutated) {
+            let _ = remove_readonly_file(&tmp);
         }
-        Ok(StepApplyOutcome {
-            disk_mutated: true,
-            preserved_copy,
-        })
+        res
     }
 
     fn ensure_cas_object_ready(&self, digest: Digest) -> RbRes<PathBuf> {
@@ -1603,45 +1616,56 @@ impl RollbackExecutor {
         Ok(cas_path)
     }
 
-    fn restore_from_cas_atomic(
+    fn stage_cas_restore_tmp(
         &self,
         digest: Digest,
         target: &Path,
-        target_mutated: &mut bool,
-    ) -> RbRes<()> {
+    ) -> RbRes<PathBuf> {
         let cas_path = self.ensure_cas_object_ready(digest)?;
-        let parent = target.parent().filter(|p| !p.as_os_str().is_empty());
-        let Some(parent) = parent else {
-            return Err(E::UnsafeTargetPath(target.into(), "no parent".into()));
-        };
+        let parent = target_parent(target)?;
         ensure_no_symlink_components(parent)?;
         fs::create_dir_all(parent)?;
 
-        let (seq, pid) =
-            (TMP_SEQ.fetch_add(1, Ordering::Relaxed), std::process::id());
-        let tmp = target.with_file_name(format!(".flw.rb.{pid:x}.{seq:x}.tmp"));
-        let res = (|| -> RbRes<()> {
-            let mut r = open_regular_reader(&cas_path)?;
-            let mut w = create_private_tmp_file(&tmp)?;
-            let (obs, _) = copy_stream_with_sha256(&mut r, Some(&mut w))?;
-            drop(r);
-            if obs != digest {
+        let pid = std::process::id();
+        let mut last_err = None;
+        for _ in 0..8 {
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let nonce = Uuid::now_v7().simple();
+            let tmp = target
+                .with_file_name(format!(".flw.rb.{pid:x}.{seq:x}.{nonce}.tmp"));
+            let w = match create_private_tmp_file(&tmp) {
+                Ok(w) => w,
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                    last_err = Some(err);
+                    continue;
+                }
+                Err(err) => return Err(E::Io(err)),
+            };
+            let res = (|| -> RbRes<()> {
+                let mut w = w;
+                let mut r = open_regular_reader(&cas_path)?;
+                let (obs, _) = copy_stream_with_sha256(&mut r, Some(&mut w))?;
+                drop(r);
+                if obs != digest {
+                    drop(w);
+                    return Err(E::CasIntegrityFailed(digest, obs));
+                }
+                w.sync_all()?;
                 drop(w);
-                return Err(E::CasIntegrityFailed(digest, obs));
+                Ok(())
+            })();
+            if let Err(err) = res {
+                let _ = remove_readonly_file(&tmp);
+                return Err(err);
             }
-            w.sync_all()?;
-            drop(w);
-            validate_target_path(target)?;
-            fs::rename(&tmp, target)?;
-            *target_mutated = true;
-            #[cfg(unix)]
-            sync_dir_if_unix(parent)?;
-            Ok(())
-        })();
-        if res.is_err() && !*target_mutated {
-            let _ = remove_readonly_file(&tmp);
+            return Ok(tmp);
         }
-        res
+        Err(E::Io(last_err.unwrap_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "exhausted restore temp filename retries",
+            )
+        })))
     }
 
     fn mark_failed(
@@ -1661,89 +1685,478 @@ impl RollbackExecutor {
     }
 }
 
-/// Returns a trusted post-write digest for a `Prepared` WAL entry: either the
-/// writer's explicit `after_sha256`, or the `before_sha256` of the immediate
-/// subsequent same-file entry in the same task that already had a committed/
-/// writer-verified `after_sha256` and rolled back cleanly (supporting normal
-/// retry-after-failure within one task; assumes no human edit intervened
-/// between the failed attempt and that task's own retry commit).
-fn trusted_prepared_after_digest(
-    entry: &MutationWalEntry,
-    entries: &[MutationWalEntry],
-) -> Option<Digest> {
-    if let Some(after) = entry.after_sha256 {
-        return Some(after);
-    }
-    entries
-        .iter()
-        .filter(|later| {
-            later.wal_seq > entry.wal_seq
-                && same_wal_target_path_strict(
-                    &later.target_path,
-                    &entry.target_path,
-                )
-        })
-        .min_by_key(|later| later.wal_seq)
-        .filter(|next| {
-            next.intent_state == W::RolledBack && next.after_sha256.is_some()
-        })
-        .and_then(|next| next.before_sha256)
+struct QuarantineRestoreCtx<'a> {
+    entry: &'a MutationWalEntry,
+    before: Digest,
+    trusted_after: Option<Digest>,
+    target: &'a Path,
+    conflict_mode: ConflictMode,
 }
 
-/// Strict fail-closed path equality used exclusively when *granting* trust
-/// across two WAL entries (returns `false` on any invalid/ambiguous path and
-/// never conflates literal `\` or whitespace on POSIX).
-fn same_wal_target_path_strict(a: &str, b: &str) -> bool {
-    if a.is_empty() || b.is_empty() || a.contains('\0') || b.contains('\0') {
-        return false;
+fn verify_failed_wal_step(
+    entry: &MutationWalEntry,
+    target: &Path,
+    conflict_mode: ConflictMode,
+) -> RbRes<StepApplyOutcome> {
+    if conflict_mode == ConflictMode::PreserveCurrentCopy {
+        return Ok(StepApplyOutcome::no_op());
+    }
+    let exists = probe_symlink_metadata(target)?.is_some();
+    if let Some(before) = entry.before_sha256 {
+        if !exists {
+            return Err(external_err(target, Some(before), "<absent>"));
+        }
+        let (obs, _) = stream_hash_regular_file(target)?;
+        check_digest(target, true, Some(before), obs)?;
+    } else if exists {
+        return Err(external_err(target, None, "<present>"));
+    }
+    Ok(StepApplyOutcome::no_op())
+}
+
+fn classify_observed_conflict(
+    entry: &MutationWalEntry,
+    target: &Path,
+    trusted_after: Option<Digest>,
+    obs: Digest,
+) -> Option<RollbackError> {
+    match (entry.intent_state, trusted_after) {
+        (_, Some(exp)) if exp == obs => None,
+        (W::Prepared, None) => Some(E::PreparedContentUnverified {
+            task_id: entry.task_id.as_str().to_owned(),
+            wal_seq: entry.wal_seq.as_u64(),
+            path: target.to_path_buf(),
+            observed: obs.to_hex(),
+        }),
+        (_, exp) => Some(external_err(target, exp, &obs.to_hex())),
+    }
+}
+
+fn absent_conflict_err(
+    entry: &MutationWalEntry,
+    target: &Path,
+    trusted_after: Option<Digest>,
+) -> RollbackError {
+    if entry.intent_state == W::Prepared && trusted_after.is_none() {
+        E::PreparedContentUnverified {
+            task_id: entry.task_id.as_str().to_owned(),
+            wal_seq: entry.wal_seq.as_u64(),
+            path: target.to_path_buf(),
+            observed: "<absent>".to_owned(),
+        }
+    } else {
+        external_err(target, trusted_after, "<absent>")
+    }
+}
+
+fn target_parent(target: &Path) -> RbRes<&Path> {
+    target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| {
+            E::UnsafeTargetPath(target.to_path_buf(), "no parent".to_owned())
+        })
+}
+
+#[cfg(unix)]
+fn sync_parent_dir(target: &Path) -> io::Result<()> {
+    if let Some(p) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+        sync_dir_if_unix(p)?;
+    }
+    Ok(())
+}
+
+fn allocate_quarantine_path(parent: &Path) -> RbRes<PathBuf> {
+    let pid = std::process::id();
+    for _ in 0..8 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nonce = Uuid::now_v7().simple();
+        let cand = parent.join(format!(".flw.q.{pid:x}.{seq:x}.{nonce}.tmp"));
+        if probe_symlink_metadata(&cand)?.is_none() {
+            return Ok(cand);
+        }
+    }
+    Err(E::Io(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "exhausted quarantine filename retries",
+    )))
+}
+
+fn hash_quarantined_regular_file(
+    quarantine: &Path,
+    target: &Path,
+) -> RbRes<Digest> {
+    let lmeta = fs::symlink_metadata(quarantine)?;
+    if is_unsafe_link_metadata(quarantine, &lmeta) || !lmeta.is_file() {
+        return Err(E::UnsafeTargetPath(
+            target.to_path_buf(),
+            "target is not a safe regular file".to_owned(),
+        ));
     }
     #[cfg(windows)]
+    let mut file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ (0x1) | FILE_SHARE_DELETE (0x4): deliberately omits
+        // FILE_SHARE_WRITE (0x2) so any external writer holding an active write
+        // handle triggers ERROR_SHARING_VIOLATION and fails closed.
+        const SHARE_READ_DELETE: u32 = 0x1 | 0x4;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true).share_mode(SHARE_READ_DELETE);
+        fs::open_with(quarantine, &opts)?
+    };
+    #[cfg(not(windows))]
+    let mut file = open_regular_reader(quarantine).map_err(|err| {
+        if err.kind() == io::ErrorKind::InvalidInput {
+            E::UnsafeTargetPath(target.to_path_buf(), err.to_string())
+        } else {
+            E::Io(err)
+        }
+    })?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Err(E::UnsafeTargetPath(
+            target.to_path_buf(),
+            "quarantined target is not a regular file".to_owned(),
+        ));
+    }
+    let (obs, _) = copy_stream_with_sha256(&mut file, None)?;
+    drop(file);
+    Ok(obs)
+}
+
+fn unlink_hard_link_preserving_readonly(
+    unlink_path: &Path,
+    surviving_link: &Path,
+) -> io::Result<()> {
+    #[cfg(windows)]
+    let was_readonly = fs::symlink_metadata(unlink_path).is_ok_and(|m| {
+        !is_unsafe_link_metadata(unlink_path, &m)
+            && m.is_file()
+            && m.permissions().readonly()
+    });
+    let res = remove_readonly_file(unlink_path);
+    #[cfg(windows)]
+    if was_readonly
+        && let Ok(meta) = fs::symlink_metadata(surviving_link)
+        && !is_unsafe_link_metadata(surviving_link, &meta)
+        && meta.is_file()
     {
-        if a.trim() != a || b.trim() != b {
-            return false;
-        }
-        match (normalize_lexical_abs_path(a), normalize_lexical_abs_path(b)) {
-            (Some(na), Some(nb)) => na == nb,
-            _ => false,
-        }
+        let mut perms = meta.permissions();
+        perms.set_readonly(true);
+        let _ = fs::set_permissions(surviving_link, perms);
+    }
+    #[cfg(not(windows))]
+    let _ = surviving_link;
+    res
+}
+
+fn best_effort_sync_file(path: &Path) {
+    #[cfg(windows)]
+    let file = {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true);
+        fs::open_with(path, &opts)
+    };
+    #[cfg(not(windows))]
+    let file = fs::open(path);
+    if let Ok(f) = file {
+        let _ = f.sync_all();
+    }
+}
+
+fn is_hard_link_unsupported(err: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        err.kind() == io::ErrorKind::Unsupported
+            || matches!(err.raw_os_error(), Some(1 | 50))
     }
     #[cfg(not(windows))]
     {
-        fn normalize_posix_strict(raw: &str) -> Option<String> {
-            if !raw.starts_with('/') || raw.starts_with("//") {
-                return None;
-            }
-            let mut segs = Vec::new();
-            for seg in raw.split('/') {
-                if seg.is_empty() || seg == "." {
-                    continue;
-                }
-                if seg == ".." {
-                    return None;
-                }
-                segs.push(seg);
-            }
-            let out = if segs.is_empty() {
-                "/".to_owned()
-            } else {
-                format!("/{}", segs.join("/"))
-            };
-            #[cfg(target_os = "macos")]
-            if let Some(rest) = out.strip_prefix("/private")
-                && (rest == "/var"
-                    || rest == "/tmp"
-                    || rest.starts_with("/var/")
-                    || rest.starts_with("/tmp/"))
-            {
-                return Some(rest.to_owned());
-            }
-            Some(out)
+        err.kind() == io::ErrorKind::Unsupported
+    }
+}
+
+fn restore_quarantine_strict(
+    quarantine: &Path,
+    target: &Path,
+) -> io::Result<()> {
+    match fs::hard_link(quarantine, target) {
+        Ok(()) => {
+            let _ = unlink_hard_link_preserving_readonly(quarantine, target);
+            #[cfg(unix)]
+            let _ = sync_parent_dir(target);
+            Ok(())
         }
-        match (normalize_posix_strict(a), normalize_posix_strict(b)) {
-            (Some(na), Some(nb)) => na == nb,
-            _ => false,
+        Err(err) if is_hard_link_unsupported(&err) => {
+            if matches!(probe_symlink_metadata(target), Ok(None))
+                && fs::rename(quarantine, target).is_ok()
+            {
+                #[cfg(unix)]
+                let _ = sync_parent_dir(target);
+                return Ok(());
+            }
+            Err(err)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn restore_quarantine_or_preserve(
+    wal_seq: WalSeq,
+    quarantine: &Path,
+    target: &Path,
+    observed_sha256: Digest,
+) {
+    if let Err(err) = restore_quarantine_strict(quarantine, target)
+        && err.kind() == io::ErrorKind::AlreadyExists
+    {
+        let _ = promote_quarantine_to_conflict_copy(
+            wal_seq,
+            target,
+            quarantine,
+            observed_sha256,
+        );
+    }
+}
+
+fn restore_quarantine_after_probe_err(quarantine: &Path, target: &Path) {
+    let is_regular = matches!(
+        probe_symlink_metadata(quarantine),
+        Ok(Some(m)) if !is_unsafe_link_metadata(quarantine, &m) && m.is_file()
+    );
+    if is_regular {
+        if let Err(err) = restore_quarantine_strict(quarantine, target)
+            && err.kind() == io::ErrorKind::AlreadyExists
+        {
+            let _ = link_quarantine_to_conflict_copy_path(target, quarantine);
+        }
+    } else if matches!(probe_symlink_metadata(target), Ok(None)) {
+        let _ = fs::rename(quarantine, target);
+        #[cfg(unix)]
+        let _ = sync_parent_dir(target);
+    }
+}
+
+fn commit_staged_tmp_to_absent_target(
+    tmp: &Path,
+    target: &Path,
+    trusted_after: Option<Digest>,
+) -> RbRes<StepApplyOutcome> {
+    match fs::hard_link(tmp, target) {
+        Ok(()) => {
+            let _ = remove_readonly_file(tmp);
+            #[cfg(unix)]
+            sync_parent_dir(target)?;
+            Ok(StepApplyOutcome {
+                disk_mutated: true,
+                preserved_copy: None,
+            })
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            Err(external_err(target, trusted_after, "<concurrent-write>"))
+        }
+        Err(err) => Err(E::Io(err)),
+    }
+}
+
+fn commit_restore_with_quarantine(
+    ctx: &QuarantineRestoreCtx<'_>,
+    tmp: &Path,
+    quarantine: &Path,
+) -> RbRes<StepApplyOutcome> {
+    let obs = match hash_quarantined_regular_file(quarantine, ctx.target) {
+        Ok(obs) => obs,
+        Err(err) => {
+            restore_quarantine_after_probe_err(quarantine, ctx.target);
+            return Err(err);
+        }
+    };
+    if obs == ctx.before {
+        return match restore_quarantine_strict(quarantine, ctx.target) {
+            Ok(()) => Ok(StepApplyOutcome::no_op()),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                let _ = remove_readonly_file(quarantine);
+                Err(external_err(
+                    ctx.target,
+                    ctx.trusted_after,
+                    "<concurrent-write>",
+                ))
+            }
+            Err(err) => Err(E::Io(err)),
+        };
+    }
+
+    if let Some(conflict_err) = classify_observed_conflict(
+        ctx.entry,
+        ctx.target,
+        ctx.trusted_after,
+        obs,
+    ) {
+        return match ctx.conflict_mode {
+            ConflictMode::FailClosed => {
+                restore_quarantine_or_preserve(
+                    ctx.entry.wal_seq,
+                    quarantine,
+                    ctx.target,
+                    obs,
+                );
+                Err(conflict_err)
+            }
+            ConflictMode::PreserveCurrentCopy => {
+                let copy = match promote_quarantine_to_conflict_copy(
+                    ctx.entry.wal_seq,
+                    ctx.target,
+                    quarantine,
+                    obs,
+                ) {
+                    Ok(copy) => copy,
+                    Err(err) => {
+                        let _ =
+                            restore_quarantine_strict(quarantine, ctx.target);
+                        return Err(err);
+                    }
+                };
+                match fs::hard_link(tmp, ctx.target) {
+                    Ok(()) => {
+                        let _ = remove_readonly_file(tmp);
+                        #[cfg(unix)]
+                        sync_parent_dir(ctx.target)?;
+                        Ok(StepApplyOutcome {
+                            disk_mutated: true,
+                            preserved_copy: Some(copy),
+                        })
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                        Err(external_err(
+                            ctx.target,
+                            ctx.trusted_after,
+                            "<concurrent-write>",
+                        ))
+                    }
+                    Err(err) => {
+                        let _ = restore_quarantine_strict(
+                            &copy.copy_path,
+                            ctx.target,
+                        );
+                        Err(E::Io(err))
+                    }
+                }
+            }
+        };
+    }
+
+    match fs::hard_link(tmp, ctx.target) {
+        Ok(()) => {
+            let _ = remove_readonly_file(tmp);
+            let _ = remove_readonly_file(quarantine);
+            #[cfg(unix)]
+            sync_parent_dir(ctx.target)?;
+            Ok(StepApplyOutcome {
+                disk_mutated: true,
+                preserved_copy: None,
+            })
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            let _ = remove_readonly_file(quarantine);
+            Err(external_err(
+                ctx.target,
+                ctx.trusted_after,
+                "<concurrent-write>",
+            ))
+        }
+        Err(err) => {
+            let _ = restore_quarantine_strict(quarantine, ctx.target);
+            Err(E::Io(err))
         }
     }
+}
+
+fn apply_delete_step(
+    entry: &MutationWalEntry,
+    trusted_after: Option<Digest>,
+    target: &Path,
+    conflict_mode: ConflictMode,
+) -> RbRes<StepApplyOutcome> {
+    let Some(meta) = probe_symlink_metadata(target)? else {
+        return Ok(StepApplyOutcome::no_op());
+    };
+    if is_unsafe_link_metadata(target, &meta) || !meta.is_file() {
+        return Err(E::UnsafeTargetPath(
+            target.to_path_buf(),
+            "target is not a safe regular file".to_owned(),
+        ));
+    }
+    // Phase 1 read-only pre-check: reject already-modified or unverified
+    // `FailClosed` targets without renaming `target` into a transient
+    // quarantine file (preventing crash-stranded `.flw.q.*` files from looking
+    // absent on restart).
+    if conflict_mode == ConflictMode::FailClosed {
+        let (pre_obs, _) = stream_hash_regular_file(target)?;
+        if let Some(err) =
+            classify_observed_conflict(entry, target, trusted_after, pre_obs)
+        {
+            return Err(err);
+        }
+    }
+    let parent = target_parent(target)?;
+    ensure_no_symlink_components(parent)?;
+    let quarantine = allocate_quarantine_path(parent)?;
+    match fs::rename(target, &quarantine) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(StepApplyOutcome::no_op());
+        }
+        Err(err) => return Err(E::Io(err)),
+    }
+
+    let obs = match hash_quarantined_regular_file(&quarantine, target) {
+        Ok(obs) => obs,
+        Err(err) => {
+            restore_quarantine_after_probe_err(&quarantine, target);
+            return Err(err);
+        }
+    };
+    if let Some(conflict_err) =
+        classify_observed_conflict(entry, target, trusted_after, obs)
+    {
+        return match conflict_mode {
+            ConflictMode::FailClosed => {
+                restore_quarantine_or_preserve(
+                    entry.wal_seq,
+                    &quarantine,
+                    target,
+                    obs,
+                );
+                Err(conflict_err)
+            }
+            ConflictMode::PreserveCurrentCopy => {
+                let copy = match promote_quarantine_to_conflict_copy(
+                    entry.wal_seq,
+                    target,
+                    &quarantine,
+                    obs,
+                ) {
+                    Ok(copy) => copy,
+                    Err(err) => {
+                        let _ = restore_quarantine_strict(&quarantine, target);
+                        return Err(err);
+                    }
+                };
+                Ok(StepApplyOutcome {
+                    disk_mutated: true,
+                    preserved_copy: Some(copy),
+                })
+            }
+        };
+    }
+
+    remove_readonly_file(&quarantine)?;
+    #[cfg(unix)]
+    sync_parent_dir(target)?;
+    Ok(StepApplyOutcome {
+        disk_mutated: true,
+        preserved_copy: None,
+    })
 }
 
 fn truncate_utf8_bytes(input: &str, max_bytes: usize) -> &str {
@@ -1758,17 +2171,11 @@ fn truncate_utf8_bytes(input: &str, max_bytes: usize) -> &str {
     if end == 0 { "file" } else { &input[..end] }
 }
 
-fn preserve_conflict_copy(
-    wal_seq: WalSeq,
+fn link_quarantine_to_conflict_copy_path(
     target: &Path,
-) -> RbRes<PreservedConflictCopy> {
-    validate_target_path(target)?;
-    let parent = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| {
-            E::UnsafeTargetPath(target.to_path_buf(), "no parent".to_owned())
-        })?;
+    quarantine: &Path,
+) -> RbRes<PathBuf> {
+    let parent = target_parent(target)?;
     ensure_no_symlink_components(parent)?;
     let file_name = target
         .file_name()
@@ -1789,33 +2196,15 @@ fn preserve_conflict_copy(
         let copy_name =
             format!("{truncated_stem}.flowy-conflict.{ts}.{pid:x}.{seq:x}.bak");
         let copy_path = parent.join(copy_name);
-        match create_private_tmp_file(&copy_path) {
-            Ok(mut writer) => {
-                let copy_res = (|| -> RbRes<Digest> {
-                    let mut reader = open_regular_reader(target)?;
-                    let (observed_sha256, _) = copy_stream_with_sha256(
-                        &mut reader,
-                        Some(&mut writer),
-                    )?;
-                    drop(reader);
-                    writer.sync_all()?;
-                    drop(writer);
-                    #[cfg(unix)]
-                    sync_dir_if_unix(parent)?;
-                    Ok(observed_sha256)
-                })();
-                return match copy_res {
-                    Ok(observed_sha256) => Ok(PreservedConflictCopy {
-                        wal_seq,
-                        target_path: target.to_path_buf(),
-                        copy_path,
-                        observed_sha256,
-                    }),
-                    Err(err) => {
-                        let _ = remove_readonly_file(&copy_path);
-                        Err(err)
-                    }
-                };
+        match fs::hard_link(quarantine, &copy_path) {
+            Ok(()) => {
+                best_effort_sync_file(&copy_path);
+                let _ = unlink_hard_link_preserving_readonly(
+                    quarantine, &copy_path,
+                );
+                #[cfg(unix)]
+                sync_parent_dir(target)?;
+                return Ok(copy_path);
             }
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
                 last_err = Some(err);
@@ -1829,6 +2218,21 @@ fn preserve_conflict_copy(
             "exhausted conflict copy filename retries",
         )
     })))
+}
+
+fn promote_quarantine_to_conflict_copy(
+    wal_seq: WalSeq,
+    target: &Path,
+    quarantine: &Path,
+    observed_sha256: Digest,
+) -> RbRes<PreservedConflictCopy> {
+    let copy_path = link_quarantine_to_conflict_copy_path(target, quarantine)?;
+    Ok(PreservedConflictCopy {
+        wal_seq,
+        target_path: target.to_path_buf(),
+        copy_path,
+        observed_sha256,
+    })
 }
 
 fn verify_target_unmutated_for_abort(

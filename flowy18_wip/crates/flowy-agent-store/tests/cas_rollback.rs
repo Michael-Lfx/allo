@@ -4,8 +4,8 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Barrier};
 
 use flowy_agent_store::{
     BootId, CasStore, CheckOutcome, ContentDigest,
@@ -58,21 +58,24 @@ impl ScratchWorkspace {
 
 impl Drop for ScratchWorkspace {
     fn drop(&mut self) {
-        // Clear read-only flags inside .flowy/cas so Windows temp cleanup succeeds.
+        // Clear read-only flags inside workspace root & .flowy/cas so Windows temp cleanup succeeds.
         #[cfg(windows)]
         {
             let cas_dir = self.0.join(".flowy").join("cas");
-            if let Ok(entries) = fs::read_dir(&cas_dir) {
-                for entry in entries.flatten() {
-                    if let Ok(meta) = entry.metadata() {
-                        let mut perms = meta.permissions();
-                        if perms.readonly() {
-                            #[expect(
-                                clippy::permissions_set_readonly_false,
-                                reason = "Windows test teardown clears read-only CAS files before remove_dir_all"
-                            )]
-                            perms.set_readonly(false);
-                            let _ = fs::set_permissions(entry.path(), perms);
+            for dir in [&cas_dir, &self.0] {
+                if let Ok(entries) = fs::read_dir(dir) {
+                    for entry in entries.flatten() {
+                        if let Ok(meta) = entry.metadata() {
+                            let mut perms = meta.permissions();
+                            if perms.readonly() {
+                                #[expect(
+                                    clippy::permissions_set_readonly_false,
+                                    reason = "Windows test teardown clears read-only test files before remove_dir_all"
+                                )]
+                                perms.set_readonly(false);
+                                let _ =
+                                    fs::set_permissions(entry.path(), perms);
+                            }
                         }
                     }
                 }
@@ -4125,5 +4128,411 @@ fn prepared_undo_guards_external_edits_resume_trusted_digest_and_conflict_copy()
             .expect("q zero final")
             .used_rollback_bytes,
         0
+    );
+}
+
+#[test]
+fn concurrent_external_save_during_restore_never_loses_user_bytes() {
+    // Codex Required 2 regression: real concurrent external save during 8 MiB restore
+    // (proven by write-then-read-back while `.flw.rb.*` is still alive) MUST NEVER
+    // lose user bytes in either ordinary or conflict-preserving mode!
+    for explicit in [false, true] {
+        let mut strict_overlap_verified = false;
+        for attempt in 0..5 {
+            let ws = ScratchWorkspace::new(&format!(
+                "p0-concurrent-save-{}-{attempt}",
+                if explicit { "explicit" } else { "ordinary" }
+            ));
+            let (store, cas, exec) = ws.open_stack("concurrent-save");
+            let tid = TaskId::new("task-concurrent-save").expect("tid");
+            let path = ws.path("note.txt");
+            fs::write(&path, vec![b'a'; 8 * 1024 * 1024]).expect("seed 8MiB");
+            let entry = exec
+                .record_prepared_mutation(&tid, &path, None)
+                .expect("prep");
+            fs::write(&path, b"tool bytes").expect("tool write");
+            if !explicit {
+                exec.record_prepared_written_digest(
+                    &tid,
+                    entry.wal_seq,
+                    ContentDigest::from_bytes(b"tool bytes"),
+                )
+                .expect("record trusted digest");
+            }
+            let plan = exec
+                .plan_rollback(&tid, WalSeq::ZERO)
+                .expect("plan rollback");
+            let human = b"human saved during restore";
+            let editor_path = path.clone();
+            let ready = Arc::new(Barrier::new(2));
+            let ready_bg = Arc::clone(&ready);
+            let editor = std::thread::spawn(move || {
+                let start = std::time::Instant::now();
+                ready_bg.wait();
+                while start.elapsed().as_secs() < 15 {
+                    if let Ok(entries) = flowy_core::fs::read_dir(
+                        editor_path.parent().expect("dir"),
+                    ) && let Some(tmp_path) =
+                        entries.flatten().find_map(|e| {
+                            e.file_name()
+                                .to_string_lossy()
+                                .starts_with(".flw.rb.")
+                                .then(|| e.path())
+                        })
+                    {
+                        if fs::write(&editor_path, human).is_err() {
+                            return (false, false);
+                        }
+                        let read_back = fs::read(&editor_path).ok().as_deref()
+                            == Some(human.as_slice());
+                        let tmp_still_present =
+                            flowy_core::fs::exists(&tmp_path).unwrap_or(false);
+                        return (read_back, read_back && tmp_still_present);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                (false, false)
+            });
+            ready.wait();
+            let undo = if explicit {
+                exec.execute_plan_preserving_conflicts(&plan.plan_id)
+            } else {
+                exec.execute_plan(&plan.plan_id)
+            };
+            let (wrote, strict_overlap) = editor.join().expect("join editor");
+
+            let disk_kept =
+                fs::read(&path).ok().as_deref() == Some(human.as_slice());
+            let copy_saved = undo.as_ref().is_ok_and(|report| {
+                report.preserved_copies.iter().any(|c| {
+                    fs::read(&c.copy_path).ok().as_deref()
+                        == Some(human.as_slice())
+                })
+            });
+            if wrote {
+                assert!(
+                    disk_kept || copy_saved,
+                    "[explicit={explicit} attempt={attempt}] concurrent external save lost! undo={undo:?}, disk_kept={disk_kept}, copy_saved={copy_saved}, wal={:?}, quota={:?}",
+                    store.list_mutation_wal(&tid),
+                    cas.quota_snapshot()
+                );
+            }
+            let leftover_tmps: Vec<_> =
+                flowy_core::fs::read_dir(path.parent().expect("dir"))
+                    .expect("read dir")
+                    .flatten()
+                    .filter(|e| {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        name.starts_with(".flw.rb.")
+                            || name.starts_with(".flw.q.")
+                    })
+                    .collect();
+            assert_eq!(
+                leftover_tmps.len(),
+                0,
+                "[explicit={explicit}] leftover temp/quarantine files: {leftover_tmps:?}"
+            );
+            if !strict_overlap {
+                continue;
+            }
+            if !explicit {
+                assert!(
+                    undo.is_err(),
+                    "ordinary fail-closed undo must reject strict-overlap external save"
+                );
+                assert!(
+                    disk_kept,
+                    "ordinary fail-closed rejection must keep human bytes on disk"
+                );
+                assert_eq!(
+                    store.list_mutation_wal(&tid).expect("wal")[0].intent_state,
+                    WalIntentState::Prepared
+                );
+                assert_eq!(
+                    cas.quota_snapshot().expect("q").used_rollback_bytes,
+                    8 * 1024 * 1024
+                );
+            } else if undo.is_ok() && !disk_kept {
+                assert!(
+                    copy_saved,
+                    "explicit conflict-preserving completion must capture the final human save in preserved_copies"
+                );
+                assert_eq!(
+                    fs::read(&path).expect("restored 8MiB").len(),
+                    8 * 1024 * 1024
+                );
+                assert_eq!(
+                    cas.quota_snapshot().expect("q0").used_rollback_bytes,
+                    0
+                );
+            }
+            strict_overlap_verified = true;
+            break;
+        }
+        assert!(
+            strict_overlap_verified,
+            "[explicit={explicit}] failed to observe strict Phase-2 write-then-read-back overlap across 5 attempts"
+        );
+    }
+}
+
+#[test]
+fn concurrent_external_delete_and_new_file_quarantine_preserve_user_state() {
+    // 1. Concurrent external deletion during 8 MiB restore (strict Phase-2 overlap):
+    //    - ordinary FailClosed MUST reject with <absent> and NOT resurrect the file;
+    //    - explicit PreserveCurrentCopy MUST restore cleanly with 0 conflict copies.
+    for explicit in [false, true] {
+        let mut strict_overlap_verified = false;
+        for attempt in 0..5 {
+            let ws = ScratchWorkspace::new(&format!(
+                "p0-concurrent-delete-{}-{attempt}",
+                if explicit { "explicit" } else { "ordinary" }
+            ));
+            let (store, cas, exec) = ws.open_stack("concurrent-delete");
+            let tid = TaskId::new("task-concurrent-delete").expect("tid");
+            let path = ws.path("note.txt");
+            fs::write(&path, vec![b'b'; 8 * 1024 * 1024]).expect("seed 8MiB");
+            let entry = exec
+                .record_prepared_mutation(&tid, &path, None)
+                .expect("prep");
+            fs::write(&path, b"tool bytes").expect("tool write");
+            if !explicit {
+                exec.record_prepared_written_digest(
+                    &tid,
+                    entry.wal_seq,
+                    ContentDigest::from_bytes(b"tool bytes"),
+                )
+                .expect("record trusted digest");
+            }
+            let plan = exec
+                .plan_rollback(&tid, WalSeq::ZERO)
+                .expect("plan rollback");
+            let editor_path = path.clone();
+            let ready = Arc::new(Barrier::new(2));
+            let ready_bg = Arc::clone(&ready);
+            let editor = std::thread::spawn(move || {
+                let start = std::time::Instant::now();
+                ready_bg.wait();
+                while start.elapsed().as_secs() < 15 {
+                    if let Ok(entries) = flowy_core::fs::read_dir(
+                        editor_path.parent().expect("dir"),
+                    ) && let Some(tmp_path) =
+                        entries.flatten().find_map(|e| {
+                            e.file_name()
+                                .to_string_lossy()
+                                .starts_with(".flw.rb.")
+                                .then(|| e.path())
+                        })
+                    {
+                        if flowy_core::fs::remove_file(&editor_path).is_err() {
+                            return false;
+                        }
+                        let absent = matches!(
+                            flowy_core::fs::exists(&editor_path),
+                            Ok(false)
+                        );
+                        let tmp_still_present =
+                            flowy_core::fs::exists(&tmp_path).unwrap_or(false);
+                        return absent && tmp_still_present;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                false
+            });
+            ready.wait();
+            let undo = if explicit {
+                exec.execute_plan_preserving_conflicts(&plan.plan_id)
+            } else {
+                exec.execute_plan(&plan.plan_id)
+            };
+            let strict_overlap = editor.join().expect("join editor");
+            let leftover_tmps: Vec<_> =
+                flowy_core::fs::read_dir(path.parent().expect("dir"))
+                    .expect("read dir")
+                    .flatten()
+                    .filter(|e| {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        name.starts_with(".flw.rb.")
+                            || name.starts_with(".flw.q.")
+                    })
+                    .collect();
+            assert_eq!(
+                leftover_tmps.len(),
+                0,
+                "[explicit={explicit}] leftover temp/quarantine files: {leftover_tmps:?}"
+            );
+            if !strict_overlap {
+                continue;
+            }
+            if explicit {
+                let rep =
+                    undo.expect("explicit restore after concurrent delete");
+                assert_eq!(rep.preserved_copies.len(), 0);
+                assert_eq!(
+                    fs::read(&path).expect("restored 8MiB").len(),
+                    8 * 1024 * 1024
+                );
+                assert_eq!(
+                    cas.quota_snapshot().expect("q0").used_rollback_bytes,
+                    0
+                );
+            } else {
+                let err = undo.expect_err(
+                    "ordinary fail-closed undo must reject concurrent delete",
+                );
+                assert!(
+                    matches!(
+                        err,
+                        RollbackError::TargetModifiedExternally {
+                            ref observed,
+                            ..
+                        } if observed == "<absent>"
+                    ),
+                    "expected TargetModifiedExternally(<absent>), got {err:?}"
+                );
+                assert!(
+                    !flowy_core::fs::exists(&path).expect("exists"),
+                    "ordinary fail-closed undo must not resurrect deleted file"
+                );
+                assert_eq!(
+                    store.list_mutation_wal(&tid).expect("wal")[0].intent_state,
+                    WalIntentState::Prepared
+                );
+                assert_eq!(
+                    cas.quota_snapshot().expect("q kept").used_rollback_bytes,
+                    8 * 1024 * 1024
+                );
+            }
+            strict_overlap_verified = true;
+            break;
+        }
+        assert!(
+            strict_overlap_verified,
+            "[explicit={explicit}] failed to observe strict Phase-2 delete overlap across 5 attempts"
+        );
+    }
+
+    // 2. Brand-new file deletion (`before_sha256 == None`) quarantine path:
+    //    covers read-only attribute preservation on fail-closed reject, DB reopen
+    //    resume, explicit conflict-preserving backup, and clean trusted deletion.
+    let ws = ScratchWorkspace::new("p0-delete-quarantine-ro");
+    let (store, cas, exec) = ws.open_stack("delete-quarantine");
+    let new_file = ws.path("brand_new_ro.txt");
+    let tid = TaskId::new("task-new-file-quarantine").expect("tid");
+    let entry = exec
+        .record_prepared_mutation(&tid, &new_file, None)
+        .expect("prep new");
+    fs::write(&new_file, b"tool-new").expect("tool write");
+    exec.record_prepared_written_digest(
+        &tid,
+        entry.wal_seq,
+        ContentDigest::from_bytes(b"tool-new"),
+    )
+    .expect("record trusted new digest");
+    fs::write(&new_file, b"human-new-ro").expect("human overwrite");
+    let mut perms = flowy_core::fs::symlink_metadata(&new_file)
+        .expect("meta")
+        .permissions();
+    perms.set_readonly(true);
+    flowy_core::fs::set_permissions(&new_file, perms).expect("set readonly");
+
+    let p1 = exec.plan_rollback(&tid, WalSeq::ZERO).expect("plan 1");
+    let err = exec
+        .execute_plan(&p1.plan_id)
+        .expect_err("ordinary delete must reject edited new file");
+    assert!(
+        matches!(err, RollbackError::TargetModifiedExternally { .. }),
+        "expected TargetModifiedExternally, got {err:?}"
+    );
+    assert_eq!(fs::read(&new_file).expect("kept"), b"human-new-ro");
+    assert!(
+        flowy_core::fs::symlink_metadata(&new_file)
+            .expect("meta after reject")
+            .permissions()
+            .readonly(),
+        "read-only attribute must survive quarantine restore on fail-closed reject"
+    );
+
+    // Reopen across restart: resume_incomplete_plans_report must stay fail-closed.
+    let p_reopen = exec.plan_rollback(&tid, WalSeq::ZERO).expect("plan reopen");
+    drop((exec, cas, store));
+    let (store2, cas2, exec2) = ws.open_stack("delete-quarantine-2");
+    let resume = exec2
+        .resume_incomplete_plans_report()
+        .expect("resume report");
+    assert_eq!(resume.completed.len(), 0);
+    assert_eq!(resume.failed_task_ids, vec![tid.clone()]);
+    assert_eq!(
+        exec2
+            .get_plan(&p_reopen.plan_id)
+            .expect("get plan")
+            .expect("plan")
+            .state,
+        RollbackPlanState::Failed
+    );
+    assert_eq!(
+        fs::read(&new_file).expect("kept after reopen"),
+        b"human-new-ro"
+    );
+
+    // Explicit conflict-preserving undo promotes human-new-ro to conflict copy & deletes target.
+    let p_pres = exec2.plan_rollback(&tid, WalSeq::ZERO).expect("plan pres");
+    let rep = exec2
+        .execute_plan_preserving_conflicts(&p_pres.plan_id)
+        .expect("explicit conflict-preserving delete");
+    assert_eq!(rep.preserved_copies.len(), 1);
+    assert_eq!(
+        fs::read(&rep.preserved_copies[0].copy_path).expect("copy bytes"),
+        b"human-new-ro"
+    );
+    assert!(
+        flowy_core::fs::symlink_metadata(&rep.preserved_copies[0].copy_path)
+            .expect("copy meta")
+            .permissions()
+            .readonly(),
+        "promoted conflict copy must preserve read-only attribute"
+    );
+    assert!(!flowy_core::fs::exists(&new_file).expect("target removed"));
+    assert_eq!(
+        store2.list_mutation_wal(&tid).expect("wal")[0].intent_state,
+        WalIntentState::RolledBack
+    );
+    assert_eq!(cas2.quota_snapshot().expect("q0").used_rollback_bytes, 0);
+
+    // Clean trusted new-file deletion removes target with 0 copies and 0 leftover temps.
+    let clean_file = ws.path("brand_new_clean.txt");
+    let tid_clean = TaskId::new("task-new-file-clean").expect("tid clean");
+    let e_clean = exec2
+        .record_prepared_mutation(&tid_clean, &clean_file, None)
+        .expect("prep clean");
+    fs::write(&clean_file, b"tool-clean").expect("write clean");
+    exec2
+        .record_prepared_written_digest(
+            &tid_clean,
+            e_clean.wal_seq,
+            ContentDigest::from_bytes(b"tool-clean"),
+        )
+        .expect("record clean");
+    let p_clean = exec2
+        .plan_rollback(&tid_clean, WalSeq::ZERO)
+        .expect("plan clean");
+    let rep_clean = exec2
+        .execute_plan(&p_clean.plan_id)
+        .expect("clean trusted delete");
+    assert_eq!(rep_clean.preserved_copies.len(), 0);
+    assert!(!flowy_core::fs::exists(&clean_file).expect("clean removed"));
+    let leftover_tmps: Vec<_> =
+        flowy_core::fs::read_dir(clean_file.parent().expect("dir"))
+            .expect("read dir")
+            .flatten()
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.starts_with(".flw.rb.") || name.starts_with(".flw.q.")
+            })
+            .collect();
+    assert_eq!(
+        leftover_tmps.len(),
+        0,
+        "leftover temp/quarantine files: {leftover_tmps:?}"
     );
 }

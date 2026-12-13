@@ -2350,8 +2350,8 @@ fn prepared_undo_supports_conflict_preserving_recovery_retry_and_reopen() {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    // 2. Normal retry after failed Prepared write -> ordinary undo succeeds end-to-end
-    //    via AgentHandle::undo_verified_mutation (and still rejects if user edits after retry!).
+    // 2. Writer-verified retry after failed Prepared write -> ordinary undo succeeds end-to-end
+    //    via AgentHandle::undo_verified_mutation across restart.
     let raw_retry = scratch_dir("p0-retry-after-prepared");
     let root_retry = crate::local_path::strip_verbatim_prefix(
         &std::fs::canonicalize(&raw_retry).unwrap_or(raw_retry),
@@ -2396,10 +2396,23 @@ fn prepared_undo_supports_conflict_preserving_recovery_retry_and_reopen() {
             tid_retry.as_str().to_owned(),
             ws_retry.clone(),
         );
-        // Attempt 1 fails after disk mutation -> seq 1 remains Prepared.
+        // Attempt 1 writes known bytes then fails post-write -> writer explicitly records
+        // its trusted post-write digest on seq 1.
         pre(&doc).expect("pre 1");
         std::fs::write(&doc, b"partial-1").expect("write 1");
         assert!(post(&doc, Err("sync fail")).is_err());
+        let cas_retry = flowy_agent_store::CasStore::for_workspace(
+            &ws_retry,
+            Arc::clone(&store),
+        )
+        .expect("cas retry");
+        flowy_agent_store::RollbackExecutor::new(cas_retry)
+            .record_prepared_written_digest(
+                &tid_retry,
+                flowy_agent_store::WalSeq::new(1),
+                flowy_agent_store::ContentDigest::from_bytes(b"partial-1"),
+            )
+            .expect("record writer-known post-write digest");
         // Attempt 2 retries cleanly and commits seq 2.
         pre(&doc).expect("pre 2");
         std::fs::write(&doc, b"v2-final").expect("write 2");
@@ -2407,7 +2420,7 @@ fn prepared_undo_supports_conflict_preserving_recovery_retry_and_reopen() {
         sid
     };
 
-    // Reopen across restart -> ordinary undo cleanly rolls back seq 2 -> seq 1 -> v0!
+    // Reopen across restart -> ordinary undo verifies seq 2 -> seq 1 (trusted digest) -> v0!
     let reopened = crate::AgentHandle::with_config(
         root_retry.clone(),
         crate::LlmConfig::default(),
@@ -2420,7 +2433,7 @@ fn prepared_undo_supports_conflict_preserving_recovery_retry_and_reopen() {
             &targets[0].task_id,
             targets[0].target_wal_seq,
         )
-        .expect("ordinary undo after retry must succeed");
+        .expect("ordinary undo after writer-verified retry must succeed");
     assert_eq!(report.steps_executed, 2);
     assert_eq!(report.preserved_copies.len(), 0);
     assert_eq!(std::fs::read(&doc).expect("restored v0"), b"v0");
@@ -2431,4 +2444,162 @@ fn prepared_undo_supports_conflict_preserving_recovery_retry_and_reopen() {
 
     drop((cas2, reopened));
     let _ = std::fs::remove_dir_all(&root_retry);
+
+    // 3. Codex Required 1 regression: intervening human edit between unverified seq 1 Prepared
+    //    and committed seq 2 (including Windows distinct Unicode filenames `team-İ.txt` vs
+    //    `team-i̇.txt`) MUST NEVER inherit trust from seq 2's before_sha256!
+    for (case, existing, preserve, unicode_alias) in [
+        ("existing", true, false, false),
+        ("new", false, false, false),
+        ("existing-copy", true, true, false),
+        ("new-copy", false, true, false),
+        ("unicode", true, false, true),
+        ("unicode-copy", true, true, true),
+    ] {
+        if unicode_alias && !cfg!(windows) {
+            continue;
+        }
+        let raw = scratch_dir(&format!("p0-retry-intervening-{case}"));
+        let root = crate::local_path::strip_verbatim_prefix(
+            &std::fs::canonicalize(&raw).unwrap_or(raw),
+        );
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).expect("create ws");
+        let path = ws.join(if unicode_alias {
+            "team-\u{130}.txt"
+        } else {
+            "note.txt"
+        });
+        if existing {
+            std::fs::write(&path, b"base").expect("seed base");
+        }
+        let handle = crate::AgentHandle::with_config(
+            root.clone(),
+            crate::LlmConfig::default(),
+        );
+        let sid = handle
+            .create_router_project_session(crate::AgentWorkspace {
+                project_id: format!("p-intervene-{case}"),
+                root: ws.clone(),
+            })
+            .expect("create session");
+        handle.select_session(&sid).expect("select");
+        let store = handle.work_pool().runtime_store().expect("store");
+        let tid =
+            flowy_agent_store::TaskId::new(format!("task-intervene-{case}"))
+                .expect("tid");
+        store
+            .with_short_write_tx(|tx| {
+                tx.enqueue_work(&flowy_agent_store::WorkQueueItem {
+                    task_id: tid.clone(),
+                    session_id: flowy_agent_store::SessionId::new(&sid)
+                        .expect("sid"),
+                    task_scope_id: None,
+                    status: WorkQueueStatus::Queued,
+                    priority: 0,
+                    assigned_slot: None,
+                    payload_json: "{}".to_owned(),
+                    created_at_ms: 1_000,
+                    updated_at_ms: 1_000,
+                })
+            })
+            .expect("enqueue");
+        let (pre, post) = super::mutation_guard::build_live_write_hooks(
+            Arc::clone(&store),
+            tid.as_str().to_owned(),
+            ws.clone(),
+        );
+        pre(&path).expect("pre 1");
+        std::fs::write(&path, b"tool bytes").expect("write 1");
+        assert!(post(&path, Err("reported write failure")).is_err());
+
+        // User saves new content BEFORE the agent retries!
+        std::fs::write(&path, b"new human work").expect("human save");
+
+        let retry = if unicode_alias {
+            let distinct = ws.join("team-i\u{307}.txt");
+            assert!(
+                !flowy_core::fs::exists(&distinct).expect("distinct absent")
+            );
+            std::fs::write(&distinct, b"new human work")
+                .expect("seed distinct");
+            assert_ne!(
+                flowy_core::fs::canonicalize(&path).expect("canon a"),
+                flowy_core::fs::canonicalize(&distinct).expect("canon b")
+            );
+            distinct
+        } else {
+            path.clone()
+        };
+        pre(&retry).expect("pre 2");
+        std::fs::write(&retry, b"second tool write").expect("write 2");
+        post(&retry, Ok(b"second tool write")).expect("commit 2");
+
+        let targets = handle.latest_session_undo_targets(&sid);
+        let anchor = &targets[0];
+        assert_eq!(anchor.target_wal_seq, 0);
+        let cas =
+            flowy_agent_store::CasStore::for_workspace(&ws, Arc::clone(&store))
+                .expect("cas");
+
+        if preserve {
+            let rep = handle
+                .undo_verified_mutation_preserving_conflicts(
+                    &sid,
+                    &anchor.task_id,
+                    anchor.target_wal_seq,
+                )
+                .expect("explicit conflict-preserving undo must succeed");
+            assert!(
+                rep.preserved_copies.iter().any(|c| {
+                    c.target_path == path
+                        && std::fs::read(&c.copy_path).ok().as_deref()
+                            == Some(b"new human work".as_slice())
+                }),
+                "[{case}] explicit undo must preserve readable human copy: {:?}",
+                rep.preserved_copies
+            );
+            if existing {
+                assert_eq!(std::fs::read(&path).expect("restored"), b"base");
+            } else {
+                assert!(!flowy_core::fs::exists(&path).expect("removed"));
+            }
+            assert_eq!(
+                cas.quota_snapshot().expect("q0").used_rollback_bytes,
+                0
+            );
+        } else {
+            let err = handle
+                .undo_verified_mutation(
+                    &sid,
+                    &anchor.task_id,
+                    anchor.target_wal_seq,
+                )
+                .expect_err("ordinary undo MUST stop at unverified seq 1");
+            assert!(
+                err.contains("has no verified post-write digest"),
+                "[{case}] expected PreparedContentUnverified, got: {err}"
+            );
+            assert_eq!(
+                std::fs::read(&path).expect("human bytes kept"),
+                b"new human work",
+                "[{case}] ordinary undo must preserve human work on disk"
+            );
+            let wal_after = store.list_mutation_wal(&tid).expect("wal after");
+            assert_eq!(
+                wal_after[0].intent_state,
+                flowy_agent_store::WalIntentState::Prepared,
+                "[{case}] seq 1 must remain Prepared with backup intact"
+            );
+            if existing {
+                assert_eq!(
+                    cas.quota_snapshot().expect("q kept").used_rollback_bytes,
+                    4
+                );
+            }
+        }
+
+        drop((pre, post, cas, store, handle));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
