@@ -21,6 +21,8 @@ use crate::cas_blob_io::{
 };
 use crate::cas_store::CasStore;
 use crate::ids::{ContentDigest, TaskId, VolumeFileId, WalSeq};
+#[cfg(windows)]
+use crate::local_file_io::normalize_lexical_abs_path;
 #[cfg(unix)]
 use crate::local_file_io::sync_dir_if_unix;
 use crate::local_file_io::{
@@ -102,6 +104,36 @@ pub struct RollbackPlanRecord {
     pub updated_at_ms: i64,
 }
 
+/// Non-destructive backup copy created before an explicit conflict-preserving
+/// rollback overwrites or removes an externally edited or unverified target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreservedConflictCopy {
+    pub wal_seq: WalSeq,
+    pub target_path: PathBuf,
+    pub copy_path: PathBuf,
+    pub observed_sha256: ContentDigest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConflictMode {
+    FailClosed,
+    PreserveCurrentCopy,
+}
+
+struct StepApplyOutcome {
+    disk_mutated: bool,
+    preserved_copy: Option<PreservedConflictCopy>,
+}
+
+impl StepApplyOutcome {
+    const fn no_op() -> Self {
+        Self {
+            disk_mutated: false,
+            preserved_copy: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RollbackStepOutcome {
     Stepped {
@@ -109,6 +141,7 @@ pub enum RollbackStepOutcome {
         wal_seq: WalSeq,
         target_path: PathBuf,
         disk_mutated: bool,
+        preserved_copy: Option<PreservedConflictCopy>,
     },
     AlreadyCompleted(RollbackPlanRecord),
 }
@@ -118,6 +151,7 @@ pub struct RollbackReport {
     pub plan: RollbackPlanRecord,
     pub steps_executed: usize,
     pub files_mutated: usize,
+    pub preserved_copies: Vec<PreservedConflictCopy>,
 }
 
 /// Summary of resuming incomplete rollback plans for a workspace.
@@ -155,6 +189,15 @@ pub enum RollbackError {
     TargetModifiedExternally {
         path: PathBuf,
         expected: String,
+        observed: String,
+    },
+    #[error(
+        "prepared WAL entry ({task_id}, seq {wal_seq}) for '{path}' has no verified post-write digest (observed {observed}); refusing to overwrite or delete without conflict-preserving recovery"
+    )]
+    PreparedContentUnverified {
+        task_id: String,
+        wal_seq: u64,
+        path: PathBuf,
         observed: String,
     },
     #[error("missing WAL entry for {0} seq {1}")]
@@ -324,6 +367,31 @@ impl RollbackExecutor {
         seq: WalSeq,
         after: Digest,
     ) -> RbRes<()> {
+        self.update_prepared_wal_after_digest(tid, seq, after, W::Committed)
+    }
+
+    /// Persists a writer-verified post-write `after_sha256` on a `Prepared` WAL
+    /// row without marking it `Committed`.
+    ///
+    /// Must ONLY be called by a writer holding the exact bytes it wrote when a
+    /// post-write step fails before commit; never called from abort or undo to
+    /// promote arbitrary on-disk bytes into trusted evidence.
+    pub fn record_prepared_written_digest(
+        &self,
+        tid: &TaskId,
+        seq: WalSeq,
+        after: Digest,
+    ) -> RbRes<()> {
+        self.update_prepared_wal_after_digest(tid, seq, after, W::Prepared)
+    }
+
+    fn update_prepared_wal_after_digest(
+        &self,
+        tid: &TaskId,
+        seq: WalSeq,
+        after: Digest,
+        next_state: W,
+    ) -> RbRes<()> {
         let _io_guard = self.store().lock_cas_io()?;
         let Some(entry) = self.load_wal_entry(tid, seq)? else {
             return Err(E::MutationNotPrepared(
@@ -337,9 +405,18 @@ impl RollbackExecutor {
                 seq.as_u64(),
             ));
         }
+        if next_state == W::Prepared
+            && entry.after_sha256.is_some_and(|existing| existing != after)
+        {
+            return Err(E::MutationNotPrepared(
+                tid.as_str().into(),
+                seq.as_u64(),
+            ));
+        }
         self.verify_wal_entry_owned(&entry)?;
         let (hex, seq_db) = (after.to_hex(), to_db_u64(seq.as_u64()));
-        let (done, prep) = (W::Committed.as_db_str(), W::Prepared.as_db_str());
+        let (target_state, prep) =
+            (next_state.as_db_str(), W::Prepared.as_db_str());
         let expected_before_hex = entry.before_sha256.map(|d| d.to_hex());
         let updated = self.store().with_short_write_tx(|tx| {
             let active: Option<String> = tx
@@ -359,7 +436,7 @@ impl RollbackExecutor {
             let rows = sql_exec(
                 &tx.tx,
                 SQL_WAL,
-                params![done, &hex, tid.as_str(), seq_db, prep],
+                params![target_state, &hex, tid.as_str(), seq_db, prep],
             )?;
             Ok(Ok(rows))
         })??;
@@ -579,6 +656,29 @@ impl RollbackExecutor {
     /// marks `rolled_back`, consumes the v4 pin voucher, and advances the plan
     /// cursor in Step 5 before vacating any released local CAS blob on disk.
     pub fn execute_next_step(&self, plan_id: &str) -> RbRes<O> {
+        self.execute_next_step_with_mode(plan_id, ConflictMode::FailClosed)
+    }
+
+    /// Executes one rollback step in explicit conflict-preserving recovery mode.
+    ///
+    /// When a target file has unverified `Prepared` content or an external
+    /// modification, durably saves a non-overwriting sibling backup copy before
+    /// restoring the pre-image (or removing a created file).
+    pub fn execute_next_step_preserving_conflicts(
+        &self,
+        plan_id: &str,
+    ) -> RbRes<O> {
+        self.execute_next_step_with_mode(
+            plan_id,
+            ConflictMode::PreserveCurrentCopy,
+        )
+    }
+
+    fn execute_next_step_with_mode(
+        &self,
+        plan_id: &str,
+        conflict_mode: ConflictMode,
+    ) -> RbRes<O> {
         let _io_guard = self.store().lock_cas_io()?;
         let pre_plan = self
             .get_plan(plan_id)?
@@ -639,8 +739,13 @@ impl RollbackExecutor {
             return Err(err);
         };
         let target_path = PathBuf::from(&entry.target_path);
-        let disk_mutated = match self.apply_wal_step(&entry, &target_path) {
-            Ok(m) => m,
+        let apply_outcome = match self.apply_wal_step(
+            &entry,
+            &entries,
+            &target_path,
+            conflict_mode,
+        ) {
+            Ok(outcome) => outcome,
             Err(err) => {
                 let _ = self.mark_failed(&mut plan, step_seq, &err.to_string());
                 return Err(err);
@@ -705,7 +810,9 @@ impl RollbackExecutor {
                     }
                     if let Err(err) = self.apply_wal_step(
                         tail_entry,
+                        &entries,
                         Path::new(&tail_entry.target_path),
+                        conflict_mode,
                     ) {
                         let _ = self.mark_failed(
                             &mut plan,
@@ -821,19 +928,47 @@ impl RollbackExecutor {
             plan: next_plan,
             wal_seq: entry.wal_seq,
             target_path,
-            disk_mutated,
+            disk_mutated: apply_outcome.disk_mutated,
+            preserved_copy: apply_outcome.preserved_copy,
         })
     }
 
     pub fn execute_plan(&self, plan_id: &str) -> RbRes<RollbackReport> {
+        self.execute_plan_with_mode(plan_id, ConflictMode::FailClosed)
+    }
+
+    /// Runs `plan_id` to completion in explicit conflict-preserving mode,
+    /// saving a durable sibling backup copy of any externally edited or
+    /// unverified `Prepared` file before restoring its pre-image.
+    pub fn execute_plan_preserving_conflicts(
+        &self,
+        plan_id: &str,
+    ) -> RbRes<RollbackReport> {
+        self.execute_plan_with_mode(plan_id, ConflictMode::PreserveCurrentCopy)
+    }
+
+    fn execute_plan_with_mode(
+        &self,
+        plan_id: &str,
+        conflict_mode: ConflictMode,
+    ) -> RbRes<RollbackReport> {
         let (mut steps_executed, mut files_mutated) = (0_usize, 0_usize);
+        let mut preserved_copies = Vec::new();
         loop {
-            let plan = match self.execute_next_step(plan_id)? {
+            let plan = match self
+                .execute_next_step_with_mode(plan_id, conflict_mode)?
+            {
                 O::Stepped {
-                    plan, disk_mutated, ..
+                    plan,
+                    disk_mutated,
+                    preserved_copy,
+                    ..
                 } => {
                     steps_executed += 1;
                     files_mutated += usize::from(disk_mutated);
+                    if let Some(copy) = preserved_copy {
+                        preserved_copies.push(copy);
+                    }
                     if plan.state != S::Completed {
                         continue;
                     }
@@ -845,6 +980,7 @@ impl RollbackExecutor {
                 plan,
                 steps_executed,
                 files_mutated,
+                preserved_copies,
             });
         }
     }
@@ -1350,55 +1486,111 @@ impl RollbackExecutor {
     fn apply_wal_step(
         &self,
         entry: &MutationWalEntry,
+        entries: &[MutationWalEntry],
         target: &Path,
-    ) -> RbRes<bool> {
+        conflict_mode: ConflictMode,
+    ) -> RbRes<StepApplyOutcome> {
         validate_target_path(target)?;
-        let exp = entry.after_sha256;
         let exists = probe_symlink_metadata(target)?.is_some();
-        let strict = match entry.intent_state {
-            W::RolledBack => return Ok(false),
+        let trusted_after = match entry.intent_state {
+            W::RolledBack => return Ok(StepApplyOutcome::no_op()),
             W::Failed => {
+                if conflict_mode == ConflictMode::PreserveCurrentCopy {
+                    return Ok(StepApplyOutcome::no_op());
+                }
                 if let Some(before) = entry.before_sha256 {
+                    if !exists {
+                        return Err(external_err(
+                            target,
+                            Some(before),
+                            "<absent>",
+                        ));
+                    }
                     let (obs, _) = stream_hash_regular_file(target)?;
                     check_digest(target, true, Some(before), obs)?;
                 } else if exists {
                     return Err(external_err(target, None, "<present>"));
                 }
-                return Ok(false);
+                return Ok(StepApplyOutcome::no_op());
             }
-            W::Committed => true,
-            W::Prepared => false,
+            W::Committed => entry.after_sha256,
+            W::Prepared => trusted_prepared_after_digest(entry, entries),
         };
+        let mut needs_conflict_copy = false;
         if exists {
             let (obs, _) = stream_hash_regular_file(target)?;
             if entry.before_sha256 == Some(obs) {
-                return Ok(false);
+                return Ok(StepApplyOutcome::no_op());
             }
-            check_digest(target, strict, exp, obs)?;
+            let conflict_err = match (entry.intent_state, trusted_after) {
+                (_, Some(exp)) if exp == obs => None,
+                (W::Prepared, None) => Some(E::PreparedContentUnverified {
+                    task_id: entry.task_id.as_str().to_owned(),
+                    wal_seq: entry.wal_seq.as_u64(),
+                    path: target.to_path_buf(),
+                    observed: obs.to_hex(),
+                }),
+                (_, exp) => Some(external_err(target, exp, &obs.to_hex())),
+            };
+            if let Some(err) = conflict_err {
+                match conflict_mode {
+                    ConflictMode::FailClosed => return Err(err),
+                    ConflictMode::PreserveCurrentCopy => {
+                        needs_conflict_copy = true;
+                    }
+                }
+            }
         } else if entry.before_sha256.is_none() {
-            return Ok(false);
-        } else if strict {
-            return Err(external_err(target, exp, "<absent>"));
-        }
-        if let Some(before) = entry.before_sha256 {
-            self.restore_from_cas_atomic(before, target)?;
-        } else {
-            remove_readonly_file(target)?;
-            #[cfg(unix)]
-            if let Some(p) =
-                target.parent().filter(|p| !p.as_os_str().is_empty())
-            {
-                sync_dir_if_unix(p)?;
+            return Ok(StepApplyOutcome::no_op());
+        } else if conflict_mode == ConflictMode::FailClosed {
+            if entry.intent_state == W::Prepared && trusted_after.is_none() {
+                return Err(E::PreparedContentUnverified {
+                    task_id: entry.task_id.as_str().to_owned(),
+                    wal_seq: entry.wal_seq.as_u64(),
+                    path: target.to_path_buf(),
+                    observed: "<absent>".to_owned(),
+                });
             }
+            return Err(external_err(target, trusted_after, "<absent>"));
         }
-        Ok(true)
+
+        if let Some(before) = entry.before_sha256 {
+            self.ensure_cas_object_ready(before)?;
+        }
+        let preserved_copy = if needs_conflict_copy {
+            Some(preserve_conflict_copy(entry.wal_seq, target)?)
+        } else {
+            None
+        };
+        let mut target_mutated = false;
+        let mutate_res = if let Some(before) = entry.before_sha256 {
+            self.restore_from_cas_atomic(before, target, &mut target_mutated)
+        } else {
+            (|| -> RbRes<()> {
+                remove_readonly_file(target)?;
+                target_mutated = true;
+                #[cfg(unix)]
+                if let Some(p) =
+                    target.parent().filter(|p| !p.as_os_str().is_empty())
+                {
+                    sync_dir_if_unix(p)?;
+                }
+                Ok(())
+            })()
+        };
+        if let Err(err) = mutate_res {
+            if !target_mutated && let Some(copy) = &preserved_copy {
+                let _ = remove_readonly_file(&copy.copy_path);
+            }
+            return Err(err);
+        }
+        Ok(StepApplyOutcome {
+            disk_mutated: true,
+            preserved_copy,
+        })
     }
 
-    fn restore_from_cas_atomic(
-        &self,
-        digest: Digest,
-        target: &Path,
-    ) -> RbRes<()> {
+    fn ensure_cas_object_ready(&self, digest: Digest) -> RbRes<PathBuf> {
         let cas_path = self.cas.object_path(&digest);
         let cas_ok = matches!(
             probe_symlink_metadata(&cas_path)?,
@@ -1408,6 +1600,16 @@ impl RollbackExecutor {
             return Err(E::MissingCasObject(digest));
         }
         ensure_no_symlink_components(&cas_path)?;
+        Ok(cas_path)
+    }
+
+    fn restore_from_cas_atomic(
+        &self,
+        digest: Digest,
+        target: &Path,
+        target_mutated: &mut bool,
+    ) -> RbRes<()> {
+        let cas_path = self.ensure_cas_object_ready(digest)?;
         let parent = target.parent().filter(|p| !p.as_os_str().is_empty());
         let Some(parent) = parent else {
             return Err(E::UnsafeTargetPath(target.into(), "no parent".into()));
@@ -1431,11 +1633,12 @@ impl RollbackExecutor {
             drop(w);
             validate_target_path(target)?;
             fs::rename(&tmp, target)?;
+            *target_mutated = true;
             #[cfg(unix)]
             sync_dir_if_unix(parent)?;
             Ok(())
         })();
-        if res.is_err() {
+        if res.is_err() && !*target_mutated {
             let _ = remove_readonly_file(&tmp);
         }
         res
@@ -1456,6 +1659,176 @@ impl RollbackExecutor {
             Ok(())
         })
     }
+}
+
+/// Returns a trusted post-write digest for a `Prepared` WAL entry: either the
+/// writer's explicit `after_sha256`, or the `before_sha256` of the immediate
+/// subsequent same-file entry in the same task that already had a committed/
+/// writer-verified `after_sha256` and rolled back cleanly (supporting normal
+/// retry-after-failure within one task; assumes no human edit intervened
+/// between the failed attempt and that task's own retry commit).
+fn trusted_prepared_after_digest(
+    entry: &MutationWalEntry,
+    entries: &[MutationWalEntry],
+) -> Option<Digest> {
+    if let Some(after) = entry.after_sha256 {
+        return Some(after);
+    }
+    entries
+        .iter()
+        .filter(|later| {
+            later.wal_seq > entry.wal_seq
+                && same_wal_target_path_strict(
+                    &later.target_path,
+                    &entry.target_path,
+                )
+        })
+        .min_by_key(|later| later.wal_seq)
+        .filter(|next| {
+            next.intent_state == W::RolledBack && next.after_sha256.is_some()
+        })
+        .and_then(|next| next.before_sha256)
+}
+
+/// Strict fail-closed path equality used exclusively when *granting* trust
+/// across two WAL entries (returns `false` on any invalid/ambiguous path and
+/// never conflates literal `\` or whitespace on POSIX).
+fn same_wal_target_path_strict(a: &str, b: &str) -> bool {
+    if a.is_empty() || b.is_empty() || a.contains('\0') || b.contains('\0') {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        if a.trim() != a || b.trim() != b {
+            return false;
+        }
+        match (normalize_lexical_abs_path(a), normalize_lexical_abs_path(b)) {
+            (Some(na), Some(nb)) => na == nb,
+            _ => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fn normalize_posix_strict(raw: &str) -> Option<String> {
+            if !raw.starts_with('/') || raw.starts_with("//") {
+                return None;
+            }
+            let mut segs = Vec::new();
+            for seg in raw.split('/') {
+                if seg.is_empty() || seg == "." {
+                    continue;
+                }
+                if seg == ".." {
+                    return None;
+                }
+                segs.push(seg);
+            }
+            let out = if segs.is_empty() {
+                "/".to_owned()
+            } else {
+                format!("/{}", segs.join("/"))
+            };
+            #[cfg(target_os = "macos")]
+            if let Some(rest) = out.strip_prefix("/private")
+                && (rest == "/var"
+                    || rest == "/tmp"
+                    || rest.starts_with("/var/")
+                    || rest.starts_with("/tmp/"))
+            {
+                return Some(rest.to_owned());
+            }
+            Some(out)
+        }
+        match (normalize_posix_strict(a), normalize_posix_strict(b)) {
+            (Some(na), Some(nb)) => na == nb,
+            _ => false,
+        }
+    }
+}
+
+fn truncate_utf8_bytes(input: &str, max_bytes: usize) -> &str {
+    let mut end = 0;
+    for (idx, ch) in input.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    if end == 0 { "file" } else { &input[..end] }
+}
+
+fn preserve_conflict_copy(
+    wal_seq: WalSeq,
+    target: &Path,
+) -> RbRes<PreservedConflictCopy> {
+    validate_target_path(target)?;
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| {
+            E::UnsafeTargetPath(target.to_path_buf(), "no parent".to_owned())
+        })?;
+    ensure_no_symlink_components(parent)?;
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| {
+            E::UnsafeTargetPath(
+                target.to_path_buf(),
+                "invalid file name".to_owned(),
+            )
+        })?;
+    let truncated_stem = truncate_utf8_bytes(file_name, 120);
+    let ts = current_epoch_ms().max(0);
+    let pid = std::process::id();
+    let mut last_err = None;
+    for _ in 0..8 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let copy_name =
+            format!("{truncated_stem}.flowy-conflict.{ts}.{pid:x}.{seq:x}.bak");
+        let copy_path = parent.join(copy_name);
+        match create_private_tmp_file(&copy_path) {
+            Ok(mut writer) => {
+                let copy_res = (|| -> RbRes<Digest> {
+                    let mut reader = open_regular_reader(target)?;
+                    let (observed_sha256, _) = copy_stream_with_sha256(
+                        &mut reader,
+                        Some(&mut writer),
+                    )?;
+                    drop(reader);
+                    writer.sync_all()?;
+                    drop(writer);
+                    #[cfg(unix)]
+                    sync_dir_if_unix(parent)?;
+                    Ok(observed_sha256)
+                })();
+                return match copy_res {
+                    Ok(observed_sha256) => Ok(PreservedConflictCopy {
+                        wal_seq,
+                        target_path: target.to_path_buf(),
+                        copy_path,
+                        observed_sha256,
+                    }),
+                    Err(err) => {
+                        let _ = remove_readonly_file(&copy_path);
+                        Err(err)
+                    }
+                };
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                last_err = Some(err);
+            }
+            Err(err) => return Err(E::Io(err)),
+        }
+    }
+    Err(E::Io(last_err.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "exhausted conflict copy filename retries",
+        )
+    })))
 }
 
 fn verify_target_unmutated_for_abort(

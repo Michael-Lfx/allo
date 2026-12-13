@@ -34,7 +34,8 @@ pub(super) use self::mutation_guard::{
     collect_latest_session_undo_targets,
     collect_latest_session_undo_targets_from_wals,
     collect_undo_targets_for_task, collect_undo_targets_from_wal,
-    evaluate_live_freshness, execute_verified_rollback, now_ms_i64,
+    evaluate_live_freshness, execute_verified_rollback,
+    execute_verified_rollback_preserving_conflicts, now_ms_i64,
     relative_to_workspace, reserved_flowy_write_denial,
     resolve_report_artifact_path, verify_all_office_mutations,
 };

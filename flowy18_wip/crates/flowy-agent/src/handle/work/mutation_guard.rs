@@ -347,6 +347,39 @@ pub(in crate::handle) fn execute_verified_rollback(
     task_id: &str,
     target_wal_seq: u64,
 ) -> Result<RollbackReport, String> {
+    execute_verified_rollback_inner(
+        store,
+        workspace_root,
+        task_id,
+        target_wal_seq,
+        false,
+    )
+}
+
+/// Host-only explicit conflict-preserving rollback execution invoked from
+/// `AgentHandle::undo_verified_mutation_preserving_conflicts`.
+pub(in crate::handle) fn execute_verified_rollback_preserving_conflicts(
+    store: Arc<RuntimeStore>,
+    workspace_root: &Path,
+    task_id: &str,
+    target_wal_seq: u64,
+) -> Result<RollbackReport, String> {
+    execute_verified_rollback_inner(
+        store,
+        workspace_root,
+        task_id,
+        target_wal_seq,
+        true,
+    )
+}
+
+fn execute_verified_rollback_inner(
+    store: Arc<RuntimeStore>,
+    workspace_root: &Path,
+    task_id: &str,
+    target_wal_seq: u64,
+    preserve_conflicts: bool,
+) -> Result<RollbackReport, String> {
     let tid = TaskId::new(task_id).map_err(|e| e.to_string())?;
     let cas = CasStore::for_workspace(workspace_root, store)
         .map_err(|e| e.to_string())?;
@@ -354,9 +387,15 @@ pub(in crate::handle) fn execute_verified_rollback(
     let plan = executor
         .plan_rollback(&tid, WalSeq::new(target_wal_seq))
         .map_err(|e| e.to_string())?;
-    executor
-        .execute_plan(&plan.plan_id)
-        .map_err(|e| e.to_string())
+    if preserve_conflicts {
+        executor
+            .execute_plan_preserving_conflicts(&plan.plan_id)
+            .map_err(|e| e.to_string())
+    } else {
+        executor
+            .execute_plan(&plan.plan_id)
+            .map_err(|e| e.to_string())
+    }
 }
 
 /// Evaluates live 1-byte freshness for `record` against disk bytes and WAL,

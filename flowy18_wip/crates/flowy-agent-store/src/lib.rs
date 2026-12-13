@@ -31,8 +31,9 @@ pub use local_file_io::{
     lexical_path_is_under_root, normalize_lexical_abs_path, wal_paths_match,
 };
 pub use rollback_executor::{
-    RollbackError, RollbackExecutor, RollbackPlanRecord, RollbackPlanState,
-    RollbackReport, RollbackResumeReport, RollbackStepOutcome,
+    PreservedConflictCopy, RollbackError, RollbackExecutor, RollbackPlanRecord,
+    RollbackPlanState, RollbackReport, RollbackResumeReport,
+    RollbackStepOutcome,
 };
 pub use schema::{
     CURRENT_SCHEMA_VERSION, DEFAULT_TOTAL_QUOTA_BYTES,

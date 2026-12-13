@@ -2079,3 +2079,356 @@ fn boot_recovery_isolates_damaged_owned_in_progress_plan_and_stales_rolled_back_
     drop(reopened);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn prepared_undo_preserves_external_changes_and_deletion() {
+    // Covers Codex P0 scenarios: committed + prepared-existing + prepared-new + prepared-existing-deleted.
+    for (case, existing, committed, delete_external) in [
+        ("committed", true, true, false),
+        ("prepared-existing", true, false, false),
+        ("prepared-new", false, false, false),
+        ("prepared-existing-deleted", true, false, true),
+    ] {
+        let raw = scratch_dir(&format!("p0-prepared-ext-{case}"));
+        let root = crate::local_path::strip_verbatim_prefix(
+            &std::fs::canonicalize(&raw).unwrap_or(raw),
+        );
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).expect("create ws");
+        let path = ws.join("note.txt");
+        if existing {
+            std::fs::write(&path, b"base").expect("seed base");
+        }
+
+        let handle = crate::AgentHandle::with_config(
+            root.clone(),
+            crate::LlmConfig::default(),
+        );
+        let sid = handle
+            .create_router_project_session(crate::AgentWorkspace {
+                project_id: format!("p-ext-{case}"),
+                root: ws.clone(),
+            })
+            .expect("create project session");
+        handle.select_session(&sid).expect("select session");
+
+        let store = handle
+            .work_pool()
+            .runtime_store()
+            .expect("open runtime store");
+        let tid = flowy_agent_store::TaskId::new(format!("task-ext-{case}"))
+            .expect("tid");
+        store
+            .with_short_write_tx(|tx| {
+                tx.enqueue_work(&flowy_agent_store::WorkQueueItem {
+                    task_id: tid.clone(),
+                    session_id: flowy_agent_store::SessionId::new(&sid)
+                        .expect("sid"),
+                    task_scope_id: None,
+                    status: WorkQueueStatus::Queued,
+                    priority: 0,
+                    assigned_slot: None,
+                    payload_json: "{}".to_owned(),
+                    created_at_ms: 1_000,
+                    updated_at_ms: 1_000,
+                })
+            })
+            .expect("enqueue work");
+
+        let (pre, post) = super::mutation_guard::build_live_write_hooks(
+            Arc::clone(&store),
+            tid.as_str().to_owned(),
+            ws.clone(),
+        );
+        pre(&path).expect("pre write");
+        std::fs::write(&path, b"tool bytes").expect("tool write");
+        if committed {
+            post(&path, Ok(b"tool bytes")).expect("commit write");
+        } else {
+            assert!(
+                post(&path, Err("reported write failure")).is_err(),
+                "[{case}] abort after disk change must fail closed"
+            );
+        }
+
+        if delete_external {
+            std::fs::remove_file(&path).expect("user deletes file");
+        } else {
+            std::fs::write(&path, b"new human work").expect("user edits file");
+        }
+
+        let cas =
+            flowy_agent_store::CasStore::for_workspace(&ws, Arc::clone(&store))
+                .expect("cas");
+        let quota_before = cas
+            .quota_snapshot()
+            .expect("quota before")
+            .used_rollback_bytes;
+        let expected_before_digest = existing
+            .then(|| flowy_agent_store::ContentDigest::from_bytes(b"base"));
+
+        let targets = handle.latest_session_undo_targets(&sid);
+        assert_eq!(targets.len(), 1, "[{case}] expected 1 undo anchor");
+        let anchor = &targets[0];
+
+        for attempt in 1..=2 {
+            let undo_res = handle.undo_verified_mutation(
+                &sid,
+                &anchor.task_id,
+                anchor.target_wal_seq,
+            );
+            assert!(
+                undo_res.is_err(),
+                "[{case} attempt {attempt}] ordinary undo must reject external edit/deletion, got {undo_res:?}"
+            );
+            if delete_external {
+                assert!(
+                    !flowy_core::fs::exists(&path).expect("exists check"),
+                    "[{case} attempt {attempt}] ordinary undo must NOT resurrect user-deleted file"
+                );
+            } else {
+                assert_eq!(
+                    std::fs::read_to_string(&path).ok().as_deref(),
+                    Some("new human work"),
+                    "[{case} attempt {attempt}] ordinary undo must preserve user content"
+                );
+            }
+            let expected_state = if committed {
+                flowy_agent_store::WalIntentState::Committed
+            } else {
+                flowy_agent_store::WalIntentState::Prepared
+            };
+            let wal = store.list_mutation_wal(&tid).expect("list wal");
+            assert_eq!(
+                wal[0].intent_state, expected_state,
+                "[{case} attempt {attempt}] WAL state must remain {expected_state:?}"
+            );
+            assert_eq!(
+                cas.quota_snapshot()
+                    .expect("quota after")
+                    .used_rollback_bytes,
+                quota_before,
+                "[{case} attempt {attempt}] rollback quota must remain intact"
+            );
+            if let Some(before_digest) = expected_before_digest {
+                cas.verify_object(&before_digest).expect("backup preserved");
+            }
+        }
+
+        drop((pre, post, cas, store, handle));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn prepared_undo_supports_conflict_preserving_recovery_retry_and_reopen() {
+    // 1. Explicit conflict-preserving recovery via AgentHandle preserves user edits
+    //    for both prepared-existing and prepared-new, restores deleted existing file,
+    //    and frees rollback quota cleanly to 0 B.
+    for (case, existing, delete_external) in [
+        ("prepared-existing", true, false),
+        ("prepared-new", false, false),
+        ("prepared-existing-deleted", true, true),
+    ] {
+        let raw = scratch_dir(&format!("p0-preserve-{case}"));
+        let root = crate::local_path::strip_verbatim_prefix(
+            &std::fs::canonicalize(&raw).unwrap_or(raw),
+        );
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).expect("create ws");
+        let path = ws.join("note.txt");
+        if existing {
+            std::fs::write(&path, b"base").expect("seed base");
+        }
+
+        let handle = crate::AgentHandle::with_config(
+            root.clone(),
+            crate::LlmConfig::default(),
+        );
+        let sid = handle
+            .create_router_project_session(crate::AgentWorkspace {
+                project_id: format!("p-pres-{case}"),
+                root: ws.clone(),
+            })
+            .expect("create session");
+        handle.select_session(&sid).expect("select");
+        let store = handle
+            .work_pool()
+            .runtime_store()
+            .expect("open runtime store");
+        let tid = flowy_agent_store::TaskId::new(format!("task-pres-{case}"))
+            .expect("tid");
+        store
+            .with_short_write_tx(|tx| {
+                tx.enqueue_work(&flowy_agent_store::WorkQueueItem {
+                    task_id: tid.clone(),
+                    session_id: flowy_agent_store::SessionId::new(&sid)
+                        .expect("sid"),
+                    task_scope_id: None,
+                    status: WorkQueueStatus::Queued,
+                    priority: 0,
+                    assigned_slot: None,
+                    payload_json: "{}".to_owned(),
+                    created_at_ms: 1_000,
+                    updated_at_ms: 1_000,
+                })
+            })
+            .expect("enqueue");
+
+        let (pre, post) = super::mutation_guard::build_live_write_hooks(
+            Arc::clone(&store),
+            tid.as_str().to_owned(),
+            ws.clone(),
+        );
+        pre(&path).expect("pre");
+        std::fs::write(&path, b"tool bytes").expect("tool write");
+        assert!(post(&path, Err("write error")).is_err());
+
+        if delete_external {
+            std::fs::remove_file(&path).expect("user deletes");
+        } else {
+            std::fs::write(&path, b"new human work").expect("user edits");
+        }
+
+        // First ordinary undo rejects without touching disk.
+        let targets = handle.latest_session_undo_targets(&sid);
+        assert_eq!(targets.len(), 1);
+        assert!(
+            handle
+                .undo_verified_mutation(
+                    &sid,
+                    &targets[0].task_id,
+                    targets[0].target_wal_seq,
+                )
+                .is_err(),
+            "[{case}] ordinary undo must fail closed"
+        );
+
+        // Explicit conflict-preserving recovery saves current copy (when present),
+        // restores pre-image (or removes new file), and frees rollback quota to 0 B.
+        let report = handle
+            .undo_verified_mutation_preserving_conflicts(
+                &sid,
+                &targets[0].task_id,
+                targets[0].target_wal_seq,
+            )
+            .expect("conflict-preserving undo must succeed");
+        assert_eq!(
+            report.plan.state,
+            flowy_agent_store::RollbackPlanState::Completed
+        );
+        if delete_external {
+            assert_eq!(
+                report.preserved_copies.len(),
+                0,
+                "[{case}] deleted file has no disk bytes to copy"
+            );
+            assert_eq!(std::fs::read(&path).expect("restored base"), b"base");
+        } else {
+            assert_eq!(report.preserved_copies.len(), 1);
+            assert_eq!(
+                std::fs::read(&report.preserved_copies[0].copy_path)
+                    .expect("read preserved copy"),
+                b"new human work"
+            );
+            if existing {
+                assert_eq!(std::fs::read(&path).expect("restored"), b"base");
+            } else {
+                assert!(!flowy_core::fs::exists(&path).expect("removed"));
+            }
+        }
+        let cas =
+            flowy_agent_store::CasStore::for_workspace(&ws, Arc::clone(&store))
+                .expect("cas");
+        assert_eq!(
+            cas.quota_snapshot().expect("q0").used_rollback_bytes,
+            0,
+            "[{case}] quota must settle to 0 B"
+        );
+
+        drop((pre, post, cas, store, handle));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // 2. Normal retry after failed Prepared write -> ordinary undo succeeds end-to-end
+    //    via AgentHandle::undo_verified_mutation (and still rejects if user edits after retry!).
+    let raw_retry = scratch_dir("p0-retry-after-prepared");
+    let root_retry = crate::local_path::strip_verbatim_prefix(
+        &std::fs::canonicalize(&raw_retry).unwrap_or(raw_retry),
+    );
+    let ws_retry = root_retry.join("ws");
+    std::fs::create_dir_all(&ws_retry).expect("create ws");
+    let doc = ws_retry.join("retry.txt");
+    std::fs::write(&doc, b"v0").expect("seed v0");
+    let tid_retry = flowy_agent_store::TaskId::new("task-retry-ok").expect("t");
+
+    let sid_retry = {
+        let handle = crate::AgentHandle::with_config(
+            root_retry.clone(),
+            crate::LlmConfig::default(),
+        );
+        let sid = handle
+            .create_router_project_session(crate::AgentWorkspace {
+                project_id: "p-retry".into(),
+                root: ws_retry.clone(),
+            })
+            .expect("create session");
+        handle.select_session(&sid).expect("select");
+        let store = handle.work_pool().runtime_store().expect("store");
+        store
+            .with_short_write_tx(|tx| {
+                tx.enqueue_work(&flowy_agent_store::WorkQueueItem {
+                    task_id: tid_retry.clone(),
+                    session_id: flowy_agent_store::SessionId::new(&sid)
+                        .expect("sid"),
+                    task_scope_id: None,
+                    status: WorkQueueStatus::Queued,
+                    priority: 0,
+                    assigned_slot: None,
+                    payload_json: "{}".to_owned(),
+                    created_at_ms: 1_000,
+                    updated_at_ms: 1_000,
+                })
+            })
+            .expect("enqueue");
+        let (pre, post) = super::mutation_guard::build_live_write_hooks(
+            Arc::clone(&store),
+            tid_retry.as_str().to_owned(),
+            ws_retry.clone(),
+        );
+        // Attempt 1 fails after disk mutation -> seq 1 remains Prepared.
+        pre(&doc).expect("pre 1");
+        std::fs::write(&doc, b"partial-1").expect("write 1");
+        assert!(post(&doc, Err("sync fail")).is_err());
+        // Attempt 2 retries cleanly and commits seq 2.
+        pre(&doc).expect("pre 2");
+        std::fs::write(&doc, b"v2-final").expect("write 2");
+        post(&doc, Ok(b"v2-final")).expect("commit 2");
+        sid
+    };
+
+    // Reopen across restart -> ordinary undo cleanly rolls back seq 2 -> seq 1 -> v0!
+    let reopened = crate::AgentHandle::with_config(
+        root_retry.clone(),
+        crate::LlmConfig::default(),
+    );
+    let targets = reopened.latest_session_undo_targets(&sid_retry);
+    assert_eq!(targets.len(), 1);
+    let report = reopened
+        .undo_verified_mutation(
+            &sid_retry,
+            &targets[0].task_id,
+            targets[0].target_wal_seq,
+        )
+        .expect("ordinary undo after retry must succeed");
+    assert_eq!(report.steps_executed, 2);
+    assert_eq!(report.preserved_copies.len(), 0);
+    assert_eq!(std::fs::read(&doc).expect("restored v0"), b"v0");
+    let store2 = reopened.work_pool().runtime_store().expect("store2");
+    let cas2 = flowy_agent_store::CasStore::for_workspace(&ws_retry, store2)
+        .expect("cas2");
+    assert_eq!(cas2.quota_snapshot().expect("q0").used_rollback_bytes, 0);
+
+    drop((cas2, reopened));
+    let _ = std::fs::remove_dir_all(&root_retry);
+}

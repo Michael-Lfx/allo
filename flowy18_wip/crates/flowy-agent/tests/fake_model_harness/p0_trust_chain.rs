@@ -739,8 +739,33 @@ fn p0_scenario_3_cas_backup_and_crash_resumable_rollback() {
         let plan = exec
             .plan_rollback(&task_a, WalSeq::ZERO)
             .expect("plan crash rollback");
-        let report = exec.execute_plan(&plan.plan_id).expect("exec rollback");
+        let ordinary_err = exec.execute_plan(&plan.plan_id).expect_err(
+            "unverified post-crash Prepared must fail closed on ordinary undo",
+        );
+        assert!(
+            matches!(
+                ordinary_err,
+                flowy_agent_store::RollbackError::PreparedContentUnverified { .. }
+            ),
+            "expected PreparedContentUnverified, got {ordinary_err:?}"
+        );
+        assert_eq!(
+            fs::read(&ledger).expect("unverified crash bytes preserved"),
+            b"ledger-v3-uncommitted-crash"
+        );
+        let recovery_plan = exec
+            .plan_rollback(&task_a, WalSeq::ZERO)
+            .expect("plan conflict-preserving crash rollback");
+        let report = exec
+            .execute_plan_preserving_conflicts(&recovery_plan.plan_id)
+            .expect("exec conflict-preserving rollback");
         assert_eq!(report.plan.state, RollbackPlanState::Completed);
+        assert_eq!(report.preserved_copies.len(), 1);
+        assert_eq!(
+            fs::read(&report.preserved_copies[0].copy_path)
+                .expect("read preserved crash copy"),
+            b"ledger-v3-uncommitted-crash"
+        );
         assert_eq!(fs::read(&ledger).expect("read restored"), v0);
 
         // Also prove 5 full committed edits on the same file roll back cleanly to v0.

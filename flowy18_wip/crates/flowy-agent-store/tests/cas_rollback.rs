@@ -304,13 +304,48 @@ fn five_edits_and_crash_at_third_prepared_intent_rollback_with_zero_false_positi
         // Killed before commit_mutation!
     }
     {
-        let (_, _, exec) = ws.open_stack("boot-c2");
+        let (store, cas, exec) = ws.open_stack("boot-c2");
         let plan = exec
             .plan_rollback(&post_rename_task, WalSeq::ZERO)
             .expect("plan");
-        let report = exec.execute_plan(&plan.plan_id).expect("rollback");
+        // Ordinary undo MUST fail closed when post-rename crash left no verified after_sha256.
+        let ordinary_err = exec.execute_plan(&plan.plan_id).expect_err(
+            "unverified post-rename Prepared must fail closed on ordinary undo",
+        );
+        assert!(
+            matches!(
+                ordinary_err,
+                RollbackError::PreparedContentUnverified { .. }
+            ),
+            "expected PreparedContentUnverified, got {ordinary_err:?}"
+        );
+        assert_eq!(
+            fs::read(&post_file).expect("unverified bytes preserved"),
+            b"edit-3-uncommitted"
+        );
+        assert_eq!(
+            store.list_mutation_wal(&post_rename_task).expect("wal")[2]
+                .intent_state,
+            WalIntentState::Prepared
+        );
+
+        // Explicit conflict-preserving recovery saves current bytes to a sibling copy,
+        // restores original pre-image, and frees rollback quota cleanly to 0 B.
+        let recovery_plan = exec
+            .plan_rollback(&post_rename_task, WalSeq::ZERO)
+            .expect("plan recovery");
+        let report = exec
+            .execute_plan_preserving_conflicts(&recovery_plan.plan_id)
+            .expect("conflict-preserving rollback");
         assert_eq!(report.plan.state, RollbackPlanState::Completed);
+        assert_eq!(report.preserved_copies.len(), 1);
+        assert_eq!(
+            fs::read(&report.preserved_copies[0].copy_path)
+                .expect("read preserved conflict copy"),
+            b"edit-3-uncommitted"
+        );
         assert_eq!(fs::read(&post_file).expect("restored"), b"orig");
+        assert_eq!(cas.quota_snapshot().expect("quota").used_rollback_bytes, 0);
     }
 }
 
@@ -2316,13 +2351,43 @@ fn abort_after_disk_replacement_must_reject_and_preserve_backup_for_undo() {
     assert_eq!(cas.quota_snapshot().expect("quota").used_rollback_bytes, 6);
     cas.verify_object(&digest).expect("backup preserved");
 
-    // Explicit rollback still restores original bytes and releases the pin to 0 B.
+    // Ordinary rollback fails closed when Prepared has no trusted after_sha256,
+    // preserving disk bytes, WAL, voucher, backup, and rollback quota.
+    let ordinary_plan = executor
+        .plan_rollback(&task, WalSeq::ZERO)
+        .expect("plan ordinary rollback");
+    let ordinary_err = executor
+        .execute_plan(&ordinary_plan.plan_id)
+        .expect_err("unverified Prepared must fail closed on ordinary undo");
+    assert!(
+        matches!(
+            ordinary_err,
+            RollbackError::PreparedContentUnverified { .. }
+        ),
+        "expected PreparedContentUnverified, got {ordinary_err:?}"
+    );
+    assert_eq!(fs::read(&path).expect("bytes untouched"), b"changed");
+    assert_eq!(
+        st.list_mutation_wal(&task).expect("wal")[0].intent_state,
+        WalIntentState::Prepared
+    );
+    assert_eq!(count_wal_vouchers(&conn, Some(task.as_str())), 1);
+    assert_eq!(cas.quota_snapshot().expect("quota").used_rollback_bytes, 6);
+
+    // Explicit conflict-preserving recovery saves current bytes to a sibling copy,
+    // restores original bytes, and releases the pin to 0 B.
     let plan = executor
         .plan_rollback(&task, WalSeq::ZERO)
         .expect("plan rollback");
-    executor
-        .execute_plan(&plan.plan_id)
-        .expect("execute rollback");
+    let report = executor
+        .execute_plan_preserving_conflicts(&plan.plan_id)
+        .expect("execute conflict-preserving rollback");
+    assert_eq!(report.preserved_copies.len(), 1);
+    assert_eq!(
+        fs::read(&report.preserved_copies[0].copy_path)
+            .expect("preserved copy bytes"),
+        b"changed"
+    );
     assert_eq!(fs::read(&path).expect("restored"), b"before");
     assert_eq!(count_wal_vouchers(&conn, None), 0);
     assert!(cas.get_object(&digest).expect("obj gone").is_none());
@@ -2715,12 +2780,32 @@ fn ownership_edge_cases_nested_flowy_aliases_nonstandard_open_and_wrong_root_cal
             .is_err(),
         "abort must reject when new file already appeared on disk"
     );
+    let p_new_ord = exec_parent
+        .plan_rollback(&t_new, WalSeq::ZERO)
+        .expect("plan new ordinary");
+    assert!(
+        matches!(
+            exec_parent.execute_plan(&p_new_ord.plan_id),
+            Err(RollbackError::PreparedContentUnverified { .. })
+        ),
+        "ordinary undo must refuse deleting unverified new-file Prepared entry"
+    );
+    assert_eq!(
+        fs::read(&created_doc).expect("created file preserved"),
+        b"created-before-sync-err"
+    );
     let p_new = exec_parent
         .plan_rollback(&t_new, WalSeq::ZERO)
-        .expect("plan new");
-    exec_parent
-        .execute_plan(&p_new.plan_id)
-        .expect("undo deletes created file");
+        .expect("plan new conflict-preserving");
+    let rep_new = exec_parent
+        .execute_plan_preserving_conflicts(&p_new.plan_id)
+        .expect("conflict-preserving undo backs up and deletes created file");
+    assert_eq!(rep_new.preserved_copies.len(), 1);
+    assert_eq!(
+        fs::read(&rep_new.preserved_copies[0].copy_path)
+            .expect("read preserved new-file copy"),
+        b"created-before-sync-err"
+    );
     assert!(!flowy_core::fs::exists(&created_doc).expect("removed"));
 
     // 6. Non-standard `CasStore::open(custom_cas_dir)` owns its OWN vouchered plans, NOT unknown plans.
@@ -3073,6 +3158,12 @@ fn l2_hardening_missing_wal_wrong_root_commit_race_and_nonstandard_open_lifecycl
             .record_prepared_mutation(&task, &doc, None)
             .expect("prep");
         atomic_write_durable(&doc, b"new-h1").expect("write h1");
+        exec.record_prepared_written_digest(
+            &task,
+            wal.wal_seq,
+            ContentDigest::from_bytes(b"new-h1"),
+        )
+        .expect("record trusted post-write digest");
         let plan = exec.plan_rollback(&task, WalSeq::ZERO).expect("plan");
         drop((cas, exec));
 
@@ -3722,4 +3813,317 @@ fn interrogate_regressions_prepare_gate_nonstandard_hijack_and_damaged_resume()
             RollbackPlanState::Planned
         );
     }
+}
+
+#[test]
+fn prepared_undo_guards_external_edits_resume_trusted_digest_and_conflict_copy()
+{
+    let ws = ScratchWorkspace::new("p0-prepared-store-guards");
+    let (store, cas, exec) = ws.open_stack("p0-store-1");
+
+    // 1. Trusted writer-recorded post-write digest (`record_prepared_written_digest`):
+    //    - Matches disk -> ordinary undo succeeds with 0 conflict copies & 0 B quota.
+    let trusted_ok_file = ws.path("trusted_ok.txt");
+    fs::write(&trusted_ok_file, b"orig-ok").expect("seed trusted_ok");
+    let t_ok = TaskId::new("task-trusted-ok").expect("t_ok");
+    let w_ok = exec
+        .record_prepared_mutation(&t_ok, &trusted_ok_file, None)
+        .expect("prep trusted_ok");
+    atomic_write_durable(&trusted_ok_file, b"writer-known-bytes")
+        .expect("write trusted_ok");
+    exec.record_prepared_written_digest(
+        &t_ok,
+        w_ok.wal_seq,
+        ContentDigest::from_bytes(b"writer-known-bytes"),
+    )
+    .expect("record trusted post-write digest");
+    let p_ok = exec
+        .plan_rollback(&t_ok, WalSeq::ZERO)
+        .expect("plan trusted_ok");
+    let r_ok = exec.execute_plan(&p_ok.plan_id).expect("exec trusted_ok");
+    assert_eq!(r_ok.plan.state, RollbackPlanState::Completed);
+    assert_eq!(r_ok.preserved_copies.len(), 0);
+    assert_eq!(fs::read(&trusted_ok_file).expect("restored ok"), b"orig-ok");
+    assert_eq!(cas.quota_snapshot().expect("q ok").used_rollback_bytes, 0);
+
+    // 2. Trusted digest recorded, THEN user edits file afterwards -> ordinary undo
+    //    rejects with TargetModifiedExternally and preserves user bytes + backup + quota.
+    let trusted_drift_file = ws.path("trusted_drift.txt");
+    fs::write(&trusted_drift_file, b"orig-drift").expect("seed drift");
+    let t_drift = TaskId::new("task-trusted-drift").expect("t_drift");
+    let w_drift = exec
+        .record_prepared_mutation(&t_drift, &trusted_drift_file, None)
+        .expect("prep drift");
+    atomic_write_durable(&trusted_drift_file, b"writer-known")
+        .expect("write drift");
+    exec.record_prepared_written_digest(
+        &t_drift,
+        w_drift.wal_seq,
+        ContentDigest::from_bytes(b"writer-known"),
+    )
+    .expect("record trusted drift digest");
+    fs::write(&trusted_drift_file, b"later-human-edit")
+        .expect("human edit after write");
+    let p_drift = exec
+        .plan_rollback(&t_drift, WalSeq::ZERO)
+        .expect("plan drift");
+    let err_drift = exec
+        .execute_plan(&p_drift.plan_id)
+        .expect_err("external edit after trusted digest must reject");
+    assert!(
+        matches!(err_drift, RollbackError::TargetModifiedExternally { .. }),
+        "expected TargetModifiedExternally, got {err_drift:?}"
+    );
+    assert_eq!(
+        fs::read(&trusted_drift_file).expect("human edit kept"),
+        b"later-human-edit"
+    );
+    assert_eq!(
+        store.list_mutation_wal(&t_drift).expect("wal")[0].intent_state,
+        WalIntentState::Prepared
+    );
+    assert_eq!(
+        cas.quota_snapshot().expect("q drift").used_rollback_bytes,
+        10
+    );
+
+    // 3. Reopen + `resume_incomplete_plans_report` MUST ALSO fail closed on an
+    //    unverified Prepared entry without mutating disk or losing the backup.
+    let resume_file = ws.path("resume_unverified.txt");
+    fs::write(&resume_file, b"resume-base").expect("seed resume");
+    let t_res = TaskId::new("task-resume-unverified").expect("t_res");
+    let _w_res = exec
+        .record_prepared_mutation(&t_res, &resume_file, None)
+        .expect("prep resume");
+    fs::write(&resume_file, b"human-before-resume").expect("edit resume");
+    let p_res = exec
+        .plan_rollback(&t_res, WalSeq::ZERO)
+        .expect("plan resume");
+    drop((exec, cas, store));
+
+    let (store2, cas2, exec2) = ws.open_stack("p0-store-2");
+    let resume_report = exec2
+        .resume_incomplete_plans_report()
+        .expect("resume incomplete plans");
+    assert_eq!(resume_report.completed.len(), 0);
+    assert_eq!(resume_report.failed_task_ids, vec![t_res.clone()]);
+    assert_eq!(
+        exec2
+            .get_plan(&p_res.plan_id)
+            .expect("get plan")
+            .expect("plan exists")
+            .state,
+        RollbackPlanState::Failed
+    );
+    assert_eq!(
+        fs::read(&resume_file).expect("resume file preserved"),
+        b"human-before-resume"
+    );
+    assert_eq!(
+        store2.list_mutation_wal(&t_res).expect("wal")[0].intent_state,
+        WalIntentState::Prepared
+    );
+
+    // 4. Idempotent unmutated new-file Prepared entry (file still absent) succeeds on ordinary undo.
+    let absent_new = ws.path("never_created.txt");
+    let t_abs = TaskId::new("task-absent-new").expect("t_abs");
+    let _w_abs = exec2
+        .record_prepared_mutation(&t_abs, &absent_new, None)
+        .expect("prep absent new");
+    let p_abs = exec2
+        .plan_rollback(&t_abs, WalSeq::ZERO)
+        .expect("plan absent");
+    let r_abs = exec2
+        .execute_plan(&p_abs.plan_id)
+        .expect("idempotent absent");
+    assert_eq!(r_abs.plan.state, RollbackPlanState::Completed);
+    assert_eq!(r_abs.files_mutated, 0);
+    assert_eq!(r_abs.preserved_copies.len(), 0);
+
+    // Clean up both conflict-preserved tasks via explicit conflict-preserving recovery -> 0 B quota.
+    for (tid, path, expected_copy, expected_restored) in [
+        (
+            &t_drift,
+            &trusted_drift_file,
+            b"later-human-edit".as_slice(),
+            b"orig-drift".as_slice(),
+        ),
+        (
+            &t_res,
+            &resume_file,
+            b"human-before-resume".as_slice(),
+            b"resume-base".as_slice(),
+        ),
+    ] {
+        let p = exec2
+            .plan_rollback(tid, WalSeq::ZERO)
+            .expect("plan preserve");
+        let rep = exec2
+            .execute_plan_preserving_conflicts(&p.plan_id)
+            .expect("preserve and restore");
+        assert_eq!(rep.preserved_copies.len(), 1);
+        assert_eq!(
+            fs::read(&rep.preserved_copies[0].copy_path).expect("copy bytes"),
+            expected_copy
+        );
+        assert_eq!(fs::read(path).expect("restored bytes"), expected_restored);
+    }
+    assert_eq!(
+        cas2.quota_snapshot().expect("q zero").used_rollback_bytes,
+        0
+    );
+
+    // 5. L2 Attack A (aborted later retry W::Failed) & Attack B (unverified partial
+    //    conflict-preserving undo): neither may grant trust to seq=1 Prepared on ordinary undo!
+    let atk_a_file = ws.path("attack_a.txt");
+    fs::write(&atk_a_file, b"orig-a").expect("seed a");
+    let t_atk_a = TaskId::new("task-l2-attack-a").expect("t_atk_a");
+    let _w1_a = exec2
+        .record_prepared_mutation(&t_atk_a, &atk_a_file, None)
+        .expect("prep a1");
+    fs::write(&atk_a_file, b"partial-a1").expect("partial a1");
+    fs::write(&atk_a_file, b"human-work-a").expect("human edit a");
+    let w2_a = exec2
+        .record_prepared_mutation(&t_atk_a, &atk_a_file, None)
+        .expect("prep a2");
+    exec2
+        .abort_prepared_mutation(&t_atk_a, w2_a.wal_seq)
+        .expect("abort a2 unmutated -> Failed");
+    let p_atk_a = exec2
+        .plan_rollback(&t_atk_a, WalSeq::ZERO)
+        .expect("plan atk_a");
+    let err_atk_a = exec2
+        .execute_plan(&p_atk_a.plan_id)
+        .expect_err("Attack A: rolled-back Failed seq=2 must NOT authorize overwriting human-work-a");
+    assert!(
+        matches!(err_atk_a, RollbackError::PreparedContentUnverified { .. }),
+        "expected PreparedContentUnverified for Attack A, got {err_atk_a:?}"
+    );
+    assert_eq!(
+        fs::read(&atk_a_file).expect("human a kept"),
+        b"human-work-a"
+    );
+
+    // Attack B: unverified Prepared seq=2 rolled back via conflict-preserving partial undo (target=1)
+    // must NOT authorize ordinary undo of seq=1 back to target=0!
+    let atk_b_file = ws.path("attack_b.txt");
+    fs::write(&atk_b_file, b"orig-b").expect("seed b");
+    let t_atk_b = TaskId::new("task-l2-attack-b").expect("t_atk_b");
+    let _w1_b = exec2
+        .record_prepared_mutation(&t_atk_b, &atk_b_file, None)
+        .expect("prep b1");
+    fs::write(&atk_b_file, b"human-work-b").expect("human edit b");
+    let _w2_b = exec2
+        .record_prepared_mutation(&t_atk_b, &atk_b_file, None)
+        .expect("prep b2");
+    fs::write(&atk_b_file, b"partial-b2").expect("partial b2");
+    let p_b_part = exec2
+        .plan_rollback(&t_atk_b, WalSeq::new(1))
+        .expect("plan b partial");
+    let rep_b_part = exec2
+        .execute_plan_preserving_conflicts(&p_b_part.plan_id)
+        .expect("conflict-preserving partial undo restores human-work-b");
+    assert_eq!(rep_b_part.preserved_copies.len(), 1);
+    assert_eq!(fs::read(&atk_b_file).expect("human b"), b"human-work-b");
+    let p_b_full = exec2
+        .plan_rollback(&t_atk_b, WalSeq::ZERO)
+        .expect("plan b full");
+    let err_atk_b = exec2
+        .execute_plan(&p_b_full.plan_id)
+        .expect_err("Attack B: unverified RolledBack seq=2 (after_sha256=None) must NOT authorize overwriting human-work-b");
+    assert!(
+        matches!(err_atk_b, RollbackError::PreparedContentUnverified { .. }),
+        "expected PreparedContentUnverified for Attack B, got {err_atk_b:?}"
+    );
+    assert_eq!(
+        fs::read(&atk_b_file).expect("human b kept"),
+        b"human-work-b"
+    );
+
+    // 6. W::Failed arm under PreserveCurrentCopy must NOT wedge recovery when user edited/deleted
+    //    target after seq=1 Prepared -> seq=2 Failed.
+    let wedge_file = ws.path("failed_wedge.txt");
+    fs::write(&wedge_file, b"wedge-v0").expect("seed wedge");
+    let t_wedge = TaskId::new("task-failed-wedge").expect("t_wedge");
+    let _w1_w = exec2
+        .record_prepared_mutation(&t_wedge, &wedge_file, None)
+        .expect("prep w1");
+    fs::write(&wedge_file, b"wedge-partial").expect("partial w1");
+    let w2_w = exec2
+        .record_prepared_mutation(&t_wedge, &wedge_file, None)
+        .expect("prep w2");
+    exec2
+        .abort_prepared_mutation(&t_wedge, w2_w.wal_seq)
+        .expect("abort w2 -> Failed");
+    fs::write(&wedge_file, b"wedge-human-edit").expect("human edit wedge");
+    let p_w_ord = exec2
+        .plan_rollback(&t_wedge, WalSeq::ZERO)
+        .expect("plan w ord");
+    assert!(
+        matches!(
+            exec2.execute_plan(&p_w_ord.plan_id),
+            Err(RollbackError::TargetModifiedExternally { .. })
+        ),
+        "ordinary undo must still fail closed on modified W::Failed target"
+    );
+    let p_w_pres = exec2
+        .plan_rollback(&t_wedge, WalSeq::ZERO)
+        .expect("plan w pres");
+    let rep_w = exec2
+        .execute_plan_preserving_conflicts(&p_w_pres.plan_id)
+        .expect("conflict-preserving undo must bypass W::Failed gate and preserve copy at seq=1");
+    assert_eq!(rep_w.preserved_copies.len(), 1);
+    assert_eq!(
+        fs::read(&rep_w.preserved_copies[0].copy_path).expect("wedge copy"),
+        b"wedge-human-edit"
+    );
+    assert_eq!(fs::read(&wedge_file).expect("wedge v0"), b"wedge-v0");
+
+    // 7. Long CJK filename (75 chars = 225 UTF-8 bytes) conflict copy must stay <= 255 UTF-8 bytes.
+    let cjk_name = format!("{}.txt", "中文测试档".repeat(15));
+    let cjk_file = ws.path(&cjk_name);
+    fs::write(&cjk_file, b"cjk-base").expect("seed cjk");
+    let t_cjk = TaskId::new("task-cjk-conflict-copy").expect("t_cjk");
+    let _w_cjk = exec2
+        .record_prepared_mutation(&t_cjk, &cjk_file, None)
+        .expect("prep cjk");
+    fs::write(&cjk_file, b"cjk-human-edit").expect("edit cjk");
+    let p_cjk = exec2.plan_rollback(&t_cjk, WalSeq::ZERO).expect("plan cjk");
+    let rep_cjk = exec2
+        .execute_plan_preserving_conflicts(&p_cjk.plan_id)
+        .expect("conflict copy on 75-char CJK name must succeed");
+    assert_eq!(rep_cjk.preserved_copies.len(), 1);
+    let copy_name_bytes = rep_cjk.preserved_copies[0]
+        .copy_path
+        .file_name()
+        .expect("copy name")
+        .to_string_lossy()
+        .len();
+    assert!(
+        copy_name_bytes <= 255,
+        "conflict copy file name must fit <= 255 UTF-8 bytes, got {copy_name_bytes}"
+    );
+    assert_eq!(
+        fs::read(&rep_cjk.preserved_copies[0].copy_path).expect("cjk copy"),
+        b"cjk-human-edit"
+    );
+    assert_eq!(fs::read(&cjk_file).expect("cjk restored"), b"cjk-base");
+
+    // Clean up Attack A & B via conflict-preserving recovery -> 0 B rollback quota overall.
+    for (tid, path, expected_restored) in [
+        (&t_atk_a, &atk_a_file, b"orig-a".as_slice()),
+        (&t_atk_b, &atk_b_file, b"orig-b".as_slice()),
+    ] {
+        let p = exec2.plan_rollback(tid, WalSeq::ZERO).expect("plan clean");
+        exec2
+            .execute_plan_preserving_conflicts(&p.plan_id)
+            .expect("clean recovery");
+        assert_eq!(fs::read(path).expect("restored"), expected_restored);
+    }
+    assert_eq!(
+        cas2.quota_snapshot()
+            .expect("q zero final")
+            .used_rollback_bytes,
+        0
+    );
 }
