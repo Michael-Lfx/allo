@@ -187,7 +187,8 @@ impl RollbackExecutor {
         self.cas.runtime_store()
     }
 
-    /// Snapshots existing bytes into `rollback_reserve_bytes`, then appends `Prepared` WAL.
+    /// Atomically snapshots existing bytes into `rollback_reserve_bytes`,
+    /// appends a `Prepared` WAL row, and binds a per-WAL rollback pin voucher.
     pub fn record_prepared_mutation(
         &self,
         tid: &TaskId,
@@ -195,21 +196,45 @@ impl RollbackExecutor {
         volume_file_id: Option<VolumeFileId>,
     ) -> RbRes<MutationWalEntry> {
         validate_target_path(target)?;
-        let before = if probe_symlink_metadata(target)?.is_some() {
-            let k = QuotaReservationKind::RollbackPinned;
-            Some(self.cas.backup_file(target, k)?.digest)
-        } else {
-            None
-        };
-        let now = current_epoch_ms();
         let target_path = target.to_string_lossy().into_owned();
+        if probe_symlink_metadata(target)?.is_some() {
+            let (_, entry) = self.cas.commit_file_backup_with_tx(
+                target,
+                QuotaReservationKind::RollbackPinned,
+                |tx, rec, cas_root_key, now| {
+                    let latest = tx.latest_wal_seq(tid)?;
+                    let entry = MutationWalEntry {
+                        task_id: tid.clone(),
+                        wal_seq: latest.next_for_task(tid)?,
+                        target_path: target_path.clone(),
+                        before_sha256: Some(rec.digest),
+                        after_sha256: None,
+                        intent_state: W::Prepared,
+                        volume_file_id,
+                        recorded_at_ms: now,
+                    };
+                    tx.append_mutation_wal(&entry)?;
+                    CasStore::insert_wal_rollback_pin_in_tx(
+                        tx,
+                        tid,
+                        entry.wal_seq,
+                        &rec.digest.to_hex(),
+                        cas_root_key,
+                        now,
+                    )?;
+                    Ok(entry)
+                },
+            )?;
+            return Ok(entry);
+        }
+        let now = current_epoch_ms();
         Ok(self.store().with_short_write_tx(|tx| {
             let latest = tx.latest_wal_seq(tid)?;
             let entry = MutationWalEntry {
                 task_id: tid.clone(),
                 wal_seq: latest.next_for_task(tid)?,
                 target_path,
-                before_sha256: before,
+                before_sha256: None,
                 after_sha256: None,
                 intent_state: W::Prepared,
                 volume_file_id,

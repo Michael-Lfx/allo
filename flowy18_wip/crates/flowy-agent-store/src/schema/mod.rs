@@ -1,17 +1,18 @@
 //! Versioned append-only `SQLite` schema migrations with fail-closed reader checks.
 
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::store_error::{StoreError, StoreResult};
 
 /// Latest schema version created by this binary.
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 /// Highest `min_reader_version` supported by this binary.
-pub const READER_SCHEMA_VERSION: u32 = 1;
+pub const READER_SCHEMA_VERSION: u32 = 4;
 
 /// Minimum reader version stamped into newly initialized databases.
-pub const INITIAL_MIN_READER_VERSION: u32 = 1;
+pub const INITIAL_MIN_READER_VERSION: u32 = 4;
 
 /// Default total CAS quota budget (1 GiB) seeded when initializing `quota_ledger`.
 pub const DEFAULT_TOTAL_QUOTA_BYTES: u64 = 1024 * 1024 * 1024;
@@ -21,6 +22,7 @@ const V2_VERIFY_REPORT_TARGET_PATH_SQL: &str =
     "ALTER TABLE verify_reports ADD COLUMN target_path TEXT;";
 const V3_CAS_ROOTS_AND_INDEXES_SQL: &str =
     include_str!("v3_cas_roots_and_indexes.sql");
+const V4_WAL_ROLLBACK_PINS_SQL: &str = include_str!("v4_wal_rollback_pins.sql");
 
 /// Metadata read from `schema_meta` for compatibility checks and diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,39 +31,50 @@ pub struct SchemaMetadata {
     pub min_reader_version: u32,
 }
 
+impl SchemaMetadata {
+    const fn is_ready(self) -> StoreResult<bool> {
+        if self.min_reader_version > READER_SCHEMA_VERSION {
+            return Err(StoreError::SchemaMismatch {
+                db_min_reader_version: self.min_reader_version,
+                reader_version: READER_SCHEMA_VERSION,
+            });
+        }
+        Ok(self.current_version > CURRENT_SCHEMA_VERSION
+            || (self.current_version == CURRENT_SCHEMA_VERSION
+                && self.min_reader_version >= INITIAL_MIN_READER_VERSION))
+    }
+}
+
 /// Applies all pending append-only migrations and verifies `min_reader_version`.
 pub(crate) fn apply_migrations(
     conn: &mut Connection,
     rollback_reserve_bytes: u64,
     now_ms: i64,
 ) -> StoreResult<SchemaMetadata> {
-    if let Some(meta) = read_existing_schema_meta(conn)? {
-        if meta.min_reader_version > READER_SCHEMA_VERSION {
-            return Err(StoreError::SchemaMismatch {
-                db_min_reader_version: meta.min_reader_version,
-                reader_version: READER_SCHEMA_VERSION,
-            });
-        }
-        if meta.current_version >= CURRENT_SCHEMA_VERSION {
-            return Ok(meta);
-        }
+    // A v3 connection can outlive the migration. Only v4-aware connections
+    // register the capability required by the persistent CAS and WAL triggers.
+    conn.create_scalar_function(
+        "flowy_store_writer_version",
+        0,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS,
+        |_| Ok(i64::from(CURRENT_SCHEMA_VERSION)),
+    )
+    .map_err(StoreError::from_sqlite)?;
+    if let Some(meta) = read_existing_schema_meta(conn)?
+        && meta.is_ready()?
+    {
+        return Ok(meta);
     }
 
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(StoreError::from_sqlite)?;
 
-    if let Some(meta) = read_existing_schema_meta(&tx)? {
-        if meta.min_reader_version > READER_SCHEMA_VERSION {
-            return Err(StoreError::SchemaMismatch {
-                db_min_reader_version: meta.min_reader_version,
-                reader_version: READER_SCHEMA_VERSION,
-            });
-        }
-        if meta.current_version >= CURRENT_SCHEMA_VERSION {
-            tx.commit().map_err(StoreError::from_sqlite)?;
-            return Ok(meta);
-        }
+    if let Some(meta) = read_existing_schema_meta(&tx)?
+        && meta.is_ready()?
+    {
+        tx.commit().map_err(StoreError::from_sqlite)?;
+        return Ok(meta);
     }
 
     tx.execute_batch(V1_INITIAL_SQL)
@@ -125,6 +138,26 @@ pub(crate) fn apply_migrations(
         .map_err(StoreError::from_sqlite)?;
     }
 
+    let v4_applied: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 4",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(StoreError::from_sqlite)?;
+
+    // Also install the guards on pre-release v4 databases stamped with reader 1.
+    tx.execute_batch(V4_WAL_ROLLBACK_PINS_SQL)
+        .map_err(StoreError::from_sqlite)?;
+    if v4_applied.is_none() {
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?1, ?2, ?3)",
+            params![4_i64, "v4_wal_rollback_pins", now_ms],
+        )
+        .map_err(StoreError::from_sqlite)?;
+    }
+
     tx.execute(
         "INSERT OR IGNORE INTO schema_meta (id, current_version, min_reader_version, updated_at_ms)
          VALUES (1, ?1, ?2, ?3)",
@@ -138,9 +171,10 @@ pub(crate) fn apply_migrations(
 
     tx.execute(
         "UPDATE schema_meta
-         SET current_version = MAX(current_version, ?1), updated_at_ms = ?2
+         SET current_version = MAX(current_version, ?1),
+             min_reader_version = MAX(min_reader_version, ?2), updated_at_ms = ?3
          WHERE id = 1",
-        params![i64::from(CURRENT_SCHEMA_VERSION), now_ms],
+        params![i64::from(CURRENT_SCHEMA_VERSION), i64::from(INITIAL_MIN_READER_VERSION), now_ms],
     )
     .map_err(StoreError::from_sqlite)?;
 

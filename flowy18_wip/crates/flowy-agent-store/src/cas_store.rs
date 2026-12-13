@@ -18,14 +18,14 @@ use crate::cas_blob_io::{
     same_physical_dir, stage_stream, vacate_cas_object, validate_cas_root_path,
 };
 pub use crate::cas_legacy_reconcile::LegacyCasAttributionReport;
-use crate::ids::ContentDigest;
+use crate::ids::{ContentDigest, TaskId, WalSeq};
 use crate::local_file_io::{
     current_epoch_ms, ensure_no_reparse_ancestors, from_db_u64,
     is_unsafe_link_metadata, open_regular_reader, probe_symlink_metadata,
     remove_readonly_file, sql_exec, sql_i64, stream_hash_regular_file,
     to_db_u64,
 };
-use crate::sqlite_runtime::{QuotaReservationKind, RuntimeStore};
+use crate::sqlite_runtime::{QuotaReservationKind, RuntimeStore, ShortWriteTx};
 use crate::store_error::{StoreError, StoreResult};
 
 type Res<T> = StoreResult<T>;
@@ -60,6 +60,8 @@ const SQL_DEL_ROOT: &str =
     "DELETE FROM cas_object_roots WHERE sha256 = ?1 AND cas_root = ?2";
 const SQL_DEL_UNREF_ROOT: &str = "DELETE FROM cas_object_roots WHERE sha256 = ?1 AND cas_root = ?2 AND ref_count = 0";
 const SQL_UNREF_FOR_ROOT: &str = "SELECT r.sha256 FROM cas_object_roots r INNER JOIN cas_objects o ON o.sha256 = r.sha256 WHERE r.cas_root = ?1 AND r.ref_count = 0 AND o.ref_count <= (SELECT COALESCE(SUM(r2.ref_count), 0) FROM cas_object_roots r2 WHERE r2.sha256 = r.sha256) ORDER BY o.created_at_ms ASC, r.sha256 ASC";
+const SQL_INS_WAL_PIN: &str = "INSERT INTO wal_rollback_pins (task_id, wal_seq, sha256, cas_root, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)";
+const SQL_COUNT_WAL_PINS_FOR_ROOT: &str = "SELECT COUNT(*) FROM wal_rollback_pins WHERE sha256 = ?1 AND cas_root = ?2";
 
 /// Metadata row stored in `cas_objects` for one immutable snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,10 +203,54 @@ impl CasStore {
         src: &Path,
         kind: QuotaReservationKind,
     ) -> Res<CasObjectRecord> {
+        self.commit_file_backup_with_tx(src, kind, |_, _, _, _| Ok(()))
+            .map(|(rec, ())| rec)
+    }
+
+    /// Stages `src` outside locks, publishes to CAS under `cas_io_lock`, and
+    /// executes CAS ledger accounting plus `after_cas` in one atomic write tx.
+    ///
+    /// On transaction failure, SQLite rolls back atomically and a newly created
+    /// disk blob (`PublishOutcome::Created`) is removed before releasing
+    /// `cas_io_lock`; pre-existing (`ReusedHealthy` / `Repaired`) blobs remain.
+    pub(crate) fn commit_file_backup_with_tx<T, F>(
+        &self,
+        src: &Path,
+        kind: QuotaReservationKind,
+        after_cas: F,
+    ) -> Res<(CasObjectRecord, T)>
+    where
+        F: FnOnce(&mut ShortWriteTx<'_>, &CasObjectRecord, &str, i64) -> Res<T>,
+    {
         ensure_no_symlink_components(src)?;
         ensure_no_reparse_ancestors(src)?;
         let staged = stage_stream(&self.cas_root, open_regular_reader(src)?)?;
-        self.commit_staged(staged, kind)
+        self.commit_staged_with_tx(staged, kind, after_cas)
+    }
+
+    /// Inserts an atomic `(task_id, wal_seq)` rollback pin voucher inside an
+    /// active write transaction that already holds the corresponding
+    /// `mutation_wal` and `cas_object_roots` rows.
+    pub(crate) fn insert_wal_rollback_pin_in_tx(
+        tx: &ShortWriteTx<'_>,
+        task_id: &TaskId,
+        wal_seq: WalSeq,
+        sha256_hex: &str,
+        cas_root_key: &str,
+        now_ms: i64,
+    ) -> Res<()> {
+        sql_exec(
+            &tx.tx,
+            SQL_INS_WAL_PIN,
+            params![
+                task_id.as_str(),
+                to_db_u64(wal_seq.as_u64()),
+                sha256_hex,
+                cas_root_key,
+                now_ms
+            ],
+        )?;
+        Ok(())
     }
 
     /// Stores raw bytes into immutable read-only CAS storage under `kind`.
@@ -353,47 +399,57 @@ impl CasStore {
             };
             if let Some((root_refs, root_pins)) =
                 query_root_counts(&tx.tx, &hex, &self.cas_root_key)?
-                && root_pins > 0
             {
-                // `CHECK (rollback_pin_count <= ref_count)` guarantees `root_refs >= root_pins >= 1`.
-                let next_root_refs = root_refs - 1;
-                let next_root_pins = root_pins - 1;
-                let next_global = global_refs.saturating_sub(1).max(0);
-
-                if pin != 0 && next_root_refs == 0 {
-                    let attributed_before = query_roots_ref_sum(&tx.tx, &hex)?;
-                    let unattributed =
-                        global_refs.saturating_sub(attributed_before).max(0);
-                    if unattributed == 0 {
-                        sql_exec(
-                            &tx.tx,
-                            SQL_DEL_ROOT,
-                            params![&hex, &self.cas_root_key],
-                        )?;
-                        settle_vacated_rollback_row(
-                            &tx.tx,
-                            &hex,
-                            len,
-                            next_global,
-                            now,
-                        )?;
-                        return Ok(true);
-                    }
-                }
-
-                sql_exec(
+                let active_wal_vouchers = sql_i64(
                     &tx.tx,
-                    SQL_SET_ROOT_COUNTS,
-                    params![
-                        next_root_refs,
-                        next_root_pins,
-                        now,
-                        &hex,
-                        &self.cas_root_key
-                    ],
-                )?;
-                sql_exec(&tx.tx, SQL_SET_REF, params![next_global, &hex])?;
-                return Ok(false);
+                    SQL_COUNT_WAL_PINS_FOR_ROOT,
+                    params![&hex, &self.cas_root_key],
+                )?
+                .max(0);
+                if root_pins > active_wal_vouchers {
+                    // `CHECK (rollback_pin_count <= ref_count)` and `root_pins > active_wal_vouchers >= 0`
+                    // guarantee `root_refs >= root_pins >= 1`.
+                    let next_root_refs = root_refs - 1;
+                    let next_root_pins = root_pins - 1;
+                    let next_global = global_refs.saturating_sub(1).max(0);
+
+                    if pin != 0 && next_root_refs == 0 {
+                        let attributed_before =
+                            query_roots_ref_sum(&tx.tx, &hex)?;
+                        let unattributed = global_refs
+                            .saturating_sub(attributed_before)
+                            .max(0);
+                        if unattributed == 0 {
+                            sql_exec(
+                                &tx.tx,
+                                SQL_DEL_ROOT,
+                                params![&hex, &self.cas_root_key],
+                            )?;
+                            settle_vacated_rollback_row(
+                                &tx.tx,
+                                &hex,
+                                len,
+                                next_global,
+                                now,
+                            )?;
+                            return Ok(true);
+                        }
+                    }
+
+                    sql_exec(
+                        &tx.tx,
+                        SQL_SET_ROOT_COUNTS,
+                        params![
+                            next_root_refs,
+                            next_root_pins,
+                            now,
+                            &hex,
+                            &self.cas_root_key
+                        ],
+                    )?;
+                    sql_exec(&tx.tx, SQL_SET_REF, params![next_global, &hex])?;
+                    return Ok(false);
+                }
             }
             Ok(false)
         })?;
@@ -556,6 +612,19 @@ impl CasStore {
         staged: StagedBlob,
         kind: QuotaReservationKind,
     ) -> Res<CasObjectRecord> {
+        self.commit_staged_with_tx(staged, kind, |_, _, _, _| Ok(()))
+            .map(|(rec, ())| rec)
+    }
+
+    fn commit_staged_with_tx<T, F>(
+        &self,
+        staged: StagedBlob,
+        kind: QuotaReservationKind,
+        after_cas: F,
+    ) -> Res<(CasObjectRecord, T)>
+    where
+        F: FnOnce(&mut ShortWriteTx<'_>, &CasObjectRecord, &str, i64) -> Res<T>,
+    {
         let _io_guard = self.store.lock_cas_io().inspect_err(|_| {
             let _ = remove_readonly_file(&staged.temp_path);
         })?;
@@ -572,7 +641,9 @@ impl CasStore {
         let want_pin = matches!(kind, QuotaReservationKind::RollbackPinned);
         let pin_inc = i64::from(want_pin);
         let tx_res = self.store.with_short_write_tx(|tx| {
-            if let Some((len, refs, pin, created)) = query_quad(&tx.tx, &hex)? {
+            let rec = if let Some((len, refs, pin, created)) =
+                query_quad(&tx.tx, &hex)?
+            {
                 let (was_pin, blen) = (pin != 0, from_db_u64(len));
                 let (nref, npin) =
                     (refs.saturating_add(1), was_pin || want_pin);
@@ -589,39 +660,68 @@ impl CasStore {
                     SQL_UPSERT_ROOT,
                     params![&hex, &self.cas_root_key, pin_inc, now],
                 )?;
-                return Ok(CasObjectRecord {
+                CasObjectRecord {
                     digest: staged.digest,
                     byte_len: blen,
                     ref_count: from_db_u64(nref),
                     pinned_for_rollback: npin,
                     created_at_ms: created,
-                });
-            }
-            tx.reserve_quota_bytes(kind, staged.byte_len, now)?;
-            let b = to_db_u64(staged.byte_len);
-            sql_exec(&tx.tx, SQL_INS_CAS, params![&hex, b, pin_inc, now])?;
-            sql_exec(
-                &tx.tx,
-                SQL_UPSERT_ROOT,
-                params![&hex, &self.cas_root_key, pin_inc, now],
-            )?;
-            Ok(CasObjectRecord {
-                digest: staged.digest,
-                byte_len: staged.byte_len,
-                ref_count: 1,
-                pinned_for_rollback: want_pin,
-                created_at_ms: now,
-            })
+                }
+            } else {
+                tx.reserve_quota_bytes(kind, staged.byte_len, now)?;
+                let b = to_db_u64(staged.byte_len);
+                sql_exec(&tx.tx, SQL_INS_CAS, params![&hex, b, pin_inc, now])?;
+                sql_exec(
+                    &tx.tx,
+                    SQL_UPSERT_ROOT,
+                    params![&hex, &self.cas_root_key, pin_inc, now],
+                )?;
+                CasObjectRecord {
+                    digest: staged.digest,
+                    byte_len: staged.byte_len,
+                    ref_count: 1,
+                    pinned_for_rollback: want_pin,
+                    created_at_ms: now,
+                }
+            };
+            let extra = after_cas(tx, &rec, &self.cas_root_key, now)?;
+            Ok((rec, extra))
         });
         match tx_res {
-            Ok(rec) => Ok(rec),
+            Ok(pair) => Ok(pair),
             Err(err) => {
                 if publish_outcome == PublishOutcome::Created {
-                    let _ = remove_readonly_file(&dst);
+                    // Created can also mean that we just restored a missing live blob.
+                    if let Err(cleanup) =
+                        self.cleanup_failed_publish(&hex, &dst)
+                    {
+                        tracing::warn!(%cleanup, "could not safely clean up failed CAS publish");
+                    }
                 }
                 Err(err)
             }
         }
+    }
+    // Called under the CAS I/O lock after rollback. Only unlink when every
+    // live reference is accounted for elsewhere, in one consistent snapshot.
+    fn cleanup_failed_publish(&self, hex: &str, dst: &Path) -> Res<()> {
+        let conn = self.store.lock_conn()?;
+        let unowned: bool = conn.query_row(
+            "SELECT COALESCE((SELECT ref_count FROM cas_objects WHERE sha256 = ?1), 0)
+                    = COALESCE(SUM(ref_count), 0)
+                AND NOT EXISTS (SELECT 1 FROM cas_object_roots
+                                WHERE sha256 = ?1 AND cas_root = ?2 AND ref_count > 0)
+                AND NOT EXISTS (SELECT 1 FROM wal_rollback_pins
+                                WHERE sha256 = ?1 AND cas_root = ?2)
+             FROM cas_object_roots WHERE sha256 = ?1",
+            params![hex, &self.cas_root_key],
+            |row| row.get(0),
+        ).map_err(StoreError::from_sqlite)?;
+        drop(conn);
+        if unowned {
+            remove_readonly_file(dst)?;
+        }
+        Ok(())
     }
 }
 
