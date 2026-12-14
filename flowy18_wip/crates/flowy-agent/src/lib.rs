@@ -31,6 +31,7 @@ mod skill_tools;
 mod title;
 mod verify;
 pub mod web_tools;
+mod xlsx;
 
 pub use artifact_store::{
     ArtifactManifest, ArtifactPreference, ArtifactRecord, ArtifactStore,

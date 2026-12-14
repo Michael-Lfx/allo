@@ -2,8 +2,7 @@
 
 use super::super::ooxml::column_letters;
 use super::formula_cents_eval::{
-    EvalOutcome, FIXED_SCALE, FixedDivError, FormulaEvaluator, MAX_EVAL_DEPTH,
-    fixed_div, fixed_mul, parse_cell_coords, parse_fixed_scaled,
+    EvalOutcome, FormulaEvaluator, MAX_EVAL_DEPTH, parse_cell_coords,
     split_sheet_ref,
 };
 
@@ -23,6 +22,11 @@ pub(super) fn eval_formula_expr(
     expr: &str,
 ) -> EvalOutcome {
     let trimmed = expr.trim().trim_start_matches('=').trim();
+    if trimmed.contains('[') {
+        return EvalOutcome::Unsupported(
+            "external workbook reference".to_owned(),
+        );
+    }
     let mut parser = ExprParser {
         input: trimmed,
         pos: 0,
@@ -65,10 +69,9 @@ impl ExprParser<'_, '_, '_> {
     }
 
     fn parse_add_sub(&mut self) -> EvalOutcome {
-        let mut lhs = match self.parse_mul_div() {
-            EvalOutcome::Value(v) => v,
-            EvalOutcome::Empty => 0,
-            other => return other,
+        let mut lhs = match arithmetic_value(self.parse_mul_div()) {
+            Ok(value) => value,
+            Err(outcome) => return outcome,
         };
         loop {
             self.skip_ws();
@@ -76,31 +79,25 @@ impl ExprParser<'_, '_, '_> {
                 break;
             };
             self.pos += 1;
-            let rhs = match self.parse_mul_div() {
-                EvalOutcome::Value(v) => v,
-                EvalOutcome::Empty => 0,
-                other => return other,
+            let rhs = match arithmetic_value(self.parse_mul_div()) {
+                Ok(value) => value,
+                Err(outcome) => return outcome,
             };
-            let next = if op == '+' {
-                lhs.checked_add(rhs)
-            } else {
-                lhs.checked_sub(rhs)
-            };
-            let Some(val) = next else {
+            let next = if op == '+' { lhs + rhs } else { lhs - rhs };
+            if !next.is_finite() {
                 return EvalOutcome::Unsupported(
                     "arithmetic overflow".to_owned(),
                 );
-            };
-            lhs = val;
+            }
+            lhs = next;
         }
         EvalOutcome::Value(lhs)
     }
 
     fn parse_mul_div(&mut self) -> EvalOutcome {
-        let mut lhs = match self.parse_unary() {
-            EvalOutcome::Value(v) => v,
-            EvalOutcome::Empty => 0,
-            other => return other,
+        let mut lhs = match arithmetic_value(self.parse_unary()) {
+            Ok(value) => value,
+            Err(outcome) => return outcome,
         };
         loop {
             self.skip_ws();
@@ -108,31 +105,20 @@ impl ExprParser<'_, '_, '_> {
                 break;
             };
             self.pos += 1;
-            let rhs = match self.parse_unary() {
-                EvalOutcome::Value(v) => v,
-                EvalOutcome::Empty => 0,
-                other => return other,
+            let rhs = match arithmetic_value(self.parse_unary()) {
+                Ok(value) => value,
+                Err(outcome) => return outcome,
             };
-            lhs = if op == '*' {
-                let Some(v) = fixed_mul(lhs, rhs) else {
-                    return EvalOutcome::Unsupported(
-                        "multiplication overflow".to_owned(),
-                    );
-                };
-                v
-            } else {
-                match fixed_div(lhs, rhs) {
-                    Ok(v) => v,
-                    Err(FixedDivError::DivByZero) => {
-                        return EvalOutcome::ErrorCell("#DIV/0!".to_owned());
-                    }
-                    Err(FixedDivError::Overflow) => {
-                        return EvalOutcome::Unsupported(
-                            "division overflow".to_owned(),
-                        );
-                    }
-                }
-            };
+            if op == '/' && rhs == 0.0 {
+                return EvalOutcome::ErrorCell("#DIV/0!".to_owned());
+            }
+            let next = if op == '*' { lhs * rhs } else { lhs / rhs };
+            if !next.is_finite() {
+                return EvalOutcome::Unsupported(
+                    "arithmetic overflow".to_owned(),
+                );
+            }
+            lhs = next;
         }
         EvalOutcome::Value(lhs)
     }
@@ -161,13 +147,16 @@ impl ExprParser<'_, '_, '_> {
             }
             Some('-') => {
                 self.pos += 1;
-                match self.with_depth(Self::parse_unary) {
-                    EvalOutcome::Value(v) => v.checked_neg().map_or_else(
-                        || EvalOutcome::Unsupported("overflow".to_owned()),
-                        EvalOutcome::Value,
-                    ),
-                    EvalOutcome::Empty => EvalOutcome::Value(0),
-                    other => other,
+                match arithmetic_value(self.with_depth(Self::parse_unary)) {
+                    Ok(value) => {
+                        let negated = -value;
+                        if negated.is_finite() {
+                            EvalOutcome::Value(negated)
+                        } else {
+                            EvalOutcome::Unsupported("overflow".to_owned())
+                        }
+                    }
+                    Err(outcome) => outcome,
                 }
             }
             _ => self.parse_primary(),
@@ -216,10 +205,20 @@ impl ExprParser<'_, '_, '_> {
             }
         }
         let token = &self.input[start..self.pos];
-        parse_fixed_scaled(token).map_or_else(
-            || EvalOutcome::Unsupported(format!("invalid number `{token}`")),
-            EvalOutcome::Value,
-        )
+        if let Some((_, exponent)) = token.split_once(['e', 'E'])
+            && exponent
+                .trim_start_matches(['+', '-'])
+                .parse::<i32>()
+                .is_err()
+        {
+            return EvalOutcome::Unsupported(format!(
+                "invalid number `{token}`"
+            ));
+        }
+        match token.parse::<f64>() {
+            Ok(value) if value.is_finite() => EvalOutcome::Value(value),
+            _ => EvalOutcome::Unsupported(format!("invalid number `{token}`")),
+        }
     }
 
     fn parse_ident_or_ref(&mut self) -> EvalOutcome {
@@ -307,31 +306,42 @@ impl ExprParser<'_, '_, '_> {
             "MIN" => self.eval_aggregate(&args, AggregateOp::Min, false),
             "MAX" => self.eval_aggregate(&args, AggregateOp::Max, false),
             "ABS" if args.len() == 1 => {
-                match self.eval.eval_expr(self.sheet_lower, &args[0]) {
-                    EvalOutcome::Value(v) => v.checked_abs().map_or_else(
-                        || EvalOutcome::Unsupported("overflow".to_owned()),
-                        EvalOutcome::Value,
-                    ),
-                    EvalOutcome::Empty => EvalOutcome::Value(0),
-                    other => other,
+                match arithmetic_value(
+                    self.eval.eval_expr(self.sheet_lower, &args[0]),
+                ) {
+                    Ok(value) => {
+                        let absolute = value.abs();
+                        if absolute.is_finite() {
+                            EvalOutcome::Value(absolute)
+                        } else {
+                            EvalOutcome::Unsupported("overflow".to_owned())
+                        }
+                    }
+                    Err(outcome) => outcome,
                 }
             }
             "ROUND" if args.len() == 2 => {
-                let val = match self.eval.eval_expr(self.sheet_lower, &args[0])
+                let val = match arithmetic_value(
+                    self.eval.eval_expr(self.sheet_lower, &args[0]),
+                ) {
+                    Ok(value) => value,
+                    Err(outcome) => return outcome,
+                };
+                let digits = match self
+                    .eval
+                    .eval_expr(self.sheet_lower, &args[1])
                 {
-                    EvalOutcome::Value(v) => v,
-                    EvalOutcome::Empty => 0,
+                    EvalOutcome::Value(digits) if digits.is_finite() => digits,
+                    EvalOutcome::Empty => {
+                        return EvalOutcome::Unsupported(
+                            "ROUND digits are missing".to_owned(),
+                        );
+                    }
                     other => return other,
                 };
-                let digits_scaled =
-                    match self.eval.eval_expr(self.sheet_lower, &args[1]) {
-                        EvalOutcome::Value(d) => d,
-                        other => return other,
-                    };
-                let digits_i128 = digits_scaled / FIXED_SCALE;
-                let Ok(digits) = i32::try_from(digits_i128) else {
+                let Some(digits) = nearest_i32(digits) else {
                     return EvalOutcome::Unsupported(format!(
-                        "unsupported ROUND digits {digits_i128}"
+                        "ROUND digits {digits} outside supported range (-8..=4)"
                     ));
                 };
                 if !(-8..=4).contains(&digits) {
@@ -339,15 +349,7 @@ impl ExprParser<'_, '_, '_> {
                         "ROUND digits {digits} outside supported range (-8..=4)"
                     ));
                 }
-                let shift = (4 - digits) as u32;
-                let unit = 10_i128.pow(shift);
-                let half = unit / 2;
-                let adj = if val >= 0 {
-                    val.checked_add(half)
-                } else {
-                    val.checked_sub(half)
-                };
-                adj.and_then(|v| (v / unit).checked_mul(unit)).map_or_else(
+                excel_round(val, digits).map_or_else(
                     || EvalOutcome::Unsupported("ROUND overflow".to_owned()),
                     EvalOutcome::Value,
                 )
@@ -355,8 +357,13 @@ impl ExprParser<'_, '_, '_> {
             "SUBTOTAL" if args.len() >= 2 => {
                 let code = match self.eval.eval_expr(self.sheet_lower, &args[0])
                 {
-                    EvalOutcome::Value(v) => v / FIXED_SCALE,
+                    EvalOutcome::Value(value) if value.is_finite() => value,
                     other => return other,
+                };
+                let Some(code) = nearest_i32(code) else {
+                    return EvalOutcome::Unsupported(format!(
+                        "unsupported SUBTOTAL code {code}"
+                    ));
                 };
                 let op = match code {
                     1 => AggregateOp::Average,
@@ -401,7 +408,13 @@ impl ExprParser<'_, '_, '_> {
             if let Some((start_raw, end_raw)) = arg.split_once(':') {
                 let (sheet, start_ref) =
                     split_sheet_ref(self.sheet_lower, start_raw.trim());
-                let (_, end_ref) = split_sheet_ref(&sheet, end_raw.trim());
+                let (end_sheet, end_ref) =
+                    split_sheet_ref(&sheet, end_raw.trim());
+                if end_sheet != sheet {
+                    return EvalOutcome::Unsupported(format!(
+                        "multi-sheet range `{arg}`"
+                    ));
+                }
                 let (Some((c1, r1)), Some((c2, r2))) =
                     (parse_cell_coords(start_ref), parse_cell_coords(end_ref))
                 else {
@@ -421,82 +434,106 @@ impl ExprParser<'_, '_, '_> {
                 for row in min_r..=max_r {
                     for col in min_c..=max_c {
                         let cell_ref = format!("{}{row}", column_letters(col));
-                        if reject_nested_subtotal
-                            && self
-                                .eval
-                                .cell_has_subtotal_formula(&sheet, &cell_ref)
-                        {
-                            return EvalOutcome::Unsupported(format!(
-                                "nested SUBTOTAL reference at {sheet}!{cell_ref}"
-                            ));
-                        }
-                        match self.eval.eval_cell(&sheet, &cell_ref) {
-                            EvalOutcome::Value(v) => values.push(v),
-                            EvalOutcome::Empty => {}
+                        match self.eval.aggregate_cell(
+                            &sheet,
+                            &cell_ref,
+                            reject_nested_subtotal,
+                        ) {
+                            EvalOutcome::Value(value) => values.push(value),
+                            EvalOutcome::Empty | EvalOutcome::Text => {}
                             other => return other,
                         }
                     }
                 }
             } else {
-                if reject_nested_subtotal {
-                    let (sheet, cell_ref) =
-                        split_sheet_ref(self.sheet_lower, arg.trim());
-                    if parse_cell_coords(cell_ref).is_some()
-                        && self.eval.cell_has_subtotal_formula(
-                            &sheet,
-                            &cell_ref.replace('$', ""),
-                        )
-                    {
-                        return EvalOutcome::Unsupported(format!(
-                            "nested SUBTOTAL reference at {sheet}!{cell_ref}"
-                        ));
-                    }
-                }
-                match self.eval.eval_expr(self.sheet_lower, arg) {
-                    EvalOutcome::Value(v) => values.push(v),
-                    EvalOutcome::Empty => {}
+                let (sheet, cell_ref) = split_sheet_ref(self.sheet_lower, arg);
+                let value = if parse_cell_coords(cell_ref).is_some() {
+                    self.eval.aggregate_cell(
+                        &sheet,
+                        &cell_ref.replace('$', ""),
+                        reject_nested_subtotal,
+                    )
+                } else {
+                    self.eval.eval_expr(self.sheet_lower, arg)
+                };
+                match value {
+                    EvalOutcome::Value(value) => values.push(value),
+                    EvalOutcome::Empty | EvalOutcome::Text => {}
                     other => return other,
                 }
             }
         }
         match op {
-            AggregateOp::Sum => values
-                .into_iter()
-                .try_fold(0_i128, i128::checked_add)
-                .map_or_else(
-                    || EvalOutcome::Unsupported("SUM overflow".to_owned()),
-                    EvalOutcome::Value,
-                ),
+            AggregateOp::Sum => finite_sum(&values).map_or_else(
+                || EvalOutcome::Unsupported("SUM overflow".to_owned()),
+                EvalOutcome::Value,
+            ),
             AggregateOp::Average => {
                 if values.is_empty() {
                     return EvalOutcome::ErrorCell("#DIV/0!".to_owned());
                 }
-                let count = i128::try_from(values.len()).unwrap_or(1);
-                let Some(sum) =
-                    values.into_iter().try_fold(0_i128, i128::checked_add)
-                else {
+                let Some(sum) = finite_sum(&values) else {
                     return EvalOutcome::Unsupported(
                         "AVERAGE overflow".to_owned(),
                     );
                 };
-                let half = count / 2;
-                let Some(adj) = (if sum >= 0 {
-                    sum.checked_add(half)
+                let average = sum / values.len() as f64;
+                if average.is_finite() {
+                    EvalOutcome::Value(average)
                 } else {
-                    sum.checked_sub(half)
-                }) else {
-                    return EvalOutcome::Unsupported(
-                        "AVERAGE overflow".to_owned(),
-                    );
-                };
-                EvalOutcome::Value(adj / count)
+                    EvalOutcome::Unsupported("AVERAGE overflow".to_owned())
+                }
             }
-            AggregateOp::Min => {
-                EvalOutcome::Value(values.into_iter().min().unwrap_or(0))
-            }
-            AggregateOp::Max => {
-                EvalOutcome::Value(values.into_iter().max().unwrap_or(0))
-            }
+            AggregateOp::Min => EvalOutcome::Value(
+                values.into_iter().reduce(f64::min).unwrap_or(0.0),
+            ),
+            AggregateOp::Max => EvalOutcome::Value(
+                values.into_iter().reduce(f64::max).unwrap_or(0.0),
+            ),
         }
     }
+}
+
+fn arithmetic_value(outcome: EvalOutcome) -> Result<f64, EvalOutcome> {
+    match outcome {
+        EvalOutcome::Value(value) if value.is_finite() => Ok(value),
+        EvalOutcome::Value(_) => {
+            Err(EvalOutcome::Unsupported("overflow".to_owned()))
+        }
+        EvalOutcome::Empty => Ok(0.0),
+        EvalOutcome::Text => Err(EvalOutcome::Unsupported(
+            "text value cannot be used in arithmetic".to_owned(),
+        )),
+        other => Err(other),
+    }
+}
+
+fn nearest_i32(value: f64) -> Option<i32> {
+    if !value.is_finite() {
+        return None;
+    }
+    let rounded = value.round();
+    if (value - rounded).abs() > 1e-9
+        || !(-1_000_000.0..=1_000_000.0).contains(&rounded)
+    {
+        return None;
+    }
+    Some(rounded as i32)
+}
+
+/// Excel `ROUND`: half away from zero at the requested decimal place.
+pub(super) fn excel_round(value: f64, digits: i32) -> Option<f64> {
+    // Shift the shortest decimal representation before rounding. Multiplying
+    // binary 1.005 by 100 would produce 100.49999999999999 instead of 100.5.
+    let scaled = format!("{value}e{digits}").parse::<f64>().ok()?;
+    if !scaled.is_finite() || scaled.abs() >= (1_u64 << 52) as f64 {
+        return Some(value);
+    }
+    let result = scaled.round() / 10_f64.powi(digits);
+    result.is_finite().then_some(result)
+}
+
+fn finite_sum(values: &[f64]) -> Option<f64> {
+    let total = values.iter().sum::<f64>();
+    total.is_finite().then_some(total)
 }

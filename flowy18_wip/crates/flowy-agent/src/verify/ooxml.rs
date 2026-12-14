@@ -1051,7 +1051,7 @@ pub(super) fn verify_xlsx_file(
     }
     for anchor in expected {
         let lookup = if let Some((sheet_part, target)) =
-            anchor.anchor.split_once('!')
+            anchor.anchor.rsplit_once('!')
         {
             let sheet_norm = sheet_part.trim().to_ascii_lowercase();
             let target_trimmed = target.trim();
