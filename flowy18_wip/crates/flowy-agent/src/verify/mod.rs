@@ -21,7 +21,8 @@ use crate::semantic_verify::{
     SemanticContext, SemanticOutcome, probe_deck_semantics,
 };
 
-pub type VerifyFailureTracker = Arc<Mutex<HashMap<String, u32>>>;
+pub type VerifyFailureTracker =
+    Arc<Mutex<HashMap<String, VerifyArtifactRepairState>>>;
 
 /// Host runtime sink passed into `verify_deck` / `verify_artifact` so every
 /// live verification persists a four-state `VerifyReportRecord` into the single
@@ -119,6 +120,7 @@ mod four_state_tests;
 mod ooxml;
 pub mod ooxml_spreadsheet_checks;
 mod provenance;
+mod repair_budget;
 pub mod report_binding;
 pub mod resolver;
 #[cfg(test)]
@@ -134,6 +136,8 @@ use self::provenance::ProvenanceClaim;
 pub use self::provenance::{
     PROVENANCE_INVALID, SAMPLE_DATA_NOTICE, provenance_warning_count,
 };
+pub use self::repair_budget::VerifyArtifactRepairState;
+use self::repair_budget::evaluate_repair_decision;
 pub use self::resolver::{
     ResolveOutcome, apply_disambiguation_selection, resolve_contract_sync,
 };
@@ -185,21 +189,6 @@ fn format_verification_summary(report: &VerifyReport) -> String {
         })
         .collect();
     format!("verification failed: {}", parts.join(", "))
-}
-
-fn next_action_for(report: &VerifyReport) -> &'static str {
-    if report.ok {
-        "publish"
-    } else if !report.issues.is_empty()
-        && report
-            .issues
-            .iter()
-            .all(|issue| issue.code == VALUE_MISMATCH)
-    {
-        "rerender_once"
-    } else {
-        "clarify_or_rebuild"
-    }
 }
 
 #[expect(
@@ -370,25 +359,31 @@ async fn finalize_report(
             Vec::new(),
         )
     });
-    // Hard cap on rerender_once: the second failed verification of the same
-    // artifact within one turn locks next_action to clarify_or_rebuild.
-    let mut next_action = next_action_for(&report);
-    if !report.ok
-        && let Some(tracker) = failures
-    {
+    // Bounded <=2-round deterministic auto-repair budget from BudgetPolicyTable,
+    // with unchanged-artifact busy-loop protection and strict Unknown/L3 isolation.
+    let repair_decision = if let Some(tracker) = failures {
         let key = delivery::artifact_key(path);
-        let next_count = {
-            let mut map = tracker
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let next = map.get(&key).copied().unwrap_or(0).saturating_add(1);
-            map.insert(key, next);
-            next
-        };
-        if next_count >= 2 {
-            next_action = "clarify_or_rebuild";
-        }
-    }
+        let mut map = tracker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let decision = evaluate_repair_decision(
+            &report,
+            &four_state_outcomes,
+            &artifact_hash,
+            map.entry(key).or_default(),
+        );
+        drop(map);
+        decision
+    } else {
+        let mut ephemeral = VerifyArtifactRepairState::default();
+        evaluate_repair_decision(
+            &report,
+            &four_state_outcomes,
+            &artifact_hash,
+            &mut ephemeral,
+        )
+    };
+    let next_action = repair_decision.next_action;
     let artifact_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -421,6 +416,11 @@ async fn finalize_report(
         anchor = report.anchor,
         ok = report.ok,
         next_action,
+        repair_round = repair_decision.repair_round,
+        max_repair_rounds = repair_decision.max_repair_rounds,
+        remaining_repair_rounds = repair_decision.remaining_repair_rounds,
+        repair_budget_exhausted = repair_decision.budget_exhausted,
+        repair_stop_reason = repair_decision.stop_reason.unwrap_or(""),
         issue_count = report.issues.len(),
         provenance_warning_count = provenance_warning_count(&provenance_warnings),
         l3_status = l3_outcome.status_code(),
@@ -460,6 +460,29 @@ async fn finalize_report(
             "four_state_outcomes".to_owned(),
             json!(four_state_outcomes),
         );
+        obj.insert(
+            "repair_round".to_owned(),
+            json!(repair_decision.repair_round),
+        );
+        obj.insert(
+            "max_repair_rounds".to_owned(),
+            json!(repair_decision.max_repair_rounds),
+        );
+        obj.insert(
+            "remaining_repair_rounds".to_owned(),
+            json!(repair_decision.remaining_repair_rounds),
+        );
+        obj.insert(
+            "repair_budget_exhausted".to_owned(),
+            json!(repair_decision.budget_exhausted),
+        );
+        obj.insert(
+            "repair_directives".to_owned(),
+            json!(repair_decision.directives),
+        );
+        if let Some(stop_reason) = repair_decision.stop_reason {
+            obj.insert("repair_stop_reason".to_owned(), json!(stop_reason));
+        }
     }
     let content = serde_json::to_string(&value).unwrap_or(summary);
     ToolExecutionResult::success_text(content, value)
@@ -698,9 +721,16 @@ async fn execute_artifact(
                             code,
                             detail,
                         } => {
+                            let issue_code = if code == "CROSS_FILE_XLSX_INVALID"
+                                || code == "CROSS_FILE_PPTX_INVALID"
+                            {
+                                STRUCTURE
+                            } else {
+                                VALUE_MISMATCH
+                            };
                             push_unique(
                                 &mut verified.report.issues,
-                                VALUE_MISMATCH,
+                                issue_code,
                                 &format!("{code}:{detail}"),
                             );
                         }
@@ -814,7 +844,7 @@ pub fn definition_with_bound_store(
 ) -> Arc<ToolDefinition> {
     Arc::new(ToolDefinition::new(
         "verify_deck",
-        "Verify a generated deck before delivery. Checks host brief constraints, L1 per-slide title/body completeness, slide count, and each named shape against the expected text. Include every non-empty shape anchor (for create_deck outputs: S0-title, S0-body, S1-title, S1-body, where slide 0 title is title and slide i>0 title is '{title} · {i+1}') with the exact text passed to create_deck. Returns ok, next_action ('publish' | 'rerender_once' | 'clarify_or_rebuild'), and ANCHOR_MISSING / ANCHOR_DUPLICATE / ANCHOR_INVALID / VALUE_MISMATCH / STRUCTURE issues; when ok is true and next_action is 'publish', proceed to publish_file (provenance_warnings are advisory only). A failed report is not a tool error.",
+        "Verify a generated deck before delivery. Checks host brief constraints, L1 per-slide title/body completeness, slide count, and each named shape against the expected text. Include every non-empty shape anchor (for create_deck outputs: S0-title, S0-body, S1-title, S1-body, where slide 0 title is title and slide i>0 title is '{title} · {i+1}') with the exact text passed to create_deck. Returns ok, next_action ('publish' | 'rerender_once' | 'repair_and_reverify' | 'clarify_or_rebuild'), repair_round/remaining_repair_rounds/repair_directives, and ANCHOR_MISSING / ANCHOR_DUPLICATE / ANCHOR_INVALID / VALUE_MISMATCH / STRUCTURE issues; when ok is true and next_action is 'publish', proceed to publish_file (provenance_warnings are advisory only). A failed report is not a tool error.",
         json!({
             "type": "object",
             "properties": {
@@ -878,7 +908,7 @@ pub fn artifact_definition_with_bound_store(
 ) -> Arc<ToolDefinition> {
     Arc::new(ToolDefinition::new(
         "verify_artifact",
-        "Verify a generated .docx, .xlsx, or .pptx artifact before calling publish_file. Checks OOXML structure, non-empty content, host brief constraints, and required non-empty anchors (Word bookmark names for .docx; row_key, 'row_key:ColumnHeader', 'Sheet1!B2', or cell ref like 'B2' for .xlsx; shape names + slides for .pptx). Persists a delivery gate report; a failed report is not a tool error.",
+        "Verify a generated .docx, .xlsx, or .pptx artifact before calling publish_file. Checks OOXML structure, non-empty content, host brief constraints, and required non-empty anchors (Word bookmark names for .docx; row_key, 'row_key:ColumnHeader', 'Sheet1!B2', or cell ref like 'B2' for .xlsx; shape names + slides for .pptx). Returns ok, next_action ('publish' | 'rerender_once' | 'repair_and_reverify' | 'clarify_or_rebuild'), and repair_round/remaining_repair_rounds/repair_directives; persists a delivery gate report and a failed report is not a tool error.",
         json!({
             "type": "object",
             "properties": {
