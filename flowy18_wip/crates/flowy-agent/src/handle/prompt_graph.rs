@@ -287,7 +287,7 @@ fn append_verification_rules(
     out.push_str(", verify ");
     out.push_str(target);
     out.push_str(
-        ". If verification returns `next_action=\"rerender_once\"`, fix and re-verify at most once; if it still fails or returns `next_action=\"clarify_or_rebuild\"`, stop and explain the issues ",
+        ". If verification returns `next_action=\"rerender_once\"` or `\"repair_and_reverify\"`, apply `repair_directives` and re-verify (at most 2 deterministic repair rounds); if it still fails or returns `next_action=\"clarify_or_rebuild\"`, stop and explain the issues ",
     );
     out.push_str(fallback);
     out.push('.');
