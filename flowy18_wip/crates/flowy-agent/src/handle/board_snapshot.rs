@@ -695,8 +695,7 @@ impl AgentHandle {
                 .and_then(|s| s.root_session_id.clone())
                 .unwrap_or_else(|| session_id.to_owned());
             let running = target.is_some_and(|s| s.status.is_busy());
-            let status =
-                target.map_or(TurnStatus::Idle, |s| s.status.clone());
+            let status = target.map_or(TurnStatus::Idle, |s| s.status.clone());
             for (id, session) in live.iter() {
                 if id == session_id
                     || id == &root_id
@@ -751,8 +750,7 @@ impl AgentHandle {
         };
 
         // 2. Preload external inputs outside `Engine`.
-        let verifier =
-            lock(&self.inner.state.external_effect_verifier).clone();
+        let verifier = lock(&self.inner.state.external_effect_verifier).clone();
         let all_receipts = AcceptanceQueue::new(self.inner.state.root.clone())
             .all()
             .unwrap_or_default();

@@ -253,10 +253,9 @@ impl SnapshotBuilder<'_> {
                 }
             }
         }
-        for self_card in self.session_self_waiting_cards(
-            session,
-            session_title.to_owned(),
-        ) {
+        for self_card in
+            self.session_self_waiting_cards(session, session_title.to_owned())
+        {
             let cid = self_card
                 .pending_cards
                 .first()
@@ -354,8 +353,7 @@ impl SnapshotBuilder<'_> {
         entry: Option<&StudioSessionSnapshot>,
         title: String,
     ) -> ChildWorkSummary {
-        let turn_status =
-            entry.map_or(TurnStatus::Idle, |s| s.status.clone());
+        let turn_status = entry.map_or(TurnStatus::Idle, |s| s.status.clone());
         let state = match turn_status {
             TurnStatus::Stopping => ChildWorkState::Stopping,
             TurnStatus::WaitingForUser => ChildWorkState::AwaitingApproval,
@@ -651,7 +649,7 @@ mod tests {
 
     #[test]
     fn pure_popover_and_receipt_owners_project_from_read_snapshot_without_agent_handle()
-    {
+     {
         let i18n = I18n::embedded("Flowy");
         let mut read_snapshot = StudioReadSnapshot {
             active_session_id: Some("router-1".to_owned()),
@@ -751,8 +749,11 @@ mod tests {
         assert_eq!(pop.other_receipts.len(), 1);
         assert_eq!(pop.other_receipts[0].0.id, "rcpt-other");
 
-        let owners =
-            resolve_receipt_owners_from_read_snapshot(&read_snapshot, &pop, &i18n);
+        let owners = resolve_receipt_owners_from_read_snapshot(
+            &read_snapshot,
+            &pop,
+            &i18n,
+        );
         assert_eq!(
             owners.get("rcpt-active").map(String::as_str),
             Some(i18n.t("chat.pending_here").as_str())
@@ -771,6 +772,9 @@ mod tests {
                 "worker-1".to_owned(),
             ]
         );
-        assert_eq!(read_snapshot.chief_preview(), Some("Latest active preview"));
+        assert_eq!(
+            read_snapshot.chief_preview(),
+            Some("Latest active preview")
+        );
     }
 }

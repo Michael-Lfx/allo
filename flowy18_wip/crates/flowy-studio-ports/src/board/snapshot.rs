@@ -551,11 +551,8 @@ pub fn project_board_snapshot(
     );
     let daily_7d =
         compute_daily_7d_in_tz(&group_refs, generated_at_ms, tz_offset_secs);
-    let local_analytics = compute_local_analytics_in_tz(
-        &groups,
-        generated_at_ms,
-        tz_offset_secs,
-    );
+    let local_analytics =
+        compute_local_analytics_in_tz(&groups, generated_at_ms, tz_offset_secs);
 
     WorkBoardSnapshot {
         kpi,

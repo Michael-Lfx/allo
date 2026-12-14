@@ -84,9 +84,8 @@ pub use handle::{
     ChildWorkState, ChildWorkSummary, DispatchWorkResult,
     ManagedPlanWriteReceipt, ReportedContextUsage, RoutedPendingCard,
     SessionInspectorSnapshot, SessionInvocationRecord, SessionSearchHit,
-    SessionSummary,
-    SettledSessionResult, StopTarget, StopWorkResult, TaskTarget,
-    VerifiedSummaryContext, VerifiedUndoTarget, WorkStatus,
+    SessionSummary, SettledSessionResult, StopTarget, StopWorkResult,
+    TaskTarget, VerifiedSummaryContext, VerifiedUndoTarget, WorkStatus,
     guard_dispatch_directory_hijack, issue_router_managed_plan_write,
     pending_card_summary_title, sanitize_user_facing_text, write_managed_plan,
 };

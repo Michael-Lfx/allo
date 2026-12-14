@@ -2322,7 +2322,7 @@ fn bench_100_session_board_and_single_session_projection() {
 
 #[test]
 fn pure_project_board_snapshot_orders_pinned_blockers_running_and_unassigned_without_agent_handle()
-{
+ {
     let make_session = |id: &str,
                         title: &str,
                         pinned: bool,
