@@ -1,7 +1,9 @@
-//! Atomic file persistence, long-path-safe filesystem operations, and monotonic clock for Flowy.
+//! Atomic file persistence, long-path-safe filesystem operations, lexical file
+//! classification, and monotonic clock for Flowy.
 
 use std::time::Duration;
 
+pub mod file_kind;
 pub mod fs;
 pub mod monotonic_clock;
 pub mod persistence;

@@ -6,8 +6,8 @@ mod toolbar;
 
 use crate::model::{Category, LibraryItem, LibraryModel};
 use crate::preview_view::{PreviewEvent, PreviewPanel};
+use flowy_core::file_kind::{self, FileKind};
 use flowy_i18n::I18n;
-use flowy_studio_ports::file_kind::{self, FileKind};
 use flowy_ui::{self as theme, UiContext};
 use gpui::{
     Context, Entity, FocusHandle, IntoElement, ParentElement, Render,

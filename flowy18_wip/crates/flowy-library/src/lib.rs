@@ -10,7 +10,7 @@ mod view;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-use flowy_studio_ports::file_kind::FileKind;
+use flowy_core::file_kind::FileKind;
 use flowy_ui as theme;
 use gpui::{IntoElement, div, prelude::*};
 

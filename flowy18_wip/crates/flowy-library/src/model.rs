@@ -125,7 +125,7 @@ impl LibraryItem {
     }
 
     pub fn default_open_supported(&self) -> bool {
-        flowy_agent::can_open_with_default_app(&format!(
+        flowy_core::file_kind::can_open_with_default_app(&format!(
             "artifact.{}",
             self.extension.trim_start_matches('.'),
         )) && self.availability == ArtifactAvailability::Available
