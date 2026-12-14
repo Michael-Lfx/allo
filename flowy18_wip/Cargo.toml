@@ -70,6 +70,10 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 similar = "2"
 url = "2.5"
 undoc = { version = "=0.30.0", default-features = false, features = ["docx", "xlsx", "pptx"] }
+# MIT. Default features pull the image decoder; Word generation does not embed pictures.
+docx-rs = { version = "0.4.22", default-features = false }
+# MIT OR Apache-2.0, same class as rpptx. Excel formula caches are supplied by the caller.
+rust_xlsxwriter = "0.106"
 flowy-core = { path = "crates/flowy-core" }
 # Pre-registered in Wave 0 so Wave 1 parallel worktrees do not collide on Cargo.toml.
 flowy-agent-store = { path = "crates/flowy-agent-store" }

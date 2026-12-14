@@ -12,6 +12,7 @@ mod catalog;
 mod config;
 mod conversation_artifacts;
 pub mod delivery;
+mod docx;
 mod flex;
 mod handle;
 mod index;
@@ -19,6 +20,7 @@ mod local_path;
 mod model;
 mod model_directory;
 mod office_read;
+mod office_write;
 mod pptx;
 mod projection;
 mod publish_tool;
@@ -29,6 +31,7 @@ mod skill_tools;
 mod title;
 mod verify;
 pub mod web_tools;
+mod xlsx;
 
 pub use artifact_store::{
     ArtifactManifest, ArtifactPreference, ArtifactRecord, ArtifactStore,
@@ -110,8 +113,8 @@ pub use title::{
     TITLE_MAX_CHARS, clamp_title, fallback_title, strip_markdown_inline,
 };
 pub use verify::{
-    PROVENANCE_INVALID, ResolveOutcome, resolve_contract_sync,
-    ui_key as verify_ui_key,
+    PROVENANCE_INVALID, ResolveOutcome, SAMPLE_DATA_NOTICE,
+    provenance_warning_count, resolve_contract_sync, ui_key as verify_ui_key,
 };
 
 #[cfg(test)]

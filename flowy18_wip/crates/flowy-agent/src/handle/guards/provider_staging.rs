@@ -24,6 +24,8 @@ const RESERVED_HOST_TOOLS: &[&str] = &[
     "bash",
     "powershell",
     "create_deck",
+    "create_docx",
+    "create_xlsx",
     "verify_deck",
     "verify_artifact",
     "publish_file",

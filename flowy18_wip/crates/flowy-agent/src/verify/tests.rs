@@ -576,6 +576,25 @@ async fn second_value_mismatch_locks_rerender_once_to_clarify_or_rebuild() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn provenance_distinguishes_templates_samples_and_unconfirmed_facts() {
+    let claim = |kind: &str| -> ProvenanceClaim {
+        serde_json::from_value(json!({"field":"revenue","kind":kind})).unwrap()
+    };
+    let blank = evaluate_provenance(&[claim("template")], None);
+    assert!(blank.issues.is_empty() && blank.warnings.is_empty());
+    let sample = claim("sample_data");
+    let examples = evaluate_provenance(&[sample.clone(), sample.clone()], None);
+    assert_eq!(examples.warnings, ["sample_data"]);
+    assert_eq!(provenance_warning_count(&examples.warnings), 0);
+    let mixed = evaluate_provenance(
+        &[sample, claim("model_recall"), claim("user_file")],
+        None,
+    );
+    assert_eq!(provenance_warning_count(&mixed.warnings), 1);
+    assert_eq!(mixed.issues[0].code, PROVENANCE_INVALID);
+}
+
 #[tokio::test]
 async fn provenance_missing_and_model_recall_warn_without_blocking() {
     let root = std::env::temp_dir()
@@ -586,6 +605,23 @@ async fn provenance_missing_and_model_recall_warn_without_blocking() {
     crate::pptx::write_deck(&deck, "T", &["body".to_owned()]).unwrap();
     let store = DeliveryStore::new(root.join("delivery"));
     let tool = definition(Some(store));
+
+    let mut claims = vec![
+        json!({"field":"example","kind":"sample_data"});
+        provenance::MAX_PROVENANCE_CLAIMS
+    ];
+    claims.push(json!({"field":"revenue","kind":"user_file"}));
+    let excess = (tool.execute)(
+        ToolCallArgs {
+            call_id: "prov-excess".into(),
+            name: "verify_deck".into(),
+            arguments: json!({"path":"deck.pptx","slides":1,"provenance":claims}),
+        },
+        tool_context(&root),
+    ).await;
+    assert!(
+        matches!(excess, ToolExecutionResult::Error { code, .. } if code == "INVALID_ARGS")
+    );
 
     // Omitting provenance warns but still passes.
     let ToolExecutionResult::Success { value: missing, .. } = (tool.execute)(

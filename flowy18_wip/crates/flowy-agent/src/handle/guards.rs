@@ -37,6 +37,54 @@ pub(super) use self::provider_staging::{
 };
 pub(super) use self::skill_guard::{shell_guard, skill_scope};
 
+/// In Home turns, a second shell copy of a staged Office deliverable has no
+/// path-bound verification. Keep the original staged and the terminal audit intact.
+pub(super) fn staged_office_guard(
+    intents: crate::publish_tool::StagedIntentLog,
+) -> ToolGuard {
+    Arc::new(move |args| {
+        let powershell = match args.name.as_str() {
+            "powershell" => true,
+            "bash" => false,
+            _ => return None,
+        };
+        let command = args.arguments.get("command")?.as_str()?;
+        let names: Vec<_> = super::lock(&intents)
+            .iter()
+            .filter_map(|(_, path, _)| {
+                let path = Path::new(path);
+                if !super::work::is_deterministic_office_extension(path) {
+                    return None;
+                }
+                Some(path.file_name()?.to_str()?.to_owned())
+            })
+            .collect();
+        if names.is_empty() {
+            return None;
+        }
+        // Match literal filenames, not substrings such as report.docx in other-report.docx.
+        let references_staged_file =
+            skill_shell_parser::extract_shell_words(command, powershell)
+                .iter()
+                .any(|word| {
+                    let name = word
+                        .text
+                        .rsplit(['/', '\\', '='])
+                        .next()
+                        .unwrap_or_default();
+                    names.iter().any(|staged| name.eq_ignore_ascii_case(staged))
+                });
+        if !references_staged_file
+            || readonly_shell_fence::is_verified_readonly_shell_command(
+                command, powershell,
+            )
+        {
+            return None;
+        }
+        Some("OFFICE_ALREADY_STAGED: The verified file is already staged for delivery. Do not copy or modify it. Finish the turn if all requested files are staged.".to_owned())
+    })
+}
+
 pub(super) fn ensure_tool_cwd(root: &Path) -> PathBuf {
     let dir = root.join("sessions").join("cwd");
     if let Err(error) = flowy_core::fs::create_dir_all(&dir) {
@@ -113,8 +161,14 @@ fn tool_registry_with_attachments_and_hooks(
     let registry = ToolRegistry::new();
     register_builtin_tools_with_guarded_write(&registry, guarded_write.clone());
     crate::office_read::install_office_read_file(&registry);
+    registry.register(crate::pptx::definition_with_guarded_write(
+        guarded_write.clone(),
+    ));
+    registry.register(crate::docx::definition_with_guarded_write(
+        guarded_write.clone(),
+    ));
     registry
-        .register(crate::pptx::definition_with_guarded_write(guarded_write));
+        .register(crate::xlsx::definition_with_guarded_write(guarded_write));
     registry.register(pi_shell_definition_for_host(cwd, data_root));
     // The app has no todo surface yet; expose only tools whose results the
     // host can satisfy instead of advertising one that always fails.
@@ -149,7 +203,7 @@ fn tool_registry_with_attachments_and_hooks(
 
 /// File-inspection registry for `WorkAccessMode::ReadOnly` Workers.
 /// Exposes the built-in inspection tools (`read_file`, `glob`, `grep`)
-/// confined by `path_guard`, with zero shell, write, deck, or publish tools.
+/// confined by `path_guard`, with zero shell, write, Office, or publish tools.
 /// Callers add the built-in `web_search` and `web_fetch` tools on top.
 #[cfg(test)]
 pub fn read_only_tool_registry(

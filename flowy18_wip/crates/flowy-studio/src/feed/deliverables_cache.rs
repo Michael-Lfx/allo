@@ -59,16 +59,20 @@ impl ChatFeed {
         self.cached_latest_deliverables = latest_entries;
         self.verification_settlement = settled;
         self.verification_badges = badges;
-        self.cached_has_trace_attention =
-            !self.cached_failed_verifications.is_empty()
-                || self.lines.iter().any(|line| match line {
-                    ChatLine::ToolResult { is_error: true, .. } => true,
-                    ChatLine::Verification {
-                        provenance_warnings,
-                        ..
-                    } => !provenance_warnings.is_empty(),
-                    _ => false,
-                });
+        self.cached_has_trace_attention = !self
+            .cached_failed_verifications
+            .is_empty()
+            || self.lines.iter().any(|line| match line {
+                ChatLine::ToolResult { is_error: true, .. } => true,
+                ChatLine::Verification {
+                    provenance_warnings,
+                    ..
+                } => {
+                    flowy_agent::provenance_warning_count(provenance_warnings)
+                        > 0
+                }
+                _ => false,
+            });
         self.refresh_session_artifacts_cache();
     }
 

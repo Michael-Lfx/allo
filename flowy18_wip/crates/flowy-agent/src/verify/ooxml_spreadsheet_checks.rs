@@ -15,6 +15,10 @@ pub use self::cross_file_consistency::{
     CrossFileAmountAnchor, check_xlsx_pptx_amount_consistency,
 };
 use self::formula_cents_eval::check_model_formula_cache;
+pub use self::formula_cents_eval::{
+    FormulaCellInput, FormulaCellKind, FormulaSheetInput,
+    evaluate_formula_cells, format_excel_number,
+};
 use super::four_state_engine::{
     DeterministicCheckStep, FourStateRun, PHASE_L1_STRUCTURE,
     PHASE_L2_DETERMINISTIC, run_four_state_pipeline,
@@ -181,6 +185,57 @@ fn parse_styles(
         }
     }
     Ok((date_styles, currencies))
+}
+
+/// Check every generated cache, then sample a bounded set of data coordinates.
+/// Row labels can repeat or be blank, so only cell addresses are unambiguous.
+pub fn generated_xlsx_anchors(
+    bytes: &[u8],
+    expected: &HashMap<(String, String), f64>,
+    limit: usize,
+) -> Result<Vec<super::DeckAnchor>, String> {
+    let model = parse_spreadsheet_model(bytes)?;
+    for ((sheet, address), value) in expected {
+        let cell = model
+            .cells
+            .get(&(sheet.to_ascii_lowercase(), address.clone()));
+        if !cell.is_some_and(|c| {
+            matches!(c.formula, CellFormula::Inline(_))
+                && c.display_text == format_excel_number(*value)
+        }) {
+            return Err(format!(
+                "{sheet}!{address}: formula cache missing or incorrect"
+            ));
+        }
+    }
+
+    let mut cells: Vec<_> = model
+        .cells
+        .into_values()
+        .filter(|cell| cell.row_num > 1 && !cell.display_text.trim().is_empty())
+        .collect();
+    if cells.is_empty() {
+        return Err("workbook has no verifiable cells".to_owned());
+    }
+    let order = |a: &CellRecord, b: &CellRecord| {
+        matches!(a.formula, CellFormula::None)
+            .cmp(&matches!(b.formula, CellFormula::None))
+            .then_with(|| a.sheet.cmp(&b.sheet))
+            .then_with(|| a.row_num.cmp(&b.row_num))
+            .then_with(|| a.col.cmp(&b.col))
+    };
+    if cells.len() > limit {
+        cells.select_nth_unstable_by(limit, order);
+        cells.truncate(limit);
+    }
+    cells.sort_unstable_by(order);
+    Ok(cells
+        .into_iter()
+        .map(|cell| super::DeckAnchor {
+            anchor: format!("{}!{}", cell.sheet, cell.cell_ref),
+            value: cell.display_text.trim().to_owned(),
+        })
+        .collect())
 }
 
 fn parse_spreadsheet_model(bytes: &[u8]) -> Result<SpreadsheetModel, String> {

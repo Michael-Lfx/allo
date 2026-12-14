@@ -1,6 +1,6 @@
 //! Import files written by successful conversation tool calls.
 //!
-//! Structured `write_file` / `edit_file` / `create_deck` pairs are considered.
+//! Structured `write_file` / `edit_file` / Office creator pairs are considered.
 //! The file must still exist inside the session workspace when the import runs.
 
 use flowy_core::fs;
@@ -61,7 +61,7 @@ pub fn turn_id_for_submission(submission: u128) -> String {
     format!("submission-{submission:032x}")
 }
 
-/// Pair successful `write_file` / `edit_file` / `create_deck` tool calls with
+/// Pair successful `write_file` / `edit_file` / Office creator tool calls with
 /// their persisted results. Failed calls, missing-generator results, orphaned
 /// results, and unknown tools are ignored.
 #[must_use]
@@ -107,10 +107,7 @@ fn parse_successful_writes_filtered(
             else {
                 continue;
             };
-            if !matches!(
-                name.as_str(),
-                "write_file" | "edit_file" | "create_deck"
-            ) {
+            if !crate::office_write::is_guarded_file_writer(name) {
                 continue;
             }
             let Ok(arguments) =
@@ -153,7 +150,7 @@ fn parse_successful_writes_filtered(
             else {
                 continue;
             };
-            if call_tool == "create_deck"
+            if crate::office_write::is_office_creator(call_tool)
                 && is_missing_deck_generator_result(content)
             {
                 continue;

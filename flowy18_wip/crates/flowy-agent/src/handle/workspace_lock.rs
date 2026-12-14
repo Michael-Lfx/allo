@@ -1113,7 +1113,13 @@ mod tests {
             )
             .is_none()
         );
-        for tool in ["write_file", "edit_file", "create_deck"] {
+        for tool in [
+            "write_file",
+            "edit_file",
+            "create_deck",
+            "create_docx",
+            "create_xlsx",
+        ] {
             let err = crate::handle::guards::check_target_files_write_scope(
                 &dir,
                 targets_a,
@@ -1163,7 +1169,13 @@ mod tests {
         let targets = scope.target_files().expect("clean target files");
 
         // Missing or empty `path` on file-mutating tools MUST fail closed.
-        for tool in ["write_file", "edit_file", "create_deck"] {
+        for tool in [
+            "write_file",
+            "edit_file",
+            "create_deck",
+            "create_docx",
+            "create_xlsx",
+        ] {
             for bad_args in [
                 serde_json::json!({}),
                 serde_json::json!({ "path": "" }),

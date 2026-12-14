@@ -265,6 +265,11 @@ impl AgentRuntime {
             let staged_log: crate::publish_tool::StagedIntentLog =
                 Arc::new(Mutex::new(Vec::new()));
             *staged_intents_for_turn = Some(Arc::clone(&staged_log));
+            run_config.registry.add_guard(
+                crate::handle::guards::staged_office_guard(Arc::clone(
+                    &staged_log,
+                )),
+            );
             run_config.registry.register(
                 crate::publish_tool::definition_with_revision(
                     store.clone(),

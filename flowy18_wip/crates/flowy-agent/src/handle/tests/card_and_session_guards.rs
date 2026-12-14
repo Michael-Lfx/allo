@@ -961,6 +961,8 @@ fn unconsumed_tool_approval_expires_and_user_denied_blocks_all_non_readonly_tool
         "bash",
         "powershell",
         "create_deck",
+        "create_docx",
+        "create_xlsx",
         "future_mutating_tool",
     ] {
         assert!(

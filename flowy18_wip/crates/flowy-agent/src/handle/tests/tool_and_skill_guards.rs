@@ -23,6 +23,30 @@ fn args(name: &str, arguments: serde_json::Value) -> ToolCallArgs {
 }
 
 #[test]
+fn staged_office_guard_only_intercepts_shell_changes_to_named_reports() {
+    let intents = Arc::new(Mutex::new(Vec::new()));
+    let guard = super::guards::staged_office_guard(Arc::clone(&intents));
+    let shell =
+        |tool: &str, cmd: &str| guard(&args(tool, json!({"command":cmd})));
+    let copy = r"$src = 'outputs/本季 Report.docx'; Copy-Item $src -Destination '本季 Report.docx' -Force";
+    assert!(shell("powershell", copy).is_none());
+    for name in ["outputs/本季 Report.docx", "outputs/notes.md"] {
+        intents
+            .lock()
+            .unwrap()
+            .push(("id".into(), name.into(), "hash".into()));
+    }
+    assert!(shell("powershell", copy).is_some());
+    assert!(shell("bash", "cp 'outputs/本季 Report.docx' .").is_some());
+    assert!(shell("powershell", "Get-Content '本季 Report.docx'").is_none());
+    assert!(shell("bash", "cp '另一份本季 Report.docx' .").is_none());
+    assert!(shell("bash", "cp notes.md other.md").is_none());
+    assert!(
+        guard(&args("create_docx", json!({"path":"other.docx"}))).is_none()
+    );
+}
+
+#[test]
 fn file_tools_stay_inside_the_tool_working_directory() {
     let root = Path::new("/work");
     assert!(confined_to(root, "a/b"));
@@ -501,7 +525,14 @@ fn authorized_attachments_allow_exact_readonly_files_and_reject_escapes() {
     }
 
     // Hostile: write/edit/glob on authorized file or parent dir MUST be rejected.
-    for tool in ["write_file", "edit_file", "create_deck", "glob"] {
+    for tool in [
+        "write_file",
+        "edit_file",
+        "create_deck",
+        "create_docx",
+        "create_xlsx",
+        "glob",
+    ] {
         let target = if tool == "glob" {
             external_dir.display().to_string()
         } else {
@@ -1204,7 +1235,13 @@ fn deck_tools_cannot_escape_the_working_directory() {
     let root = Path::new("/work");
     let active = Arc::new(Mutex::new(HashSet::new()));
     let attachments = AuthorizedReadAttachments::default();
-    for tool in ["create_deck", "verify_deck", "verify_artifact"] {
+    for tool in [
+        "create_deck",
+        "create_docx",
+        "create_xlsx",
+        "verify_deck",
+        "verify_artifact",
+    ] {
         let escaped = args(tool, json!({ "path": "../outside.pptx" }));
         assert!(
             path_guard(root, &[], &active, &attachments, &escaped).is_some(),

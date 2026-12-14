@@ -212,16 +212,26 @@ pub(in crate::handle) fn build_pre_tool_hook(
                         if tool_name == "publish_file" {
                             return true;
                         }
-                        if !matches!(
+                        if !crate::office_write::is_guarded_file_writer(
                             tool_name,
-                            "write_file" | "edit_file" | "create_deck"
                         ) {
                             return false;
                         }
                         args.get("path")
                             .and_then(serde_json::Value::as_str)
                             .is_some_and(|raw| {
-                                let path = cwd.join(raw);
+                                let path =
+                                    if crate::office_write::is_office_creator(
+                                        tool_name,
+                                    ) {
+                                        crate::office_write::resolve_turn_path(
+                                            cwd.to_str(),
+                                            Some(output),
+                                            raw,
+                                        )
+                                    } else {
+                                        cwd.join(raw)
+                                    };
                                 path.to_str()
                                     .is_some_and(|raw| confined_to(output, raw))
                             })
@@ -247,7 +257,7 @@ pub(in crate::handle) fn build_pre_tool_hook(
                     ),
                 };
             }
-            if matches!(tool_name, "write_file" | "edit_file" | "create_deck")
+            if crate::office_write::is_guarded_file_writer(tool_name)
                 && let Some(raw_path) =
                     args.get("path").and_then(serde_json::Value::as_str)
             {

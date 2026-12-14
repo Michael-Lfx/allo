@@ -362,7 +362,7 @@ pub fn project_agent_live_activity(
             | BranchPhase::NeedsApproval {
                 provenance_warnings,
                 ..
-            } => provenance_warnings.len(),
+            } => flowy_agent::provenance_warning_count(provenance_warnings),
             _ => 0,
         })
         .sum();
@@ -380,7 +380,9 @@ pub fn project_agent_live_activity(
             {
                 let norm = display_path_str(artifact_path);
                 if seen_paths.insert(norm) {
-                    count += provenance_warnings.len();
+                    count += flowy_agent::provenance_warning_count(
+                        provenance_warnings,
+                    );
                 }
             }
         }
@@ -489,7 +491,7 @@ pub fn project_agent_live_activity(
                         provenance_warnings,
                     } if !hash_short.is_empty()
                         || *override_used
-                        || !provenance_warnings.is_empty()
+                        || flowy_agent::provenance_warning_count(provenance_warnings) > 0
                 )
         });
     let verified_warn = has_verify_stage
@@ -516,7 +518,7 @@ pub fn project_agent_live_activity(
                     override_used: false,
                     hash_short,
                     provenance_warnings,
-                } if !hash_short.is_empty() && provenance_warnings.is_empty()
+                } if !hash_short.is_empty() && flowy_agent::provenance_warning_count(provenance_warnings) == 0
             )
         }) || contract.is_some_and(|c| {
             matches!(c.outcome, Some(SubmissionOutcome::Completed))

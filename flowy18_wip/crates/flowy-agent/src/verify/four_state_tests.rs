@@ -440,7 +440,7 @@ fn ooxml_formula_cents_catches_stale_cache_and_allows_zero_gift_and_negative_ref
     assert!(matches!(
         &stale_run.outcomes[2].outcome,
         CheckOutcome::Fail { code, detail }
-            if code == "XLSX_FORMULA_CACHE_STALE" && detail.contains("36000") && detail.contains("30000")
+            if code == "XLSX_FORMULA_CACHE_STALE" && detail.contains("evaluates to 360") && detail.contains("cached 300")
     ));
 
     // 3. Hostile: unsupported function (`VLOOKUP`) returns Unknown, never guessed Pass.
@@ -665,7 +665,8 @@ fn hostile_formula_edge_cases_rounding_depth_caps_exponents_and_shared_formulas(
  {
     let root = scratch_dir("hostile-formulas");
 
-    // 1. Negative-quotient rounding: -15/2999 = -0.0050016... -> -1 cent.
+    // 1. IEEE division: -15/2999 stays about -0.005001667. A 4-decimal
+    // cache of -0.01 is stale and must fail.
     let neg_div_ok = build_zip_bytes(&[
         (
             "xl/workbook.xml",
@@ -673,7 +674,7 @@ fn hostile_formula_edge_cases_rounding_depth_caps_exponents_and_shared_formulas(
         ),
         (
             "xl/worksheets/sheet1.xml",
-            r#"<worksheet><sheetData><row r="1"><c r="A1"><f>-15/2999</f><v>-0.01</v></c></row></sheetData></worksheet>"#,
+            r#"<worksheet><sheetData><row r="1"><c r="A1"><f>-15/2999</f><v>-0.005001667222407469</v></c></row></sheetData></worksheet>"#,
         ),
     ]);
     let neg_div_ok_run =
@@ -698,6 +699,23 @@ fn hostile_formula_edge_cases_rounding_depth_caps_exponents_and_shared_formulas(
         neg_div_stale_run.verdict,
         AggregateVerdict::Fail { .. }
     ));
+
+    let large_stale = build_zip_bytes(&[
+        (
+            "xl/workbook.xml",
+            r#"<workbook><sheets><sheet name="S" sheetId="1"/></sheets></workbook>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet><sheetData><row r="1"><c r="A1"><f>1000000000</f><v>1000000000.01</v></c></row></sheetData></worksheet>"#,
+        ),
+    ]);
+    let checked = run_xlsx_four_state_checks(
+        &root.join("large-stale.xlsx"),
+        &large_stale,
+    );
+    assert!(matches!(&checked.outcomes[2].outcome,
+        CheckOutcome::Fail {code, ..} if code == "XLSX_FORMULA_CACHE_STALE"));
 
     // 2. Deeply nested parens, unary minuses, and extreme negative exponent (no stack overflow / panic).
     let deep_parens = format!("{}1{}", "(".repeat(96), ")".repeat(96));
