@@ -285,6 +285,22 @@ fn pending_card_option_hint(card: &PendingCard) -> String {
                 format!("{tool}: {cmd}")
             }
         }
+        PendingCard::ScopeConfirm {
+            tool_name, targets, ..
+        } => {
+            let joined = targets
+                .iter()
+                .take(2)
+                .map(|t| t.relative_path.trim())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if joined.is_empty() {
+                tool_name.trim().to_owned()
+            } else {
+                clip_attention_summary(&joined, 24)
+            }
+        }
     }
 }
 
@@ -320,6 +336,21 @@ pub fn pending_card_summary_title(card: &PendingCard) -> String {
                 }
             } else {
                 t
+            }
+        }
+        PendingCard::ScopeConfirm {
+            tool_name,
+            summary,
+            targets,
+            ..
+        } => {
+            let s = clip_attention_summary(summary, 28);
+            if !s.is_empty() {
+                s
+            } else if let Some(first) = targets.first() {
+                clip_attention_summary(&first.relative_path, 28)
+            } else {
+                tool_name.trim().to_owned()
             }
         }
     };
@@ -486,11 +517,15 @@ fn collect_session_record_attentions(
                 };
                 (r, vec![format!("{tool_name}: {target_summary}")])
             }
+            PendingCard::ScopeConfirm {
+                summary, targets, ..
+            } => {
+                let paths =
+                    targets.iter().map(|t| t.relative_path.clone()).collect();
+                (summary.trim().to_owned(), paths)
+            }
         };
-        let card_ts = match card {
-            PendingCard::Disambiguation { created_at_ms, .. }
-            | PendingCard::ToolApproval { created_at_ms, .. } => *created_at_ms,
-        };
+        let card_ts = card.created_at_ms();
         let card_title = card_titles
             .as_ref()
             .and_then(|map| map.get(&card_id).cloned())

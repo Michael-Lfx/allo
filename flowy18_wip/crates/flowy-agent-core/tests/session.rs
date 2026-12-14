@@ -840,3 +840,77 @@ fn merge_records_with_runtime_tracks_concurrent_worker_ignores_crash_stale_runni
     );
     assert!(!merged.aborted_or_errored_turn_ids.contains("t2"));
 }
+
+#[test]
+fn pending_card_scope_confirm_serde_roundtrip_and_legacy_compat() {
+    use flowy_agent_core::{PendingCard, ScopeConfirmTargetRecord};
+    use flowy_agent_store::ActionReversibility;
+
+    let scope_card_reversible = PendingCard::ScopeConfirm {
+        card_id: "scope-100-1".into(),
+        created_at_ms: 1_734_100_000,
+        ticket_id: "tkt-abc-1".into(),
+        task_id: "task-1".into(),
+        tool_name: "write_file".into(),
+        root_dir: "/workspace/q3".into(),
+        summary: "write_file: extra.md".into(),
+        reversibility: ActionReversibility::ReversibleLocalWrite,
+        targets: vec![
+            ScopeConfirmTargetRecord {
+                relative_path: "extra.md".into(),
+                byte_size: Some(128),
+                exists_on_disk: true,
+                expected_sha256: Some("a".repeat(64)),
+            },
+            ScopeConfirmTargetRecord {
+                relative_path: "new_note.md".into(),
+                byte_size: None,
+                exists_on_disk: false,
+                expected_sha256: None,
+            },
+        ],
+        is_frozen_inventory: true,
+        args_hash: "h-args-1".into(),
+        allowed_write_targets: vec!["declared.md".into()],
+    };
+    let scope_card_irreversible = PendingCard::ScopeConfirm {
+        card_id: "scope-100-2".into(),
+        created_at_ms: 1_734_100_001,
+        ticket_id: "tkt-abc-2".into(),
+        task_id: "task-2".into(),
+        tool_name: "write_file".into(),
+        root_dir: "/workspace/q3".into(),
+        summary: "write_file: huge.bin".into(),
+        reversibility: ActionReversibility::IrreversibleLocal,
+        targets: vec![ScopeConfirmTargetRecord {
+            relative_path: "huge.bin".into(),
+            byte_size: Some(200 * 1024 * 1024),
+            exists_on_disk: true,
+            expected_sha256: Some("b".repeat(64)),
+        }],
+        is_frozen_inventory: true,
+        args_hash: "h-args-2".into(),
+        allowed_write_targets: Vec::new(),
+    };
+    assert_eq!(scope_card_reversible.card_id(), "scope-100-1");
+    assert_eq!(scope_card_reversible.created_at_ms(), 1_734_100_000);
+    assert_eq!(scope_card_irreversible.card_id(), "scope-100-2");
+    assert_eq!(scope_card_irreversible.created_at_ms(), 1_734_100_001);
+
+    let rec = SessionRecord {
+        id: "s-scope-serde".into(),
+        status: TurnState::WaitingForUser,
+        pending_cards: vec![scope_card_reversible, scope_card_irreversible],
+        ..SessionRecord::default()
+    };
+    let json = serde_json::to_string(&rec).unwrap();
+    let decoded: SessionRecord = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, rec);
+
+    // Legacy JSON lacking any ScopeConfirm fields still decodes cleanly.
+    let legacy_json =
+        r#"{"id":"legacy-1","title":"Old","updated_at":1,"messages":[]}"#;
+    let legacy: SessionRecord = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(legacy.id, "legacy-1");
+    assert_eq!(legacy.pending_cards, Vec::new());
+}

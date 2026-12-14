@@ -324,7 +324,8 @@ fn eval_08_disambiguation_card_halts_batch_and_isolates_selected_file() {
             .expect("team_a option present")
             .object_id
             .clone(),
-        other @ flowy_agent::PendingCard::ToolApproval { .. } => {
+        other @ (flowy_agent::PendingCard::ToolApproval { .. }
+        | flowy_agent::PendingCard::ScopeConfirm { .. }) => {
             panic!("expected Disambiguation card, got {other:?}")
         }
     };

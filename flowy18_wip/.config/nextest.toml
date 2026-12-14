@@ -15,5 +15,5 @@ test-group = 'serial-storage'
 threads-required = 'num-test-threads'
 
 [[profile.default.overrides]]
-filter = '(package(flowy-agent) & (binary(fake_model_harness) | binary(orchestration_eval) | binary(router_artifacts_and_delivery) | binary(router_cards_and_revision) | binary(router_dispatch_and_concurrency) | binary(router_recovery_and_submissions) | binary(verify_auto_repair_budget) | test(artifact_integration_tests::) | test(automation_tools::tests::) | test(handle::) | test(/^tests::/))) | (package(flowy-studio) & test(feed::tests::))'
+filter = '(package(flowy-agent) & (binary(fake_model_harness) | binary(orchestration_eval) | binary(router_artifacts_and_delivery) | binary(router_cards_and_revision) | binary(router_dispatch_and_concurrency) | binary(router_recovery_and_submissions) | binary(scope_confirm_flow) | binary(verify_auto_repair_budget) | test(artifact_integration_tests::) | test(automation_tools::tests::) | test(handle::) | test(/^tests::/))) | (package(flowy-studio) & test(feed::tests::))'
 test-group = 'router-bounded'

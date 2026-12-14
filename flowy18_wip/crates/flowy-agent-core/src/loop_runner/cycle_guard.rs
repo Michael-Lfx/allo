@@ -70,13 +70,14 @@ pub enum ToolOutcomeClass {
     Neutral,
 }
 
-const NEUTRAL_HOST_CODES: [&str; 10] = [
+const NEUTRAL_HOST_CODES: [&str; 11] = [
     "USER_DENIED",
     "TOOL_APPROVAL_DENIED",
     "DENIED_BY_USER",
     "USER_REJECTED",
     "APPROVAL_REJECTED",
     "TOOL_APPROVAL_REQUIRED",
+    "SCOPE_CONFIRM_REQUIRED",
     "USER_CHOICE_REQUIRED",
     "CANCELLED",
     "USER_CANCELLED",

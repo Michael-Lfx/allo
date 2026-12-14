@@ -613,7 +613,8 @@ fn disambiguation_card_survives_restart_and_resolves_only_selected_object() {
                 .clone();
             (card_id.clone(), p1, p2, x)
         }
-        other @ super::PendingCard::ToolApproval { .. } => {
+        other @ (super::PendingCard::ToolApproval { .. }
+        | super::PendingCard::ScopeConfirm { .. }) => {
             panic!("expected Disambiguation card, got {other:?}")
         }
     };
@@ -953,6 +954,7 @@ fn unconsumed_tool_approval_expires_and_user_denied_blocks_all_non_readonly_tool
         process_nonce: "test-nonce".into(),
         force_reconfirm_tools: std::collections::BTreeSet::new(),
         allowed_write_targets: None,
+        has_scoped_target_lock: false,
     });
     for blocked_tool in [
         "publish_file",
@@ -2843,6 +2845,210 @@ fn import_engine_sessions_preserves_delivery_failed_over_durable_stopped_or_comp
     );
 
     drop(eng);
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn scope_confirm_pre_tool_hook_enforces_irreversible_bypass_symlink_immutable_config_and_scoped_lock()
+ {
+    let root = std::env::temp_dir()
+        .join(format!("flowy-scope-pre-tool-hardening-{}", next_stamp()));
+    let ws = root.join("workspace");
+    let sub = ws.join("real_sub");
+    std::fs::create_dir_all(&sub).expect("create sub");
+    std::fs::write(ws.join("declared.md"), b"declared\n").expect("seed");
+    std::fs::write(sub.join("inside.md"), b"inside\n").expect("seed");
+    let huge = ws.join("huge.bin");
+    std::fs::write(&huge, vec![b'X'; 64]).expect("seed huge");
+
+    // Create an in-workspace directory symlink/junction pointing to `real_sub`.
+    let link_dir = ws.join("link_sub");
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link_dir)
+            .arg(&sub)
+            .status()
+            .expect("invoke cmd mklink /J");
+        assert!(status.success(), "mklink /J must succeed");
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&sub, &link_dir)
+            .expect("create unix symlink");
+    }
+
+    let handle = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    let state = Arc::clone(&handle.inner.state);
+    state
+        .rollback_reserve_override_bytes
+        .store(16, std::sync::atomic::Ordering::Release);
+    let sid = "worker-scope-hardening".to_owned();
+    let allowed = std::collections::BTreeSet::from(["declared.md".to_owned()]);
+
+    let make_hook =
+        |allowed_targets: Option<std::collections::BTreeSet<String>>,
+         has_scoped_target_lock: bool| {
+            super::build_pre_tool_hook(super::PreToolHookSpec {
+                claim: None,
+                submission_id: Some("sub-hardening".into()),
+                expected_task_version: None,
+                dependency_context: None,
+                staging_output: None,
+                session_id: sid.clone(),
+                cwd: ws.clone(),
+                origin: flowy_agent_core::SessionOrigin::Project {
+                    project_id: Some("proj-h".into()),
+                },
+                active_skill_ids: Vec::new(),
+                state: Arc::clone(&state),
+                registry: super::ToolRegistry::new(),
+                providers: Vec::new(),
+                mounted_provenance: std::collections::HashMap::new(),
+                process_nonce: "test-nonce".into(),
+                force_reconfirm_tools: std::collections::BTreeSet::new(),
+                allowed_write_targets: allowed_targets,
+                has_scoped_target_lock,
+            })
+        };
+
+    let hook = make_hook(Some(allowed), false);
+
+    // 1) HostImmutableConfig guard runs BEFORE ScopeConfirmCard.
+    assert!(matches!(
+        hook(
+            "c-cfg",
+            "write_file",
+            &serde_json::json!({
+                "path": "extra.md",
+                "config_key": "security.rollback_reserve_bytes",
+                "content": "x"
+            })
+        ),
+        flowy_agent_core::PreToolDecision::Deny { ref reason }
+            if reason.starts_with("IMMUTABLE_HOST_CONFIG:")
+    ));
+
+    // 2) Normalized `.flowy/` traversal via `../workspace/.flowy/...` is HardDeny.
+    assert!(matches!(
+        hook(
+            "c-flowy",
+            "write_file",
+            &serde_json::json!({
+                "path": "../workspace/.flowy/reports/forged.json",
+                "content": "{}"
+            })
+        ),
+        flowy_agent_core::PreToolDecision::Deny { ref reason }
+            if reason.contains("RESERVED_FLOWY_PATH") || reason.contains(".flowy/")
+    ));
+
+    // 3) In-workspace symlink / NTFS junction is HardDeny (never ScopeConfirmCard).
+    assert!(matches!(
+        hook(
+            "c-link",
+            "write_file",
+            &serde_json::json!({
+                "path": "link_sub/inside.md",
+                "content": "via-link"
+            })
+        ),
+        flowy_agent_core::PreToolDecision::Deny { ref reason }
+            if reason.contains("symlink") || reason.contains("reparse")
+    ));
+
+    // 4) Scoped single-file target lock MUST NOT widen via ScopeConfirmCard
+    //    even when target exceeds rollback_reserve_bytes.
+    let locked_hook = make_hook(None, true);
+    assert_eq!(
+        locked_hook(
+            "c-locked",
+            "write_file",
+            &serde_json::json!({
+                "path": "huge.bin",
+                "content": "blocked-later-by-scoped-target-guard"
+            })
+        ),
+        flowy_agent_core::PreToolDecision::Allow
+    );
+
+    // 5) IrreversibleLocal (> rollback_reserve_bytes) suspends with
+    //    IrreversibleLocal ScopeConfirmCard; once approved, PreToolHook arms
+    //    a one-shot bypass consumed by mutation_guard, then re-suspends next call.
+    let dir_hook = make_hook(None, false);
+    let huge_args = serde_json::json!({
+        "path": "huge.bin",
+        "content": "approved-irreversible-overwrite"
+    });
+    let args_hash = match dir_hook("c-huge-1", "write_file", &huge_args) {
+        flowy_agent_core::PreToolDecision::SuspendWithCard { card, .. } => {
+            match card {
+                flowy_agent_core::PendingCard::ScopeConfirm {
+                    reversibility,
+                    args_hash,
+                    targets,
+                    ..
+                } => {
+                    assert_eq!(
+                        reversibility,
+                        flowy_agent_store::ActionReversibility::IrreversibleLocal
+                    );
+                    assert_eq!(targets[0].relative_path, "huge.bin");
+                    args_hash
+                }
+                other => panic!("expected ScopeConfirm, got {other:?}"),
+            }
+        }
+        other => panic!("expected SuspendWithCard, got {other:?}"),
+    };
+
+    state.approvals.grant_tool_call(
+        &sid,
+        super::ApprovedToolGrant::host("write_file".into(), args_hash),
+    );
+    assert_eq!(
+        dir_hook("c-huge-2", "write_file", &huge_args),
+        flowy_agent_core::PreToolDecision::Allow
+    );
+
+    let store = state.work_pool.runtime_store().expect("runtime store");
+    let bypass_state = Arc::clone(&state);
+    let bypass_sid = sid.clone();
+    let guarded = super::work::build_guarded_write_hook(
+        Arc::clone(&store),
+        "task-irrev-e2e".into(),
+        ws.clone(),
+        Some(Arc::new(move |key: &str| {
+            bypass_state
+                .approvals
+                .consume_irreversible_write_bypass(&bypass_sid, key)
+        })),
+    );
+    let tok = guarded(&huge).expect("approved irreversible write passes hook");
+    tok.commit(b"approved-irreversible-overwrite")
+        .expect("commit irreversible");
+    let tid = flowy_agent_store::TaskId::new("task-irrev-e2e").expect("tid");
+    assert!(
+        store.list_mutation_wal(&tid).expect("wal").is_empty(),
+        "approved irreversible write must bypass CAS reserve"
+    );
+
+    // Second invocation without fresh approval suspends again (one-shot).
+    assert!(matches!(
+        dir_hook("c-huge-3", "write_file", &huge_args),
+        flowy_agent_core::PreToolDecision::SuspendWithCard { .. }
+    ));
+
+    #[cfg(windows)]
+    let _ = std::fs::remove_dir(&link_dir);
     drop(handle);
     let _ = std::fs::remove_dir_all(&root);
 }

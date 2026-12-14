@@ -75,9 +75,22 @@ pub enum CancelOutcome {
 /// User selection submitted to resolve a persisted [`flowy_agent_core::PendingCard`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CardSelection {
-    Disambiguate { object_ids: Vec<String> },
-    ApproveTool { args_hash: String },
-    DenyTool { reason: Option<String> },
+    Disambiguate {
+        object_ids: Vec<String>,
+    },
+    ApproveTool {
+        args_hash: String,
+    },
+    DenyTool {
+        reason: Option<String>,
+    },
+    ApproveScope {
+        ticket_id: String,
+    },
+    DenyScope {
+        ticket_id: String,
+        reason: Option<String>,
+    },
 }
 
 /// Structured card-level user actions executed exclusively by the host kernel.

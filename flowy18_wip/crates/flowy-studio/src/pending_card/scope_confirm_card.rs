@@ -30,6 +30,8 @@ pub struct ScopeConfirmCard {
     projection: ScopeConfirmProjection,
     i18n: I18n,
     disabled: bool,
+    focused: bool,
+    source_label: Option<String>,
     on_confirm: Option<ScopeConfirmCallback>,
     on_cancel: Option<ScopeConfirmCallback>,
     theme_override: Option<theme::ResolvedTheme>,
@@ -41,6 +43,8 @@ impl ScopeConfirmCard {
             projection,
             i18n,
             disabled: false,
+            focused: false,
+            source_label: None,
             on_confirm: None,
             on_cancel: None,
             theme_override: None,
@@ -49,6 +53,19 @@ impl ScopeConfirmCard {
 
     pub const fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub const fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+
+    pub fn source_label(mut self, label: impl Into<String>) -> Self {
+        let label = label.into();
+        if !label.trim().is_empty() {
+            self.source_label = Some(label);
+        }
         self
     }
 
@@ -177,6 +194,24 @@ impl RenderOnce for ScopeConfirmCard {
                 theme.accent()
             })
             .into_any_element();
+        let trailing = match self.source_label {
+            Some(tag) => h_flex()
+                .items_center()
+                .gap(theme.space(6.))
+                .child(
+                    div()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(theme.radius_control())
+                        .bg(theme.soft())
+                        .text_xs()
+                        .text_color(theme.muted())
+                        .child(crate::selectable::label(tag)),
+                )
+                .child(tier_pill)
+                .into_any_element(),
+            None => tier_pill.into_any_element(),
+        };
         let mut card = pending_card_shell_with_header(
             theme,
             ("scope-confirm-card", hash),
@@ -184,8 +219,8 @@ impl RenderOnce for ScopeConfirmCard {
             icon,
             title,
             None,
-            Some(tier_pill.into_any_element()),
-            false,
+            Some(trailing),
+            self.focused,
         )
         .max_w(px(crate::STAGE_MAX_W));
 

@@ -93,6 +93,9 @@ where
                     ..
                 } => format!("{tool_name}: {risk_reason}"),
                 PendingCard::Disambiguation { prompt, .. } => prompt.clone(),
+                PendingCard::ScopeConfirm {
+                    tool_name, summary, ..
+                } => format!("{tool_name}: {summary}"),
             };
             let card_detail = clip_label(&redact_trace_text(&raw_detail), 96);
             let branch_title = if work.title.trim().is_empty() {

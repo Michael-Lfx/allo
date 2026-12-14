@@ -556,6 +556,11 @@ impl TurnObserver for UiObserver {
             PendingCard::Disambiguation { .. } => {
                 "awaiting user disambiguation selection".to_owned()
             }
+            PendingCard::ScopeConfirm { tool_name, .. } => {
+                format!(
+                    "awaiting user write-scope confirmation for {tool_name}"
+                )
+            }
         };
         let has_live = {
             let mut live = lock(&self.state.live);

@@ -18,6 +18,7 @@ mod powershell_expr_fence;
 mod pre_tool_hook;
 mod provider_staging;
 mod readonly_shell_fence;
+mod scope_confirm_gate;
 mod skill_guard;
 mod skill_path_resolver;
 mod skill_shell_parser;
@@ -34,6 +35,10 @@ pub(super) use self::provider_staging::canonical_tool_args_hash;
 pub(super) use self::provider_staging::{
     MountedProviders, PreStagedWorkerProviders, merge_staged_providers,
     mount_tool_providers, normalize_cwd_key, stage_tool_providers,
+};
+pub(super) use self::scope_confirm_gate::{
+    burn_scope_ticket, consume_scope_ticket,
+    verify_scope_confirm_targets_unchanged,
 };
 pub(super) use self::skill_guard::{shell_guard, skill_scope};
 

@@ -1952,7 +1952,8 @@ fn worker_plain_continuation_card_resume_and_revise_do_not_resurrect_prior_turn_
         PendingCard::ToolApproval {
             card_id, args_hash, ..
         } => (card_id.clone(), args_hash.clone()),
-        other @ PendingCard::Disambiguation { .. } => {
+        other @ (PendingCard::Disambiguation { .. }
+        | PendingCard::ScopeConfirm { .. }) => {
             panic!("expected ToolApproval card, got {other:?}")
         }
     };

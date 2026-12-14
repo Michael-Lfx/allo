@@ -324,6 +324,9 @@ impl AgentRuntime {
             return Err("notice.agent_busy");
         }
         let config = lock(&self.config).clone();
+        let resumed_scoped_write_targets = resumed
+            .as_ref()
+            .map_or_default(|item| item.scoped_write_targets.clone());
         let AssembledTurnPrompt {
             skills,
             mut prepared_attachments,
@@ -389,12 +392,16 @@ impl AgentRuntime {
             .map(|claim| claim.receipt_id.clone())
             .or_else(|| submission.map(|s| format!("submission-{s:032x}")))
             .unwrap_or_else(|| format!("turn-{turn_id}"));
+        let effective_write_paths: &[String] = pending_claim
+            .as_ref()
+            .filter(|claim| !claim.expected_write_paths.is_empty())
+            .map_or(resumed_scoped_write_targets.as_slice(), |claim| {
+                claim.expected_write_paths.as_slice()
+            });
         let workspace_lock_scope = self.workspace_lock_scope_for_session(
             &id,
             &cwd,
-            pending_claim
-                .as_ref()
-                .map_or(&[], |claim| claim.expected_write_paths.as_slice()),
+            effective_write_paths,
         );
         let BuiltRunConfig {
             mut run_config,

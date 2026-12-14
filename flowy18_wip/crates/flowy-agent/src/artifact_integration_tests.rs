@@ -2266,7 +2266,8 @@ fn pre_tool_ask_persists_across_restart_blocks_hash_mismatch_unblocks_session_b_
             assert_ne!(risk_reason, "");
             (card_id.clone(), args_hash.clone())
         }
-        other @ crate::PendingCard::Disambiguation { .. } => {
+        other @ (crate::PendingCard::Disambiguation { .. }
+        | crate::PendingCard::ScopeConfirm { .. }) => {
             panic!("expected ToolApproval card, got {other:?}")
         }
     };

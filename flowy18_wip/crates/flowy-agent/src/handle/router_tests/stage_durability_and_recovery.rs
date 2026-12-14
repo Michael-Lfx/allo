@@ -2101,6 +2101,7 @@ fn stage3_tool_admission_denies_when_effect_journal_cannot_be_written() {
             process_nonce: "test-nonce".into(),
             force_reconfirm_tools: std::collections::BTreeSet::new(),
             allowed_write_targets: None,
+            has_scoped_target_lock: false,
         });
     let journal = AcceptanceQueue::path(&root);
     let backup = journal.with_extension("saved");

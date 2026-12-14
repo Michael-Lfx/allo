@@ -1,6 +1,6 @@
-//! Persistent interactive decision cards (`PendingCard::Disambiguation` and
-//! `PendingCard::ToolApproval`) and honest stop-handoff summary rendered above
-//! the composer.
+//! Persistent interactive decision cards (`PendingCard::Disambiguation`,
+//! `PendingCard::ToolApproval`, and `PendingCard::ScopeConfirm`) and honest
+//! stop-handoff summary rendered above the composer.
 //!
 //! All state mutations go strictly through `AgentHandle::apply_card_action`
 //! (`CardAction::ResolveCard`); this module never touches kernel storage.
@@ -188,7 +188,28 @@ pub fn tool_approval_args_hash(
             PendingCard::ToolApproval { args_hash, .. } => {
                 (!args_hash.is_empty()).then_some(args_hash)
             }
-            PendingCard::Disambiguation { .. } => None,
+            PendingCard::Disambiguation { .. }
+            | PendingCard::ScopeConfirm { .. } => None,
+        })
+}
+
+/// Looks up the current persisted `ticket_id` for a `PendingCard::ScopeConfirm`
+/// so scope-confirmation submissions fail fast if the card vanished or changed.
+fn scope_confirm_ticket_id(
+    agent: &AgentHandle,
+    session_id: &str,
+    card_id: &str,
+) -> Option<String> {
+    agent
+        .session_pending_cards(session_id)
+        .into_iter()
+        .find(|card| card.card_id() == card_id)
+        .and_then(|card| match card {
+            PendingCard::ScopeConfirm { ticket_id, .. } => {
+                (!ticket_id.is_empty()).then_some(ticket_id)
+            }
+            PendingCard::Disambiguation { .. }
+            | PendingCard::ToolApproval { .. } => None,
         })
 }
 
@@ -408,6 +429,88 @@ fn render_pending_cards_stack(
                 theme,
                 on_action,
             ),
+            PendingCard::ScopeConfirm {
+                card_id,
+                ticket_id,
+                task_id,
+                root_dir,
+                summary,
+                reversibility,
+                targets,
+                is_frozen_inventory,
+                ..
+            } => {
+                let ui_targets = targets
+                    .iter()
+                    .map(|t| {
+                        flowy_studio_ports::ScopeConfirmTarget::new(
+                            &t.relative_path,
+                            t.byte_size,
+                            t.exists_on_disk,
+                        )
+                    })
+                    .collect();
+                let projection = flowy_studio_ports::ScopeConfirmProjection::new(
+                    ticket_id,
+                    task_id,
+                    root_dir,
+                    summary,
+                    flowy_studio_ports::ScopeReversibilityBadge::from_reversibility(
+                        *reversibility,
+                    ),
+                    ui_targets,
+                    *is_frozen_inventory,
+                );
+                let owner_confirm = owner_id.to_owned();
+                let root_confirm = root_id.to_owned();
+                let card_confirm = card_id.clone();
+                let action_confirm = Arc::clone(on_action);
+                let owner_cancel = owner_id.to_owned();
+                let root_cancel = root_id.to_owned();
+                let card_cancel = card_id.clone();
+                let action_cancel = Arc::clone(on_action);
+                let focused =
+                    props.focused_card_id.as_deref() == Some(card_id.as_str());
+                let mut card_view =
+                    ScopeConfirmCard::new(projection, props.i18n.clone())
+                        .disabled(props.is_session_resolving(owner_id))
+                        .focused(focused)
+                        .theme(theme);
+                if let Some(src) = source_label.as_deref() {
+                    card_view = card_view.source_label(src);
+                }
+                card_view
+                    .on_confirm(std::rc::Rc::new(move |tid, _, window, cx| {
+                        action_confirm(
+                            PendingCardAction::ResolveCard {
+                                session_id: owner_confirm.clone(),
+                                root_session_id: root_confirm.clone(),
+                                card_id: card_confirm.clone(),
+                                selection: CardSelection::ApproveScope {
+                                    ticket_id: tid.to_owned(),
+                                },
+                            },
+                            window,
+                            cx,
+                        );
+                    }))
+                    .on_cancel(std::rc::Rc::new(move |tid, _, window, cx| {
+                        action_cancel(
+                            PendingCardAction::ResolveCard {
+                                session_id: owner_cancel.clone(),
+                                root_session_id: root_cancel.clone(),
+                                card_id: card_cancel.clone(),
+                                selection: CardSelection::DenyScope {
+                                    ticket_id: tid.to_owned(),
+                                    reason: None,
+                                },
+                            },
+                            window,
+                            cx,
+                        );
+                    }))
+                    .into_any_element()
+            }
         };
         stack = stack.child(
             div()
@@ -428,9 +531,10 @@ fn render_pending_cards_stack(
         .into_any_element()
 }
 
-/// Refreshes `CardSelection::ApproveTool`'s `args_hash` from the live kernel
-/// pending card right before dispatching, returning `Err("notice.card_not_found")`
-/// if the approval card vanished.
+/// Refreshes `CardSelection::ApproveTool`'s `args_hash` and validates
+/// `CardSelection::{ApproveScope, DenyScope}` tickets against the live kernel
+/// pending card right before dispatching, failing fast if the card vanished or
+/// the ticket does not match.
 pub fn prepare_card_selection(
     agent: &AgentHandle,
     session_id: &str,
@@ -438,31 +542,97 @@ pub fn prepare_card_selection(
     card_id: &str,
     selection: CardSelection,
 ) -> Result<CardSelection, &'static str> {
-    let CardSelection::ApproveTool { args_hash } = selection else {
-        return Ok(selection);
-    };
-    let live_hash = tool_approval_args_hash(agent, session_id, card_id)
-        .unwrap_or(args_hash);
-    if live_hash.is_empty() {
-        tracing::warn!(
-            target: "flowy.studio.pending_card",
-            session_id = %session_id,
-            root_session_id = %root_session_id,
-            card_id = %card_id,
-            "tool_approval_approve: no pending approval card"
-        );
-        return Err("notice.card_not_found");
+    match selection {
+        CardSelection::ApproveTool { args_hash } => {
+            let live_hash = tool_approval_args_hash(agent, session_id, card_id)
+                .unwrap_or(args_hash);
+            if live_hash.is_empty() {
+                tracing::warn!(
+                    target: "flowy.studio.pending_card",
+                    session_id = %session_id,
+                    root_session_id = %root_session_id,
+                    card_id = %card_id,
+                    "tool_approval_approve: no pending approval card"
+                );
+                return Err("notice.card_not_found");
+            }
+            tracing::info!(
+                target: "flowy.studio.pending_card",
+                session_id = %session_id,
+                root_session_id = %root_session_id,
+                card_id = %card_id,
+                "tool_approval_approve_click"
+            );
+            Ok(CardSelection::ApproveTool {
+                args_hash: live_hash,
+            })
+        }
+        CardSelection::ApproveScope { ticket_id } => {
+            let Some(live_ticket) =
+                scope_confirm_ticket_id(agent, session_id, card_id)
+            else {
+                tracing::warn!(
+                    target: "flowy.studio.pending_card",
+                    session_id = %session_id,
+                    root_session_id = %root_session_id,
+                    card_id = %card_id,
+                    "scope_confirm_approve: no pending scope card"
+                );
+                return Err("notice.card_not_found");
+            };
+            if ticket_id.is_empty() || ticket_id != live_ticket {
+                tracing::warn!(
+                    target: "flowy.studio.pending_card",
+                    session_id = %session_id,
+                    root_session_id = %root_session_id,
+                    card_id = %card_id,
+                    "scope_confirm_approve: ticket mismatch"
+                );
+                return Err("notice.card_selection_invalid");
+            }
+            tracing::info!(
+                target: "flowy.studio.pending_card",
+                session_id = %session_id,
+                root_session_id = %root_session_id,
+                card_id = %card_id,
+                "scope_confirm_approve_click"
+            );
+            Ok(CardSelection::ApproveScope { ticket_id })
+        }
+        CardSelection::DenyScope { ticket_id, reason } => {
+            let Some(live_ticket) =
+                scope_confirm_ticket_id(agent, session_id, card_id)
+            else {
+                tracing::warn!(
+                    target: "flowy.studio.pending_card",
+                    session_id = %session_id,
+                    root_session_id = %root_session_id,
+                    card_id = %card_id,
+                    "scope_confirm_deny: no pending scope card"
+                );
+                return Err("notice.card_not_found");
+            };
+            if ticket_id.is_empty() || ticket_id != live_ticket {
+                tracing::warn!(
+                    target: "flowy.studio.pending_card",
+                    session_id = %session_id,
+                    root_session_id = %root_session_id,
+                    card_id = %card_id,
+                    "scope_confirm_deny: ticket mismatch"
+                );
+                return Err("notice.card_selection_invalid");
+            }
+            tracing::info!(
+                target: "flowy.studio.pending_card",
+                session_id = %session_id,
+                root_session_id = %root_session_id,
+                card_id = %card_id,
+                "scope_confirm_deny_click"
+            );
+            Ok(CardSelection::DenyScope { ticket_id, reason })
+        }
+        other => Ok(other),
     }
-    tracing::info!(
-        target: "flowy.studio.pending_card",
-        session_id = %session_id,
-        root_session_id = %root_session_id,
-        card_id = %card_id,
-        "tool_approval_approve_click"
-    );
-    Ok(CardSelection::ApproveTool {
-        args_hash: live_hash,
-    })
 }
 
 /// Collects `(routed_cards, child_titles, stale_notice, cardless_attentions)`
