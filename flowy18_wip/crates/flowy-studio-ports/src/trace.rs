@@ -100,7 +100,11 @@ pub fn collect_session_traces(
                     provenance_warnings,
                     ..
                 } => {
-                    let level = if *ok && provenance_warnings.is_empty() {
+                    let level = if *ok
+                        && flowy_agent::provenance_warning_count(
+                            provenance_warnings,
+                        ) == 0
+                    {
                         TraceLevel::Info
                     } else {
                         TraceLevel::Warn

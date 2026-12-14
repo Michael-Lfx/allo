@@ -235,7 +235,11 @@ pub fn project_diagnostic_spans(
                 source_session_id,
                 ..
             } => {
-                let status = if *ok && provenance_warnings.is_empty() {
+                let status = if *ok
+                    && flowy_agent::provenance_warning_count(
+                        provenance_warnings,
+                    ) == 0
+                {
                     InvocationStatus::Ok
                 } else if *override_used || *ok {
                     InvocationStatus::Warn
@@ -256,7 +260,11 @@ pub fn project_diagnostic_spans(
                     ));
                 }
                 for warning in provenance_warnings {
-                    details.push(format!("warning: {warning}"));
+                    if warning == flowy_agent::SAMPLE_DATA_NOTICE {
+                        details.push(warning.clone());
+                    } else {
+                        details.push(format!("warning: {warning}"));
+                    }
                 }
                 let redacted_details =
                     redact_diagnostic_payload(&details.join("\n"));

@@ -130,8 +130,10 @@ use self::ooxml::{
     VerifiedArtifact, push_unique, verify_deck_file_with_shapes,
     verify_docx_file, verify_xlsx_file,
 };
-pub use self::provenance::PROVENANCE_INVALID;
 use self::provenance::ProvenanceClaim;
+pub use self::provenance::{
+    PROVENANCE_INVALID, SAMPLE_DATA_NOTICE, provenance_warning_count,
+};
 pub use self::resolver::{
     ResolveOutcome, apply_disambiguation_selection, resolve_contract_sync,
 };
@@ -219,6 +221,15 @@ async fn finalize_report(
     bound_store: Option<&BoundVerifyStore>,
     semantic: Option<&SemanticContext>,
 ) -> ToolExecutionResult {
+    if provenance.len() > provenance::MAX_PROVENANCE_CLAIMS {
+        return ToolExecutionResult::error(
+            "INVALID_ARGS",
+            format!(
+                "At most {} provenance claims are supported. Group fields sharing a source and retry.",
+                provenance::MAX_PROVENANCE_CLAIMS
+            ),
+        );
+    }
     let provenance_vec = provenance.to_vec();
     let cwd_owned = context.cwd.clone().map(PathBuf::from);
     let signal_clone = context.signal.clone();
@@ -411,7 +422,7 @@ async fn finalize_report(
         ok = report.ok,
         next_action,
         issue_count = report.issues.len(),
-        provenance_warning_count = provenance_warnings.len(),
+        provenance_warning_count = provenance_warning_count(&provenance_warnings),
         l3_status = l3_outcome.status_code(),
         l3_reason = l3_outcome.reason(),
         l3_issue_count = l3_outcome.issue_count(),
@@ -753,11 +764,13 @@ async fn execute_artifact(
 fn provenance_schema() -> Value {
     json!({
         "type": "array",
+        "maxItems": provenance::MAX_PROVENANCE_CLAIMS,
+        "description": "Declare each data source. For a blank template with only placeholders use field=document, kind=template. Mark explicitly illustrative values as sample_data. For mixed documents also declare every factual source separately. Use model_recall for unconfirmed factual claims, user_file with path and sha256 for local sources, fetched or browser with a reference for online sources.",
         "items": {
             "type": "object",
             "properties": {
                 "field": {"type": "string", "minLength": 1},
-                "kind": {"type": "string", "enum": ["user_file", "fetched", "browser", "model_recall"]},
+                "kind": {"type": "string", "enum": ["user_file", "fetched", "browser", "model_recall", "template", "sample_data"]},
                 "path": {"type": "string"},
                 "sha256": {"type": "string"},
                 "note": {"type": "string"}

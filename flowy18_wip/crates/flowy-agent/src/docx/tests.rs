@@ -49,6 +49,74 @@ fn sample() -> serde_json::Value {
 }
 
 #[test]
+fn paragraph_bold_and_automatic_bookmarks_round_trip() {
+    let root = scratch("docx-paragraph-bold");
+    let cwd = root.display().to_string();
+    let args = json!({"path":"report.docx", "title":"季度经营报告", "blocks":[
+        {"type":"paragraph", "text":"普通说明", "bold":false},
+        {"type":"paragraph", "text":"重点内容", "bold":true},
+        {"type":"paragraph", "text":"默认正文"}
+    ]});
+    let result = execute(true, args, Some(&cwd), Some(&root), None);
+    let ToolExecutionResult::Success { content, .. } = result else {
+        panic!("{result:?}");
+    };
+    let xml = document_xml(&std::fs::read(root.join("report.docx")).unwrap());
+    for (text, bold) in
+        [("普通说明", false), ("重点内容", true), ("默认正文", false)]
+    {
+        let before = xml.split_once(text).unwrap().0;
+        let run = before.rsplit_once("<w:r>").unwrap().1;
+        assert_eq!(
+            run.contains("<w:b ") || run.contains("<w:b/>"),
+            bold,
+            "{run}"
+        );
+    }
+    let visible: serde_json::Value =
+        serde_json::from_str(content[0].as_text().unwrap()).unwrap();
+    let anchors = visible["anchors"].as_array().unwrap();
+    assert_eq!(anchors.len(), 4);
+    assert_eq!(verify_generated("report.docx", &root, anchors)["ok"], true);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn invalid_blocks_report_the_index_and_how_to_correct_bookmarks() {
+    let err = |block| {
+        let args = json!({"path":"brief.docx", "title":"Report", "blocks":[{"type":"page_break"},block]});
+        super::schema::parse(args).unwrap_err()
+    };
+    let bad = err(
+        json!({"type":"paragraph", "text":"note", "bold":false, "bookmark":"cover-note"}),
+    );
+    assert!(
+        bad.contains("blocks[1].bookmark")
+            && bad.contains("cover_note")
+            && bad.contains("omit"),
+        "{bad}"
+    );
+    let mixed =
+        err(json!({"type":"paragraph", "runs":[{"text":"note"}], "bold":true}));
+    assert!(
+        mixed.contains("blocks[1]") && mixed.contains("runs[].bold"),
+        "{mixed}"
+    );
+    let unknown =
+        err(json!({"type":"heading", "level":1, "text":"x", "bold":false}));
+    assert!(
+        unknown.contains("blocks[1]") && unknown.contains("unknown field"),
+        "{unknown}"
+    );
+    let properties =
+        &super::parameters()["properties"]["blocks"]["items"]["properties"];
+    assert_eq!(
+        properties["bookmark"]["pattern"],
+        "^[A-Za-z][A-Za-z0-9_]{0,39}$"
+    );
+}
+
+#[test]
 fn a_structured_document_round_trips_through_verify() {
     let root = scratch("docx-roundtrip");
     let cwd = root.display().to_string();

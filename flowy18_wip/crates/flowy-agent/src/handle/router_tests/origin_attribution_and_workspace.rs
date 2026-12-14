@@ -2071,6 +2071,131 @@ fn worker_plain_continuation_card_resume_and_revise_do_not_resurrect_prior_turn_
 }
 
 #[test]
+fn home_docx_worker_verifies_generated_anchors_and_delivers_report() {
+    run_home_docx_report(false);
+}
+
+#[test]
+fn home_docx_worker_cannot_copy_staged_report_to_workspace_root() {
+    run_home_docx_report(true);
+}
+
+fn run_home_docx_report(attempt_copy: bool) {
+    let root = temp_dir("home-native-docx");
+    let staged_path = Arc::new(Mutex::new(String::new()));
+    let output_path = Arc::clone(&staged_path);
+    let copy_denied = Arc::new(AtomicBool::new(false));
+    let denied = Arc::clone(&copy_denied);
+    let server = RouterMockServer::start(
+        PromptGate::new(),
+        Arc::new(move |req, _| {
+            let call = |id: &str, name: &str, args| {
+                MockReply::ToolCalls(vec![(id.into(), name.into(), args)])
+            };
+            if is_router_req(req) {
+                if req.last_user.contains("帮我生成一份季度经营报告 Word")
+                    && req.last_tool_result.is_none()
+                {
+                    return call(
+                        "report-dispatch",
+                        "dispatch_work",
+                        json!({
+                            "brief":"生成季度经营报告.docx", "expected_files":["季度经营报告.docx"],
+                            "request_id":"quarterly-report"
+                        }),
+                    );
+                }
+                return MockReply::Text("收到".into());
+            }
+            if !req.tool_names.iter().any(|name| name == "create_docx") {
+                return MockReply::Text("完成".into());
+            }
+            let Some(result) = req.last_tool_result.as_deref() else {
+                assert!(
+                    req.system_prompt
+                        .contains("immediately call verify_artifact")
+                );
+                return call(
+                    "report-create",
+                    "create_docx",
+                    json!({
+                        "path":"季度经营报告.docx", "title":"季度经营报告",
+                        "blocks":[{"type":"paragraph","text":"本季度经营概况","bold":false},
+                                  {"type":"paragraph","text":"下季度工作计划","bold":true}]
+                    }),
+                );
+            };
+            let mut data = serde_json::from_str::<serde_json::Value>(result)
+                .unwrap_or_default();
+            if data["anchors"].is_array() {
+                *output_path.lock().unwrap() =
+                    data["path"].as_str().unwrap().to_owned();
+                assert!(req.system_prompt.contains("sample_data"));
+                data["provenance"] =
+                    json!([{"field":"document","kind":"template"}]);
+                return call("report-verify", "verify_artifact", data);
+            }
+            if data["ok"] == true && data["next_action"] == "publish" {
+                assert_eq!(data["provenance_warnings"], json!([]));
+                return call(
+                    "report-publish",
+                    "publish_file",
+                    json!({
+                        "path":"季度经营报告.docx", "delivery_key":"quarterly-report"
+                    }),
+                );
+            }
+            if attempt_copy && data["status"] == "staged" {
+                let path = output_path.lock().unwrap().clone();
+                let (shell, command) = if cfg!(windows) {
+                    (
+                        "powershell",
+                        format!(
+                            "Copy-Item -LiteralPath '{path}' -Destination '季度经营报告.docx'"
+                        ),
+                    )
+                } else {
+                    ("bash", format!("cp '{path}' '季度经营报告.docx'"))
+                };
+                return call("report-copy", shell, json!({"command":command}));
+            }
+            denied.store(
+                result.contains("OFFICE_ALREADY_STAGED"),
+                Ordering::SeqCst,
+            );
+            MockReply::Text("季度经营报告已生成".into())
+        }),
+    );
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle.create_router_session().unwrap();
+    handle
+        .submit_router_message(
+            &router_id,
+            290_500,
+            "帮我生成一份季度经营报告 Word",
+        )
+        .unwrap();
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            handle.child_works(&router_id).iter().any(|w| {
+                w.state == ChildWorkState::Delivered
+                    && w.verified_passed
+                    && w.delivered_artifact_ids.len() == 1
+                    && w.missing_items.is_empty()
+            })
+        },
+        "one verified Word report delivered",
+    );
+    wait_idle(&handle, &router_id, "router idle after Word delivery");
+    let work = handle.child_works(&router_id).pop().unwrap();
+    assert_eq!(copy_denied.load(Ordering::SeqCst), attempt_copy);
+    let root_copy = work.workspace_root.unwrap().join("季度经营报告.docx");
+    assert!(!flowy_core::fs::exists(root_copy).unwrap());
+}
+
+#[test]
 fn w29a_bound_project_worker_unifies_office_guidance_and_blocks_bypass() {
     let root = temp_dir("w29a-project-office");
     let ws = root.join("bound_project");
@@ -2149,7 +2274,10 @@ fn w29a_bound_project_worker_unifies_office_guidance_and_blocks_bypass() {
 
     let sys = captured_worker_system.lock().unwrap().clone();
     assert!(
-        sys.contains("create_deck") && sys.contains("verify_deck"),
+        sys.contains("create_deck")
+            && sys.contains("verify_deck")
+            && sys.contains("immediately call verify_artifact")
+            && sys.contains("Do not post-process native Office files"),
         "SessionOrigin::Project worker prompt must include unified Office create_deck/verify_deck guidance: {sys}"
     );
     let worker = handle.child_works(&router_id).into_iter().next().unwrap();

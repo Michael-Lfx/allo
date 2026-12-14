@@ -544,6 +544,9 @@ impl ChatFeed {
             }
 
             if !provenance_warnings.is_empty() {
+                let advisory =
+                    flowy_agent::provenance_warning_count(provenance_warnings)
+                        > 0;
                 let prov_label =
                     self.format_provenance_warning_label(provenance_warnings);
                 card = card.child(theme::h_divider()).child(
@@ -557,9 +560,17 @@ impl ChatFeed {
                         .w_full()
                         .px(self.theme.space(10.))
                         .py(self.theme.space(6.))
-                        .bg(self.theme.status_attention_bg())
+                        .bg(if advisory {
+                            self.theme.status_attention_bg()
+                        } else {
+                            self.theme.soft()
+                        })
                         .text_xs()
-                        .text_color(self.theme.status_attention())
+                        .text_color(if advisory {
+                            self.theme.status_attention()
+                        } else {
+                            self.theme.muted()
+                        })
                         .whitespace_normal()
                         .child(crate::selectable::label(prov_label)),
                 );
@@ -924,10 +935,18 @@ impl ChatFeed {
         &self,
         warnings: &[String],
     ) -> String {
-        let base = self.tf(
-            "board.provenance_warn_n",
-            &[("count", &warnings.len().to_string())],
-        );
+        let mut labels = Vec::new();
+        if warnings
+            .iter()
+            .any(|tag| tag == flowy_agent::SAMPLE_DATA_NOTICE)
+        {
+            labels.push(self.t("verify.sample_data"));
+        }
+        if flowy_agent::provenance_warning_count(warnings) == 0 {
+            return labels.join(" · ");
+        }
+        labels.push(self.t("verify.sources_unconfirmed"));
+        let base = labels.join(" · ");
         let fields: Vec<String> = warnings
             .iter()
             .filter_map(|raw| {

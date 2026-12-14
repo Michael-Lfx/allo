@@ -21,7 +21,7 @@ pub fn definition_with_guarded_write(
 ) -> Arc<ToolDefinition> {
     generator_tool(
         "create_docx",
-        "Create a Word (.docx) document in one call. Use this for .docx files; do not write a temporary script. Layout is fixed: A4, 2.54 cm margins, Calibri / Microsoft YaHei. Blocks are heading (level 1-3), paragraph (text XOR runs of {text, bold}), list ({ordered, items}), table ({headers, rows}), and page_break. Pass the returned path and anchors to verify_artifact. A missing generator returns status=missing and writes nothing.",
+        "Create a Word (.docx) document in one call. Use this for .docx files; do not write a temporary script. Layout is fixed: A4, 2.54 cm margins, Calibri / Microsoft YaHei. Blocks are heading (level 1-3), paragraph (text with optional bold, or runs of {text, bold}), list ({ordered, items}), table ({headers, rows}), and page_break. Omit bookmarks by default. Immediately pass the returned path and anchors to verify_artifact without shell or XML post-processing. A missing generator returns status=missing and writes nothing.",
         parameters(),
         guarded_write,
         execute,
@@ -43,7 +43,7 @@ fn parameters() -> Value {
             "blocks": {
                 "type": "array",
                 "maxItems": 400,
-                "description": "heading, paragraph, list, table, or page_break. paragraph uses text or runs, not both. An optional bookmark names the first non-empty paragraph of that block. Page breaks and empty text cannot carry a bookmark.",
+                "description": "heading, paragraph, list, table, or page_break. For paragraph, use text with optional bold OR runs with per-run bold. Omit bookmark for automatic naming. Page breaks and empty text cannot carry a bookmark.",
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
@@ -52,7 +52,7 @@ fn parameters() -> Value {
                         "type": {"enum": ["heading", "paragraph", "list", "table", "page_break"]},
                         "level": {"type": "integer", "minimum": 1, "maximum": 3},
                         "text": {"type": "string"},
-                        "bold": {"type": "boolean"},
+                        "bold": {"type": "boolean", "description": "Only for paragraph with text. For runs set bold on each run instead."},
                         "runs": {
                             "type": "array",
                             "items": {
@@ -72,7 +72,11 @@ fn parameters() -> Value {
                             "type": "array",
                             "items": {"type": "array", "items": {"type": "string"}}
                         },
-                        "bookmark": {"type": "string", "maxLength": 40}
+                        "bookmark": {
+                            "type": "string", "minLength": 1, "maxLength": 40,
+                            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,39}$",
+                            "description": "Omit by default. Explicit names must be unique ignoring case, start with an ASCII letter, and use only ASCII letters, digits and underscores. No hyphens. doc_title is reserved."
+                        }
                     }
                 }
             }

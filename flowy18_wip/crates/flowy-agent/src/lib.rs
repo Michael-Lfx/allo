@@ -113,8 +113,8 @@ pub use title::{
     TITLE_MAX_CHARS, clamp_title, fallback_title, strip_markdown_inline,
 };
 pub use verify::{
-    PROVENANCE_INVALID, ResolveOutcome, resolve_contract_sync,
-    ui_key as verify_ui_key,
+    PROVENANCE_INVALID, ResolveOutcome, SAMPLE_DATA_NOTICE,
+    provenance_warning_count, resolve_contract_sync, ui_key as verify_ui_key,
 };
 
 #[cfg(test)]

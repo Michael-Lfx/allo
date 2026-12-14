@@ -30,18 +30,13 @@ pub(super) struct DocAnchor {
 pub(super) fn render(document: &Document) -> Result<RenderedDoc, String> {
     // Reserve explicit names before allocating any automatic ones.
     let mut reserved = HashSet::from(["doc_title".to_owned()]);
-    for block in &document.blocks {
-        let bookmark = match block {
-            Block::Heading { bookmark, .. }
-            | Block::Paragraph { bookmark, .. }
-            | Block::Table { bookmark, .. }
-            | Block::List { bookmark, .. } => bookmark,
-            Block::PageBreak => continue,
-        };
-        if let Some(name) = bookmark
+    for (index, block) in document.blocks.iter().enumerate() {
+        if let Some(name) = block.bookmark()
             && !reserved.insert(name.to_ascii_lowercase())
         {
-            return Err(format!("duplicate bookmark `{name}`"));
+            return Err(format!(
+                "blocks[{index}].bookmark: duplicate bookmark `{name}`"
+            ));
         }
     }
     let mut names = BookmarkNames {

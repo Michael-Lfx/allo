@@ -29,6 +29,8 @@ pub enum ProvenanceKind {
     Fetched,
     Browser,
     ModelRecall,
+    Template,
+    SampleData,
 }
 
 /// One optional provenance declaration submitted to `verify_deck` /
@@ -49,14 +51,24 @@ pub struct ProvenanceClaim {
 /// Outcome of validating provenance claims for one artifact.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProvenanceEvaluation {
-    /// Hard-blocking issues (only populated for invalid `user_file` claims).
+    /// Hard-blocking issues for invalid file claims.
     pub issues: Vec<VerifyIssue>,
     /// Advisory tags (e.g. `provenance_missing`, `model_recall:<field>`).
     pub warnings: Vec<String>,
 }
 
 /// Maximum provenance claims evaluated per verification call.
-const MAX_PROVENANCE_CLAIMS: usize = 64;
+pub(super) const MAX_PROVENANCE_CLAIMS: usize = 64;
+
+/// Informational marker carried in the existing advisory list for older sessions.
+pub const SAMPLE_DATA_NOTICE: &str = "sample_data";
+
+#[must_use]
+pub fn provenance_warning_count(tags: &[String]) -> usize {
+    tags.iter()
+        .filter(|tag| tag.as_str() != SAMPLE_DATA_NOTICE)
+        .count()
+}
 
 /// Normalize an optional case-insensitive `"sha256:"` prefix and validate that
 /// the remaining digest consists of exactly 64 ASCII hex digits.
@@ -99,7 +111,7 @@ pub(super) fn evaluate_provenance_with_signal(
         std::path::PathBuf,
         Option<String>,
     > = std::collections::HashMap::new();
-    for claim in claims.iter().take(MAX_PROVENANCE_CLAIMS) {
+    for claim in claims {
         if signal.is_some_and(flowy_agent_core::CancelToken::is_cancelled) {
             break;
         }
@@ -110,6 +122,12 @@ pub(super) fn evaluate_provenance_with_signal(
             field
         };
         match claim.kind {
+            ProvenanceKind::Template => {}
+            ProvenanceKind::SampleData => {
+                if !eval.warnings.iter().any(|tag| tag == SAMPLE_DATA_NOTICE) {
+                    eval.warnings.push(SAMPLE_DATA_NOTICE.to_owned());
+                }
+            }
             ProvenanceKind::ModelRecall => {
                 eval.warnings.push(format!("model_recall:{field_label}"));
             }

@@ -43,6 +43,18 @@ pub(super) enum Block {
     PageBreak,
 }
 
+impl Block {
+    pub(super) fn bookmark(&self) -> Option<&str> {
+        match self {
+            Self::Heading { bookmark, .. }
+            | Self::Paragraph { bookmark, .. }
+            | Self::Table { bookmark, .. }
+            | Self::List { bookmark, .. } => bookmark.as_deref(),
+            Self::PageBreak => None,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct TextRun {
@@ -56,7 +68,7 @@ pub(super) struct TextRun {
 struct DocArgs {
     path: String,
     title: String,
-    blocks: Vec<BlockArgs>,
+    blocks: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +83,7 @@ enum BlockArgs {
     #[serde(rename = "paragraph")]
     Paragraph {
         text: Option<String>,
+        bold: Option<bool>,
         runs: Option<Vec<TextRun>>,
         bookmark: Option<String>,
     },
@@ -110,8 +123,25 @@ pub(super) fn parse(value: Value) -> Result<(String, Document), String> {
         return Err(format!("a document may have at most {MAX_BLOCKS} blocks"));
     }
     let mut blocks = Vec::with_capacity(args.blocks.len());
-    for block in args.blocks {
-        blocks.push(normalize_block(block, &mut budget)?);
+    for (index, raw) in args.blocks.into_iter().enumerate() {
+        let block: BlockArgs =
+            serde_json::from_value(raw).map_err(|error| {
+                format!(
+                    "invalid create_docx arguments: blocks[{index}]: {error}"
+                )
+            })?;
+        let block = normalize_block(block, &mut budget)
+            .map_err(|error| format!("blocks[{index}]: {error}"))?;
+        if let Some(name) = block.bookmark() {
+            validate_bookmark_name(name).map_err(|reason| {
+                let suggested = name.replace('-', "_");
+                let hint = if validate_bookmark_name(&suggested).is_ok() {
+                    format!("use `{suggested}` or ")
+                } else { String::new() };
+                format!("blocks[{index}].bookmark: {reason}; {hint}omit bookmark for automatic naming")
+            })?;
+        }
+        blocks.push(block);
     }
     Ok((args.path, Document { title, blocks }))
 }
@@ -176,7 +206,6 @@ fn normalize_block(
                 return Err("heading level must be 1, 2, or 3".to_owned());
             }
             budget.account(&text)?;
-            check_bookmark(bookmark.as_deref())?;
             Ok(Block::Heading {
                 level,
                 text,
@@ -185,11 +214,11 @@ fn normalize_block(
         }
         BlockArgs::Paragraph {
             text,
+            bold,
             runs,
             bookmark,
         } => {
-            let runs = normalize_runs(text, runs, budget)?;
-            check_bookmark(bookmark.as_deref())?;
+            let runs = normalize_runs(text, bold, runs, budget)?;
             Ok(Block::Paragraph { runs, bookmark })
         }
         BlockArgs::List {
@@ -215,7 +244,6 @@ fn normalize_block(
                 budget.account(&run.text)?;
                 normalized.push(run);
             }
-            check_bookmark(bookmark.as_deref())?;
             Ok(Block::List {
                 ordered,
                 items: normalized,
@@ -238,14 +266,18 @@ fn normalize_block(
 
 fn normalize_runs(
     text: Option<String>,
+    bold: Option<bool>,
     runs: Option<Vec<TextRun>>,
     budget: &mut Budget,
 ) -> Result<Vec<TextRun>, String> {
     match (text, runs) {
         (Some(text), None) => {
             budget.account(&text)?;
-            Ok(vec![TextRun { text, bold: false }])
+            Ok(vec![TextRun { text, bold: bold.unwrap_or(false) }])
         }
+        (None, Some(_)) if bold.is_some() => Err(
+            "paragraph bold is only valid with text; use runs[].bold for styled runs".to_owned(),
+        ),
         (None, Some(runs)) => {
             if runs.is_empty() {
                 return Err("paragraph runs must not be empty".to_owned());
@@ -295,14 +327,9 @@ fn normalize_table(
     for row in &mut rows {
         row.resize_with(width, String::new);
     }
-    check_bookmark(bookmark.as_deref())?;
     Ok(Block::Table {
         headers,
         rows,
         bookmark,
     })
-}
-
-fn check_bookmark(name: Option<&str>) -> Result<(), String> {
-    name.map_or(Ok(()), validate_bookmark_name)
 }

@@ -749,7 +749,7 @@ async fn create_verify_and_publish_deck_succeed_in_one_home_turn() {
         (
             "create_docx",
             crate::docx::definition_with_guarded_write(None),
-            serde_json::json!({"path":"brief.docx","title":"报告","blocks":[{"type":"paragraph","text":"销量"}]}),
+            serde_json::json!({"path":"brief.docx","title":"报告","blocks":[{"type":"paragraph","text":"销量","bold":false},{"type":"paragraph","text":"摘要","bold":true}]}),
         ),
         (
             "create_xlsx",

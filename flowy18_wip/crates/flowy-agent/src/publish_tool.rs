@@ -508,7 +508,7 @@ pub fn definition_with_revision(
                         }
                         let summary = json!({
                             "status": "staged",
-                            "message": "File staged. It will be delivered when the turn completes.",
+                            "message": "File staged. It will be delivered when the turn completes. If all requested files are staged, finish the turn without creating extra copies.",
                             "ui_key": "chat.publish.staged",
                             "artifact_id": receipt.artifact_id,
                             "file_name": receipt.display_name,

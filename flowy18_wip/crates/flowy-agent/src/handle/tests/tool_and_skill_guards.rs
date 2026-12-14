@@ -23,6 +23,30 @@ fn args(name: &str, arguments: serde_json::Value) -> ToolCallArgs {
 }
 
 #[test]
+fn staged_office_guard_only_intercepts_shell_changes_to_named_reports() {
+    let intents = Arc::new(Mutex::new(Vec::new()));
+    let guard = super::guards::staged_office_guard(Arc::clone(&intents));
+    let shell =
+        |tool: &str, cmd: &str| guard(&args(tool, json!({"command":cmd})));
+    let copy = r"$src = 'outputs/本季 Report.docx'; Copy-Item $src -Destination '本季 Report.docx' -Force";
+    assert!(shell("powershell", copy).is_none());
+    for name in ["outputs/本季 Report.docx", "outputs/notes.md"] {
+        intents
+            .lock()
+            .unwrap()
+            .push(("id".into(), name.into(), "hash".into()));
+    }
+    assert!(shell("powershell", copy).is_some());
+    assert!(shell("bash", "cp 'outputs/本季 Report.docx' .").is_some());
+    assert!(shell("powershell", "Get-Content '本季 Report.docx'").is_none());
+    assert!(shell("bash", "cp '另一份本季 Report.docx' .").is_none());
+    assert!(shell("bash", "cp notes.md other.md").is_none());
+    assert!(
+        guard(&args("create_docx", json!({"path":"other.docx"}))).is_none()
+    );
+}
+
+#[test]
 fn file_tools_stay_inside_the_tool_working_directory() {
     let root = Path::new("/work");
     assert!(confined_to(root, "a/b"));

@@ -5482,18 +5482,18 @@ fn verify_card_localizes_advisory_provenance_warnings_without_raw_tags(
     cx: &mut TestAppContext,
 ) {
     cx.update(gpui_kit::base::init);
-    for (locale, expected_missing, expected_field_prefix, forbidden_err) in [
+    for (locale, expected_missing, expected_sample, forbidden_err) in [
         (
             flowy_i18n::Locale::ZhCn,
-            "溯源告警 (1)",
-            "溯源告警 (2): ",
-            "数据来源无效",
+            "部分数据来源未确认",
+            "包含示例数据",
+            "源文件核验失败，已阻止交付",
         ),
         (
             flowy_i18n::Locale::En,
-            "Source alert (1)",
-            "Source alert (2): ",
-            "Invalid data source",
+            "Some data sources are unconfirmed",
+            "Contains sample data",
+            "Source file verification failed. Delivery blocked",
         ),
     ] {
         let mut i18n = I18n::embedded("Flowy");
@@ -5528,13 +5528,29 @@ fn verify_card_localizes_advisory_provenance_warnings_without_raw_tags(
             assert_eq!(missing_label, expected_missing);
             assert!(!missing_label.contains("provenance_missing"));
             assert!(!missing_label.contains(forbidden_err));
+            assert_eq!(feed.t("verify.provenance_invalid"), forbidden_err);
+            let sample = flowy_agent::SAMPLE_DATA_NOTICE.to_owned();
+            assert_eq!(
+                feed.format_provenance_warning_label(std::slice::from_ref(
+                    &sample
+                )),
+                expected_sample
+            );
+            let mixed = feed.format_provenance_warning_label(&[
+                sample,
+                "model_recall:Revenue".into(),
+            ]);
+            assert_eq!(
+                mixed,
+                format!("{expected_sample} · {expected_missing}: Revenue")
+            );
 
             let field_label = feed.format_provenance_warning_label(&[
                 "model_recall:revenue_q4".to_owned(),
                 "unattributed_fetched:Bearer sk-live-provsecret999".to_owned(),
             ]);
             assert!(
-                field_label.starts_with(expected_field_prefix),
+                field_label.starts_with(expected_missing),
                 "unexpected prefix: {field_label}"
             );
             assert!(field_label.contains("revenue_q4"), "{field_label}");

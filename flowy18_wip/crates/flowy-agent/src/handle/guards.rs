@@ -37,6 +37,54 @@ pub(super) use self::provider_staging::{
 };
 pub(super) use self::skill_guard::{shell_guard, skill_scope};
 
+/// In Home turns, a second shell copy of a staged Office deliverable has no
+/// path-bound verification. Keep the original staged and the terminal audit intact.
+pub(super) fn staged_office_guard(
+    intents: crate::publish_tool::StagedIntentLog,
+) -> ToolGuard {
+    Arc::new(move |args| {
+        let powershell = match args.name.as_str() {
+            "powershell" => true,
+            "bash" => false,
+            _ => return None,
+        };
+        let command = args.arguments.get("command")?.as_str()?;
+        let names: Vec<_> = super::lock(&intents)
+            .iter()
+            .filter_map(|(_, path, _)| {
+                let path = Path::new(path);
+                if !super::work::is_deterministic_office_extension(path) {
+                    return None;
+                }
+                Some(path.file_name()?.to_str()?.to_owned())
+            })
+            .collect();
+        if names.is_empty() {
+            return None;
+        }
+        // Match literal filenames, not substrings such as report.docx in other-report.docx.
+        let references_staged_file =
+            skill_shell_parser::extract_shell_words(command, powershell)
+                .iter()
+                .any(|word| {
+                    let name = word
+                        .text
+                        .rsplit(['/', '\\', '='])
+                        .next()
+                        .unwrap_or_default();
+                    names.iter().any(|staged| name.eq_ignore_ascii_case(staged))
+                });
+        if !references_staged_file
+            || readonly_shell_fence::is_verified_readonly_shell_command(
+                command, powershell,
+            )
+        {
+            return None;
+        }
+        Some("OFFICE_ALREADY_STAGED: The verified file is already staged for delivery. Do not copy or modify it. Finish the turn if all requested files are staged.".to_owned())
+    })
+}
+
 pub(super) fn ensure_tool_cwd(root: &Path) -> PathBuf {
     let dir = root.join("sessions").join("cwd");
     if let Err(error) = flowy_core::fs::create_dir_all(&dir) {
