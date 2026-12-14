@@ -26,7 +26,7 @@ pub type PostWriteCommitHook =
     Arc<dyn Fn(&Path, Result<&[u8], &str>) -> Result<(), String> + Send + Sync>;
 
 /// RAII write-transaction token returned by [`GuardedWriteHook`] before
-/// `write_file`, `edit_file`, or `create_deck` mutates a file on disk.
+/// `write_file`, `edit_file`, `create_deck`, `create_docx`, or `create_xlsx` mutates a file on disk.
 ///
 /// Implementations hold any cross-process shared writer lock directly on the
 /// blocking write frame so completion or panic unwind always releases it.

@@ -402,6 +402,8 @@ impl AgentRuntime {
                 run_config.registry.unregister("powershell");
                 run_config.registry.unregister("bash");
                 run_config.registry.unregister("create_deck");
+                run_config.registry.unregister("create_docx");
+                run_config.registry.unregister("create_xlsx");
                 run_config.registry.unregister("web_search");
                 run_config.registry.unregister("web_fetch");
             } else {

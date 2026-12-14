@@ -4,7 +4,7 @@
 //!
 //! Under scoped file locking, concurrent Workers share one directory and must
 //! only mutate their declared target files through `write_file`, `edit_file`,
-//! or `create_deck`. Shell tools (`powershell` / `bash`) are therefore restricted
+//! `create_deck`, `create_docx`, or `create_xlsx`. Shell tools (`powershell` / `bash`) are therefore restricted
 //! to verified read-only inspection and pure calculation commands.
 
 use super::powershell_expr_fence::{

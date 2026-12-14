@@ -501,7 +501,14 @@ fn authorized_attachments_allow_exact_readonly_files_and_reject_escapes() {
     }
 
     // Hostile: write/edit/glob on authorized file or parent dir MUST be rejected.
-    for tool in ["write_file", "edit_file", "create_deck", "glob"] {
+    for tool in [
+        "write_file",
+        "edit_file",
+        "create_deck",
+        "create_docx",
+        "create_xlsx",
+        "glob",
+    ] {
         let target = if tool == "glob" {
             external_dir.display().to_string()
         } else {
@@ -1204,7 +1211,13 @@ fn deck_tools_cannot_escape_the_working_directory() {
     let root = Path::new("/work");
     let active = Arc::new(Mutex::new(HashSet::new()));
     let attachments = AuthorizedReadAttachments::default();
-    for tool in ["create_deck", "verify_deck", "verify_artifact"] {
+    for tool in [
+        "create_deck",
+        "create_docx",
+        "create_xlsx",
+        "verify_deck",
+        "verify_artifact",
+    ] {
         let escaped = args(tool, json!({ "path": "../outside.pptx" }));
         assert!(
             path_guard(root, &[], &active, &attachments, &escaped).is_some(),

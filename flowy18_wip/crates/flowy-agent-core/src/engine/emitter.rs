@@ -72,7 +72,12 @@ impl CancelTrace {
         let target = entry.and_then(|(_, target)| target);
         if matches!(
             name,
-            "write_file" | "edit_file" | "create_deck" | "publish_file"
+            "write_file"
+                | "edit_file"
+                | "create_deck"
+                | "create_docx"
+                | "create_xlsx"
+                | "publish_file"
         ) && let Some(path) = target.as_ref()
         {
             if !self.modified_files.contains(path) {

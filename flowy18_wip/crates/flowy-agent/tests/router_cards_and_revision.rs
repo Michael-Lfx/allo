@@ -1142,7 +1142,14 @@ fn batch2_same_name_files_readonly_recon_card_zero_writes_duplicate_submit_and_s
                 saw_locked_prompt_c.store(true, Ordering::SeqCst);
             }
             if req.tool_names.iter().any(|t| {
-                matches!(t.as_str(), "powershell" | "bash" | "create_deck")
+                matches!(
+                    t.as_str(),
+                    "powershell"
+                        | "bash"
+                        | "create_deck"
+                        | "create_docx"
+                        | "create_xlsx"
+                )
             }) {
                 write_worker_had_shell_c.store(true, Ordering::SeqCst);
             }
@@ -1327,7 +1334,7 @@ fn batch2_same_name_files_readonly_recon_card_zero_writes_duplicate_submit_and_s
     assert!(saw_locked_prompt.load(Ordering::SeqCst));
     assert!(
         !write_worker_had_shell.load(Ordering::SeqCst),
-        "scoped single-file Worker must NOT mount powershell/bash/create_deck"
+        "scoped single-file Worker must NOT mount powershell/bash/create_deck/create_docx/create_xlsx"
     );
     assert_eq!(
         std::fs::read_to_string(&docs_report).unwrap(),

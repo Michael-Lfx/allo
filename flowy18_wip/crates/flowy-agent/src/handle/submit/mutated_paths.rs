@@ -24,11 +24,13 @@ pub(super) fn resolve_mutated_tool_path(
                 cwd.join(raw)
             }
         }
-        "create_deck" => crate::pptx::resolve_turn_path(
-            cwd.to_str(),
-            output_root,
-            &raw.to_string_lossy(),
-        ),
+        "create_deck" | "create_docx" | "create_xlsx" => {
+            crate::pptx::resolve_turn_path(
+                cwd.to_str(),
+                output_root,
+                &raw.to_string_lossy(),
+            )
+        }
         "publish_file" => {
             let raw_str = raw.to_string_lossy();
             if let Some(out_root) = output_root
@@ -60,6 +62,8 @@ fn parse_mutated_tool_call(
         "write_file" => Some("write_file"),
         "edit_file" => Some("edit_file"),
         "create_deck" => Some("create_deck"),
+        "create_docx" => Some("create_docx"),
+        "create_xlsx" => Some("create_xlsx"),
         "publish_file" => Some("publish_file"),
         "bash" => {
             return Some(MutatedToolPath {
@@ -172,6 +176,8 @@ pub(super) fn submission_invoked_mutating_file_tool(
                         "write_file"
                             | "edit_file"
                             | "create_deck"
+                            | "create_docx"
+                            | "create_xlsx"
                             | "publish_file"
                             | "bash"
                             | "powershell"

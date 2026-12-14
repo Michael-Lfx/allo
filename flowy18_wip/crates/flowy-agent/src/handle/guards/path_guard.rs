@@ -150,7 +150,8 @@ pub(in crate::handle) fn path_guard(
 ) -> Option<String> {
     let key = match args.name.as_str() {
         "read_file" | "write_file" | "edit_file" | "glob" | "grep"
-        | "create_deck" | "verify_deck" | "verify_artifact" => "path",
+        | "create_deck" | "create_docx" | "create_xlsx" | "verify_deck"
+        | "verify_artifact" => "path",
         _ => return None,
     };
     let raw = args.arguments.get(key).and_then(|value| value.as_str())?;
@@ -163,10 +164,8 @@ pub(in crate::handle) fn path_guard(
     if confined_to(root, raw) {
         return None;
     }
-    let writable = matches!(
-        args.name.as_str(),
-        "write_file" | "edit_file" | "create_deck"
-    );
+    let writable =
+        crate::office_write::is_guarded_file_writer(args.name.as_str());
     if writable {
         return Some(format!("path escapes the working directory: {raw}"));
     }
@@ -367,7 +366,7 @@ pub(super) fn within(root: &Path, candidate: &Path) -> bool {
 /// Fail-closed write-scope enforcement for turns holding a fine-grained
 /// [`crate::handle::workspace_lock::WorkspaceLockScope::TargetFiles`] lease.
 ///
-/// Blocks `write_file`, `edit_file`, and `create_deck` targeting any file
+/// Blocks `write_file`, `edit_file`, and the Office creators targeting any file
 /// outside `allowed_targets` (including missing/empty `path`), and enforces a
 /// fail-closed read-only fence on `powershell`/`bash` so concurrent Workers in
 /// the same bound workspace cannot bypass file locks via shell mutations.
@@ -392,7 +391,7 @@ pub(in crate::handle) fn check_target_files_write_scope(
             .filter(|s| !s.is_empty())
         else {
             return Some(format!(
-                "WRITE_SCOPE_RESTRICTED: `{tool_name}` requires a non-empty read-only command under scoped write targets [{}]; write ONLY via `write_file`, `edit_file`, or `create_deck`",
+                "WRITE_SCOPE_RESTRICTED: `{tool_name}` requires a non-empty read-only command under scoped write targets [{}]; write ONLY via `write_file`, `edit_file`, `create_deck`, `create_docx`, or `create_xlsx`",
                 declared_list()
             ));
         };
@@ -403,11 +402,11 @@ pub(in crate::handle) fn check_target_files_write_scope(
             return None;
         }
         return Some(format!(
-            "WRITE_SCOPE_RESTRICTED: this task holds a scoped file write lease restricted to declared targets [{}]; shell mutations, redirections, and script interpreters are forbidden under scoped locking — use read-only inspection or write ONLY via `write_file`/`edit_file`/`create_deck` on declared targets",
+            "WRITE_SCOPE_RESTRICTED: this task holds a scoped file write lease restricted to declared targets [{}]; shell mutations, redirections, and script interpreters are forbidden under scoped locking — use read-only inspection or write ONLY via `write_file`/`edit_file`/`create_deck`/`create_docx`/`create_xlsx` on declared targets",
             declared_list()
         ));
     }
-    if !matches!(tool_name, "write_file" | "edit_file" | "create_deck") {
+    if !crate::office_write::is_guarded_file_writer(tool_name) {
         return None;
     }
     let Some(raw) = args

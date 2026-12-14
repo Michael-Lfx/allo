@@ -113,8 +113,14 @@ fn tool_registry_with_attachments_and_hooks(
     let registry = ToolRegistry::new();
     register_builtin_tools_with_guarded_write(&registry, guarded_write.clone());
     crate::office_read::install_office_read_file(&registry);
+    registry.register(crate::pptx::definition_with_guarded_write(
+        guarded_write.clone(),
+    ));
+    registry.register(crate::docx::definition_with_guarded_write(
+        guarded_write.clone(),
+    ));
     registry
-        .register(crate::pptx::definition_with_guarded_write(guarded_write));
+        .register(crate::xlsx::definition_with_guarded_write(guarded_write));
     registry.register(pi_shell_definition_for_host(cwd, data_root));
     // The app has no todo surface yet; expose only tools whose results the
     // host can satisfy instead of advertising one that always fails.
@@ -149,7 +155,7 @@ fn tool_registry_with_attachments_and_hooks(
 
 /// File-inspection registry for `WorkAccessMode::ReadOnly` Workers.
 /// Exposes the built-in inspection tools (`read_file`, `glob`, `grep`)
-/// confined by `path_guard`, with zero shell, write, deck, or publish tools.
+/// confined by `path_guard`, with zero shell, write, Office, or publish tools.
 /// Callers add the built-in `web_search` and `web_fetch` tools on top.
 #[cfg(test)]
 pub fn read_only_tool_registry(
