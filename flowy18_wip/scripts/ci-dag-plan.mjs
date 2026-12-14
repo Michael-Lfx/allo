@@ -567,13 +567,14 @@ export function selfTest(manifestPath) {
   check(() => {
     const rAgent = planFromPaths(["flowy18_wip/crates/flowy-agent/src/lib.rs"], dag);
     assert.equal(rAgent.fullMatrix, false);
-    assert.equal(rAgent.affectedCrates.length, 8);
+    assert.equal(rAgent.affectedCrates.length, 7);
+    assert.equal(rAgent.affectedCrates.includes("flowy-library"), false);
     assert.equal(rAgent.outputs.run_sandbox, "false");
     assert.equal(rAgent.outputs.windows_core_has_agent, "true");
 
     const rCore = planFromPaths(["flowy18_wip/crates/flowy-agent-core/src/lib.rs"], dag);
     assert.equal(rCore.fullMatrix, false);
-    assert.equal(rCore.affectedCrates.length, 10);
+    assert.equal(rCore.affectedCrates.length, 9);
     assert.equal(rCore.outputs.run_sandbox, "true");
   });
 

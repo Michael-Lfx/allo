@@ -2569,9 +2569,8 @@ dependencies = [
 name = "flowy-library"
 version = "1.8.0"
 dependencies = [
- "flowy-agent",
+ "flowy-core",
  "flowy-i18n",
- "flowy-studio-ports",
  "flowy-ui",
  "fontdb",
  "gpui-kit",

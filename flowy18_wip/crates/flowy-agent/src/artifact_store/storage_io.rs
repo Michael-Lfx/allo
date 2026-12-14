@@ -349,36 +349,4 @@ pub(super) fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
-#[must_use]
-pub fn can_open_with_default_app(file_name: &str) -> bool {
-    let extension = Path::new(file_name)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    matches!(
-        extension.as_str(),
-        "pdf"
-            | "png"
-            | "jpg"
-            | "jpeg"
-            | "webp"
-            | "gif"
-            | "bmp"
-            | "tif"
-            | "tiff"
-            | "pptx"
-            | "docx"
-            | "xlsx"
-            | "csv"
-            | "tsv"
-            | "txt"
-            | "md"
-            | "json"
-            | "xml"
-            | "rtf"
-            | "odt"
-            | "ods"
-            | "odp"
-    )
-}
+pub use flowy_core::file_kind::can_open_with_default_app;
