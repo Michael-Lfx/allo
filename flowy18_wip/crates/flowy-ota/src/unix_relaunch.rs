@@ -152,7 +152,10 @@ mod tests {
         fs::set_permissions(&script, perms).unwrap();
 
         let mut parent = Command::new("/bin/sh")
-            .args(["-c", "sleep 0.6"])
+            .args(["-c", "exec sleep 0.6"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .unwrap();
         let parent_pid = parent.id();
@@ -213,7 +216,10 @@ mod tests {
         fs::set_permissions(&script, perms).unwrap();
 
         let mut parent = Command::new("/bin/sh")
-            .args(["-c", "sleep 5"])
+            .args(["-c", "exec sleep 5"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .unwrap();
         let mut waiter =

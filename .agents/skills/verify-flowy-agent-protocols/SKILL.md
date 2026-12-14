@@ -8,7 +8,7 @@ description: "Formally model-check Flowy 1.8's two highest-risk concurrency and 
 Formal model checks for the two concurrency and crash-recovery protocols in `flowy18_wip/` where ordering races and mid-step crashes cause silent state corruption that unit tests rarely reach.
 
 - **Tool**: TLA+ / TLC invoked through the `statechart` skill (chosen because both protocols are bounded finite-state concurrency/crash interleaving problems where exhaustive BFS over every step order is fast and cheap to rerun in `<10s`).
-- **Sync commit**: `401937cf0` (`WorkCancelSettlement`); `CasRollbackWal` updated and verified against Schema v5 + PR-4C-3 (`feat/flowy18-4c3-crash-recovery-and-host-wiring`, squash commit pending merge — advance once merged on `main`).
+- **Sync commit**: `401937cf0` (`WorkCancelSettlement`); `12c93fe9de` (`CasRollbackWal`, Schema v5 + Level-1 `<db>-writer.lock` + PR #723/#722 merged on `main`).
   - Advance this sync commit **only** after verifying that every covered Rust file's indivisible steps still match the TLA+ actions at the new commit (use `maintain-formal-verification-skill` when bringing the models back into line).
 
 ## Covered Source Files & Functions
