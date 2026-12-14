@@ -124,6 +124,10 @@ pub struct StudioPanel {
     pub(crate) add_menu_page: AddMenuPage,
     pub(crate) credits_close: Option<Task<()>>,
     pub(crate) board_snapshot: crate::ports::WorkBoardSnapshot,
+    /// Consistent lightweight read-only host snapshot captured alongside each
+    /// board/popover refresh so Dock and Popover read the exact same instant
+    /// without per-getter locks during `Render::render`.
+    pub(crate) read_snapshot: crate::board_projection::StudioReadSnapshot,
     /// Event-driven cached Router child-Works / background-tasks snapshot so
     /// `Render::render` never scans `AgentHandle` locks per frame.
     pub(crate) popover_works: crate::router_works::PopoverWorksSnapshot,

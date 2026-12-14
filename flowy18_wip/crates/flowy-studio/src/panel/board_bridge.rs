@@ -550,6 +550,7 @@ impl StudioPanel {
                 self.board_generation,
             );
         self.board_snapshot = projection.snapshot;
+        self.read_snapshot = projection.read_snapshot;
         self.all_attentions_map = projection.all_attentions_map;
         self.board_work_progress = projection.work_progress;
         let surface = self.surface;

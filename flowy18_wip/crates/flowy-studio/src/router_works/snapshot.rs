@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use flowy_agent::{
-    AcceptedMessage, AgentHandle, AttentionItem, ChildWorkState,
-    ChildWorkSummary, ReceiptState, SessionRole,
+    AcceptedMessage, AttentionItem, ChildWorkState, ChildWorkSummary,
+    ReceiptState, SessionRole, TurnStatus,
 };
 use flowy_i18n::I18n;
 
@@ -12,6 +12,7 @@ use super::{
     PopoverWorksSnapshot, is_work_attention, is_work_in_flight,
     receipt_priority_rank, work_priority_rank,
 };
+use crate::board_projection::{StudioReadSnapshot, StudioSessionSnapshot};
 use crate::panel::StudioSurface;
 
 /// Looks up the first active attention item matching `(root_session_id, owner_session_id)`.
@@ -122,11 +123,11 @@ pub fn clean_public_task_title(
     }
 }
 
-/// Resolves owner labels keyed by `receipt.id` for every receipt in `snapshot`,
-/// querying `agent` at most once per call.
+/// Resolves owner labels keyed by `receipt.id` for every receipt in `snapshot`
+/// purely from a cached [`StudioReadSnapshot`] (zero locks, zero host queries).
 #[must_use]
-pub fn resolve_receipt_owners(
-    agent: &AgentHandle,
+pub fn resolve_receipt_owners_from_read_snapshot(
+    read_snapshot: &StudioReadSnapshot,
     snapshot: &PopoverWorksSnapshot,
     i18n: &I18n,
 ) -> HashMap<String, String> {
@@ -134,14 +135,14 @@ pub fn resolve_receipt_owners(
     if total == 0 {
         return HashMap::new();
     }
-    let active_sid = agent.active_session_id();
-    let sessions = agent.list_sessions();
-    let titles: HashMap<&str, String> = sessions
+    let active_sid = read_snapshot.active_session_id.as_deref();
+    let titles: HashMap<&str, String> = read_snapshot
+        .sessions
         .iter()
         .map(|session| {
             (
-                session.id.as_str(),
-                crate::ports::redact_trace_text(&session.title),
+                session.summary.id.as_str(),
+                crate::ports::redact_trace_text(&session.summary.title),
             )
         })
         .collect();
@@ -153,7 +154,7 @@ pub fn resolve_receipt_owners(
     {
         let label = match receipt.session_hint.as_deref() {
             None => i18n.t("chat.pending_unassigned"),
-            Some(hint) if Some(hint) == active_sid.as_deref() => {
+            Some(hint) if Some(hint) == active_sid => {
                 i18n.t("chat.pending_here")
             }
             Some(hint) => titles
@@ -168,12 +169,15 @@ pub fn resolve_receipt_owners(
 }
 
 struct SnapshotBuilder<'a> {
-    agent: &'a AgentHandle,
-    all_attentions_map: &'a HashMap<String, Vec<AttentionItem>>,
+    read_snapshot: &'a StudioReadSnapshot,
     i18n: &'a I18n,
 }
 
 impl SnapshotBuilder<'_> {
+    fn all_attentions(&self) -> &HashMap<String, Vec<AttentionItem>> {
+        &self.read_snapshot.session_attentions
+    }
+
     fn expand_waiting_work_cards(
         &self,
         mut work: ChildWorkSummary,
@@ -190,7 +194,7 @@ impl SnapshotBuilder<'_> {
                 let cid = card.card_id().to_owned();
                 let mut single = work.clone();
                 single.title = attention_for_work_card(
-                    self.all_attentions_map,
+                    self.all_attentions(),
                     &work.root_session_id,
                     &work.work_id,
                     Some(cid.as_str()),
@@ -214,29 +218,28 @@ impl SnapshotBuilder<'_> {
 
     fn collect_session_popover_works(
         &self,
-        session_id: &str,
-        role: SessionRole,
+        session: &StudioSessionSnapshot,
         session_title: &str,
-        updated_at: u64,
         seen_work_ids: &mut HashSet<String>,
         seen_card_entries: &mut HashSet<(String, Option<String>)>,
     ) -> Vec<ChildWorkSummary> {
-        if role == SessionRole::Worker {
+        if session.role == SessionRole::Worker {
             return Vec::new();
         }
         let mut collected = Vec::new();
-        if role == SessionRole::Router {
-            for work in self.agent.child_works(session_id) {
+        if session.role == SessionRole::Router {
+            for work in &session.child_works {
                 let keep = is_work_in_flight(work.state)
                     || (is_work_attention(work.state)
                         && has_active_work_attention(
-                            self.all_attentions_map,
+                            self.all_attentions(),
                             &work.root_session_id,
                             &work.work_id,
                         ));
                 if keep {
                     seen_work_ids.insert(work.work_id.clone());
-                    for expanded in self.expand_waiting_work_cards(work) {
+                    for expanded in self.expand_waiting_work_cards(work.clone())
+                    {
                         let cid = expanded
                             .pending_cards
                             .first()
@@ -251,9 +254,8 @@ impl SnapshotBuilder<'_> {
             }
         }
         for self_card in self.session_self_waiting_cards(
-            session_id,
+            session,
             session_title.to_owned(),
-            updated_at,
         ) {
             let cid = self_card
                 .pending_cards
@@ -269,52 +271,46 @@ impl SnapshotBuilder<'_> {
 
     fn session_self_waiting_cards(
         &self,
-        session_id: &str,
+        session: &StudioSessionSnapshot,
         title: String,
-        updated_at: u64,
     ) -> Vec<ChildWorkSummary> {
-        let own_cards: Vec<flowy_agent::PendingCard> = self
-            .agent
-            .root_pending_cards(session_id)
-            .into_iter()
-            .filter(|routed| {
-                routed.owner_role != SessionRole::Worker
-                    && routed.owner_session_id == session_id
-            })
-            .map(|routed| routed.card)
-            .collect();
-        if own_cards.is_empty() {
+        if session.own_pending_cards.is_empty() {
             return Vec::new();
         }
+        let session_id = session.summary.id.as_str();
         let fallback_title = if title.trim().is_empty() {
-            let fallback_key = if self.agent.active_session_id().as_deref()
-                == Some(session_id)
-            {
-                "chat.bg_tasks_this_chat"
-            } else {
-                "chat.bg_tasks_other_chats"
-            };
-            self.agent
-                .session_preview(session_id)
-                .map(|p| crate::ports::redact_trace_text(&p))
+            let fallback_key =
+                if self.read_snapshot.active_session_id.as_deref()
+                    == Some(session_id)
+                {
+                    "chat.bg_tasks_this_chat"
+                } else {
+                    "chat.bg_tasks_other_chats"
+                };
+            session
+                .preview
+                .as_deref()
+                .map(crate::ports::redact_trace_text)
                 .filter(|p| !p.trim().is_empty())
                 .unwrap_or_else(|| self.i18n.t(fallback_key))
         } else {
             title
         };
-        let workspace_root = self.agent.session_bound_workspace(session_id);
+        let workspace_root = session.summary.workspace_root.clone();
         let origin = if workspace_root.is_some() {
             flowy_agent::SessionOrigin::Project { project_id: None }
         } else {
             flowy_agent::SessionOrigin::Home
         };
-        own_cards
-            .into_iter()
+        session
+            .own_pending_cards
+            .iter()
+            .cloned()
             .map(|card| {
                 let cid = card.card_id().to_owned();
                 let card_ts = card.created_at_ms();
                 let card_title = attention_for_work_card(
-                    self.all_attentions_map,
+                    self.all_attentions(),
                     session_id,
                     session_id,
                     Some(cid.as_str()),
@@ -338,7 +334,7 @@ impl SnapshotBuilder<'_> {
                     origin: origin.clone(),
                     workspace_root: workspace_root.clone(),
                     state: ChildWorkState::AwaitingApproval,
-                    turn_status: flowy_agent::TurnStatus::WaitingForUser,
+                    turn_status: TurnStatus::WaitingForUser,
                     contract_revision: None,
                     heartbeat: None,
                     pending_cards: vec![card],
@@ -347,27 +343,26 @@ impl SnapshotBuilder<'_> {
                     missing_items: Vec::new(),
                     objects: Vec::new(),
                     last_stop_handoff: None,
-                    updated_at: updated_at.max(card_ts),
+                    updated_at: session.summary.updated_at.max(card_ts),
                 }
             })
             .collect()
     }
 
     fn running_session_work_summary(
-        &self,
         session_id: &str,
+        entry: Option<&StudioSessionSnapshot>,
         title: String,
-        updated_at: u64,
     ) -> ChildWorkSummary {
-        let turn_status = self.agent.session_status(session_id);
+        let turn_status =
+            entry.map_or(TurnStatus::Idle, |s| s.status.clone());
         let state = match turn_status {
-            flowy_agent::TurnStatus::Stopping => ChildWorkState::Stopping,
-            flowy_agent::TurnStatus::WaitingForUser => {
-                ChildWorkState::AwaitingApproval
-            }
+            TurnStatus::Stopping => ChildWorkState::Stopping,
+            TurnStatus::WaitingForUser => ChildWorkState::AwaitingApproval,
             _ => ChildWorkState::Running,
         };
-        let workspace_root = self.agent.session_bound_workspace(session_id);
+        let workspace_root =
+            entry.and_then(|s| s.summary.workspace_root.clone());
         let origin = if workspace_root.is_some() {
             flowy_agent::SessionOrigin::Project { project_id: None }
         } else {
@@ -383,45 +378,40 @@ impl SnapshotBuilder<'_> {
             state,
             turn_status,
             contract_revision: None,
-            heartbeat: self.agent.session_heartbeat(session_id),
-            pending_cards: self.agent.session_pending_cards(session_id),
+            heartbeat: entry.and_then(|s| s.heartbeat.clone()),
+            pending_cards: entry
+                .map(|s| s.own_pending_cards.clone())
+                .unwrap_or_default(),
             delivered_artifact_ids: Vec::new(),
             verified_passed: false,
             missing_items: Vec::new(),
             objects: Vec::new(),
             last_stop_handoff: None,
-            updated_at,
+            updated_at: entry.map_or(0, |s| s.summary.updated_at),
         }
     }
 }
 
 impl PopoverWorksSnapshot {
-    /// Collect deduplicated active/attention child works for the current
-    /// conversation and other top-level conversations, folding any remaining
-    /// active/in-flight legacy `Standard` sessions and non-Worker receipts
-    /// directly into the unified task list until settled.
+    /// Pure projection of deduplicated active/attention child works for the
+    /// current conversation and other top-level conversations from one
+    /// consistent [`StudioReadSnapshot`] (zero locks, zero `AgentHandle`).
     #[must_use]
-    pub fn build(
-        agent: &AgentHandle,
-        all_attentions_map: &HashMap<String, Vec<AttentionItem>>,
+    pub fn from_read_snapshot(
+        read_snapshot: &StudioReadSnapshot,
         running_ids: &[String],
         visible_receipts: &[(&AcceptedMessage, ReceiptState)],
         i18n: &I18n,
     ) -> Self {
         let builder = SnapshotBuilder {
-            agent,
-            all_attentions_map,
+            read_snapshot,
             i18n,
         };
-        let active_id = agent.active_session_id();
-        let sessions = agent.list_sessions();
-        let titles: HashMap<&str, &str> = sessions
+        let active_id = read_snapshot.active_session_id.as_deref();
+        let by_id: HashMap<&str, &StudioSessionSnapshot> = read_snapshot
+            .sessions
             .iter()
-            .map(|s| (s.id.as_str(), s.title.as_str()))
-            .collect();
-        let updated_map: HashMap<&str, u64> = sessions
-            .iter()
-            .map(|s| (s.id.as_str(), s.updated_at))
+            .map(|s| (s.summary.id.as_str(), s))
             .collect();
 
         let mut seen_work_ids: HashSet<String> = HashSet::new();
@@ -430,42 +420,33 @@ impl PopoverWorksSnapshot {
         let mut current_works: Vec<ChildWorkSummary> = Vec::new();
         let mut other_works: Vec<(String, ChildWorkSummary)> = Vec::new();
 
-        if let Some(active_sid) = active_id.as_deref() {
-            let role = agent.session_role(active_sid);
-            if role != SessionRole::Worker {
-                let active_title =
-                    titles.get(active_sid).copied().unwrap_or_default();
-                let active_updated =
-                    updated_map.get(active_sid).copied().unwrap_or(0);
-                current_works.extend(builder.collect_session_popover_works(
-                    active_sid,
-                    role,
-                    active_title,
-                    active_updated,
-                    &mut seen_work_ids,
-                    &mut seen_card_entries,
-                ));
-            }
+        if let Some(active_sid) = active_id
+            && let Some(active_entry) = by_id.get(active_sid).copied()
+            && active_entry.role != SessionRole::Worker
+        {
+            current_works.extend(builder.collect_session_popover_works(
+                active_entry,
+                &active_entry.summary.title,
+                &mut seen_work_ids,
+                &mut seen_card_entries,
+            ));
         }
 
-        for s in &sessions {
-            if s.archived || active_id.as_deref() == Some(s.id.as_str()) {
+        for entry in &read_snapshot.sessions {
+            if entry.summary.archived
+                || active_id == Some(entry.summary.id.as_str())
+                || entry.role == SessionRole::Worker
+            {
                 continue;
             }
-            let role = agent.session_role(&s.id);
-            if role == SessionRole::Worker {
-                continue;
-            }
-            let parent_title = if s.title.trim().is_empty() {
+            let parent_title = if entry.summary.title.trim().is_empty() {
                 i18n.t("chat.bg_tasks_other_chats")
             } else {
-                crate::ports::redact_trace_text(&s.title)
+                crate::ports::redact_trace_text(&entry.summary.title)
             };
             let works = builder.collect_session_popover_works(
-                &s.id,
-                role,
+                entry,
                 &parent_title,
-                s.updated_at,
                 &mut seen_work_ids,
                 &mut seen_card_entries,
             );
@@ -474,34 +455,35 @@ impl PopoverWorksSnapshot {
             );
         }
 
-        let known_session_ids: HashSet<&str> =
-            sessions.iter().map(|s| s.id.as_str()).collect();
+        let is_worker = |sid: &str| {
+            read_snapshot.worker_root_ids.contains_key(sid)
+                || by_id
+                    .get(sid)
+                    .is_some_and(|s| s.role == SessionRole::Worker)
+        };
+
         for sid in running_ids {
-            if seen_work_ids.contains(sid)
-                || agent.session_role(sid) == SessionRole::Worker
-            {
+            if seen_work_ids.contains(sid) || is_worker(sid) {
                 continue;
             }
-            let title = titles
-                .get(sid.as_str())
-                .copied()
+            let entry = by_id.get(sid.as_str()).copied();
+            let title = entry
+                .map(|s| s.summary.title.as_str())
                 .filter(|t| !t.trim().is_empty())
                 .map(crate::ports::redact_trace_text)
                 .or_else(|| {
-                    agent
-                        .session_preview(sid)
-                        .map(|t| crate::ports::redact_trace_text(&t))
+                    entry
+                        .and_then(|s| s.preview.as_deref())
+                        .map(crate::ports::redact_trace_text)
                 })
                 .unwrap_or_else(|| i18n.t("chat.bg_tasks_other_chats"));
-            let updated_at =
-                updated_map.get(sid.as_str()).copied().unwrap_or(0);
-            let work = builder.running_session_work_summary(
+            let work = SnapshotBuilder::running_session_work_summary(
                 sid,
+                entry,
                 title.clone(),
-                updated_at,
             );
             seen_work_ids.insert(sid.clone());
-            if active_id.as_deref() == Some(sid.as_str()) {
+            if active_id == Some(sid.as_str()) {
                 current_works.push(work);
             } else {
                 other_works.push((title, work));
@@ -553,8 +535,7 @@ impl PopoverWorksSnapshot {
                 .is_some_and(|sid| seen_work_ids.contains(sid))
                 || (bound_target.is_none()
                     && explicit_target.is_some_and(|sid| {
-                        seen_work_ids.contains(sid)
-                            && agent.session_role(sid) == SessionRole::Worker
+                        seen_work_ids.contains(sid) && is_worker(sid)
                     }));
             if covered_by_work_or_session {
                 continue;
@@ -568,19 +549,18 @@ impl PopoverWorksSnapshot {
                 .map(str::to_owned)
                 .or_else(|| {
                     let sid = explicit_target?;
-                    if known_session_ids.contains(sid) {
-                        Some(agent.root_session_id(sid))
-                    } else if agent.session_role(sid) == SessionRole::Worker {
-                        let root = agent.root_session_id(sid);
-                        (root != sid).then_some(root)
+                    if by_id.contains_key(sid) {
+                        Some(read_snapshot.root_session_id(sid).to_owned())
+                    } else if let Some(root) =
+                        read_snapshot.worker_root_ids.get(sid)
+                    {
+                        (root != sid).then(|| root.clone())
                     } else {
                         None
                     }
                 });
 
-            if active_id.is_some()
-                && explicit_root.as_deref() == active_id.as_deref()
-            {
+            if active_id.is_some() && explicit_root.as_deref() == active_id {
                 current_receipts.push((receipt.clone(), rstate));
             } else {
                 other_receipts.push((receipt.clone(), rstate));
@@ -628,5 +608,169 @@ impl PopoverWorksSnapshot {
         show_anonymous_active: bool,
     ) -> usize {
         self.total_count() + if show_anonymous_active { 1 } else { 0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flowy_agent::{
+        AcceptedMessage, ChildWorkState, ChildWorkSummary, ReceiptState,
+        SessionOrigin, SessionRole, SessionSummary, TurnStatus, WorkAccessMode,
+    };
+    use flowy_i18n::I18n;
+
+    use super::*;
+    use crate::board_projection::{StudioReadSnapshot, StudioSessionSnapshot};
+
+    fn make_child_work(
+        work_id: &str,
+        root_session_id: &str,
+        state: ChildWorkState,
+        updated_at: u64,
+    ) -> ChildWorkSummary {
+        ChildWorkSummary {
+            work_id: work_id.to_owned(),
+            root_session_id: root_session_id.to_owned(),
+            title: format!("Work {work_id}"),
+            access_mode: WorkAccessMode::ReadOnly,
+            origin: SessionOrigin::Home,
+            workspace_root: None,
+            state,
+            turn_status: TurnStatus::Running,
+            contract_revision: None,
+            heartbeat: None,
+            pending_cards: Vec::new(),
+            delivered_artifact_ids: Vec::new(),
+            verified_passed: false,
+            missing_items: Vec::new(),
+            objects: Vec::new(),
+            last_stop_handoff: None,
+            updated_at,
+        }
+    }
+
+    #[test]
+    fn pure_popover_and_receipt_owners_project_from_read_snapshot_without_agent_handle()
+    {
+        let i18n = I18n::embedded("Flowy");
+        let mut read_snapshot = StudioReadSnapshot {
+            active_session_id: Some("router-1".to_owned()),
+            sessions: vec![
+                StudioSessionSnapshot {
+                    summary: SessionSummary {
+                        id: "router-1".to_owned(),
+                        title: "Active Router".to_owned(),
+                        updated_at: 2_000,
+                        project_id: None,
+                        workspace_root: None,
+                        pinned: false,
+                        archived: false,
+                    },
+                    role: SessionRole::Router,
+                    status: TurnStatus::Idle,
+                    heartbeat: None,
+                    preview: Some("Latest active preview".to_owned()),
+                    child_works: vec![make_child_work(
+                        "worker-1",
+                        "router-1",
+                        ChildWorkState::Running,
+                        2_100,
+                    )],
+                    own_pending_cards: Vec::new(),
+                },
+                StudioSessionSnapshot {
+                    summary: SessionSummary {
+                        id: "std-2".to_owned(),
+                        title: "Other Chat".to_owned(),
+                        updated_at: 1_500,
+                        project_id: None,
+                        workspace_root: None,
+                        pinned: false,
+                        archived: false,
+                    },
+                    role: SessionRole::Standard,
+                    status: TurnStatus::Running,
+                    heartbeat: None,
+                    preview: Some("Other preview".to_owned()),
+                    child_works: Vec::new(),
+                    own_pending_cards: Vec::new(),
+                },
+            ],
+            ..StudioReadSnapshot::default()
+        };
+        read_snapshot
+            .worker_root_ids
+            .insert("worker-1".to_owned(), "router-1".to_owned());
+        read_snapshot.busy_session_ids.insert("worker-1".to_owned());
+        read_snapshot.busy_session_ids.insert("std-2".to_owned());
+
+        let rcpt_active: AcceptedMessage =
+            serde_json::from_value(serde_json::json!({
+                "id": "rcpt-active",
+                "session_hint": "router-1",
+                "text": "Queued for active",
+                "created_at_ms": 3_000
+            }))
+            .expect("active receipt");
+        let rcpt_other: AcceptedMessage =
+            serde_json::from_value(serde_json::json!({
+                "id": "rcpt-other",
+                "session_hint": "std-2",
+                "text": "Queued for other",
+                "created_at_ms": 3_100
+            }))
+            .expect("other receipt");
+        let rcpt_covered: AcceptedMessage =
+            serde_json::from_value(serde_json::json!({
+                "id": "rcpt-covered",
+                "target_session_id": "worker-1",
+                "text": "Already covered by running worker",
+                "created_at_ms": 3_200
+            }))
+            .expect("covered receipt");
+
+        let running_ids = vec!["worker-1".to_owned(), "std-2".to_owned()];
+        let visible = vec![
+            (&rcpt_active, ReceiptState::Queued),
+            (&rcpt_other, ReceiptState::Queued),
+            (&rcpt_covered, ReceiptState::Running),
+        ];
+
+        let pop = PopoverWorksSnapshot::from_read_snapshot(
+            &read_snapshot,
+            &running_ids,
+            &visible,
+            &i18n,
+        );
+        assert_eq!(pop.current_works.len(), 1);
+        assert_eq!(pop.current_works[0].work_id, "worker-1");
+        assert_eq!(pop.other_works.len(), 1);
+        assert_eq!(pop.other_works[0].1.work_id, "std-2");
+        assert_eq!(pop.current_receipts.len(), 1);
+        assert_eq!(pop.current_receipts[0].0.id, "rcpt-active");
+        assert_eq!(pop.other_receipts.len(), 1);
+        assert_eq!(pop.other_receipts[0].0.id, "rcpt-other");
+
+        let owners =
+            resolve_receipt_owners_from_read_snapshot(&read_snapshot, &pop, &i18n);
+        assert_eq!(
+            owners.get("rcpt-active").map(String::as_str),
+            Some(i18n.t("chat.pending_here").as_str())
+        );
+        assert_eq!(
+            owners.get("rcpt-other").map(String::as_str),
+            Some("Other Chat")
+        );
+
+        // Read snapshot Dock helpers fold worker busy IDs to their root session.
+        assert_eq!(
+            read_snapshot.busy_root_and_session_ids(),
+            vec![
+                "router-1".to_owned(),
+                "std-2".to_owned(),
+                "worker-1".to_owned(),
+            ]
+        );
+        assert_eq!(read_snapshot.chief_preview(), Some("Latest active preview"));
     }
 }

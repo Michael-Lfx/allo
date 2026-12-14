@@ -531,6 +531,7 @@ impl StudioPanel {
             add_menu_page: super::AddMenuPage::Root,
             credits_close: None,
             board_snapshot: crate::ports::WorkBoardSnapshot::default(),
+            read_snapshot: crate::board_projection::StudioReadSnapshot::default(),
             popover_works: crate::router_works::PopoverWorksSnapshot::default(),
             local_env: crate::ports::LocalEnvSnapshot::default(),
             workspace_width_px: 0.0,

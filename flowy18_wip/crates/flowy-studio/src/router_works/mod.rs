@@ -13,7 +13,9 @@ pub use rows::{
 };
 #[cfg(test)]
 pub use snapshot::disambiguated_action_labels;
-pub use snapshot::{clean_public_task_title, resolve_receipt_owners};
+pub use snapshot::{
+    clean_public_task_title, resolve_receipt_owners_from_read_snapshot,
+};
 
 use flowy_agent::{
     AcceptedMessage, ChildWorkState, ChildWorkSummary, ReceiptState,

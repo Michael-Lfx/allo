@@ -4,10 +4,13 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use flowy_agent::{
     AcceptedMessage, AgentHandle, AttentionItem, AttentionKind,
-    AttentionTargetResolution, ReceiptState, SessionRole,
+    AttentionTargetResolution, BoardSnapshotInputs, BranchHeartbeat,
+    ChildWorkSummary, PendingCard, ReceiptState, SessionRole, SessionSummary,
+    TurnStatus,
 };
 use flowy_board::{BoardModal, BoardState, ROUTER_AGENT_ID};
 use flowy_i18n::I18n;
@@ -86,17 +89,117 @@ impl BoardWorkProgressIndex {
     }
 }
 
+/// Lightweight per-session read model extracted from [`BoardSnapshotInputs`]
+/// without retaining heavy `ChatLine` histories, shared by Popover and Dock.
+#[derive(Clone, Debug)]
+pub struct StudioSessionSnapshot {
+    pub summary: SessionSummary,
+    pub role: SessionRole,
+    pub status: TurnStatus,
+    pub heartbeat: Option<BranchHeartbeat>,
+    pub preview: Option<String>,
+    pub child_works: Vec<ChildWorkSummary>,
+    pub own_pending_cards: Vec<PendingCard>,
+}
+
+/// Consistent read-only host snapshot captured alongside each Work Board /
+/// Popover refresh so Dock, Popover, and attention views read the exact same
+/// instant without acquiring per-getter locks during `Render::render`.
+#[derive(Clone, Debug, Default)]
+pub struct StudioReadSnapshot {
+    pub active_session_id: Option<String>,
+    pub sessions: Vec<StudioSessionSnapshot>,
+    pub busy_session_ids: HashSet<String>,
+    pub worker_root_ids: HashMap<String, String>,
+    pub session_attentions: HashMap<String, Vec<AttentionItem>>,
+}
+
+impl StudioReadSnapshot {
+    /// Extracts the lightweight read model from a freshly collected
+    /// [`BoardSnapshotInputs`] before board projection consumes its lines.
+    #[must_use]
+    pub fn from_board_inputs(inputs: &BoardSnapshotInputs) -> Self {
+        let sessions = inputs
+            .sessions
+            .iter()
+            .map(|entry| StudioSessionSnapshot {
+                summary: entry.summary.clone(),
+                role: entry.role,
+                status: entry.status.clone(),
+                heartbeat: entry.heartbeat.clone(),
+                preview: entry.preview.clone(),
+                child_works: entry.child_works.clone(),
+                own_pending_cards: entry.own_pending_cards.clone(),
+            })
+            .collect();
+        Self {
+            active_session_id: inputs.active_session_id.clone(),
+            sessions,
+            busy_session_ids: inputs.busy_session_ids.clone(),
+            worker_root_ids: inputs.worker_root_ids.clone(),
+            session_attentions: inputs.session_attentions.clone(),
+        }
+    }
+
+    /// Resolves `session_id` to its owning root session ID when it is a known
+    /// child Worker, or returns `session_id` unchanged otherwise.
+    #[must_use]
+    pub fn root_session_id<'a>(&'a self, session_id: &'a str) -> &'a str {
+        self.worker_root_ids
+            .get(session_id)
+            .map_or(session_id, String::as_str)
+    }
+
+    /// Returns deduplicated, sorted busy session IDs folded with their owning
+    /// root session IDs (used by Dock running indicators).
+    #[must_use]
+    pub fn busy_root_and_session_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .busy_session_ids
+            .iter()
+            .flat_map(|id| {
+                let root = self.root_session_id(id);
+                if root == id.as_str() {
+                    vec![id.clone()]
+                } else {
+                    vec![id.clone(), root.to_owned()]
+                }
+            })
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    /// Returns top-level session summaries in canonical pinned/recency order.
+    #[must_use]
+    pub fn session_summaries(&self) -> Vec<SessionSummary> {
+        self.sessions.iter().map(|s| s.summary.clone()).collect()
+    }
+
+    /// Preview of the newest non-archived top-level session for the Dock chief
+    /// assistant card.
+    #[must_use]
+    pub fn chief_preview(&self) -> Option<&str> {
+        self.sessions
+            .iter()
+            .find(|s| !s.summary.archived)
+            .and_then(|s| s.preview.as_deref())
+    }
+}
+
 /// Output of one pure Progress Board snapshot rebuild from [`AgentHandle`].
 #[derive(Clone, Debug)]
 pub struct BoardSnapshotProjection {
     pub snapshot: WorkBoardSnapshot,
+    pub read_snapshot: StudioReadSnapshot,
     pub all_attentions_map: Arc<HashMap<String, Vec<AttentionItem>>>,
     pub work_progress: Arc<BoardWorkProgressIndex>,
     pub observed_telemetry_revision: u64,
 }
 
-/// Projects the cached Progress Board snapshot and unified attention map from
-/// [`AgentHandle`] outside `Render::render`.
+/// Projects the cached Progress Board snapshot, unified read snapshot, and
+/// attention map from [`AgentHandle`] outside `Render::render`.
 #[must_use]
 pub fn build_board_snapshot_projection(
     agent: &AgentHandle,
@@ -104,11 +207,14 @@ pub fn build_board_snapshot_projection(
     i18n: &I18n,
     generation: u64,
 ) -> BoardSnapshotProjection {
-    use crate::ports::BoardDataSource as _;
+    let started = Instant::now();
     let observed_telemetry_revision = agent.telemetry_revision();
     let default_label = i18n.t("studio.space_default_sub");
     let unassigned_title = i18n.t("chat.bg_tasks_title");
-    let snapshot = agent.build_board_snapshot(
+    let inputs = agent.board_snapshot_inputs(visible_receipts);
+    let read_snapshot = StudioReadSnapshot::from_board_inputs(&inputs);
+    let snapshot = crate::ports::project_board_snapshot(
+        inputs,
         visible_receipts,
         &default_label,
         &unassigned_title,
@@ -118,8 +224,18 @@ pub fn build_board_snapshot_projection(
     let all_attentions_map = Arc::new(snapshot.session_attentions.clone());
     let work_progress =
         Arc::new(BoardWorkProgressIndex::from_snapshot(&snapshot));
+    tracing::debug!(
+        target: "flowy_studio::snapshot",
+        generation,
+        sessions = snapshot.sessions.len(),
+        attentions = all_attentions_map.len(),
+        busy = read_snapshot.busy_session_ids.len(),
+        duration_ms = started.elapsed().as_millis(),
+        "projected board and studio read snapshot"
+    );
     BoardSnapshotProjection {
         snapshot,
+        read_snapshot,
         all_attentions_map,
         work_progress,
         observed_telemetry_revision,

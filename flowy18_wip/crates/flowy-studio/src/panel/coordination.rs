@@ -330,20 +330,44 @@ impl StudioPanel {
 
     // ── Router Works Snapshot & Popovers ────────────────────────────────────
 
+    /// Returns the most recently captured consistent read-only host snapshot
+    /// (shared by Dock, Popover, and attention indicators with zero render-time locks).
+    #[must_use]
+    pub const fn read_snapshot(
+        &self,
+    ) -> &crate::board_projection::StudioReadSnapshot {
+        &self.read_snapshot
+    }
+
     pub(crate) fn refresh_popover_works(&mut self) {
-        self.all_attentions_map = Arc::new(self.agent.session_attention_map());
+        let inputs = self.agent.board_snapshot_inputs(&self.visible_receipts);
+        let read_snapshot =
+            crate::board_projection::StudioReadSnapshot::from_board_inputs(
+                &inputs,
+            );
+        self.all_attentions_map =
+            Arc::new(read_snapshot.session_attentions.clone());
+        self.read_snapshot = read_snapshot;
         self.refresh_popover_snapshot();
     }
 
     pub(crate) fn refresh_popover_snapshot(&mut self) {
         let running_ids = self.background_running_session_ids();
         let visible_receipts = self.popover_visible_receipts(&running_ids);
-        self.popover_works = crate::router_works::PopoverWorksSnapshot::build(
-            &self.agent,
-            &self.all_attentions_map,
-            &running_ids,
-            &visible_receipts,
-            &self.i18n,
+        self.popover_works =
+            crate::router_works::PopoverWorksSnapshot::from_read_snapshot(
+                &self.read_snapshot,
+                &running_ids,
+                &visible_receipts,
+                &self.i18n,
+            );
+        tracing::debug!(
+            target: "flowy_studio::snapshot",
+            current_works = self.popover_works.current_works.len(),
+            other_works = self.popover_works.other_works.len(),
+            current_receipts = self.popover_works.current_receipts.len(),
+            other_receipts = self.popover_works.other_receipts.len(),
+            "projected popover works from studio read snapshot"
         );
         self.last_popover_works_refresh = Some(std::time::Instant::now());
     }
@@ -447,11 +471,12 @@ impl StudioPanel {
         &self,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let receipt_owners = crate::router_works::resolve_receipt_owners(
-            &self.agent,
-            &self.popover_works,
-            &self.i18n,
-        );
+        let receipt_owners =
+            crate::router_works::resolve_receipt_owners_from_read_snapshot(
+                &self.read_snapshot,
+                &self.popover_works,
+                &self.i18n,
+            );
         crate::router_works::BgTasksPopoverView {
             snapshot: self.popover_works.clone(),
             all_attentions_map: (*self.all_attentions_map).clone(),

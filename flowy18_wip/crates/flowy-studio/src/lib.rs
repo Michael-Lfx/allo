@@ -42,7 +42,9 @@ pub use flowy_studio_ports as ports;
 pub use flowy_studio_ports::workspaces;
 use flowy_studio_ports::{credits, file_kind};
 
-pub use board_projection::open_safe_local_file;
+pub use board_projection::{
+    StudioReadSnapshot, StudioSessionSnapshot, open_safe_local_file,
+};
 pub use flowy_composer::{
     KnowledgeMentionSeed, SubmitComposer, stage_composer_image_bytes,
 };

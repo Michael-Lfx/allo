@@ -117,18 +117,12 @@ impl WorkbenchDrawer {
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let policy = effective_motion_policy(self.theme.motion_policy(), cx);
-        let is_running = self.agent.busy_session_ids().iter().any(|s| s == id);
-        let has_pending_cards = self.agent.session_has_pending_cards(id);
-        let root_id = self.agent.root_session_id(id);
-        let sibling_works = if show_open_session
-            && self.agent.session_role(&root_id)
-                == flowy_agent::SessionRole::Router
-        {
-            self.agent.child_works(&root_id)
-        } else {
-            Vec::new()
-        };
-        let session_attentions = self.agent.session_all_attention_items(id);
+        let snap = self.agent.session_inspector_snapshot(id, show_open_session);
+        let is_running = snap.is_running;
+        let has_pending_cards = snap.has_pending_cards;
+        let root_id = snap.root_session_id;
+        let sibling_works = snap.sibling_works;
+        let session_attentions = snap.session_all_attentions;
         let needs_attention =
             session_attentions.iter().any(|(_, dismissed)| !dismissed);
         let session_attns: Vec<(flowy_agent::AttentionItem, bool)> =
@@ -145,9 +139,9 @@ impl WorkbenchDrawer {
                         | flowy_agent::AttentionKind::Partial
                 )
         });
-        let lines = self.agent.session_lines(id);
-        let turn_status = self.agent.session_status(id);
-        let work_status = self.agent.session_work_status(id);
+        let lines = snap.lines;
+        let turn_status = snap.turn_status;
+        let work_status = snap.work_status;
         let receipt_state = self
             .host
             .visible_receipts
