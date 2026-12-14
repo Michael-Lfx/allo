@@ -7,11 +7,12 @@
 //! previously nested.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::time::Instant;
 
 use flowy_agent_core::{
-    AcceptanceQueue, AcceptedMessage, BranchHeartbeat, ReceiptState,
-    SessionRecord, SessionRole, SessionTurnUsageIndex, TurnUsageRuntimeContext,
-    count_flowy_llm_calls_by_turn,
+    AcceptanceQueue, AcceptedMessage, BranchHeartbeat, PendingCard,
+    ReceiptState, SessionRecord, SessionRole, SessionTurnUsageIndex,
+    TurnUsageRuntimeContext, count_flowy_llm_calls_by_turn,
 };
 
 use super::attention::{
@@ -35,11 +36,16 @@ use super::{
     lock, reported_context_from_record, turn_usage_index_for_record,
 };
 
+/// Threshold in milliseconds above which snapshot collection emits a `warn!`
+/// event for observability.
+const SLOW_SNAPSHOT_WARN_MS: u128 = 50;
+
 /// Batched per-session inputs for one top-level (non-Worker) conversation row
 /// on the Work Board.
 #[derive(Clone, Debug)]
 pub struct BoardSessionInput {
     pub summary: SessionSummary,
+    pub role: SessionRole,
     pub lines: Vec<ChatLine>,
     pub status: TurnStatus,
     pub heartbeat: Option<BranchHeartbeat>,
@@ -47,21 +53,44 @@ pub struct BoardSessionInput {
     pub latest_reported_context: Option<ReportedContextUsage>,
     pub turn_usage_index: SessionTurnUsageIndex,
     pub child_works: Vec<ChildWorkSummary>,
+    /// Actionable pending cards owned directly by this top-level session
+    /// (excluding child Workers, whose cards are carried on `child_works`).
+    pub own_pending_cards: Vec<PendingCard>,
 }
 
 /// Complete read-only batched snapshot inputs collected from [`AgentHandle`] in
 /// at most one lock acquisition per underlying mutex.
 #[derive(Clone, Debug, Default)]
 pub struct BoardSnapshotInputs {
+    pub active_session_id: Option<String>,
     pub sessions: Vec<BoardSessionInput>,
     pub session_attentions: HashMap<String, Vec<AttentionItem>>,
     pub busy_session_ids: HashSet<String>,
+    /// `worker_session_id -> root_session_id` mapping for all known child Workers.
+    pub worker_root_ids: HashMap<String, String>,
     pub overridden_artifact_hashes: BTreeSet<String>,
     pub session_contracts: HashMap<String, WorkStatus>,
     pub work_contracts: HashMap<String, WorkStatus>,
     pub dismissed_receipt_ids: HashSet<String>,
     pub worker_lines: HashMap<String, Vec<ChatLine>>,
     pub worker_reported_contexts: HashMap<String, ReportedContextUsage>,
+}
+
+/// Single-pass read-only snapshot for the right-hand Work Inspector, replacing
+/// 9 independent getter lock acquisitions with one consistent view.
+#[derive(Clone, Debug)]
+pub struct SessionInspectorSnapshot {
+    pub session_id: String,
+    pub root_session_id: String,
+    pub role: SessionRole,
+    pub is_running: bool,
+    pub has_pending_cards: bool,
+    pub sibling_works: Vec<ChildWorkSummary>,
+    /// `(item, dismissed)` pairs scoped to this session (or its Router subtree).
+    pub session_all_attentions: Vec<(AttentionItem, bool)>,
+    pub lines: Vec<ChatLine>,
+    pub turn_status: TurnStatus,
+    pub work_status: Option<WorkStatus>,
 }
 
 struct LiveBoardEntry {
@@ -184,8 +213,14 @@ fn assemble_session_inputs(
                 turn_usage_index_for_record(root, children, turn_usage_runtime)
             });
 
+        let own_pending_cards = record_by_id
+            .get(summary.id.as_str())
+            .map(|rec| rec.pending_cards.clone())
+            .unwrap_or_default();
+
         sessions.push(BoardSessionInput {
             summary,
+            role,
             lines,
             status,
             heartbeat,
@@ -193,6 +228,7 @@ fn assemble_session_inputs(
             latest_reported_context,
             turn_usage_index,
             child_works,
+            own_pending_cards,
         });
     }
 
@@ -233,13 +269,22 @@ impl AgentHandle {
         only_root_id: Option<&str>,
         visible_receipts: &[(AcceptedMessage, ReceiptState)],
     ) -> BoardSnapshotInputs {
-        // 1. Acquire `engine` Arc once and release immediately.
+        let started = Instant::now();
+        let scope = if only_root_id.is_some() {
+            "single"
+        } else {
+            "full"
+        };
+
+        // 1. Acquire `engine` Arc and `active` once and release immediately.
         let engine = lock(&self.inner.engine).clone();
+        let active_session_id = lock(&self.inner.state.active).clone();
 
         // 2. Acquire `live` once for all matching top-level + child sessions.
         let mut live_entries: HashMap<String, LiveBoardEntry> = HashMap::new();
         let mut busy_session_ids: HashSet<String> = HashSet::new();
         let mut title_in_flight_session_ids: HashSet<String> = HashSet::new();
+        let mut worker_root_ids: HashMap<String, String> = HashMap::new();
         {
             let live = lock(&self.inner.state.live);
             for (id, session) in live.iter() {
@@ -248,6 +293,9 @@ impl AgentHandle {
                     && session.root_session_id.as_deref() != Some(target_root)
                 {
                     continue;
+                }
+                if let Some(root_id) = session.root_session_id.as_deref() {
+                    worker_root_ids.insert(id.clone(), root_id.to_owned());
                 }
                 if session.status.is_busy() {
                     busy_session_ids.insert(id.clone());
@@ -373,6 +421,9 @@ impl AgentHandle {
                             && only_root_id
                                 .is_none_or(|target| target == root_id)
                         {
+                            worker_root_ids
+                                .entry(rec.id.clone())
+                                .or_insert_with(|| root_id.to_owned());
                             children_by_root
                                 .entry(root_id)
                                 .or_default()
@@ -462,10 +513,12 @@ impl AgentHandle {
                         },
                     );
 
-                    BoardSnapshotInputs {
+                    let snapshot = BoardSnapshotInputs {
+                        active_session_id: active_session_id.clone(),
                         sessions: assembled.sessions,
                         session_attentions,
                         busy_session_ids,
+                        worker_root_ids,
                         overridden_artifact_hashes,
                         session_contracts,
                         work_contracts,
@@ -473,7 +526,34 @@ impl AgentHandle {
                         worker_lines: assembled.worker_lines,
                         worker_reported_contexts: assembled
                             .worker_reported_contexts,
+                    };
+                    let duration_ms = started.elapsed().as_millis();
+                    if duration_ms >= SLOW_SNAPSHOT_WARN_MS {
+                        tracing::warn!(
+                            target: "flowy_agent::snapshot",
+                            scope,
+                            online = true,
+                            sessions = snapshot.sessions.len(),
+                            workers = snapshot.worker_root_ids.len(),
+                            busy = snapshot.busy_session_ids.len(),
+                            attentions = snapshot.session_attentions.len(),
+                            duration_ms,
+                            "slow board snapshot collection"
+                        );
+                    } else {
+                        tracing::debug!(
+                            target: "flowy_agent::snapshot",
+                            scope,
+                            online = true,
+                            sessions = snapshot.sessions.len(),
+                            workers = snapshot.worker_root_ids.len(),
+                            busy = snapshot.busy_session_ids.len(),
+                            attentions = snapshot.session_attentions.len(),
+                            duration_ms,
+                            "collected board snapshot inputs"
+                        );
                     }
+                    snapshot
                 };
 
             return if let Some(target_root) = only_root_id {
@@ -563,10 +643,12 @@ impl AgentHandle {
             |_, _, _| Vec::new(),
         );
 
-        BoardSnapshotInputs {
+        let snapshot = BoardSnapshotInputs {
+            active_session_id,
             sessions: assembled.sessions,
             session_attentions: HashMap::new(),
             busy_session_ids,
+            worker_root_ids,
             overridden_artifact_hashes,
             session_contracts: HashMap::new(),
             work_contracts: build_offline_work_contracts(
@@ -576,6 +658,285 @@ impl AgentHandle {
             dismissed_receipt_ids: HashSet::new(),
             worker_lines: assembled.worker_lines,
             worker_reported_contexts: assembled.worker_reported_contexts,
+        };
+        let duration_ms = started.elapsed().as_millis();
+        tracing::debug!(
+            target: "flowy_agent::snapshot",
+            scope,
+            online = false,
+            sessions = snapshot.sessions.len(),
+            workers = snapshot.worker_root_ids.len(),
+            busy = snapshot.busy_session_ids.len(),
+            duration_ms,
+            "collected offline board snapshot inputs"
+        );
+        snapshot
+    }
+
+    /// Collects a single-pass read-only snapshot for the Work Inspector,
+    /// replacing 9 fine-grained getter calls with at most one acquisition per
+    /// underlying mutex.
+    #[must_use]
+    pub fn session_inspector_snapshot(
+        &self,
+        session_id: &str,
+        include_siblings: bool,
+    ) -> SessionInspectorSnapshot {
+        let started = Instant::now();
+        let engine = lock(&self.inner.engine).clone();
+
+        // 1. Acquire `live` once to resolve target + root + sibling live views.
+        let mut live_entries: HashMap<String, LiveBoardEntry> = HashMap::new();
+        let (live_root_id, live_role, is_running, turn_status) = {
+            let live = lock(&self.inner.state.live);
+            let target = live.get(session_id);
+            let role = target.map_or(SessionRole::Standard, |s| s.role);
+            let root_id = target
+                .and_then(|s| s.root_session_id.clone())
+                .unwrap_or_else(|| session_id.to_owned());
+            let running = target.is_some_and(|s| s.status.is_busy());
+            let status =
+                target.map_or(TurnStatus::Idle, |s| s.status.clone());
+            for (id, session) in live.iter() {
+                if id == session_id
+                    || id == &root_id
+                    || session.root_session_id.as_deref()
+                        == Some(root_id.as_str())
+                {
+                    live_entries.insert(
+                        id.clone(),
+                        LiveBoardEntry {
+                            summary: None,
+                            raw_lines: session.projection.lines.clone(),
+                            role: session.role,
+                            status: session.status.clone(),
+                            heartbeat: session.heartbeat.clone(),
+                            title: session.title.clone(),
+                            updated_at: session.updated_at,
+                            verified_passed: None,
+                        },
+                    );
+                }
+            }
+            (root_id, role, running, status)
+        };
+
+        let Some(engine) = engine else {
+            let lines = live_entries
+                .remove(session_id)
+                .map_or_else(Vec::new, |entry| entry.raw_lines);
+            let duration_ms = started.elapsed().as_millis();
+            tracing::debug!(
+                target: "flowy_agent::snapshot",
+                scope = "inspector",
+                online = false,
+                session_id,
+                root_session_id = %live_root_id,
+                lines = lines.len(),
+                duration_ms,
+                "collected offline session inspector snapshot"
+            );
+            return SessionInspectorSnapshot {
+                session_id: session_id.to_owned(),
+                root_session_id: live_root_id,
+                role: live_role,
+                is_running,
+                has_pending_cards: false,
+                sibling_works: Vec::new(),
+                session_all_attentions: Vec::new(),
+                lines,
+                turn_status,
+                work_status: None,
+            };
+        };
+
+        // 2. Preload external inputs outside `Engine`.
+        let verifier =
+            lock(&self.inner.state.external_effect_verifier).clone();
+        let all_receipts = AcceptanceQueue::new(self.inner.state.root.clone())
+            .all()
+            .unwrap_or_default();
+        let receipts_by_owner = index_receipts_by_owner(&all_receipts);
+        let delivery_store = crate::delivery::DeliveryStore::new(
+            self.inner.state.root.join("delivery"),
+        );
+        let override_index = delivery_store
+            .overridden_hashes_and_index()
+            .ok()
+            .map(|(_, index)| index);
+        for entry in live_entries.values_mut() {
+            if entry.role == SessionRole::Worker {
+                entry.verified_passed =
+                    live_lines_verification_passed(&entry.raw_lines);
+            }
+        }
+
+        // 3. Acquire `Engine` once to clone only the scoped root + children.
+        let (in_scope_records, known_session_ids, active_ids, root_session_id) =
+            engine.with_sessions_snapshot(|records, active_ids| {
+                let target_rec = records.iter().find(|r| r.id == session_id);
+                let resolved_root = target_rec
+                    .and_then(|r| r.root_session_id.clone())
+                    .unwrap_or_else(|| live_root_id.clone());
+                let known: BTreeSet<String> =
+                    records.iter().map(|r| r.id.clone()).collect();
+                let in_scope: Vec<SessionRecord> = records
+                    .iter()
+                    .filter(|r| {
+                        r.id == session_id
+                            || r.id == resolved_root
+                            || r.root_session_id.as_deref()
+                                == Some(resolved_root.as_str())
+                    })
+                    .cloned()
+                    .collect();
+                (in_scope, known, active_ids.clone(), resolved_root)
+            });
+
+        let needed_ids: BTreeSet<String> = in_scope_records
+            .iter()
+            .flat_map(|rec| &rec.delivery_commits)
+            .flat_map(|commit| commit.artifact_ids.iter().cloned())
+            .collect();
+        let (committed_ids, artifact_snapshot) =
+            self.inner.state.artifact_store.get().map_or_else(
+                || (BTreeSet::new(), None),
+                |store| match store
+                    .snapshot_committed_records_for(Some(&needed_ids))
+                {
+                    Ok((ids, records)) => (ids, Some(records)),
+                    Err(_) => (BTreeSet::new(), Some(HashMap::new())),
+                },
+            );
+        let artifacts =
+            artifact_snapshot.as_ref().map(ArtifactLookup::Snapshot);
+
+        let record_by_id: HashMap<&str, &SessionRecord> = in_scope_records
+            .iter()
+            .map(|r| (r.id.as_str(), r))
+            .collect();
+        let target_rec = record_by_id.get(session_id).copied();
+        let role = target_rec.map_or(live_role, |r| r.role);
+        let root_role = record_by_id
+            .get(root_session_id.as_str())
+            .map(|r| r.role)
+            .or_else(|| live_entries.get(&root_session_id).map(|e| e.role))
+            .unwrap_or(SessionRole::Standard);
+        let children: Vec<&SessionRecord> = in_scope_records
+            .iter()
+            .filter(|r| {
+                r.role == SessionRole::Worker
+                    && r.root_session_id.as_deref()
+                        == Some(root_session_id.as_str())
+            })
+            .collect();
+
+        let has_pending_cards = target_rec.is_some_and(|rec| {
+            !rec.pending_cards.is_empty()
+                || (role == SessionRole::Router
+                    && children.iter().any(|c| !c.pending_cards.is_empty()))
+        });
+
+        let sibling_works = if include_siblings
+            && root_role == SessionRole::Router
+        {
+            build_child_works_from_records(
+                &root_session_id,
+                &children,
+                &receipts_by_owner,
+                artifacts,
+                override_index.as_ref(),
+                &active_ids,
+                |wid| live_entries.get(wid).map(LiveBoardEntry::as_child_view),
+            )
+        } else {
+            Vec::new()
+        };
+
+        let known_refs: BTreeSet<&str> =
+            known_session_ids.iter().map(String::as_str).collect();
+        let attn_ctx = AttentionBatchContext {
+            records: &in_scope_records,
+            record_by_id: &record_by_id,
+            known_ids: Some(&known_refs),
+            all_receipts: &all_receipts,
+            receipts_by_owner: &receipts_by_owner,
+            artifacts,
+            verifier: verifier.as_ref(),
+        };
+        let mut session_all_attentions = collect_all_attentions_from_records(
+            &attn_ctx,
+            Some(&root_session_id),
+            |sid| live_entries.get(sid).map(LiveBoardEntry::as_attn_view),
+        )
+        .remove(&root_session_id)
+        .unwrap_or_default();
+        if role == SessionRole::Worker {
+            session_all_attentions
+                .retain(|(item, _)| item.owner_session_id == session_id);
+        }
+
+        let (mut session_contracts, _) =
+            compute_board_work_contracts_from_records(
+                &in_scope_records,
+                &record_by_id,
+                Some(&root_session_id),
+                &[],
+                artifacts,
+                &committed_ids,
+            );
+        let work_status = session_contracts.remove(session_id);
+
+        let mut lines = live_entries
+            .remove(session_id)
+            .map_or_else(Vec::new, |entry| entry.raw_lines);
+        if role == SessionRole::Router
+            && let Some(rec) = target_rec
+        {
+            append_projected_question_results_for_record(rec, &mut lines);
+            append_pending_router_followups_for_record(rec, &mut lines);
+        }
+
+        let duration_ms = started.elapsed().as_millis();
+        if duration_ms >= SLOW_SNAPSHOT_WARN_MS {
+            tracing::warn!(
+                target: "flowy_agent::snapshot",
+                scope = "inspector",
+                online = true,
+                session_id,
+                root_session_id = %root_session_id,
+                siblings = sibling_works.len(),
+                attentions = session_all_attentions.len(),
+                lines = lines.len(),
+                duration_ms,
+                "slow session inspector snapshot collection"
+            );
+        } else {
+            tracing::debug!(
+                target: "flowy_agent::snapshot",
+                scope = "inspector",
+                online = true,
+                session_id,
+                root_session_id = %root_session_id,
+                siblings = sibling_works.len(),
+                attentions = session_all_attentions.len(),
+                lines = lines.len(),
+                duration_ms,
+                "collected session inspector snapshot"
+            );
+        }
+
+        SessionInspectorSnapshot {
+            session_id: session_id.to_owned(),
+            root_session_id,
+            role,
+            is_running,
+            has_pending_cards,
+            sibling_works,
+            session_all_attentions,
+            lines,
+            turn_status,
+            work_status,
         }
     }
 }
@@ -783,8 +1144,8 @@ mod tests {
         let batched_locks = thread_lock_count();
 
         assert!(
-            batched_locks <= 4,
-            "batched board_snapshot_inputs must acquire <= 4 HostState locks (1 per mutex), got {batched_locks}"
+            batched_locks <= 5,
+            "batched board_snapshot_inputs must acquire <= 5 HostState locks (1 per mutex: engine, active, live, live_telemetry, external_effect_verifier), got {batched_locks}"
         );
         assert!(
             batched_elapsed.as_secs() < 5,
@@ -802,6 +1163,7 @@ mod tests {
             handle.board_work_contracts(&[]);
         let legacy_dismissed = handle.dismissed_receipt_ids();
 
+        assert_eq!(batched.active_session_id, handle.active_session_id());
         assert_eq!(batched.sessions.len(), legacy_sessions.len());
         assert!(batched.sessions.len() >= 50);
         assert_eq!(batched.session_attentions, legacy_attentions);
@@ -815,6 +1177,11 @@ mod tests {
             batched.sessions.iter().zip(&legacy_sessions)
         {
             assert_eq!(entry.summary.id, legacy_summary.id);
+            assert_eq!(entry.role, handle.session_role(&legacy_summary.id));
+            assert_eq!(
+                entry.own_pending_cards,
+                handle.session_pending_cards(&legacy_summary.id)
+            );
             assert_eq!(entry.summary.title, legacy_summary.title);
             assert_eq!(entry.summary.pinned, legacy_summary.pinned);
             assert_eq!(entry.status, handle.session_status(&legacy_summary.id));
@@ -839,6 +1206,13 @@ mod tests {
                 let legacy_children = handle.child_works(&legacy_summary.id);
                 assert_eq!(entry.child_works, legacy_children);
                 for worker in &entry.child_works {
+                    assert_eq!(
+                        batched
+                            .worker_root_ids
+                            .get(&worker.work_id)
+                            .map(String::as_str),
+                        Some(legacy_summary.id.as_str())
+                    );
                     assert_eq!(
                         batched
                             .worker_lines
@@ -900,8 +1274,8 @@ mod tests {
         let single = handle.session_board_snapshot_inputs(target_router, &[]);
         let single_locks = thread_lock_count();
         assert!(
-            single_locks <= 4,
-            "single-session board inputs must acquire <= 4 locks, got {single_locks}"
+            single_locks <= 5,
+            "single-session board inputs must acquire <= 5 locks, got {single_locks}"
         );
         assert_eq!(single.sessions.len(), 1);
         let full_router = batched
@@ -1351,6 +1725,144 @@ mod tests {
             "in-memory busy live status must keep turn active across RunFence -> title handoff"
         );
         assert!(handle.session_turn_usage_index(&sid).is_turn_active(&t2));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn session_inspector_snapshot_matches_legacy_getters_with_bounded_locks() {
+        let root = temp_dir("inspector-snapshot");
+        let handle =
+            AgentHandle::with_config(root.clone(), LlmConfig::default());
+        let engine = lock(&handle.inner.engine).clone().expect("online engine");
+
+        let router_id = "router-insp".to_owned();
+        let worker_a = "worker-insp-a".to_owned();
+        let worker_b = "worker-insp-b".to_owned();
+
+        engine
+            .insert_session(SessionRecord {
+                id: router_id.clone(),
+                title: "Router Inspector".to_owned(),
+                updated_at: 1_765_000_000_100,
+                role: SessionRole::Router,
+                origin: SessionOrigin::Home,
+                ..SessionRecord::default()
+            })
+            .expect("insert router");
+        for (wid, title, ts) in [
+            (&worker_a, "Worker A", 1_765_000_000_200_u64),
+            (&worker_b, "Worker B", 1_765_000_000_300_u64),
+        ] {
+            engine
+                .insert_session(SessionRecord {
+                    id: wid.clone(),
+                    title: title.to_owned(),
+                    updated_at: ts,
+                    role: SessionRole::Worker,
+                    root_session_id: Some(router_id.clone()),
+                    access_mode: WorkAccessMode::ReadOnly,
+                    origin: SessionOrigin::Home,
+                    ..SessionRecord::default()
+                })
+                .expect("insert worker");
+        }
+
+        let insert_live = |id: &str,
+                           role: SessionRole,
+                           root_sid: Option<&str>,
+                           status: TurnStatus,
+                           text: &str| {
+            let mut proj = ChatProjection::default();
+            proj.lines.push(ChatLine::Assistant {
+                text: text.to_owned(),
+                message_id: Some(format!("m-{id}")),
+            });
+            lock(&handle.inner.state.live).insert(
+                id.to_owned(),
+                LiveSessionState {
+                    projection: proj,
+                    title: id.to_owned(),
+                    titled: true,
+                    pinned: false,
+                    archived: false,
+                    auto_title_pending: false,
+                    auto_title_in_flight: false,
+                    auto_title_attempts: 0,
+                    title_signal: flowy_agent_core::types::CancelToken::new(),
+                    status,
+                    updated_at: 1_765_000_000_300,
+                    turn_started_at: None,
+                    workspace: None,
+                    origin: SessionOrigin::Home,
+                    session_workspace: None,
+                    heartbeat: None,
+                    role,
+                    root_session_id: root_sid.map(str::to_owned),
+                    access_mode: WorkAccessMode::ReadOnly,
+                    active_turn_is_internal: false,
+                    active_turn_prev_status: None,
+                    card_receipts: std::collections::BTreeMap::new(),
+                    active_dispatch_receipt_id: None,
+                },
+            );
+        };
+        insert_live(
+            &router_id,
+            SessionRole::Router,
+            None,
+            TurnStatus::Idle,
+            "Router line",
+        );
+        insert_live(
+            &worker_a,
+            SessionRole::Worker,
+            Some(&router_id),
+            TurnStatus::Running,
+            "Worker A line",
+        );
+        insert_live(
+            &worker_b,
+            SessionRole::Worker,
+            Some(&router_id),
+            TurnStatus::Completed,
+            "Worker B line",
+        );
+
+        reset_thread_lock_count();
+        let snap = handle.session_inspector_snapshot(&worker_a, true);
+        let locks = thread_lock_count();
+        assert!(
+            locks <= 4,
+            "session_inspector_snapshot must acquire <= 4 HostState locks, got {locks}"
+        );
+        assert_eq!(snap.session_id, worker_a);
+        assert_eq!(snap.root_session_id, handle.root_session_id(&worker_a));
+        assert_eq!(snap.role, handle.session_role(&worker_a));
+        assert_eq!(
+            snap.is_running,
+            handle.busy_session_ids().iter().any(|s| s == &worker_a)
+        );
+        assert_eq!(
+            snap.has_pending_cards,
+            handle.session_has_pending_cards(&worker_a)
+        );
+        assert_eq!(snap.sibling_works, handle.child_works(&router_id));
+        assert_eq!(
+            snap.session_all_attentions,
+            handle.session_all_attention_items(&worker_a)
+        );
+        assert_eq!(snap.lines, handle.session_lines(&worker_a));
+        assert_eq!(snap.turn_status, handle.session_status(&worker_a));
+        assert_eq!(snap.work_status, handle.session_work_status(&worker_a));
+
+        // Unknown session returns safe defaults without panicking.
+        let missing =
+            handle.session_inspector_snapshot("nonexistent-inspector", true);
+        assert_eq!(missing.root_session_id, "nonexistent-inspector");
+        assert!(!missing.is_running);
+        assert!(missing.sibling_works.is_empty());
+        assert!(missing.lines.is_empty());
 
         let _ = std::fs::remove_dir_all(root);
     }

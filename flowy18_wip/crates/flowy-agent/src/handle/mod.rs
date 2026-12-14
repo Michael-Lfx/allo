@@ -100,7 +100,9 @@ pub use self::attention::{
     AttentionCapabilities, AttentionItem, AttentionKind, AttentionSeverity,
     AttentionTargetResolution, pending_card_summary_title,
 };
-pub use self::board_snapshot::{BoardSessionInput, BoardSnapshotInputs};
+pub use self::board_snapshot::{
+    BoardSessionInput, BoardSnapshotInputs, SessionInspectorSnapshot,
+};
 use self::chat_projection::{
     ArtifactLookup, append_pending_router_followups_for_record,
     append_projected_question_results_for_record, artifact_receipt_key,
