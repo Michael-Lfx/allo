@@ -12,6 +12,7 @@ mod catalog;
 mod config;
 mod conversation_artifacts;
 pub mod delivery;
+mod docx;
 mod flex;
 mod handle;
 mod index;
