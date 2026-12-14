@@ -38,6 +38,22 @@ pub(in crate::app) struct DockSessionSnapshot {
     pub(in crate::app) session_attentions: HashMap<String, Vec<AttentionItem>>,
 }
 
+impl DockSessionSnapshot {
+    /// Projects one consistent Dock sidebar snapshot purely from Studio's
+    /// cached [`flowy_studio::StudioReadSnapshot`] with zero render-time locks.
+    #[must_use]
+    pub(in crate::app) fn from_studio_read_snapshot(
+        snapshot: &flowy_studio::StudioReadSnapshot,
+    ) -> Self {
+        Self {
+            sessions: snapshot.session_summaries(),
+            active_session: snapshot.active_session_id.clone(),
+            busy_ids: snapshot.busy_root_and_session_ids(),
+            session_attentions: snapshot.session_attentions.clone(),
+        }
+    }
+}
+
 /// User interaction emitted by [`render_dock`].
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) enum DockAction {

@@ -415,31 +415,14 @@ impl FlowyApp {
             snapshot,
         ) = {
             let studio = self.studio.read(cx);
-            let sessions = studio.agent.list_sessions();
-            let chief_preview = sessions
-                .iter()
-                .find(|session| !session.archived)
-                .and_then(|session| studio.agent.session_preview(&session.id))
-                .map(|text| {
-                    flowy_studio::sanitize_user_facing_summary(&text, &|k| {
-                        self.t(k)
-                    })
-                });
-            let session_attentions = studio.session_attention_map().clone();
-            let mut busy_ids = studio.agent.busy_session_ids();
-            let mut busy_roots: Vec<String> = busy_ids
-                .iter()
-                .map(|id| studio.agent.root_session_id(id))
-                .collect();
-            busy_ids.append(&mut busy_roots);
-            busy_ids.sort();
-            busy_ids.dedup();
-            let snapshot = shell::dock::DockSessionSnapshot {
-                sessions,
-                active_session: studio.agent.active_session_id(),
-                busy_ids,
-                session_attentions,
-            };
+            let read_snap = studio.read_snapshot();
+            let chief_preview = read_snap.chief_preview().map(|text| {
+                flowy_studio::sanitize_user_facing_summary(text, &|k| self.t(k))
+            });
+            let snapshot =
+                shell::dock::DockSessionSnapshot::from_studio_read_snapshot(
+                    read_snap,
+                );
             (
                 studio.surface,
                 studio.total_active_work_count(),
