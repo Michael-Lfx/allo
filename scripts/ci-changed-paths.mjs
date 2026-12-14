@@ -41,7 +41,6 @@ export const DOC_PATH_PATTERNS = [
   /^[^/]+\.md$/, // markdown at the repository root
   /^\.github\/[^/]+\.md$/, // .github markdown: PR template, copilot instructions
   /^\.github\/workflows\/README\.md$/, // workflow documentation (never .github/workflows/*.yml)
-  /^\.agents\/skills\//, // project-local agent skills (e.g. TLA+ verification specs)
 ];
 
 export const FLOWY18_ONLY_PATTERNS = [
@@ -214,14 +213,6 @@ function selfTest() {
   eq("root markdown", isDocsOnly(["README.md", "AGENTS.md", "docs/images/a.png"]), true);
   eq(".github markdown", isDocsOnly([".github/pull_request_template.md"]), true);
   eq(".github workflows README", isDocsOnly([".github/workflows/README.md"]), true);
-  eq(
-    ".agents/skills doc",
-    isDocsOnly([
-      ".agents/skills/verify-flowy-agent-protocols/SKILL.md",
-      ".agents/skills/verify-flowy-agent-protocols/specs/WorkCancelSettlement.tla",
-    ]),
-    true,
-  );
   eq("empty set", isDocsOnly([]), false);
   eq("mixed", isDocsOnly(["docs/a.md", "crates/backend/nomifun-db/migrations/060_x.sql"]), false);
   // The `include_str!` hazard: these are Rust sources in markdown clothing.
@@ -250,7 +241,6 @@ function selfTest() {
   eq("flowy18 workflow is not doc", isDocsOnly([".github/workflows/flowy18-ui.yml"]), false);
   eq("workflow README prefix guard", isDocsOnly([".github/workflows/README.md.yml"]), false);
   eq("other workflow markdown", isDocsOnly([".github/workflows/other.md"]), false);
-  eq(".agents non-skill path", isDocsOnly([".agents/other.md"]), false);
   eq("ui markdown", isDocsOnly(["ui/README.md"]), false);
   eq("web markdown", isDocsOnly(["web/README.md"]), false);
 
@@ -329,14 +319,6 @@ function selfTest() {
     "workflows README decision",
     (() => {
       const r = decide({ eventName: "pull_request", event: pullRequestEvent, headSha: PR_HEAD, run: recording([`${MERGE_BASE}\n`, ".github/workflows/README.md\n"]).run });
-      return { docsOnly: r.docsOnly, flowy18Only: r.flowy18Only, rustNeeded: r.rustNeeded };
-    })(),
-    { docsOnly: true, flowy18Only: false, rustNeeded: false },
-  );
-  eq(
-    "agent skills decision",
-    (() => {
-      const r = decide({ eventName: "pull_request", event: pullRequestEvent, headSha: PR_HEAD, run: recording([`${MERGE_BASE}\n`, ".agents/skills/verify-flowy-agent-protocols/SKILL.md\n"]).run });
       return { docsOnly: r.docsOnly, flowy18Only: r.flowy18Only, rustNeeded: r.rustNeeded };
     })(),
     { docsOnly: true, flowy18Only: false, rustNeeded: false },

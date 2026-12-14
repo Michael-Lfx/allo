@@ -77,7 +77,7 @@ workflow uses (`oven-sh/setup-bun`, `dtolnay/rust-toolchain`, `Swatinem/rust-cac
 
 ### Docs-only and Flowy 1.8 UI-only changes
 
-A change is documentation-only when **every** changed path matches one of five
+A change is documentation-only when **every** changed path matches one of four
 patterns (`DOC_PATH_PATTERNS` in `scripts/ci-changed-paths.mjs`):
 
 | Pattern | Covers |
@@ -86,7 +86,6 @@ patterns (`DOC_PATH_PATTERNS` in `scripts/ci-changed-paths.mjs`):
 | `<name>.md` at the repository root | `README.md`, `AGENTS.md`, `CHANGELOG.md`, … |
 | `.github/<name>.md` | `pull_request_template.md`, `copilot-instructions.md` |
 | `.github/workflows/README.md` | workflow documentation (never `.github/workflows/*.yml`) |
-| `.agents/skills/` | project-local agent skills (e.g. TLA+ verification specs) |
 
 A change is Flowy 1.8 UI-only (`flowy18_only=true`) when **every** changed path
 matches `FLOWY18_ONLY_PATTERNS`:
