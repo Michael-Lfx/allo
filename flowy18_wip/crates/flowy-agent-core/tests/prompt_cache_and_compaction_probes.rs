@@ -38,6 +38,8 @@ fn test_route(context_window: u64) -> ModelRoute {
         turn_id: Some("turn-probe-1".into()),
         session_id: Some("sess-main-123".into()),
         supports_vision: false,
+        thinking: None,
+        thinking_wire: None,
     }
 }
 

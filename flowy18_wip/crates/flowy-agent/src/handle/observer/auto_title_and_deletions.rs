@@ -1,5 +1,7 @@
 //! Sidecar auto-title generation and crash-recoverable cascade session deletion.
 
+use flowy_agent_core::ThinkingLevel;
+
 use crate::handle::{
     AcceptanceQueue, AgentUpdate, Arc, ArtifactStore, BTreeSet, CancelToken,
     Engine, HostState, LlmConfig, ReceiptState, SessionDeletionState,
@@ -83,6 +85,8 @@ pub(in crate::handle) fn title_model_route(
 ) -> flowy_agent_core::ModelRoute {
     let mut route = model_route(config);
     route.session_id = Some(id.to_owned());
+    // Title generation is a one-line summary; never spend hidden reasoning on it.
+    route.thinking = Some(ThinkingLevel::Off);
     // Bind sidecar title billing to T#1 so session credits reconcile 1:1 with
     // FlowyClaw per-turn charges while `claim` keeps T#1 in `active_turn_ids`.
     route.turn_id = engine

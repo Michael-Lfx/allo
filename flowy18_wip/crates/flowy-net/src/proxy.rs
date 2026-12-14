@@ -70,6 +70,80 @@ pub fn apply_proxy_async(
         .fold(builder, reqwest::ClientBuilder::proxy)
 }
 
+/// Stable, log-safe fingerprint of the currently effective proxy configuration
+/// (process env proxy vars if set, otherwise the TTL-cached OS proxy snapshot).
+///
+/// Callers that pool `reqwest::Client` instances can key their cache on this
+/// value so toggling a VPN or changing proxy ports transparently rebuilds the
+/// pool without leaking proxy credentials into logs.
+#[must_use]
+pub fn effective_proxy_fingerprint() -> String {
+    if process_has_proxy_env() {
+        let mut parts = Vec::with_capacity(PROXY_ENV_KEYS.len() + 2);
+        for key in PROXY_ENV_KEYS {
+            if let Ok(value) = std::env::var(key) {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() {
+                    parts.push(format!(
+                        "{key}={}",
+                        crate::sanitize_url_for_log(trimmed)
+                    ));
+                }
+            }
+        }
+        for key in ["NO_PROXY", "no_proxy"] {
+            if let Ok(value) = std::env::var(key) {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() {
+                    parts.push(format!("{key}={trimmed}"));
+                }
+            }
+        }
+        return format!("env:{:016x}", fnv1a_64(&parts.join("\n")));
+    }
+
+    let Some(config) = system_proxy_config() else {
+        return "direct".to_owned();
+    };
+    fingerprint_system_proxy(&config)
+}
+
+fn fingerprint_system_proxy(config: &SystemProxyConfig) -> String {
+    let mut parts = Vec::with_capacity(5);
+    if let Some(url) = config.http_proxy.as_deref() {
+        parts.push(format!("http={}", crate::sanitize_url_for_log(url)));
+    }
+    if let Some(url) = config.https_proxy.as_deref() {
+        parts.push(format!("https={}", crate::sanitize_url_for_log(url)));
+    }
+    if let Some(url) = config.all_proxy.as_deref() {
+        parts.push(format!("all={}", crate::sanitize_url_for_log(url)));
+    }
+    if let Some(no_proxy) = config.no_proxy.as_deref() {
+        parts.push(format!("no_proxy={no_proxy}"));
+    }
+    for key in ["NO_PROXY", "no_proxy"] {
+        if let Ok(value) = std::env::var(key) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                parts.push(format!("env_{key}={trimmed}"));
+            }
+        }
+    }
+    format!("os:{:016x}", fnv1a_64(&parts.join("\n")))
+}
+
+fn fnv1a_64(input: &str) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+    let mut hash = OFFSET_BASIS;
+    for byte in input.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash
+}
+
 /// Proxies to install on a builder. Empty when the process already has proxy
 /// env vars (reqwest reads those itself) or the OS has no proxy configured.
 fn system_proxies() -> Vec<reqwest::Proxy> {
@@ -485,5 +559,35 @@ mod tests {
         let _ = system_proxy_config();
         let _ = system_proxy_config();
         SYSTEM_PROXY_CACHE.clear_poison();
+    }
+
+    #[test]
+    fn proxy_fingerprint_changes_on_port_change_and_strips_credentials() {
+        let a = SystemProxyConfig {
+            http_proxy: Some("http://user:secret@127.0.0.1:7890".into()),
+            https_proxy: Some("http://127.0.0.1:7890".into()),
+            all_proxy: None,
+            no_proxy: Some("localhost".into()),
+        };
+        let a_no_creds = SystemProxyConfig {
+            http_proxy: Some("http://127.0.0.1:7890".into()),
+            https_proxy: Some("http://127.0.0.1:7890".into()),
+            all_proxy: None,
+            no_proxy: Some("localhost".into()),
+        };
+        let b = SystemProxyConfig {
+            http_proxy: Some("http://127.0.0.1:7892".into()),
+            https_proxy: Some("http://127.0.0.1:7892".into()),
+            all_proxy: None,
+            no_proxy: Some("localhost".into()),
+        };
+
+        let fp_a = fingerprint_system_proxy(&a);
+        let fp_a_no_creds = fingerprint_system_proxy(&a_no_creds);
+        let fp_b = fingerprint_system_proxy(&b);
+        assert!(fp_a.starts_with("os:"));
+        assert_eq!(fp_a, fp_a_no_creds);
+        assert_ne!(fp_a, fp_b);
+        assert!(!fp_a.contains("secret"));
     }
 }

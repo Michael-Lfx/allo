@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use flowy_agent_core::{
     Engine, EngineConfig, PromptSubmission, SessionOrigin, SessionRecord,
-    SessionRole, ToolProviderContext, WorkAccessMode, types::MessageSource,
+    SessionRole, ThinkingLevel, ToolProviderContext, WorkAccessMode,
+    types::MessageSource,
 };
 
 use crate::handle::guards::{
@@ -211,6 +212,8 @@ impl AgentRuntime {
         > = None;
         let mut worker_prompt_mode: Option<WorkerPromptMode> = None;
         if core_session.role == SessionRole::Router {
+            // Router keeps thinking on, capped at low effort to bound latency.
+            run_config.route.thinking = Some(ThinkingLevel::Low);
             run_config.registry = router::router_tool_registry(
                 Arc::downgrade(self),
                 id.clone(),

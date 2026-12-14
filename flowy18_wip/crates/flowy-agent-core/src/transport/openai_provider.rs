@@ -208,7 +208,7 @@ impl OpenAiModelProvider {
     ) -> Result<Self, ProviderError> {
         let pinned_model = PinnedModelId::parse(&route.model)?;
         let configured_api_base = std::env::var("FLOWY_API_BASE_URL").ok();
-        let client =
+        let (client, _) =
             http_client().map_err(|err| ProviderError::EndpointOffline {
                 message: format!("failed to build Flowy HTTP client: {err}"),
             })?;

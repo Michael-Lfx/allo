@@ -373,7 +373,9 @@ async fn run_turn_attempt(
         after_tool_call: Some(unknown_tool_hint_hook()),
         provider_hooks: None,
         tool_execution: rpi_agent::ToolExecutionMode::Sequential,
-        thinking_level: rpi_ai::types::ThinkingLevel::Off,
+        thinking_level: attempt_route
+            .thinking
+            .unwrap_or(rpi_ai::types::ThinkingLevel::Off),
         api_key: None,
         timeout: None,
         stream_idle_timeout: None,

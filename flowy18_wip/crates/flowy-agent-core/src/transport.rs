@@ -6,8 +6,8 @@
 //! as terminal stream events, never as a panic.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use rpi_agent::StreamFn;
 use rpi_ai::provider::Provider;
@@ -217,6 +217,26 @@ pub fn echo_stream_fn(text: String) -> StreamFn {
     })
 }
 
+const LLM_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Keep below common VPN/NAT idle teardown thresholds (60–90s) so pooled
+/// cross-ocean connections are not silently dropped mid-idle.
+const LLM_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+const LLM_TCP_KEEPALIVE: Duration = Duration::from_secs(30);
+const LLM_PREWARM_TIMEOUT: Duration = Duration::from_secs(5);
+const LLM_PREWARM_COOLDOWN: Duration = Duration::from_secs(35);
+
+struct CachedHttpClient {
+    proxy_fingerprint: String,
+    client: reqwest::Client,
+}
+
+static SHARED_HTTP_CLIENT: LazyLock<Mutex<Option<CachedHttpClient>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+static PREWARM_LAST_ATTEMPT: LazyLock<
+    Mutex<BTreeMap<(String, String), Instant>>,
+> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
 fn http_client_builder() -> reqwest::ClientBuilder {
     // pi's provider already applies its own request timeout (600s) and stream
     // idle timeout (300s); do not add a shorter blanket timeout here or long
@@ -225,13 +245,174 @@ fn http_client_builder() -> reqwest::ClientBuilder {
     // custom `X-Flowy-*` headers to an untrusted cross-origin or HTTP target.
     flowy_net::configure_async(
         reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(15))
+            .connect_timeout(LLM_CONNECT_TIMEOUT)
+            .pool_idle_timeout(LLM_POOL_IDLE_TIMEOUT)
+            .tcp_keepalive(LLM_TCP_KEEPALIVE)
             .redirect(reqwest::redirect::Policy::none()),
     )
 }
 
-fn http_client() -> Result<reqwest::Client, reqwest::Error> {
-    http_client_builder().build()
+fn http_client_for_fingerprint(
+    fingerprint: &str,
+) -> Result<(reqwest::Client, &'static str), reqwest::Error> {
+    let mut guard = SHARED_HTTP_CLIENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(cached) = guard.as_ref()
+        && cached.proxy_fingerprint == fingerprint
+    {
+        tracing::debug!(
+            target: "flowy.timeline",
+            event = "llm_http_pool_hit",
+            proxy_fp = %fingerprint,
+            "reusing pooled llm http client"
+        );
+        return Ok((cached.client.clone(), "hit"));
+    }
+    let reason = if guard.is_some() {
+        "proxy_changed"
+    } else {
+        "cold"
+    };
+    let client = http_client_builder().build()?;
+    *guard = Some(CachedHttpClient {
+        proxy_fingerprint: fingerprint.to_owned(),
+        client: client.clone(),
+    });
+    drop(guard);
+    tracing::info!(
+        target: "flowy.timeline",
+        event = "llm_http_pool_rebuild",
+        reason,
+        proxy_fp = %fingerprint,
+        pool_idle_timeout_secs = LLM_POOL_IDLE_TIMEOUT.as_secs(),
+        tcp_keepalive_secs = LLM_TCP_KEEPALIVE.as_secs(),
+        "rebuilt pooled llm http client"
+    );
+    Ok((client, reason))
+}
+
+fn http_client() -> Result<(reqwest::Client, String), reqwest::Error> {
+    let fingerprint = flowy_net::effective_proxy_fingerprint();
+    let (client, _) = http_client_for_fingerprint(&fingerprint)?;
+    Ok((client, fingerprint))
+}
+
+/// Normalize a `base_url` to `https://host[:port]/` if it is a remote HTTPS
+/// endpoint eligible for TLS connection prewarming. Returns `None` for plain
+/// HTTP, loopback, and RFC 2606 reserved test domains so unit/mock servers are
+/// never disturbed by background `HEAD` probes.
+fn prewarm_eligible_origin(base_url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(base_url.trim()).ok()?;
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let is_reserved_tld = host.rsplit_once('.').is_some_and(|(_, tld)| {
+        matches!(tld, "localhost" | "invalid" | "test" | "example")
+    });
+    if host == "localhost"
+        || host == "127.0.0.1"
+        || host == "::1"
+        || host == "0.0.0.0"
+        || host.starts_with("127.")
+        || is_reserved_tld
+    {
+        return None;
+    }
+    let origin = parsed.port().map_or_else(
+        || format!("https://{host}/"),
+        |port| format!("https://{host}:{port}/"),
+    );
+    Some(origin)
+}
+
+/// Best-effort TLS/connection prewarm for an LLM gateway origin.
+///
+/// Shares the proxy-aware pooled [`reqwest::Client`] so the subsequent
+/// `/chat/completions` turn skips cold TCP+TLS handshakes. Sends a lightweight
+/// `HEAD` to the origin root (zero LLM tokens), throttled per
+/// `(proxy_fingerprint, origin)` by [`LLM_PREWARM_COOLDOWN`]. Never panics and
+/// silently returns `false` on network failure.
+pub async fn prewarm_llm_origin(base_url: &str) -> bool {
+    let Some(origin) = prewarm_eligible_origin(base_url) else {
+        return false;
+    };
+    let proxy_fp = flowy_net::effective_proxy_fingerprint();
+    let key = (proxy_fp.clone(), origin.clone());
+    let now = Instant::now();
+    {
+        let mut last = PREWARM_LAST_ATTEMPT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(prev) = last.get(&key)
+            && now.duration_since(*prev) < LLM_PREWARM_COOLDOWN
+        {
+            tracing::debug!(
+                target: "flowy.timeline",
+                event = "llm_prewarm_skipped",
+                host = %origin,
+                proxy_fp = %proxy_fp,
+                reason = "cooldown",
+                "skipped llm origin prewarm inside cooldown window"
+            );
+            return false;
+        }
+        last.insert(key, now);
+    }
+
+    let Ok((client, _)) = http_client_for_fingerprint(&proxy_fp) else {
+        return false;
+    };
+    let started = Instant::now();
+    tracing::debug!(
+        target: "flowy.timeline",
+        event = "llm_prewarm_start",
+        host = %origin,
+        proxy_fp = %proxy_fp,
+        "starting llm origin tls prewarm"
+    );
+    match client
+        .head(&origin)
+        .timeout(LLM_PREWARM_TIMEOUT)
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            // Drain/drop response so the underlying connection returns to the pool.
+            drop(resp);
+            let duration_ms = u64::try_from(started.elapsed().as_millis())
+                .unwrap_or(u64::MAX);
+            tracing::info!(
+                target: "flowy.timeline",
+                event = "llm_prewarm_end",
+                host = %origin,
+                proxy_fp = %proxy_fp,
+                duration_ms,
+                status,
+                ok = true,
+                "llm origin tls prewarm completed"
+            );
+            true
+        }
+        Err(error) => {
+            let duration_ms = u64::try_from(started.elapsed().as_millis())
+                .unwrap_or(u64::MAX);
+            tracing::info!(
+                target: "flowy.timeline",
+                event = "llm_prewarm_end",
+                host = %origin,
+                proxy_fp = %proxy_fp,
+                duration_ms,
+                status = 0_u16,
+                ok = false,
+                error = %error,
+                "llm origin tls prewarm failed"
+            );
+            false
+        }
+    }
 }
 
 fn client_init_error_stream_fn(
@@ -328,8 +509,8 @@ pub(crate) fn openai_stream_fn_with_model(
         has_key = api_key.is_some(),
         "provider ready"
     );
-    let client = match http_client() {
-        Ok(client) => client,
+    let (client, proxy_fp) = match http_client() {
+        Ok(result) => result,
         Err(error) => {
             tracing::error!(
                 target: "flowy.prompt",
@@ -359,6 +540,7 @@ pub(crate) fn openai_stream_fn_with_model(
             provider = %model.provider,
             model = %model.id,
             host = %host,
+            proxy_fp = %proxy_fp,
             "llm http stream request started"
         );
         let provider = Arc::clone(&provider);
@@ -383,6 +565,8 @@ pub(crate) fn openai_stream_fn_with_model(
                         duration_ms,
                         first_event_ms = 0_u64,
                         events = 0_usize,
+                        reasoning_events = 0_usize,
+                        text_events = 0_usize,
                         cancelled = true,
                         "llm http stream cancelled before response"
                     );
@@ -392,6 +576,8 @@ pub(crate) fn openai_stream_fn_with_model(
             };
             let mut first_event_ms: Option<u64> = None;
             let mut event_count = 0_usize;
+            let mut reasoning_events = 0_usize;
+            let mut text_events = 0_usize;
             loop {
                 tokio::select! {
                     () = cancel_token.cancelled() => break,
@@ -406,6 +592,16 @@ pub(crate) fn openai_stream_fn_with_model(
                             );
                         }
                         event_count = event_count.saturating_add(1);
+                        match &event {
+                            AssistantMessageEvent::ThinkingDelta { .. } => {
+                                reasoning_events =
+                                    reasoning_events.saturating_add(1);
+                            }
+                            AssistantMessageEvent::TextDelta { .. } => {
+                                text_events = text_events.saturating_add(1);
+                            }
+                            _ => {}
+                        }
                         producer.push(event).await;
                     }
                 }
@@ -421,6 +617,8 @@ pub(crate) fn openai_stream_fn_with_model(
                 duration_ms,
                 first_event_ms = first_event_ms.unwrap_or(0),
                 events = event_count,
+                reasoning_events,
+                text_events,
                 cancelled = cancel_token.is_cancelled(),
                 "llm http stream request ended"
             );
@@ -464,7 +662,7 @@ mod tests {
             rpi_ai::providers::openai_completions::OpenAiCompletionsProvider::with_models_without_env_api_key(
                 "flowy",
                 Some("token".into()),
-                super::http_client().expect("build flowy HTTP client"),
+                super::http_client().expect("build flowy HTTP client").0,
                 vec![model.clone()],
             );
         assert_eq!(provider.id(), "flowy");
@@ -865,5 +1063,208 @@ mod tests {
             }
         }
         assert!(saw_error, "expected terminal AssistantMessageEvent::Error");
+    }
+
+    /// Captures the JSON body the gateway receives for each business intent,
+    /// mirroring how `turn_executor` maps `route.thinking` to the stream options.
+    #[tokio::test]
+    async fn wire_body_carries_thinking_switch_only_for_declared_intent() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        const CASES: usize = 3;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let captured = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured_server = Arc::clone(&captured);
+        let server = std::thread::spawn(move || {
+            for _ in 0..CASES {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0_u8; 16384];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                captured_server
+                    .lock()
+                    .expect("lock")
+                    .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let body = "data: [DONE]\n\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let base_url = format!("http://{addr}/claw/v1");
+        // (business intent, expected wire fragment checks)
+        let cases = [
+            // Router: enabled at low effort.
+            Some(rpi_ai::types::ThinkingLevel::Low),
+            // Title sidecar: explicitly disabled.
+            Some(rpi_ai::types::ThinkingLevel::Off),
+            // Worker / verify: no intent, endpoint default untouched.
+            None,
+        ];
+        for intent in cases {
+            let route = ModelRoute {
+                provider: "flowy".into(),
+                model: "AIPC-test".into(),
+                base_url: base_url.clone(),
+                max_tokens: 1024,
+                thinking: intent,
+                thinking_wire: Some(
+                    rpi_ai::model::OpenaiThinkingFormat::Deepseek,
+                ),
+                ..ModelRoute::default()
+            };
+            let model = route.rpi_model();
+            let provider = rpi_ai::providers::openai_completions::OpenAiCompletionsProvider::with_models_without_env_api_key(
+                "flowy",
+                Some("jwt-token".into()),
+                super::http_client_builder()
+                    .no_proxy()
+                    .build()
+                    .expect("build HTTP client"),
+                vec![model.clone()],
+            );
+            let ctx = rpi_ai::types::Context {
+                system_prompt: None,
+                messages: vec![rpi_ai::types::Message::User(
+                    rpi_ai::types::UserMessage::new("hi", 0),
+                )],
+                tools: Vec::new(),
+            };
+            // Same mapping as `turn_executor`: Off means no reasoning option.
+            let reasoning = intent
+                .filter(|level| *level != rpi_ai::types::ThinkingLevel::Off);
+            let opts = rpi_ai::provider::SimpleStreamOptions {
+                reasoning,
+                ..rpi_ai::provider::SimpleStreamOptions::default()
+            };
+            let mut stream = provider.stream_simple(&model, &ctx, &opts).await;
+            while stream.next().await.is_some() {}
+        }
+        server.join().expect("server thread");
+
+        let requests = captured.lock().expect("lock").clone();
+        assert_eq!(requests.len(), CASES);
+        let bodies: Vec<serde_json::Value> = requests
+            .iter()
+            .map(|raw| {
+                let json = raw
+                    .split("\r\n\r\n")
+                    .nth(1)
+                    .expect("request body")
+                    .trim_end_matches('\0');
+                serde_json::from_str(json).expect("json body")
+            })
+            .collect();
+
+        // Router: thinking enabled, effort low, max_tokens kept (not max_completion_tokens).
+        assert_eq!(bodies[0]["thinking"]["type"], "enabled");
+        assert_eq!(bodies[0]["reasoning_effort"], "low");
+        assert_eq!(bodies[0]["max_tokens"], 1024);
+        assert!(bodies[0].get("max_completion_tokens").is_none());
+
+        // Title: thinking explicitly disabled, no effort field.
+        assert_eq!(bodies[1]["thinking"]["type"], "disabled");
+        assert!(bodies[1].get("reasoning_effort").is_none());
+
+        // No intent: neither switch nor effort is sent.
+        assert!(bodies[2].get("thinking").is_none());
+        assert!(bodies[2].get("reasoning_effort").is_none());
+        assert_eq!(bodies[2]["max_tokens"], 1024);
+    }
+
+    #[test]
+    fn thinking_switch_is_sent_only_when_intent_and_wire_are_both_set() {
+        // No business intent: endpoint default, no switch and no reasoning flag.
+        let untouched = route().rpi_model();
+        assert!(untouched.compat.is_none());
+        assert!(!untouched.reasoning);
+
+        // Intent without a wire dialect (BYOK): still no switch.
+        let mut byok = route();
+        byok.thinking = Some(rpi_ai::types::ThinkingLevel::Off);
+        let byok_model = byok.rpi_model();
+        assert!(byok_model.compat.is_none());
+        assert!(!byok_model.reasoning);
+
+        // Intent plus Deepseek-style wire: reasoning-capable, max_tokens pinned.
+        let mut flowy = route();
+        flowy.thinking = Some(rpi_ai::types::ThinkingLevel::Low);
+        flowy.thinking_wire =
+            Some(rpi_ai::model::OpenaiThinkingFormat::Deepseek);
+        let flowy_model = flowy.rpi_model();
+        assert!(flowy_model.reasoning);
+        let compat = match flowy_model.compat {
+            Some(
+                rpi_ai::model::StreamingProtocolCompat::OpenaiCompletions(c),
+            ) => c,
+            other => panic!("expected OpenaiCompletions compat, got {other:?}"),
+        };
+        assert_eq!(
+            compat.thinking_format,
+            Some(rpi_ai::model::OpenaiThinkingFormat::Deepseek)
+        );
+        assert_eq!(
+            compat.max_tokens_field,
+            Some(rpi_ai::model::MaxTokensField::MaxTokens)
+        );
+    }
+
+    #[test]
+    fn http_client_pool_reuses_same_fingerprint_and_rebuilds_on_proxy_change() {
+        let (_, first_state) =
+            super::http_client_for_fingerprint("test:fp-alpha")
+                .expect("first build");
+        assert!(matches!(first_state, "cold" | "proxy_changed"));
+
+        let (_, second_state) =
+            super::http_client_for_fingerprint("test:fp-alpha")
+                .expect("reuse same fingerprint");
+        assert_eq!(second_state, "hit");
+
+        let (_, third_state) =
+            super::http_client_for_fingerprint("test:fp-beta")
+                .expect("rebuild on proxy change");
+        assert_eq!(third_state, "proxy_changed");
+
+        let (_, fourth_state) =
+            super::http_client_for_fingerprint("test:fp-beta")
+                .expect("reuse new fingerprint");
+        assert_eq!(fourth_state, "hit");
+    }
+
+    #[test]
+    fn prewarm_eligible_origin_filters_non_https_loopback_and_test_domains() {
+        assert_eq!(
+            super::prewarm_eligible_origin(
+                "https://server.flowyaipc.com/claw/v1"
+            ),
+            Some("https://server.flowyaipc.com/".to_owned())
+        );
+        assert_eq!(
+            super::prewarm_eligible_origin(
+                "https://SERVER.FLOWYAIPC.COM:8443/claw/v1"
+            ),
+            Some("https://server.flowyaipc.com:8443/".to_owned())
+        );
+        assert_eq!(
+            super::prewarm_eligible_origin("http://server.flowyaipc.com/v1"),
+            None
+        );
+        assert_eq!(
+            super::prewarm_eligible_origin("https://127.0.0.1:8080/v1"),
+            None
+        );
+        assert_eq!(
+            super::prewarm_eligible_origin("https://localhost/v1"),
+            None
+        );
+        assert_eq!(
+            super::prewarm_eligible_origin("https://example.invalid/claw/v1"),
+            None
+        );
     }
 }

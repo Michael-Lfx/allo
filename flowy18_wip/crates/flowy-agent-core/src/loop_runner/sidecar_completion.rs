@@ -222,7 +222,12 @@ pub async fn complete_structured_with_stream(
         cache_retention: rpi_ai::provider::CacheRetention::None,
         signal: request.signal.inner(),
         max_retries: Some(0),
-        reasoning: Some(rpi_ai::types::ThinkingLevel::Off),
+        reasoning: Some(
+            request
+                .route
+                .thinking
+                .unwrap_or(rpi_ai::types::ThinkingLevel::Off),
+        ),
         ..rpi_ai::provider::SimpleStreamOptions::default()
     };
 

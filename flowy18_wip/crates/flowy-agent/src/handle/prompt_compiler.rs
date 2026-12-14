@@ -7,8 +7,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use flowy_agent_core::{
-    ContextReference, MAX_SKILL_INVOCATIONS, ModelRoute, PromptSubmission,
-    PromptTurn, SkillInvocationRef,
+    ContextReference, MAX_SKILL_INVOCATIONS, ModelRoute, OpenaiThinkingFormat,
+    PromptSubmission, PromptTurn, SkillInvocationRef,
     types::{ContentBlock, Message, MessageSource, Role},
 };
 use flowy_skills::{
@@ -91,12 +91,18 @@ pub(super) fn compose_semantic_brief(
 }
 
 pub(super) fn model_route(config: &LlmConfig) -> ModelRoute {
+    let provider = if config.provider.is_empty() {
+        "flowy".to_owned()
+    } else {
+        config.provider.clone()
+    };
+    // Only the Flowy gateway speaks the DeepSeek-style `thinking` switch;
+    // BYOK endpoints get no switch so they keep their own defaults.
+    let thinking_wire = provider
+        .eq_ignore_ascii_case("flowy")
+        .then_some(OpenaiThinkingFormat::Deepseek);
     ModelRoute {
-        provider: if config.provider.is_empty() {
-            "flowy".into()
-        } else {
-            config.provider.clone()
-        },
+        provider,
         model: if config.model.is_empty() {
             "mock".into()
         } else {
@@ -108,6 +114,8 @@ pub(super) fn model_route(config: &LlmConfig) -> ModelRoute {
         turn_id: None,
         session_id: None,
         supports_vision: config.effective_supports_vision(),
+        thinking: None,
+        thinking_wire,
     }
 }
 
@@ -729,5 +737,31 @@ mod workspace_probe_tests {
             "workspace with user-visible files must be detected as non-empty"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod thinking_wire_route_tests {
+    use super::model_route;
+    use crate::config::LlmConfig;
+    use flowy_agent_core::OpenaiThinkingFormat;
+
+    #[test]
+    fn only_flowy_gateway_routes_declare_the_thinking_wire() {
+        let flowy = LlmConfig {
+            provider: "flowy".into(),
+            model: "AIPC-qwen3.8-flash".into(),
+            ..LlmConfig::default()
+        };
+        let route = model_route(&flowy);
+        assert_eq!(route.thinking_wire, Some(OpenaiThinkingFormat::Deepseek));
+        assert_eq!(route.thinking, None, "no business intent by default");
+
+        let byok = LlmConfig {
+            provider: "openai".into(),
+            model: "gpt-test".into(),
+            ..LlmConfig::default()
+        };
+        assert_eq!(model_route(&byok).thinking_wire, None);
     }
 }

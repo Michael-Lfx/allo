@@ -181,7 +181,7 @@ impl Drop for RuntimeOwner {
 /// `accept_drain` -> `dispatch` -> `engine` (clone & release) ->
 /// `index_write` -> `live` -> leaf locks (`active`, `active_claims`,
 /// `workspace_locks`, `router_inboxes`, `updates`, `tool_args`,
-/// `approvals.{approved_tool_calls, pending_provider_approvals, denied_tool_turns}`,
+/// `approvals.{approved_tool_calls, pending_provider_approvals, denied_tool_turns, irreversible_write_bypasses}`,
 /// `notified_quarantined`, `providers`).
 ///
 /// `providers` is strictly a leaf lock: callers must clone the `Vec` snapshot
@@ -365,10 +365,20 @@ impl AgentHandle {
     }
 
     pub fn apply_config(&self, config: LlmConfig) -> Result<(), &'static str> {
+        let prewarm_base_url = config
+            .uses_live()
+            .then(|| config.base_url.clone())
+            .filter(|url| !url.trim().is_empty());
         {
             let initializing = lock(&self.inner.state.initializing);
             if *initializing {
                 *lock(&self.inner.config) = config;
+                if let Some(base_url) = prewarm_base_url {
+                    self.inner.runtime.spawn(async move {
+                        let _ = flowy_agent_core::prewarm_llm_origin(&base_url)
+                            .await;
+                    });
+                }
                 return Ok(());
             }
         }
@@ -382,6 +392,11 @@ impl AgentHandle {
         engine.set_config(engine_config(&config, &cwd, &self.inner.state.root));
         let runnable = config.can_run_turns();
         *lock(&self.inner.config) = config;
+        if let Some(base_url) = prewarm_base_url {
+            self.inner.runtime.spawn(async move {
+                let _ = flowy_agent_core::prewarm_llm_origin(&base_url).await;
+            });
+        }
         if runnable && self.inner.state.autonomous_drain.load(Ordering::Acquire)
         {
             self.inner.kick_autonomous_drain();

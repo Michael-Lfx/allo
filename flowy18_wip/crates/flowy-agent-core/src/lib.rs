@@ -60,6 +60,7 @@ pub use retry_policy::{
     evaluate_retry_safety, has_transient_http_status_lower,
     is_host_orchestration_tool, is_transient_tool_error,
 };
+pub use rpi_ai::{model::OpenaiThinkingFormat, types::ThinkingLevel};
 pub use run_fence::{PublishToken, RunFence, RunTicket};
 pub use session::{
     BranchHeartbeat, CURRENT_HISTORY_SCHEMA_VERSION, CorrectionRecord,
@@ -85,7 +86,7 @@ pub use transport::{
     OpenAiModelProvider, TRUNCATED_TOOL_CALL_ARGS_CODE, echo_stream_fn,
     generate_turn_id, guard_truncated_tool_calls, is_trusted_flowy_origin,
     model_provider_stream_fn, openai_stream_fn, openai_structured_stream_fn,
-    run_turn_with_provider,
+    prewarm_llm_origin, run_turn_with_provider,
 };
 
 pub use types::{

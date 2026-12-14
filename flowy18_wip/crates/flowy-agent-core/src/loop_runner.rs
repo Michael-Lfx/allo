@@ -7,7 +7,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use rpi_agent::AgentTool;
-use rpi_ai::types::Api;
+use rpi_ai::model::{
+    MaxTokensField, OpenaiCompletionsCompat, OpenaiThinkingFormat,
+    StreamingProtocolCompat,
+};
+use rpi_ai::types::{Api, ThinkingLevel};
 
 use crate::multimodal::VisionDowngradeReason;
 use crate::session::PendingCard;
@@ -64,6 +68,14 @@ pub struct ModelRoute {
     pub turn_id: Option<String>,
     pub session_id: Option<String>,
     pub supports_vision: bool,
+    /// Business intent for this run's thinking. `None` leaves the endpoint's
+    /// own default untouched; `Some(Off)` explicitly disables; `Some(level)`
+    /// enables at that level. Only honoured when [`Self::thinking_wire`] is set.
+    pub thinking: Option<ThinkingLevel>,
+    /// Wire dialect the endpoint uses to switch thinking. Set by the host that
+    /// knows the endpoint (e.g. the Flowy gateway); `None` for endpoints where
+    /// no thinking switch is sent.
+    pub thinking_wire: Option<OpenaiThinkingFormat>,
 }
 
 impl ModelRoute {
@@ -82,6 +94,18 @@ impl ModelRoute {
             && !model.input.contains(&rpi_ai::types::InputModality::Image)
         {
             model.input.push(rpi_ai::types::InputModality::Image);
+        }
+        if let (Some(_), Some(format)) = (self.thinking, self.thinking_wire) {
+            // Marking the model reasoning-capable is what lets rpi-ai emit the
+            // thinking switch; pin `max_tokens` so the wire shape is unchanged.
+            model.reasoning = true;
+            model.compat = Some(StreamingProtocolCompat::OpenaiCompletions(
+                OpenaiCompletionsCompat {
+                    thinking_format: Some(format),
+                    max_tokens_field: Some(MaxTokensField::MaxTokens),
+                    ..Default::default()
+                },
+            ));
         }
         model
     }
