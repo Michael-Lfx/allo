@@ -132,6 +132,10 @@ pub(super) struct ResumedSubmission {
     pub(super) force_reconfirm_tools: BTreeSet<String>,
     pub(super) pre_staged: Option<guards::PreStagedWorkerProviders>,
     pub(super) structured_submission: Option<PromptSubmission>,
+    /// Expanded `TargetFiles` write targets carried across a `ScopeConfirm`
+    /// card approval resume so narrow file locking is preserved without
+    /// silently escalating to `DirectoryExclusive`.
+    pub(super) scoped_write_targets: Vec<String>,
 }
 
 impl Default for ResumedSubmission {
@@ -155,6 +159,7 @@ impl Default for ResumedSubmission {
             force_reconfirm_tools: BTreeSet::new(),
             pre_staged: None,
             structured_submission: None,
+            scoped_write_targets: Vec::new(),
         }
     }
 }
@@ -246,6 +251,8 @@ pub(super) struct HostState {
     pub(super) accepted_lease_ms: AtomicU64,
     #[cfg(test)]
     pub(super) accepted_release_base_ms: AtomicU64,
+    #[cfg(test)]
+    pub(super) rollback_reserve_override_bytes: AtomicU64,
     pub(super) autonomous_drain: AtomicBool,
     pub(super) shutdown_requested: AtomicBool,
     pub(super) drain_wakeup_scheduled: AtomicBool,
@@ -416,6 +423,8 @@ impl HostState {
             accepted_lease_ms: AtomicU64::new(ACCEPTED_LEASE_MS),
             #[cfg(test)]
             accepted_release_base_ms: AtomicU64::new(ACCEPTED_RELEASE_BASE_MS),
+            #[cfg(test)]
+            rollback_reserve_override_bytes: AtomicU64::new(0),
             autonomous_drain: AtomicBool::new(false),
             shutdown_requested: AtomicBool::new(false),
             drain_wakeup_scheduled: AtomicBool::new(false),

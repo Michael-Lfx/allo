@@ -228,7 +228,8 @@ fn pr2b_two_workers_approval_isolation_child_card_projection_and_override() {
     let w2_card = cards[1].clone();
     let w1_args_hash = match &w1_card.card {
         PendingCard::ToolApproval { args_hash, .. } => args_hash.clone(),
-        other @ PendingCard::Disambiguation { .. } => {
+        other @ (PendingCard::Disambiguation { .. }
+        | PendingCard::ScopeConfirm { .. }) => {
             panic!("expected ToolApproval card on W1, got {other:?}")
         }
     };

@@ -312,16 +312,7 @@ impl SnapshotBuilder<'_> {
             .into_iter()
             .map(|card| {
                 let cid = card.card_id().to_owned();
-                let card_ts = match &card {
-                    flowy_agent::PendingCard::Disambiguation {
-                        created_at_ms,
-                        ..
-                    }
-                    | flowy_agent::PendingCard::ToolApproval {
-                        created_at_ms,
-                        ..
-                    } => *created_at_ms,
-                };
+                let card_ts = card.created_at_ms();
                 let card_title = attention_for_work_card(
                     self.all_attentions_map,
                     session_id,

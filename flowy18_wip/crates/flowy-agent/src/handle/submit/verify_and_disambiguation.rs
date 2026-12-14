@@ -395,7 +395,8 @@ impl AgentRuntime {
                 dispatch_receipt_id.clone(),
                 submission.clone().map(|sub| *sub),
             ),
-            PendingCard::ToolApproval { .. } => (None, None),
+            PendingCard::ToolApproval { .. }
+            | PendingCard::ScopeConfirm { .. } => (None, None),
         };
         let card_user_msg_id = origin_message_id.clone();
         engine

@@ -1,9 +1,10 @@
 //! Owned tool-approval sub-state for `HostState`.
 //!
-//! Encapsulates the three leaf approval mutexes (`approved_tool_calls`,
-//! `pending_provider_approvals`, `denied_tool_turns`) behind single-owner
-//! operations that acquire at most one leaf mutex at a time via `super::lock`,
-//! preserving thread-local lock instrumentation and the global lock order.
+//! Encapsulates the four leaf approval mutexes (`approved_tool_calls`,
+//! `pending_provider_approvals`, `denied_tool_turns`,
+//! `irreversible_write_bypasses`) behind single-owner operations that acquire
+//! at most one leaf mutex at a time via `super::lock`, preserving thread-local
+//! lock instrumentation and the global lock order.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
@@ -71,6 +72,11 @@ pub(super) struct ApprovalGate {
     /// Turn-scoped `UserDenied` anti-bypass guard per session; cleared once the
     /// resumed denial turn completes or a brand-new user turn starts.
     denied_tool_turns: Mutex<HashMap<String, String>>,
+    /// One-shot target keys armed strictly when `PreToolHook` consumes an
+    /// approved `ActionReversibility::IrreversibleLocal` grant for a file
+    /// exceeding the CAS rollback reserve; consumed once by `mutation_guard`
+    /// and cleared at every turn boundary or session teardown.
+    irreversible_write_bypasses: Mutex<HashMap<String, Vec<String>>>,
 }
 
 impl ApprovalGate {
@@ -79,6 +85,7 @@ impl ApprovalGate {
             approved_tool_calls: Mutex::new(HashMap::new()),
             pending_provider_approvals: Mutex::new(HashMap::new()),
             denied_tool_turns: Mutex::new(HashMap::new()),
+            irreversible_write_bypasses: Mutex::new(HashMap::new()),
         }
     }
 
@@ -88,6 +95,7 @@ impl ApprovalGate {
         lock(&self.denied_tool_turns).remove(session_id);
         lock(&self.pending_provider_approvals)
             .retain(|(sid, _), _| sid != session_id);
+        lock(&self.irreversible_write_bypasses).remove(session_id);
     }
 
     /// Clear all approval state for a root session and all of its child sessions.
@@ -108,6 +116,13 @@ impl ApprovalGate {
         }
         lock(&self.pending_provider_approvals)
             .retain(|(sid, _), _| sid != root_id && !child_ids.contains(sid));
+        {
+            let mut bypasses = lock(&self.irreversible_write_bypasses);
+            bypasses.remove(root_id);
+            for cid in child_ids {
+                bypasses.remove(cid);
+            }
+        }
     }
 
     /// Expire unconsumed one-shot grants at every turn boundary, and clear
@@ -127,6 +142,7 @@ impl ApprovalGate {
             }
         }
         lock(&self.approved_tool_calls).remove(session_id);
+        lock(&self.irreversible_write_bypasses).remove(session_id);
     }
 
     /// Reset stale approval state before a new turn begins unless the resumed
@@ -148,6 +164,7 @@ impl ApprovalGate {
                     .retain(|(sid, _), _| sid != session_id);
             }
         }
+        lock(&self.irreversible_write_bypasses).remove(session_id);
     }
 
     /// Invalidate live pending provider approvals bound to a replaced provider
@@ -235,6 +252,47 @@ impl ApprovalGate {
             .entry(session_id.to_owned())
             .or_default()
             .push(grant);
+    }
+
+    /// Arm a one-shot CAS-backup bypass for one explicitly approved
+    /// `ActionReversibility::IrreversibleLocal` write target.
+    pub(super) fn grant_irreversible_write_bypass(
+        &self,
+        session_id: &str,
+        target_key: String,
+    ) {
+        lock(&self.irreversible_write_bypasses)
+            .entry(session_id.to_owned())
+            .or_default()
+            .push(target_key);
+    }
+
+    /// Drop any unconsumed irreversible-write bypasses for `session_id` before
+    /// the next sequential tool call executes so a prior call that failed
+    /// before `mutation_guard` cannot leave a stale bypass behind.
+    pub(super) fn clear_irreversible_write_bypasses(&self, session_id: &str) {
+        lock(&self.irreversible_write_bypasses).remove(session_id);
+    }
+
+    /// Atomically consume one armed irreversible-write bypass matching the
+    /// exact normalized target key for `session_id`.
+    pub(super) fn consume_irreversible_write_bypass(
+        &self,
+        session_id: &str,
+        target_key: &str,
+    ) -> bool {
+        let mut bypasses = lock(&self.irreversible_write_bypasses);
+        if let Some(list) = bypasses.get_mut(session_id)
+            && let Some(pos) = list.iter().position(|k| k == target_key)
+        {
+            list.remove(pos);
+            if list.is_empty() {
+                bypasses.remove(session_id);
+            }
+            true
+        } else {
+            false
+        }
     }
 
     /// Filter active grants for `session_id` against live provider provenance
@@ -574,5 +632,27 @@ mod tests {
         // Turn start without preserve clears pending when requested.
         gate.prepare_for_turn_start("s1", false, false, true);
         assert!(gate.pending_provider_approval("s1", "p1").is_none());
+    }
+
+    #[test]
+    fn irreversible_write_bypass_is_one_shot_and_cleared_on_boundaries() {
+        let gate = ApprovalGate::new();
+        gate.grant_irreversible_write_bypass("s1", "/ws/huge.bin".into());
+        assert!(!gate.consume_irreversible_write_bypass("s2", "/ws/huge.bin"));
+        assert!(!gate.consume_irreversible_write_bypass("s1", "/ws/other.bin"));
+        assert!(gate.consume_irreversible_write_bypass("s1", "/ws/huge.bin"));
+        assert!(!gate.consume_irreversible_write_bypass("s1", "/ws/huge.bin"));
+
+        gate.grant_irreversible_write_bypass("s1", "/ws/a.bin".into());
+        gate.clear_on_turn_boundary("s1", false, true);
+        assert!(!gate.consume_irreversible_write_bypass("s1", "/ws/a.bin"));
+
+        gate.grant_irreversible_write_bypass("s1", "/ws/b.bin".into());
+        gate.prepare_for_turn_start("s1", true, true, false);
+        assert!(!gate.consume_irreversible_write_bypass("s1", "/ws/b.bin"));
+
+        gate.grant_irreversible_write_bypass("s1", "/ws/c.bin".into());
+        gate.clear_session("s1");
+        assert!(!gate.consume_irreversible_write_bypass("s1", "/ws/c.bin"));
     }
 }

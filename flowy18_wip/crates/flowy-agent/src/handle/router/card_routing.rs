@@ -240,10 +240,7 @@ impl AgentRuntime {
                 });
             }
         }
-        cards.sort_by_key(|item| match &item.card {
-            PendingCard::Disambiguation { created_at_ms, .. }
-            | PendingCard::ToolApproval { created_at_ms, .. } => *created_at_ms,
-        });
+        cards.sort_by_key(|item| item.card.created_at_ms());
         cards
     }
 }

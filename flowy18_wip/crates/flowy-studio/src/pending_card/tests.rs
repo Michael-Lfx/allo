@@ -422,3 +422,160 @@ fn stop_handoff_slot_gates_on_stopped_status(cx: &mut gpui::TestAppContext) {
     drop(panel);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[gpui::test]
+fn pending_cards_stack_renders_scope_confirm_and_dispatches_approve_and_deny(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::sync::{Arc, Mutex};
+
+    let emitted: Arc<Mutex<Vec<PendingCardAction>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let emitted_c = Arc::clone(&emitted);
+    let on_action: PendingCardActionHandler = Arc::new(move |action, _, _| {
+        emitted_c.lock().expect("lock").push(action);
+    });
+
+    struct ScopeSlotPreview {
+        on_action: PendingCardActionHandler,
+    }
+
+    impl gpui::Render for ScopeSlotPreview {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<'_, Self>,
+        ) -> impl IntoElement {
+            let theme = cx.theme();
+            let props = PendingCardsSlotProps {
+                routed_cards: vec![flowy_agent::RoutedPendingCard {
+                    root_session_id: "r-scope".into(),
+                    owner_session_id: "w-scope".into(),
+                    owner_role: flowy_agent::SessionRole::Worker,
+                    card: PendingCard::ScopeConfirm {
+                        card_id: "scope-card-1".into(),
+                        created_at_ms: 1_760_000_000_123,
+                        ticket_id: "tkt-scope-1".into(),
+                        task_id: "task-scope-1".into(),
+                        tool_name: "write_file".into(),
+                        root_dir: r"D:\Workspace\Demo".into(),
+                        summary: "write_file: extra.md".into(),
+                        reversibility:
+                            flowy_agent::ActionReversibility::ReversibleLocalWrite,
+                        targets: vec![flowy_agent::ScopeConfirmTargetRecord {
+                            relative_path: "extra.md".into(),
+                            byte_size: Some(42),
+                            exists_on_disk: true,
+                            expected_sha256: Some("abc".into()),
+                        }],
+                        is_frozen_inventory: true,
+                        args_hash: "h-scope-1".into(),
+                        allowed_write_targets: vec!["declared.md".into()],
+                    },
+                }],
+                child_titles: std::collections::HashMap::new(),
+                stale_notice: None,
+                cardless_attentions: Vec::new(),
+                selected_options: std::collections::HashMap::new(),
+                resolving_sessions: std::collections::HashSet::new(),
+                focused_card_id: None,
+                focus_handles: std::collections::HashMap::new(),
+                expanded_reason_keys: std::collections::HashSet::new(),
+                dismissing_attentions: std::collections::HashSet::new(),
+                scroll_handle: gpui::ScrollHandle::new(),
+                i18n: flowy_i18n::I18n::embedded("Flowy"),
+            };
+            div().w(px(640.)).child(super::render_pending_cards_stack(
+                &props,
+                theme,
+                &self.on_action,
+            ))
+        }
+    }
+
+    let (_view, vcx) = cx.add_window_view(|_, cx| {
+        let _ui =
+            theme::UiContext::new(theme::ThemeOptions::default(), false, cx);
+        ScopeSlotPreview { on_action }
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(
+        vcx.debug_bounds("chat-scope-confirm-card").is_some(),
+        "PendingCard::ScopeConfirm must render ScopeConfirmCard in stack"
+    );
+    let approve = vcx
+        .debug_bounds("scope-confirm-approve")
+        .expect("approve button painted");
+    let cancel = vcx
+        .debug_bounds("scope-confirm-cancel")
+        .expect("cancel button painted");
+    vcx.simulate_click(approve.center(), gpui::Modifiers::none());
+    vcx.simulate_click(cancel.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+
+    let actions = emitted.lock().expect("lock").clone();
+    assert_eq!(
+        actions,
+        vec![
+            PendingCardAction::ResolveCard {
+                session_id: "w-scope".into(),
+                root_session_id: "r-scope".into(),
+                card_id: "scope-card-1".into(),
+                selection: CardSelection::ApproveScope {
+                    ticket_id: "tkt-scope-1".into(),
+                },
+            },
+            PendingCardAction::ResolveCard {
+                session_id: "w-scope".into(),
+                root_session_id: "r-scope".into(),
+                card_id: "scope-card-1".into(),
+                selection: CardSelection::DenyScope {
+                    ticket_id: "tkt-scope-1".into(),
+                    reason: None,
+                },
+            },
+        ]
+    );
+}
+
+#[test]
+fn prepare_card_selection_validates_scope_confirm_ticket_and_card_presence() {
+    let dir = std::env::temp_dir()
+        .join(format!("flowy-studio-prepare-scope-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let handle = AgentHandle::with_config(
+        dir.clone(),
+        flowy_agent::LlmConfig::default(),
+    );
+    let sid = handle.create_home_session().expect("session");
+    assert_eq!(
+        prepare_card_selection(
+            &handle,
+            &sid,
+            &sid,
+            "missing-card",
+            CardSelection::ApproveScope {
+                ticket_id: "tkt-1".into(),
+            },
+        ),
+        Err("notice.card_not_found")
+    );
+    assert_eq!(
+        prepare_card_selection(
+            &handle,
+            &sid,
+            &sid,
+            "missing-card",
+            CardSelection::DenyScope {
+                ticket_id: "tkt-1".into(),
+                reason: None,
+            },
+        ),
+        Err("notice.card_not_found")
+    );
+    assert_eq!(tool_approval_args_hash(&handle, &sid, "missing-card"), None);
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+}

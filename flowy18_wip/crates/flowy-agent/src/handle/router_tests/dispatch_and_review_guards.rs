@@ -243,6 +243,7 @@ fn round2_review_dependency_rebind_stops_when_a_write_may_have_applied() {
             process_nonce: "test-nonce".into(),
             force_reconfirm_tools: std::collections::BTreeSet::new(),
             allowed_write_targets: None,
+            has_scoped_target_lock: false,
         });
     assert_eq!(
         hook(

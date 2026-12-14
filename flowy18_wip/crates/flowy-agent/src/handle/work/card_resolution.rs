@@ -1,9 +1,14 @@
-//! Interactive `PendingCard` resolution state machine for Disambiguation and `ToolApproval` cards.
+//! Interactive `PendingCard` resolution state machine for `Disambiguation`, `ToolApproval`, and `ScopeConfirm` cards.
 
 use flowy_agent_core::SessionRole;
+use flowy_agent_store::ActionReversibility;
 
 use super::resume_planner::{CardResumeSpec, build_disambig_resume_plan};
 use crate::handle::approval_gate::DenialRollback;
+use crate::handle::guards::{
+    burn_scope_ticket, consume_scope_ticket,
+    verify_scope_confirm_targets_unchanged,
+};
 use crate::handle::{
     AgentHandle, AgentUpdate, ApprovedToolGrant, BTreeSet, CardActionOutcome,
     CardSelection, ChatLine, MessageSource, PendingCard, ResumedSubmission,
@@ -21,6 +26,7 @@ impl AgentHandle {
             selection,
             CardSelection::ApproveTool { .. }
                 | CardSelection::Disambiguate { .. }
+                | CardSelection::ApproveScope { .. }
         )
         .then(|| self.inner.pre_stage_worker_providers(Some(session_id)))
         .flatten();
@@ -387,6 +393,271 @@ impl AgentHandle {
                     },
                     approval_grant: None,
                     restored_pending_binding,
+                    denial_rollback: DenialRollback::Restore(previous_denial),
+                })
+            }
+            (
+                PendingCard::ScopeConfirm {
+                    ticket_id: expected_ticket_id,
+                    tool_name,
+                    root_dir,
+                    summary,
+                    reversibility,
+                    targets,
+                    args_hash,
+                    allowed_write_targets,
+                    ..
+                },
+                CardSelection::ApproveScope { ticket_id },
+            ) => {
+                if ticket_id != expected_ticket_id {
+                    return Err("notice.card_selection_invalid");
+                }
+                // Pre-check workspace validity, Worker slot capacity, and
+                // workspace lock contention (both narrow TargetFiles and
+                // DirectoryExclusive) BEFORE removing the card or consuming
+                // the single-use monotonic ticket so transient busy errors
+                // never burn a valid ticket.
+                self.inner.validate_session_workspace_by_record(
+                    session_id, &record,
+                )?;
+                if record.role == SessionRole::Worker
+                    && (self.inner.in_flight_work_count()
+                        >= self.inner.max_concurrent_works()
+                        || self.inner.state.work_pool.active_slot_count()
+                            >= self
+                                .inner
+                                .state
+                                .work_pool
+                                .effective_concurrency_limit(
+                                    self.inner.max_concurrent_works(),
+                                ))
+                {
+                    return Err("notice.agent_busy");
+                }
+                let current_cwd =
+                    self.inner.resolve_session_cwd(session_id, &record);
+                let expanded_write_targets: Vec<String> =
+                    if allowed_write_targets.is_empty() {
+                        Vec::new()
+                    } else {
+                        let mut merged: BTreeSet<String> =
+                            allowed_write_targets.into_iter().collect();
+                        for target in &targets {
+                            merged.insert(target.relative_path.clone());
+                        }
+                        merged.into_iter().collect()
+                    };
+                if let Some(access_mode) =
+                    self.inner.session_access_mode(session_id)
+                {
+                    let next_scope =
+                        self.inner.workspace_lock_scope_for_session(
+                            session_id,
+                            &current_cwd,
+                            &expanded_write_targets,
+                        );
+                    self.inner.settle_finishing_workspace_lease(
+                        &engine,
+                        &current_cwd,
+                        access_mode,
+                        &next_scope,
+                    );
+                    if self.inner.state.workspace_locks.is_locked_for_scope(
+                        &current_cwd,
+                        access_mode,
+                        &next_scope,
+                    ) {
+                        return Err("notice.agent_busy");
+                    }
+                }
+                let removed_card = engine
+                    .begin_card_resolution(
+                        session_id,
+                        card_id,
+                        TurnState::Idle,
+                        None,
+                        Vec::new(),
+                    )
+                    .map_err(|_| {
+                        self.inner.state.report_storage_error();
+                        "notice.session_storage_failed"
+                    })?
+                    .ok_or("notice.card_not_found")?;
+                let root_path = std::path::Path::new(&root_dir);
+                let root_unchanged =
+                    crate::handle::guards::normalize_cwd_key(root_path)
+                        == crate::handle::guards::normalize_cwd_key(
+                            &current_cwd,
+                        );
+                let validation = if !root_unchanged {
+                    burn_scope_ticket(&self.inner.state, &ticket_id);
+                    Err("session workspace root changed during approval wait"
+                        .to_owned())
+                } else if let Err(drift_reason) =
+                    verify_scope_confirm_targets_unchanged(
+                        &current_cwd,
+                        &targets,
+                    )
+                {
+                    burn_scope_ticket(&self.inner.state, &ticket_id);
+                    Err(drift_reason)
+                } else {
+                    consume_scope_ticket(&self.inner.state, &ticket_id)
+                        .map_err(str::to_owned)
+                };
+                match validation {
+                    Ok(()) => {
+                        let needs_irreversible_grant = reversibility
+                            == ActionReversibility::IrreversibleLocal;
+                        let approval_grant =
+                            needs_irreversible_grant.then(|| {
+                                let grant = ApprovedToolGrant::host(
+                                    tool_name.clone(),
+                                    args_hash.clone(),
+                                );
+                                self.inner
+                                    .state
+                                    .approvals
+                                    .grant_tool_call(session_id, grant.clone());
+                                grant
+                            });
+                        let target_list = targets
+                            .iter()
+                            .map(|t| t.relative_path.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let resume_prompt = format!(
+                            "[ScopeApproved] 用户已批准扩展写入范围执行 `{tool_name}`（目标：`{target_list}`；摘要：{summary}）。请使用与上次一致的参数继续完成该操作。"
+                        );
+                        self.inner.resume_after_card_resolution(
+                            CardResumeSpec {
+                                engine: &engine,
+                                session_id,
+                                card_id,
+                                removed_card,
+                                previous_contract: None,
+                                visible_prompt: &resume_prompt,
+                                resumed: ResumedSubmission {
+                                    skip_contract_evolve: true,
+                                    model_prompt_override: Some(
+                                        resume_prompt.clone(),
+                                    ),
+                                    display_text_override: Some(String::new()),
+                                    skip_push_user_line: true,
+                                    preserve_tool_approval:
+                                        needs_irreversible_grant,
+                                    prompt_source: MessageSource::CardResume,
+                                    bypass_busy_queue: true,
+                                    origin_message_id: card_origin,
+                                    dispatch_identity: resume_identity,
+                                    pre_staged,
+                                    scoped_write_targets:
+                                        expanded_write_targets,
+                                    ..ResumedSubmission::default()
+                                },
+                                approval_grant,
+                                restored_pending_binding: None,
+                                denial_rollback: DenialRollback::Unchanged,
+                            },
+                        )
+                    }
+                    Err(invalid_reason) => {
+                        let resume_prompt = format!(
+                            "[ScopeApprovalInvalidated] 先前对 `{tool_name}` 的作用域授权票据已失效（{invalid_reason}），本次未授予写入权限。严禁继续覆盖或写入该文件，请先重新读取最新文件状态或向用户说明情况。"
+                        );
+                        self.inner.resume_after_card_resolution(
+                            CardResumeSpec {
+                                engine: &engine,
+                                session_id,
+                                card_id,
+                                removed_card,
+                                previous_contract: None,
+                                visible_prompt: &resume_prompt,
+                                resumed: ResumedSubmission {
+                                    skip_contract_evolve: true,
+                                    model_prompt_override: Some(
+                                        resume_prompt.clone(),
+                                    ),
+                                    display_text_override: Some(String::new()),
+                                    skip_push_user_line: true,
+                                    preserve_tool_approval: false,
+                                    prompt_source: MessageSource::CardResume,
+                                    bypass_busy_queue: true,
+                                    origin_message_id: card_origin,
+                                    dispatch_identity: resume_identity,
+                                    pre_staged,
+                                    ..ResumedSubmission::default()
+                                },
+                                approval_grant: None,
+                                restored_pending_binding: None,
+                                denial_rollback: DenialRollback::Unchanged,
+                            },
+                        )
+                    }
+                }
+            }
+            (
+                PendingCard::ScopeConfirm {
+                    ticket_id: expected_ticket_id,
+                    tool_name,
+                    summary,
+                    ..
+                },
+                CardSelection::DenyScope { ticket_id, reason },
+            ) => {
+                if ticket_id != expected_ticket_id {
+                    return Err("notice.card_selection_invalid");
+                }
+                let deny_reason = reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("user denied write scope expansion")
+                    .to_owned();
+                let removed_card = engine
+                    .begin_card_resolution(
+                        session_id,
+                        card_id,
+                        TurnState::Idle,
+                        None,
+                        Vec::new(),
+                    )
+                    .map_err(|_| {
+                        self.inner.state.report_storage_error();
+                        "notice.session_storage_failed"
+                    })?
+                    .ok_or("notice.card_not_found")?;
+                burn_scope_ticket(&self.inner.state, &ticket_id);
+                let previous_denial = self
+                    .inner
+                    .state
+                    .approvals
+                    .record_denied_turn(session_id, deny_reason.clone());
+                let deny_prompt = format!(
+                    "[UserDenied] 用户已拒绝扩展写入范围执行 `{tool_name}`（{summary}；原因：{deny_reason}）。严禁使用任何等价写命令或替代工具绕过此拒绝，请直接向用户确认已停止该操作。"
+                );
+                self.inner.resume_after_card_resolution(CardResumeSpec {
+                    engine: &engine,
+                    session_id,
+                    card_id,
+                    removed_card,
+                    previous_contract: None,
+                    visible_prompt: &deny_prompt,
+                    resumed: ResumedSubmission {
+                        skip_contract_evolve: true,
+                        model_prompt_override: Some(deny_prompt.clone()),
+                        display_text_override: Some(String::new()),
+                        skip_push_user_line: true,
+                        preserve_turn_denial: true,
+                        prompt_source: MessageSource::CardResume,
+                        bypass_busy_queue: true,
+                        origin_message_id: card_origin,
+                        dispatch_identity: resume_identity,
+                        ..ResumedSubmission::default()
+                    },
+                    approval_grant: None,
+                    restored_pending_binding: None,
                     denial_rollback: DenialRollback::Restore(previous_denial),
                 })
             }

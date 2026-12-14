@@ -224,6 +224,8 @@ impl WorkActionRunner {
             CardSelection::ApproveTool { .. } => "approve_tool",
             CardSelection::DenyTool { .. } => "deny_tool",
             CardSelection::Disambiguate { .. } => "disambiguate",
+            CardSelection::ApproveScope { .. } => "approve_scope",
+            CardSelection::DenyScope { .. } => "deny_scope",
         };
         tracing::info!(
             target: "flowy.studio.pending_card",

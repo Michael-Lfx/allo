@@ -363,19 +363,172 @@ pub(super) fn within(root: &Path, candidate: &Path) -> bool {
     crate::local_path::is_within_local_dir(root, candidate)
 }
 
-/// Fail-closed write-scope enforcement for turns holding a fine-grained
+/// Structured classification returned by [`classify_target_files_write_scope`].
+pub(super) enum TargetFilesScopeCheck {
+    Allowed,
+    HardDeny(String),
+    ExpandableWorkspaceFile {
+        key: String,
+        rel_path: String,
+        reason: String,
+    },
+}
+
+/// Lexical component equality aligned with platform path semantics.
+fn component_eq(
+    a: &std::path::Component<'_>,
+    b: &std::path::Component<'_>,
+) -> bool {
+    #[cfg(windows)]
+    {
+        a.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+enum LexicalTailSeg {
+    Parent,
+    Normal(std::ffi::OsString),
+}
+
+/// Strips `prefix` from `candidate` component-wise (skipping `.`), returning
+/// the remaining un-normalized tail segments when `candidate` lexically
+/// starts with `prefix`.
+fn strip_lexical_prefix(
+    candidate: &Path,
+    prefix: &Path,
+) -> Option<Vec<LexicalTailSeg>> {
+    let cand_comps: Vec<_> = candidate
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir))
+        .collect();
+    let pref_comps: Vec<_> = prefix
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir))
+        .collect();
+    if pref_comps.is_empty() || cand_comps.len() < pref_comps.len() {
+        return None;
+    }
+    for (c, p) in cand_comps.iter().zip(pref_comps.iter()) {
+        if !component_eq(c, p) {
+            return None;
+        }
+    }
+    let mut tail = Vec::with_capacity(cand_comps.len() - pref_comps.len());
+    for comp in &cand_comps[pref_comps.len()..] {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                tail.push(LexicalTailSeg::Parent);
+            }
+            std::path::Component::Normal(seg) => {
+                tail.push(LexicalTailSeg::Normal(seg.to_os_string()));
+            }
+            std::path::Component::Prefix(_) | std::path::Component::RootDir => {
+                return None;
+            }
+        }
+    }
+    Some(tail)
+}
+
+/// Inspects every lexical path segment under `root` BEFORE ancestor
+/// canonicalization dereferences an in-workspace symlink or NTFS junction.
+///
+/// Returns `Ok(true)` when any traversed segment is a symlink or unsafe
+/// reparse point (preserving `OneDrive` cloud placeholders via
+/// `is_link_or_unsafe_reparse`), or when an absolute path reaches `root` only
+/// via an external symlink alias. Propagates non-`NotFound` metadata errors
+/// fail-closed.
+pub(super) fn has_symlink_or_unsafe_reparse_under_root(
+    root: &Path,
+    raw: &str,
+) -> Result<bool, String> {
+    let path = Path::new(raw);
+    let resolved_root = resolve_deepest_ancestor(root);
+    let (mut cursor, tail): (PathBuf, Vec<LexicalTailSeg>) = if path
+        .is_absolute()
+    {
+        let clean_cand = crate::local_path::strip_verbatim_prefix(path);
+        let clean_root = crate::local_path::strip_verbatim_prefix(root);
+        let clean_resolved =
+            crate::local_path::strip_verbatim_prefix(&resolved_root);
+        if let Some(rest) = strip_lexical_prefix(&clean_cand, &clean_root) {
+            (clean_root, rest)
+        } else if let Some(rest) =
+            strip_lexical_prefix(&clean_cand, &clean_resolved)
+        {
+            (clean_resolved, rest)
+        } else {
+            return Ok(true);
+        }
+    } else {
+        let mut rel_tail = Vec::new();
+        for comp in path.components() {
+            match comp {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    rel_tail.push(LexicalTailSeg::Parent);
+                }
+                std::path::Component::Normal(seg) => {
+                    rel_tail.push(LexicalTailSeg::Normal(seg.to_os_string()));
+                }
+                std::path::Component::Prefix(_)
+                | std::path::Component::RootDir => {
+                    return Ok(true);
+                }
+            }
+        }
+        (root.to_path_buf(), rel_tail)
+    };
+    for seg in tail {
+        match seg {
+            LexicalTailSeg::Parent => {
+                if !cursor.pop() {
+                    return Ok(true);
+                }
+            }
+            LexicalTailSeg::Normal(name) => {
+                cursor.push(&name);
+                match flowy_core::fs::symlink_metadata(&cursor) {
+                    Ok(meta) => {
+                        if crate::local_path::is_link_or_unsafe_reparse(
+                            &cursor, &meta,
+                        ) {
+                            return Ok(true);
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        return Err(format!(
+                            "could not inspect metadata for `{raw}`: {err}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Fail-closed write-scope classification for turns holding a fine-grained
 /// [`crate::handle::workspace_lock::WorkspaceLockScope::TargetFiles`] lease.
 ///
-/// Blocks `write_file`, `edit_file`, and the Office creators targeting any file
-/// outside `allowed_targets` (including missing/empty `path`), and enforces a
-/// fail-closed read-only fence on `powershell`/`bash` so concurrent Workers in
-/// the same bound workspace cannot bypass file locks via shell mutations.
-pub(in crate::handle) fn check_target_files_write_scope(
+/// Distinguishes hard denials (shell mutations, missing path, escapes/symlinks,
+/// non-normalizable paths) from clean, confined workspace files outside
+/// `allowed_targets` that may either be denied on concurrent contention or
+/// routed to zero-lock `ScopeConfirmCard` expansion.
+pub(super) fn classify_target_files_write_scope(
     root: &Path,
     allowed_targets: &BTreeSet<String>,
     tool_name: &str,
     args: &serde_json::Value,
-) -> Option<String> {
+) -> TargetFilesScopeCheck {
     let declared_list = || {
         allowed_targets
             .iter()
@@ -390,7 +543,7 @@ pub(in crate::handle) fn check_target_files_write_scope(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         else {
-            return Some(format!(
+            return TargetFilesScopeCheck::HardDeny(format!(
                 "WRITE_SCOPE_RESTRICTED: `{tool_name}` requires a non-empty read-only command under scoped write targets [{}]; write ONLY via `write_file`, `edit_file`, `create_deck`, `create_docx`, or `create_xlsx`",
                 declared_list()
             ));
@@ -399,15 +552,15 @@ pub(in crate::handle) fn check_target_files_write_scope(
             command,
             tool_name == "powershell",
         ) {
-            return None;
+            return TargetFilesScopeCheck::Allowed;
         }
-        return Some(format!(
+        return TargetFilesScopeCheck::HardDeny(format!(
             "WRITE_SCOPE_RESTRICTED: this task holds a scoped file write lease restricted to declared targets [{}]; shell mutations, redirections, and script interpreters are forbidden under scoped locking — use read-only inspection or write ONLY via `write_file`/`edit_file`/`create_deck`/`create_docx`/`create_xlsx` on declared targets",
             declared_list()
         ));
     }
     if !crate::office_write::is_guarded_file_writer(tool_name) {
-        return None;
+        return TargetFilesScopeCheck::Allowed;
     }
     let Some(raw) = args
         .get("path")
@@ -415,16 +568,30 @@ pub(in crate::handle) fn check_target_files_write_scope(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     else {
-        return Some(format!(
+        return TargetFilesScopeCheck::HardDeny(format!(
             "WRITE_SCOPE_RESTRICTED: `{tool_name}` requires an explicit `path` within declared write targets [{}]",
             declared_list()
         ));
     };
     if !confined_to(root, raw) {
-        return Some(format!(
+        return TargetFilesScopeCheck::HardDeny(format!(
             "WRITE_SCOPE_RESTRICTED: path `{raw}` is outside the workspace or unsafe; declared write targets: [{}]",
             declared_list()
         ));
+    }
+    match has_symlink_or_unsafe_reparse_under_root(root, raw) {
+        Ok(true) => {
+            return TargetFilesScopeCheck::HardDeny(format!(
+                "WRITE_SCOPE_RESTRICTED: refusing symlink or unsafe reparse point `{raw}`; declared write targets: [{}]",
+                declared_list()
+            ));
+        }
+        Err(err) => {
+            return TargetFilesScopeCheck::HardDeny(format!(
+                "WRITE_SCOPE_RESTRICTED: {err}"
+            ));
+        }
+        Ok(false) => {}
     }
     let joined = if Path::new(raw).is_absolute() {
         PathBuf::from(raw)
@@ -432,16 +599,59 @@ pub(in crate::handle) fn check_target_files_write_scope(
         root.join(raw)
     };
     let resolved = resolve_deepest_ancestor(&joined);
+    if let Some(code) =
+        crate::handle::work::reserved_flowy_write_denial(root, &resolved)
+    {
+        return TargetFilesScopeCheck::HardDeny(format!(
+            "{code}: model tool `{tool_name}` cannot write inside .flowy/ host metadata or reports: {raw}"
+        ));
+    }
     let rel = crate::handle::work::relative_to_workspace(root, &resolved);
-    let key = rel
+    let rel_str = rel
         .as_deref()
         .and_then(|p| p.to_str())
+        .map(|s| s.replace('\\', "/"));
+    let key = rel_str
+        .as_deref()
         .and_then(crate::handle::workspace_lock::normalize_target_file_key);
     if key.as_deref().is_some_and(|k| allowed_targets.contains(k)) {
-        return None;
+        return TargetFilesScopeCheck::Allowed;
     }
-    Some(format!(
+    let reason = format!(
         "WRITE_SCOPE_RESTRICTED: this task holds a scoped file write lease restricted to declared targets [{}]; writing `{raw}` is forbidden to prevent concurrent workspace races",
         declared_list()
-    ))
+    );
+    match (key, rel_str) {
+        (Some(key), Some(rel_path)) => {
+            TargetFilesScopeCheck::ExpandableWorkspaceFile {
+                key,
+                rel_path,
+                reason,
+            }
+        }
+        _ => TargetFilesScopeCheck::HardDeny(reason),
+    }
+}
+
+/// Fail-closed write-scope enforcement for turns holding a fine-grained
+/// [`crate::handle::workspace_lock::WorkspaceLockScope::TargetFiles`] lease.
+#[cfg(test)]
+pub(in crate::handle) fn check_target_files_write_scope(
+    root: &Path,
+    allowed_targets: &BTreeSet<String>,
+    tool_name: &str,
+    args: &serde_json::Value,
+) -> Option<String> {
+    match classify_target_files_write_scope(
+        root,
+        allowed_targets,
+        tool_name,
+        args,
+    ) {
+        TargetFilesScopeCheck::Allowed => None,
+        TargetFilesScopeCheck::HardDeny(reason)
+        | TargetFilesScopeCheck::ExpandableWorkspaceFile { reason, .. } => {
+            Some(reason)
+        }
+    }
 }

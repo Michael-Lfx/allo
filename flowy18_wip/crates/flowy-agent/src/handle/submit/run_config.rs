@@ -307,6 +307,14 @@ impl AgentRuntime {
                     return Err(err);
                 }
             };
+            let bypass_state = Arc::clone(state);
+            let bypass_sid = id.clone();
+            let irreversible_bypass: crate::handle::work::IrreversibleBypassCheck =
+                Arc::new(move |target_key: &str| {
+                    bypass_state
+                        .approvals
+                        .consume_irreversible_write_bypass(&bypass_sid, target_key)
+                });
             let write_root = if core_session.role == SessionRole::Worker
                 || pending_claim.is_some()
             {
@@ -331,6 +339,7 @@ impl AgentRuntime {
                         Arc::clone(&live_runtime_store),
                         pool_task_id.clone(),
                         ws_root.clone(),
+                        Some(irreversible_bypass),
                     ));
                 run_config.registry = scoped_write_tool_registry(
                     business_write,
@@ -354,6 +363,7 @@ impl AgentRuntime {
                         Arc::clone(&live_runtime_store),
                         pool_task_id.clone(),
                         ws_root.clone(),
+                        Some(irreversible_bypass),
                     ));
                 run_config.registry = scoped_write_tool_registry(
                     &cap,
@@ -611,9 +621,12 @@ impl AgentRuntime {
                     mounted_provenance: mounted.provenance,
                     process_nonce: self.process_nonce.clone(),
                     force_reconfirm_tools,
-                    allowed_write_targets: workspace_lock_scope
-                        .target_files()
-                        .cloned(),
+                    allowed_write_targets: if scoped_target_lock.is_some() {
+                        None
+                    } else {
+                        workspace_lock_scope.target_files().cloned()
+                    },
+                    has_scoped_target_lock: scoped_target_lock.is_some(),
                 }));
         }
         if core_session.role == SessionRole::Worker

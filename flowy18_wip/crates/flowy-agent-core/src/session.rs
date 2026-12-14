@@ -31,8 +31,8 @@ pub use legacy_migration::{
 pub use state_types::{
     BranchHeartbeat, DeliveryCommit, DeliveryCommitter, DeliveryDependency,
     DisambiguationOption, PendingCard, PendingCardResolution,
-    ScopedFileEditLock, SessionOrigin, SessionRecord, SessionWorkspace,
-    StopHandoffManifest, SubmissionOutcome, TurnState,
+    ScopeConfirmTargetRecord, ScopedFileEditLock, SessionOrigin, SessionRecord,
+    SessionWorkspace, StopHandoffManifest, SubmissionOutcome, TurnState,
     WorkspaceTargetCandidate,
 };
 pub use turn_usage::{

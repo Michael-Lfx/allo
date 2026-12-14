@@ -30,14 +30,16 @@ pub(super) use self::dependency_gate::{
     recover_session_deliveries,
 };
 pub(super) use self::mutation_guard::{
-    LatestVerifyRef, OfficeGateContext, TaskWalEntries,
-    build_guarded_write_hook, collect_latest_session_undo_targets,
+    IrreversibleBypassCheck, LatestVerifyRef, OfficeGateContext,
+    TaskWalEntries, build_guarded_write_hook,
+    collect_latest_session_undo_targets,
     collect_latest_session_undo_targets_from_wals,
     collect_undo_targets_for_task, collect_undo_targets_from_wal,
     evaluate_live_freshness, execute_verified_rollback,
-    execute_verified_rollback_preserving_conflicts, now_ms_i64,
-    relative_to_workspace, reserved_flowy_write_denial,
-    resolve_report_artifact_path, verify_all_office_mutations,
+    execute_verified_rollback_preserving_conflicts,
+    normalize_irreversible_bypass_key, now_ms_i64, relative_to_workspace,
+    reserved_flowy_write_denial, resolve_report_artifact_path,
+    verify_all_office_mutations,
 };
 pub use self::mutation_guard::{VerifiedSummaryContext, VerifiedUndoTarget};
 pub(super) use self::revision_reconcile::{

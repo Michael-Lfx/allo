@@ -9,12 +9,20 @@ use flowy_agent_core::{
     tools::{ShellPolicyDecision, evaluate_shell_command},
 };
 
-use super::path_guard::{check_target_files_write_scope, confined_to};
+use super::path_guard::{
+    TargetFilesScopeCheck, classify_target_files_write_scope, confined_to,
+    has_symlink_or_unsafe_reparse_under_root, resolve_deepest_ancestor,
+};
 use super::provider_staging::{
     MountedToolProvenance, canonical_tool_args_hash, normalize_cwd_key,
     provider_approval_hash,
 };
+use super::scope_confirm_gate::{
+    ScopeConfirmIssueInput, effective_rollback_reserve_bytes,
+    issue_scope_confirm_card,
+};
 use super::tool_target;
+use crate::handle::workspace_lock::{WorkspaceAccessMode, WorkspaceLockScope};
 use crate::handle::{
     HostState, ProviderApprovalBinding, RegisteredProvider, lock,
 };
@@ -96,6 +104,7 @@ pub(in crate::handle) struct PreToolHookSpec {
     pub(in crate::handle) process_nonce: String,
     pub(in crate::handle) force_reconfirm_tools: BTreeSet<String>,
     pub(in crate::handle) allowed_write_targets: Option<BTreeSet<String>>,
+    pub(in crate::handle) has_scoped_target_lock: bool,
 }
 
 #[expect(
@@ -164,9 +173,13 @@ pub(in crate::handle) fn build_pre_tool_hook(
         process_nonce,
         force_reconfirm_tools,
         allowed_write_targets,
+        has_scoped_target_lock,
     } = spec;
     let cwd_key = normalize_cwd_key(&cwd);
     Arc::new(move |call_id: &str, tool_name: &str, args| {
+        state
+            .approvals
+            .clear_irreversible_write_bypasses(&session_id);
         let is_read_only = READ_ONLY_TOOLS.contains(&tool_name)
             || registry.is_read_only(tool_name);
         if !is_read_only
@@ -262,10 +275,21 @@ pub(in crate::handle) fn build_pre_tool_hook(
                     args.get("path").and_then(serde_json::Value::as_str)
             {
                 let target = std::path::Path::new(raw_path);
+                let joined = if target.is_absolute() {
+                    target.to_path_buf()
+                } else {
+                    cwd.join(target)
+                };
+                let resolved = resolve_deepest_ancestor(&joined);
                 if let Some(code) =
                     crate::handle::work::reserved_flowy_write_denial(
                         &cwd, target,
                     )
+                    .or_else(|| {
+                        crate::handle::work::reserved_flowy_write_denial(
+                            &cwd, &resolved,
+                        )
+                    })
                 {
                     return flowy_agent_core::PreToolDecision::Deny {
                         reason: format!(
@@ -274,18 +298,201 @@ pub(in crate::handle) fn build_pre_tool_hook(
                     };
                 }
             }
-            if let Some(ref allowed) = allowed_write_targets
-                && let Some(reason) = check_target_files_write_scope(
-                    &cwd, allowed, tool_name, args,
-                )
-            {
-                return flowy_agent_core::PreToolDecision::Deny { reason };
-            }
             if !flowy_agent_core::is_host_orchestration_tool(tool_name)
                 && let Some(reason) =
                     validate_immutable_config_args(tool_name, args)
             {
                 return flowy_agent_core::PreToolDecision::Deny { reason };
+            }
+            if !has_scoped_target_lock
+                && let Some(ref allowed) = allowed_write_targets
+            {
+                match classify_target_files_write_scope(
+                    &cwd, allowed, tool_name, args,
+                ) {
+                    TargetFilesScopeCheck::Allowed => {}
+                    TargetFilesScopeCheck::HardDeny(reason) => {
+                        return flowy_agent_core::PreToolDecision::Deny {
+                            reason,
+                        };
+                    }
+                    TargetFilesScopeCheck::ExpandableWorkspaceFile {
+                        key,
+                        rel_path,
+                        reason,
+                    } => {
+                        let candidate_scope =
+                            WorkspaceLockScope::TargetFiles(BTreeSet::from([
+                                key,
+                            ]));
+                        let contended_by_sibling = state
+                            .workspace_locks
+                            .conflicting_holders_for_scope(
+                                &cwd,
+                                WorkspaceAccessMode::Write,
+                                &candidate_scope,
+                            )
+                            .iter()
+                            .any(|holder| holder != &session_id);
+                        if contended_by_sibling {
+                            return flowy_agent_core::PreToolDecision::Deny {
+                                reason,
+                            };
+                        }
+                        let args_hash =
+                            canonical_tool_args_hash(tool_name, args);
+                        let task_id = claim
+                            .as_ref()
+                            .map(|(rid, _)| rid.as_str())
+                            .or(submission_id.as_deref())
+                            .unwrap_or(session_id.as_str());
+                        let summary = format!("{tool_name}: {rel_path}");
+                        match issue_scope_confirm_card(ScopeConfirmIssueInput {
+                            state: &state,
+                            root: &cwd,
+                            task_id,
+                            tool_name,
+                            rel_path: &rel_path,
+                            summary,
+                            args_hash,
+                            allowed_write_targets: allowed
+                                .iter()
+                                .cloned()
+                                .collect(),
+                            force_irreversible: false,
+                        }) {
+                            Ok(card) => {
+                                return flowy_agent_core::PreToolDecision::SuspendWithCard {
+                                    card,
+                                    reason: format!(
+                                        "SCOPE_CONFIRM_REQUIRED: {reason}"
+                                    ),
+                                };
+                            }
+                            Err(err) => {
+                                return flowy_agent_core::PreToolDecision::Deny {
+                                    reason: format!(
+                                        "WRITE_SCOPE_RESTRICTED: {err}"
+                                    ),
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+            if !has_scoped_target_lock
+                && matches!(origin, SessionOrigin::Project { .. })
+                && crate::office_write::is_guarded_file_writer(tool_name)
+                && let Some(raw_path) =
+                    args.get("path").and_then(serde_json::Value::as_str)
+                && confined_to(&cwd, raw_path)
+            {
+                match has_symlink_or_unsafe_reparse_under_root(&cwd, raw_path) {
+                    Ok(true) => {
+                        return flowy_agent_core::PreToolDecision::Deny {
+                            reason: format!(
+                                "IRREVERSIBLE_WRITE_BLOCKED: refusing symlink or unsafe reparse point `{raw_path}`"
+                            ),
+                        };
+                    }
+                    Err(err) => {
+                        return flowy_agent_core::PreToolDecision::Deny {
+                            reason: format!(
+                                "IRREVERSIBLE_WRITE_BLOCKED: {err}"
+                            ),
+                        };
+                    }
+                    Ok(false) => {}
+                }
+                let joined = if std::path::Path::new(raw_path).is_absolute() {
+                    PathBuf::from(raw_path)
+                } else {
+                    cwd.join(raw_path)
+                };
+                let resolved = resolve_deepest_ancestor(&joined);
+                let rollback_limit = effective_rollback_reserve_bytes(&state);
+                if let Ok(meta) = flowy_core::fs::symlink_metadata(&resolved)
+                    && meta.is_file()
+                    && !crate::local_path::is_link_or_unsafe_reparse(
+                        &resolved, &meta,
+                    )
+                    && meta.len() > rollback_limit
+                    && let Some(rel) =
+                        crate::handle::work::relative_to_workspace(
+                            &cwd, &resolved,
+                        )
+                    && let Some(rel_str) = rel.to_str()
+                {
+                    let args_hash = canonical_tool_args_hash(tool_name, args);
+                    if state.approvals.consume_matching_grant(
+                        &session_id,
+                        tool_name,
+                        &args_hash,
+                        None,
+                    ) {
+                        let bypass_key = match crate::handle::work::normalize_irreversible_bypass_key(
+                            &cwd, &resolved,
+                        ) {
+                            Ok(key) => key,
+                            Err(err) => {
+                                return flowy_agent_core::PreToolDecision::Deny {
+                                    reason: format!(
+                                        "IRREVERSIBLE_WRITE_BLOCKED: {err}"
+                                    ),
+                                };
+                            }
+                        };
+                        let decision =
+                            allow(flowy_agent_core::PreToolDecision::Allow);
+                        if decision == flowy_agent_core::PreToolDecision::Allow
+                        {
+                            state.approvals.grant_irreversible_write_bypass(
+                                &session_id,
+                                bypass_key,
+                            );
+                        }
+                        return decision;
+                    }
+                    let rel_norm = rel_str.replace('\\', "/");
+                    let task_id = claim
+                        .as_ref()
+                        .map(|(rid, _)| rid.as_str())
+                        .or(submission_id.as_deref())
+                        .unwrap_or(session_id.as_str());
+                    match issue_scope_confirm_card(ScopeConfirmIssueInput {
+                        state: &state,
+                        root: &cwd,
+                        task_id,
+                        tool_name,
+                        rel_path: &rel_norm,
+                        summary: format!(
+                            "{tool_name}: {rel_norm} (exceeds CAS rollback reserve)"
+                        ),
+                        args_hash,
+                        allowed_write_targets: allowed_write_targets
+                            .as_ref()
+                            .map_or_default(|set| {
+                                set.iter().cloned().collect()
+                            }),
+                        force_irreversible: true,
+                    }) {
+                        Ok(card) => {
+                            return flowy_agent_core::PreToolDecision::SuspendWithCard {
+                                card,
+                                reason: format!(
+                                    "SCOPE_CONFIRM_REQUIRED: overwriting `{rel_norm}` exceeds local CAS rollback capacity and requires explicit approval"
+                                ),
+                            };
+                        }
+                        Err(err) => {
+                            return flowy_agent_core::PreToolDecision::Deny {
+                                reason: format!(
+                                    "IRREVERSIBLE_WRITE_BLOCKED: {err}"
+                                ),
+                            };
+                        }
+                    }
+                }
             }
         }
         if matches!(tool_name, "bash" | "powershell")

@@ -272,6 +272,21 @@ fn child_work_to_json(
                 "prompt": prompt,
                 "option_count": options.len(),
             }),
+            PendingCard::ScopeConfirm {
+                card_id,
+                ticket_id,
+                tool_name,
+                summary,
+                targets,
+                ..
+            } => json!({
+                "kind": "scope_confirm",
+                "card_id": card_id,
+                "ticket_id": ticket_id,
+                "tool_name": tool_name,
+                "summary": summary,
+                "target_count": targets.len(),
+            }),
         })
         .collect();
     let cand_json: Vec<Value> = target_candidates

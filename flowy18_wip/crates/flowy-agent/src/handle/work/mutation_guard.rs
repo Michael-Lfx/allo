@@ -236,6 +236,50 @@ pub(in crate::handle) fn normalize_mutation_target_path(
     Ok(clean)
 }
 
+/// One-shot target key predicate consuming an explicitly approved
+/// `ActionReversibility::IrreversibleLocal` bypass armed by `PreToolHook`.
+pub(in crate::handle) type IrreversibleBypassCheck =
+    Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// Canonicalizes a mutation target into the same normalized key used by both
+/// `PreToolHook` and `mutation_guard` for one-shot irreversible-write bypasses.
+pub(in crate::handle) fn normalize_irreversible_bypass_key(
+    workspace_root: &Path,
+    raw_target: &Path,
+) -> Result<String, String> {
+    let target = normalize_mutation_target_path(workspace_root, raw_target)?;
+    Ok(crate::handle::guards::normalize_cwd_key(&target))
+}
+
+struct ApprovedIrreversibleWriteToken {
+    task_id: String,
+    target: PathBuf,
+}
+
+impl PreparedWriteToken for ApprovedIrreversibleWriteToken {
+    fn commit(self: Box<Self>, written_bytes: &[u8]) -> Result<(), String> {
+        tracing::info!(
+            target: "flowy.storage",
+            task_id = %self.task_id,
+            target = %self.target.display(),
+            written_bytes = written_bytes.len(),
+            "committed explicitly approved irreversible write without CAS rollback backup"
+        );
+        Ok(())
+    }
+
+    fn abort(self: Box<Self>, reason: &str) -> Result<(), String> {
+        tracing::warn!(
+            target: "flowy.storage",
+            task_id = %self.task_id,
+            target = %self.target.display(),
+            reason = %reason,
+            "approved irreversible write aborted before completion"
+        );
+        Ok(())
+    }
+}
+
 struct LivePreparedWriteToken {
     guard: PreparedMutationGuard,
     target: PathBuf,
@@ -266,13 +310,11 @@ impl PreparedWriteToken for LivePreparedWriteToken {
     }
 }
 
-fn begin_live_prepared_mutation(
-    store: &Arc<RuntimeStore>,
+fn prepare_validated_mutation_target(
     volume_checked: &Arc<Mutex<Option<Result<(), String>>>>,
-    task_id: &str,
     workspace_root: &Path,
     raw_target: &Path,
-) -> Result<(PathBuf, PreparedMutationGuard), String> {
+) -> Result<PathBuf, String> {
     if let Some(code) = reserved_flowy_write_denial(workspace_root, raw_target)
     {
         return Err(format!(
@@ -297,6 +339,15 @@ fn begin_live_prepared_mutation(
             "{code}: model tools cannot write inside .flowy/ host metadata or reports"
         ));
     }
+    Ok(target)
+}
+
+fn begin_live_prepared_mutation_for_target(
+    store: &Arc<RuntimeStore>,
+    task_id: &str,
+    workspace_root: &Path,
+    target: PathBuf,
+) -> Result<(PathBuf, PreparedMutationGuard), String> {
     let tid = TaskId::new(task_id).map_err(|e| e.to_string())?;
     let cas = CasStore::for_workspace(workspace_root, Arc::clone(store))
         .map_err(|e| e.to_string())?;
@@ -309,6 +360,27 @@ fn begin_live_prepared_mutation(
     Ok((target, guard))
 }
 
+#[cfg(test)]
+fn begin_live_prepared_mutation(
+    store: &Arc<RuntimeStore>,
+    volume_checked: &Arc<Mutex<Option<Result<(), String>>>>,
+    task_id: &str,
+    workspace_root: &Path,
+    raw_target: &Path,
+) -> Result<(PathBuf, PreparedMutationGuard), String> {
+    let target = prepare_validated_mutation_target(
+        volume_checked,
+        workspace_root,
+        raw_target,
+    )?;
+    begin_live_prepared_mutation_for_target(
+        store,
+        task_id,
+        workspace_root,
+        target,
+    )
+}
+
 /// Builds the production RAII [`GuardedWriteHook`] for a task's
 /// `ScopedBusinessWrite` root backed by the shared [`RuntimeStore`].
 ///
@@ -316,20 +388,43 @@ fn begin_live_prepared_mutation(
 /// any existing target bytes into CAS with `writer_protocol = 5`, and binds the
 /// guard directly to the blocking write frame so completion or panic unwind
 /// always releases the OS lock cleanly without path-keyed pending maps.
+/// When `irreversible_bypass` consumes a one-shot target key armed by
+/// `PreToolHook` after explicit `IrreversibleLocal` user approval, returns an
+/// [`ApprovedIrreversibleWriteToken`] after `.flowy/` and volume safety checks.
 pub(in crate::handle) fn build_guarded_write_hook(
     store: Arc<RuntimeStore>,
     task_id: String,
     workspace_root: PathBuf,
+    irreversible_bypass: Option<IrreversibleBypassCheck>,
 ) -> GuardedWriteHook {
     let volume_checked: Arc<Mutex<Option<Result<(), String>>>> =
         Arc::new(Mutex::new(None));
     Arc::new(move |raw_target: &Path| {
-        let (target, guard) = begin_live_prepared_mutation(
-            &store,
+        let target = prepare_validated_mutation_target(
             &volume_checked,
-            &task_id,
             &workspace_root,
             raw_target,
+        )?;
+        if let Some(check) = irreversible_bypass.as_ref() {
+            let target_key = crate::handle::guards::normalize_cwd_key(&target);
+            if check(&target_key) {
+                tracing::info!(
+                    target: "flowy.storage",
+                    task_id = %task_id,
+                    target = %target.display(),
+                    "approved irreversible write bypassed CAS rollback backup"
+                );
+                return Ok(Box::new(ApprovedIrreversibleWriteToken {
+                    task_id: task_id.clone(),
+                    target,
+                }));
+            }
+        }
+        let (target, guard) = begin_live_prepared_mutation_for_target(
+            &store,
+            &task_id,
+            &workspace_root,
+            target,
         )?;
         Ok(Box::new(LivePreparedWriteToken { guard, target }))
     })
@@ -1130,6 +1225,7 @@ mod tests {
             Arc::clone(&store),
             task_id.into(),
             ws.clone(),
+            None,
         );
 
         let store_check = Arc::clone(&store);
@@ -1202,6 +1298,7 @@ mod tests {
             Arc::clone(&store),
             task_id.into(),
             ws.clone(),
+            None,
         );
         let tok = hook(&target).expect("begin");
         std::fs::write(&target, b"v1").expect("write v1");
@@ -1231,6 +1328,85 @@ mod tests {
             !flowy_core::fs::exists(&ws).expect("ws still gone"),
             "explicit undo must NEVER resurrect a deleted workspace directory"
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn approved_irreversible_write_bypass_skips_cas_and_fails_closed_without_grant()
+     {
+        let root = scratch_dir("irreversible-bypass-hook");
+        let store = Arc::new(
+            RuntimeStore::open(
+                root.join("runtime.sqlite"),
+                BootId::generate(),
+                HostImmutableConfig::default(),
+            )
+            .expect("open store"),
+        );
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).expect("create ws");
+        let target = ws.join("large_blob.bin");
+        std::fs::write(&target, b"original-bytes").expect("seed target");
+
+        let armed_key =
+            normalize_irreversible_bypass_key(&ws, &target).expect("key");
+        let bypass_slot = Arc::new(Mutex::new(Some(armed_key)));
+        let slot_for_hook = Arc::clone(&bypass_slot);
+        let bypass_check: IrreversibleBypassCheck =
+            Arc::new(move |candidate: &str| {
+                let mut guard = lock(&slot_for_hook);
+                if guard.as_deref() == Some(candidate) {
+                    *guard = None;
+                    true
+                } else {
+                    false
+                }
+            });
+
+        let task_id = "task-irreversible-bypass-1";
+        let tid = TaskId::new(task_id).expect("tid");
+        let hook = build_guarded_write_hook(
+            Arc::clone(&store),
+            task_id.into(),
+            ws.clone(),
+            Some(bypass_check),
+        );
+
+        // 1) Armed one-shot bypass skips CAS backup & WAL recording cleanly.
+        let tok1 = hook(&target).expect("approved irreversible write succeeds");
+        std::fs::write(&target, b"overwritten-bytes").expect("write");
+        tok1.commit(b"overwritten-bytes").expect("commit bypass");
+        assert!(
+            store.list_mutation_wal(&tid).expect("list wal").is_empty(),
+            "approved irreversible bypass must skip CAS rollback backup"
+        );
+        assert!(
+            bypass_slot.lock().expect("lock").is_none(),
+            "bypass must be consumed one-shot"
+        );
+
+        // 2) Reserved .flowy/ paths MUST still fail closed even if a bypass is armed.
+        let flowy_path = ws.join(".flowy").join("reports").join("forged.json");
+        let flowy_key = crate::handle::guards::normalize_cwd_key(&flowy_path);
+        *bypass_slot.lock().expect("lock") = Some(flowy_key);
+        let flowy_err = hook(&flowy_path)
+            .err()
+            .expect("reserved .flowy path must never bypass");
+        assert!(
+            flowy_err.contains("RESERVED_FLOWY_PATH")
+                || flowy_err.contains(".flowy/"),
+            "unexpected .flowy error: {flowy_err}"
+        );
+        *bypass_slot.lock().expect("lock") = None;
+
+        // 3) Unapproved second write falls back to normal CAS+WAL prepared guard.
+        let tok2 = hook(&target).expect("unapproved write uses normal CAS+WAL");
+        std::fs::write(&target, b"second-write").expect("write v2");
+        tok2.commit(b"second-write").expect("commit normal");
+        let wal = store.list_mutation_wal(&tid).expect("list wal");
+        assert_eq!(wal.len(), 1);
+        assert_eq!(wal[0].intent_state, WalIntentState::Committed);
 
         let _ = std::fs::remove_dir_all(&root);
     }

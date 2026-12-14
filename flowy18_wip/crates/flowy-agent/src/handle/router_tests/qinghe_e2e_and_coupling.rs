@@ -501,7 +501,8 @@ fn qinghe_e2e_approval_isolation_record_preservation_disambiguation_revision_gat
         PendingCard::ToolApproval {
             card_id, args_hash, ..
         } => (card_id.clone(), args_hash.clone()),
-        other @ PendingCard::Disambiguation { .. } => {
+        other @ (PendingCard::Disambiguation { .. }
+        | PendingCard::ScopeConfirm { .. }) => {
             panic!("expected ToolApproval card on quote worker, got {other:?}")
         }
     };

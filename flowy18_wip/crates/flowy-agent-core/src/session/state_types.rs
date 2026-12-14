@@ -102,6 +102,18 @@ pub struct DisambiguationOption {
     pub extension: String,
 }
 
+/// One workspace file target captured with zero locks held before presenting a
+/// [`PendingCard::ScopeConfirm`] approval card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeConfirmTargetRecord {
+    pub relative_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byte_size: Option<u64>,
+    pub exists_on_disk: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sha256: Option<String>,
+}
+
 /// Durable interactive card persisted on a session while [`TurnState::WaitingForUser`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -128,6 +140,22 @@ pub enum PendingCard {
         risk_reason: String,
         command_preview: String,
     },
+    ScopeConfirm {
+        card_id: String,
+        created_at_ms: u64,
+        ticket_id: String,
+        task_id: String,
+        tool_name: String,
+        root_dir: String,
+        summary: String,
+        reversibility: flowy_agent_store::ActionReversibility,
+        targets: Vec<ScopeConfirmTargetRecord>,
+        #[serde(default)]
+        is_frozen_inventory: bool,
+        args_hash: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        allowed_write_targets: Vec<String>,
+    },
 }
 
 impl PendingCard {
@@ -135,7 +163,17 @@ impl PendingCard {
     pub fn card_id(&self) -> &str {
         match self {
             Self::Disambiguation { card_id, .. }
-            | Self::ToolApproval { card_id, .. } => card_id,
+            | Self::ToolApproval { card_id, .. }
+            | Self::ScopeConfirm { card_id, .. } => card_id,
+        }
+    }
+
+    #[must_use]
+    pub const fn created_at_ms(&self) -> u64 {
+        match self {
+            Self::Disambiguation { created_at_ms, .. }
+            | Self::ToolApproval { created_at_ms, .. }
+            | Self::ScopeConfirm { created_at_ms, .. } => *created_at_ms,
         }
     }
 }
