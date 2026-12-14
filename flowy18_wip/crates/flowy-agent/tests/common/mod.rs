@@ -185,11 +185,33 @@ pub struct RecordedRequest {
     pub last_tool_result: Option<String>,
 }
 
+impl RecordedRequest {
+    pub fn turn_output_dir(&self) -> Option<&str> {
+        let source = self
+            .dynamic_context_tail
+            .as_deref()
+            .filter(|t| t.contains("current turn output directory: "))
+            .unwrap_or(self.system_prompt.as_str());
+        source
+            .split("current turn output directory: ")
+            .nth(1)
+            .and_then(|s| s.lines().next())
+            .and_then(|s| s.split(". Use write_file").next())
+            .map(|s| s.trim().trim_end_matches('.'))
+            .filter(|s| !s.is_empty())
+    }
+}
+
 fn is_dynamic_context_tail_message(text: &str) -> bool {
     let trimmed = text.trim_start();
     trimmed.starts_with("[ChildWorksReadOnlySnapshot]")
         || trimmed.starts_with("[ActiveTurnSubmissionContext]")
         || trimmed.starts_with("[WorkEventBatchAnnouncement]")
+        || trimmed.starts_with("[TurnOutputWorkspace]")
+        || trimmed.starts_with("[ProviderCapabilities]")
+        || trimmed.starts_with("[ConfirmedSingleFileTarget]")
+        || trimmed.starts_with("[DependencyContext]")
+        || trimmed.starts_with("[DeferredToolsAvailable]")
 }
 
 pub enum MockReply {

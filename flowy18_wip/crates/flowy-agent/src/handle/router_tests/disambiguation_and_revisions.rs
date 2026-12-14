@@ -1069,12 +1069,7 @@ fn round2_t05_dependency_before_claim_after_deliver_and_failure_gates() {
             }
 
             let worker_out = |filename: &str| {
-                let out_dir = req
-                    .system_prompt
-                    .split("current turn output directory: ")
-                    .nth(1)
-                    .and_then(|s| s.split(". Use write_file").next())
-                    .unwrap_or(".");
+                let out_dir = req.turn_output_dir().unwrap_or(".");
                 std::path::Path::new(out_dir)
                     .join(filename)
                     .display()
@@ -1151,11 +1146,14 @@ fn round2_t05_dependency_before_claim_after_deliver_and_failure_gates() {
             }
             if req.last_user.contains("t05-b-before-claim") {
                 b_before_claim_runs_c.fetch_add(1, Ordering::SeqCst);
-                let has_10m = req.system_prompt.contains("A修订-10月.md");
+                let has_10m = req
+                    .dynamic_context_tail
+                    .as_deref()
+                    .is_some_and(|t| t.contains("A修订-10月.md"));
                 assert!(
                     has_10m,
-                    "revise before claim MUST wait for A v2 and bind directly to 10月 deliverables! prompt={}",
-                    req.system_prompt
+                    "revise before claim MUST wait for A v2 and bind directly to 10月 deliverables! tail={:?}",
+                    req.dynamic_context_tail
                 );
                 if req.last_tool_result.is_none() {
                     return MockReply::ToolCalls(vec![(
@@ -1843,12 +1841,7 @@ fn s2_t2c_oversize_binary_missing_running_and_announcement_restrictions() {
         Arc::clone(&gate),
         Arc::new(move |req, g| {
             let worker_out = |filename: &str| {
-                let out_dir = req
-                    .system_prompt
-                    .split("current turn output directory: ")
-                    .nth(1)
-                    .and_then(|s| s.split(". Use write_file").next())
-                    .unwrap_or(".");
+                let out_dir = req.turn_output_dir().unwrap_or(".");
                 std::path::Path::new(out_dir)
                     .join(filename)
                     .display()
@@ -2225,12 +2218,7 @@ fn s2_t2c_counterexamples_cross_root_stale_revision_corrupt_trashed_never_guess(
         Arc::clone(&gate),
         Arc::new(move |req, _g| {
             let worker_out = |filename: &str| {
-                let out_dir = req
-                    .system_prompt
-                    .split("current turn output directory: ")
-                    .nth(1)
-                    .and_then(|s| s.split(". Use write_file").next())
-                    .unwrap_or(".");
+                let out_dir = req.turn_output_dir().unwrap_or(".");
                 std::path::Path::new(out_dir)
                     .join(filename)
                     .display()

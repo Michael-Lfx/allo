@@ -1023,10 +1023,7 @@ fn live_agent_handle_home_office_gate_resolves_write_file_against_cwd_not_output
             let parse_home_dirs =
                 || -> (std::path::PathBuf, std::path::PathBuf) {
                     let out_dir = req
-                        .system_prompt
-                        .split("current turn output directory: ")
-                        .nth(1)
-                        .and_then(|s| s.split(". Use write_file").next())
+                        .turn_output_dir()
                         .expect("Home worker prompt includes output directory");
                     let output_root = std::path::PathBuf::from(out_dir);
                     let home_ws = output_root

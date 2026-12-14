@@ -11,6 +11,7 @@ use rpi_ai::types::{
 };
 
 use super::message_codec::now_ms;
+use super::prompt_cache_fence::stable_cache_key;
 use super::turn_executor::run_turn;
 use super::turn_outcome::{assistant_error_detail, assistant_plain_text};
 use super::{ModelRoute, StructuredRequest, TurnRequest};
@@ -73,6 +74,8 @@ pub(super) async fn complete_text_with_stream_and_telemetry(
             prompt: prompt.to_owned(),
             route,
             signal,
+            cache_retention: Some(rpi_ai::provider::CacheRetention::None),
+            cache_key_namespace: Some("title"),
             ..TurnRequest::default()
         },
         instrumented,
@@ -212,7 +215,11 @@ pub async fn complete_structured_with_stream(
         }],
     };
     let options = rpi_ai::provider::SimpleStreamOptions {
-        session_id: request.session_id,
+        session_id: request
+            .session_id
+            .as_deref()
+            .map(|sid| stable_cache_key("verify", sid)),
+        cache_retention: rpi_ai::provider::CacheRetention::None,
         signal: request.signal.inner(),
         max_retries: Some(0),
         reasoning: Some(rpi_ai::types::ThinkingLevel::Off),

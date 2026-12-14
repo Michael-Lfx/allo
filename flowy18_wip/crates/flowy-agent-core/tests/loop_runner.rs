@@ -428,12 +428,18 @@ async fn final_turn_keeps_mutating_tools_available() {
         });
         consumer
     });
+    let scan_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let scan_hits_c = Arc::clone(&scan_hits);
     let make = |name: &'static str| {
+        let hits = (name == "scan").then(|| Arc::clone(&scan_hits_c));
         make_test_tool(flowy_agent_core::tools::ToolDefinition::new(
             name,
             "test tool",
             serde_json::json!({"type": "object"}),
-            |_args, _ctx| {
+            move |_args, _ctx| {
+                if let Some(h) = &hits {
+                    h.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
                 Box::pin(async {
                     flowy_agent_core::types::ToolExecutionResult::success_text(
                         "ok",
@@ -466,14 +472,23 @@ async fn final_turn_keeps_mutating_tools_available() {
     )
     .await
     .unwrap();
-    // `scan` vanishes from the last request, `write_step` stays callable.
-    assert_eq!(*last_tools.lock().unwrap(), vec!["write_step".to_owned()]);
+    // L0 tool definitions stay frozen to preserve KV cache; `scan` is blocked
+    // in `before_tool_call` on the final turn while `write_step` stays callable.
+    assert_eq!(
+        *last_tools.lock().unwrap(),
+        vec!["scan".to_owned(), "write_step".to_owned()]
+    );
+    assert_eq!(result.cache_telemetry.prefix_drift_count, 0);
+    assert_eq!(
+        scan_hits.load(std::sync::atomic::Ordering::SeqCst),
+        flowy_agent_core::loop_runner::MAX_TOOL_TURNS_PER_SUBMISSION - 1
+    );
     assert_eq!(
         calls.load(std::sync::atomic::Ordering::SeqCst),
         flowy_agent_core::loop_runner::MAX_TOOL_TURNS_PER_SUBMISSION
     );
-    // The model ignored the notice and kept calling a stripped tool: the cap
-    // contract is unchanged.
+    // The model ignored the notice and kept calling a blocked read-only tool:
+    // the cap contract is unchanged.
     assert_eq!(result.outcome, LoopOutcome::Failed);
 }
 

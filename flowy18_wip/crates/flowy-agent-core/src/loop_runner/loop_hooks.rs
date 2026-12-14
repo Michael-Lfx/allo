@@ -36,9 +36,11 @@ fn next_approval_card_id(now: u64) -> String {
 }
 
 pub(super) fn build_before_tool_call(
-    hook: PreToolHook,
+    hook: Option<PreToolHook>,
     cancel_for_hook: CancelToken,
     suspended_card: Arc<Mutex<Option<PendingCard>>>,
+    final_turn_active: Arc<AtomicBool>,
+    read_only_tools: Arc<HashSet<String>>,
 ) -> rpi_agent::hooks::BeforeToolCall {
     Arc::new(move |ctx, _signal| {
         if cancel_for_hook.is_cancelled() {
@@ -61,16 +63,34 @@ pub(super) fn build_before_tool_call(
         if already_suspended {
             return Box::pin(async {
                 Some(BeforeToolCallResult {
-                            block: true,
-                            reason: Some(
-                                "TOOL_APPROVAL_REQUIRED: turn suspended awaiting user confirmation"
-                                    .to_owned(),
-                            ),
-                            terminate: true,
-                            args: None,
-                        })
+                    block: true,
+                    reason: Some(
+                        "TOOL_APPROVAL_REQUIRED: turn suspended awaiting user confirmation"
+                            .to_owned(),
+                    ),
+                    terminate: true,
+                    args: None,
+                })
             });
         }
+        if final_turn_active.load(Ordering::SeqCst)
+            && read_only_tools.contains(&ctx.tool_call.name)
+        {
+            let blocked_name = ctx.tool_call.name.clone();
+            return Box::pin(async move {
+                Some(BeforeToolCallResult {
+                    block: true,
+                    reason: Some(format!(
+                        "FINAL_TURN_READONLY_BLOCKED: read-only tool `{blocked_name}` is disabled on the final turn; synthesize your final answer using evidence already collected."
+                    )),
+                    terminate: false,
+                    args: None,
+                })
+            });
+        }
+        let Some(hook) = hook.as_ref() else {
+            return Box::pin(async { None });
+        };
         let decision = hook(&ctx.tool_call.id, &ctx.tool_call.name, ctx.args);
         let result = match decision {
             PreToolDecision::Allow => None,
@@ -332,7 +352,7 @@ pub(super) fn build_prepare_next_turn(
     initial_tools: &[Arc<dyn AgentTool>],
     deferred_tools: Vec<Arc<dyn AgentTool>>,
     activated: Option<ActivatedToolSet>,
-    read_only_tools: HashSet<String>,
+    final_turn_active: Arc<AtomicBool>,
     active_tools_snapshot: Arc<Mutex<Vec<Arc<dyn AgentTool>>>>,
     final_at: usize,
     max_turns: usize,
@@ -341,43 +361,26 @@ pub(super) fn build_prepare_next_turn(
         initial_tools,
         deferred_tools,
         activated,
-        Arc::clone(&active_tools_snapshot),
+        active_tools_snapshot,
     );
-    let read_only_tools = Arc::new(read_only_tools);
     Arc::new(move |ctx| {
-        let final_turn = !read_only_tools.is_empty()
-            && precedes_final_tool_turn(
-                ctx.message,
-                ctx.new_messages,
-                final_at,
-                max_turns,
-            );
-        let base_context = final_turn.then(|| ctx.context.clone());
-        let read_only_tools = Arc::clone(&read_only_tools);
-        let active_tools_snapshot = Arc::clone(&active_tools_snapshot);
+        // Keep Breakpoint #1 `tools[]` byte-frozen on the final turn so L0 KV
+        // cache never drifts; read-only tools are physically denied in
+        // `before_tool_call` via `final_turn_active`.
+        if precedes_final_tool_turn(
+            ctx.message,
+            ctx.new_messages,
+            final_at,
+            max_turns,
+        ) {
+            final_turn_active.store(true, Ordering::SeqCst);
+        }
         let deferred_update = deferred.as_ref().map(|hook| hook(ctx));
         Box::pin(async move {
-            let mut update = match deferred_update {
+            match deferred_update {
                 Some(pending) => pending.await,
                 None => None,
-            };
-            if let Some(base) = base_context {
-                let mut next = update
-                    .as_mut()
-                    .and_then(|u| u.context.take())
-                    .unwrap_or(base);
-                next.tools.retain(|tool| {
-                    !read_only_tools.contains(&tool.schema().name)
-                });
-                PromptCacheFence::canonicalize_tool_order(&mut next.tools);
-                active_tools_snapshot
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone_from(&next.tools);
-                update.get_or_insert_with(Default::default).context =
-                    Some(next);
             }
-            update
         })
     })
 }

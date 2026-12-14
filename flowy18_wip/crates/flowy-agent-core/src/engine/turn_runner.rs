@@ -662,7 +662,7 @@ impl Engine {
             });
         let request = TurnRequest {
             session_id: Some(session_id.to_owned()),
-            system: prepared_tools.system,
+            system: config.system,
             history,
             prompt: prompt.to_owned(),
             prompt_images,
@@ -675,7 +675,7 @@ impl Engine {
             pre_tool_hook: config.pre_tool_hook,
             on_vision_downgrade: Some(on_vision_downgrade),
             committed_wal_seq: config.committed_wal_seq,
-            dynamic_context_tail: config.dynamic_context_tail,
+            dynamic_context_tail: prepared_tools.dynamic_context_tail,
             ..TurnRequest::default()
         };
         let stream_tracker = Arc::new(Mutex::new(TurnStreamTracker::default()));
@@ -1242,7 +1242,7 @@ struct PreparedTurnTools {
     deferred_tools: Vec<Arc<dyn rpi_agent::AgentTool>>,
     activated_tools: Option<ActivatedToolSet>,
     read_only_tools: HashSet<String>,
-    system: String,
+    dynamic_context_tail: Option<String>,
 }
 
 fn prepare_turn_tools(
@@ -1285,7 +1285,7 @@ fn prepare_turn_tools(
             deferred_tools: Vec::new(),
             activated_tools: None,
             read_only_tools: config.registry.read_only_tool_names(),
-            system: config.system.clone(),
+            dynamic_context_tail: config.dynamic_context_tail.clone(),
         };
     }
 
@@ -1320,14 +1320,22 @@ fn prepare_turn_tools(
         }
     }
 
-    let mut system = config.system.clone();
-    if let Some(catalog) = format_deferred_tool_catalog(&turn_registry)
-        && !system.contains("[DeferredToolsAvailable]")
-    {
-        if !system.trim().is_empty() {
-            system.push_str("\n\n");
+    let mut dynamic_context_tail = config.dynamic_context_tail.clone();
+    if let Some(catalog) = format_deferred_tool_catalog(&turn_registry) {
+        let already_present =
+            config.system.contains("[DeferredToolsAvailable]")
+                || dynamic_context_tail
+                    .as_deref()
+                    .is_some_and(|t| t.contains("[DeferredToolsAvailable]"));
+        if !already_present {
+            match &mut dynamic_context_tail {
+                Some(tail) if !tail.trim().is_empty() => {
+                    tail.push_str("\n\n");
+                    tail.push_str(&catalog);
+                }
+                _ => dynamic_context_tail = Some(catalog),
+            }
         }
-        system.push_str(&catalog);
     }
 
     PreparedTurnTools {
@@ -1335,7 +1343,7 @@ fn prepare_turn_tools(
         deferred_tools,
         activated_tools: Some(activated),
         read_only_tools: turn_registry.read_only_tool_names(),
-        system,
+        dynamic_context_tail,
     }
 }
 

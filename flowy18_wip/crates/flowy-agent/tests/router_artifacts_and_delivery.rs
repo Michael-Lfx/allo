@@ -381,12 +381,7 @@ fn s2_t0_repro_news_brief_followups_scratch_and_tool_failures() {
         Arc::clone(&gate),
         Arc::new(move |req, _g| {
             let worker_out = |filename: &str| {
-                let out_dir = req
-                    .system_prompt
-                    .split("current turn output directory: ")
-                    .nth(1)
-                    .and_then(|s| s.split(". Use write_file").next())
-                    .unwrap_or(".");
+                let out_dir = req.turn_output_dir().unwrap_or(".");
                 std::path::Path::new(out_dir)
                     .join(filename)
                     .display()
@@ -663,12 +658,7 @@ fn s2_t2a_turn_cap_persists_failure_blocks_reclaim_preserves_prior_artifacts_and
         Arc::clone(&gate),
         Arc::new(move |req, _g| {
             let worker_out = |filename: &str| {
-                let out_dir = req
-                    .system_prompt
-                    .split("current turn output directory: ")
-                    .nth(1)
-                    .and_then(|s| s.split(". Use write_file").next())
-                    .unwrap_or(".");
+                let out_dir = req.turn_output_dir().unwrap_or(".");
                 std::path::Path::new(out_dir)
                     .join(filename)
                     .display()
@@ -988,12 +978,7 @@ fn s2_t2b_state_1_scratch_only_and_pretool_prose_never_claim_delivered_and_skip_
         Arc::clone(&gate),
         Arc::new(move |req, _g| {
             let worker_out = |filename: &str| {
-                let out_dir = req
-                    .system_prompt
-                    .split("current turn output directory: ")
-                    .nth(1)
-                    .and_then(|s| s.split(". Use write_file").next())
-                    .unwrap_or(".");
+                let out_dir = req.turn_output_dir().unwrap_or(".");
                 std::path::Path::new(out_dir)
                     .join(filename)
                     .display()
@@ -1122,12 +1107,7 @@ fn s2_t2b_state_2_compliant_markdown_binds_from_router_promise_and_delivers_once
         Arc::clone(&gate),
         Arc::new(move |req, _g| {
             let worker_out = |filename: &str| {
-                let out_dir = req
-                    .system_prompt
-                    .split("current turn output directory: ")
-                    .nth(1)
-                    .and_then(|s| s.split(". Use write_file").next())
-                    .unwrap_or(".");
+                let out_dir = req.turn_output_dir().unwrap_or(".");
                 std::path::Path::new(out_dir)
                     .join(filename)
                     .display()
@@ -1262,12 +1242,7 @@ fn s2_t2b_state_3_missing_corrupt_artifact_and_unmatched_file_partial_library()
         Arc::clone(&gate),
         Arc::new(move |req, _g| {
             let worker_out = |filename: &str| {
-                let out_dir = req
-                    .system_prompt
-                    .split("current turn output directory: ")
-                    .nth(1)
-                    .and_then(|s| s.split(". Use write_file").next())
-                    .unwrap_or(".");
+                let out_dir = req.turn_output_dir().unwrap_or(".");
                 std::path::Path::new(out_dir)
                     .join(filename)
                     .display()
@@ -1536,12 +1511,7 @@ fn s2_t2b_state_5_stale_report_rejected_wrong_tool_batch_discarded_and_long_summ
         Arc::clone(&gate),
         Arc::new(move |req, _g| {
             let worker_out = |filename: &str| {
-                let out_dir = req
-                    .system_prompt
-                    .split("current turn output directory: ")
-                    .nth(1)
-                    .and_then(|s| s.split(". Use write_file").next())
-                    .unwrap_or(".");
+                let out_dir = req.turn_output_dir().unwrap_or(".");
                 std::path::Path::new(out_dir)
                     .join(filename)
                     .display()
@@ -1807,12 +1777,7 @@ fn s2_t2c_verbatim_markdown_read_dedup_links_newlines_and_reopen_no_rerun() {
         Arc::clone(&gate),
         Arc::new(move |req, _g| {
             let worker_out = |filename: &str| {
-                let out_dir = req
-                    .system_prompt
-                    .split("current turn output directory: ")
-                    .nth(1)
-                    .and_then(|s| s.split(". Use write_file").next())
-                    .unwrap_or(".");
+                let out_dir = req.turn_output_dir().unwrap_or(".");
                 std::path::Path::new(out_dir)
                     .join(filename)
                     .display()

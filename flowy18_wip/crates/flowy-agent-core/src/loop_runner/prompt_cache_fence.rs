@@ -20,6 +20,30 @@ pub const STABLE_TRUNCATION_SUFFIX: &str =
 /// Byte-stable omitted placeholder text for compacted/redacted historical turns.
 pub const STABLE_OMITTED_MARKER: &str = "[omitted by host context guard]";
 
+/// Builds a deterministic, namespace-isolated prompt-cache affinity key (`<= 48` ASCII bytes).
+///
+/// Format: `h:<namespace>:<32-hex-sha256>`. Keeps main turns, title generation,
+/// L3 semantic verification, and history compaction on disjoint KV-cache slots
+/// while leaving raw `route.session_id` intact for `X-Flowy-Session-Id` billing.
+#[must_use]
+pub fn stable_cache_key(namespace: &str, raw_id: &str) -> String {
+    let ns_clean: String = namespace
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(12)
+        .collect();
+    let ns = if ns_clean.is_empty() {
+        "default"
+    } else {
+        ns_clean.as_str()
+    };
+    let payload = format!("{ns}:{raw_id}");
+    let digest = sha256_hex(payload.as_bytes());
+    let short = &digest[..32.min(digest.len())];
+    format!("h:{ns}:{short}")
+}
+
 /// Explicit-version core skill pinned into the L0 static prefix before Breakpoint #1.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CoreSkillRef {

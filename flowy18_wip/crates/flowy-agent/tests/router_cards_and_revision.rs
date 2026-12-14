@@ -1134,7 +1134,11 @@ fn batch2_same_name_files_readonly_recon_card_zero_writes_duplicate_submit_and_s
             }
 
             // Scoped single-file ReadWrite Worker
-            if req.system_prompt.contains("[ConfirmedSingleFileTarget]") {
+            if req
+                .dynamic_context_tail
+                .as_deref()
+                .is_some_and(|t| t.contains("[ConfirmedSingleFileTarget]"))
+            {
                 saw_locked_prompt_c.store(true, Ordering::SeqCst);
             }
             if req.tool_names.iter().any(|t| {
@@ -1536,12 +1540,7 @@ fn round2_t01_f3_dependency_revision_races_and_pre_publish_stale_artifact_gate()
             }
 
             let worker_out = |filename: &str| {
-                let out_dir = req
-                    .system_prompt
-                    .split("current turn output directory: ")
-                    .nth(1)
-                    .and_then(|s| s.split(". Use write_file").next())
-                    .unwrap_or(".");
+                let out_dir = req.turn_output_dir().unwrap_or(".");
                 std::path::Path::new(out_dir)
                     .join(filename)
                     .display()
@@ -1609,7 +1608,10 @@ fn round2_t01_f3_dependency_revision_races_and_pre_publish_stale_artifact_gate()
             // Attempt 2 (re-bound to A v2) stages & commits `B导出-10月.pdf`.
             if req.last_user.contains("dep-b-export-current") {
                 let uses_10m = req.last_user.contains("10月")
-                    || req.system_prompt.contains("10月")
+                    || req
+                        .dynamic_context_tail
+                        .as_deref()
+                        .is_some_and(|t| t.contains("10月"))
                     || b_stage_attempts_c.load(Ordering::SeqCst) >= 1;
                 if req.last_tool_result.is_none() {
                     return MockReply::ToolCalls(vec![(
@@ -2025,12 +2027,7 @@ fn round2_t06_revision_state_and_midstream_projection_consistency() {
             }
 
             let worker_out = |filename: &str| {
-                let out_dir = req
-                    .system_prompt
-                    .split("current turn output directory: ")
-                    .nth(1)
-                    .and_then(|s| s.split(". Use write_file").next())
-                    .unwrap_or(".");
+                let out_dir = req.turn_output_dir().unwrap_or(".");
                 std::path::Path::new(out_dir)
                     .join(filename)
                     .display()
