@@ -283,14 +283,54 @@ fn maybe_post_posthog(event: &OutboxEvent) {
         "properties": event.properties,
         "timestamp": event.ts_unix_ms,
     });
-    let Ok(client) = flowy_net::configure(
+    let client = match flowy_net::configure(
         reqwest::blocking::Client::builder()
             .timeout(std::time::Duration::from_secs(5)),
     )
-    .build() else {
-        return;
+    .build()
+    {
+        Ok(client) => client,
+        Err(error) => {
+            tracing::warn!(
+                target: "flowy.telemetry",
+                error = %error,
+                "failed to build telemetry HTTP client"
+            );
+            return;
+        }
     };
-    let _ = client.post(url).json(&body).send();
+    let safe_url = flowy_net::sanitize_url_for_log(&url);
+    match client.post(&url).json(&body).send() {
+        Ok(response) if response.status().is_success() => {
+            tracing::debug!(
+                target: "flowy.telemetry",
+                url = %safe_url,
+                event = %event.name,
+                status = response.status().as_u16(),
+                "telemetry event uploaded"
+            );
+        }
+        Ok(response) => {
+            tracing::warn!(
+                target: "flowy.telemetry",
+                url = %safe_url,
+                event = %event.name,
+                status = response.status().as_u16(),
+                "telemetry event upload returned non-2xx"
+            );
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "flowy.telemetry",
+                url = %safe_url,
+                event = %event.name,
+                is_timeout = error.is_timeout(),
+                is_connect = error.is_connect(),
+                error = %error,
+                "telemetry event upload failed"
+            );
+        }
+    }
 }
 
 fn new_id() -> String {

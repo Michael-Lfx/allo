@@ -194,14 +194,60 @@ impl SafeHttpClient {
         options: &FetchOptions,
         cancel: &CancellationToken,
     ) -> Result<HopOutcome, SafeHttpError> {
-        self.precheck_url(url)?;
-        if cancel.is_cancelled() {
-            return Err(SafeHttpError::Cancelled);
+        let started = std::time::Instant::now();
+        let safe_url = crate::sanitize_url_for_log(url.as_str());
+        let outcome = match self.precheck_url(url) {
+            Ok(()) if cancel.is_cancelled() => Err(SafeHttpError::Cancelled),
+            Ok(()) => {
+                let work = self.fetch_checked(url, options, cancel);
+                tokio::time::timeout(options.timeout, work)
+                    .await
+                    .unwrap_or(Err(SafeHttpError::Timeout))
+            }
+            Err(error) => Err(error),
+        };
+        let duration_ms =
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match &outcome {
+            Ok(HopOutcome::Response(resp)) => {
+                tracing::debug!(
+                    target: "flowy.net",
+                    url = %safe_url,
+                    status = resp.status,
+                    bytes = resp.body.len(),
+                    duration_ms,
+                    "safe_http fetch completed"
+                );
+            }
+            Ok(HopOutcome::Redirect { status, location }) => {
+                tracing::debug!(
+                    target: "flowy.net",
+                    url = %safe_url,
+                    status = *status,
+                    location = %crate::sanitize_url_for_log(location.as_str()),
+                    duration_ms,
+                    "safe_http redirect"
+                );
+            }
+            Err(SafeHttpError::Cancelled) => {
+                tracing::debug!(
+                    target: "flowy.net",
+                    url = %safe_url,
+                    duration_ms,
+                    "safe_http fetch cancelled"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "flowy.net",
+                    url = %safe_url,
+                    duration_ms,
+                    error = ?error,
+                    "safe_http fetch failed"
+                );
+            }
         }
-        let work = self.fetch_checked(url, options, cancel);
-        tokio::time::timeout(options.timeout, work)
-            .await
-            .unwrap_or(Err(SafeHttpError::Timeout))
+        outcome
     }
 
     async fn fetch_checked(

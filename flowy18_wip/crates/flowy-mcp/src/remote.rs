@@ -292,20 +292,57 @@ impl RemoteMcpClient {
         deadline: Instant,
         cancel: &CancelToken,
     ) -> Result<Value, RemoteError> {
-        if cancel.is_cancelled() {
-            return Err(RemoteError::Cancelled);
+        let started = Instant::now();
+        let safe_url = flowy_net::sanitize_url_for_log(&self.url);
+        let outcome = if cancel.is_cancelled() {
+            Err(RemoteError::Cancelled)
+        } else {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                Err(RemoteError::Timeout)
+            } else {
+                tokio::select! {
+                    () = cancel.cancelled() => Err(RemoteError::Cancelled),
+                    outcome = tokio::time::timeout(
+                        remaining,
+                        self.request_with_rebuild(method, params),
+                    ) => outcome.unwrap_or(Err(RemoteError::Timeout)),
+                }
+            }
+        };
+        let duration_ms =
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match &outcome {
+            Ok(_) => {
+                tracing::debug!(
+                    target: "flowy.mcp",
+                    method,
+                    url = %safe_url,
+                    duration_ms,
+                    "remote MCP request completed"
+                );
+            }
+            Err(RemoteError::Cancelled) => {
+                tracing::debug!(
+                    target: "flowy.mcp",
+                    method,
+                    url = %safe_url,
+                    duration_ms,
+                    "remote MCP request cancelled"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "flowy.mcp",
+                    method,
+                    url = %safe_url,
+                    duration_ms,
+                    error = %error,
+                    "remote MCP request failed"
+                );
+            }
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(RemoteError::Timeout);
-        }
-        tokio::select! {
-            () = cancel.cancelled() => Err(RemoteError::Cancelled),
-            outcome = tokio::time::timeout(
-                remaining,
-                self.request_with_rebuild(method, params),
-            ) => outcome.unwrap_or(Err(RemoteError::Timeout)),
-        }
+        outcome
     }
 
     /// One attempt, plus exactly one retry after the server drops our session.
@@ -316,6 +353,12 @@ impl RemoteMcpClient {
     ) -> Result<Value, RemoteError> {
         match self.request_once(method, params).await {
             Err(RemoteError::SessionExpired) => {
+                tracing::info!(
+                    target: "flowy.mcp",
+                    method,
+                    url = %flowy_net::sanitize_url_for_log(&self.url),
+                    "remote MCP session expired; rebuilding session and retrying once"
+                );
                 *self.session.lock().await = SessionState::default();
                 match self.request_once(method, params).await {
                     Err(RemoteError::SessionExpired) => {
@@ -418,8 +461,24 @@ impl RemoteMcpClient {
         if let Some(id) = &session.session_id {
             request = request.header(HEADER_SESSION_ID, id);
         }
-        let mut response =
-            request.send().await.map_err(|error| classify(&error))?;
+        let started = Instant::now();
+        let mut response = match request.send().await {
+            Ok(response) => response,
+            Err(error) => {
+                let duration_ms = u64::try_from(started.elapsed().as_millis())
+                    .unwrap_or(u64::MAX);
+                tracing::warn!(
+                    target: "flowy.mcp",
+                    url = %flowy_net::sanitize_url_for_log(&self.url),
+                    duration_ms,
+                    is_timeout = error.is_timeout(),
+                    is_connect = error.is_connect(),
+                    error = %error,
+                    "remote MCP HTTP transport error"
+                );
+                return Err(classify(&error));
+            }
+        };
         let status = response.status();
         // Stateless endpoints hand out a fresh, unused session id on every
         // reply (Parallel does); only the legacy profile keeps it.

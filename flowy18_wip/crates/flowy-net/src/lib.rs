@@ -37,6 +37,32 @@ pub fn async_client() -> Result<reqwest::Client, reqwest::Error> {
     configure_async(reqwest::Client::builder()).build()
 }
 
+/// Sanitize a URL for structured logging by stripping credentials, query
+/// strings, and fragments (`scheme://host[:port]/path`).
+#[must_use]
+pub fn sanitize_url_for_log(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(mut parsed) = url::Url::parse(trimmed) {
+        let _ = parsed.set_username("");
+        let _ = parsed.set_password(None);
+        parsed.set_query(None);
+        parsed.set_fragment(None);
+        return parsed.to_string();
+    }
+    let without_query = trimmed.split(['?', '#']).next().unwrap_or("");
+    if let Some((scheme, rest)) = without_query.split_once("://") {
+        let (authority, path) = rest
+            .split_once('/')
+            .map_or((rest, ""), |(auth, tail)| (auth, tail));
+        let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        if path.is_empty() {
+            return format!("{scheme}://{host}");
+        }
+        return format!("{scheme}://{host}/{path}");
+    }
+    without_query.to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +99,20 @@ mod tests {
     #[test]
     fn async_client_builds() {
         assert!(async_client().is_ok());
+    }
+
+    #[test]
+    fn sanitize_url_for_log_strips_credentials_query_and_fragment() {
+        assert_eq!(
+            sanitize_url_for_log(
+                "https://user:secret@api.example.com:8443/v1/chat?api_key=123#frag"
+            ),
+            "https://api.example.com:8443/v1/chat"
+        );
+        assert_eq!(
+            sanitize_url_for_log("http://127.0.0.1:7890"),
+            "http://127.0.0.1:7890/"
+        );
     }
 
     // These two bypass proxies on purpose: the fixture is on 127.0.0.1 and a

@@ -2,7 +2,7 @@ use crate::MAX_PACKAGE_BYTES;
 use reqwest::blocking::Client;
 use serde_json::Value;
 use std::io::Read;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -98,12 +98,64 @@ impl NetTransport {
 
 impl CatalogTransport for NetTransport {
     fn get_text(&self, url: &str) -> Result<HttpText, TransportError> {
-        let response = self
-            .client
-            .get(url)
-            .send()
-            .map_err(|error| TransportError::Request(error.to_string()))?;
-        Self::text_response(response)
+        let started = Instant::now();
+        let safe_url = flowy_net::sanitize_url_for_log(url);
+        let response = match self.client.get(url).send() {
+            Ok(response) => response,
+            Err(error) => {
+                let duration_ms = u64::try_from(started.elapsed().as_millis())
+                    .unwrap_or(u64::MAX);
+                tracing::warn!(
+                    target: "flowy.skills",
+                    method = "GET",
+                    url = %safe_url,
+                    duration_ms,
+                    is_timeout = error.is_timeout(),
+                    is_connect = error.is_connect(),
+                    error = %error,
+                    "skills catalog request failed"
+                );
+                return Err(TransportError::Request(error.to_string()));
+            }
+        };
+        let result = Self::text_response(response);
+        let duration_ms =
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match &result {
+            Ok(text) if (200..300).contains(&text.status) => {
+                tracing::debug!(
+                    target: "flowy.skills",
+                    method = "GET",
+                    url = %safe_url,
+                    status = text.status,
+                    bytes = text.body.len(),
+                    duration_ms,
+                    "skills catalog request completed"
+                );
+            }
+            Ok(text) => {
+                tracing::warn!(
+                    target: "flowy.skills",
+                    method = "GET",
+                    url = %safe_url,
+                    status = text.status,
+                    retry_after_secs = text.retry_after_secs,
+                    duration_ms,
+                    "skills catalog request returned non-2xx"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "flowy.skills",
+                    method = "GET",
+                    url = %safe_url,
+                    duration_ms,
+                    error = %error,
+                    "skills catalog response decode failed"
+                );
+            }
+        }
+        result
     }
 
     fn post_json(
@@ -111,23 +163,89 @@ impl CatalogTransport for NetTransport {
         url: &str,
         body: &Value,
     ) -> Result<HttpText, TransportError> {
-        let response = self
-            .client
-            .post(url)
-            .json(body)
-            .send()
-            .map_err(|error| TransportError::Request(error.to_string()))?;
-        Self::text_response(response)
+        let started = Instant::now();
+        let safe_url = flowy_net::sanitize_url_for_log(url);
+        let response = match self.client.post(url).json(body).send() {
+            Ok(response) => response,
+            Err(error) => {
+                let duration_ms = u64::try_from(started.elapsed().as_millis())
+                    .unwrap_or(u64::MAX);
+                tracing::warn!(
+                    target: "flowy.skills",
+                    method = "POST",
+                    url = %safe_url,
+                    duration_ms,
+                    is_timeout = error.is_timeout(),
+                    is_connect = error.is_connect(),
+                    error = %error,
+                    "skills catalog request failed"
+                );
+                return Err(TransportError::Request(error.to_string()));
+            }
+        };
+        let result = Self::text_response(response);
+        let duration_ms =
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match &result {
+            Ok(text) if (200..300).contains(&text.status) => {
+                tracing::debug!(
+                    target: "flowy.skills",
+                    method = "POST",
+                    url = %safe_url,
+                    status = text.status,
+                    bytes = text.body.len(),
+                    duration_ms,
+                    "skills catalog request completed"
+                );
+            }
+            Ok(text) => {
+                tracing::warn!(
+                    target: "flowy.skills",
+                    method = "POST",
+                    url = %safe_url,
+                    status = text.status,
+                    retry_after_secs = text.retry_after_secs,
+                    duration_ms,
+                    "skills catalog request returned non-2xx"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "flowy.skills",
+                    method = "POST",
+                    url = %safe_url,
+                    duration_ms,
+                    error = %error,
+                    "skills catalog response decode failed"
+                );
+            }
+        }
+        result
     }
 }
 
 impl InstallTransport for NetTransport {
     fn get_bytes(&self, url: &str) -> Result<HttpBytes, TransportError> {
-        let response = self
-            .client
-            .get(url)
-            .send()
-            .map_err(|error| TransportError::Request(error.to_string()))?;
+        let started = Instant::now();
+        let safe_url = flowy_net::sanitize_url_for_log(url);
+        let response = match self.client.get(url).send() {
+            Ok(response) => response,
+            Err(error) => {
+                let duration_ms = u64::try_from(started.elapsed().as_millis())
+                    .unwrap_or(u64::MAX);
+                tracing::warn!(
+                    target: "flowy.skills",
+                    method = "GET",
+                    url = %safe_url,
+                    duration_ms,
+                    is_timeout = error.is_timeout(),
+                    is_connect = error.is_connect(),
+                    error = %error,
+                    "skills package download failed"
+                );
+                return Err(TransportError::Request(error.to_string()));
+            }
+        };
         let status = response.status().as_u16();
         let content_type = response
             .headers()
@@ -144,12 +262,55 @@ impl InstallTransport for NetTransport {
             .content_length()
             .is_some_and(|length| length > MAX_PACKAGE_BYTES)
         {
+            tracing::warn!(
+                target: "flowy.skills",
+                url = %safe_url,
+                status,
+                limit = MAX_PACKAGE_BYTES,
+                "skills package exceeds size limit"
+            );
             return Err(TransportError::BodyTooLarge {
                 limit: MAX_PACKAGE_BYTES,
             });
         }
         let mut response = response;
-        let body = read_limited(&mut response, MAX_PACKAGE_BYTES)?;
+        let body = match read_limited(&mut response, MAX_PACKAGE_BYTES) {
+            Ok(body) => body,
+            Err(error) => {
+                let duration_ms = u64::try_from(started.elapsed().as_millis())
+                    .unwrap_or(u64::MAX);
+                tracing::warn!(
+                    target: "flowy.skills",
+                    url = %safe_url,
+                    status,
+                    duration_ms,
+                    error = %error,
+                    "skills package body read failed"
+                );
+                return Err(error);
+            }
+        };
+        let duration_ms =
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if (200..300).contains(&status) {
+            tracing::info!(
+                target: "flowy.skills",
+                url = %safe_url,
+                status,
+                bytes = body.len(),
+                duration_ms,
+                "skills package downloaded"
+            );
+        } else {
+            tracing::warn!(
+                target: "flowy.skills",
+                url = %safe_url,
+                status,
+                retry_after_secs,
+                duration_ms,
+                "skills package download returned non-2xx"
+            );
+        }
         Ok(HttpBytes {
             status,
             content_type,

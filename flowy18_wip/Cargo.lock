@@ -2425,6 +2425,7 @@ dependencies = [
  "base64 0.22.1",
  "flowy-agent-store",
  "flowy-core",
+ "flowy-net",
  "futures",
  "image",
  "regex",
@@ -2495,6 +2496,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -2616,6 +2618,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2627,6 +2630,7 @@ dependencies = [
  "reqwest",
  "tokio",
  "tokio-util",
+ "tracing",
  "url",
  "windows-registry 0.6.1",
 ]
@@ -2662,6 +2666,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -2691,6 +2696,7 @@ dependencies = [
  "sha2 0.10.9",
  "tar",
  "thiserror 2.0.21",
+ "tracing",
  "zip 2.6.1",
 ]
 

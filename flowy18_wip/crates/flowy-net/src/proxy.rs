@@ -74,9 +74,19 @@ pub fn apply_proxy_async(
 /// env vars (reqwest reads those itself) or the OS has no proxy configured.
 fn system_proxies() -> Vec<reqwest::Proxy> {
     if process_has_proxy_env() {
+        tracing::debug!(
+            target: "flowy.net",
+            proxy_source = "env",
+            "using process environment proxy configuration"
+        );
         return Vec::new();
     }
     let Some(config) = system_proxy_config() else {
+        tracing::debug!(
+            target: "flowy.net",
+            proxy_source = "direct",
+            "no OS proxy configured"
+        );
         return Vec::new();
     };
     let no_proxy = effective_no_proxy(&config);
@@ -84,6 +94,14 @@ fn system_proxies() -> Vec<reqwest::Proxy> {
     if let Some(proxy_url) = config.all_proxy.as_deref()
         && let Ok(proxy) = reqwest::Proxy::all(proxy_url)
     {
+        tracing::debug!(
+            target: "flowy.net",
+            proxy_source = "os",
+            kind = "all",
+            proxy = %crate::sanitize_url_for_log(proxy_url),
+            has_no_proxy = no_proxy.is_some(),
+            "applying OS proxy"
+        );
         return vec![proxy.no_proxy(no_proxy)];
     }
     let mut proxies = Vec::new();
@@ -97,6 +115,15 @@ fn system_proxies() -> Vec<reqwest::Proxy> {
     {
         proxies.push(proxy.no_proxy(no_proxy));
     }
+    tracing::debug!(
+        target: "flowy.net",
+        proxy_source = "os",
+        proxy_count = proxies.len(),
+        has_http = config.http_proxy.is_some(),
+        has_https = config.https_proxy.is_some(),
+        has_no_proxy = config.no_proxy.is_some(),
+        "applying OS proxy"
+    );
     proxies
 }
 
@@ -206,6 +233,11 @@ fn command_stdout_with_timeout(
             return Some(String::from_utf8_lossy(&stdout).into_owned());
         }
         if started_at.elapsed() >= timeout {
+            tracing::warn!(
+                target: "flowy.net",
+                timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+                "macOS scutil --proxy timed out; falling back to direct connection"
+            );
             let _ = child.kill();
             let _ = child.wait();
             return None;

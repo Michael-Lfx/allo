@@ -236,8 +236,10 @@ impl AuthClient {
         bearer: Option<&str>,
         body: &impl Serialize,
     ) -> Result<FlowyEnvelope, AuthError> {
+        let started = std::time::Instant::now();
         let client = http_client()?;
         let url = self.url(path);
+        let safe_url = flowy_net::sanitize_url_for_log(&url);
         let mut request = client
             .post(&url)
             .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
@@ -249,8 +251,56 @@ impl AuthClient {
                 .header("Authorization", format!("Bearer {token}"))
                 .header("token", token);
         }
-        let response = request.send().map_err(|_| AuthError::Transport)?;
-        parse_response(response, bearer.is_none())
+        let response = match request.send() {
+            Ok(response) => response,
+            Err(error) => {
+                let duration_ms = u64::try_from(started.elapsed().as_millis())
+                    .unwrap_or(u64::MAX);
+                tracing::warn!(
+                    target: "flowy.auth",
+                    method = "POST",
+                    url = %safe_url,
+                    has_bearer = bearer.is_some(),
+                    duration_ms,
+                    is_timeout = error.is_timeout(),
+                    is_connect = error.is_connect(),
+                    error = %error,
+                    "auth HTTP request failed"
+                );
+                return Err(AuthError::Transport);
+            }
+        };
+        let status = response.status().as_u16();
+        let outcome = parse_response(response, bearer.is_none());
+        let duration_ms =
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match &outcome {
+            Ok(env) => {
+                tracing::debug!(
+                    target: "flowy.auth",
+                    method = "POST",
+                    url = %safe_url,
+                    has_bearer = bearer.is_some(),
+                    status,
+                    code = env.code,
+                    duration_ms,
+                    "auth HTTP request completed"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "flowy.auth",
+                    method = "POST",
+                    url = %safe_url,
+                    has_bearer = bearer.is_some(),
+                    status,
+                    duration_ms,
+                    error = %error,
+                    "auth HTTP request rejected"
+                );
+            }
+        }
+        outcome
     }
 
     pub(crate) fn get(
@@ -258,8 +308,10 @@ impl AuthClient {
         path: &str,
         bearer: Option<&str>,
     ) -> Result<FlowyEnvelope, AuthError> {
+        let started = std::time::Instant::now();
         let client = http_client()?;
         let url = self.url(path);
+        let safe_url = flowy_net::sanitize_url_for_log(&url);
         let mut request = client
             .get(&url)
             .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
@@ -269,8 +321,56 @@ impl AuthClient {
                 .header("Authorization", format!("Bearer {token}"))
                 .header("token", token);
         }
-        let response = request.send().map_err(|_| AuthError::Transport)?;
-        parse_response(response, bearer.is_none())
+        let response = match request.send() {
+            Ok(response) => response,
+            Err(error) => {
+                let duration_ms = u64::try_from(started.elapsed().as_millis())
+                    .unwrap_or(u64::MAX);
+                tracing::warn!(
+                    target: "flowy.auth",
+                    method = "GET",
+                    url = %safe_url,
+                    has_bearer = bearer.is_some(),
+                    duration_ms,
+                    is_timeout = error.is_timeout(),
+                    is_connect = error.is_connect(),
+                    error = %error,
+                    "auth HTTP request failed"
+                );
+                return Err(AuthError::Transport);
+            }
+        };
+        let status = response.status().as_u16();
+        let outcome = parse_response(response, bearer.is_none());
+        let duration_ms =
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match &outcome {
+            Ok(env) => {
+                tracing::debug!(
+                    target: "flowy.auth",
+                    method = "GET",
+                    url = %safe_url,
+                    has_bearer = bearer.is_some(),
+                    status,
+                    code = env.code,
+                    duration_ms,
+                    "auth HTTP request completed"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "flowy.auth",
+                    method = "GET",
+                    url = %safe_url,
+                    has_bearer = bearer.is_some(),
+                    status,
+                    duration_ms,
+                    error = %error,
+                    "auth HTTP request rejected"
+                );
+            }
+        }
+        outcome
     }
 
     fn url(&self, path: &str) -> String {

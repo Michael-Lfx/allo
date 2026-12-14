@@ -770,6 +770,196 @@ function inspectRawStdFs(path, source, prepared) {
   }, prepared);
 }
 
+const RAW_REQWEST_EXEMPT_PREFIX = "flowy-net/src/";
+const RAW_REQWEST_REMEDIATION =
+  "configure outbound HTTP clients via flowy_net::configure / configure_async (or flowy_net::blocking_client / async_client) so OS proxy settings apply uniformly";
+const FLOWY_NET_CONFIG_FNS = new Set([
+  "configure",
+  "configure_async",
+  "apply_proxy",
+  "apply_proxy_async",
+]);
+
+/** Guard all non-`flowy-net` production `src/` against bypassing `flowy_net` when constructing `reqwest` clients. */
+function inspectRawReqwestClient(path, source, prepared) {
+  const normalizedPath = path.replaceAll("\\", "/");
+  if (normalizedPath.startsWith(RAW_REQWEST_EXEMPT_PREFIX)) return [];
+  return scanProduction(normalizedPath, source, (_production, code, add) => {
+    const useSpans = [];
+    const reqwestAliases = new Set(["reqwest"]);
+    const blockingAliases = new Set();
+    const clientAliases = new Set();
+    const builderAliases = new Set();
+    const flowyNetAliases = new Set(["flowy_net"]);
+    const configureFnAliases = new Set();
+
+    for (const match of code.matchAll(/\buse\s+([^;]+);/g)) {
+      useSpans.push([match.index, match.index + match[0].length]);
+      const entries = [];
+      expandStdFsUseTree("", match[1], entries);
+      for (const { full, alias } of entries) {
+        if (full === "reqwest") {
+          if (alias) reqwestAliases.add(alias);
+          continue;
+        }
+        if (full === "flowy_net") {
+          if (alias) flowyNetAliases.add(alias);
+          continue;
+        }
+        const flowyNetRel = [...flowyNetAliases]
+          .map(prefix => (full.startsWith(`${prefix}::`) ? full.slice(prefix.length + 2) : null))
+          .find(Boolean);
+        if (flowyNetRel) {
+          if (flowyNetRel === "*") {
+            for (const fn of FLOWY_NET_CONFIG_FNS) configureFnAliases.add(fn);
+          } else if (FLOWY_NET_CONFIG_FNS.has(flowyNetRel)) {
+            configureFnAliases.add(alias ?? flowyNetRel);
+          }
+          continue;
+        }
+        const reqwestRel = [...reqwestAliases]
+          .map(prefix => (full.startsWith(`${prefix}::`) ? full.slice(prefix.length + 2) : null))
+          .find(Boolean);
+        if (!reqwestRel) continue;
+        if (reqwestRel === "blocking") {
+          blockingAliases.add(alias ?? "blocking");
+        } else if (reqwestRel === "*" || reqwestRel === "blocking::*") {
+          clientAliases.add("Client");
+          builderAliases.add("ClientBuilder");
+        } else if (reqwestRel === "Client" || reqwestRel === "blocking::Client") {
+          clientAliases.add(alias ?? "Client");
+        } else if (reqwestRel === "ClientBuilder" || reqwestRel === "blocking::ClientBuilder") {
+          builderAliases.add(alias ?? "ClientBuilder");
+        } else if (reqwestRel === "get" || reqwestRel === "blocking::get") {
+          add(match.index, `forbidden raw \`${full}\` import — ${RAW_REQWEST_REMEDIATION}`);
+        }
+      }
+    }
+
+    const inUseSpan = (offset) => useSpans.some(([start, end]) => offset >= start && offset < end);
+    const reqwestAliasPattern = [...reqwestAliases].join("|");
+    const blockingPrefixParts = [`(?:::)?(?:${reqwestAliasPattern})\\s*::\\s*blocking`];
+    if (blockingAliases.size > 0) {
+      blockingPrefixParts.push(`(?:${[...blockingAliases].join("|")})`);
+    }
+    const qualPrefixPattern = `(?:(?:::)?(?:${reqwestAliasPattern})|(?:${blockingPrefixParts.join("|")}))`;
+
+    // 1. Collect all `flowy_net::configure*(...)` call argument spans & variable names passed to them.
+    const flowyNetFnParts = [
+      `(?:::)?(?:${[...flowyNetAliases].join("|")})\\s*::\\s*(?:${[...FLOWY_NET_CONFIG_FNS].join("|")})`,
+    ];
+    if (configureFnAliases.size > 0) {
+      flowyNetFnParts.push(`\\b(?:${[...configureFnAliases].join("|")})`);
+    }
+    const configureCallRe = new RegExp(`(?:${flowyNetFnParts.join("|")})\\s*\\(`, "g");
+    const configureArgSpans = [];
+    for (const match of code.matchAll(configureCallRe)) {
+      if (inUseSpan(match.index)) continue;
+      const openParen = match.index + match[0].length - 1;
+      const closeParen = closing(code, openParen);
+      if (closeParen > openParen) {
+        configureArgSpans.push([openParen + 1, closeParen]);
+      }
+    }
+    const insideConfigureArg = (offset) =>
+      configureArgSpans.some(([start, end]) => offset >= start && offset < end);
+
+    const varPassedToConfigure = (varName, scopeStart, scopeEnd) => {
+      const varRe = new RegExp(
+        `(?:${flowyNetFnParts.join("|")})\\s*\\(\\s*${varName}\\b`,
+      );
+      return varRe.test(code.slice(scopeStart, scopeEnd));
+    };
+
+    const enclosingScopeEnd = (fromOffset) => {
+      let depth = 0;
+      for (let i = fromOffset; i < code.length; i++) {
+        if (code[i] === "{") depth++;
+        else if (code[i] === "}") {
+          if (depth === 0) return i;
+          depth--;
+        }
+      }
+      return code.length;
+    };
+
+    const checkBuilderCall = (offset, label) => {
+      if (inUseSpan(offset) || insideConfigureArg(offset)) return;
+      const before = code.slice(Math.max(0, offset - 120), offset);
+      const letMatch = before.match(/\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]+)?=\s*$/);
+      if (letMatch) {
+        const varName = letMatch[1];
+        const scopeEnd = enclosingScopeEnd(offset);
+        if (varPassedToConfigure(varName, offset, scopeEnd)) return;
+      }
+      add(offset, `forbidden raw \`${label}\` without flowy_net::configure* — ${RAW_REQWEST_REMEDIATION}`);
+    };
+
+    // 2. Forbid `reqwest::get(...)` / `reqwest::blocking::get(...)`.
+    const rawGetRe = new RegExp(`(?<!\\w)${qualPrefixPattern}\\s*::\\s*get\\s*\\(`, "g");
+    for (const match of code.matchAll(rawGetRe)) {
+      if (inUseSpan(match.index)) continue;
+      add(match.index, `forbidden raw \`${match[0].replace(/\s+/g, "").slice(0, -1)}\` — ${RAW_REQWEST_REMEDIATION}`);
+    }
+
+    // 3. Qualified `reqwest::[blocking::]Client::{new,default,builder}` and `ClientBuilder::{new,default}`.
+    const qualClientRe = new RegExp(
+      `(?<!\\w)(${qualPrefixPattern}\\s*::\\s*Client)\\s*::\\s*(new|default|builder)\\s*\\(`,
+      "g",
+    );
+    for (const match of code.matchAll(qualClientRe)) {
+      if (inUseSpan(match.index)) continue;
+      const label = `${match[1].replace(/\s+/g, "")}::${match[2]}`;
+      if (match[2] === "builder") {
+        checkBuilderCall(match.index, label);
+      } else {
+        add(match.index, `forbidden raw \`${label}\` — ${RAW_REQWEST_REMEDIATION}`);
+      }
+    }
+
+    const qualBuilderRe = new RegExp(
+      `(?<!\\w)(${qualPrefixPattern}\\s*::\\s*ClientBuilder)\\s*::\\s*(new|default)\\s*\\(`,
+      "g",
+    );
+    for (const match of code.matchAll(qualBuilderRe)) {
+      if (inUseSpan(match.index)) continue;
+      checkBuilderCall(match.index, `${match[1].replace(/\s+/g, "")}::${match[2]}`);
+    }
+
+    // 4. Unqualified imported `Client` / `ClientBuilder` aliases from `reqwest`.
+    if (clientAliases.size > 0) {
+      const aliasClientRe = new RegExp(
+        `\\b(${[...clientAliases].join("|")})\\s*::\\s*(new|default|builder)\\s*\\(`,
+        "g",
+      );
+      for (const match of code.matchAll(aliasClientRe)) {
+        if (inUseSpan(match.index)) continue;
+        const before = code.slice(Math.max(0, match.index - 4), match.index);
+        if (/::\s*$/.test(before)) continue;
+        const label = `${match[1]}::${match[2]}`;
+        if (match[2] === "builder") {
+          checkBuilderCall(match.index, label);
+        } else {
+          add(match.index, `forbidden raw \`${label}\` — ${RAW_REQWEST_REMEDIATION}`);
+        }
+      }
+    }
+
+    if (builderAliases.size > 0) {
+      const aliasBuilderRe = new RegExp(
+        `\\b(${[...builderAliases].join("|")})\\s*::\\s*(new|default)\\s*\\(`,
+        "g",
+      );
+      for (const match of code.matchAll(aliasBuilderRe)) {
+        if (inUseSpan(match.index)) continue;
+        const before = code.slice(Math.max(0, match.index - 4), match.index);
+        if (/::\s*$/.test(before)) continue;
+        checkBuilderCall(match.index, `${match[1]}::${match[2]}`);
+      }
+    }
+  }, prepared);
+}
+
 /** Guard `flowy-studio-ports/src/` (and legacy `flowy-studio/src/ports/`) read models against GPUI, UI, or i18n imports. */
 function inspectPortsPurity(path, source, prepared) {
   const normalizedPath = path.replaceAll("\\", "/");
@@ -1823,6 +2013,67 @@ function selfTest() {
     assert.ok(issues.every(line => line.includes("flowy_core::fs")), "every violation points to flowy_core::fs");
   });
 
+  // Raw reqwest client production gate (only flowy-net/src/* exempt)
+  check(() => assert.deepEqual(
+    inspectRawReqwestClient(
+      "flowy-net/src/safe_http/mod.rs",
+      "pub fn build() { let _ = reqwest::Client::builder().no_proxy().build(); let _ = reqwest::Client::new(); }",
+    ),
+    [],
+    "flowy-net/src/* is exempt as the unified HTTP gateway",
+  ));
+  check(() => assert.deepEqual(
+    inspectRawReqwestClient(
+      "flowy-agent-core/src/good.rs",
+      [
+        "use reqwest::Client;",
+        "use flowy_net::configure_async;",
+        "// reqwest::Client::new() Client::builder().build()",
+        "pub fn ok() {",
+        "  let _ = \"reqwest::Client::new()\";",
+        "  let _ = flowy_net::blocking_client();",
+        "  let _ = flowy_net::async_client();",
+        "  let _ = flowy_net::configure(reqwest::blocking::Client::builder().timeout(t)).build();",
+        "  let _ = flowy_net::configure_async(Client::builder().connect_timeout(t)).build();",
+        "  let _ = configure_async(Client::builder()).build();",
+        "  let builder = Client::builder().connect_timeout(t);",
+        "  let _ = flowy_net::configure_async(builder).build();",
+        "  let _ = AuthClient::new(cfg);",
+        "}",
+        "#[cfg(test)]",
+        "mod tests {",
+        "  use reqwest::Client;",
+        "  fn t() { let _ = Client::new(); let _ = Client::builder().no_proxy().build(); }",
+        "}",
+      ].join("\n"),
+    ),
+    [],
+    "flowy_net::configure*, blocking/async_client, comments, strings, non-reqwest clients, and #[cfg(test)] pass",
+  ));
+  check(() => {
+    const issues = inspectRawReqwestClient(
+      "flowy-agent-core/src/bad.rs",
+      [
+        "use reqwest::{Client, ClientBuilder, get};",
+        "use reqwest::blocking::Client as BlockingClient;",
+        "pub fn bad() {",
+        "  let _ = reqwest::Client::new();",
+        "  let _ = reqwest::blocking::Client::default();",
+        "  let _ = reqwest::get(\"https://example.com\");",
+        "  let _ = reqwest::blocking::get(\"https://example.com\");",
+        "  let _ = Client::new();",
+        "  let _ = BlockingClient::new();",
+        "  let _ = reqwest::Client::builder().build();",
+        "  let _ = ClientBuilder::new().build();",
+        "  let b = Client::builder();",
+        "  let _ = b.build();",
+        "}",
+      ].join("\n"),
+    );
+    assert.equal(issues.length, 10, `expected 10 raw reqwest violations, got ${issues.length}:\n${issues.join("\n")}`);
+    assert.ok(issues.every(line => line.includes("flowy_net::configure")), "every violation points to flowy_net::configure");
+  });
+
   selfTestModuleNaming(check);
   selfTestArchitectureGates(check);
 
@@ -1860,6 +2111,7 @@ function sourceEntryIssues({ crateName, relPath, source, prepared }, baseLocale)
     ...inspectWildcards(relPath, source, prepared),
     ...inspectUnwraps(relPath, source, prepared),
     ...inspectRawStdFs(relPath, source, prepared),
+    ...inspectRawReqwestClient(relPath, source, prepared),
     ...inspectPortsPurity(relPath, source, prepared),
   ];
 }

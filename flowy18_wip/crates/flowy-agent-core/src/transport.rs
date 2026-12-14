@@ -217,16 +217,21 @@ pub fn echo_stream_fn(text: String) -> StreamFn {
     })
 }
 
-fn http_client() -> Result<reqwest::Client, reqwest::Error> {
+fn http_client_builder() -> reqwest::ClientBuilder {
     // pi's provider already applies its own request timeout (600s) and stream
     // idle timeout (300s); do not add a shorter blanket timeout here or long
     // streaming turns get cut off. Disable automatic HTTP redirects so a
     // 301/302/307/308 response from a gateway or proxy can never forward
     // custom `X-Flowy-*` headers to an untrusted cross-origin or HTTP target.
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
+    flowy_net::configure_async(
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none()),
+    )
+}
+
+fn http_client() -> Result<reqwest::Client, reqwest::Error> {
+    http_client_builder().build()
 }
 
 fn client_init_error_stream_fn(
@@ -635,7 +640,10 @@ mod tests {
         let provider = rpi_ai::providers::openai_completions::OpenAiCompletionsProvider::with_models_without_env_api_key(
             "flowy",
             Some("jwt-token".into()),
-            super::http_client().expect("build flowy HTTP client"),
+            super::http_client_builder()
+                .no_proxy()
+                .build()
+                .expect("build flowy HTTP client"),
             vec![flowy_model.clone()],
         );
         let ctx = rpi_ai::types::Context {
@@ -670,7 +678,10 @@ mod tests {
         let byok_provider = rpi_ai::providers::openai_completions::OpenAiCompletionsProvider::with_models_without_env_api_key(
             "openai",
             Some("sk-third-party".into()),
-            super::http_client().expect("build flowy HTTP client"),
+            super::http_client_builder()
+                .no_proxy()
+                .build()
+                .expect("build flowy HTTP client"),
             vec![byok_model.clone()],
         );
         let mut stream2 = byok_provider
@@ -788,7 +799,10 @@ mod tests {
         let provider = rpi_ai::providers::openai_completions::OpenAiCompletionsProvider::with_models_without_env_api_key(
             "flowy",
             Some("jwt-token".into()),
-            super::http_client().expect("build flowy HTTP client"),
+            super::http_client_builder()
+                .no_proxy()
+                .build()
+                .expect("build flowy HTTP client"),
             vec![model.clone()],
         );
         let ctx = rpi_ai::types::Context {

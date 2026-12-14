@@ -13,6 +13,7 @@ async-trait = "0.1"
 base64 = { workspace = true }
 flowy-agent-store = { workspace = true }
 flowy-core = { workspace = true }
+flowy-net = { workspace = true }
 futures = "0.3"
 image = { workspace = true }
 regex = "1"

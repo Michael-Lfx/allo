@@ -348,13 +348,38 @@ impl Updater {
 
     fn fetch_manifest(&self, endpoint: &str) -> Result<Manifest, UpdateError> {
         ensure_allowed_url(endpoint)?;
-        let response = self
-            .http
-            .get(endpoint)
-            .timeout(FETCH_TIMEOUT)
-            .send()
-            .map_err(|error| UpdateError::Network(error.to_string()))?;
+        let started = Instant::now();
+        let safe_url = flowy_net::sanitize_url_for_log(endpoint);
+        let response =
+            match self.http.get(endpoint).timeout(FETCH_TIMEOUT).send() {
+                Ok(response) => response,
+                Err(error) => {
+                    let duration_ms =
+                        u64::try_from(started.elapsed().as_millis())
+                            .unwrap_or(u64::MAX);
+                    tracing::warn!(
+                        target: "flowy.ota",
+                        url = %safe_url,
+                        duration_ms,
+                        is_timeout = error.is_timeout(),
+                        is_connect = error.is_connect(),
+                        error = %error,
+                        "OTA manifest request failed"
+                    );
+                    return Err(UpdateError::Network(error.to_string()));
+                }
+            };
+        let status = response.status().as_u16();
+        let duration_ms =
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         if !response.status().is_success() {
+            tracing::warn!(
+                target: "flowy.ota",
+                url = %safe_url,
+                status,
+                duration_ms,
+                "OTA manifest request returned non-2xx"
+            );
             return Err(UpdateError::Network(format!(
                 "manifest status {}",
                 response.status()
@@ -362,9 +387,18 @@ impl Updater {
         }
         let final_url = response.url().clone();
         ensure_allowed_host(final_url.host_str())?;
-        response
+        let manifest: Manifest = response
             .json()
-            .map_err(|error| UpdateError::Manifest(error.to_string()))
+            .map_err(|error| UpdateError::Manifest(error.to_string()))?;
+        tracing::info!(
+            target: "flowy.ota",
+            url = %safe_url,
+            status,
+            version = %manifest.version,
+            duration_ms,
+            "OTA manifest fetched"
+        );
+        Ok(manifest)
     }
 
     fn select_artifact_url(&self, version: &str, download_url: &str) -> String {
@@ -409,13 +443,42 @@ impl Updater {
         url: &str,
         on_progress: &mut dyn FnMut(DownloadProgress),
     ) -> Result<Vec<u8>, UpdateError> {
-        let response = self
-            .http
-            .get(url)
-            .timeout(DOWNLOAD_TIMEOUT)
-            .send()
-            .map_err(|error| UpdateError::Network(error.to_string()))?;
+        let started = Instant::now();
+        let safe_url = flowy_net::sanitize_url_for_log(url);
+        tracing::info!(
+            target: "flowy.ota",
+            url = %safe_url,
+            "OTA package download started"
+        );
+        let response = match self.http.get(url).timeout(DOWNLOAD_TIMEOUT).send()
+        {
+            Ok(response) => response,
+            Err(error) => {
+                let duration_ms = u64::try_from(started.elapsed().as_millis())
+                    .unwrap_or(u64::MAX);
+                tracing::warn!(
+                    target: "flowy.ota",
+                    url = %safe_url,
+                    duration_ms,
+                    is_timeout = error.is_timeout(),
+                    is_connect = error.is_connect(),
+                    error = %error,
+                    "OTA package download failed"
+                );
+                return Err(UpdateError::Network(error.to_string()));
+            }
+        };
+        let status = response.status().as_u16();
         if !response.status().is_success() {
+            let duration_ms = u64::try_from(started.elapsed().as_millis())
+                .unwrap_or(u64::MAX);
+            tracing::warn!(
+                target: "flowy.ota",
+                url = %safe_url,
+                status,
+                duration_ms,
+                "OTA package download returned non-2xx"
+            );
             return Err(UpdateError::Network(format!(
                 "download status {}",
                 response.status()
@@ -427,9 +490,23 @@ impl Updater {
         let mut bytes = Vec::new();
         let mut buffer = vec![0_u8; 64 * 1024];
         loop {
-            let read = reader
-                .read(&mut buffer)
-                .map_err(|error| UpdateError::Network(error.to_string()))?;
+            let read = match reader.read(&mut buffer) {
+                Ok(read) => read,
+                Err(error) => {
+                    let duration_ms =
+                        u64::try_from(started.elapsed().as_millis())
+                            .unwrap_or(u64::MAX);
+                    tracing::warn!(
+                        target: "flowy.ota",
+                        url = %safe_url,
+                        received_bytes = bytes.len(),
+                        duration_ms,
+                        error = %error,
+                        "OTA package download stream interrupted"
+                    );
+                    return Err(UpdateError::Network(error.to_string()));
+                }
+            };
             if read == 0 {
                 break;
             }
@@ -439,6 +516,16 @@ impl Updater {
                 total,
             });
         }
+        let duration_ms =
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        tracing::info!(
+            target: "flowy.ota",
+            url = %safe_url,
+            status,
+            bytes = bytes.len(),
+            duration_ms,
+            "OTA package download completed"
+        );
         Ok(bytes)
     }
 
@@ -477,7 +564,16 @@ fn probe_one(client: &Client, url: &str) -> Option<u64> {
     }
     ensure_allowed_host(response.url().host_str()).ok()?;
     let bytes = response.bytes().ok()?;
-    mirrors::probe_bps(bytes.len() as u64, start.elapsed())
+    let bps = mirrors::probe_bps(bytes.len() as u64, start.elapsed());
+    tracing::debug!(
+        target: "flowy.ota",
+        url = %flowy_net::sanitize_url_for_log(url),
+        bytes = bytes.len(),
+        bps = bps.unwrap_or(0),
+        duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "OTA mirror probe completed"
+    );
+    bps
 }
 
 fn ensure_allowed_url(url: &str) -> Result<(), UpdateError> {
