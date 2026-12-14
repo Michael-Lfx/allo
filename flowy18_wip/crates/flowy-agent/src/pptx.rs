@@ -5,8 +5,12 @@
 //! (`FLOWY_PPTX=missing`). A missing generator is reported as `status: missing`
 //! and is not a failed turn.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
+
+use crate::office_write::{OfficeCommitError, commit_generated_office_bytes};
+
+pub use crate::office_write::{resolve_confined_turn_path, resolve_turn_path};
 
 use flowy_agent_core::ToolCallArgs;
 use flowy_agent_core::ToolExecutionResult;
@@ -36,59 +40,6 @@ fn generator_available() -> bool {
 const MAX_DECK_SLIDES: usize = 12;
 /// Maximum combined UTF-8 byte length across title + all slide bodies (512 KiB).
 const MAX_DECK_TEXT_BYTES: usize = 512 * 1024;
-
-pub fn resolve_turn_path(
-    cwd: Option<&str>,
-    output_root: Option<&Path>,
-    raw: &str,
-) -> PathBuf {
-    let path = Path::new(raw);
-    if path.is_absolute() {
-        return path.to_path_buf();
-    }
-    if let Some(output_root) = output_root {
-        if let Some(cwd) = cwd {
-            let from_cwd = Path::new(cwd).join(path);
-            if from_cwd.starts_with(output_root) {
-                return from_cwd;
-            }
-        }
-        return output_root.join(path);
-    }
-    match cwd {
-        Some(cwd) => Path::new(cwd).join(path),
-        None => path.to_path_buf(),
-    }
-}
-
-/// Resolve a tool path relative to `output_root` (or `cwd`) AND re-verify
-/// workspace confinement against the actual resolved path so a symlink/junction
-/// inside `output_root` cannot bypass `path_guard`'s `cwd`-relative check.
-pub fn resolve_confined_turn_path(
-    cwd: Option<&str>,
-    output_root: Option<&Path>,
-    raw: &str,
-) -> Result<PathBuf, String> {
-    if raw.trim().is_empty() || raw.contains('\0') {
-        return Err("path must not be empty".to_owned());
-    }
-    let confinement_root = cwd
-        .map(Path::new)
-        .or(output_root)
-        .ok_or_else(|| "working directory unavailable".to_owned())?;
-    let resolved = resolve_turn_path(cwd, output_root, raw);
-    let resolved_str = resolved.to_string_lossy();
-    if !crate::handle::confined_to(confinement_root, &resolved_str) {
-        return Err(format!("path escapes the working directory: {raw}"));
-    }
-    if let Some(out_root) = output_root
-        && !Path::new(raw).is_absolute()
-        && !crate::handle::confined_to(out_root, &resolved_str)
-    {
-        return Err(format!("path escapes the turn output directory: {raw}"));
-    }
-    Ok(resolved)
-}
 
 fn missing_result() -> ToolExecutionResult {
     ToolExecutionResult::success_text(
@@ -140,7 +91,7 @@ fn validate_deck_inputs(
     Ok(())
 }
 
-fn write_deck_bytes(
+fn render_deck_bytes(
     path: &Path,
     title: &str,
     slides: &[String],
@@ -190,11 +141,20 @@ fn write_deck_bytes(
             body_box.set_text(body).map_err(|error| error.to_string())?;
         }
     }
-    let bytes = presentation
+    presentation
         .to_bytes_for_path(path)
-        .map_err(|error| error.to_string())?;
-    flowy_core::persistence::atomic_write_durable(path, &bytes)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+fn write_deck_bytes(
+    path: &Path,
+    title: &str,
+    slides: &[String],
+) -> Result<Vec<u8>, String> {
+    let bytes = render_deck_bytes(path, title, slides)?;
+    commit_generated_office_bytes(path, &bytes, None)
+        .map_err(|error| error.message().to_owned())?;
     Ok(bytes)
 }
 
@@ -240,68 +200,49 @@ fn execute_with_guarded_write(
             return ToolExecutionResult::error("INVALID_PATH", error);
         }
     };
-    if let Err(error) = validate_deck_inputs(&path, &args.title, &args.slides) {
-        return ToolExecutionResult::error(
-            "PPTX_FAILED",
-            format!("could not write {}: {error}", path.display()),
-        );
-    }
-    let token = match guarded_write {
-        Some(begin) => match begin(&path) {
-            Ok(token) => Some(token),
-            Err(reason) => {
-                return ToolExecutionResult::error("BACKUP_FAILED", reason);
-            }
-        },
-        None => None,
-    };
-    match write_deck_bytes(&path, &args.title, &args.slides) {
-        Ok(bytes) => {
-            if let Some(token) = token
-                && let Err(reason) = token.commit(&bytes)
-            {
-                return ToolExecutionResult::error("WAL_COMMIT_FAILED", reason);
-            }
-            let count = args.slides.len();
-            let mut anchors = Vec::with_capacity(count * 2);
-            for (index, body) in args.slides.iter().enumerate() {
-                anchors.push(format!("S{index}-title"));
-                if !body.trim().is_empty() {
-                    anchors.push(format!("S{index}-body"));
-                }
-            }
-            let anchor_list = anchors.join(", ");
-            ToolExecutionResult::success_text(
-                format!(
-                    "created a {count}-slide deck at {} (shape anchors: {anchor_list})",
-                    path.display()
-                ),
-                json!({
-                    "status": "ready",
-                    "path": path.display().to_string(),
-                    "slides": count,
-                    "anchors": anchors,
-                }),
-            )
-        }
+    let bytes = match render_deck_bytes(&path, &args.title, &args.slides) {
+        Ok(bytes) => bytes,
         Err(error) => {
-            if let Some(token) = token
-                && let Err(abort_err) = token.abort(&error)
-            {
-                tracing::warn!(
-                    target: "flowy.storage",
-                    path = %path.display(),
-                    write_error = %error,
-                    abort_error = %abort_err,
-                    "deck write failed and post-write abort was rejected; preserving prepared WAL entry"
-                );
-            }
-            ToolExecutionResult::error(
+            return ToolExecutionResult::error(
                 "PPTX_FAILED",
                 format!("could not write {}: {error}", path.display()),
-            )
+            );
+        }
+    };
+    if let Err(error) =
+        commit_generated_office_bytes(&path, &bytes, guarded_write)
+    {
+        let code = match error {
+            OfficeCommitError::Backup(_) => "BACKUP_FAILED",
+            OfficeCommitError::WalCommit(_) => "WAL_COMMIT_FAILED",
+            OfficeCommitError::Persist(_) => "PPTX_FAILED",
+        };
+        return ToolExecutionResult::error(
+            code,
+            format!("could not write {}: {}", path.display(), error.message()),
+        );
+    }
+    let count = args.slides.len();
+    let mut anchors = Vec::with_capacity(count * 2);
+    for (index, body) in args.slides.iter().enumerate() {
+        anchors.push(format!("S{index}-title"));
+        if !body.trim().is_empty() {
+            anchors.push(format!("S{index}-body"));
         }
     }
+    let anchor_list = anchors.join(", ");
+    ToolExecutionResult::success_text(
+        format!(
+            "created a {count}-slide deck at {} (shape anchors: {anchor_list})",
+            path.display()
+        ),
+        json!({
+            "status": "ready",
+            "path": path.display().to_string(),
+            "slides": count,
+            "anchors": anchors,
+        }),
+    )
 }
 
 #[cfg(test)]
@@ -362,6 +303,8 @@ pub fn definition_with_guarded_write(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     fn scratch(tag: &str) -> PathBuf {
@@ -460,6 +403,64 @@ mod tests {
             Some(&output),
         );
         assert!(matches!(too_many, ToolExecutionResult::Error { .. }));
+        assert!(
+            !flowy_core::fs::exists(output.join("big.pptx")).expect("stat"),
+            "a rejected deck must not leave a file"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_rejected_deck_does_not_open_a_write_transaction() {
+        use std::sync::{Arc, Mutex};
+
+        use flowy_agent_core::tools::PreparedWriteToken;
+
+        struct RecordingToken {
+            events: Arc<Mutex<Vec<&'static str>>>,
+        }
+
+        impl PreparedWriteToken for RecordingToken {
+            fn commit(
+                self: Box<Self>,
+                _written_bytes: &[u8],
+            ) -> Result<(), String> {
+                self.events.lock().expect("events").push("commit");
+                Ok(())
+            }
+
+            fn abort(self: Box<Self>, _reason: &str) -> Result<(), String> {
+                self.events.lock().expect("events").push("abort");
+                Ok(())
+            }
+        }
+
+        let root = scratch("no-begin");
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&events);
+        let hook: flowy_agent_core::tools::GuardedWriteHook =
+            Arc::new(move |_path| {
+                seen.lock().expect("events").push("begin");
+                Ok(Box::new(RecordingToken {
+                    events: Arc::clone(&seen),
+                }))
+            });
+        let outcome = execute_with_guarded_write(
+            true,
+            json!({
+                "path": "big.pptx",
+                "title": "Big",
+                "slides": vec!["body"; 13],
+            }),
+            Some(root.to_str().unwrap()),
+            None,
+            Some(&hook),
+        );
+        assert!(matches!(outcome, ToolExecutionResult::Error { .. }));
+        assert!(
+            events.lock().expect("events").is_empty(),
+            "validation failure happens before the write-ahead backup"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

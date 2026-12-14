@@ -19,6 +19,7 @@ mod local_path;
 mod model;
 mod model_directory;
 mod office_read;
+mod office_write;
 mod pptx;
 mod projection;
 mod publish_tool;
