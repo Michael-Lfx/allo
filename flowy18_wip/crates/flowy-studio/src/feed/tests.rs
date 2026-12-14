@@ -1967,14 +1967,14 @@ fn round2_t01_f0_live_ui_projection_rebuild_anchors_a_and_b_strictly(
                 let last_user = msgs
                     .iter()
                     .rev()
+                    .filter(|m| !is_dynamic_context_tail_msg(m))
                     .find_map(|m| {
                         (m["role"].as_str() == Some("user"))
                             .then(|| m["content"].as_str())
                             .flatten()
                     })
                     .unwrap_or("");
-                let has_tool_res = msgs
-                    .last()
+                let has_tool_res = latest_non_tail_message(&msgs)
                     .is_some_and(|m| m["role"].as_str() == Some("tool"));
 
                 let send_text = |s: &mut std::net::TcpStream, txt: &str| {
@@ -2180,7 +2180,33 @@ fn is_dynamic_context_tail_msg(m: &serde_json::Value) -> bool {
             let trimmed = text.trim_start();
             trimmed.starts_with("[ChildWorksReadOnlySnapshot]")
                 || trimmed.starts_with("[ActiveTurnSubmissionContext]")
+                || trimmed.starts_with("[WorkEventBatchAnnouncement]")
+                || trimmed.starts_with("[TurnOutputWorkspace]")
+                || trimmed.starts_with("[ProviderCapabilities]")
+                || trimmed.starts_with("[ConfirmedSingleFileTarget]")
+                || trimmed.starts_with("[DependencyContext]")
+                || trimmed.starts_with("[DeferredToolsAvailable]")
         })
+}
+
+fn mock_turn_output_dir<'a>(
+    msgs: &'a [serde_json::Value],
+    sys: &'a str,
+) -> &'a str {
+    let source = msgs
+        .iter()
+        .rev()
+        .filter_map(|m| m["content"].as_str())
+        .find(|t| t.contains("current turn output directory: "))
+        .unwrap_or(sys);
+    source
+        .split("current turn output directory: ")
+        .nth(1)
+        .and_then(|s| s.lines().next())
+        .and_then(|s| s.split(". Use write_file").next())
+        .map(|s| s.trim().trim_end_matches('.'))
+        .filter(|s| !s.is_empty())
+        .unwrap_or(".")
 }
 
 fn latest_non_tail_message(
@@ -3212,11 +3238,7 @@ fn s2_t0_repro_news_brief_two_followups_and_tool_failures(
                 {
                     let idx = w1c.fetch_add(1, Ordering::SeqCst);
                     if idx == 0 {
-                        let out_dir = sys
-                            .split("current turn output directory: ")
-                            .nth(1)
-                            .and_then(|s| s.split(". Use write_file").next())
-                            .unwrap_or(".");
+                        let out_dir = mock_turn_output_dir(&msgs, sys);
                         let out = std::path::Path::new(out_dir)
                             .join("_scratch_note.txt")
                             .display()
@@ -3253,11 +3275,7 @@ fn s2_t0_repro_news_brief_two_followups_and_tool_failures(
                     // zero-WAL-commit stall watchdog does not trip before
                     // exercising the 24-turn MAX_TOOL_TURNS_REACHED cap.
                     if idx == 9 || idx == 18 {
-                        let out_dir = sys
-                            .split("current turn output directory: ")
-                            .nth(1)
-                            .and_then(|s| s.split(". Use write_file").next())
-                            .unwrap_or(".");
+                        let out_dir = mock_turn_output_dir(&msgs, sys);
                         let out = std::path::Path::new(out_dir)
                             .join(format!("_scratch_progress_{idx}.txt"))
                             .display()
@@ -3490,11 +3508,7 @@ fn s2_t2c_multi_candidate_preview_cards_and_localized_paste_rendering(
                     .and_then(|m| m["content"].as_str())
                     .unwrap_or("");
                 let out_path = |name: &str| {
-                    let out_dir = sys
-                        .split("current turn output directory: ")
-                        .nth(1)
-                        .and_then(|s| s.split(". Use write_file").next())
-                        .unwrap_or(".");
+                    let out_dir = mock_turn_output_dir(&msgs, sys);
                     std::path::Path::new(out_dir)
                         .join(name)
                         .display()

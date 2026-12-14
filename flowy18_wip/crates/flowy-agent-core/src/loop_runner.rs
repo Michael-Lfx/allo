@@ -22,6 +22,7 @@ pub mod prompt_cache_fence;
 pub mod retry_boundary;
 mod retry_stream_guard;
 mod same_error_breaker;
+mod segmented_compaction;
 mod sidecar_completion;
 mod turn_executor;
 mod turn_outcome;
@@ -34,7 +35,8 @@ pub use cycle_guard::{
 pub use message_codec::log_preview;
 pub use prompt_cache_fence::{
     CacheReadTelemetry, CoreSkillRef, PromptCacheFence, PromptCacheLayout,
-    STABLE_OMITTED_MARKER, STABLE_TRUNCATION_SUFFIX, stable_truncate_chars,
+    STABLE_OMITTED_MARKER, STABLE_TRUNCATION_SUFFIX, stable_cache_key,
+    stable_truncate_chars,
 };
 pub use retry_boundary::{
     DEFAULT_BASE_BACKOFF, DEFAULT_READONLY_MAX_RETRIES, MAX_AUTO_RETRY_AFTER,
@@ -133,6 +135,8 @@ pub struct TurnRequest {
     pub core_skills: Vec<CoreSkillRef>,
     pub dynamic_context_tail: Option<String>,
     pub retry_boundary: Option<RetryBoundaryController>,
+    pub cache_retention: Option<rpi_ai::provider::CacheRetention>,
+    pub cache_key_namespace: Option<&'static str>,
 }
 
 impl std::fmt::Debug for TurnRequest {
@@ -202,10 +206,7 @@ pub enum LoopOutcome {
 #[cfg(test)]
 use crate::retry_policy::is_transient_tool_error;
 #[cfg(test)]
-use context_compaction::{
-    DEFAULT_CONTEXT_CHAR_BUDGET, MAX_TOOL_RESULT_CHARS,
-    compact_context_messages, prepare_outbound_inputs,
-};
+use context_compaction::{MAX_TOOL_RESULT_CHARS, prepare_outbound_inputs};
 #[cfg(test)]
 use loop_hooks::{
     TOOL_TURN_FINAL_TEXT, TOOL_TURN_STEERING_AT, TOOL_TURN_STEERING_TEXT,
@@ -217,6 +218,8 @@ use same_error_breaker::{
     SameErrorTrip, breaker_log_target,
     should_trip_same_error_breaker_with_readonly,
 };
+#[cfg(test)]
+use segmented_compaction::{CompactionPolicy, compact_segmented_history};
 #[cfg(test)]
 use sidecar_completion::{
     complete_structured_with_streams_and_telemetry,

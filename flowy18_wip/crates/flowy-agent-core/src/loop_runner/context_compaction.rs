@@ -28,10 +28,6 @@ pub(super) const MAX_TOOL_RESULT_CHARS: usize = 32_000;
 const MAX_FULL_AUTOMATION_RESULTS_IN_CONTEXT: usize = 3;
 const COMPACT_AUTOMATION_SUMMARY_CHARS: usize = 240;
 
-/// Conservative fallback character budget when the provider catalog does not
-/// declare `context_window`.
-pub(super) const DEFAULT_CONTEXT_CHAR_BUDGET: usize = 240_000;
-
 pub(super) struct PreparedOutboundInputs {
     pub(super) prompts: Vec<AgentMessage>,
     pub(super) history: Vec<AgentMessage>,
@@ -195,53 +191,11 @@ pub(super) fn prepare_outbound_inputs(
     })
 }
 
-fn message_char_len(message: &AgentMessage) -> usize {
-    match message {
-        AgentMessage::User(user) => match &user.content {
-            UserContent::Text(text) => text.chars().count(),
-            UserContent::Blocks(blocks) => blocks
-                .iter()
-                .map(|b| match b {
-                    Content::Text(t) => t.text.chars().count(),
-                    Content::Image(_) => 1024,
-                    _ => 0,
-                })
-                .sum(),
-        },
-        AgentMessage::Assistant(assistant) => assistant
-            .content
-            .iter()
-            .map(|c| match c {
-                Content::Text(t) => t.text.chars().count(),
-                Content::Thinking(t) => t.thinking.chars().count(),
-                Content::ToolCall(call) => {
-                    call.name.len() + call.arguments.to_string().chars().count()
-                }
-                Content::Image(_) => 256,
-            })
-            .sum(),
-        AgentMessage::ToolResult(result) => result
-            .content
-            .iter()
-            .map(|c| match c {
-                Content::Text(t) => t.text.chars().count(),
-                Content::Thinking(t) => t.thinking.chars().count(),
-                Content::ToolCall(_) => 64,
-                Content::Image(_) => 256,
-            })
-            .sum(),
-        AgentMessage::Custom(_) => 0,
-    }
-}
-
-/// Bound per-tool-result length with byte-stable suffix and trim oldest history
-/// turns while preserving strict `Assistant(ToolCall)` -> `ToolResult` pairing.
-pub(super) fn compact_context_messages(
-    mut messages: Vec<AgentMessage>,
-    char_budget: usize,
-) -> Vec<AgentMessage> {
-    apply_multimodal_window(&mut messages, MultimodalWindowBudget::default());
-    for message in &mut messages {
+/// Applies multimodal image budgets and byte-stable per-tool-result length
+/// truncation without dropping history turns.
+pub(super) fn sanitize_outbound_messages(messages: &mut Vec<AgentMessage>) {
+    apply_multimodal_window(messages, MultimodalWindowBudget::default());
+    for message in messages {
         if let AgentMessage::ToolResult(result) = message {
             for block in &mut result.content {
                 if let Content::Text(text) = block
@@ -253,39 +207,4 @@ pub(super) fn compact_context_messages(
             }
         }
     }
-    let mut total_chars: usize = messages.iter().map(message_char_len).sum();
-    if total_chars <= char_budget || messages.len() <= 2 {
-        return messages;
-    }
-    let mut start = 0_usize;
-    while total_chars > char_budget && messages.len().saturating_sub(start) > 2
-    {
-        let mut next_start = start + 1;
-        if matches!(messages.get(start), Some(AgentMessage::Assistant(_))) {
-            while next_start < messages.len()
-                && matches!(
-                    messages.get(next_start),
-                    Some(AgentMessage::ToolResult(_))
-                )
-            {
-                next_start += 1;
-            }
-        }
-        if messages.len().saturating_sub(next_start) < 1 {
-            break;
-        }
-        for dropped in &messages[start..next_start] {
-            total_chars = total_chars.saturating_sub(message_char_len(dropped));
-        }
-        start = next_start;
-    }
-    while start < messages.len().saturating_sub(1)
-        && matches!(messages.get(start), Some(AgentMessage::ToolResult(_)))
-    {
-        start += 1;
-    }
-    if start > 0 {
-        messages.drain(..start);
-    }
-    messages
 }

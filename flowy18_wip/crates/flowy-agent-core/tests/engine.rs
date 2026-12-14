@@ -1018,7 +1018,12 @@ async fn concurrent_turns_persist_both_results_and_use_session_ids() {
     assert_eq!(first.await.unwrap().unwrap(), LoopOutcome::Completed);
     assert_eq!(second.await.unwrap().unwrap(), LoopOutcome::Completed);
     streams.lock().unwrap().sort_unstable();
-    assert_eq!(*streams.lock().unwrap(), ["s1", "s2"]);
+    let mut expected_keys = vec![
+        flowy_agent_core::loop_runner::stable_cache_key("session", "s1"),
+        flowy_agent_core::loop_runner::stable_cache_key("session", "s2"),
+    ];
+    expected_keys.sort_unstable();
+    assert_eq!(*streams.lock().unwrap(), expected_keys);
     let index =
         flowy_agent_core::session::SessionIndex::load(&scratch.0).unwrap();
     for (id, prompt) in [("s1", "one"), ("s2", "two")] {
@@ -1703,8 +1708,26 @@ fn two_step_deferred_activation_appends_tools_in_turn_without_mutating_base_regi
             .push(ctx.tools.iter().map(|t| t.name.clone()).collect());
         if idx == 0 {
             let sys = ctx.system_prompt.as_deref().unwrap_or("");
-            *cat_ref.lock().unwrap() = sys.contains("[DeferredToolsAvailable]")
-                && sys.contains("deferred_cron");
+            let tail_has_catalog = ctx.messages.last().is_some_and(|msg| {
+                let rpi_ai::types::Message::User(user) = msg else {
+                    return false;
+                };
+                match &user.content {
+                    rpi_ai::types::UserContent::Text(text) => {
+                        text.contains("[DeferredToolsAvailable]")
+                            && text.contains("deferred_cron")
+                    }
+                    rpi_ai::types::UserContent::Blocks(blocks) => {
+                        blocks.iter().any(|b| {
+                            matches!(b, rpi_ai::types::Content::Text(t)
+                            if t.text.contains("[DeferredToolsAvailable]")
+                                && t.text.contains("deferred_cron"))
+                        })
+                    }
+                }
+            });
+            *cat_ref.lock().unwrap() =
+                !sys.contains("[DeferredToolsAvailable]") && tail_has_catalog;
         }
         let mut msg = AssistantMessage::empty(
             Api::OpenaiCompletions,
@@ -1739,12 +1762,14 @@ fn two_step_deferred_activation_appends_tools_in_turn_without_mutating_base_regi
             )];
             msg.stop_reason = StopReason::ToolUse;
         } else {
-            let last_ok = matches!(
-                ctx.messages.last(),
-                Some(rpi_ai::types::Message::ToolResult(tr))
-                    if !tr.is_error && tr.tool_name == "deferred_cron"
-            );
-            assert!(last_ok, "step 3 must observe deferred_cron success");
+            let last_tool_ok = ctx.messages.iter().rev().find_map(|m| {
+                if let rpi_ai::types::Message::ToolResult(tr) = m {
+                    Some(!tr.is_error && tr.tool_name == "deferred_cron")
+                } else {
+                    None
+                }
+            }) == Some(true);
+            assert!(last_tool_ok, "step 3 must observe deferred_cron success");
             msg.content = vec![rpi_ai::types::Content::text("scheduled")];
             msg.stop_reason = StopReason::Stop;
         }

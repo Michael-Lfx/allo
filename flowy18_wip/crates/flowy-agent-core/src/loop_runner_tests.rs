@@ -282,9 +282,9 @@ fn compact_context_truncates_oversized_tool_result_and_preserves_tool_pairing()
     ];
 
     // Large budget keeps all messages but still truncates the giant tool output.
-    let truncated_only = super::compact_context_messages(
+    let truncated_only = super::compact_segmented_history(
         messages.clone(),
-        super::DEFAULT_CONTEXT_CHAR_BUDGET,
+        super::CompactionPolicy::for_context_window(0),
     );
     assert_eq!(truncated_only.len(), 5);
     let AgentMessage::ToolResult(tr) = &truncated_only[2] else {
@@ -296,11 +296,18 @@ fn compact_context_truncates_oversized_tool_result_and_preserves_tool_pairing()
     assert!(text.text.contains("truncated by host context guard"));
     assert!(text.text.chars().count() < super::MAX_TOOL_RESULT_CHARS + 100);
 
-    // Tight budget drops oldest turns cleanly without leaving an orphaned ToolResult.
-    let tightened = super::compact_context_messages(messages, 100);
+    // Tight budget folds oldest turns into a checkpoint without leaving an orphaned ToolResult.
+    let tightened = super::compact_segmented_history(
+        messages,
+        super::CompactionPolicy::from_trigger_tokens(512),
+    );
     assert!(tightened.len() <= 3);
     assert!(!matches!(
         tightened.first(),
+        Some(AgentMessage::ToolResult(_))
+    ));
+    assert!(!matches!(
+        tightened.get(1),
         Some(AgentMessage::ToolResult(_))
     ));
 }
@@ -407,12 +414,12 @@ async fn long_tool_run_gets_one_steering_message_before_the_cap() {
     }));
 }
 
-/// Streams a tool call for `noop_tool` unless the request carries no tools, in
-/// which case it replies with a plain-text final answer. Records, per request,
-/// the tool names offered and whether the final steering text was visible.
+/// Streams a tool call for `noop_tool` until the final-turn steering notice is
+/// injected, in which case it replies with a plain-text final answer while
+/// verifying L0 tool definitions stay frozen across turns.
 type RequestLog = Arc<std::sync::Mutex<Vec<(Vec<String>, bool)>>>;
 
-fn tool_unless_stripped_stream(
+fn tool_unless_final_notice_stream(
     calls: Arc<std::sync::atomic::AtomicUsize>,
     log: RequestLog,
 ) -> rpi_agent::StreamFn {
@@ -425,7 +432,6 @@ fn tool_unless_stripped_stream(
                 if matches!(&user.content, rpi_ai::types::UserContent::Text(text)
                     if text == super::TOOL_TURN_FINAL_TEXT))
         });
-        let stripped = names.is_empty();
         log.lock().unwrap().push((names, saw_final));
         let mut msg = AssistantMessage::empty(
             Api::Other("test".into()),
@@ -433,7 +439,7 @@ fn tool_unless_stripped_stream(
             model.id.clone(),
             0,
         );
-        if stripped {
+        if saw_final {
             msg.content = vec![Content::text("grounded final answer")];
             msg.stop_reason = StopReason::Stop;
         } else {
@@ -448,7 +454,7 @@ fn tool_unless_stripped_stream(
             })];
             msg.stop_reason = StopReason::ToolUse;
         }
-        let reason = if stripped {
+        let reason = if saw_final {
             DoneReason::Stop
         } else {
             DoneReason::ToolUse
@@ -473,11 +479,11 @@ fn tool_unless_stripped_stream(
 }
 
 #[tokio::test]
-async fn final_turn_strips_tools_and_converts_cap_into_grounded_answer() {
+async fn final_turn_freezes_tools_and_converts_cap_into_grounded_answer() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let log: RequestLog = Arc::new(std::sync::Mutex::new(Vec::new()));
     let stream =
-        tool_unless_stripped_stream(Arc::clone(&calls), Arc::clone(&log));
+        tool_unless_final_notice_stream(Arc::clone(&calls), Arc::clone(&log));
     let tool = make_test_tool(crate::tools::ToolDefinition::new(
         "noop_tool",
         "always succeeds",
@@ -517,17 +523,21 @@ async fn final_turn_strips_tools_and_converts_cap_into_grounded_answer() {
 
     assert_eq!(result.outcome, LoopOutcome::Completed, "{:?}", result.error);
     assert!(result.error.is_none());
+    assert_eq!(result.cache_telemetry.prefix_drift_count, 0);
     assert_eq!(
         calls.load(std::sync::atomic::Ordering::SeqCst),
         super::MAX_TOOL_TURNS_PER_SUBMISSION
     );
     let log = log.lock().unwrap().clone();
     for (idx, (names, saw_final)) in log.iter().enumerate() {
+        assert_eq!(
+            names,
+            &vec!["noop_tool".to_owned()],
+            "turn {idx} must preserve frozen L0 tools[]"
+        );
         if idx + 1 < super::MAX_TOOL_TURNS_PER_SUBMISSION {
-            assert_eq!(names, &vec!["noop_tool".to_owned()], "turn {idx}");
             assert!(!saw_final, "turn {idx} must not see the final notice");
         } else {
-            assert!(names.is_empty(), "last turn must have no tools");
             assert!(saw_final, "last turn must carry the final notice");
         }
     }

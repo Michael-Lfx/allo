@@ -280,9 +280,13 @@ impl ProviderFixture {
                                     risky_cmd,
                                     bypass_write_path,
                                 } => {
-                                    let last_user_idx = req_messages
-                                        .iter()
-                                        .rposition(|m| m["role"] == "user");
+                                    let last_user_idx =
+                                        req_messages.iter().rposition(|m| {
+                                            m["role"] == "user"
+                                                && !is_dynamic_context_tail_msg(
+                                                    m,
+                                                )
+                                        });
                                     let last_user_text = last_user_idx
                                         .and_then(|i| {
                                             req_messages[i]["content"].as_str()
@@ -389,6 +393,21 @@ fn write_http_error(socket: &mut TcpStream) -> std::io::Result<()> {
         body
     )?;
     socket.flush()
+}
+
+fn is_dynamic_context_tail_msg(m: &Value) -> bool {
+    m["role"] == "user"
+        && m["content"].as_str().is_some_and(|text| {
+            let trimmed = text.trim_start();
+            trimmed.starts_with("[ChildWorksReadOnlySnapshot]")
+                || trimmed.starts_with("[ActiveTurnSubmissionContext]")
+                || trimmed.starts_with("[WorkEventBatchAnnouncement]")
+                || trimmed.starts_with("[TurnOutputWorkspace]")
+                || trimmed.starts_with("[ProviderCapabilities]")
+                || trimmed.starts_with("[ConfirmedSingleFileTarget]")
+                || trimmed.starts_with("[DependencyContext]")
+                || trimmed.starts_with("[DeferredToolsAvailable]")
+        })
 }
 
 fn tool_delta(

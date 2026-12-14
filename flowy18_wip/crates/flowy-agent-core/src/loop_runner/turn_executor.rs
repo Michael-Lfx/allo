@@ -17,10 +17,7 @@ use rpi_agent::{
 };
 use rpi_ai::types::{AssistantMessageEvent, UserContent, UserMessage};
 
-use super::context_compaction::{
-    DEFAULT_CONTEXT_CHAR_BUDGET, compact_context_messages,
-    prepare_outbound_inputs,
-};
+use super::context_compaction::prepare_outbound_inputs;
 use super::cycle_guard::{CycleGuard, CycleTrip};
 use super::loop_hooks::{
     StopHookInputs, TOOL_TURN_FINAL_TEXT, TOOL_TURN_STEERING_AT,
@@ -28,10 +25,15 @@ use super::loop_hooks::{
     build_should_stop_hook, build_steering_hook, unknown_tool_hint_hook,
 };
 use super::message_codec::{log_preview, to_host_messages};
-use super::prompt_cache_fence::{CacheReadTelemetry, PromptCacheFence};
+use super::prompt_cache_fence::{
+    CacheReadTelemetry, PromptCacheFence, stable_cache_key,
+};
 use super::retry_boundary::RetryBoundaryController;
 use super::retry_stream_guard::wrap_stream_with_retry_boundary;
 use super::same_error_breaker::{SameErrorTrip, normalize_signature};
+use super::segmented_compaction::{
+    CompactionPolicy, compact_segmented_history,
+};
 use super::turn_outcome::{
     collect_written_files, failure_detail, has_assistant_or_tool_output,
     is_context_limit_exceeded_error, outcome_of,
@@ -243,11 +245,12 @@ async fn run_turn_attempt(
     let outbound_system = frozen_fence.outbound_system_prompt().to_owned();
     let cache_fence = Arc::new(Mutex::new(frozen_fence));
     let active_tools_snapshot = Arc::new(Mutex::new(initial_tools.clone()));
+    let final_turn_active = Arc::new(AtomicBool::new(false));
     let prepare_next_turn = Some(build_prepare_next_turn(
         &initial_tools,
         request.deferred_tools.clone(),
         request.activated_tools.clone(),
-        request.read_only_tools.clone(),
+        Arc::clone(&final_turn_active),
         Arc::clone(&active_tools_snapshot),
         final_at,
         max_turns,
@@ -260,14 +263,8 @@ async fn run_turn_attempt(
     let mut attempt_route = request.route.clone();
     attempt_route.supports_vision = supports_vision;
     let pi_model = attempt_route.rpi_model();
-    let char_budget = if attempt_route.context_window > 0 {
-        usize::try_from(attempt_route.context_window)
-            .unwrap_or(usize::MAX / 4)
-            .saturating_mul(3)
-            .max(16_000)
-    } else {
-        DEFAULT_CONTEXT_CHAR_BUDGET
-    };
+    let compaction_policy =
+        CompactionPolicy::for_context_window(attempt_route.context_window);
     let fence_for_transform = Arc::clone(&cache_fence);
     let tools_for_transform = Arc::clone(&active_tools_snapshot);
     let transform_context: rpi_agent::hooks::TransformContext =
@@ -277,7 +274,7 @@ async fn run_turn_attempt(
             let tail = dynamic_context_tail.clone();
             Box::pin(async move {
                 let mut compacted =
-                    compact_context_messages(messages, char_budget);
+                    compact_segmented_history(messages, compaction_policy);
                 let stable_count = compacted.len();
                 let current_tools = tools
                     .lock()
@@ -299,11 +296,16 @@ async fn run_turn_attempt(
 
     let suspended_card: Arc<Mutex<Option<PendingCard>>> =
         Arc::new(Mutex::new(None));
-    let before_tool_call = request.pre_tool_hook.clone().map(|hook| {
+    let read_only_tools_exact = Arc::new(request.read_only_tools.clone());
+    let before_tool_call = (request.pre_tool_hook.is_some()
+        || !read_only_tools_exact.is_empty())
+    .then(|| {
         build_before_tool_call(
-            hook,
+            request.pre_tool_hook.clone(),
             request.signal.clone(),
             Arc::clone(&suspended_card),
+            Arc::clone(&final_turn_active),
+            read_only_tools_exact,
         )
     });
 
@@ -377,8 +379,13 @@ async fn run_turn_attempt(
         stream_idle_timeout: None,
         max_retries: Some(0),
         max_retry_delay: None,
-        cache_retention: rpi_ai::provider::CacheRetention::default(),
-        session_id: request.session_id.clone(),
+        cache_retention: request.cache_retention.unwrap_or_default(),
+        session_id: request.session_id.as_deref().map(|sid| {
+            stable_cache_key(
+                request.cache_key_namespace.unwrap_or("session"),
+                sid,
+            )
+        }),
         signal: request.signal.inner(),
     };
     let emitted_output = Arc::new(AtomicBool::new(false));

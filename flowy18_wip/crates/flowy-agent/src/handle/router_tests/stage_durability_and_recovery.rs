@@ -1863,14 +1863,9 @@ fn stage5_tc01_and_tc06_prompt_copy_hygiene_and_event_gating() {
             // A-share deliverable Worker writes into the turn output directory + publishes markdown report.
             match req.last_tool_result.as_deref() {
                 None => {
-                    let out_dir = req
-                        .system_prompt
-                        .split("current turn output directory: ")
-                        .nth(1)
-                        .and_then(|s| s.split(". Use write_file").next())
-                        .expect(
-                            "Worker must receive current turn output directory",
-                        );
+                    let out_dir = req.turn_output_dir().expect(
+                        "Worker must receive current turn output directory",
+                    );
                     let report_path = std::path::Path::new(out_dir)
                         .join("a_share_report.md")
                         .display()

@@ -369,7 +369,13 @@ fn read_write_worker_mounts_stateful_provider_and_respects_session_id_filter() {
         .into_iter()
         .find(|r| r.tool_names.iter().any(|n| n == "automation_op_1"))
         .expect("read_write worker saw provider tool");
-    assert!(rw_req.system_prompt.contains("[ProviderCapabilities]"));
+    assert!(!rw_req.system_prompt.contains("[ProviderCapabilities]"));
+    assert!(
+        rw_req
+            .dynamic_context_tail
+            .as_deref()
+            .is_some_and(|t| t.contains("[ProviderCapabilities]"))
+    );
     assert!(rw_req.tool_names.iter().any(|n| n == TOOL_SEARCH_NAME));
     assert!(!rw_req.tool_names.iter().any(|n| n == "automation_run"));
 
@@ -402,6 +408,12 @@ fn read_write_worker_mounts_stateful_provider_and_respects_session_id_filter() {
         !suppressed_req
             .system_prompt
             .contains("[ProviderCapabilities]")
+    );
+    assert!(
+        suppressed_req
+            .dynamic_context_tail
+            .as_deref()
+            .is_none_or(|t| !t.contains("[ProviderCapabilities]"))
     );
 }
 

@@ -72,6 +72,7 @@ mod guards;
 mod host_state;
 mod observer;
 mod prompt_compiler;
+mod prompt_graph;
 #[cfg(test)]
 mod provider_tests;
 mod queue;

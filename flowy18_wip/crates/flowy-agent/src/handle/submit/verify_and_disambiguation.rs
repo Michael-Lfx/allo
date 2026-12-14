@@ -13,10 +13,24 @@ use flowy_agent_core::{
 
 use crate::handle::observer::{self, persist_index};
 use crate::handle::{
-    AcceptedClaim, AgentRuntime, AgentUpdate, BASE_BEHAVIOR_PROMPT, ChatLine,
-    HostState, TITLE_MAX_CHARS, TurnStatus, compose_semantic_brief, lock,
+    AcceptedClaim, AgentRuntime, AgentUpdate, ChatLine, HostState,
+    TITLE_MAX_CHARS, TurnStatus, compose_semantic_brief, lock,
     log_storage_io_error, model_route, now_ms, title, workspace_has_user_files,
 };
+
+pub(super) fn append_dynamic_tail(slot: &mut Option<String>, block: &str) {
+    let trimmed = block.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    match slot {
+        Some(existing) if !existing.trim().is_empty() => {
+            existing.push_str("\n\n");
+            existing.push_str(trimmed);
+        }
+        _ => *slot = Some(trimmed.to_owned()),
+    }
+}
 
 pub(super) struct WriteVerifyConfigInput<'a> {
     pub(super) engine: &'a Arc<Engine>,
@@ -56,14 +70,18 @@ pub(super) struct WriteVerifyConfigInput<'a> {
         &'a mut Option<flowy_agent_store::ScopedBusinessWrite>,
 }
 
+pub(super) enum WriteVerifyConfigOutcome {
+    Ready { home_delivery: bool },
+    ParkedDisambiguation(String),
+}
+
 impl AgentRuntime {
     /// Wires `verify_deck`/`verify_artifact`/`publish_file` and resolves Home-mode
-    /// delivery contracts. Returns `Ok(Some(parked_session_id))` if an ambiguous
-    /// contract parked a [`PendingCard::Disambiguation`], or `Ok(None)` to proceed.
+    /// delivery contracts.
     pub(super) fn configure_write_verify_and_delivery(
         &self,
         input: WriteVerifyConfigInput<'_>,
-    ) -> Result<Option<String>, &'static str> {
+    ) -> Result<WriteVerifyConfigOutcome, &'static str> {
         let WriteVerifyConfigInput {
             engine,
             config,
@@ -160,7 +178,11 @@ impl AgentRuntime {
                             );
                         }
                         drop(direct_business_write.take());
-                        return Ok(Some(parked));
+                        return Ok(
+                            WriteVerifyConfigOutcome::ParkedDisambiguation(
+                                parked,
+                            ),
+                        );
                     }
                     crate::verify::ResolveOutcome::Resolved {
                         contract,
@@ -265,17 +287,24 @@ impl AgentRuntime {
                     Arc::new(store)
                 };
             run_config.delivery_committer = Some(committer);
-            let empty_hint = if !core_session.messages.is_empty()
-                || workspace_has_user_files(cwd, &submission_id)
-            {
-                ""
-            } else {
-                " The session workspace is currently empty (only the turn output directory exists). Do not search parent directories or run redundant glob/shell discovery looking for existing project files; build deliverables directly from scratch in the output directory above."
-            };
-            run_config.system = format!(
-                "{BASE_BEHAVIOR_PROMPT} Files to deliver to this user must be created in the current turn output directory: {}. Use write_file (or create_deck for .pptx presentations) with a path inside that directory. Before calling publish_file, verify every .pptx file with verify_deck and every .docx/.xlsx file with verify_artifact. If verification returns next_action=\"rerender_once\", fix and re-verify at most once; if verification still fails or returns next_action=\"clarify_or_rebuild\", stop and explain the issues instead of calling publish_file. publish_file only stages files; delivery occurs after the whole turn completes successfully. Do not treat ordinary text links or intermediate files as delivered artifacts. Maximum 8 files, 128 MiB each, 256 MiB per turn.{empty_hint}",
+            let workspace_empty = core_session.messages.is_empty()
+                && !workspace_has_user_files(cwd, &submission_id);
+            let mut turn_workspace_block = format!(
+                "[TurnOutputWorkspace]\ncurrent turn output directory: {}\nREQUIRED: Always write deliverable files directly inside this exact directory (e.g. `outputs/{submission_id}/<filename>` or the full path above) BEFORE calling `publish_file`, even if the task brief mentions \"workspace root\"; `publish_file` rejects files outside this output directory.",
                 output_root.display()
             );
+            if workspace_empty {
+                turn_workspace_block.push_str(
+                    "\nWorkspace status: empty (only the turn output directory exists). Do not search parent directories or run redundant glob/shell discovery looking for existing project files; build deliverables directly from scratch in the output directory above.",
+                );
+            }
+            append_dynamic_tail(
+                &mut run_config.dynamic_context_tail,
+                &turn_workspace_block,
+            );
+            Ok(WriteVerifyConfigOutcome::Ready {
+                home_delivery: true,
+            })
         } else {
             if scoped_target_lock.is_none() {
                 let project_contract =
@@ -330,17 +359,10 @@ impl AgentRuntime {
                     ),
                 );
             }
-            if run_config.system.trim().is_empty() {
-                if scoped_target_lock.is_none() {
-                    run_config.system = format!(
-                        "{BASE_BEHAVIOR_PROMPT} Use write_file/edit_file for workspace text files and built-in create_deck for .pptx presentations (do not write temporary Python build scripts such as _build_*.py that bypass controlled tools or pollute the workspace). Before claiming completion for any Office deliverable, verify every .pptx file with verify_deck and every .docx/.xlsx file with verify_artifact. If verification returns next_action=\"rerender_once\", fix and re-verify at most once; if verification still fails or returns next_action=\"clarify_or_rebuild\", stop and explain the issues instead of claiming completion."
-                    );
-                } else {
-                    BASE_BEHAVIOR_PROMPT.clone_into(&mut run_config.system);
-                }
-            }
+            Ok(WriteVerifyConfigOutcome::Ready {
+                home_delivery: false,
+            })
         }
-        Ok(None)
     }
 
     #[expect(
