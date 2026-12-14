@@ -32,7 +32,10 @@ pub use calendar::{
     local_days_ago, local_tz_offset_secs, matches_day_filter,
     normalize_epoch_ms, now_epoch_ms,
 };
-pub use snapshot::BoardDataSource;
+pub use snapshot::{
+    BoardDataSource, project_board_snapshot,
+    project_session_board_group_from_inputs,
+};
 
 use crate::clip_label;
 

@@ -408,7 +408,198 @@ fn project_session_group(
     group
 }
 
-impl BoardDataSource for AgentHandle {
+/// Pure projection from a host-produced [`BoardSnapshotInputs`] value into a
+/// [`WorkBoardSnapshot`] without touching [`AgentHandle`], runtime, or disk.
+#[must_use]
+pub fn project_board_snapshot(
+    mut inputs: BoardSnapshotInputs,
+    visible_receipts: &[(AcceptedMessage, ReceiptState)],
+    default_space_label: &str,
+    unassigned_queue_title: &str,
+    generation: u64,
+    localize: &dyn Fn(&str) -> String,
+) -> WorkBoardSnapshot {
+    let sessions = std::mem::take(&mut inputs.sessions);
+    let mut receipts_by_session =
+        group_visible_receipts(visible_receipts, &inputs.dismissed_receipt_ids);
+
+    let mut groups = Vec::with_capacity(sessions.len());
+    for entry in sessions {
+        groups.push(project_session_group(
+            entry,
+            &mut inputs,
+            &mut receipts_by_session,
+            default_space_label,
+            localize,
+        ));
+    }
+    let work_contracts = inputs.work_contracts;
+    let session_attentions = inputs.session_attentions;
+
+    // Surface all remaining unassigned or orphaned receipts (no session
+    // owner, or owner session was deleted/not yet created) as one group so
+    // nothing in AcceptanceQueue goes invisible on the board.
+    let mut unassigned: Vec<(AcceptedMessage, ReceiptState)> =
+        receipts_by_session.into_values().flatten().collect();
+    unassigned.sort_by_key(|(r, _)| r.created_at_ms);
+    if !unassigned.is_empty() {
+        let mut branches: Vec<WorkBranchSummary> = unassigned
+            .iter()
+            .map(|(receipt, state)| {
+                let work_progress = work_contracts
+                    .get(&receipt.id)
+                    .and_then(WorkContractProgress::from_status);
+                let safe_text = redact_trace_text(&receipt.text);
+                WorkBranchSummary {
+                    id: format!("receipt-{}", receipt.id),
+                    owner_session_id: None,
+                    skill_label: SkillLabel::Key("board.skill_queue"),
+                    phase: BranchPhase::Queued {
+                        receipt_id: receipt.id.clone(),
+                        state: *state,
+                    },
+                    deliverable_name: clip_label(&safe_text, 28),
+                    deliverable_path: None,
+                    format: DeliverableFormat::Other,
+                    is_workspace_change: false,
+                    progress_pct: receipt_progress_pct(*state),
+                    detail: clip_label(&safe_text, 96),
+                    work_progress,
+                }
+            })
+            .collect();
+        let has_blocker =
+            branches.iter().any(|branch| branch.phase.is_blocker());
+        let is_running =
+            branches.iter().any(|branch| branch.phase.is_running());
+        let is_active = has_blocker || is_running;
+        let mut group_kpi = BoardKpiSummary::default();
+        for branch in &branches {
+            accumulate_kpi(&mut group_kpi, branch);
+        }
+        branches.sort_by_key(|branch| branch_sort_rank(&branch.phase));
+        let total_branch_count = branches.len();
+        let has_error = branches.iter().any(|b| {
+            matches!(
+                b.phase,
+                BranchPhase::Queued {
+                    state: ReceiptState::Dead | ReceiptState::Quarantined,
+                    ..
+                }
+            )
+        });
+        let router_activity = project_agent_live_activity(
+            AgentPersonaRole::Lead,
+            &[],
+            is_running,
+            has_blocker,
+            has_error,
+            None,
+            &branches,
+        );
+        groups.insert(
+            0,
+            SessionBoardGroup {
+                session_id: UNASSIGNED_QUEUE_SESSION_ID.to_owned(),
+                title: unassigned_queue_title.to_owned(),
+                workspace_name: None,
+                workspace_display: default_space_label.to_owned(),
+                updated_at: unassigned
+                    .iter()
+                    .map(|(r, _)| normalize_epoch_ms(r.created_at_ms))
+                    .max()
+                    .unwrap_or(0),
+                pinned: false,
+                archived: false,
+                preview: None,
+                assistant_summary: None,
+                branches,
+                workspace_changes: Vec::new(),
+                child_workers: Vec::new(),
+                total_branch_count,
+                total_file_count: total_branch_count,
+                session_contract: None,
+                has_blocker,
+                has_error,
+                has_delivered: false,
+                is_running,
+                is_active,
+                group_kpi,
+                router_context_stats: AgentContextStats::default(),
+                router_activity,
+                turn_usage_index: SessionTurnUsageIndex::default(),
+            },
+        );
+    }
+
+    // Priority sort: pinned first, then blockers, then running, then newest updated_at.
+    groups.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.has_blocker.cmp(&a.has_blocker))
+            .then_with(|| b.is_running.cmp(&a.is_running))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
+
+    let generated_at_ms = now_epoch_ms();
+    let tz_offset_secs = local_tz_offset_secs();
+    let group_refs: Vec<&SessionBoardGroup> = groups.iter().collect();
+    let kpi = BoardKpiSummary::from_groups_in_tz(
+        &group_refs,
+        generated_at_ms,
+        tz_offset_secs,
+    );
+    let daily_7d =
+        compute_daily_7d_in_tz(&group_refs, generated_at_ms, tz_offset_secs);
+    let local_analytics = compute_local_analytics_in_tz(
+        &groups,
+        generated_at_ms,
+        tz_offset_secs,
+    );
+
+    WorkBoardSnapshot {
+        kpi,
+        sessions: groups,
+        daily_7d,
+        daily_history: local_analytics.daily_history,
+        weekly_12w: local_analytics.weekly_12w,
+        monthly_12m: local_analytics.monthly_12m,
+        skill_usage: local_analytics.skill_usage,
+        rhythm_24h: local_analytics.rhythm_24h,
+        readonly_works: local_analytics.readonly_works,
+        readwrite_works: local_analytics.readwrite_works,
+        generated_at_ms,
+        tz_offset_secs,
+        generation,
+        session_attentions,
+    }
+}
+
+/// Pure single-session projection from a host-produced [`BoardSnapshotInputs`]
+/// value without touching [`AgentHandle`], runtime, or disk.
+#[must_use]
+pub fn project_session_board_group_from_inputs(
+    mut inputs: BoardSnapshotInputs,
+    root_session_id: &str,
+    visible_receipts: &[(AcceptedMessage, ReceiptState)],
+    default_space_label: &str,
+    localize: &dyn Fn(&str) -> String,
+) -> Option<SessionBoardGroup> {
+    let entry = std::mem::take(&mut inputs.sessions)
+        .into_iter()
+        .find(|session| session.summary.id == root_session_id)?;
+    let mut receipts_by_session =
+        group_visible_receipts(visible_receipts, &inputs.dismissed_receipt_ids);
+    Some(project_session_group(
+        entry,
+        &mut inputs,
+        &mut receipts_by_session,
+        default_space_label,
+        localize,
+    ))
+}
+
+impl BoardDataSource for BoardSnapshotInputs {
     fn build_board_snapshot(
         &self,
         visible_receipts: &[(AcceptedMessage, ReceiptState)],
@@ -417,166 +608,14 @@ impl BoardDataSource for AgentHandle {
         generation: u64,
         localize: &dyn Fn(&str) -> String,
     ) -> WorkBoardSnapshot {
-        let mut inputs = self.board_snapshot_inputs(visible_receipts);
-        let sessions = std::mem::take(&mut inputs.sessions);
-        let mut receipts_by_session = group_visible_receipts(
+        project_board_snapshot(
+            self.clone(),
             visible_receipts,
-            &inputs.dismissed_receipt_ids,
-        );
-
-        let mut groups = Vec::with_capacity(sessions.len());
-        for entry in sessions {
-            groups.push(project_session_group(
-                entry,
-                &mut inputs,
-                &mut receipts_by_session,
-                default_space_label,
-                localize,
-            ));
-        }
-        let work_contracts = inputs.work_contracts;
-        let session_attentions = inputs.session_attentions;
-
-        // Surface all remaining unassigned or orphaned receipts (no session
-        // owner, or owner session was deleted/not yet created) as one group so
-        // nothing in AcceptanceQueue goes invisible on the board.
-        let mut unassigned: Vec<(AcceptedMessage, ReceiptState)> =
-            receipts_by_session.into_values().flatten().collect();
-        unassigned.sort_by_key(|(r, _)| r.created_at_ms);
-        if !unassigned.is_empty() {
-            let mut branches: Vec<WorkBranchSummary> = unassigned
-                .iter()
-                .map(|(receipt, state)| {
-                    let work_progress = work_contracts
-                        .get(&receipt.id)
-                        .and_then(WorkContractProgress::from_status);
-                    let safe_text = redact_trace_text(&receipt.text);
-                    WorkBranchSummary {
-                        id: format!("receipt-{}", receipt.id),
-                        owner_session_id: None,
-                        skill_label: SkillLabel::Key("board.skill_queue"),
-                        phase: BranchPhase::Queued {
-                            receipt_id: receipt.id.clone(),
-                            state: *state,
-                        },
-                        deliverable_name: clip_label(&safe_text, 28),
-                        deliverable_path: None,
-                        format: DeliverableFormat::Other,
-                        is_workspace_change: false,
-                        progress_pct: receipt_progress_pct(*state),
-                        detail: clip_label(&safe_text, 96),
-                        work_progress,
-                    }
-                })
-                .collect();
-            let has_blocker =
-                branches.iter().any(|branch| branch.phase.is_blocker());
-            let is_running =
-                branches.iter().any(|branch| branch.phase.is_running());
-            let is_active = has_blocker || is_running;
-            let mut group_kpi = BoardKpiSummary::default();
-            for branch in &branches {
-                accumulate_kpi(&mut group_kpi, branch);
-            }
-            branches.sort_by_key(|branch| branch_sort_rank(&branch.phase));
-            let total_branch_count = branches.len();
-            let has_error = branches.iter().any(|b| {
-                matches!(
-                    b.phase,
-                    BranchPhase::Queued {
-                        state: ReceiptState::Dead | ReceiptState::Quarantined,
-                        ..
-                    }
-                )
-            });
-            let router_activity = project_agent_live_activity(
-                AgentPersonaRole::Lead,
-                &[],
-                is_running,
-                has_blocker,
-                has_error,
-                None,
-                &branches,
-            );
-            groups.insert(
-                0,
-                SessionBoardGroup {
-                    session_id: UNASSIGNED_QUEUE_SESSION_ID.to_owned(),
-                    title: unassigned_queue_title.to_owned(),
-                    workspace_name: None,
-                    workspace_display: default_space_label.to_owned(),
-                    updated_at: unassigned
-                        .iter()
-                        .map(|(r, _)| normalize_epoch_ms(r.created_at_ms))
-                        .max()
-                        .unwrap_or(0),
-                    pinned: false,
-                    archived: false,
-                    preview: None,
-                    assistant_summary: None,
-                    branches,
-                    workspace_changes: Vec::new(),
-                    child_workers: Vec::new(),
-                    total_branch_count,
-                    total_file_count: total_branch_count,
-                    session_contract: None,
-                    has_blocker,
-                    has_error,
-                    has_delivered: false,
-                    is_running,
-                    is_active,
-                    group_kpi,
-                    router_context_stats: AgentContextStats::default(),
-                    router_activity,
-                    turn_usage_index: SessionTurnUsageIndex::default(),
-                },
-            );
-        }
-
-        // Priority sort: pinned first, then blockers, then running, then newest updated_at.
-        groups.sort_by(|a, b| {
-            b.pinned
-                .cmp(&a.pinned)
-                .then_with(|| b.has_blocker.cmp(&a.has_blocker))
-                .then_with(|| b.is_running.cmp(&a.is_running))
-                .then_with(|| b.updated_at.cmp(&a.updated_at))
-        });
-
-        let generated_at_ms = now_epoch_ms();
-        let tz_offset_secs = local_tz_offset_secs();
-        let group_refs: Vec<&SessionBoardGroup> = groups.iter().collect();
-        let kpi = BoardKpiSummary::from_groups_in_tz(
-            &group_refs,
-            generated_at_ms,
-            tz_offset_secs,
-        );
-        let daily_7d = compute_daily_7d_in_tz(
-            &group_refs,
-            generated_at_ms,
-            tz_offset_secs,
-        );
-        let local_analytics = compute_local_analytics_in_tz(
-            &groups,
-            generated_at_ms,
-            tz_offset_secs,
-        );
-
-        WorkBoardSnapshot {
-            kpi,
-            sessions: groups,
-            daily_7d,
-            daily_history: local_analytics.daily_history,
-            weekly_12w: local_analytics.weekly_12w,
-            monthly_12m: local_analytics.monthly_12m,
-            skill_usage: local_analytics.skill_usage,
-            rhythm_24h: local_analytics.rhythm_24h,
-            readonly_works: local_analytics.readonly_works,
-            readwrite_works: local_analytics.readwrite_works,
-            generated_at_ms,
-            tz_offset_secs,
+            default_space_label,
+            unassigned_queue_title,
             generation,
-            session_attentions,
-        }
+            localize,
+        )
     }
 
     fn build_session_board_group(
@@ -586,21 +625,51 @@ impl BoardDataSource for AgentHandle {
         default_space_label: &str,
         localize: &dyn Fn(&str) -> String,
     ) -> Option<SessionBoardGroup> {
-        let mut inputs = self
-            .session_board_snapshot_inputs(root_session_id, visible_receipts);
-        let entry = std::mem::take(&mut inputs.sessions)
-            .into_iter()
-            .find(|session| session.summary.id == root_session_id)?;
-        let mut receipts_by_session = group_visible_receipts(
+        project_session_board_group_from_inputs(
+            self.clone(),
+            root_session_id,
             visible_receipts,
-            &inputs.dismissed_receipt_ids,
-        );
-        Some(project_session_group(
-            entry,
-            &mut inputs,
-            &mut receipts_by_session,
             default_space_label,
             localize,
-        ))
+        )
+    }
+}
+
+impl BoardDataSource for AgentHandle {
+    fn build_board_snapshot(
+        &self,
+        visible_receipts: &[(AcceptedMessage, ReceiptState)],
+        default_space_label: &str,
+        unassigned_queue_title: &str,
+        generation: u64,
+        localize: &dyn Fn(&str) -> String,
+    ) -> WorkBoardSnapshot {
+        project_board_snapshot(
+            self.board_snapshot_inputs(visible_receipts),
+            visible_receipts,
+            default_space_label,
+            unassigned_queue_title,
+            generation,
+            localize,
+        )
+    }
+
+    fn build_session_board_group(
+        &self,
+        root_session_id: &str,
+        visible_receipts: &[(AcceptedMessage, ReceiptState)],
+        default_space_label: &str,
+        localize: &dyn Fn(&str) -> String,
+    ) -> Option<SessionBoardGroup> {
+        project_session_board_group_from_inputs(
+            self.session_board_snapshot_inputs(
+                root_session_id,
+                visible_receipts,
+            ),
+            root_session_id,
+            visible_receipts,
+            default_space_label,
+            localize,
+        )
     }
 }

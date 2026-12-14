@@ -2319,3 +2319,155 @@ fn bench_100_session_board_and_single_session_projection() {
         );
     }
 }
+
+#[test]
+fn pure_project_board_snapshot_orders_pinned_blockers_running_and_unassigned_without_agent_handle()
+{
+    let make_session = |id: &str,
+                        title: &str,
+                        pinned: bool,
+                        updated_at: u64,
+                        status: TurnStatus| {
+        flowy_agent::BoardSessionInput {
+            summary: SessionSummary {
+                id: id.to_owned(),
+                title: title.to_owned(),
+                updated_at,
+                project_id: None,
+                workspace_root: None,
+                pinned,
+                archived: false,
+            },
+            role: flowy_agent::SessionRole::Standard,
+            lines: vec![ChatLine::User {
+                text: format!("Prompt for {id}"),
+                message_id: None,
+                submission: None,
+            }],
+            status,
+            heartbeat: None,
+            preview: Some(format!("Preview {id}")),
+            latest_reported_context: None,
+            turn_usage_index: SessionTurnUsageIndex::default(),
+            child_works: Vec::new(),
+            own_pending_cards: Vec::new(),
+        }
+    };
+
+    let mut inputs = flowy_agent::BoardSnapshotInputs {
+        active_session_id: Some("s-running".to_owned()),
+        sessions: vec![
+            make_session("s-idle", "Idle", false, 3_000, TurnStatus::Idle),
+            make_session(
+                "s-running",
+                "Running",
+                false,
+                1_000,
+                TurnStatus::Running,
+            ),
+            make_session(
+                "s-blocker",
+                "Blocker",
+                false,
+                2_000,
+                TurnStatus::WaitingForUser,
+            ),
+            make_session("s-pinned", "Pinned", true, 500, TurnStatus::Idle),
+        ],
+        ..flowy_agent::BoardSnapshotInputs::default()
+    };
+    inputs.busy_session_ids.insert("s-running".to_owned());
+    inputs.session_attentions.insert(
+        "s-blocker".to_owned(),
+        vec![flowy_agent::AttentionItem {
+            event_key: "evt-1".to_owned(),
+            kind: flowy_agent::AttentionKind::PendingCard,
+            severity: flowy_agent::AttentionSeverity::Warning,
+            root_session_id: "s-blocker".to_owned(),
+            owner_session_id: "s-blocker".to_owned(),
+            owner_role: flowy_agent::SessionRole::Standard,
+            title: "Need approval".to_owned(),
+            card_id: Some("card-1".to_owned()),
+            receipt_id: None,
+            report_id: None,
+            origin_message_id: None,
+            submission_id: None,
+            task_version: 1,
+            reason: "Waiting for user".to_owned(),
+            known_results: Vec::new(),
+            missing_items: Vec::new(),
+            capabilities: flowy_agent::AttentionCapabilities {
+                can_resolve_card: true,
+                can_inspect_reason: true,
+                can_dismiss: false,
+                can_retry_delivery: false,
+                can_retry_receipt: false,
+                can_revise: false,
+                can_stop: false,
+                retry_blocked_reason: None,
+            },
+            updated_at: 2_000,
+        }],
+    );
+
+    let orphan: AcceptedMessage = serde_json::from_value(serde_json::json!({
+        "id": "rcpt-orphan",
+        "text": "Queued without session",
+        "created_at_ms": 4_000
+    }))
+    .expect("deserialize test receipt");
+    let visible_receipts = vec![(orphan, ReceiptState::Queued)];
+    let localize = |key: &str| key.to_owned();
+
+    // Both the free pure function and `BoardDataSource for BoardSnapshotInputs`
+    // produce identical snapshots with zero AgentHandle / runtime / disk.
+    let snap_via_trait = inputs.build_board_snapshot(
+        &visible_receipts,
+        "Default",
+        "Queue",
+        7,
+        &localize,
+    );
+    let snap_via_fn = project_board_snapshot(
+        inputs.clone(),
+        &visible_receipts,
+        "Default",
+        "Queue",
+        7,
+        &localize,
+    );
+
+    let ids: Vec<&str> = snap_via_fn
+        .sessions
+        .iter()
+        .map(|g| g.session_id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            "s-pinned",
+            "s-blocker",
+            UNASSIGNED_QUEUE_SESSION_ID,
+            "s-running",
+            "s-idle",
+        ]
+    );
+    assert_eq!(snap_via_fn.generation, 7);
+    assert_eq!(snap_via_fn.sessions, snap_via_trait.sessions);
+
+    // Single-session pure projection matches the full snapshot row.
+    let single = project_session_board_group_from_inputs(
+        inputs,
+        "s-running",
+        &visible_receipts,
+        "Default",
+        &localize,
+    )
+    .expect("s-running projected");
+    let full_running = snap_via_fn
+        .sessions
+        .iter()
+        .find(|g| g.session_id == "s-running")
+        .expect("s-running in full snapshot");
+    assert_eq!(single, *full_running);
+}
