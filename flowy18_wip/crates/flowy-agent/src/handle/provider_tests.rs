@@ -434,6 +434,8 @@ fn provider_shadowing_reserved_tools_and_delivery_forgery_fail_closed() {
             for name in [
                 "read_file",
                 "publish_file",
+                "inspect_office",
+                "edit_xlsx",
                 TOOL_SEARCH_NAME,
                 "dispatch_work",
                 " padded_tool ",
@@ -498,6 +500,9 @@ fn provider_shadowing_reserved_tools_and_delivery_forgery_fail_closed() {
         registry.get("read_file").unwrap().source(),
         &ToolSource::Builtin
     );
+    for name in ["inspect_office", "edit_xlsx", "publish_file"] {
+        assert!(registry.get(name).is_none(), "provider claimed {name}");
+    }
     assert!(registry.get(" padded_tool ").is_none());
     assert!(registry.get("dispatch_work").is_none());
     assert!(registry.get(TOOL_SEARCH_NAME).is_none());

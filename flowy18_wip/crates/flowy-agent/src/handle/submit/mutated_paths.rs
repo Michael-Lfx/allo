@@ -58,7 +58,15 @@ fn parse_mutated_tool_call(
     name: &str,
     arguments: &str,
 ) -> Option<MutatedToolPath> {
-    let parsed = serde_json::from_str::<serde_json::Value>(arguments).ok();
+    mutated_tool_path(name, || serde_json::from_str(arguments).ok())
+}
+
+fn mutated_tool_path(
+    name: &str,
+    parse: impl FnOnce() -> Option<serde_json::Value>,
+) -> Option<MutatedToolPath> {
+    // Only Excel needs arguments before path extraction. Share that parse.
+    let parsed = std::cell::LazyCell::new(parse);
     let static_tool = match name {
         "write_file" => "write_file",
         "edit_file" => "edit_file",
@@ -74,9 +82,10 @@ fn parse_mutated_tool_call(
                 path: PathBuf::from("<shell:powershell>"),
             });
         }
-        _ => crate::office::mutation_name(name, parsed.as_ref())?,
+        _ => crate::office::mutation_name(name, || parsed.as_ref())?,
     };
     let path = parsed
+        .as_ref()
         .and_then(|parsed| {
             parsed
                 .get("path")
@@ -225,6 +234,33 @@ pub(super) fn union_terminal_gate_wal_mutations(
 
 #[cfg(test)]
 mod mutated_path_tests {
+    #[test]
+    fn non_path_calls_skip_argument_parsing() {
+        for name in [
+            "read_file",
+            "grep",
+            "inspect_office",
+            "verify_deck",
+            "verify_artifact",
+            "external_tool",
+            "bash",
+            "powershell",
+        ] {
+            let entry =
+                super::mutated_tool_path(name, || panic!("parsed {name}"));
+            if matches!(name, "bash" | "powershell") {
+                let entry = entry.unwrap();
+                assert_eq!(entry.tool, name);
+                assert_eq!(
+                    entry.path,
+                    std::path::PathBuf::from(format!("<shell:{name}>"))
+                );
+            } else {
+                assert!(entry.is_none());
+            }
+        }
+    }
+
     #[test]
     fn validation_exemption_requires_excel_and_literal_true() {
         for name in [

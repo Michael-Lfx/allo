@@ -5,6 +5,13 @@ use flowy_agent_core::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OfficeAccess {
     Disabled,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "inspection-only policy has no public dispatch mode yet"
+        )
+    )]
     Inspect,
     ValidateOnly,
     ReadWrite,

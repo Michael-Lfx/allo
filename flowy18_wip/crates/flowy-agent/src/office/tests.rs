@@ -36,11 +36,12 @@ fn registry_permissions_match_the_host_policy() {
         let tools = ToolRegistry::new();
         registry::editors(&tools, access, None);
         assert_eq!(tools.list().len(), count);
+        assert_eq!(tools.get("inspect_office").is_some(), count > 0);
+        assert_eq!(tools.get("edit_xlsx").is_some(), count == 2);
         if count > 0 {
             assert!(tools.is_read_only("inspect_office"));
         }
         if count == 2 {
-            assert!(tools.get("edit_xlsx").is_some());
             assert_eq!(
                 tools.is_read_only("edit_xlsx"),
                 access == OfficeAccess::ValidateOnly

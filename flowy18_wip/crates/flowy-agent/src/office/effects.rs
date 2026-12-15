@@ -15,13 +15,13 @@ enum OfficeEffect {
 }
 
 impl Spec {
-    fn effect(self, args: Option<&Value>) -> OfficeEffect {
+    fn effect<'a>(self, args: impl Fn() -> Option<&'a Value>) -> OfficeEffect {
         use OfficeEffect::{
             CreateArtifact, EditCopy, Inspect, Publish, ValidateOnly, Verify,
         };
         match self.kind {
             Kind::Create(Format::Excel) | Kind::EditCopy(Format::Excel)
-                if args
+                if args()
                     .and_then(|v| v.get("validate_only"))
                     .and_then(Value::as_bool)
                     == Some(true) =>
@@ -39,7 +39,10 @@ impl Spec {
 
 /// Only an explicit, supported validation can suppress writer tracking.
 /// Never drop WAL entries on the basis of a model-supplied flag.
-pub fn mutation_name(name: &str, args: Option<&Value>) -> Option<&'static str> {
+pub fn mutation_name<'a>(
+    name: &str,
+    args: impl Fn() -> Option<&'a Value>,
+) -> Option<&'static str> {
     let Some(spec) = lookup(name) else {
         return tracked_writer(name);
     };
@@ -71,7 +74,7 @@ fn catalog_effects_distinguish_validation_from_delivery() {
         ("publish_file", Publish, Publish),
     ] {
         let spec = lookup(name).unwrap();
-        assert_eq!(spec.effect(None), normal);
-        assert_eq!(spec.effect(Some(&args)), flagged);
+        assert_eq!(spec.effect(|| None), normal);
+        assert_eq!(spec.effect(|| Some(&args)), flagged);
     }
 }

@@ -41,18 +41,19 @@ pub fn editors(
     access: OfficeAccess,
     hook: Option<GuardedWriteHook>,
 ) {
-    if access == OfficeAccess::Disabled {
-        return;
-    }
-    registry.register(office_edit::inspect_definition());
-    match access {
+    let excel = match access {
+        OfficeAccess::Disabled => return,
+        OfficeAccess::Inspect => None,
         OfficeAccess::ValidateOnly => {
-            registry.register(office_edit::excel_definition(None, true));
+            Some(office_edit::excel_definition(None, true))
         }
         OfficeAccess::ReadWrite => {
-            registry.register(office_edit::excel_definition(hook, false));
+            Some(office_edit::excel_definition(hook, false))
         }
-        _ => debug_assert_eq!(access, OfficeAccess::Inspect),
+    };
+    registry.register(office_edit::inspect_definition());
+    if let Some(tool) = excel {
+        registry.register(tool);
     }
 }
 
