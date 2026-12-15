@@ -147,12 +147,18 @@ impl RenderOnce for ModelMenuPopover {
             .scrollbar_inset(px(6.))
             .viewport_style(move |s| s.p(pad).flex().flex_col().gap(gap));
 
+        let mut dev_section_started = false;
         for row in &self.tiers {
             let tier = row.tier;
             let selected = row.selected;
             let locked = row.locked || row.unavailable;
             let pro_badge = row.pro_badge;
             let unavailable = row.unavailable;
+            let dev_badge = tier == Model::Local;
+            if dev_badge && !dev_section_started {
+                dev_section_started = true;
+                menu = menu.child(theme::h_divider());
+            }
             // Resolve labels from `self.i18n` at render time so locale
             // switches update menu rows immediately.
             let label = self.i18n.t(tier.name_key());
@@ -191,19 +197,13 @@ impl RenderOnce for ModelMenuPopover {
                         .child(label.clone()),
                 )
                 .when(pro_badge, |title| {
-                    title.child(
-                        div()
-                            .px(theme.space(6.))
-                            .py(px(1.))
-                            .rounded(theme.radius_pill())
-                            .bg(theme.soft())
-                            .font(theme::ui_font())
-                            .text_size(theme.caption_size())
-                            .text_color(theme.muted())
-                            .child(crate::selectable::label(
-                                self.i18n.t("model.pro"),
-                            )),
-                    )
+                    title.child(tier_badge(self.i18n.t("model.pro"), &theme))
+                })
+                .when(dev_badge, |title| {
+                    title.child(tier_badge(
+                        self.i18n.t("model.dev_badge"),
+                        &theme,
+                    ))
                 });
             let title_row = div()
                 .w_full()
@@ -283,11 +283,25 @@ impl RenderOnce for ModelMenuPopover {
     }
 }
 
+#[track_caller]
+fn tier_badge(text: String, theme: &theme::ResolvedTheme) -> impl IntoElement {
+    div()
+        .px(theme.space(6.))
+        .py(px(1.))
+        .rounded(theme.radius_pill())
+        .bg(theme.soft())
+        .font(theme::ui_font())
+        .text_size(theme.caption_size())
+        .text_color(theme.muted())
+        .child(crate::selectable::label(text))
+}
+
 const fn tier_key(tier: Model) -> &'static str {
     match tier {
         Model::Max => "max",
         Model::Standard => "standard",
         Model::Lite => "lite",
         Model::Flex => "flex",
+        Model::Local => "local",
     }
 }

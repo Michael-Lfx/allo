@@ -2470,6 +2470,7 @@ dependencies = [
  "flowy-core",
  "flowy-i18n",
  "flowy-library",
+ "flowy-local-engine",
  "flowy-obs",
  "flowy-ota",
  "flowy-shell",

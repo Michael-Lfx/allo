@@ -1,6 +1,7 @@
 pub use flowy_agent::{FlexProvider, Model, Plan};
 use flowy_core::fs;
 use flowy_i18n::Locale;
+use flowy_local_engine::{LocalEngineSettings, default_executable};
 pub use flowy_ui::{
     Accent, DOCK_MAX_WIDTH, DOCK_MIN_WIDTH, DOCK_WIDTH, Density, ThemeMode,
 };
@@ -48,6 +49,7 @@ pub struct Preferences {
     pub skills: Vec<String>,
     pub dock_width: f32,
     pub drawer_width: f32,
+    pub local_engine: LocalEngineSettings,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -96,6 +98,10 @@ struct PreferencesFile {
     dock_width: f32,
     #[serde(default = "default_drawer_width")]
     drawer_width: f32,
+    /// An empty `executable` means "beside the app binary", so the default
+    /// follows the app when it is moved or updated.
+    #[serde(default)]
+    local_engine: LocalEngineSettings,
 }
 
 const fn default_true() -> bool {
@@ -159,6 +165,7 @@ impl Default for Preferences {
             skills: Vec::new(),
             dock_width: DOCK_WIDTH,
             drawer_width: DRAWER_WIDTH_DEFAULT,
+            local_engine: LocalEngineSettings::default(),
         }
     }
 }
@@ -196,6 +203,7 @@ impl Preferences {
                 skills: Vec::new(),
                 dock_width: default_dock_width(),
                 drawer_width: default_drawer_width(),
+                local_engine: LocalEngineSettings::default(),
             });
         if !(MIN_SUPPORTED_VERSION..=VERSION).contains(&file.version) {
             return Self::default();
@@ -206,11 +214,17 @@ impl Preferences {
         // against the live effective tier instead of rewriting the choice.
         // Flex BYOK is deferred: keep `flex_provider`/`flex_api_key` for the
         // future, but never restore Flex as an active route yet.
+        // The developer local engine is never restored either: a restart
+        // must not silently load a multi-gigabyte model.
         let model = if file.model.is_cloud() {
             file.model
         } else {
             Model::Lite
         };
+        let mut local_engine = file.local_engine;
+        if local_engine.executable.trim().is_empty() {
+            local_engine.executable = default_executable();
+        }
         Self {
             locale: Locale::parse(&file.locale).unwrap_or(Locale::ZhCn),
             send_mode: file.send_mode,
@@ -234,6 +248,7 @@ impl Preferences {
             skills: file.skills,
             dock_width: clamp_dock_width(file.dock_width),
             drawer_width: clamp_drawer_width(file.drawer_width),
+            local_engine,
         }
     }
 
@@ -253,6 +268,10 @@ impl Preferences {
     }
 
     pub fn save_checked(&self, root: &Path) -> std::io::Result<()> {
+        let mut local_engine = self.local_engine.clone();
+        if local_engine.executable == default_executable() {
+            local_engine.executable.clear();
+        }
         let file = PreferencesFile {
             version: VERSION,
             locale: self.locale.code().to_string(),
@@ -277,6 +296,7 @@ impl Preferences {
             skills: self.skills.clone(),
             dock_width: self.dock_width,
             drawer_width: self.drawer_width,
+            local_engine,
         };
         let bytes =
             serde_json::to_vec_pretty(&file).map_err(std::io::Error::other)?;
@@ -443,6 +463,37 @@ mod tests {
         assert_eq!(minimal.locale, Locale::En);
         assert!(minimal.notify_browser);
         assert_eq!(minimal.send_mode, super::SendMode::Quiet);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn local_engine_settings_roundtrip_but_local_tier_is_not_restored() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let dir = std::env::temp_dir()
+            .join(format!("flowy-local-engine-prefs-{nanos}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let defaults = Preferences::load(&dir);
+        assert_eq!(
+            defaults.local_engine.executable,
+            super::default_executable()
+        );
+        defaults.save_checked(&dir).unwrap();
+        let raw = fs::read_to_string(dir.join("preferences.json")).unwrap();
+        assert!(raw.contains(r#""executable": """#), "{raw}");
+
+        let mut prefs = Preferences::load(&dir);
+        prefs.model = Model::Local;
+        prefs.local_engine.executable = "/opt/strata/bin/strata".into();
+        prefs.local_engine.model = "/models/qwen4 35b.json".into();
+        prefs.local_engine.launch_args = "serve -m $MODEL --port $PORT".into();
+        prefs.save_checked(&dir).unwrap();
+        let reloaded = Preferences::load(&dir);
+        assert_eq!(reloaded.model, Model::Lite);
+        assert_eq!(reloaded.local_engine, prefs.local_engine);
         let _ = fs::remove_dir_all(dir);
     }
 

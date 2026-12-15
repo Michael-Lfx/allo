@@ -11,6 +11,7 @@ use super::runtime::cloud_sync::{
     billing_token, current_local_year_month, detect_billing_mode,
     disconnected_config,
 };
+use super::runtime::local_engine::{self, LocalEngineEvent};
 use super::{FlowyApp, Section};
 
 impl FlowyApp {
@@ -544,6 +545,10 @@ impl FlowyApp {
         tier: flowy_agent::Model,
         cx: &mut Context<'_, Self>,
     ) {
+        if tier == flowy_agent::Model::Local {
+            self.select_local_engine(cx);
+            return;
+        }
         let session = self.auth.read(cx).session().cloned();
         let (agent, models) = {
             let panel = self.studio.read(cx);
@@ -558,13 +563,82 @@ impl FlowyApp {
         let events = self
             .cloud_sync
             .update(cx, |rt, cx| rt.select_tier(tier, &input, cx));
+        if events
+            .iter()
+            .any(|event| matches!(event, CloudSyncEvent::TierApplied { .. }))
+        {
+            self.local_engine.update(cx, |rt, _| rt.stop());
+        }
         self.apply_cloud_sync_events(&events, cx);
+    }
+
+    fn select_local_engine(&mut self, cx: &mut Context<'_, Self>) {
+        if !local_engine::dev_surface_enabled()
+            || self.studio.read(cx).agent.turn_status().is_busy()
+        {
+            return;
+        }
+        let settings = self.prefs.local_engine.clone();
+        let started = self
+            .local_engine
+            .update(cx, |rt, cx| rt.start(&settings, cx));
+        match started {
+            Ok(()) if self.local_engine.read(cx).is_starting() => {
+                self.note("notice.local_engine_starting", cx);
+            }
+            Ok(()) => {}
+            Err(key) => self.note(key, cx),
+        }
+    }
+
+    pub(super) fn on_local_engine_event(
+        &mut self,
+        event: &LocalEngineEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let route = match event {
+            LocalEngineEvent::Ready(route) => route.clone(),
+            LocalEngineEvent::Failed(key) => {
+                self.note(key, cx);
+                return;
+            }
+        };
+        let agent = self.studio.read(cx).agent.clone();
+        if let Err(key) = agent.apply_config(route) {
+            self.local_engine.update(cx, |rt, _| rt.stop());
+            self.note(key, cx);
+            return;
+        }
+        self.prefs.model = flowy_agent::Model::Local;
+        self.prefs.save(self.store.root());
+        self.publish_tier_state(cx);
+        self.studio
+            .update(cx, flowy_studio::StudioPanel::notify_cloud_ready);
+        self.sync_billing_mode(cx);
+        self.note("notice.local_engine_ready", cx);
     }
 
     pub(in crate::app) fn apply_selected_tier(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.prefs.model == flowy_agent::Model::Local {
+            let route = self.local_engine.read(cx).ready_route().cloned();
+            if let Some(route) = route {
+                // A catalog refresh clears `cloud_ready`; keep the local
+                // route instead of falling back to a cloud tier.
+                let agent = self.studio.read(cx).agent.clone();
+                let applied = agent.current_config().base_url == route.base_url
+                    || agent.apply_config(route).is_ok();
+                if applied {
+                    self.studio.update(
+                        cx,
+                        flowy_studio::StudioPanel::notify_cloud_ready,
+                    );
+                    return;
+                }
+            }
+        }
         let session = self.auth.read(cx).session().cloned();
         let (agent, models) = {
             let panel = self.studio.read(cx);

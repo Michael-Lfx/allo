@@ -4,6 +4,7 @@ mod account;
 mod appearance_view;
 mod controller;
 mod invite_view;
+mod local_engine_view;
 mod modal;
 #[cfg(test)]
 mod tests;

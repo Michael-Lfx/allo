@@ -99,6 +99,7 @@ pub struct FlowyApp {
     pub(crate) dock_resize: Option<flowy_ui::PanelResizeDrag>,
     pub i18n: I18n,
     cloud_sync: Entity<runtime::cloud_sync::CloudSyncRuntime>,
+    local_engine: Entity<runtime::local_engine::LocalEngineRuntime>,
     workspace_picker_generation: u64,
     locale_watch: Option<Task<()>>,
     automations: Entity<runtime::automation_runtime::AutomationRuntime>,
@@ -144,6 +145,7 @@ impl FlowyApp {
     pub fn sign_out(&mut self, cx: &mut Context<'_, Self>) {
         self.cloud_sync
             .update(cx, runtime::cloud_sync::CloudSyncRuntime::reset);
+        self.local_engine.update(cx, |rt, _| rt.stop());
         self.studio.update(cx, |panel, cx| {
             panel.prepare_for_sign_out(Self::disconnected_config(), cx);
         });
@@ -266,6 +268,13 @@ impl FlowyApp {
                 self.refresh_theme_tokens(self.theme.dark, cx);
                 self.appearance_dirty = true;
                 cx.notify();
+            }
+            settings::SettingsEvent::LocalEngineChanged(settings) => {
+                if self.prefs.local_engine == *settings {
+                    return;
+                }
+                self.prefs.local_engine.clone_from(settings);
+                self.prefs.save(self.store.root());
             }
             settings::SettingsEvent::SignOutRequested => self.sign_out(cx),
             settings::SettingsEvent::Notice(key) => self.note(key, cx),

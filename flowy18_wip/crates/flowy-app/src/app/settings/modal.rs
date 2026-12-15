@@ -18,6 +18,8 @@ use super::appearance_view::{AppearanceBodyProps, render_appearance_body};
 use super::controller::{
     Page, Picker, PrefToggle, SettingsController, SettingsEvent,
 };
+use super::local_engine_view::{LocalEngineFields, render_local_engine_body};
+use crate::app::runtime::local_engine::dev_surface_enabled;
 use crate::i18n::{I18n, Locale};
 use crate::prefs::{Plan, Preferences};
 use crate::session::Session;
@@ -30,6 +32,8 @@ const GROUPS: &[(&str, &[Page])] = &[
     ),
     ("settings.group_data", &[Page::Data]),
 ];
+/// Shown only when [`dev_surface_enabled`].
+const DEV_GROUP: (&str, &[Page]) = ("settings.group_dev", &[Page::LocalEngine]);
 const BOTTOM: &[Page] = &[Page::About];
 
 /// Inputs required to render the Settings split modal without coupling to
@@ -54,6 +58,7 @@ pub(in crate::app) fn render_settings_layer(
     let (page, picker) = (ctrl.page(), ctrl.picker());
     let query_entity = ctrl.query().clone();
     let font_size_field = ctrl.font_size_field().clone();
+    let local_engine_fields = ctrl.local_engine_fields().clone();
     let store_root = ctrl.store_root().to_path_buf();
     let query = query_entity.read(cx).value().trim().to_string();
 
@@ -63,10 +68,14 @@ pub(in crate::app) fn render_settings_layer(
     let body_scroll_a11y = match page {
         Page::Appearance => Some(props.i18n.t("a11y.scroll_appearance")),
         Page::Account => Some(props.i18n.t("a11y.scroll_settings_account")),
-        Page::General | Page::Data | Page::About => None,
+        Page::General | Page::Data | Page::LocalEngine | Page::About => None,
     };
     let (theme, ui, i18n) = (props.theme, props.ui, props.i18n);
-    let body = settings_body(props, page, picker, font_size_field, store_root);
+    let fields = BodyFields {
+        font_size: font_size_field,
+        local_engine: local_engine_fields,
+    };
+    let body = settings_body(props, page, picker, fields, store_root);
 
     let mut shell = theme::SplitModalShell::new(
         "settings-panel",
@@ -238,7 +247,8 @@ fn settings_links(
         any_visible = true;
         column = column.child(link_list(props, TOP, active_page, query));
     }
-    for (title, pages) in GROUPS {
+    let dev_group = dev_surface_enabled().then_some(&DEV_GROUP);
+    for (title, pages) in GROUPS.iter().chain(dev_group) {
         if !group_visible(props.i18n, pages, query) {
             continue;
         }
@@ -348,11 +358,17 @@ fn nav_link(
     link
 }
 
+/// Controller-owned inputs rendered by individual settings pages.
+struct BodyFields {
+    font_size: Entity<InputState>,
+    local_engine: LocalEngineFields,
+}
+
 fn settings_body(
     props: SettingsLayerProps<'_>,
     page: Page,
     picker: Picker,
-    font_size_field: Entity<InputState>,
+    fields: BodyFields,
     store_root: PathBuf,
 ) -> AnyElement {
     match page {
@@ -368,7 +384,7 @@ fn settings_body(
         Page::Appearance => render_appearance_body(AppearanceBodyProps {
             settings: props.settings,
             picker,
-            font_size_field,
+            font_size_field: fields.font_size,
             prefs: props.prefs,
             i18n: props.i18n,
             ui: props.ui,
@@ -376,6 +392,10 @@ fn settings_body(
         })
         .into_any_element(),
         Page::About => props.about_body,
+        Page::LocalEngine => {
+            render_local_engine_body(&fields.local_engine, props.i18n)
+                .into_any_element()
+        }
         Page::Data => {
             data_body(props.settings, props.prefs, props.i18n, store_root)
                 .into_any_element()

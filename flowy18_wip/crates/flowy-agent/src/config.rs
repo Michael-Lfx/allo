@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 const DEFAULT_BASE_URL: &str = "https://test.flowyaipc.cn/claw/v1";
 const DEFAULT_MODEL: &str = "flowy/gml-5.1";
 const PROVIDER: &str = "openai";
+/// Provider id for on-device engines; billing treats it as third-party.
+const LOCAL_ENGINE_PROVIDER: &str = "local";
 
 #[derive(Clone, Debug, Default)]
 pub struct LlmConfig {
@@ -74,6 +76,26 @@ impl LlmConfig {
             context_window: 0,
             max_tokens: 0,
             supports_vision: Some(provider.default_supports_vision()),
+        }
+    }
+
+    /// Route to a ready on-device engine launched by `flowy-local-engine`.
+    /// Vision stays off: edge mixture-of-experts builds are text-only unless
+    /// proven otherwise.
+    #[must_use]
+    pub fn for_local_engine(
+        base_url: impl Into<String>,
+        api_key: impl Into<String>,
+        model: impl Into<String>,
+    ) -> Self {
+        Self {
+            api_key: Some(api_key.into()),
+            base_url: base_url.into(),
+            model: model.into(),
+            provider: LOCAL_ENGINE_PROVIDER.to_owned(),
+            context_window: 0,
+            max_tokens: 0,
+            supports_vision: Some(false),
         }
     }
 
@@ -157,5 +179,20 @@ mod tests {
                 .effective_supports_vision()
         );
         assert!(!LlmConfig::default().effective_supports_vision());
+    }
+
+    #[test]
+    fn local_engine_route_is_live_and_skips_cloud_gating() {
+        let config = LlmConfig::for_local_engine(
+            "http://127.0.0.1:18080/v1",
+            "local-k",
+            "qwen4-35b-a3b",
+        );
+        assert!(config.uses_live());
+        assert!(!config.requires_cloud_ready());
+        assert!(config.can_run_turns());
+        assert!(!config.effective_supports_vision());
+        assert_eq!(config.agent_provider(), "local");
+        assert_eq!(config.agent_model(), "qwen4-35b-a3b");
     }
 }

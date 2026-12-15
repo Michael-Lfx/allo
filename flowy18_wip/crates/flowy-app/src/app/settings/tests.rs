@@ -96,7 +96,13 @@ fn split_modal_shell_geometry_and_tab_stability_across_all_pages(
         "right pane must sit right of rail + v_divider"
     );
 
-    for page in [Page::Account, Page::Appearance, Page::Data, Page::About] {
+    for page in [
+        Page::Account,
+        Page::Appearance,
+        Page::Data,
+        Page::LocalEngine,
+        Page::About,
+    ] {
         app.update(&mut vcx, |app, cx| {
             app.open_settings_page(page, cx);
         });

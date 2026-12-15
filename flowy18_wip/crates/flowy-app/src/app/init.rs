@@ -80,10 +80,16 @@ impl FlowyApp {
         let settings_entity = {
             let root = store_root.clone();
             let font_size = prefs.font_size;
+            let local_engine = &prefs.local_engine;
             let pending = pending_inputs.clone();
             cx.new(|cx| {
                 settings::SettingsController::new(
-                    root, font_size, pending, window, cx,
+                    root,
+                    font_size,
+                    local_engine,
+                    pending,
+                    window,
+                    cx,
                 )
             })
         };
@@ -91,6 +97,9 @@ impl FlowyApp {
             let root = store_root.clone();
             cx.new(|_| runtime::cloud_sync::CloudSyncRuntime::new(root))
         };
+        let local_engine = cx.new(|_| {
+            runtime::local_engine::LocalEngineRuntime::new(&store_root)
+        });
         let ota = {
             let root = store_root.clone();
             cx.new(|_| runtime::ota::OtaController::new(root))
@@ -192,6 +201,7 @@ impl FlowyApp {
         };
         let subscriptions = vec![
             cx.on_app_quit(|app, cx| {
+                app.local_engine.update(cx, |rt, _| rt.stop());
                 app.stop_automation_runtime(cx);
                 let agent = app.studio.read(cx).agent.clone();
                 agent.set_automation_service(None);
@@ -218,6 +228,15 @@ impl FlowyApp {
                 &cloud_sync,
                 |app, _, event: &runtime::cloud_sync::CloudSyncEvent, cx| {
                     app.on_cloud_sync_event(event, cx);
+                },
+            ),
+            cx.subscribe(
+                &local_engine,
+                |app,
+                 _,
+                 event: &runtime::local_engine::LocalEngineEvent,
+                 cx| {
+                    app.on_local_engine_event(event, cx);
                 },
             ),
             cx.observe(&ota, |_, _, cx| cx.notify()),
@@ -437,6 +456,7 @@ impl FlowyApp {
             dock_resize: None,
             i18n,
             cloud_sync,
+            local_engine,
             workspace_picker_generation: 0,
             locale_watch: None,
             automations,

@@ -257,7 +257,7 @@ pub(super) fn plan_prompt_submission(
             submission,
         };
     }
-    if !cloud_ready || model_id.is_none() {
+    if (!cloud_ready || model_id.is_none()) && agent.requires_cloud_ready() {
         tracing::debug!(
             target: "flowy.prompt",
             stage = "StudioPanel::send_prompt",

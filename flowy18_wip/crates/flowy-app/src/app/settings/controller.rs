@@ -3,6 +3,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use flowy_local_engine::LocalEngineSettings;
 use gpui::{
     ClipboardItem, Context, Entity, EventEmitter, Subscription, Window,
     WindowAppearance, prelude::*,
@@ -10,6 +11,7 @@ use gpui::{
 use gpui_kit::base::input::{InputEvent, InputState};
 
 use super::invite_view::{self, InviteTab};
+use super::local_engine_view::LocalEngineFields;
 use crate::app::state::PendingInputQueue;
 use crate::i18n::Locale;
 use crate::prefs::{Accent, Density, ThemeMode};
@@ -20,6 +22,7 @@ pub(in crate::app) enum Page {
     General,
     Appearance,
     Data,
+    LocalEngine,
     About,
 }
 
@@ -30,6 +33,7 @@ impl Page {
             Self::General => "settings.general",
             Self::Appearance => "settings.appearance",
             Self::Data => "settings.data",
+            Self::LocalEngine => "settings.local_engine",
             Self::About => "settings.about",
         }
     }
@@ -62,6 +66,7 @@ pub(in crate::app) enum SettingsEvent {
     SetAccent(Accent),
     SetDensity(Density),
     SetFontSize(u8),
+    LocalEngineChanged(LocalEngineSettings),
     SignOutRequested,
     Notice(&'static str),
     AboutPageOpened,
@@ -75,6 +80,7 @@ pub(in crate::app) struct SettingsController {
     appearance_known: bool,
     appearance_forced: Option<WindowAppearance>,
     font_size_field: Entity<InputState>,
+    local_engine_fields: LocalEngineFields,
     invite_panel: InviteTab,
     invite_status: Option<&'static str>,
     invite_code: String,
@@ -106,6 +112,7 @@ impl SettingsController {
     pub(in crate::app) fn new(
         store_root: PathBuf,
         initial_font_size: u8,
+        initial_local_engine: &LocalEngineSettings,
         pending_inputs: PendingInputQueue,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -117,7 +124,9 @@ impl SettingsController {
         });
         let invite_email = cx.new(|cx| InputState::new(window, cx));
         let invite_book = invite_view::load(&store_root);
-        let subscriptions = vec![
+        let (local_engine_fields, mut subscriptions) =
+            LocalEngineFields::new(initial_local_engine, window, cx);
+        subscriptions.extend([
             cx.subscribe(&query, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.subscribe(&invite_email, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.subscribe(
@@ -128,7 +137,7 @@ impl SettingsController {
                     }
                 },
             ),
-        ];
+        ]);
         Self {
             page: Page::General,
             picker: Picker::None,
@@ -136,6 +145,7 @@ impl SettingsController {
             appearance_known: false,
             appearance_forced: None,
             font_size_field,
+            local_engine_fields,
             invite_panel: InviteTab::Share,
             invite_status: None,
             invite_code: invite_book.code,
@@ -161,6 +171,9 @@ impl SettingsController {
     }
     pub(in crate::app) const fn font_size_field(&self) -> &Entity<InputState> {
         &self.font_size_field
+    }
+    pub(super) const fn local_engine_fields(&self) -> &LocalEngineFields {
+        &self.local_engine_fields
     }
     pub(in crate::app) fn store_root(&self) -> &Path {
         &self.store_root

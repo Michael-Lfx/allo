@@ -104,7 +104,7 @@ pub fn build_composer_view_state(
         legacy_standard_session,
         model_label: gpui::SharedString::from(inputs.model_label),
         cloud_ready: inputs.cloud_ready,
-        active_model_supports_vision: inputs.model != Model::Flex
+        active_model_supports_vision: inputs.model.is_cloud()
             || inputs.agent.active_llm_supports_vision(),
         context_ring,
         show_workspace_picker,

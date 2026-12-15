@@ -11,7 +11,7 @@ use flowy_studio::{BillingMode, TierView};
 use gpui::Context;
 
 use super::{CloudSyncEvent, CloudSyncRuntime};
-use crate::app::runtime::background_worker;
+use crate::app::runtime::{background_worker, local_engine};
 use crate::session::Session;
 
 const FLOWY_API_KEY_PREFIX: &str = "flowy-";
@@ -211,7 +211,8 @@ impl CloudSyncRuntime {
         plan_for_effective_tier(self.effective_tier())
     }
 
-    /// Builds the three tier rows from the current catalog and entitlement.
+    /// Builds the three tier rows from the current catalog and entitlement,
+    /// plus the developer local-engine row when that surface is enabled.
     /// Raw model ids stay in this layer; the menu only receives display data.
     pub(in crate::app) fn tier_views(
         &self,
@@ -219,6 +220,9 @@ impl CloudSyncRuntime {
         selected_model: Model,
     ) -> Vec<TierView> {
         let effective_tier = self.effective_tier();
+        let dev_row = local_engine::dev_surface_enabled().then(|| {
+            local_engine::dev_tier_view(selected_model == Model::Local)
+        });
         CLOUD_TIERS
             .iter()
             .map(|spec| {
@@ -236,6 +240,7 @@ impl CloudSyncRuntime {
                     selected: selected_model == spec.tier,
                 }
             })
+            .chain(dev_row)
             .collect()
     }
 

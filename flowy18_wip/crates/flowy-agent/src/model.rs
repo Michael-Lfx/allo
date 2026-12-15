@@ -57,11 +57,19 @@ pub enum Model {
     #[default]
     Lite,
     Flex,
+    /// Developer route to an on-device engine (Strata, Gufo, …) launched by
+    /// the host (`flowy-local-engine`).
+    Local,
 }
 
 impl Model {
-    pub const ALL: [Self; 4] =
-        [Self::Max, Self::Standard, Self::Lite, Self::Flex];
+    pub const ALL: [Self; 5] = [
+        Self::Max,
+        Self::Standard,
+        Self::Lite,
+        Self::Flex,
+        Self::Local,
+    ];
 
     #[must_use]
     pub const fn name_key(self) -> &'static str {
@@ -70,6 +78,7 @@ impl Model {
             Self::Standard => "model.standard",
             Self::Lite => "model.lite",
             Self::Flex => "model.flex",
+            Self::Local => "model.local",
         }
     }
 
@@ -80,6 +89,7 @@ impl Model {
             Self::Standard => "model.standard_detail",
             Self::Lite => "model.lite_detail",
             Self::Flex => "model.flex_detail",
+            Self::Local => "model.local_detail",
         }
     }
 
@@ -93,13 +103,13 @@ impl Model {
     #[must_use]
     pub const fn required_level(self) -> u8 {
         match self {
-            Self::Lite | Self::Flex => 0,
+            Self::Lite | Self::Flex | Self::Local => 0,
             Self::Standard | Self::Max => 1,
         }
     }
 
-    /// Cloud tiers resolve to a catalog model; Flex is user-supplied and does
-    /// not participate in the cloud directory.
+    /// Cloud tiers resolve to a catalog model; Flex and Local are
+    /// user-supplied and do not participate in the cloud directory.
     #[must_use]
     pub const fn is_cloud(self) -> bool {
         matches!(self, Self::Lite | Self::Standard | Self::Max)
@@ -128,6 +138,10 @@ mod tests {
         assert_eq!(Model::Standard.required_level(), 1);
         assert_eq!(Model::Max.required_level(), 1);
         assert!(!Model::Flex.is_cloud());
+        assert!(!Model::Local.is_cloud());
+        assert_eq!(Model::Local.required_level(), 0);
+        assert!(!Model::Local.can_use(Plan::Ultra));
+        assert_eq!(serde_json::to_string(&Model::Local).unwrap(), "\"local\"");
 
         assert!(Model::Lite.can_use(Plan::Free));
         assert!(!Model::Standard.can_use(Plan::Free));

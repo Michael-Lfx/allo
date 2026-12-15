@@ -3,7 +3,6 @@
 
 use std::f32::consts::FRAC_PI_4;
 
-use flowy_agent::Model;
 use flowy_i18n::I18n;
 use flowy_studio_ports::ContextAccuracy;
 use flowy_studio_ports::context_report::{
@@ -338,7 +337,7 @@ impl ComposerView {
         cx: &mut Context<'_, Self>,
     ) -> Option<AnyElement> {
         let should_show = !self.state.legacy_standard_session
-            && self.state.model == Model::Flex
+            && !self.state.model.is_cloud()
             && !self.state.active_model_supports_vision
             && self.host.attachment_tray().has_vision_image();
         if !should_show {
