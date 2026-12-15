@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 
 use super::{Package, Query, escape, patch};
 use crate::verify::ooxml_spreadsheet_checks::{
-    FormulaCellInput, FormulaCellKind, FormulaSheetInput, Scalar,
-    evaluate_checked, formula_support, parse_cell_coords,
+    Evaluation, FormulaCellInput, FormulaCellKind, FormulaSheetInput, Scalar,
+    evaluate_with_policy, formula_support, parse_cell_coords,
 };
 use crate::xlsx::diagnostics::Failure;
 
@@ -163,7 +163,7 @@ fn load(pkg: &Package) -> Result<(Sheets, Vec<Arc<str>>), String> {
     Ok((sheets, strings))
 }
 
-fn evaluate(sheets: &Sheets) -> Result<Vec<(String, String, Scalar)>, Failure> {
+fn evaluate(sheets: &Sheets) -> Result<Evaluation, Failure> {
     let mut inputs = Vec::new();
     let mut text_budget = crate::office_read::MAX_OFFICE_PREVIEW_BYTES;
     for (name, s) in sheets {
@@ -203,7 +203,7 @@ fn evaluate(sheets: &Sheets) -> Result<Vec<(String, String, Scalar)>, Failure> {
                 .collect(),
         });
     }
-    evaluate_checked(&inputs).map_err(Failure::Blocked)
+    evaluate_with_policy(&inputs).map_err(Failure::Blocked)
 }
 
 enum Preflight {
@@ -213,12 +213,11 @@ enum Preflight {
 
 impl Preflight {
     fn start(sheets: &Sheets) -> Result<Self, Failure> {
-        if dependencies::required(sheets) {
-            let values = evaluate(sheets)?;
-            return dependencies::Graph::source(sheets, &values)
+        let evaluation = evaluate(sheets)?;
+        if evaluation.requires_preservation {
+            return dependencies::Graph::source(sheets, &evaluation.values)
                 .map(Self::Restricted);
         }
-        evaluate(sheets)?;
         Ok(Self::Full)
     }
 
@@ -521,12 +520,12 @@ pub(super) fn edit(pkg: &mut Package, ops: &[Value]) -> Result<Value, Failure> {
     if changed == 0 && visual.is_empty() {
         return Err(Failure::blocked("NO_CHANGES", "fix_arguments"));
     }
-    let evaluated = evaluate(&sheets)?;
+    let evaluated = evaluate(&sheets)?.values;
     for (name, cell, n) in &evaluated {
         let sheet = sheets.get_mut(name).ok_or("missing formula sheet")?;
         let pos = position(cell)?;
         if let Some(Cell::Formula(_, cache)) = sheet.cells.get_mut(&pos)
-            && cache.as_ref() != Some(n)
+            && !cache.as_ref().is_some_and(|old| old.cache_matches(n))
         {
             *cache = Some(n.clone());
             sheet.changes.insert(pos);

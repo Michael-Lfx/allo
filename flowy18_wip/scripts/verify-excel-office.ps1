@@ -6,7 +6,9 @@ $previous = $env:FLOWY_EXCEL_TEST_OUTPUT
 $excel = $null
 function Invoke-ExcelFixtureTests {
     param([string]$Filter)
-    $output = & cargo test -p flowy-agent --locked --lib $Filter -- --nocapture --test-threads=1
+    $options = @('--nocapture', '--test-threads=1')
+    if ($Filter -eq 'roundtrip_external_excel_fixture') { $options += '--ignored' }
+    $output = & cargo test -p flowy-agent --locked --lib $Filter -- @options
     $result = $LASTEXITCODE
     $output | Write-Output
     if ($result -ne 0 -or -not ($output -match 'test result: ok\. [1-9]\d* passed')) {

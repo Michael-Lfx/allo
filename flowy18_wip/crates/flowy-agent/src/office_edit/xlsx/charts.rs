@@ -49,6 +49,32 @@ fn simple(d: &roxmltree::Document<'_>) -> bool {
             )
         })
 }
+// Editing replaces the entire anchor. Only a standalone graphic frame
+// is safe: a group or alternate representation may own unrelated objects.
+fn standalone_anchor<'a, 'input>(
+    chart: Node<'a, 'input>,
+) -> Option<Node<'a, 'input>> {
+    let frame = chart.ancestors().find(|n| n.has_tag_name("graphicFrame"))?;
+    let anchor = frame.parent()?;
+    if !matches!(anchor.tag_name().name(), "twoCellAnchor" | "oneCellAnchor")
+        || anchor.children().filter(Node::is_element).any(|n| {
+            n != frame
+                && !matches!(
+                    n.tag_name().name(),
+                    "from" | "to" | "ext" | "clientData"
+                )
+        })
+        || frame
+            .descendants()
+            .filter(|n| n.has_tag_name((C, "chart")))
+            .count()
+            != 1
+    {
+        return None;
+    }
+    Some(anchor)
+}
+
 pub(super) fn describe(
     pkg: &Package,
     part: &str,
@@ -82,7 +108,7 @@ pub(super) fn describe(
                         .filter_map(|n| n.text())
                         .collect::<String>()
                 });
-        charts.push(json!({"chart_id":id,"title":title,"ranges":ranges,"editable":simple(&chart)&&!pkg.has(&rels(&path)?)&&!chart.descendants().any(|node|node.has_tag_name("extLst"))}));
+        charts.push(json!({"chart_id":id,"title":title,"ranges":ranges,"editable":standalone_anchor(n).is_some()&&simple(&chart)&&!pkg.has(&rels(&path)?)&&!chart.descendants().any(|node|node.has_tag_name("extLst"))}));
     }
     Ok(charts)
 }
@@ -107,145 +133,138 @@ fn reconcile(
     let supported = simple(&document);
     let mut changes = vec![];
     let mut touched = false;
-    for series in document
-        .descendants()
-        .filter(|n| n.has_tag_name((C, "ser")))
-    {
-        let mut lengths = vec![];
-        for f in series.descendants().filter(|n| n.has_tag_name((C, "f"))) {
-            let Some(parent) = f.parent() else { continue };
-            let raw = f.text().ok_or("empty chart source")?;
-            let (sheet, (a, b, last, _)) = match source(raw, "") {
-                Ok(v) => v,
-                Err(_) if mode == Mode::Check && !supported => continue,
-                Err(_) => {
-                    return Err(format!("unsupported chart source {raw}"));
-                }
-            };
-            let grid = sheets
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(&sheet))
-                .map(|(_, s)| s)
-                .ok_or("unknown chart sheet")?;
-            let is_value =
-                parent.parent().is_some_and(|p| p.has_tag_name("val"));
-            let category =
-                parent.parent().is_some_and(|p| p.has_tag_name("cat"));
-            if is_value || category {
-                lengths.push(last - a + 1);
+    let mut lengths = std::collections::HashMap::new();
+    // Titles, including axis titles, can reference cells outside any series.
+    for f in document.descendants().filter(|n| n.has_tag_name((C, "f"))) {
+        let Some(parent) = f.parent() else { continue };
+        let raw = f.text().ok_or("empty chart source")?;
+        let (sheet, (a, b, last, _)) = match source(raw, "") {
+            Ok(v) => v,
+            Err(_) if mode == Mode::Check && !supported => continue,
+            Err(_) => {
+                return Err(format!("unsupported chart source {raw}"));
             }
-            if mode == Mode::Refresh
-                && !grid
-                    .changes
-                    .range((a + 1, 0)..=(last + 1, u16::MAX))
-                    .any(|p| p.1 == b)
+        };
+        let grid = sheets
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&sheet))
+            .map(|(_, s)| s)
+            .ok_or("unknown chart sheet")?;
+        let is_value = parent.parent().is_some_and(|p| p.has_tag_name("val"));
+        let category = parent.parent().is_some_and(|p| p.has_tag_name("cat"));
+        if (is_value || category)
+            && let Some(series) =
+                f.ancestors().find(|n| n.has_tag_name((C, "ser")))
+        {
+            let len = last - a + 1;
+            if supported
+                && lengths
+                    .insert(series.id(), len)
+                    .is_some_and(|old| old != len)
             {
-                continue;
+                return Err("unequal chart ranges".into());
             }
-            if !supported {
-                if mode == Mode::Refresh {
-                    return Err(
-                        "affected complex chart cannot be preserved".into()
-                    );
+        }
+        if mode == Mode::Refresh
+            && !grid
+                .changes
+                .range((a + 1, 0)..=(last + 1, u16::MAX))
+                .any(|p| p.1 == b)
+        {
+            continue;
+        }
+        if !supported {
+            if mode == Mode::Refresh {
+                return Err("affected complex chart cannot be preserved".into());
+            }
+            continue;
+        }
+        touched = true;
+        if !matches!(parent.tag_name().name(), "numRef" | "strRef") {
+            return Err("unsupported series".into());
+        }
+        let num = parent.has_tag_name("numRef");
+        let tag = if num { "numCache" } else { "strCache" };
+        let cache = child(parent, tag);
+        let mut values = vec![];
+        for r in a..=last {
+            *budget =
+                budget.checked_sub(1).ok_or("chart point budget exceeded")?;
+            let cell = grid.cells.get(&(r + 1, b));
+            let v = cell.and_then(value);
+            if let Some(text) = &v
+                && (is_value || num)
+                && (!text.parse::<f64>().is_ok_and(f64::is_finite)
+                    || matches!(cell, Some(Cell::Text(_))))
+            {
+                return Err(format!("non-numeric chart values {raw}"));
+            }
+            values.push(v);
+        }
+        if mode == Mode::Check {
+            let cache = cache.ok_or("chart cache missing")?;
+            if child(cache, "ptCount")
+                .and_then(|p| p.attribute("val")?.parse::<usize>().ok())
+                != Some(values.len())
+            {
+                return Err("chart count mismatch".into());
+            }
+            let mut actual = vec![None; values.len()];
+            for p in cache.children().filter(|p| p.has_tag_name("pt")) {
+                let i = p
+                    .attribute("idx")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .ok_or("invalid chart index")?;
+                let slot =
+                    actual.get_mut(i).ok_or("chart index outside range")?;
+                if slot.is_some() {
+                    return Err("duplicate chart index".into());
                 }
-                continue;
+                *slot = child(p, "v").and_then(|n| n.text()).map(str::to_owned);
             }
-            touched = true;
-            if !matches!(parent.tag_name().name(), "numRef" | "strRef") {
-                return Err("unsupported series".into());
-            }
-            let num = parent.has_tag_name("numRef");
-            let tag = if num { "numCache" } else { "strCache" };
-            let cache = child(parent, tag);
-            let mut values = vec![];
-            for r in a..=last {
-                *budget = budget
-                    .checked_sub(1)
-                    .ok_or("chart point budget exceeded")?;
-                let cell = grid.cells.get(&(r + 1, b));
-                let v = cell.and_then(value);
-                if let Some(text) = &v
-                    && (is_value || num)
-                    && (!text.parse::<f64>().is_ok_and(f64::is_finite)
-                        || matches!(cell, Some(Cell::Text(_))))
+            for (x, y) in values.iter().zip(&actual) {
+                if x != y
+                    && !(num
+                        && x.as_deref()
+                            .and_then(|n| n.parse::<f64>().ok())
+                            .is_some_and(|n| {
+                                y.as_deref().and_then(|m| m.parse().ok())
+                                    == Some(n)
+                            }))
                 {
-                    return Err(format!("non-numeric chart values {raw}"));
+                    return Err(format!("stale chart cache {raw}"));
                 }
-                values.push(v);
             }
-            if mode == Mode::Check {
-                let cache = cache.ok_or("chart cache missing")?;
-                if child(cache, "ptCount")
-                    .and_then(|p| p.attribute("val")?.parse::<usize>().ok())
-                    != Some(values.len())
-                {
-                    return Err("chart count mismatch".into());
-                }
-                let mut actual = vec![None; values.len()];
-                for p in cache.children().filter(|p| p.has_tag_name("pt")) {
-                    let i = p
-                        .attribute("idx")
-                        .and_then(|v| v.parse::<usize>().ok())
-                        .ok_or("invalid chart index")?;
-                    let slot =
-                        actual.get_mut(i).ok_or("chart index outside range")?;
-                    if slot.is_some() {
-                        return Err("duplicate chart index".into());
-                    }
-                    *slot =
-                        child(p, "v").and_then(|n| n.text()).map(str::to_owned);
-                }
-                for (x, y) in values.iter().zip(&actual) {
-                    if x != y
-                        && !(num
-                            && x.as_deref()
-                                .and_then(|n| n.parse::<f64>().ok())
-                                .is_some_and(|n| {
-                                    y.as_deref().and_then(|m| m.parse().ok())
-                                        == Some(n)
-                                }))
-                    {
-                        return Err(format!("stale chart cache {raw}"));
-                    }
-                }
-            } else {
-                let mut xml = format!("<c:{tag} xmlns:c=\"{C}\">");
-                if num {
-                    let fmt = cache
-                        .and_then(|p| child(p, "formatCode"))
-                        .and_then(|n| n.text())
-                        .unwrap_or("General");
+        } else {
+            let mut xml = format!("<c:{tag} xmlns:c=\"{C}\">");
+            if num {
+                let fmt = cache
+                    .and_then(|p| child(p, "formatCode"))
+                    .and_then(|n| n.text())
+                    .unwrap_or("General");
+                write!(xml, "<c:formatCode>{}</c:formatCode>", escape(fmt)?)
+                    .map_err(|e| e.to_string())?;
+            }
+            write!(xml, "<c:ptCount val=\"{}\"/>", values.len())
+                .map_err(|e| e.to_string())?;
+            for (i, v) in values.iter().enumerate() {
+                if let Some(t) = v {
                     write!(
                         xml,
-                        "<c:formatCode>{}</c:formatCode>",
-                        escape(fmt)?
+                        "<c:pt idx=\"{i}\"><c:v>{}</c:v></c:pt>",
+                        escape(t)?
                     )
                     .map_err(|e| e.to_string())?;
                 }
-                write!(xml, "<c:ptCount val=\"{}\"/>", values.len())
-                    .map_err(|e| e.to_string())?;
-                for (i, v) in values.iter().enumerate() {
-                    if let Some(t) = v {
-                        write!(
-                            xml,
-                            "<c:pt idx=\"{i}\"><c:v>{}</c:v></c:pt>",
-                            escape(t)?
-                        )
-                        .map_err(|e| e.to_string())?;
-                    }
-                }
-                write!(xml, "</c:{tag}>").map_err(|e| e.to_string())?;
-                changes.push((
-                    cache.map_or_else(
-                        || f.range().end..f.range().end,
-                        |n| n.range(),
-                    ),
-                    xml,
-                ));
             }
-        }
-        if supported && lengths.windows(2).any(|p| p[0] != p[1]) {
-            return Err("unequal chart ranges".into());
+            write!(xml, "</c:{tag}>").map_err(|e| e.to_string())?;
+            changes.push((
+                cache.map_or_else(
+                    || f.range().end..f.range().end,
+                    |n| n.range(),
+                ),
+                xml,
+            ));
         }
     }
     if mode == Mode::Check || !touched {
@@ -463,12 +482,8 @@ pub(super) fn apply(
                     && n.attribute((REL, "id")) == Some(id)
             })
             .ok_or("chart id not on worksheet")?;
-        let anchor = n
-            .ancestors()
-            .find(|a| {
-                matches!(a.tag_name().name(), "twoCellAnchor" | "oneCellAnchor")
-            })
-            .ok_or("unsupported chart anchor")?;
+        let anchor = standalone_anchor(n)
+            .ok_or("grouped or unsupported chart anchor")?;
         let target = pkg.related(&draw, id)?;
         for other in sheets.values() {
             let Some(owner) = self::drawing(pkg, &other.part)? else {

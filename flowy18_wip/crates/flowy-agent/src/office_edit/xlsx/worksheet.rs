@@ -288,6 +288,13 @@ pub(super) fn render(xml: &str, sheet: &Sheet) -> Result<String, String> {
             edits.push((attr.range_value(), format!("{start}:{end}")));
         }
     }
+    // A missing cell is inserted at the next existing cell's start. If
+    // that sibling is also replaced, combine both edits at this boundary.
+    for (range, replacement) in &mut edits {
+        if let Some(prefix) = inserts.remove(&range.start) {
+            replacement.insert_str(0, &prefix);
+        }
+    }
     edits.extend(inserts.into_iter().map(|(at, text)| (at..at, text)));
     patch(xml, edits)
 }

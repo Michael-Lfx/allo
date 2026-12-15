@@ -10,6 +10,7 @@ use flowy_agent_core::tools::{
     GuardedWriteHook, ToolDefinition, ToolRegistry, ToolSource,
 };
 use flowy_agent_core::{ToolCallArgs, ToolExecutionResult, ToolRunContext};
+use flowy_core::persistence::CreateError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -218,9 +219,9 @@ fn edit_xlsx(
     }
     let revision_after = format!("sha256:{:x}", Sha256::digest(&candidate));
     let token = guarded_write.map(|begin| begin(&target)).transpose()?;
-    if let Err(error) =
-        flowy_core::persistence::atomic_create_durable(&target, &candidate)
-    {
+    let published =
+        flowy_core::persistence::atomic_create_durable(&target, &candidate);
+    if let Err(CreateError::NotCreated(error)) = published {
         if let Some(token) = token
             && let Err(abort) = token.abort(&error.to_string())
         {
@@ -234,9 +235,15 @@ fn edit_xlsx(
         }
         return Err(Failure::Reconcile("unknown"));
     }
+    // The target is visible even if unlinking the temp name or syncing its
+    // parent failed. Record the bytes, never abort a published WAL intent.
     if let Some(token) = token
         && token.commit(&candidate).is_err()
     {
+        return Err(Failure::Reconcile("created"));
+    }
+    if let Err(error) = published {
+        tracing::warn!(target:"flowy.storage", ?error, "Office copy published but finalization failed");
         return Err(Failure::Reconcile("created"));
     }
     Ok(

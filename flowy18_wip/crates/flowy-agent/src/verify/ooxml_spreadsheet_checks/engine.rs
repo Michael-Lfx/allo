@@ -83,11 +83,26 @@ pub(super) fn issue(
 }
 type Key = (String, u32, u32);
 pub fn evaluate_checked(sheets: &[FormulaSheetInput]) -> Result<Values, Value> {
+    evaluate_with_policy(sheets).map(|evaluation| evaluation.values)
+}
+
+pub struct Evaluation {
+    pub values: Values,
+    pub requires_preservation: bool,
+}
+
+pub fn evaluate_with_policy(
+    sheets: &[FormulaSheetInput],
+) -> Result<Evaluation, Value> {
+    let mut requires_preservation = false;
     if !sheets
         .iter()
         .any(|s| s.cells.iter().any(|c| matches!(c.kind, Kind::Formula(_))))
     {
-        return Ok(vec![]);
+        return Ok(Evaluation {
+            values: vec![],
+            requires_preservation,
+        });
     }
     let mut cfg = EvalConfig {
         enable_parallel: false,
@@ -100,7 +115,10 @@ pub fn evaluate_checked(sheets: &[FormulaSheetInput]) -> Result<Values, Value> {
     cfg.max_memory_mb = Some(96);
     cfg.range_expansion_limit = MAX_RANGE_CELLS;
     let Some(first) = sheets.first() else {
-        return Ok(vec![]);
+        return Ok(Evaluation {
+            values: vec![],
+            requires_preservation,
+        });
     };
     cfg.default_sheet_name.clone_from(&first.name);
     let mut engine = Engine::new(Local, cfg);
@@ -165,9 +183,10 @@ pub fn evaluate_checked(sheets: &[FormulaSheetInput]) -> Result<Values, Value> {
                         expr,
                         &mut remaining,
                     ) {
-                        Ok((ast, areas)) => {
+                        Ok((ast, refs)) => {
+                            requires_preservation |= refs.preserve;
                             let mut deps = Vec::new();
-                            for area in areas {
+                            for area in refs.areas {
                                 if !names.contains(&area.sheet) {
                                     return Err(blocked(vec![issue(
                                         "INVALID_FORMULA",
@@ -274,5 +293,8 @@ pub fn evaluate_checked(sheets: &[FormulaSheetInput]) -> Result<Values, Value> {
         };
         results.push((s.clone(), a.clone(), result));
     }
-    Ok(results)
+    Ok(Evaluation {
+        values: results,
+        requires_preservation,
+    })
 }

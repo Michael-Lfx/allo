@@ -332,6 +332,27 @@ fn even_median_preserves_original_xml_in_a_modified_sheet() {
     let op = json!({"type":"set_cell","sheet":"Total","cell":"C1","value":7});
     assert_eq!(run(true, op.clone()).unwrap()["status"], "validated");
     assert!(!crate::office_write::tests::path_exists(&copy));
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hook = crate::office_write::tests::hook(
+        events.clone(),
+        Some("journal unavailable".into()),
+    );
+    let failed = super::super::edit_xlsx(
+        super::super::EditArgs {
+            source_path: "原表.xlsx".into(),
+            path: "journal.xlsx".into(),
+            revision: inspection["revision"].as_str().unwrap().into(),
+            operations: vec![op.clone()],
+            validate_only: false,
+        },
+        &context,
+        Some(&hook),
+    );
+    assert!(matches!(failed, Err(super::Failure::Reconcile("created"))));
+    assert_eq!(*events.lock().unwrap(), ["begin", "commit"]);
+    assert!(crate::office_write::tests::path_exists(
+        &root.join("journal.xlsx")
+    ));
     let receipt = run(false, op).unwrap();
     let result = Package::open(&std::fs::read(&copy).unwrap(), "xlsx").unwrap();
     assert!(result.xml(part).unwrap().contains("<v>3.000</v>"));
@@ -418,15 +439,12 @@ fn native_chart_and_style_lifecycle() {
 }
 
 #[test]
+#[ignore = "requires an Excel-generated external.xlsx; run scripts/verify-excel-office.ps1"]
 fn roundtrip_external_excel_fixture() {
-    let Some(dir) = std::env::var_os("FLOWY_EXCEL_TEST_OUTPUT") else {
-        return;
-    };
+    let dir = std::env::var_os("FLOWY_EXCEL_TEST_OUTPUT")
+        .expect("Excel fixture directory");
     let root = std::path::PathBuf::from(dir);
     let path = root.join("external.xlsx");
-    if !crate::office_write::tests::path_exists(&path) {
-        return;
-    }
     let bytes = std::fs::read(&path).unwrap();
     let mut pkg = Package::open(&bytes, "xlsx").unwrap();
     let result = inspect(&pkg, &Query::default()).unwrap();
@@ -596,4 +614,117 @@ fn umya_agrees_with_portable_builtin_formats() {
             .unwrap();
         assert_eq!(id, expected.to_string(), "{code}");
     }
+}
+
+#[test]
+fn wrapped_median_protects_inputs_and_rejects_nested_forms() {
+    for expr in [
+        "=(MEDIAN('明细'!B1:B10))",
+        "=+MEDIAN('明细'!B1:B10)",
+        "=IF(TRUE,MEDIAN('明细'!B1:B10),0)",
+        "=ROUND(MEDIAN('明细'!B1:B10),2)",
+    ] {
+        let mut pkg = median_fixture(expr, "4");
+        assert!(edit(&mut pkg, &[json!({"type":"set_cell","sheet":"明细","cell":"A1","value":3})]).is_err(), "{expr}");
+        assert!(pkg.changes.is_empty());
+    }
+}
+
+#[test]
+fn median_preserves_tolerable_cache_noise_without_rewriting_it() {
+    let mut pkg = median_fixture(MEDIAN, "4");
+    let part = "xl/worksheets/sheet2.xml";
+    let original = pkg
+        .xml(part)
+        .unwrap()
+        .replace("<v>5</v>", "<v>5.000000000000001</v>");
+    assert_ne!(pkg.xml(part).unwrap(), original);
+    pkg.replace(part, original.clone()).unwrap();
+    edit(
+        &mut pkg,
+        &[json!({"type":"set_cell","sheet":"明细","cell":"C1","value":9})],
+    )
+    .unwrap();
+    assert_eq!(pkg.xml(part).unwrap(), original);
+    crate::verify::validate_edit_candidate(&pkg.finish().unwrap(), "xlsx")
+        .unwrap();
+}
+
+#[test]
+fn sparse_insert_before_replacement_and_recalculated_sibling() {
+    for (range, values) in [("B1:C1", json!([[2, 4]])), ("B1", json!([[2]]))] {
+        let mut book = Workbook::new();
+        let ws = book.add_worksheet().set_name("Data").unwrap();
+        ws.write(0, 0, 1).unwrap();
+        ws.write_formula(0, 2, Formula::new("=B1*2").set_result("0"))
+            .unwrap();
+        let mut pkg =
+            Package::open(&book.save_to_buffer().unwrap(), "xlsx").unwrap();
+        edit(&mut pkg,&[json!({"type":"set_range","sheet":"Data","range":range,"values":values})]).unwrap();
+        let bytes = pkg.finish().unwrap();
+        crate::verify::validate_edit_candidate(&bytes, "xlsx").unwrap();
+        let summary = inspect(&pkg, &Query::default()).unwrap();
+        assert_eq!(cell(&summary, "Data", "B1"), 2.0);
+        let c = cell(&summary, "Data", "C1");
+        assert_eq!(c.get("cached").unwrap_or(&c), 4.0);
+    }
+}
+
+#[test]
+fn invalid_shared_string_is_not_empty_text() {
+    for invalid in ["<v>999</v>", "<v>abc</v>", ""] {
+        let mut pkg = fixture();
+        let part = "xl/worksheets/sheet1.xml";
+        let xml = pkg.xml(part).unwrap().replacen("<v>0</v>", invalid, 1);
+        pkg.replace(part, xml).unwrap();
+        let error = crate::verify::validate_edit_candidate(
+            &pkg.finish().unwrap(),
+            "xlsx",
+        )
+        .unwrap_err();
+        assert!(error.contains("Data!A1"), "{error}");
+    }
+}
+
+fn chart_fixture() -> Package {
+    let mut pkg = fixture();
+    edit(&mut pkg,&[json!({"type":"add_chart","sheet":"Data","chart":{"kind":"column","at":"E2","title":"Title","series":[{"categories":"Data!A1:A1","values":"Data!C1:C1"}]}})]).unwrap();
+    Package::open(&pkg.finish().unwrap(), "xlsx").unwrap()
+}
+
+#[test]
+fn grouped_chart_is_not_an_independent_edit_target() {
+    let mut pkg = chart_fixture();
+    let part = "xl/drawings/drawing1.xml";
+    let xml = pkg
+        .xml(part)
+        .unwrap()
+        .replace("<xdr:graphicFrame ", "<xdr:grpSp><xdr:graphicFrame ")
+        .replace(
+            "</xdr:graphicFrame>",
+            "</xdr:graphicFrame><xdr:sp/></xdr:grpSp>",
+        );
+    pkg.update_xlsx(part, xml.clone()).unwrap();
+    let summary = inspect(&pkg, &Query::default()).unwrap();
+    let chart = &summary["sheets"][0]["charts"][0];
+    assert_eq!(chart["editable"], false);
+    assert!(edit(&mut pkg,&[json!({"type":"remove_chart","sheet":"Data","chart_id":chart["chart_id"]})]).is_err());
+    assert_eq!(pkg.xml(part).unwrap(), xml);
+}
+
+#[test]
+fn linked_chart_title_cache_is_checked_and_refreshed() {
+    let mut pkg = chart_fixture();
+    let part = "xl/charts/chart1.xml";
+    let xml = pkg.xml(part).unwrap();
+    let a = xml.find("<c:tx>").unwrap();
+    let b = xml.find("</c:tx>").unwrap();
+    let mut xml = xml.to_owned();
+    xml.replace_range(a..b,r#"<c:tx><c:strRef><c:f>Data!$A$1</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>stale</c:v></c:pt></c:strCache></c:strRef>"#);
+    pkg.update_xlsx(part, xml).unwrap();
+    assert!(crate::office_edit::verify_charts(&pkg.finish().unwrap()).is_err());
+    edit(&mut pkg,&[json!({"type":"set_cell","sheet":"Data","cell":"A1","value":"new title"})]).unwrap();
+    assert!(!pkg.xml(part).unwrap().contains(">stale<"));
+    crate::verify::validate_edit_candidate(&pkg.finish().unwrap(), "xlsx")
+        .unwrap();
 }

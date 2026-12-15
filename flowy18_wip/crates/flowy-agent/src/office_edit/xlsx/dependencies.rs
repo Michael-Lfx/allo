@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Cell, Failure, Pos, Sheets, address, position};
 use crate::verify::ooxml_spreadsheet_checks::static_refs::{
-    EDGE_BUDGET, is_median, references,
+    EDGE_BUDGET, references,
 };
 use serde_json::json;
 
@@ -24,14 +24,6 @@ fn failure(code: &str, sheet: &str, pos: Pos) -> Failure {
     f
 }
 
-pub(super) fn required(sheets: &Sheets) -> bool {
-    sheets.values().any(|s| {
-        s.cells
-            .values()
-            .any(|c| matches!(c,Cell::Formula(expr,_) if is_median(expr)))
-    })
-}
-
 impl Graph {
     pub(super) fn source(
         sheets: &Sheets,
@@ -40,7 +32,7 @@ impl Graph {
         // Never start from a stale or missing cache, even on a precedent.
         for (sheet, cell, n) in computed {
             let p = position(cell)?;
-            if !matches!(sheets[sheet].cells.get(&p),Some(Cell::Formula(_,Some(c))) if c==n)
+            if !matches!(sheets[sheet].cells.get(&p),Some(Cell::Formula(_,Some(c))) if c.cache_matches(n))
             {
                 return Err(failure("UNVERIFIED_SOURCE_CACHE", sheet, p));
             }

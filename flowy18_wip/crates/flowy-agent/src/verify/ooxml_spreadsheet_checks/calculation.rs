@@ -27,6 +27,14 @@ pub enum Scalar {
     Bool(bool),
 }
 impl Scalar {
+    pub fn cache_matches(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => {
+                super::precision::formula_values_match(*a, *b)
+            }
+            _ => self == other,
+        }
+    }
     pub fn raw(&self) -> String {
         match self {
             Self::Number(n) => format_excel_number(*n),

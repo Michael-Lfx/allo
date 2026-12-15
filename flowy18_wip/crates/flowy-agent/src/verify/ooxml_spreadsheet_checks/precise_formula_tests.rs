@@ -195,3 +195,20 @@ fn formula_cache_noise_never_crosses_a_cent_boundary() {
         );
     }
 }
+
+#[test]
+fn round_precision_requires_bounded_signed_integer_literal() {
+    for digits in ["5", "-9", "2.5", "2+3", "A1"] {
+        let expr = format!("=ROUND(1.234567,{digits})");
+        let input =
+            formula_sheet(vec![formula("A1", "=5"), formula("B1", &expr)]);
+        assert!(numeric_results(&input).is_err(), "{expr}");
+    }
+    for digits in ["-8", "0", "4"] {
+        let expr = format!("=ROUND(1.234567,{digits})");
+        assert!(
+            numeric_results(&formula_sheet(vec![formula("A1", &expr)])).is_ok(),
+            "{expr}"
+        );
+    }
+}

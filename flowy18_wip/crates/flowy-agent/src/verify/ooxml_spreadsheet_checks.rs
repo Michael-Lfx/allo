@@ -34,7 +34,7 @@ use super::ooxml::{
     MAX_ARCHIVE_XML_BYTES, MAX_PPTX_ENTRIES, MAX_XLSX_CELLS,
     read_zip_xml_budgeted, resolve_xlsx_sheets,
 };
-pub use engine::evaluate_checked;
+pub use engine::{Evaluation, evaluate_checked, evaluate_with_policy};
 use formula_cache::check_model_formula_cache;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -521,7 +521,7 @@ pub(super) fn parse_spreadsheet_model(
                         .and_then(|idx| idx.parse::<usize>().ok())
                         .and_then(|idx| shared_strings.get(idx))
                         .cloned()
-                        .unwrap_or_default(),
+                        .ok_or_else(|| format!("{sheet_title}!{cell_ref}: invalid shared string index"))?,
                     Some("inlineStr") => rich_text(cell).into(),
                     _ => cached_value.unwrap_or_default().into(),
                 };

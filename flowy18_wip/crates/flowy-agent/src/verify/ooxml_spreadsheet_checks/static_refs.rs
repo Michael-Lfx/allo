@@ -68,10 +68,20 @@ fn rectangle(reference: &ReferenceType, default: &str) -> Option<Rectangle> {
     })
 }
 
-pub fn is_median(expr: &str) -> bool {
-    expr.trim()
-        .get(..7)
-        .is_some_and(|s| s.eq_ignore_ascii_case("MEDIAN("))
+fn signed_literal(node: &parser::ASTNode) -> Option<f64> {
+    match &node.node_type {
+        Node::Literal(V::Number(n)) => Some(*n),
+        Node::Literal(V::Int(n)) => Some(*n as f64),
+        Node::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr,
+        } => signed_literal(expr).map(|n| -n),
+        Node::UnaryOp {
+            op: UnaryOperator::Plus,
+            expr,
+        } => signed_literal(expr),
+        _ => None,
+    }
 }
 
 pub fn references(
@@ -79,9 +89,8 @@ pub fn references(
     expr: &str,
     remaining: &mut usize,
 ) -> Option<References> {
-    let (root, areas) = inspect(sheet, "", expr, remaining).ok()?;
-    let preserve = is_median(expr);
-    if preserve {
+    let (root, refs) = inspect(sheet, "", expr, remaining).ok()?;
+    if refs.preserve {
         let Node::Function { name, args } = &root.node_type else {
             return None;
         };
@@ -92,7 +101,7 @@ pub fn references(
             return None;
         }
     }
-    Some(References { preserve, areas })
+    Some(refs)
 }
 
 pub(super) fn inspect(
@@ -100,7 +109,7 @@ pub(super) fn inspect(
     cell: &str,
     expr: &str,
     remaining: &mut usize,
-) -> Result<(parser::ASTNode, Vec<Rectangle>), Value> {
+) -> Result<(parser::ASTNode, References), Value> {
     let bad = |msg: &str| issue("INVALID_FORMULA", sheet, cell, msg);
     let expr = expr.strip_prefix('=').unwrap_or(expr);
     if expr.len() > 2048
@@ -137,6 +146,7 @@ pub(super) fn inspect(
         .map_err(|_| bad("invalid Excel expression"))?;
     let mut stack = vec![&root];
     let mut deps = vec![];
+    let mut preserve = false;
     while let Some(node) = stack.pop() {
         match &node.node_type {
             Node::Literal(
@@ -179,6 +189,7 @@ pub(super) fn inspect(
             } => stack.push(expr),
             Node::Function { name, args } => {
                 let name = name.to_ascii_uppercase();
+                preserve |= name == "MEDIAN";
                 if !NAMES.contains(&name.as_str()) {
                     let mut e = issue(
                         "UNSUPPORTED_FORMULA",
@@ -189,26 +200,22 @@ pub(super) fn inspect(
                     e["function"] = json!(name);
                     return Err(e);
                 }
-                let integer = |node: &parser::ASTNode| match node.node_type {
-                    Node::Literal(V::Number(n)) => Some(n),
-                    Node::Literal(V::Int(n)) => Some(n as f64),
-                    _ => None,
-                };
                 if name == "SUBTOTAL"
                     && !matches!(
-                        args.first().and_then(integer),
+                        args.first().and_then(signed_literal),
                         Some(1.0 | 4.0 | 5.0 | 9.0)
                     )
                 {
                     return Err(bad("unsupported subtotal code"));
                 }
                 if name == "ROUND"
-                    && args
-                        .get(1)
-                        .and_then(integer)
-                        .is_some_and(|n| !(-8.0..=4.0).contains(&n))
+                    && !args.get(1).and_then(signed_literal).is_some_and(|n| {
+                        n.fract() == 0.0 && (-8.0..=4.0).contains(&n)
+                    })
                 {
-                    return Err(bad("ROUND precision outside -8..4"));
+                    return Err(bad(
+                        "ROUND requires integer literal precision -8..4",
+                    ));
                 }
                 let zero = |i: usize| {
                     matches!(
@@ -231,5 +238,11 @@ pub(super) fn inspect(
             _ => return Err(bad("unsupported expression")),
         }
     }
-    Ok((root, deps))
+    Ok((
+        root,
+        References {
+            preserve,
+            areas: deps,
+        },
+    ))
 }
