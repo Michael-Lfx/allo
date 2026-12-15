@@ -58,6 +58,18 @@ pub fn register_editors(
     registry: &ToolRegistry,
     guarded_write: Option<GuardedWriteHook>,
 ) {
+    register_excel_tools(registry, guarded_write, false);
+}
+
+pub fn register_preflight(registry: &ToolRegistry) {
+    register_excel_tools(registry, None, true);
+}
+
+fn register_excel_tools(
+    registry: &ToolRegistry,
+    guarded_write: Option<GuardedWriteHook>,
+    preflight: bool,
+) {
     registry.register(Arc::new(
         ToolDefinition::new(
             "inspect_office",
@@ -80,16 +92,33 @@ pub fn register_editors(
         ).with_read_only(true).with_source(ToolSource::Host),
     ));
 
-    let parameters = json!({"type":"object","required":["source_path","path","revision","operations"],
+    let mut parameters = json!({"type":"object","required":["source_path","path","revision","operations"],
         "additionalProperties":false,"properties":{
             "validate_only":{"type":"boolean","default":false},"source_path":{"type":"string"},"path":{"type":"string"},"revision":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},
             "operations":{"type":"array","minItems":1,"maxItems":1000,"items":xlsx::schema()}}});
     // Keep the schema owned by this host tool; no shell or script fallback is exposed.
-    let hook = guarded_write.clone();
+    let description = if preflight {
+        parameters["required"] = json!([
+            "source_path",
+            "path",
+            "revision",
+            "operations",
+            "validate_only"
+        ]);
+        parameters["properties"]["validate_only"] =
+            json!({"type":"boolean","enum":[true]});
+        "Check Excel edits in memory only. Call inspect_office for the revision. validate_only must be true. No file is created or published.".to_owned()
+    } else {
+        format!(
+            "Edit a standard unprotected .xlsx file and save a new copy requiring verification. First call inspect_office, then provide its sha256 revision. The destination must not exist. Supports data edits, typed set_cell dates and times, set_style(range,style), set_row_height(row,height), set_column_width(column,width), merge_cells/unmerge_cells(range), set_freeze_panes(rows,columns), set_conditional_format(rule), add_chart(chart), update_chart(chart_id,chart), remove_chart(chart_id). Use create_xlsx layout conventions and inspected IDs. Pass the returned path and anchors to verify_artifact before publish_file. {}",
+            crate::verify::ooxml_spreadsheet_checks::formula_help()
+        )
+    };
+    let hook = guarded_write;
     registry.register(Arc::new(
         ToolDefinition::new(
             "edit_xlsx",
-            format!("Edit a standard unprotected .xlsx file and save a new copy requiring verification. First call inspect_office, then provide its sha256 revision. The destination must not exist. Supports data edits, typed set_cell dates and times, set_style(range,style), set_row_height(row,height), set_column_width(column,width), merge_cells/unmerge_cells(range), set_freeze_panes(rows,columns), set_conditional_format(rule), add_chart(chart), update_chart(chart_id,chart), remove_chart(chart_id). Use create_xlsx layout conventions and inspected IDs. Pass the returned path and anchors to verify_artifact before publish_file. {}",crate::verify::ooxml_spreadsheet_checks::formula_help()),
+            description,
             parameters,
             move |args: ToolCallArgs, context: ToolRunContext| {
                 let hook = hook.clone();
@@ -98,6 +127,9 @@ pub fn register_editors(
                         Ok(parsed) => parsed,
                         Err(error) => return ToolExecutionResult::error("INVALID_ARGS", error.to_string()),
                     };
+                    if preflight && !parsed.validate_only {
+                        return ToolExecutionResult::error("VALIDATE_ONLY_REQUIRED", "Read-only Excel preflight requires validate_only=true");
+                    }
                     let validate_only=parsed.validate_only;
                     let result = tokio::task::spawn_blocking(move || {
                         edit_xlsx(parsed, &context, hook.as_ref())
@@ -109,7 +141,7 @@ pub fn register_editors(
                     }
                 })
             },
-        ).with_source(ToolSource::Host),
+        ).with_read_only(preflight).with_source(ToolSource::Host),
     ));
 }
 

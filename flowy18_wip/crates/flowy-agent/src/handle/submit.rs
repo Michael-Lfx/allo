@@ -40,6 +40,30 @@ use self::prompt_assembly::{
 use self::run_config::{BuiltRunConfig, RunConfigBuildInput, RunConfigOutcome};
 use self::turn_settlement::{TurnSettlementSpec, spawn_turn_settlement};
 
+/// A Home worker can finish its queue attempt while still owing files.
+/// Preserve Partial in the session; use the same predicate during replay.
+pub(super) fn committed_partial_worker(
+    record: &flowy_agent_core::SessionRecord,
+    sub: &str,
+) -> bool {
+    record.origin == flowy_agent_core::SessionOrigin::Home
+        && record.role == SessionRole::Worker
+        && matches!(
+            record.submission_outcomes.get(sub),
+            Some(flowy_agent_core::SubmissionOutcome::Partial { .. })
+        )
+        && record.delivery_commits.iter().any(|c| {
+            c.submission_id == sub
+                && c.completed_successfully
+                && record.messages.iter().flat_map(|m| &m.content).any(|block| {
+                    matches!(block, flowy_agent_core::types::ContentBlock::ToolResult { artifact: Some(receipt), .. }
+                        if receipt.session_id == record.id && receipt.submission_id == sub
+                            && c.artifact_ids.contains(&receipt.artifact_id)
+                            && crate::handle::work::is_deterministic_office_extension(std::path::Path::new(&receipt.display_name)))
+                })
+        })
+}
+
 #[derive(Default)]
 pub(super) struct TargetedSubmitRequest<'a> {
     pub(super) explicit_session_id: Option<&'a str>,

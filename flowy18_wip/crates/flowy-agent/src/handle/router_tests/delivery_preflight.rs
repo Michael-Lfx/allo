@@ -206,4 +206,58 @@ fn run(case: Scenario) {
         assert_eq!(work.delivered_artifact_ids.len(), 0);
         assert!(rec.submission_outcomes.values().any(|outcome| matches!(outcome,flowy_agent_core::SubmissionOutcome::Failed {message} if message.contains("DELIVERY_UNVERIFIED"))),"{:?}",rec.submission_outcomes);
     }
+
+    // Leave the pool row non-terminal, as if the process exited between the
+    // durable receipt and its SQLite projection. Boot must not retry or
+    // reinterpret the existing submission.
+    if blocked || case == Scenario::MissingSibling {
+        store
+            .with_short_write_tx(|tx| {
+                assert!(tx.update_work_status(
+                    &task,
+                    flowy_agent_store::WorkQueueStatus::Queued,
+                    1
+                )?);
+                Ok(())
+            })
+            .unwrap();
+        drop(store);
+        drop(handle);
+        let restarted =
+            AgentHandle::with_config(root.to_path_buf(), server.config());
+        let engine = lock(&restarted.inner.engine).clone().unwrap();
+        let restored = engine.session(&work.work_id).unwrap();
+        let sub = receipt.submission_id.as_deref().unwrap();
+        let queue = flowy_agent_core::AcceptanceQueue::new(root.to_path_buf());
+        let replay = queue.get(&receipt.id).unwrap().unwrap();
+        assert_eq!(replay.attempts, 1);
+        assert_eq!(replay.dead, blocked);
+        assert_eq!(replay.needs_verification, blocked);
+        let pool = restarted
+            .inner
+            .state
+            .work_pool
+            .existing_runtime_store()
+            .unwrap();
+        assert_eq!(pool.get_work_item(&task).unwrap().unwrap().status, status);
+        let artifacts = restarted.inner.state.artifact_store.get().unwrap();
+        assert_eq!(
+            artifacts.has_delivery_marker(&work.work_id, sub).unwrap(),
+            !blocked
+        );
+        if blocked {
+            assert_eq!(
+                restored.delivery_commits,
+                Vec::<flowy_agent_core::DeliveryCommit>::new()
+            );
+            assert!(matches!(
+                restored.submission_outcomes.get(sub),
+                Some(flowy_agent_core::SubmissionOutcome::Failed { .. })
+            ));
+        } else {
+            assert!(crate::handle::submit::committed_partial_worker(
+                &restored, sub
+            ));
+        }
+    }
 }

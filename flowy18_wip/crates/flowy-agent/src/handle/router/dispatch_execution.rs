@@ -25,11 +25,26 @@ use crate::handle::{
     next_stamp, normalize_skill_invocations, now_ms, persist_index,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DispatchIntent {
+    Standard,
+    ProjectXlsxPreflight,
+}
+
 impl AgentRuntime {
     pub(in crate::handle) fn dispatch_work_from_router(
         self: &Arc<Self>,
         router_id: &str,
         req: DispatchWorkRequest,
+    ) -> Result<DispatchWorkResult, &'static str> {
+        self.dispatch_with_intent(router_id, req, DispatchIntent::Standard)
+    }
+
+    pub(super) fn dispatch_with_intent(
+        self: &Arc<Self>,
+        router_id: &str,
+        mut req: DispatchWorkRequest,
+        intent: DispatchIntent,
     ) -> Result<DispatchWorkResult, &'static str> {
         if self.state.shutdown_requested.load(Ordering::Acquire) {
             return Err("HOST_SHUTTING_DOWN");
@@ -136,11 +151,36 @@ impl AgentRuntime {
                     req.authorized_attachments.clone()
                 },
             };
-            let expected_deliverables = resolve_dispatch_expected_deliverables(
-                &parent,
-                &live_assistant_texts,
-                &req,
-            );
+            let expected_deliverables = match intent {
+                DispatchIntent::Standard => {
+                    resolve_dispatch_expected_deliverables(
+                        &parent,
+                        &live_assistant_texts,
+                        &req,
+                    )
+                }
+                DispatchIntent::ProjectXlsxPreflight => {
+                    // Never erase a claim, inherit obligations or downgrade an
+                    // existing worker. This fresh session is actually read-only:
+                    // the host mounts only the validation form of edit_xlsx.
+                    if !matches!(parent.origin, SessionOrigin::Project { .. })
+                        || parent
+                            .work_contract
+                            .as_ref()
+                            .is_some_and(|c| !c.required_items.is_empty())
+                        || req.target_work_id.is_some()
+                        || !req.target_object_ids.is_empty()
+                        || req.dependency.is_some()
+                        || !req.expected_files.is_empty()
+                    {
+                        return Err(
+                            "XLSX_PREFLIGHT_REQUIRES_INDEPENDENT_PROJECT_TASK",
+                        );
+                    }
+                    req.requested_mode = Some(WorkAccessMode::ReadOnly);
+                    Vec::new()
+                }
+            };
             let fingerprint = dispatch_fingerprint_for_request(
                 &req,
                 brief,
@@ -177,6 +217,12 @@ impl AgentRuntime {
                     origin_message_id.as_deref(),
                 )?;
 
+            if intent == DispatchIntent::ProjectXlsxPreflight
+                && (effective_target.is_some()
+                    || resolved_target_lock.is_some())
+            {
+                return Err("XLSX_PREFLIGHT_REQUIRES_INDEPENDENT_PROJECT_TASK");
+            }
             if let Some(dep) = req.dependency.as_ref() {
                 validate_dependency_spec(
                     &engine,

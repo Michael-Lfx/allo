@@ -10,6 +10,7 @@ use flowy_agent_core::{
 use serde_json::{Value, json};
 
 use super::DispatchWorkRequest;
+use super::dispatch_execution::DispatchIntent;
 use super::dispatch_planner::{arg_opt_str, arg_str, parse_work_access_mode};
 use super::managed_plan::guard_dispatch_directory_hijack;
 use crate::handle::{AgentRuntime, WorkspaceTargetCandidate, lock};
@@ -25,8 +26,8 @@ pub(in crate::handle) fn dispatch_work_tool(
             "type": "object",
             "properties": {
                 "title": { "type": "string", "description": "Optional concise 4-16 char short task title summarizing this Worker's goal (e.g. \"汇总城市销售额\" or \"整理 Q4 待办清单\")." },
-                "brief": { "type": "string", "description": "Clear, self-contained task brief for the Worker. For calculations pass raw inputs and requested operations; keep user-specified constraints, never present your estimates as required results. For chat-only Excel edit preflight omit expected_files, acknowledge without naming files, and use this pattern with actual inputs, operations and restrictions. Example brief: 'Inspect source file sales.xlsx; edit_xlsx validate_only=true; path preview.xlsx (input file name only); no disk changes; report in chat only.' Keep required outputs for mixed tasks. For ordinary news, search, and research questions, return findings in the chat reply; do not add file deliverables unless the user explicitly asks to create, save, or export a file. Default to 1-2 targeted web_search calls, synthesize after 5-8 dated sourced items, and use web_fetch only for 1-3 high-value pages unless the user explicitly requests exhaustive coverage. To read an existing .docx, .xlsx, or .pptx file, tell the Worker to call read_file on that path and return its Markdown. Do not prescribe shell, Python, pandoc, or unzip." },
-                "mode": { "type": "string", "enum": ["read_write", "read_only"], "description": "Homogeneous background Work mode (always executed as `read_write`; legacy `read_only` values are normalized to homogeneous `read_write`). Every background Worker shares the unified toolset (`read_file`/`write_file`/`edit_file`/`glob`/`grep`/`web_search`/`web_fetch`, shell, verification, extensions) with per-task scoped write capabilities." },
+                "brief": { "type": "string", "description": "Clear, self-contained task brief for the Worker. For calculations pass raw inputs and requested operations; keep user-specified constraints, never present your estimates as required results. For independent chat-only Excel edit preflight in a Project use mode=xlsx_preflight, omit expected_files, acknowledge without naming files, and use this pattern with actual inputs, operations and restrictions. Example brief: 'Inspect source file sales.xlsx; edit_xlsx validate_only=true; path preview.xlsx (input file name only); no disk changes; report in chat only.' Keep required outputs for mixed tasks. For ordinary news, search, and research questions, return findings in the chat reply; do not add file deliverables unless the user explicitly asks to create, save, or export a file. Default to 1-2 targeted web_search calls, synthesize after 5-8 dated sourced items, and use web_fetch only for 1-3 high-value pages unless the user explicitly requests exhaustive coverage. To read an existing .docx, .xlsx, or .pptx file, tell the Worker to call read_file on that path and return its Markdown. Do not prescribe shell, Python, pandoc, or unzip." },
+                "mode": { "type": "string", "enum": ["read_write", "read_only", "xlsx_preflight"], "description": "Use xlsx_preflight only for an independent Project Excel check without files to deliver, targets or dependencies. It enforces read-only validation. Otherwise use homogeneous `read_write` (legacy `read_only` normalizes to `read_write`), which provides the unified toolset (`read_file`/`write_file`/`edit_file`/`glob`/`grep`/`web_search`/`web_fetch`, shell, verification, extensions) with per-task scoped write capabilities." },
                 "target_work_id": { "type": "string", "description": "Existing child Worker ID to continue (keeps original origin, workspace, and access_mode)." },
                 "target_object_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional opaque host-issued IDs for TWO narrow cases only: (1) `obj-...` owned by a child Worker from `query_work_status`, or (2) `file:...` explicitly issued in `[CardChoiceConfirmed]` to lock an in-place edit to ONE existing file (passing `file:...` strictly forbids creating other files or running shell/deck tools). NEVER fabricate `file:<filename>` and NEVER pass read-only source/input files here; when creating or editing known workspace paths normally, omit `target_object_ids` and pass `expected_files`." },
                 "expected_files": { "type": "array", "items": { "type": "string" }, "description": "Optional file deliverables explicitly requested by the user, including a follow-up export, to bind to this task's contract. Omit for questions, news searches, and research answered in chat; do not invent a file requirement. List only files this worker must create. Do not list files it should only read." },
@@ -56,16 +57,29 @@ pub(in crate::handle) fn dispatch_work_tool(
                         "`brief` must be a non-empty string",
                     );
                 }
-                if let Err(code) = parse_work_access_mode(
-                    args.arguments.get("mode").and_then(Value::as_str),
-                ) {
-                    return ToolExecutionResult::error(
-                        code,
-                        "`mode` must be `read_write` (or omitted for homogeneous background Work)",
-                    );
-                }
-                // Stage B: Router always dispatches homogeneous ReadWrite Works
-                // sharing the unified toolset (zero ReadOnly Work divergence).
+                let mode = args.arguments.get("mode").and_then(Value::as_str);
+                let intent = if mode == Some("xlsx_preflight") {
+                    for key in ["expected_files", "required_deliverables"] {
+                        if args.arguments.get(key).is_some_and(|value| {
+                            !value.as_array().is_some_and(Vec::is_empty)
+                        }) {
+                            return ToolExecutionResult::error(
+                                "INVALID_ARGS",
+                                "File delivery requires read_write mode",
+                            );
+                        }
+                    }
+                    DispatchIntent::ProjectXlsxPreflight
+                } else {
+                    if let Err(code) = parse_work_access_mode(mode) {
+                        return ToolExecutionResult::error(
+                            code,
+                            "Invalid dispatch mode",
+                        );
+                    }
+                    DispatchIntent::Standard
+                };
+                // Preserve homogeneous execution for all legacy mode values.
                 let requested_mode = Some(WorkAccessMode::ReadWrite);
                 let target_work_id =
                     arg_opt_str(&args.arguments, "target_work_id");
@@ -220,7 +234,7 @@ pub(in crate::handle) fn dispatch_work_tool(
                 let h_err = Arc::clone(&harness);
                 let rid_err = router_id.clone();
                 match tokio::task::spawn_blocking(move || {
-                    h.dispatch_work_from_router(&rid, req)
+                    h.dispatch_with_intent(&rid, req, intent)
                 })
                 .await
                 {

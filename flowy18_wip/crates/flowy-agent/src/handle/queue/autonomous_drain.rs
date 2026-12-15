@@ -362,14 +362,20 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
             .as_deref()
             .and_then(|sid| engine.session(sid))
             .zip(receipt.submission_id.as_deref())
-            .and_then(|(rec, sub)| rec.submission_outcomes.get(sub).cloned())
-            .is_some_and(|out| {
-                matches!(
-                    out,
-                    flowy_agent_core::SubmissionOutcome::Partial { .. }
-                        | flowy_agent_core::SubmissionOutcome::Failed { .. }
-                        | flowy_agent_core::SubmissionOutcome::Aborted
-                )
+            .is_some_and(|(rec, sub)| {
+                use flowy_agent_core::SubmissionOutcome;
+                match rec.submission_outcomes.get(sub) {
+                    Some(SubmissionOutcome::Partial { .. }) => {
+                        !crate::handle::submit::committed_partial_worker(
+                            &rec, sub,
+                        )
+                    }
+                    Some(
+                        SubmissionOutcome::Failed { .. }
+                        | SubmissionOutcome::Aborted,
+                    ) => true,
+                    _ => false,
+                }
             });
         if failed_outcome {
             flowy_agent_store::WorkQueueStatus::Failed

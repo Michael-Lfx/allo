@@ -282,6 +282,11 @@ impl AgentRuntime {
                 active_skills,
                 authorized_attachments,
             );
+            if core_session.role == SessionRole::Worker
+                && matches!(core_session.origin, SessionOrigin::Project { .. })
+            {
+                crate::office_edit::register_preflight(&run_config.registry);
+            }
             register_builtin_web_tools(state, &run_config.registry, &id);
             run_config.pre_tool_hook = None;
             worker_prompt_mode = Some(WorkerPromptMode::ReadOnlyInspect);

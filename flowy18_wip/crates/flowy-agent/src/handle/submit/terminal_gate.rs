@@ -7,7 +7,7 @@ use flowy_agent_core::{LoopOutcome, RunError, SessionRecord};
 use crate::handle::{HostState, lock};
 
 use super::mutated_paths::{
-    resolve_mutated_tool_path, submission_mutated_files,
+    read_turn_wal, resolve_mutated_tool_path, submission_mutated_files,
     union_terminal_gate_wal_mutations,
 };
 
@@ -72,6 +72,24 @@ pub(super) fn evaluate_terminal_gate(
                 ),
                 Ok(LoopOutcome::Completed) => {
                     let rt_store_opt = state.work_pool.existing_runtime_store();
+                    // Before persistence we cannot classify a turn as non-Office
+                    // until the host WAL has ruled out unreported writes.
+                    let wal =
+                        read_turn_wal(rt_store_opt.as_deref(), pool_task_id);
+                    if staged.is_some()
+                        && (!matches!(&wal, Ok(Some(_))) || record.is_none())
+                    {
+                        return TerminalGateVerdict {
+                            terminal_blocked: true,
+                            office_unverified_blocked: true,
+                            fallback_pool_status:
+                                flowy_agent_store::WorkQueueStatus::Failed,
+                        };
+                    }
+                    let wal = wal.unwrap_or_else(|_| {
+                        tracing::warn!(target: "flowy.delivery_gate", "WAL unavailable during settlement");
+                        None
+                    });
                     let hint = lock(&state.latest_verify_refs)
                         .get(id)
                         .filter(|r| r.task_id.as_str() == pool_task_id)
@@ -118,8 +136,8 @@ pub(super) fn evaluate_terminal_gate(
                                 .iter()
                                 .map(|entry| entry.path.clone())
                                 .collect();
-                            let wal = union_terminal_gate_wal_mutations(
-                                rt_store_opt.as_deref(),
+                            union_terminal_gate_wal_mutations(
+                                wal.as_deref().unwrap_or_default(),
                                 pool_task_id,
                                 &mut office_paths,
                                 &mut mutated,
@@ -252,10 +270,7 @@ pub(super) fn evaluate_terminal_gate(
                             // as an unverified file or promoting it to full success.
                             let committed = expected_sub.map(|sub| rec.delivery_commits.iter()
                                 .any(|c| c.submission_id == sub && c.completed_successfully));
-                            let verified_subset = committed == Some(true)
-                                && rec.origin == flowy_agent_core::SessionOrigin::Home
-                                && rec.role == flowy_agent_core::SessionRole::Worker
-                                && matches!(sub_outcome, Some(flowy_agent_core::SubmissionOutcome::Partial { .. }));
+                            let verified_subset = expected_sub.is_some_and(|sub| super::committed_partial_worker(&rec,sub));
                             tracing::debug!(
                                 target: "flowy.delivery_gate", stage = "office_gate",
                                 task_ref = crate::handle::gate_trace::opaque(pool_task_id),
@@ -271,7 +286,6 @@ pub(super) fn evaluate_terminal_gate(
                                 office_freshness,
                                 !live_delivery_failed
                                     && (!sub_partial_or_failed || verified_subset)
-                                    && (staged.is_none() || wal.is_some())
                                     && all_verified,
                             );
                         }
@@ -387,5 +401,40 @@ pub(super) fn evaluate_terminal_gate(
         terminal_blocked,
         office_unverified_blocked,
         fallback_pool_status,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn delivery_preflight_rejects_unreadable_wal_even_without_tool_paths() {
+        let root =
+            crate::handle::router_tests::common::temp_dir("wal-preflight");
+        let handle = crate::handle::AgentHandle::with_config(
+            root.to_path_buf(),
+            crate::LlmConfig::default(),
+        );
+        let state = &handle.inner.state;
+        let _store = state.work_pool.runtime_store().unwrap();
+        let check = |task| {
+            evaluate_terminal_gate(TerminalGateInput {
+                state,
+                record: Some(SessionRecord::default()),
+                staged: Some(&[]),
+                session_id: "test",
+                pool_task_id: task,
+                cwd: &root,
+                dependency_staging_output: None,
+                expected_sub: Some("sub"),
+                expected_write_paths_for_post: &[],
+                dep_superseded: false,
+                outcome: &Ok(LoopOutcome::Completed),
+                live_delivery_failed: false,
+                live_verified_passed: None,
+            })
+        };
+        assert!(!check("valid-task").terminal_blocked);
+        assert!(check("").office_unverified_blocked);
     }
 }

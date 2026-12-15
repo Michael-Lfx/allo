@@ -840,3 +840,82 @@ fn w29a_router_announcement_cache_prefix_is_byte_identical() {
     drop(handle);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn xlsx_preflight_rejects_obligations_targets_home_and_write_attempts() {
+    use flowy_agent_core::{
+        ToolCallArgs, ToolExecutionResult, tools::ToolRegistry,
+    };
+    use serde_json::json;
+    let root = crate::handle::router_tests::common::temp_dir("preflight-guard");
+    let handle =
+        AgentHandle::with_config(root.to_path_buf(), LlmConfig::default());
+    let home = handle.create_router_session().unwrap();
+    let ws = root.join("project");
+    std::fs::create_dir_all(&ws).unwrap();
+    let project = handle
+        .create_router_project_session(crate::AgentWorkspace {
+            project_id: "test".into(),
+            root: ws,
+        })
+        .unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let ctx = || flowy_agent_core::ToolRunContext {
+        signal: flowy_agent_core::types::CancelToken::new(),
+        agent_id: None,
+        cwd: None,
+        todos: None,
+        submission_id: None,
+        session_origin: SessionOrigin::Home,
+        output_root: None,
+        artifact_delivery_available: false,
+    };
+    let independent = "XLSX_PREFLIGHT_REQUIRES_INDEPENDENT_PROJECT_TASK";
+    for (router, mut args, expected) in [
+        (&home, json!({}), independent),
+        (&project, json!({"target_work_id":"existing"}), independent),
+        (
+            &project,
+            json!({"expected_files":["report.xlsx"]}),
+            "INVALID_ARGS",
+        ),
+        (
+            &project,
+            json!({"required_deliverables":["report.xlsx"]}),
+            "INVALID_ARGS",
+        ),
+    ] {
+        let tool =
+            dispatch_work_tool(Arc::downgrade(&handle.inner), router.clone());
+        args["brief"] = json!("Inspect source.xlsx");
+        args["mode"] = json!("xlsx_preflight");
+        let result = rt.block_on((tool.execute)(
+            ToolCallArgs {
+                call_id: "check".into(),
+                name: "dispatch_work".into(),
+                arguments: args,
+            },
+            ctx(),
+        ));
+        assert!(
+            matches!(&result, ToolExecutionResult::Error { code,.. } if code == expected),
+            "{result:?}"
+        );
+    }
+    let registry = ToolRegistry::new();
+    crate::office_edit::register_preflight(&registry);
+    let mut args = json!({"source_path":"source.xlsx","path":"report.xlsx","revision":"test","operations":[]});
+    for _ in 0..2 {
+        let result = rt.block_on(registry.execute(
+            "edit".into(),
+            "edit_xlsx".into(),
+            args.clone(),
+            ctx(),
+        ));
+        assert!(
+            matches!(&result,ToolExecutionResult::Error {code,..} if code=="VALIDATE_ONLY_REQUIRED"),
+            "{result:?}"
+        );
+        args["validate_only"] = json!(false);
+    }
+}

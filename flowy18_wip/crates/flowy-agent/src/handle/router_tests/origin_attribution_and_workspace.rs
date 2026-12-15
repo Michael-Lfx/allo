@@ -2235,11 +2235,22 @@ fn preflight_only_reports_blocked_formula_without_publishing_or_changing_files()
                     "dispatch-check".into(),
                     "dispatch_work".into(),
                     json!({
-                        "brief": "Inspect source file 销售原表.xlsx; edit_xlsx validate_only=true; path 历史预检.xlsx (input file name only); 历史 A1=100; no disk changes; report in chat only.",
+                        "mode":"xlsx_preflight",
+                        "brief": "只读工具预检任务。\n - source_path: 销售原表.xlsx\n - path: 历史预检.xlsx\n - validate_only: true\n历史 A1=100。不得真正写入或创建「历史预检.xlsx」，不得留下任何文件产物。",
                         "request_id": "preflight-only"
                     }),
                 )]);
             }
+            assert!(req.tool_names.iter().any(|name| name == "edit_xlsx"));
+            assert!(!req.tool_names.iter().any(|name| matches!(
+                name.as_str(),
+                "write_file"
+                    | "edit_file"
+                    | "create_xlsx"
+                    | "publish_file"
+                    | "powershell"
+                    | "bash"
+            )));
             if let Some(result) = req.last_tool_result.as_deref() {
                 *capture.lock().unwrap() = result.to_owned();
                 return MockReply::Text(

@@ -185,20 +185,31 @@ pub(super) fn submission_invoked_mutating_file_tool(
     })
 }
 
+/// A missing store, an unreadable WAL and an empty WAL are distinct evidence.
+pub(super) fn read_turn_wal(
+    store: Option<&flowy_agent_store::RuntimeStore>,
+    task_id: &str,
+) -> flowy_agent_store::StoreResult<
+    Option<Vec<flowy_agent_store::MutationWalEntry>>,
+> {
+    store
+        .map(|store| {
+            let tid = flowy_agent_store::TaskId::new(task_id)?;
+            store.list_mutation_wal(&tid)
+        })
+        .transpose()
+}
+
 /// Unions authoritative host WAL `Committed` and unsettled `Prepared`
 /// mutations for `task_id` into the terminal verification gate so no disk write
 /// (especially Office artifacts) can bypass deterministic verification.
 pub(super) fn union_terminal_gate_wal_mutations(
-    rt_store: Option<&flowy_agent_store::RuntimeStore>,
+    wal_entries: &[flowy_agent_store::MutationWalEntry],
     task_id: &str,
     office_paths: &mut Vec<PathBuf>,
     mutated: &mut Vec<PathBuf>,
-) -> Option<Vec<flowy_agent_store::MutationWalEntry>> {
-    let wal_entries = rt_store.and_then(|store| {
-        let tid = flowy_agent_store::TaskId::new(task_id).ok()?;
-        store.list_mutation_wal(&tid).ok()
-    })?;
-    for wal in &wal_entries {
+) {
+    for wal in wal_entries {
         if !matches!(
             wal.intent_state,
             flowy_agent_store::WalIntentState::Committed
@@ -225,7 +236,6 @@ pub(super) fn union_terminal_gate_wal_mutations(
             mutated.push(wal_path);
         }
     }
-    Some(wal_entries)
 }
 
 #[cfg(test)]
@@ -586,13 +596,15 @@ mod mutated_path_tests {
 
         let mut office_paths = Vec::new();
         let mut mutated = Vec::new();
+        let rows = super::read_turn_wal(Some(&store), tid.as_str())
+            .unwrap()
+            .unwrap();
         super::union_terminal_gate_wal_mutations(
-            Some(&store),
+            &rows,
             tid.as_str(),
             &mut office_paths,
             &mut mutated,
-        )
-        .expect("read WAL");
+        );
         let got: Vec<&str> =
             office_paths.iter().filter_map(|p| p.to_str()).collect();
         assert_eq!(got, vec!["/ws/prepared.xlsx", "/ws/committed.pptx"]);
