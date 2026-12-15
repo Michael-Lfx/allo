@@ -358,6 +358,8 @@ fn flat_task_section_lists_bound_and_default_sessions_and_collapses_cleanly(
                 .agent
                 .rename_session(&default_id, "General Task")
                 .unwrap();
+            // Direct AgentHandle writes bypass the Studio snapshot update.
+            panel.refresh_board_now(cx);
         });
         cx.notify();
     });
