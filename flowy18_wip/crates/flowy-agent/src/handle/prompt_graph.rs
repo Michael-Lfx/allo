@@ -105,7 +105,7 @@ pub(in crate::handle) fn build_worker_system_prompt(
 
     match spec.mode {
         WorkerPromptMode::ReadOnlyInspect => {
-            if has("edit_xlsx") {
+            if has("inspect_office") && has("edit_xlsx") {
                 sections.push("Excel preflight: inspect_office, then edit_xlsx with validate_only=true. Report results in chat; never claim a file was created.".into());
             }
             sections.push(format!(

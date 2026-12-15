@@ -166,14 +166,7 @@ fn tool_registry_with_attachments_and_hooks(
     let registry = ToolRegistry::new();
     register_builtin_tools_with_guarded_write(&registry, guarded_write.clone());
     crate::office_read::install_office_read_file(&registry);
-    registry.register(crate::pptx::definition_with_guarded_write(
-        guarded_write.clone(),
-    ));
-    registry.register(crate::docx::definition_with_guarded_write(
-        guarded_write.clone(),
-    ));
-    registry
-        .register(crate::xlsx::definition_with_guarded_write(guarded_write));
+    crate::office::registry::creators(&registry, guarded_write);
     registry.register(pi_shell_definition_for_host(cwd, data_root));
     // The app has no todo surface yet; expose only tools whose results the
     // host can satisfy instead of advertising one that always fails.

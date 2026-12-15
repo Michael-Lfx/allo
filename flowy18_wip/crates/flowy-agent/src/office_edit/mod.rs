@@ -3,12 +3,12 @@
 mod package;
 mod xlsx;
 
+#[cfg(test)]
+use flowy_agent_core::ToolRegistry;
 use std::path::Path;
 use std::sync::Arc;
 
-use flowy_agent_core::tools::{
-    GuardedWriteHook, ToolDefinition, ToolRegistry, ToolSource,
-};
+use flowy_agent_core::tools::{GuardedWriteHook, ToolDefinition, ToolSource};
 use flowy_agent_core::{ToolCallArgs, ToolExecutionResult, ToolRunContext};
 use flowy_core::persistence::CreateError;
 use serde::Deserialize;
@@ -56,23 +56,29 @@ pub fn is_editor(name: &str) -> bool {
         .is_some_and(|s| matches!(s.kind, crate::office::Kind::EditCopy(_)))
 }
 
+#[cfg(test)]
 pub fn register_editors(
     registry: &ToolRegistry,
-    guarded_write: Option<GuardedWriteHook>,
+    hook: Option<GuardedWriteHook>,
 ) {
-    register_excel_tools(registry, guarded_write, false);
+    crate::office::registry::editors(
+        registry,
+        crate::office::OfficeAccess::ReadWrite,
+        hook,
+    );
 }
 
+#[cfg(test)]
 pub fn register_preflight(registry: &ToolRegistry) {
-    register_excel_tools(registry, None, true);
+    crate::office::registry::editors(
+        registry,
+        crate::office::OfficeAccess::ValidateOnly,
+        None,
+    );
 }
 
-fn register_excel_tools(
-    registry: &ToolRegistry,
-    guarded_write: Option<GuardedWriteHook>,
-    preflight: bool,
-) {
-    registry.register(Arc::new(
+pub(crate) fn inspect_definition() -> Arc<ToolDefinition> {
+    Arc::new(
         ToolDefinition::new(
             "inspect_office",
             "Inspect an existing Excel workbook without changing it. Returns sheet names, cell addresses, values and formulas. Use the returned sha256 revision when calling edit_xlsx.",
@@ -92,8 +98,13 @@ fn register_excel_tools(
                 })
             },
         ).with_read_only(true).with_source(ToolSource::Host),
-    ));
+    )
+}
 
+pub(crate) fn excel_definition(
+    guarded_write: Option<GuardedWriteHook>,
+    preflight: bool,
+) -> Arc<ToolDefinition> {
     let mut parameters = json!({"type":"object","required":["source_path","path","revision","operations"],
         "additionalProperties":false,"properties":{
             "validate_only":{"type":"boolean","default":false},"source_path":{"type":"string"},"path":{"type":"string"},"revision":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},
@@ -117,7 +128,7 @@ fn register_excel_tools(
         )
     };
     let hook = guarded_write;
-    registry.register(Arc::new(
+    Arc::new(
         ToolDefinition::new(
             "edit_xlsx",
             description,
@@ -144,7 +155,7 @@ fn register_excel_tools(
                 })
             },
         ).with_read_only(preflight).with_source(ToolSource::Host),
-    ));
+    )
 }
 
 fn ext(path: &Path) -> Result<&str, String> {

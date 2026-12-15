@@ -282,12 +282,11 @@ impl AgentRuntime {
                 active_skills,
                 authorized_attachments,
             );
-            if core_session.xlsx_preflight
-                && core_session.role == SessionRole::Worker
-                && matches!(core_session.origin, SessionOrigin::Project { .. })
-            {
-                crate::office_edit::register_preflight(&run_config.registry);
-            }
+            crate::office::registry::editors(
+                &run_config.registry,
+                crate::office::OfficeAccess::resolve(core_session),
+                None,
+            );
             register_builtin_web_tools(state, &run_config.registry, &id);
             run_config.pre_tool_hook = None;
             worker_prompt_mode = Some(WorkerPromptMode::ReadOnlyInspect);
@@ -421,9 +420,9 @@ impl AgentRuntime {
             if scoped_target_lock.is_some() {
                 run_config.registry.unregister("powershell");
                 run_config.registry.unregister("bash");
-                run_config.registry.unregister("create_deck");
-                run_config.registry.unregister("create_docx");
-                run_config.registry.unregister("create_xlsx");
+                crate::office::registry::restrict_creators(
+                    &run_config.registry,
+                );
                 run_config.registry.unregister("web_search");
                 run_config.registry.unregister("web_fetch");
             } else {
@@ -450,7 +449,6 @@ impl AgentRuntime {
                     pre_resolved_contract,
                     claim_expected_deliverables,
                     effective_dep_ctx,
-                    scoped_target_lock: &scoped_target_lock,
                     edit_hook,
                     bound_verify_store,
                     run_config: &mut run_config,
