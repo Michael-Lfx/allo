@@ -55,6 +55,22 @@ pub(super) enum DenialRollback {
     Restore(Option<String>),
 }
 
+/// Policy controlling which approval maps are cleared at a turn boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct TurnBoundaryPolicy {
+    pub(super) clear_denials: bool,
+    pub(super) preserve_pending_approvals: bool,
+}
+
+/// Policy controlling which approval maps are preserved or cleared before a
+/// turn starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct TurnStartPolicy {
+    pub(super) preserve_turn_denial: bool,
+    pub(super) preserve_tool_approval: bool,
+    pub(super) clear_pending_approvals: bool,
+}
+
 /// Single-owner container for per-session pre-tool approval grants, live
 /// provider approval bindings, and turn-scoped `UserDenied` anti-bypass guards.
 ///
@@ -127,16 +143,15 @@ impl ApprovalGate {
 
     /// Expire unconsumed one-shot grants at every turn boundary, and clear
     /// turn-scoped denials (plus pending provider bindings unless waiting for
-    /// user input) when `clear_denials` is set.
+    /// user input) according to `policy`.
     pub(super) fn clear_on_turn_boundary(
         &self,
         session_id: &str,
-        clear_denials: bool,
-        preserve_pending_approvals: bool,
+        policy: TurnBoundaryPolicy,
     ) {
-        if clear_denials {
+        if policy.clear_denials {
             lock(&self.denied_tool_turns).remove(session_id);
-            if !preserve_pending_approvals {
+            if !policy.preserve_pending_approvals {
                 lock(&self.pending_provider_approvals)
                     .retain(|(sid, _), _| sid != session_id);
             }
@@ -145,21 +160,19 @@ impl ApprovalGate {
         lock(&self.irreversible_write_bypasses).remove(session_id);
     }
 
-    /// Reset stale approval state before a new turn begins unless the resumed
-    /// submission explicitly carries forward the denial or tool grant.
+    /// Reset stale approval state before a new turn begins unless `policy`
+    /// explicitly carries forward the denial or tool grant.
     pub(super) fn prepare_for_turn_start(
         &self,
         session_id: &str,
-        preserve_turn_denial: bool,
-        preserve_tool_approval: bool,
-        clear_pending_approvals: bool,
+        policy: TurnStartPolicy,
     ) {
-        if !preserve_turn_denial {
+        if !policy.preserve_turn_denial {
             lock(&self.denied_tool_turns).remove(session_id);
         }
-        if !preserve_tool_approval {
+        if !policy.preserve_tool_approval {
             lock(&self.approved_tool_calls).remove(session_id);
-            if clear_pending_approvals {
+            if policy.clear_pending_approvals {
                 lock(&self.pending_provider_approvals)
                     .retain(|(sid, _), _| sid != session_id);
             }
@@ -379,7 +392,7 @@ impl ApprovalGate {
 mod tests {
     use super::{
         ApprovalGate, ApprovedToolGrant, DenialRollback,
-        ProviderApprovalBinding,
+        ProviderApprovalBinding, TurnBoundaryPolicy, TurnStartPolicy,
     };
 
     fn sample_binding(reg_id: u64, tool: &str) -> ProviderApprovalBinding {
@@ -624,13 +637,26 @@ mod tests {
         gate.record_pending_provider_approval("s1", "p1".into(), live_binding);
         gate.record_denied_turn("s1", "stop".into());
         // WaitingForUser preserves pending provider approval while clearing grant & denial.
-        gate.clear_on_turn_boundary("s1", true, true);
+        gate.clear_on_turn_boundary(
+            "s1",
+            TurnBoundaryPolicy {
+                clear_denials: true,
+                preserve_pending_approvals: true,
+            },
+        );
         assert!(!gate.has_grants("s1"));
         assert!(gate.denied_turn_reason("s1").is_none());
         assert!(gate.pending_provider_approval("s1", "p1").is_some());
 
         // Turn start without preserve clears pending when requested.
-        gate.prepare_for_turn_start("s1", false, false, true);
+        gate.prepare_for_turn_start(
+            "s1",
+            TurnStartPolicy {
+                preserve_turn_denial: false,
+                preserve_tool_approval: false,
+                clear_pending_approvals: true,
+            },
+        );
         assert!(gate.pending_provider_approval("s1", "p1").is_none());
     }
 
@@ -644,11 +670,24 @@ mod tests {
         assert!(!gate.consume_irreversible_write_bypass("s1", "/ws/huge.bin"));
 
         gate.grant_irreversible_write_bypass("s1", "/ws/a.bin".into());
-        gate.clear_on_turn_boundary("s1", false, true);
+        gate.clear_on_turn_boundary(
+            "s1",
+            TurnBoundaryPolicy {
+                clear_denials: false,
+                preserve_pending_approvals: true,
+            },
+        );
         assert!(!gate.consume_irreversible_write_bypass("s1", "/ws/a.bin"));
 
         gate.grant_irreversible_write_bypass("s1", "/ws/b.bin".into());
-        gate.prepare_for_turn_start("s1", true, true, false);
+        gate.prepare_for_turn_start(
+            "s1",
+            TurnStartPolicy {
+                preserve_turn_denial: true,
+                preserve_tool_approval: true,
+                clear_pending_approvals: false,
+            },
+        );
         assert!(!gate.consume_irreversible_write_bypass("s1", "/ws/b.bin"));
 
         gate.grant_irreversible_write_bypass("s1", "/ws/c.bin".into());

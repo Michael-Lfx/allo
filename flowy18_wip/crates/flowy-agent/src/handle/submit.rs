@@ -23,6 +23,7 @@ use flowy_agent_core::{
 
 #[cfg(any(test, feature = "test-support"))]
 use super::SubmissionSelection;
+use super::approval_gate::TurnStartPolicy;
 use super::guards::{PreStagedWorkerProviders, normalize_cwd_key};
 use super::observer::{self, ensure_engine_session, persist_index};
 use super::{
@@ -391,9 +392,12 @@ impl AgentRuntime {
         let cwd_key = normalize_cwd_key(&cwd);
         state.approvals.prepare_for_turn_start(
             &id,
-            preserve_turn_denial,
-            preserve_tool_approval,
-            !is_card_resume && core_session.pending_cards.is_empty(),
+            TurnStartPolicy {
+                preserve_turn_denial,
+                preserve_tool_approval,
+                clear_pending_approvals: !is_card_resume
+                    && core_session.pending_cards.is_empty(),
+            },
         );
         let mut effective_dep_ctx = pending_claim
             .as_ref()

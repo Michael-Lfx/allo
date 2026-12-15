@@ -216,8 +216,9 @@ pub(super) struct HostState {
     /// Monotonic counter bumped whenever any telemetry record is pushed live,
     /// allowing UI diagnostics caches to detect updates without locking.
     pub(super) telemetry_revision: AtomicU64,
-    /// Owned approval sub-state encapsulating the three leaf approval mutexes
-    /// (`approved_tool_calls`, `pending_provider_approvals`, `denied_tool_turns`).
+    /// Owned approval sub-state encapsulating the four leaf approval mutexes
+    /// (`approved_tool_calls`, `pending_provider_approvals`, `denied_tool_turns`,
+    /// `irreversible_write_bypasses`).
     pub(super) approvals: ApprovalGate,
     pub(super) active: Mutex<Option<String>>,
     /// Active acceptance receipt claims keyed by `receipt_id`.

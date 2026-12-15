@@ -22,6 +22,7 @@ pub(in crate::handle) use super::memory_probe::MemoryPressureProbe;
 use super::memory_probe::StaticHealthyMemoryProbe;
 #[cfg(test)]
 pub(super) use super::memory_probe::parse_linux_meminfo_available_percent;
+use crate::handle::approval_gate::TurnBoundaryPolicy;
 
 use crate::handle::guards::resolve_deepest_ancestor;
 use crate::handle::{HostState, lock, now_ms};
@@ -707,9 +708,13 @@ impl WorkPoolCoordinator {
         lock(&state.tool_args).retain(|key, _| !key.starts_with(&prefix));
         lock(&state.tool_started_at).retain(|key, _| !key.starts_with(&prefix));
         if preserve_waiting_approval {
-            state
-                .approvals
-                .clear_on_turn_boundary(session_id, true, true);
+            state.approvals.clear_on_turn_boundary(
+                session_id,
+                TurnBoundaryPolicy {
+                    clear_denials: true,
+                    preserve_pending_approvals: true,
+                },
+            );
         } else {
             state.approvals.clear_session(session_id);
         }

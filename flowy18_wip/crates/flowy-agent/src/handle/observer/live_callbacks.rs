@@ -1,5 +1,6 @@
 //! Live `TurnObserver` callbacks, delivery-state transitions, and turn-boundary settlement.
 
+use crate::handle::approval_gate::TurnBoundaryPolicy;
 use crate::handle::{
     AcceptanceQueue, AgentUpdate, Arc, BranchHeartbeat, ChatLine,
     DeliveryCommit, HashMap, HostState, InvocationTelemetryRecord,
@@ -745,8 +746,13 @@ impl UiObserver {
     ) {
         self.state.approvals.clear_on_turn_boundary(
             session,
-            clear_denials,
-            matches!(staged_status, Some(TurnStatus::WaitingForUser)),
+            TurnBoundaryPolicy {
+                clear_denials,
+                preserve_pending_approvals: matches!(
+                    staged_status,
+                    Some(TurnStatus::WaitingForUser)
+                ),
+            },
         );
         self.state.clear_live_telemetry(session);
         lock(&self.state.tool_args)
