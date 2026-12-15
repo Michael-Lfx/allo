@@ -1,0 +1,23 @@
+[package]
+name = "flowy-local-engine"
+description = "Launch, probe, and stop local OpenAI-compatible inference engines (Strata, Gufo, llama.cpp)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+flowy-core = { workspace = true }
+getrandom = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
+[lints]
+workspace = true

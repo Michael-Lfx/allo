@@ -22,6 +22,7 @@ members = [
     "crates/flowy-obs",
     "crates/flowy-skills",
     "crates/flowy-mcp",
+    "crates/flowy-local-engine",
 ]
 default-members = [
     "crates/flowy-core",
@@ -45,6 +46,7 @@ default-members = [
     "crates/flowy-obs",
     "crates/flowy-skills",
     "crates/flowy-mcp",
+    "crates/flowy-local-engine",
 ]
 exclude = ["patches/accesskit_windows"]
 
@@ -99,6 +101,7 @@ flowy-ota = { path = "crates/flowy-ota" }
 flowy-obs = { path = "crates/flowy-obs" }
 flowy-skills = { path = "crates/flowy-skills" }
 flowy-mcp = { path = "crates/flowy-mcp" }
+flowy-local-engine = { path = "crates/flowy-local-engine" }
 rusqlite = { version = "0.32", features = ["bundled"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"

@@ -2608,6 +2608,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowy-local-engine"
+version = "1.8.0"
+dependencies = [
+ "flowy-core",
+ "getrandom 0.3.4",
+ "rustix",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "flowy-mcp"
 version = "1.8.0"
 dependencies = [
