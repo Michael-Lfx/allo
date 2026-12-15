@@ -241,6 +241,35 @@ pub(super) fn union_terminal_gate_wal_mutations(
 #[cfg(test)]
 mod mutated_path_tests {
     #[test]
+    fn validation_exemption_requires_excel_and_literal_true() {
+        for name in [
+            "create_docx",
+            "create_deck",
+            "edit_docx",
+            "edit_deck",
+            "publish_file",
+        ] {
+            assert!(
+                super::parse_mutated_tool_call(
+                    name,
+                    r#"{"validate_only":true}"#
+                )
+                .is_some()
+            );
+        }
+        for name in ["create_xlsx", "edit_xlsx"] {
+            for args in [
+                "{}",
+                "{",
+                r#"{"validate_only":"true"}"#,
+                r#"{"validate_only":1}"#,
+            ] {
+                assert!(super::parse_mutated_tool_call(name, args).is_some());
+            }
+        }
+    }
+
+    #[test]
     fn xlsx_validation_is_not_a_mutation() {
         for name in ["create_xlsx", "edit_xlsx"] {
             assert!(
