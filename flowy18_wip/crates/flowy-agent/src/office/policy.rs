@@ -3,7 +3,7 @@ use flowy_agent_core::{
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum OfficeAccess {
+pub enum OfficeAccess {
     Disabled,
     Inspect,
     ValidateOnly,

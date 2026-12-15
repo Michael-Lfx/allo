@@ -77,7 +77,7 @@ pub fn register_preflight(registry: &ToolRegistry) {
     );
 }
 
-pub(crate) fn inspect_definition() -> Arc<ToolDefinition> {
+pub fn inspect_definition() -> Arc<ToolDefinition> {
     Arc::new(
         ToolDefinition::new(
             "inspect_office",
@@ -101,7 +101,7 @@ pub(crate) fn inspect_definition() -> Arc<ToolDefinition> {
     )
 }
 
-pub(crate) fn excel_definition(
+pub fn excel_definition(
     guarded_write: Option<GuardedWriteHook>,
     preflight: bool,
 ) -> Arc<ToolDefinition> {

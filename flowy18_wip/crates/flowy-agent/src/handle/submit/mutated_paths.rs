@@ -24,12 +24,13 @@ pub(super) fn resolve_mutated_tool_path(
                 cwd.join(raw)
             }
         }
-        "create_deck" | "create_docx" | "create_xlsx" | "edit_xlsx"
-        | "edit_docx" | "edit_deck" => crate::pptx::resolve_turn_path(
-            cwd.to_str(),
-            output_root,
-            &raw.to_string_lossy(),
-        ),
+        name if crate::office::tracked_writer(name).is_some() => {
+            crate::office_write::resolve_turn_path(
+                cwd.to_str(),
+                output_root,
+                &raw.to_string_lossy(),
+            )
+        }
         "publish_file" => {
             let raw_str = raw.to_string_lossy();
             if let Some(out_root) = output_root
@@ -57,16 +58,10 @@ fn parse_mutated_tool_call(
     name: &str,
     arguments: &str,
 ) -> Option<MutatedToolPath> {
+    let parsed = serde_json::from_str::<serde_json::Value>(arguments).ok();
     let static_tool = match name {
-        "write_file" => Some("write_file"),
-        "edit_file" => Some("edit_file"),
-        "create_deck" => Some("create_deck"),
-        "create_docx" => Some("create_docx"),
-        "create_xlsx" => Some("create_xlsx"),
-        "edit_xlsx" => Some("edit_xlsx"),
-        "edit_docx" => Some("edit_docx"),
-        "edit_deck" => Some("edit_deck"),
-        "publish_file" => Some("publish_file"),
+        "write_file" => "write_file",
+        "edit_file" => "edit_file",
         "bash" => {
             return Some(MutatedToolPath {
                 tool: "bash",
@@ -79,18 +74,8 @@ fn parse_mutated_tool_call(
                 path: PathBuf::from("<shell:powershell>"),
             });
         }
-        _ => None,
-    }?;
-    let parsed = serde_json::from_str::<serde_json::Value>(arguments).ok();
-    if matches!(name, "create_xlsx" | "edit_xlsx")
-        && parsed
-            .as_ref()
-            .and_then(|v| v.get("validate_only"))
-            .and_then(serde_json::Value::as_bool)
-            == Some(true)
-    {
-        return None;
-    }
+        _ => crate::office::mutation_name(name, parsed.as_ref())?,
+    };
     let path = parsed
         .and_then(|parsed| {
             parsed

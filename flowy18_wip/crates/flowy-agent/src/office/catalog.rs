@@ -1,12 +1,12 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Format {
+pub enum Format {
     Deck,
     Word,
     Excel,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Kind {
+pub enum Kind {
     Create(Format),
     EditCopy(Format),
     Inspect,
@@ -16,13 +16,13 @@ pub(crate) enum Kind {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Spec {
+pub struct Spec {
     pub name: &'static str,
     pub kind: Kind,
 }
 
 impl Spec {
-    pub fn writer(self) -> bool {
+    pub const fn writer(self) -> bool {
         matches!(self.kind, Kind::Create(_) | Kind::EditCopy(_))
     }
 }
@@ -65,13 +65,13 @@ pub(super) const TOOLS: &[Spec] = &[
     },
 ];
 
-pub(crate) fn lookup(name: &str) -> Option<Spec> {
+pub fn lookup(name: &str) -> Option<Spec> {
     TOOLS.iter().copied().find(|s| s.name == name)
 }
 
 // Historical transcripts and path guards must still recognize inactive
 // editors. These names never grant an executable capability.
-pub(crate) fn tracked_writer(name: &str) -> Option<&'static str> {
+pub fn tracked_writer(name: &str) -> Option<&'static str> {
     match name {
         "edit_docx" => Some("edit_docx"),
         "edit_deck" => Some("edit_deck"),
@@ -79,6 +79,7 @@ pub(crate) fn tracked_writer(name: &str) -> Option<&'static str> {
     }
 }
 
+#[cfg(test)]
 #[test]
 fn catalog_names_are_unique_and_inactive_editors_are_tracking_only() {
     for (i, spec) in TOOLS.iter().enumerate() {

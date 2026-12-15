@@ -1,8 +1,10 @@
 //! Host policy shared by Office registration and delivery tracking.
 mod catalog;
+mod effects;
+pub use effects::mutation_name;
 mod policy;
-pub(crate) mod registry;
+pub mod registry;
 #[cfg(test)]
 mod tests;
-pub(crate) use catalog::{Kind, lookup, tracked_writer};
-pub(crate) use policy::OfficeAccess;
+pub use catalog::{Kind, lookup, tracked_writer};
+pub use policy::OfficeAccess;

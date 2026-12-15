@@ -12,10 +12,7 @@ use flowy_agent_core::{
 };
 use std::sync::Arc;
 
-pub(crate) fn creators(
-    registry: &ToolRegistry,
-    hook: Option<GuardedWriteHook>,
-) {
+pub fn creators(registry: &ToolRegistry, hook: Option<GuardedWriteHook>) {
     for spec in TOOLS {
         let Kind::Create(format) = spec.kind else {
             continue;
@@ -31,7 +28,7 @@ pub(crate) fn creators(
     }
 }
 
-pub(crate) fn restrict_creators(registry: &ToolRegistry) {
+pub fn restrict_creators(registry: &ToolRegistry) {
     for spec in TOOLS {
         if matches!(spec.kind, Kind::Create(_)) {
             registry.unregister(spec.name);
@@ -39,7 +36,7 @@ pub(crate) fn restrict_creators(registry: &ToolRegistry) {
     }
 }
 
-pub(crate) fn editors(
+pub fn editors(
     registry: &ToolRegistry,
     access: OfficeAccess,
     hook: Option<GuardedWriteHook>,
@@ -50,10 +47,10 @@ pub(crate) fn editors(
     registry.register(office_edit::inspect_definition());
     match access {
         OfficeAccess::ValidateOnly => {
-            registry.register(office_edit::excel_definition(None, true))
+            registry.register(office_edit::excel_definition(None, true));
         }
         OfficeAccess::ReadWrite => {
-            registry.register(office_edit::excel_definition(hook, false))
+            registry.register(office_edit::excel_definition(hook, false));
         }
         _ => debug_assert_eq!(access, OfficeAccess::Inspect),
     }
@@ -61,7 +58,7 @@ pub(crate) fn editors(
 
 // Both host contexts share the same failure tracker across the two verifiers.
 // Only Home passes a publisher bound to this turn's staged intent log.
-pub(crate) fn delivery(
+pub fn delivery(
     registry: &ToolRegistry,
     hook: Option<GuardedWriteHook>,
     store: DeliveryStore,

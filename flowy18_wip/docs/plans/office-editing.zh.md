@@ -4,6 +4,26 @@
 
 所有构建使用 [Formualizer 适配层](../../crates/flowy-agent/src/verify/ooxml_spreadsheet_checks/engine.rs) 的 `evaluate_checked` 统一求值。源文件版本、编辑范围、受保护公式、样式及图表由 Flowy 检查。副本落盘后重新读取并检查缓存和金额。构建与核验步骤见 [Excel 工具方案](excel-tools.zh.md)。
 
+## Office 工具接入与权限（阶段 0）
+
+[宿主工具目录](../../crates/flowy-agent/src/office/catalog.rs) 记录三个创建工具、Excel 检查和副本编辑、两种核验及发布。所有目录名称由宿主保留，即使本次没有注册，也不允许扩展覆盖。历史记录中的 `edit_docx`、`edit_deck` 只参与路径保护和变更追踪。
+
+| 上下文 | Office 注册结果 |
+|---|---|
+| Router、普通只读、单文件锁 | 不增加专用 Office 工具，保留各自已有的通用工具 |
+| Project 独立 Excel 预检 | `inspect_office` 和强制 `validate_only=true` 的 `edit_xlsx` |
+| Project 常规读写 | `create_docx`、`create_deck`、`create_xlsx`、`inspect_office`、`edit_xlsx`、`verify_deck`、`verify_artifact` |
+| Home 正式交付 | 在上述读写工具基础上注册绑定当前轮暂存日志的 `publish_file` |
+
+`dispatch_work` 的旧 `read_only` 参数仍按兼容逻辑进入常规读写。专用预检使用 `xlsx_preflight`，仅限无交付义务、无依赖和目标锁的新 Project 任务。宿主从实际会话授权派生权限，不解析自然语言授予预检。内部 Inspect 策略没有公开派单入口。
+
+### 新工具接入检查
+
+1. 在目录登记名称、格式与类别。在 [注册模块](../../crates/flowy-agent/src/office/registry.rs) 装配对应构造器。创建器沿用写入 Hook，副本编辑必须检查源文件版本、授权和目标冲突。核验工具共享当轮失败记录。
+2. 在 [执行效果分类](../../crates/flowy-agent/src/office/effects.rs) 明确是否允许预检。只有执行器保证无业务写入时才能豁免变更追踪。有效的 Excel 预检不会将候选路径计为交付。失败后的残留写入仍由 WAL 检查。
+3. 保持工具结果配对、授权根目录、暂存摘要、终态门禁及部分交付判定。发布调用只暂存，宿主在提交前重验内容。不要根据模型回复判定交付成功。
+4. 补齐目录与实际工具集合对照、权限拒绝、错误参数、预检不落盘和交付测试。Prompt 只能提及已挂载工具。Router 与 Worker 的静态预算分别为 4,400 和 3,200 字节。
+
 ## 附录 · 原始编辑方案
 
 > 下方原文中的双引擎开关、回退命令及原计算器路径已停用。

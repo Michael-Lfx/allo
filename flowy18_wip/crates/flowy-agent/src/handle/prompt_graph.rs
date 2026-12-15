@@ -250,7 +250,7 @@ fn append_office_guidance(out: &mut String, tools: &BTreeSet<String>) {
         out.push_str("\n- Use create_xlsx for new Excel files.");
     }
     if tools.contains("inspect_office") && tools.contains("edit_xlsx") {
-        out.push_str("\n- To modify an existing workbook, call inspect_office first, then edit_xlsx with its returned revision and a new copy path. Verify the copy with verify_artifact before publish_file.");
+        out.push_str("\n- For Excel edits call inspect_office, then edit_xlsx with its revision and a new copy path.");
     }
     if word || excel || tools.contains("edit_xlsx") {
         out.push_str(
@@ -313,6 +313,8 @@ mod tests {
         "create_deck",
         "create_docx",
         "create_xlsx",
+        "inspect_office",
+        "edit_xlsx",
         "verify_deck",
         "verify_artifact",
         "publish_file",
@@ -322,6 +324,55 @@ mod tests {
 
     fn set(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn office_profiles_keep_prompt_budget_and_advertised_tools() {
+        for mode in [
+            WorkerPromptMode::HomeDelivery,
+            WorkerPromptMode::ProjectWorkspace,
+            WorkerPromptMode::ReadOnlyInspect,
+        ] {
+            let mut tools = set(GUARDED_TOOL_NAMES);
+            tools.remove("bash");
+            match mode {
+                WorkerPromptMode::ProjectWorkspace => {
+                    tools.remove("publish_file");
+                }
+                WorkerPromptMode::ReadOnlyInspect => {
+                    tools = set(&[
+                        "read_file",
+                        "web_search",
+                        "web_fetch",
+                        "inspect_office",
+                        "edit_xlsx",
+                    ]);
+                }
+                _ => {}
+            }
+            let prompt = build_worker_system_prompt(&WorkerPromptSpec {
+                mode,
+                advertised_tools: &tools,
+                skills: &[],
+            });
+            assert!(
+                prompt.len() <= WORKER_PROMPT_MAX_BYTES,
+                "{mode:?} {} bytes",
+                prompt.len()
+            );
+            assert!(
+                prompt.contains("edit_xlsx")
+                    && prompt.contains("inspect_office")
+            );
+            assert_eq!(
+                prompt.contains("validate_only=true"),
+                mode == WorkerPromptMode::ReadOnlyInspect
+            );
+            assert_eq!(
+                prompt.contains("publish_file"),
+                mode == WorkerPromptMode::HomeDelivery
+            );
+        }
     }
 
     #[test]
