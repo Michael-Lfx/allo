@@ -106,7 +106,16 @@ fn router_timeline_anchors_child_cards_by_dispatch_and_revise_turn_across_restar
                     Some(_) => MockReply::ToolCalls(vec![(
                         "c-v-a1".into(),
                         "verify_deck".into(),
-                        json!({ "path": "alpha_v1.pptx", "slides": 3, "anchors": [{"anchor": "S2-title", "value": "Missing"}] }),
+                        // The first turn must be verified before it can be revised.
+                        // Publishing one artifact cannot clear a blocked receipt.
+                        json!({ "path": "alpha_v1.pptx", "slides": 3, "anchors": [
+                            {"anchor": "S0-title", "value": "A1"},
+                            {"anchor": "S0-body", "value": "S1"},
+                            {"anchor": "S1-title", "value": "A1 · 2"},
+                            {"anchor": "S1-body", "value": "S2"},
+                            {"anchor": "S2-title", "value": "A1 · 3"},
+                            {"anchor": "S2-body", "value": "S3"}
+                        ] }),
                     )]),
                 };
             }
