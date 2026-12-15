@@ -149,10 +149,13 @@ pub(in crate::handle) fn path_guard(
     args: &ToolCallArgs,
 ) -> Option<String> {
     let key = match args.name.as_str() {
-        "read_file" | "write_file" | "edit_file" | "glob" | "grep"
-        | "create_deck" | "create_docx" | "create_xlsx" | "edit_xlsx"
-        | "edit_docx" | "edit_deck" | "inspect_office" | "verify_deck"
-        | "verify_artifact" => "path",
+        "read_file" | "write_file" | "edit_file" | "glob" | "grep" => "path",
+        name if crate::office::tracked_writer(name).is_some()
+            || crate::office::lookup(name)
+                .is_some_and(|s| s.kind != crate::office::Kind::Publish) =>
+        {
+            "path"
+        }
         _ => return None,
     };
     let raw = args.arguments.get(key).and_then(|value| value.as_str())?;

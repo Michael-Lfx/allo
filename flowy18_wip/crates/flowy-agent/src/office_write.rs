@@ -18,7 +18,8 @@ use crate::office_read::MAX_OFFICE_PREVIEW_BYTES;
 
 /// `create_deck`, `create_docx`, and `create_xlsx`.
 pub fn is_office_creator(name: &str) -> bool {
-    matches!(name, "create_deck" | "create_docx" | "create_xlsx")
+    crate::office::lookup(name)
+        .is_some_and(|s| matches!(s.kind, crate::office::Kind::Create(_)))
 }
 
 /// Text editors plus the Office generators. Verify and publish stay separate.

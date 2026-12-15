@@ -23,12 +23,6 @@ const RESERVED_HOST_TOOLS: &[&str] = &[
     "todo_write",
     "bash",
     "powershell",
-    "create_deck",
-    "create_docx",
-    "create_xlsx",
-    "verify_deck",
-    "verify_artifact",
-    "publish_file",
     "web_search",
     "web_fetch",
     flowy_agent_core::TOOL_SEARCH_NAME,
@@ -272,6 +266,7 @@ pub(in crate::handle) fn merge_staged_providers(
             continue;
         }
         if RESERVED_HOST_TOOLS.contains(&def.name.as_str())
+            || crate::office::lookup(&def.name).is_some()
             || registry.get(&def.name).is_some()
         {
             tracing::warn!(

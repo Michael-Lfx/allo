@@ -95,10 +95,7 @@ impl TurnStaging<'_> {
             }
             if resolved == path {
                 if created
-                    || !matches!(
-                        entry.tool,
-                        "create_xlsx" | "create_docx" | "create_deck"
-                    )
+                    || !crate::office_write::is_office_creator(entry.tool)
                 {
                     return false;
                 }

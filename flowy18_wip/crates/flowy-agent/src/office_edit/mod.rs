@@ -52,7 +52,8 @@ struct EditArgs {
 }
 
 pub fn is_editor(name: &str) -> bool {
-    name == "edit_xlsx"
+    crate::office::lookup(name)
+        .is_some_and(|s| matches!(s.kind, crate::office::Kind::EditCopy(_)))
 }
 
 pub fn register_editors(
