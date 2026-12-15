@@ -1189,7 +1189,7 @@ fn live_agent_handle_home_office_gate_resolves_write_file_against_cwd_not_output
     let w_a = handle.child_works(&router_id)[0].clone();
     assert_eq!(
         w_a.state,
-        ChildWorkState::Failed,
+        ChildWorkState::NeedsVerification,
         "unverified <ws>/report.pptx from write_file MUST fail Home Office gate"
     );
     assert_eq!(

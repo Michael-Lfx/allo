@@ -165,7 +165,23 @@ pub(super) fn resolve_dispatch_expected_deliverables(
     req: &DispatchWorkRequest,
 ) -> Vec<flowy_agent_core::RequiredDeliverable> {
     let mut out = crate::verify::parse_deliverable_specs(&req.expected_files);
+    let trace = crate::handle::gate_trace::enabled();
+    let record = |source, item: &flowy_agent_core::RequiredDeliverable| {
+        if trace {
+            crate::handle::gate_trace::dispatch(
+                req.caller_submission_id.as_deref(),
+                req.call_id.as_deref(),
+                source,
+                item,
+            );
+        }
+    };
     if !out.is_empty() {
+        if trace {
+            for item in &out {
+                record("explicit", item);
+            }
+        }
         return out;
     }
     let brief = req.brief.trim();
@@ -173,6 +189,7 @@ pub(super) fn resolve_dispatch_expected_deliverables(
         for item in
             crate::verify::BriefContract::from_brief(brief).required_items
         {
+            record("brief", &item);
             push_unique_deliverable(&mut out, item);
         }
     }
@@ -205,13 +222,12 @@ pub(super) fn resolve_dispatch_expected_deliverables(
             else {
                 continue;
             };
-            push_unique_deliverable(
-                &mut out,
-                flowy_agent_core::RequiredDeliverable {
-                    filename: Some(fname),
-                    extension: ext,
-                },
-            );
+            let item = flowy_agent_core::RequiredDeliverable {
+                filename: Some(fname),
+                extension: ext,
+            };
+            record("assistant", &item);
+            push_unique_deliverable(&mut out, item);
         }
     }
     out

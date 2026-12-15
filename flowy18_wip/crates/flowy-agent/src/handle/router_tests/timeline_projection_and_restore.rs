@@ -106,7 +106,10 @@ fn router_timeline_anchors_child_cards_by_dispatch_and_revise_turn_across_restar
                     Some(_) => MockReply::ToolCalls(vec![(
                         "c-v-a1".into(),
                         "verify_deck".into(),
-                        json!({ "path": "alpha_v1.pptx", "slides": 3, "anchors": [{"anchor": "S2-title", "value": "Missing"}] }),
+                        super::common::verified_deck_args(
+                            "alpha_v1.pptx",
+                            "A1",
+                        ),
                     )]),
                 };
             }

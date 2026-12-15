@@ -20,6 +20,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use flowy_agent::{AgentHandle, LlmConfig};
 use serde_json::{Value, json};
 
+/// Match the three-slide S1/S2/S3 fixture so the first turn can be revised.
+/// A failed verification would leave the worker blocked pending review.
+pub fn verified_deck_args(path: &str, title: &str) -> Value {
+    json!({ "path": path, "slides": 3, "anchors": [
+        {"anchor": "S0-title", "value": title},
+        {"anchor": "S0-body", "value": "S1"},
+        {"anchor": "S1-title", "value": format!("{title} · 2")},
+        {"anchor": "S1-body", "value": "S2"},
+        {"anchor": "S2-title", "value": format!("{title} · 3")},
+        {"anchor": "S2-body", "value": "S3"}
+    ] })
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

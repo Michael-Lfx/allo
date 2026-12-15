@@ -185,7 +185,17 @@ impl AgentRuntime {
             } else {
                 pending_effects
             };
-        let decision = if completed {
+        // A durable artifact is not proof that all other effects passed the
+        // host gate. Never replay a rejected turn or mark it safely delivered.
+        let gate_rejected = !completed
+            && error_hint
+                == Some(crate::handle::submit::DELIVERY_GATE_REJECTED);
+        let decision = if gate_rejected {
+            flowy_agent_core::RetrySafetyDecision::DeterministicBlocked {
+                reason: crate::handle::submit::DELIVERY_GATE_REJECTED
+                    .to_owned(),
+            }
+        } else if completed {
             flowy_agent_core::RetrySafetyDecision::SafeRetry
         } else {
             flowy_agent_core::evaluate_retry_safety(
@@ -260,7 +270,7 @@ impl AgentRuntime {
                         true,
                         Some(flowy_agent_core::RetryBlockNote {
                             failure_class: flowy_agent_core::FailureClass::Deterministic,
-                            needs_verification: false,
+                            needs_verification: gate_rejected,
                             error: reason.clone(),
                         }),
                         false,

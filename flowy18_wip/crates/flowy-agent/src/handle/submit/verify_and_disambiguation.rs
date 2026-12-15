@@ -192,6 +192,32 @@ impl AgentRuntime {
                     } => contract,
                 }
             };
+            if crate::handle::gate_trace::enabled() {
+                let previous = core_session.work_contract.as_ref();
+                for (source, items) in [
+                    (
+                        "previous",
+                        previous
+                            .map_or(&[][..], |wc| wc.required_items.as_slice()),
+                    ),
+                    (
+                        "resolved_before_claim",
+                        contract.required_items.as_slice(),
+                    ),
+                    ("claim", claim_expected_deliverables),
+                ] {
+                    for item in items {
+                        tracing::debug!(
+                            target: "flowy.delivery_gate", stage = "contract",
+                            work_ref = crate::handle::gate_trace::opaque(id),
+                            previous_revision = previous.map(|wc| wc.revision),
+                            source, skip_contract_evolve, had_pre_resolved_contract,
+                            object_ref = item.filename.as_deref().map(std::path::Path::new).map(crate::handle::gate_trace::path_ref),
+                            "contract input"
+                        );
+                    }
+                }
+            }
             if !skip_contract_evolve && !claim_expected_deliverables.is_empty()
             {
                 if core_session.work_contract.is_none()
@@ -246,6 +272,9 @@ impl AgentRuntime {
             });
             let failures: crate::verify::VerifyFailureTracker =
                 Arc::new(Mutex::new(HashMap::new()));
+            let gate_task = bound_verify_store
+                .as_ref()
+                .map(|binding| binding.task_id.clone());
             crate::office_edit::register_editors(
                 &run_config.registry,
                 edit_hook,
@@ -281,7 +310,7 @@ impl AgentRuntime {
                     store.clone(),
                     Some(delivery),
                     expected_revision,
-                    Some(staged_log),
+                    Some(Arc::clone(&staged_log)),
                 ),
             );
             let committer: Arc<dyn flowy_agent_core::DeliveryCommitter> =
@@ -297,13 +326,32 @@ impl AgentRuntime {
                 } else {
                     Arc::new(store)
                 };
-            run_config.delivery_committer = Some(committer);
+            run_config.delivery_committer =
+                Some(if let Some(task) = gate_task {
+                    Arc::new(super::delivery_preflight::CheckedDelivery {
+                        inner: committer,
+                        engine: Arc::clone(engine),
+                        state: Arc::clone(state),
+                        cwd: cwd.to_path_buf(),
+                        output: output_root.clone(),
+                        task,
+                        writes: pending_claim
+                            .as_ref()
+                            .map_or_else(Vec::new, |claim| {
+                                claim.expected_write_paths.clone()
+                            }),
+                        intents: staged_log,
+                    })
+                } else {
+                    committer
+                });
             let workspace_empty = core_session.messages.is_empty()
                 && !workspace_has_user_files(cwd, &submission_id);
             let mut turn_workspace_block = format!(
                 "[TurnOutputWorkspace]\ncurrent turn output directory: {}\nREQUIRED: Always write deliverable files directly inside this exact directory (e.g. `outputs/{submission_id}/<filename>` or the full path above) BEFORE calling `publish_file`, even if the task brief mentions \"workspace root\"; `publish_file` rejects files outside this output directory.",
                 output_root.display()
             );
+            turn_workspace_block.push_str("\nFor Office files prefer validate_only for experiments when supported; avoid throwaway workbooks, documents and decks. Verify every Office output before publishing.");
             if workspace_empty {
                 turn_workspace_block.push_str(
                     "\nWorkspace status: empty (only the turn output directory exists). Do not search parent directories or run redundant glob/shell discovery looking for existing project files; build deliverables directly from scratch in the output directory above.",

@@ -65,6 +65,17 @@ pub trait DeliveryCommitter: Send + Sync {
         None
     }
 
+    /// Check staged effects before the durable session commit. No engine lock
+    /// is held. A rejection must never create a recoverable success marker.
+    async fn validate_staged(
+        &self,
+        _session_id: &str,
+        _submission_id: &str,
+        _messages: &[Message],
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     async fn commit(&self, commit: &DeliveryCommit) -> Result<(), String>;
 }
 
@@ -304,6 +315,10 @@ pub struct SessionRecord {
     pub role: SessionRole,
     #[serde(default, skip_serializing_if = "WorkAccessMode::is_default")]
     pub access_mode: WorkAccessMode,
+    /// Explicit validation-only dispatch. Ordinary read-only workers and
+    /// sessions created before this flag must retain their original toolset.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub xlsx_preflight: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_router_followups: Vec<PendingRouterFollowup>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -369,6 +384,7 @@ impl SessionRecord {
             archived: self.archived,
             role: self.role,
             access_mode: self.access_mode,
+            xlsx_preflight: self.xlsx_preflight,
             pending_router_followups: self.pending_router_followups.clone(),
             dispatch_requests: self.dispatch_requests.clone(),
             submission_attributions: self.submission_attributions.clone(),
@@ -388,5 +404,30 @@ impl SessionRecord {
             open_goals: self.open_goals.clone(),
             telemetry: Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SessionRecord, WorkAccessMode};
+
+    #[test]
+    fn xlsx_preflight_is_opt_in_and_survives_metadata_patches() {
+        let mut record: SessionRecord =
+            serde_json::from_str(r#"{"id":"legacy"}"#).unwrap();
+        record.access_mode = WorkAccessMode::ReadOnly;
+        assert!(!record.xlsx_preflight);
+        assert!(
+            serde_json::to_value(&record)
+                .unwrap()
+                .get("xlsx_preflight")
+                .is_none()
+        );
+        record.xlsx_preflight = true;
+        let patch = serde_json::to_vec(&record.metadata_only_clone()).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<SessionRecord>(&patch).unwrap(),
+            record
+        );
     }
 }

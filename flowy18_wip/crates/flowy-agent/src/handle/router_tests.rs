@@ -15,6 +15,7 @@ use super::{
     validate_bound_workspace_dir, work, work_events,
 };
 
+mod delivery_preflight;
 mod disambiguation_and_revisions;
 mod dispatch_and_review_guards;
 mod fault_injection_and_isolation;

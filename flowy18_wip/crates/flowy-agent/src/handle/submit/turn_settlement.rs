@@ -144,6 +144,10 @@ pub(super) fn spawn_turn_settlement<F>(
         }
         let expected_sub =
             completed_submission.map(|s| format!("submission-{s:032x}"));
+        let preflight_rejected = matches!(outcome, Ok(LoopOutcome::Failed))
+            && engine.with_session(&id, |rec| matches!(&rec.status,
+                flowy_agent_core::TurnState::Error {message} if message == super::DELIVERY_GATE_REJECTED
+            )).unwrap_or(false);
         let marked_dep_requeue = expected_sub
             .as_deref()
             .is_some_and(|sub| state.take_dependency_requeue(&id, sub));
@@ -246,10 +250,10 @@ pub(super) fn spawn_turn_settlement<F>(
                 }
             }
         } else if !dep_superseded
-            && matches!(
+            && (preflight_rejected || matches!(
                 outcome,
                 Ok(LoopOutcome::Aborted | LoopOutcome::WaitingForUser)
-            )
+            ))
             && let Some(staged_log) = staged_intents_for_turn
         {
             let pending = std::mem::take(
@@ -270,7 +274,7 @@ pub(super) fn spawn_turn_settlement<F>(
                                 .any(|commit| commit.submission_id == sub)
                         })
                     });
-                if !live_delivery_failed && !has_durable_commit {
+                if (preflight_rejected || !live_delivery_failed) && !has_durable_commit {
                     let gate = crate::delivery::DeliveryStore::new(
                         state.root.join("delivery"),
                     );
@@ -278,6 +282,7 @@ pub(super) fn spawn_turn_settlement<F>(
                         Ok(LoopOutcome::WaitingForUser) => {
                             "turn_waiting_for_user"
                         }
+                        _ if preflight_rejected => "delivery_unverified",
                         _ => "turn_aborted",
                     };
                     let now = now_ms();
@@ -332,7 +337,8 @@ pub(super) fn spawn_turn_settlement<F>(
             mut fallback_pool_status,
         } = evaluate_terminal_gate(TerminalGateInput {
             state: &state,
-            engine: &engine,
+            record: matches!(outcome, Ok(LoopOutcome::Completed)).then(|| engine.session(&id)).flatten(),
+            staged: None,
             session_id: &id,
             pool_task_id: &pool_task_id,
             cwd: &cwd,
@@ -344,6 +350,14 @@ pub(super) fn spawn_turn_settlement<F>(
             live_delivery_failed,
             live_verified_passed,
         });
+        tracing::debug!(
+            target: "flowy.delivery_gate", stage = "settlement",
+            task_ref = crate::handle::gate_trace::opaque(&pool_task_id),
+            work_ref = crate::handle::gate_trace::opaque(&id),
+            submission_ref = expected_sub.as_deref().map(crate::handle::gate_trace::opaque),
+            terminal_blocked, office_unverified_blocked, dep_superseded,
+            "terminal gate decision"
+        );
             if office_unverified_blocked {
                 if let Some(sub) = expected_sub.as_deref() {
                     let _ = engine.set_submission_outcome(
@@ -492,13 +506,19 @@ pub(super) fn spawn_turn_settlement<F>(
                                     .any(|commit| commit.submission_id == sub)
                             })
                         });
-                    let completed = !dep_superseded
+                    // Only Home has a staging/commit boundary. Project edits
+                    // keep their existing failed-workspace settlement policy.
+                    let gate_rejected = preflight_rejected
+                        || (dependency_staging_output.is_some() && office_unverified_blocked);
+                    let completed = !dep_superseded && !gate_rejected
                         && (matches!(outcome, Ok(LoopOutcome::Completed))
                             || live_delivery_failed
                             || (matches!(outcome, Err(RunError::Storage(_)))
                                 && has_durable_commit));
                     let error_hint = if dep_superseded {
                         Some("DEPENDENCY_SUPERSEDED".to_owned())
+                    } else if gate_rejected {
+                        Some(super::DELIVERY_GATE_REJECTED.to_owned())
                     } else {
                         match &outcome {
                             Err(err) => Some(format!("{err}")),

@@ -651,6 +651,7 @@ pub(in crate::handle) struct OfficeGateContext<'a> {
     pub(in crate::handle) artifact_store: Option<&'a crate::ArtifactStore>,
     pub(in crate::handle) rec: &'a flowy_agent_core::SessionRecord,
     pub(in crate::handle) expected_sub: Option<&'a str>,
+    pub(in crate::handle) staged: Option<&'a [(String, String, String)]>,
 }
 
 /// Verifies that EVERY mutated Office file (`.xlsx`/`.docx`/`.pptx`) in the
@@ -700,6 +701,15 @@ pub(in crate::handle) fn verify_all_office_mutations(
                 &report,
                 office_path,
             );
+            crate::handle::gate_trace::path(
+                ctx.pool_task_id,
+                office_path,
+                match &verdict {
+                    FreshnessVerdict::FreshPassed(_) => "report_pass",
+                    FreshnessVerdict::FreshNotPassed(_) => "report_not_passed",
+                    FreshnessVerdict::Stale { .. } => "report_stale",
+                },
+            );
             match verdict {
                 FreshnessVerdict::FreshPassed(_) => {
                     last_passed = Some(verdict);
@@ -719,6 +729,15 @@ pub(in crate::handle) fn verify_all_office_mutations(
                 office_path,
                 expected_revision,
             );
+        crate::handle::gate_trace::path(
+            ctx.pool_task_id,
+            office_path,
+            if home_verified {
+                "verified_by_commit"
+            } else {
+                "no_matching_report_or_verified_commit"
+            },
+        );
         if !home_verified {
             return (None, false);
         }
@@ -749,7 +768,16 @@ fn home_office_file_verified_by_commit(
                 })
             })
     });
-    if !committed_exact {
+    // Before commit the artifact store deliberately hides prepared items.
+    // Only a host-issued staging intent for this path and these exact bytes
+    // can substitute, and the delivery revision check still applies.
+    let staged_exact = ctx.staged.is_some_and(|items| {
+        items.iter().any(|(_, path, hash)| {
+            hash.eq_ignore_ascii_case(&live_hex)
+                && paths_match_normalized(Path::new(path), office_path)
+        })
+    });
+    if !committed_exact && !staged_exact {
         return false;
     }
     let gate = crate::delivery::DeliveryStore::new(ctx.delivery_root);

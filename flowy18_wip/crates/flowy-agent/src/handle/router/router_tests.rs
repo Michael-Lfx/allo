@@ -543,6 +543,86 @@ fn w29a_resolve_dispatch_expected_deliverables_uses_explicit_as_single_truth() {
 }
 
 #[test]
+fn preflight_example_preserves_mixed_outputs_and_source_data() {
+    let tool = dispatch_work_tool(std::sync::Weak::new(), String::new());
+    let guidance = tool.parameters["properties"]["brief"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(
+        guidance.contains("never present your estimates as required results")
+    );
+    let example = guidance
+        .split_once("Example brief: '")
+        .unwrap()
+        .1
+        .split_once('\'')
+        .unwrap()
+        .0;
+    let parent = flowy_agent_core::SessionRecord::default();
+    let resolve = |brief: &str, files: Vec<String>| {
+        super::dispatch_planner::resolve_dispatch_expected_deliverables(
+            &parent,
+            &["我先检查原件。".into()],
+            &DispatchWorkRequest {
+                brief: brief.into(),
+                expected_files: files,
+                ..Default::default()
+            },
+        )
+    };
+    for name in ["销售原表.xlsx", "sales.xlsx"] {
+        let brief = example
+            .replace("sales.xlsx", name)
+            .replace("preview.xlsx", "历史预检.xlsx");
+        assert_eq!(resolve(&brief, vec![]).len(), 0);
+        assert_eq!(
+            crate::verify::BriefContract::from_brief(&brief)
+                .required_items
+                .len(),
+            0
+        );
+        let crate::verify::ResolveOutcome::Resolved { contract, .. } =
+            crate::verify::resolve_contract_sync(None, &brief, None, 0)
+        else {
+            panic!("unexpected ambiguity for {brief}");
+        };
+        assert!(contract.required_items.is_empty(), "{brief}");
+        let mixed = format!("{brief} Then export report.xlsx");
+        assert_eq!(
+            resolve(&mixed, vec!["report.xlsx".into()])[0].label(),
+            "report.xlsx"
+        );
+        assert!(
+            resolve(&mixed, vec![])
+                .iter()
+                .any(|item| item.label() == "report.xlsx")
+        );
+    }
+    // Abridged historical editexact brief, with empty expected_files.
+    // Its filenames enter via brief fallback; keep this as a shadow comparison
+    // until a trusted no-write scope exists at dispatch time.
+    let historical = resolve(
+        "只读工具预检任务。\n - source_path: 销售原表.xlsx\n - path: 历史预检.xlsx\n - validate_only: true\n不得真正写入或创建「历史预检.xlsx」，不得留下任何文件产物。",
+        vec![],
+    );
+    assert!(
+        historical
+            .iter()
+            .any(|item| item.label() == "销售原表.xlsx")
+    );
+    assert!(
+        historical
+            .iter()
+            .any(|item| item.label() == "历史预检.xlsx")
+    );
+    // Model-authored validate_only text is never authority to drop an output.
+    assert_eq!(
+        resolve(example, vec!["required.xlsx".into()])[0].label(),
+        "required.xlsx"
+    );
+}
+
+#[test]
 fn w29a_dispatch_work_schema_and_title_priority() {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -729,6 +809,11 @@ fn w29a_router_announcement_cache_prefix_is_byte_identical() {
         "announcement instructions must live in dynamic_context_tail after Breakpoint #2: {tail}"
     );
 
+    assert!(prompt_user.contains("Only on user turns, for full text"));
+    assert!(tail.contains("summaries only"));
+    assert!(tail.contains(
+        "Omit `include_full_text`, `artifact_id` and `read_request_id`"
+    ));
     let hook = build_announcement_pre_tool_hook();
     assert_eq!(
         hook("call-q", "query_work_status", &serde_json::json!({})),
@@ -754,4 +839,83 @@ fn w29a_router_announcement_cache_prefix_is_byte_identical() {
 
     drop(handle);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn xlsx_preflight_rejects_obligations_targets_home_and_write_attempts() {
+    use flowy_agent_core::{
+        ToolCallArgs, ToolExecutionResult, tools::ToolRegistry,
+    };
+    use serde_json::json;
+    let root = crate::handle::router_tests::common::temp_dir("preflight-guard");
+    let handle =
+        AgentHandle::with_config(root.to_path_buf(), LlmConfig::default());
+    let home = handle.create_router_session().unwrap();
+    let ws = root.join("project");
+    std::fs::create_dir_all(&ws).unwrap();
+    let project = handle
+        .create_router_project_session(crate::AgentWorkspace {
+            project_id: "test".into(),
+            root: ws,
+        })
+        .unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let ctx = || flowy_agent_core::ToolRunContext {
+        signal: flowy_agent_core::types::CancelToken::new(),
+        agent_id: None,
+        cwd: None,
+        todos: None,
+        submission_id: None,
+        session_origin: SessionOrigin::Home,
+        output_root: None,
+        artifact_delivery_available: false,
+    };
+    let independent = "XLSX_PREFLIGHT_REQUIRES_INDEPENDENT_PROJECT_TASK";
+    for (router, mut args, expected) in [
+        (&home, json!({}), independent),
+        (&project, json!({"target_work_id":"existing"}), independent),
+        (
+            &project,
+            json!({"expected_files":["report.xlsx"]}),
+            "INVALID_ARGS",
+        ),
+        (
+            &project,
+            json!({"required_deliverables":["report.xlsx"]}),
+            "INVALID_ARGS",
+        ),
+    ] {
+        let tool =
+            dispatch_work_tool(Arc::downgrade(&handle.inner), router.clone());
+        args["brief"] = json!("Inspect source.xlsx");
+        args["mode"] = json!("xlsx_preflight");
+        let result = rt.block_on((tool.execute)(
+            ToolCallArgs {
+                call_id: "check".into(),
+                name: "dispatch_work".into(),
+                arguments: args,
+            },
+            ctx(),
+        ));
+        assert!(
+            matches!(&result, ToolExecutionResult::Error { code,.. } if code == expected),
+            "{result:?}"
+        );
+    }
+    let registry = ToolRegistry::new();
+    crate::office_edit::register_preflight(&registry);
+    let mut args = json!({"source_path":"source.xlsx","path":"report.xlsx","revision":"test","operations":[]});
+    for _ in 0..2 {
+        let result = rt.block_on(registry.execute(
+            "edit".into(),
+            "edit_xlsx".into(),
+            args.clone(),
+            ctx(),
+        ));
+        assert!(
+            matches!(&result,ToolExecutionResult::Error {code,..} if code=="VALIDATE_ONLY_REQUIRED"),
+            "{result:?}"
+        );
+        args["validate_only"] = json!(false);
+    }
 }
