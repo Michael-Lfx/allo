@@ -687,7 +687,25 @@ impl Engine {
             telemetry: Some(Arc::clone(&telemetry)),
             stream_tracker: Arc::clone(&stream_tracker),
         });
-        let result = run_turn(request, stream, emitter).await;
+        let mut result = run_turn(request, stream, emitter).await;
+        // Storage recovery treats a persisted DeliveryCommit as authorization
+        // to publish. Check the host gate before that linearization point.
+        if let Ok(turn) = &mut result
+            && turn.outcome == LoopOutcome::Completed
+            && let (Some(committer), Some(sub)) =
+                (delivery_committer.as_ref(), submission_id.as_deref())
+            && ticket.is_current()
+            && !artifact_receipts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+            && let Err(reason) = committer
+                .validate_staged(session_id, sub, &turn.messages)
+                .await
+        {
+            turn.outcome = LoopOutcome::Failed;
+            turn.error = Some(reason);
+        }
         let stored = {
             let mut inner = self.lock_inner();
             if !ticket.is_current() {

@@ -389,6 +389,17 @@ impl AgentRuntime {
                 }
             }
             let queue = AcceptanceQueue::new(self.state.root.clone());
+            if crate::handle::gate_trace::enabled() {
+                tracing::debug!(
+                    target: "flowy.delivery_gate", stage = "dispatch_plan",
+                    router_submission = req.caller_submission_id.as_deref().map(crate::handle::gate_trace::opaque),
+                    call_ref = req.call_id.as_deref().map(crate::handle::gate_trace::opaque),
+                    work_ref = crate::handle::gate_trace::opaque(&worker_id),
+                    required_count = expected_deliverables.len(),
+                    requested_paths = req.expected_files.len(),
+                    "dispatch plan"
+                );
+            }
             let dispatch_origin = DispatchOrigin {
                 router_session_id: Some(router_id.to_owned()),
                 origin_message_id: origin_message_id.clone(),

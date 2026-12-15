@@ -1,8 +1,12 @@
 //! Turn submission, tool/skill prompt assembly, and streaming execution dispatch.
 
+mod delivery_preflight;
+pub(super) const DELIVERY_GATE_REJECTED: &str =
+    "DELIVERY_UNVERIFIED: NEEDS_VERIFICATION";
 mod mutated_paths;
 mod prompt_assembly;
 mod run_config;
+mod staging_lifecycle;
 mod terminal_gate;
 mod turn_settlement;
 mod verify_and_disambiguation;

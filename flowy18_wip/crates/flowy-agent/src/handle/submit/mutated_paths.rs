@@ -193,14 +193,12 @@ pub(super) fn union_terminal_gate_wal_mutations(
     task_id: &str,
     office_paths: &mut Vec<PathBuf>,
     mutated: &mut Vec<PathBuf>,
-) {
-    let Some(wal_entries) = rt_store.and_then(|store| {
+) -> Option<Vec<flowy_agent_store::MutationWalEntry>> {
+    let wal_entries = rt_store.and_then(|store| {
         let tid = flowy_agent_store::TaskId::new(task_id).ok()?;
         store.list_mutation_wal(&tid).ok()
-    }) else {
-        return;
-    };
-    for wal in wal_entries {
+    })?;
+    for wal in &wal_entries {
         if !matches!(
             wal.intent_state,
             flowy_agent_store::WalIntentState::Committed
@@ -209,6 +207,7 @@ pub(super) fn union_terminal_gate_wal_mutations(
             continue;
         }
         let wal_path = PathBuf::from(&wal.target_path);
+        crate::handle::gate_trace::path(task_id, &wal_path, "wal");
         if crate::handle::work::is_deterministic_office_extension(&wal_path)
             && !office_paths.iter().any(|existing| {
                 crate::verify::report_binding::paths_match_normalized(
@@ -226,6 +225,7 @@ pub(super) fn union_terminal_gate_wal_mutations(
             mutated.push(wal_path);
         }
     }
+    Some(wal_entries)
 }
 
 #[cfg(test)]
@@ -591,7 +591,8 @@ mod mutated_path_tests {
             tid.as_str(),
             &mut office_paths,
             &mut mutated,
-        );
+        )
+        .expect("read WAL");
         let got: Vec<&str> =
             office_paths.iter().filter_map(|p| p.to_str()).collect();
         assert_eq!(got, vec!["/ws/prepared.xlsx", "/ws/committed.pptx"]);

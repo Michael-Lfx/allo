@@ -65,6 +65,17 @@ pub trait DeliveryCommitter: Send + Sync {
         None
     }
 
+    /// Check staged effects before the durable session commit. No engine lock
+    /// is held. A rejection must never create a recoverable success marker.
+    async fn validate_staged(
+        &self,
+        _session_id: &str,
+        _submission_id: &str,
+        _messages: &[Message],
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     async fn commit(&self, commit: &DeliveryCommit) -> Result<(), String>;
 }
 

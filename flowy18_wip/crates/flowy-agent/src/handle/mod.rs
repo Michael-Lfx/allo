@@ -68,6 +68,7 @@ mod board_snapshot;
 mod boot;
 mod chat_projection;
 mod contracts;
+mod gate_trace;
 mod guards;
 mod host_state;
 mod observer;

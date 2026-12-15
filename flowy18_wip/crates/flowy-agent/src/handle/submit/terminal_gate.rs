@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use flowy_agent_core::{Engine, LoopOutcome, RunError};
+use flowy_agent_core::{LoopOutcome, RunError, SessionRecord};
 
 use crate::handle::{HostState, lock};
 
@@ -13,7 +13,8 @@ use super::mutated_paths::{
 
 pub(super) struct TerminalGateInput<'a> {
     pub(super) state: &'a HostState,
-    pub(super) engine: &'a Engine,
+    pub(super) record: Option<SessionRecord>,
+    pub(super) staged: Option<&'a [(String, String, String)]>,
     pub(super) session_id: &'a str,
     pub(super) pool_task_id: &'a str,
     pub(super) cwd: &'a Path,
@@ -37,7 +38,8 @@ pub(super) fn evaluate_terminal_gate(
 ) -> TerminalGateVerdict {
     let TerminalGateInput {
         state,
-        engine,
+        record,
+        staged,
         session_id: id,
         pool_task_id,
         cwd,
@@ -49,7 +51,7 @@ pub(super) fn evaluate_terminal_gate(
         live_delivery_failed,
         live_verified_passed,
     } = input;
-    // Evaluate host-only terminal `done` gate AFTER `capture_turn_artifacts`
+    // Shared by pre-publication validation and the final post-capture check
     // and BEFORE committing any Worker result back to Router, so an
     // unverified Office mutation is durably marked `Failed` in session
     // outcomes, live status, `work_queue`, and `WorkEventKind`.
@@ -83,7 +85,7 @@ pub(super) fn evaluate_terminal_gate(
                         has_office_mutation,
                         bound_freshness,
                         verified_ok,
-                    ) = engine.session(id).map_or(
+                    ) = record.map_or(
                         (Vec::new(), false, None, !live_delivery_failed),
                         |rec| {
                             let mutated_entries = submission_mutated_files(
@@ -102,6 +104,7 @@ pub(super) fn evaluate_terminal_gate(
                                         dependency_staging_output,
                                         expected_sub,
                                     );
+                                    crate::handle::gate_trace::path(pool_task_id, &resolved, "tool");
                                     if !office_paths.iter().any(|existing| {
                                         crate::verify::report_binding::paths_match_normalized(
                                             existing, &resolved,
@@ -112,10 +115,10 @@ pub(super) fn evaluate_terminal_gate(
                                 }
                             }
                             let mut mutated: Vec<PathBuf> = mutated_entries
-                                .into_iter()
-                                .map(|entry| entry.path)
+                                .iter()
+                                .map(|entry| entry.path.clone())
                                 .collect();
-                            union_terminal_gate_wal_mutations(
+                            let wal = union_terminal_gate_wal_mutations(
                                 rt_store_opt.as_deref(),
                                 pool_task_id,
                                 &mut office_paths,
@@ -126,7 +129,7 @@ pub(super) fn evaluate_terminal_gate(
                         // subdirectory `expected_write_paths`) so shell/script
                         // writes bypassing `create_deck`/`write_file` cannot
                         // slip past the host terminal verification gate.
-                        let mut expected_office_rel_paths: Vec<&str> =
+                        let mut expected_office_rel_paths: Vec<(&str, &'static str)> =
                             Vec::new();
                         if let Some(contract) = rec.work_contract.as_ref() {
                             for item in &contract.required_items {
@@ -136,7 +139,7 @@ pub(super) fn evaluate_terminal_gate(
                                     .map(str::trim)
                                     .filter(|s| !s.is_empty())
                                 {
-                                    expected_office_rel_paths.push(fname);
+                                    expected_office_rel_paths.push((fname, "contract"));
                                 }
                             }
                         }
@@ -145,10 +148,10 @@ pub(super) fn evaluate_terminal_gate(
                                 matches!(c, '"' | '\'' | '`')
                             });
                             if !trimmed.is_empty() {
-                                expected_office_rel_paths.push(trimmed);
+                                expected_office_rel_paths.push((trimmed, "write_paths"));
                             }
                         }
-                        for fname in expected_office_rel_paths {
+                        for (fname, source) in expected_office_rel_paths {
                             if !crate::handle::guards::confined_to(cwd, fname) {
                                 continue;
                             }
@@ -171,6 +174,13 @@ pub(super) fn evaluate_terminal_gate(
                             {
                                 continue;
                             }
+                            tracing::debug!(
+                                target: "flowy.delivery_gate", stage = "disk",
+                                task_ref = crate::handle::gate_trace::opaque(pool_task_id),
+                                relative_ref = crate::handle::gate_trace::path_ref(Path::new(fname)),
+                                object_ref = crate::handle::gate_trace::path_ref(&candidate),
+                                source, "expected Office file exists"
+                            );
                             if !office_paths.iter().any(|existing| {
                                 crate::verify::report_binding::paths_match_normalized(
                                     existing, &candidate,
@@ -185,6 +195,17 @@ pub(super) fn evaluate_terminal_gate(
                             }) {
                                 mutated.push(candidate);
                             }
+                        }
+                        if let (Some(output), Some(sub), Some(entries)) =
+                            (dependency_staging_output, expected_sub, wal.as_deref())
+                        {
+                            super::staging_lifecycle::retire_cleaned_intermediates(
+                                &mut office_paths,
+                                &super::staging_lifecycle::TurnStaging {
+                                    record: &rec, output, sub, entries, tools: &mutated_entries,
+                                    expected: expected_write_paths_for_post,
+                                },
+                            );
                         }
                         let has_office = !office_paths.is_empty();
                         let sub_outcome = expected_sub.and_then(|sub| {
@@ -218,6 +239,7 @@ pub(super) fn evaluate_terminal_gate(
                                         .get(),
                                     rec: &rec,
                                     expected_sub,
+                                    staged,
                                 };
                             let (office_freshness, all_verified) =
                                 crate::handle::work::verify_all_office_mutations(
@@ -225,14 +247,37 @@ pub(super) fn evaluate_terminal_gate(
                                     &office_paths,
                                     hint.as_ref(),
                                 );
+                            // A verified subset is still partial. Leave its missing items
+                            // to the existing Worker projection instead of rewriting it
+                            // as an unverified file or promoting it to full success.
+                            let committed = expected_sub.map(|sub| rec.delivery_commits.iter()
+                                .any(|c| c.submission_id == sub && c.completed_successfully));
+                            let verified_subset = committed == Some(true)
+                                && rec.origin == flowy_agent_core::SessionOrigin::Home
+                                && rec.role == flowy_agent_core::SessionRole::Worker
+                                && matches!(sub_outcome, Some(flowy_agent_core::SubmissionOutcome::Partial { .. }));
+                            tracing::debug!(
+                                target: "flowy.delivery_gate", stage = "office_gate",
+                                task_ref = crate::handle::gate_trace::opaque(pool_task_id),
+                                revision = rec.work_contract.as_ref().map(|wc| wc.revision),
+                                committed, verified_subset,
+                                checked_set_size = office_paths.len(),
+                                live_delivery_failed, sub_partial_or_failed, all_verified,
+                                "office gate outcome"
+                            );
                             return (
                                 mutated,
                                 true,
                                 office_freshness,
                                 !live_delivery_failed
-                                    && !sub_partial_or_failed
+                                    && (!sub_partial_or_failed || verified_subset)
+                                    && (staged.is_none() || wal.is_some())
                                     && all_verified,
                             );
+                        }
+                        // Non-Office deliveries keep their existing post-turn policy.
+                        if staged.is_some() {
+                            return (mutated, false, None, true);
                         }
                         let non_office_freshness =
                             rt_store_opt.as_deref().and_then(

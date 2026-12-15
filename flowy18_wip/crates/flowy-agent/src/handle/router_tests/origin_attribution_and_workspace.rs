@@ -2197,6 +2197,114 @@ fn run_home_docx_report(attempt_copy: bool) {
 }
 
 #[test]
+fn preflight_only_reports_blocked_formula_without_publishing_or_changing_files()
+{
+    use sha2::{Digest, Sha256};
+
+    let root = temp_dir("preflight-only");
+    let ws = root.join("project");
+    std::fs::create_dir_all(&ws).unwrap();
+    let mut book = rust_xlsxwriter::Workbook::new();
+    let sheet = book.add_worksheet();
+    sheet.set_name("历史").unwrap();
+    sheet.write_number(0, 0, 20).unwrap();
+    sheet
+        .write_formula(
+            0,
+            1,
+            rust_xlsxwriter::Formula::new("=MEDIAN(A1:A2)").set_result("20"),
+        )
+        .unwrap();
+    let original = book.save_to_buffer().unwrap();
+    let revision = format!("sha256:{:x}", Sha256::digest(&original));
+    let source = ws.join("销售原表.xlsx");
+    std::fs::write(&source, &original).unwrap();
+
+    let observed = Arc::new(Mutex::new(String::new()));
+    let capture = Arc::clone(&observed);
+    let server = RouterMockServer::start(
+        PromptGate::new(),
+        Arc::new(move |req, _| {
+            if is_router_req(req) {
+                if req.last_user.starts_with("[WorkEventBatch]")
+                    || req.last_tool_result.is_some()
+                {
+                    return MockReply::Text("仅检查。".into());
+                }
+                return MockReply::ToolCalls(vec![(
+                    "dispatch-check".into(),
+                    "dispatch_work".into(),
+                    json!({
+                        "brief": "Inspect source file 销售原表.xlsx; edit_xlsx validate_only=true; path 历史预检.xlsx (input file name only); 历史 A1=100; no disk changes; report in chat only.",
+                        "request_id": "preflight-only"
+                    }),
+                )]);
+            }
+            if let Some(result) = req.last_tool_result.as_deref() {
+                *capture.lock().unwrap() = result.to_owned();
+                return MockReply::Text(
+                    "预检受保护公式限制，原件未变。".into(),
+                );
+            }
+            MockReply::ToolCalls(vec![(
+                "check".into(),
+                "edit_xlsx".into(),
+                json!({
+                    "validate_only": true, "source_path": "销售原表.xlsx", "path": "历史预检.xlsx",
+                    "revision": revision, "operations":[{"type":"set_cell","sheet":"历史","cell":"A1","value":100}]
+                }),
+            )])
+        }),
+    );
+    let handle = AgentHandle::with_config(root.0.clone(), server.config());
+    handle.set_autonomous_drain(true);
+    let router = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "preflight".into(),
+            root: ws.clone(),
+        })
+        .unwrap();
+    handle.select_session(&router).unwrap();
+    handle
+        .submit_router_message(
+            &router,
+            290_502,
+            "只预检销售原表.xlsx 历史 A1 改成 100，禁止落盘。",
+        )
+        .unwrap();
+    wait_until(
+        Duration::from_secs(15),
+        || {
+            !handle.has_busy_session()
+                && handle.child_works(&router).iter().any(|w| {
+                    matches!(
+                        w.state,
+                        ChildWorkState::Completed
+                            | ChildWorkState::Failed
+                            | ChildWorkState::Partial
+                            | ChildWorkState::Delivered
+                            | ChildWorkState::NeedsVerification
+                    )
+                })
+        },
+        "preflight worker settles",
+    );
+    let result = observed.lock().unwrap().clone();
+    assert!(
+        result.contains("PRESERVE_ONLY_FORMULA")
+            || result.contains("PRESERVED_FORMULA_AFFECTED"),
+        "{result}"
+    );
+    let works = handle.child_works(&router);
+    assert_eq!(works.len(), 1);
+    assert_eq!(works[0].state, ChildWorkState::Completed, "{works:?}");
+    assert_eq!(works[0].delivered_artifact_ids.len(), 0);
+    assert_eq!(works[0].missing_items.len(), 0);
+    assert_eq!(std::fs::read(source).unwrap(), original);
+    assert!(!flowy_core::fs::exists(ws.join("历史预检.xlsx")).unwrap());
+}
+
+#[test]
 fn w29a_bound_project_worker_unifies_office_guidance_and_blocks_bypass() {
     let root = temp_dir("w29a-project-office");
     let ws = root.join("bound_project");

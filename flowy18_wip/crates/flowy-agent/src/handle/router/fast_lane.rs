@@ -264,6 +264,7 @@ pub(in crate::handle) fn build_router_dynamic_context_tail(
         let (active_running, waiting_user) =
             crate::handle::work_events::sibling_work_counts(&works);
         out.push_str("[WorkEventBatchAnnouncement]\n");
+        out.push_str("Use `query_work_status` for summaries only (optional `work_id`). Omit `include_full_text`, `artifact_id` and `read_request_id`. If evidence is missing, say so; do not retry or read files.\n");
         if active_running > 0 && waiting_user == 0 {
             out.push_str(
                 "This is an automatic `[WorkEventBatch]` progress announcement turn while other sibling tasks are STILL running (`active_running > 0`). Emit ONLY ONE short progress sentence reporting the completed/failed item and remaining background work — do NOT write a multi-section wrap-up, options list, or final conclusion until sibling tasks settle. Only read-only `query_work_status` is permitted (all other tools are host-blocked); do not dispatch or retry work, and NEVER mention Worker, work_id, w-..., queued, or control tokens.",
