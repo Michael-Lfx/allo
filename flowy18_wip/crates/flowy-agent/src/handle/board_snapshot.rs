@@ -215,8 +215,7 @@ fn assemble_session_inputs(
 
         let own_pending_cards = record_by_id
             .get(summary.id.as_str())
-            .map(|rec| rec.pending_cards.clone())
-            .unwrap_or_default();
+            .map_or_default(|rec| rec.pending_cards.clone());
 
         sessions.push(BoardSessionInput {
             summary,
@@ -717,6 +716,7 @@ impl AgentHandle {
                     );
                 }
             }
+            drop(live);
             (root_id, role, running, status)
         };
 
@@ -1859,8 +1859,8 @@ mod tests {
             handle.session_inspector_snapshot("nonexistent-inspector", true);
         assert_eq!(missing.root_session_id, "nonexistent-inspector");
         assert!(!missing.is_running);
-        assert!(missing.sibling_works.is_empty());
-        assert!(missing.lines.is_empty());
+        assert_eq!(missing.sibling_works.as_slice(), []);
+        assert_eq!(missing.lines.as_slice(), []);
 
         let _ = std::fs::remove_dir_all(root);
     }

@@ -102,9 +102,10 @@ pub struct StudioSessionSnapshot {
     pub own_pending_cards: Vec<PendingCard>,
 }
 
-/// Consistent read-only host snapshot captured alongside each Work Board /
-/// Popover refresh so Dock, Popover, and attention views read the exact same
-/// instant without acquiring per-getter locks during `Render::render`.
+/// Consistent read-only host snapshot for one Work Board / Popover refresh.
+///
+/// Dock, Popover, and attention views read the exact same instant without
+/// acquiring per-getter locks during `Render::render`.
 #[derive(Clone, Debug, Default)]
 pub struct StudioReadSnapshot {
     pub active_session_id: Option<String>,

@@ -174,7 +174,7 @@ struct SnapshotBuilder<'a> {
 }
 
 impl SnapshotBuilder<'_> {
-    fn all_attentions(&self) -> &HashMap<String, Vec<AttentionItem>> {
+    const fn all_attentions(&self) -> &HashMap<String, Vec<AttentionItem>> {
         &self.read_snapshot.session_attentions
     }
 
@@ -378,8 +378,7 @@ impl SnapshotBuilder<'_> {
             contract_revision: None,
             heartbeat: entry.and_then(|s| s.heartbeat.clone()),
             pending_cards: entry
-                .map(|s| s.own_pending_cards.clone())
-                .unwrap_or_default(),
+                .map_or_default(|s| s.own_pending_cards.clone()),
             delivered_artifact_ids: Vec::new(),
             verified_passed: false,
             missing_items: Vec::new(),
