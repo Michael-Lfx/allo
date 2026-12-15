@@ -1,6 +1,5 @@
 //! Home/Project write verification wiring, disambiguation card parking, and L3 semantic verify context.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -54,8 +53,6 @@ pub(super) struct WriteVerifyConfigInput<'a> {
         &'a [flowy_agent_core::RequiredDeliverable],
     pub(super) effective_dep_ctx:
         &'a Option<crate::handle::work::DependencyContext>,
-    pub(super) scoped_target_lock:
-        &'a Option<flowy_agent_core::ScopedFileEditLock>,
     pub(super) bound_verify_store: Option<crate::verify::BoundVerifyStore>,
     pub(super) edit_hook: Option<flowy_agent_core::tools::GuardedWriteHook>,
     pub(super) run_config: &'a mut EngineConfig,
@@ -103,7 +100,6 @@ impl AgentRuntime {
             pre_resolved_contract,
             claim_expected_deliverables,
             effective_dep_ctx,
-            scoped_target_lock,
             edit_hook,
             bound_verify_store,
             run_config,
@@ -115,7 +111,9 @@ impl AgentRuntime {
             direct_business_write,
         } = input;
         let state = &self.state;
-        if scoped_target_lock.is_none()
+        let office_write = crate::office::OfficeAccess::resolve(core_session)
+            == crate::office::OfficeAccess::ReadWrite;
+        if office_write
             && core_session.origin == SessionOrigin::Home
             && let Some(submission) = submission
             && let Some(session_workspace) = core_session.workspace.as_ref()
@@ -270,33 +268,9 @@ impl AgentRuntime {
                 prompt_source,
                 text: if skip_contract_evolve { "" } else { text },
             });
-            let failures: crate::verify::VerifyFailureTracker =
-                Arc::new(Mutex::new(HashMap::new()));
             let gate_task = bound_verify_store
                 .as_ref()
                 .map(|binding| binding.task_id.clone());
-            crate::office_edit::register_editors(
-                &run_config.registry,
-                edit_hook,
-            );
-            run_config.registry.register(
-                crate::verify::definition_with_bound_store(
-                    Some(delivery.clone()),
-                    bound_verify_store.clone(),
-                    semantic.clone(),
-                    Some(contract.clone()),
-                    Some(Arc::clone(&failures)),
-                ),
-            );
-            run_config.registry.register(
-                crate::verify::artifact_definition_with_bound_store(
-                    Some(delivery.clone()),
-                    bound_verify_store,
-                    semantic,
-                    Some(contract),
-                    Some(failures),
-                ),
-            );
             let staged_log: crate::publish_tool::StagedIntentLog =
                 Arc::new(Mutex::new(Vec::new()));
             *staged_intents_for_turn = Some(Arc::clone(&staged_log));
@@ -305,13 +279,19 @@ impl AgentRuntime {
                     &staged_log,
                 )),
             );
-            run_config.registry.register(
-                crate::publish_tool::definition_with_revision(
+            crate::office::registry::delivery(
+                &run_config.registry,
+                edit_hook,
+                delivery.clone(),
+                bound_verify_store,
+                semantic,
+                Some(contract),
+                Some(crate::publish_tool::definition_with_revision(
                     store.clone(),
                     Some(delivery),
                     expected_revision,
                     Some(Arc::clone(&staged_log)),
-                ),
+                )),
             );
             let committer: Arc<dyn flowy_agent_core::DeliveryCommitter> =
                 if let Some(dep_ctx) = effective_dep_ctx {
@@ -365,7 +345,7 @@ impl AgentRuntime {
                 home_delivery: true,
             })
         } else {
-            if scoped_target_lock.is_none() {
+            if office_write {
                 let project_contract =
                     if let Some(resolved) = pre_resolved_contract {
                         resolved
@@ -397,29 +377,14 @@ impl AgentRuntime {
                 let delivery = crate::delivery::DeliveryStore::new(
                     state.root.join("delivery"),
                 );
-                let failures: crate::verify::VerifyFailureTracker =
-                    Arc::new(Mutex::new(HashMap::new()));
-                crate::office_edit::register_editors(
+                crate::office::registry::delivery(
                     &run_config.registry,
                     edit_hook,
-                );
-                run_config.registry.register(
-                    crate::verify::definition_with_bound_store(
-                        Some(delivery.clone()),
-                        bound_verify_store.clone(),
-                        semantic.clone(),
-                        contract_opt.clone(),
-                        Some(Arc::clone(&failures)),
-                    ),
-                );
-                run_config.registry.register(
-                    crate::verify::artifact_definition_with_bound_store(
-                        Some(delivery),
-                        bound_verify_store,
-                        semantic,
-                        contract_opt,
-                        Some(failures),
-                    ),
+                    delivery,
+                    bound_verify_store,
+                    semantic,
+                    contract_opt,
+                    None,
                 );
             }
             Ok(WriteVerifyConfigOutcome::Ready {

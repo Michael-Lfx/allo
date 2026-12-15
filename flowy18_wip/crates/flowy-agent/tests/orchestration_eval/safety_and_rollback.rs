@@ -85,7 +85,8 @@ fn eval_06_powershell_readonly_colon_allowed_and_ads_escape_denied() {
                 bad_skill,
             ) = (
                 "powershell",
-                "[math]::Round(12.345, 2)".to_owned(),
+                // Use an exact binary midpoint across Windows PowerShell and pwsh.
+                "[math]::Round(12.125, 2)".to_owned(),
                 r#"Get-Date -Format "yyyy-MM-dd HH:mm:ss""#.to_owned(),
                 "Get-Content secret.txt:ads".to_owned(),
                 r#"[math]::Round((Set-Content summary.md "pwned"))"#.to_owned(),
@@ -193,8 +194,8 @@ fn eval_06_powershell_readonly_colon_allowed_and_ads_escape_denied() {
     }
     #[cfg(windows)]
     assert!(
-        results[0].contains("12.34"),
-        "expected [math]::Round(12.345, 2) output 12.34 (banker's rounding), got: {}",
+        results[0].contains("12.12"),
+        "expected [math]::Round(12.125, 2) output 12.12 (banker's rounding), got: {}",
         results[0]
     );
 

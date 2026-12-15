@@ -904,6 +904,9 @@ fn xlsx_preflight_rejects_obligations_targets_home_and_write_attempts() {
     }
     let registry = ToolRegistry::new();
     crate::office_edit::register_preflight(&registry);
+    let mut names = registry.list();
+    names.sort();
+    assert_eq!(names, ["edit_xlsx", "inspect_office"]);
     let mut args = json!({"source_path":"source.xlsx","path":"report.xlsx","revision":"test","operations":[]});
     for _ in 0..2 {
         let result = rt.block_on(registry.execute(

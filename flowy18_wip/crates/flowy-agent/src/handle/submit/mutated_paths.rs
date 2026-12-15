@@ -24,12 +24,13 @@ pub(super) fn resolve_mutated_tool_path(
                 cwd.join(raw)
             }
         }
-        "create_deck" | "create_docx" | "create_xlsx" | "edit_xlsx"
-        | "edit_docx" | "edit_deck" => crate::pptx::resolve_turn_path(
-            cwd.to_str(),
-            output_root,
-            &raw.to_string_lossy(),
-        ),
+        name if crate::office::tracked_writer(name).is_some() => {
+            crate::office_write::resolve_turn_path(
+                cwd.to_str(),
+                output_root,
+                &raw.to_string_lossy(),
+            )
+        }
         "publish_file" => {
             let raw_str = raw.to_string_lossy();
             if let Some(out_root) = output_root
@@ -57,16 +58,18 @@ fn parse_mutated_tool_call(
     name: &str,
     arguments: &str,
 ) -> Option<MutatedToolPath> {
+    mutated_tool_path(name, || serde_json::from_str(arguments).ok())
+}
+
+fn mutated_tool_path(
+    name: &str,
+    parse: impl FnOnce() -> Option<serde_json::Value>,
+) -> Option<MutatedToolPath> {
+    // Only Excel needs arguments before path extraction. Share that parse.
+    let parsed = std::cell::LazyCell::new(parse);
     let static_tool = match name {
-        "write_file" => Some("write_file"),
-        "edit_file" => Some("edit_file"),
-        "create_deck" => Some("create_deck"),
-        "create_docx" => Some("create_docx"),
-        "create_xlsx" => Some("create_xlsx"),
-        "edit_xlsx" => Some("edit_xlsx"),
-        "edit_docx" => Some("edit_docx"),
-        "edit_deck" => Some("edit_deck"),
-        "publish_file" => Some("publish_file"),
+        "write_file" => "write_file",
+        "edit_file" => "edit_file",
         "bash" => {
             return Some(MutatedToolPath {
                 tool: "bash",
@@ -79,19 +82,10 @@ fn parse_mutated_tool_call(
                 path: PathBuf::from("<shell:powershell>"),
             });
         }
-        _ => None,
-    }?;
-    let parsed = serde_json::from_str::<serde_json::Value>(arguments).ok();
-    if matches!(name, "create_xlsx" | "edit_xlsx")
-        && parsed
-            .as_ref()
-            .and_then(|v| v.get("validate_only"))
-            .and_then(serde_json::Value::as_bool)
-            == Some(true)
-    {
-        return None;
-    }
+        _ => crate::office::mutation_name(name, || parsed.as_ref())?,
+    };
     let path = parsed
+        .as_ref()
         .and_then(|parsed| {
             parsed
                 .get("path")
@@ -240,6 +234,62 @@ pub(super) fn union_terminal_gate_wal_mutations(
 
 #[cfg(test)]
 mod mutated_path_tests {
+    #[test]
+    fn non_path_calls_skip_argument_parsing() {
+        for name in [
+            "read_file",
+            "grep",
+            "inspect_office",
+            "verify_deck",
+            "verify_artifact",
+            "external_tool",
+            "bash",
+            "powershell",
+        ] {
+            let entry =
+                super::mutated_tool_path(name, || panic!("parsed {name}"));
+            if matches!(name, "bash" | "powershell") {
+                let entry = entry.unwrap();
+                assert_eq!(entry.tool, name);
+                assert_eq!(
+                    entry.path,
+                    std::path::PathBuf::from(format!("<shell:{name}>"))
+                );
+            } else {
+                assert!(entry.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn validation_exemption_requires_excel_and_literal_true() {
+        for name in [
+            "create_docx",
+            "create_deck",
+            "edit_docx",
+            "edit_deck",
+            "publish_file",
+        ] {
+            assert!(
+                super::parse_mutated_tool_call(
+                    name,
+                    r#"{"validate_only":true}"#
+                )
+                .is_some()
+            );
+        }
+        for name in ["create_xlsx", "edit_xlsx"] {
+            for args in [
+                "{}",
+                "{",
+                r#"{"validate_only":"true"}"#,
+                r#"{"validate_only":1}"#,
+            ] {
+                assert!(super::parse_mutated_tool_call(name, args).is_some());
+            }
+        }
+    }
+
     #[test]
     fn xlsx_validation_is_not_a_mutation() {
         for name in ["create_xlsx", "edit_xlsx"] {

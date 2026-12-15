@@ -119,6 +119,18 @@ fn production_registry_exposes_file_and_shell_tools_without_todos() {
         tool_registry(Path::new("/work"), Path::new("/work"), &[], Vec::new());
     let names = registry.list();
     assert!(names.iter().any(|name| name == "read_file"));
+    for creator in ["create_docx", "create_xlsx", "create_deck"] {
+        assert!(names.iter().any(|name| name == creator));
+    }
+    for late in [
+        "inspect_office",
+        "edit_xlsx",
+        "verify_deck",
+        "verify_artifact",
+        "publish_file",
+    ] {
+        assert!(!names.iter().any(|name| name == late));
+    }
     assert!(names.iter().any(|name| name == shell_name()));
     let other = if cfg!(windows) { "bash" } else { "powershell" };
     assert!(!names.iter().any(|name| name == other));

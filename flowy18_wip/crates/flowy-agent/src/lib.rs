@@ -19,6 +19,7 @@ mod index;
 mod local_path;
 mod model;
 mod model_directory;
+mod office;
 mod office_edit;
 mod office_read;
 mod office_write;
