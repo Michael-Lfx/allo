@@ -322,15 +322,18 @@ impl AgentRuntime {
                         SessionOrigin::Unknown => (None, None),
                     };
                     if engine
-                        .create_session_with_role(
-                            worker_id.clone(),
-                            now,
-                            origin.clone(),
-                            session_workspace.clone(),
-                            SessionRole::Worker,
-                            Some(router_id.to_owned()),
-                            mode,
-                        )
+                        .insert_session(flowy_agent_core::SessionRecord {
+                            id: worker_id.clone(),
+                            updated_at: now,
+                            origin: origin.clone(),
+                            workspace: session_workspace.clone(),
+                            role: SessionRole::Worker,
+                            root_session_id: Some(router_id.to_owned()),
+                            access_mode: mode,
+                            xlsx_preflight: intent
+                                == DispatchIntent::ProjectXlsxPreflight,
+                            ..Default::default()
+                        })
                         .is_err()
                     {
                         if let Some(dir) = home_dir.as_deref() {

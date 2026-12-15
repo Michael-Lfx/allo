@@ -282,7 +282,8 @@ impl AgentRuntime {
                 active_skills,
                 authorized_attachments,
             );
-            if core_session.role == SessionRole::Worker
+            if core_session.xlsx_preflight
+                && core_session.role == SessionRole::Worker
                 && matches!(core_session.origin, SessionOrigin::Project { .. })
             {
                 crate::office_edit::register_preflight(&run_config.registry);
