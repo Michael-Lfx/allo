@@ -368,17 +368,42 @@ fn pr2b_two_workers_approval_isolation_child_card_projection_and_override() {
 #[test]
 fn disambiguated_worker_revision_preserves_receipt_anchor_across_later_revision_and_restart()
  {
+    // A later revision requires a settled receipt. Publish the verified deck
+    // even when a sibling deliverable is still missing from the brief.
+    fn deck_turn(result: Option<&str>, path: &str, title: &str) -> MockReply {
+        let (tool, args) = match result {
+            None => (
+                "create_deck",
+                json!({ "path": path, "title": title, "slides": ["S1", "S2", "S3"] }),
+            ),
+            Some(res)
+                if res.contains("staged") || res.contains("artifact_id") =>
+            {
+                return MockReply::Text(format!("{path} done"));
+            }
+            Some(res) if res.contains("report_id") => (
+                "publish_file",
+                json!({ "path": path, "delivery_key": path, "display_name": path }),
+            ),
+            Some(_) => ("verify_deck", common::verified_deck_args(path, title)),
+        };
+        MockReply::ToolCalls(vec![(
+            format!("{tool}-{title}"),
+            tool.into(),
+            args,
+        )])
+    }
+
     let root = temp_dir("disambig-worker-revision-anchor");
     let gate = PromptGate::new();
     let w1_id_slot: Arc<std::sync::Mutex<Option<String>>> =
         Arc::new(std::sync::Mutex::new(None));
     let w1_id_slot_c = Arc::clone(&w1_id_slot);
 
-    let seed_brief = "请帮青禾项目做一份报价表和三页青禾项目报价汇报.pptx，报价 30 万元，汇报日期 2026-11-27";
-    let add_brief =
-        "保留青禾项目报价汇报.pptx，另做一份三页的青禾项目内部讨论稿.pptx";
+    let seed_brief = "请帮青禾项目做一份报价表和三页青禾项目报价汇报 `dis_alpha_v1.pptx`，报价 30 万元，汇报日期 2026-11-27";
+    let add_brief = "保留青禾项目报价汇报 `dis_alpha_v1.pptx`，另做一份三页的青禾项目内部讨论稿 `dis_discuss_v1.pptx`";
     let ambig_brief = "把刚才那份的报价改成 32 万元。";
-    let explicit_brief = "保留青禾项目报价汇报.pptx，另把青禾项目内部讨论稿.pptx的汇报日期改成 2026-12-05";
+    let explicit_brief = "保留青禾项目报价汇报 `dis_alpha_v1.pptx`，另把青禾项目内部讨论稿 `dis_discuss_v1.pptx` 的汇报日期改成 2026-12-05";
 
     let server = RouterMockServer::start(
         Arc::clone(&gate),
@@ -466,21 +491,11 @@ fn disambiguated_worker_revision_preserves_receipt_anchor_across_later_revision_
 
             // Worker responses ordered most-specific first.
             if req.last_user.contains("已确认修改目标") {
-                return match req.last_tool_result.as_deref() {
-                    None => MockReply::ToolCalls(vec![(
-                        "c-dis-w3".into(),
-                        "create_deck".into(),
-                        json!({ "path": "dis_alpha_v2.pptx", "title": "A2", "slides": ["S1", "S2", "S3"] }),
-                    )]),
-                    Some(res) if res.contains("report_id") => {
-                        MockReply::Text("dis-alpha-v2-done".into())
-                    }
-                    Some(_) => MockReply::ToolCalls(vec![(
-                        "c-dis-w3-v".into(),
-                        "verify_deck".into(),
-                        json!({ "path": "dis_alpha_v2.pptx", "slides": 3, "anchors": [{"anchor": "S2-title", "value": "Missing"}] }),
-                    )]),
-                };
+                return deck_turn(
+                    req.last_tool_result.as_deref(),
+                    "dis_alpha_v2.pptx",
+                    "A2",
+                );
             }
             if req.last_user.contains("2026-12-05") {
                 return match req.last_tool_result.as_deref() {
@@ -500,38 +515,18 @@ fn disambiguated_worker_revision_preserves_receipt_anchor_across_later_revision_
                 };
             }
             if req.last_user.contains("内部讨论稿") {
-                return match req.last_tool_result.as_deref() {
-                    None => MockReply::ToolCalls(vec![(
-                        "c-dis-w2".into(),
-                        "create_deck".into(),
-                        json!({ "path": "dis_discuss_v1.pptx", "title": "D1", "slides": ["S1", "S2", "S3"] }),
-                    )]),
-                    Some(res) if res.contains("report_id") => {
-                        MockReply::Text("dis-discuss-v1-done".into())
-                    }
-                    Some(_) => MockReply::ToolCalls(vec![(
-                        "c-dis-w2-v".into(),
-                        "verify_deck".into(),
-                        json!({ "path": "dis_discuss_v1.pptx", "slides": 3, "anchors": [{"anchor": "S2-title", "value": "Missing"}] }),
-                    )]),
-                };
+                return deck_turn(
+                    req.last_tool_result.as_deref(),
+                    "dis_discuss_v1.pptx",
+                    "D1",
+                );
             }
             if req.last_user.contains("报价汇报") {
-                return match req.last_tool_result.as_deref() {
-                    None => MockReply::ToolCalls(vec![(
-                        "c-dis-w1".into(),
-                        "create_deck".into(),
-                        json!({ "path": "dis_alpha_v1.pptx", "title": "A1", "slides": ["S1", "S2", "S3"] }),
-                    )]),
-                    Some(res) if res.contains("report_id") => {
-                        MockReply::Text("dis-alpha-v1-done".into())
-                    }
-                    Some(_) => MockReply::ToolCalls(vec![(
-                        "c-dis-w1-v".into(),
-                        "verify_deck".into(),
-                        json!({ "path": "dis_alpha_v1.pptx", "slides": 3, "anchors": [{"anchor": "S2-title", "value": "Missing"}] }),
-                    )]),
-                };
+                return deck_turn(
+                    req.last_tool_result.as_deref(),
+                    "dis_alpha_v1.pptx",
+                    "A1",
+                );
             }
             MockReply::Text("worker-ok".into())
         }),
@@ -859,7 +854,7 @@ fn override_after_revision_preserves_original_dispatch_receipt_anchor() {
                     Some(_) => MockReply::ToolCalls(vec![(
                         "c-ovr-v1-check".into(),
                         "verify_deck".into(),
-                        json!({ "path": "ovr_v1.pptx", "slides": 3, "anchors": [{"anchor": "S2-title", "value": "Missing"}] }),
+                        common::verified_deck_args("ovr_v1.pptx", "V1"),
                     )]),
                 };
             }
