@@ -52,6 +52,16 @@ Windows 编译/热补丁排坑见 [`docs/plans/windows-build-rebase-pitfalls.md`
 
 首次启动打包 fat archive 较慢，后续同会话保存 UI 源码约 15–18s 原位生效（保留窗口状态与 PID）；改 struct 字段、静态初始化或依赖时按 `r` 重建或重启。
 
+### 动态链接快速重编（`dynamic_linking`，仿 Bevy）
+
+热补丁不适用时（改 struct、`flowy-app` 装配、`flowy-local-engine` 等），用 `cargo run -p flowy-desktop --features dynamic_linking`：除 `flowy-app` / `flowy-desktop` / `flowy-local-engine` 外的 flowy crate 及其全部三方依赖（含 `gpui`）都从 [`crates/flowy-dylib`](crates/flowy-dylib/Cargo.toml) 这个 `dylib` 链接，可执行文件从约 220 MB 降到约 7 MB。macOS 热缓存实测：改 `flowy-local-engine` 后重编从约 30s 降到约 6s，只改 `flowy-desktop` 从约 26s 降到约 3s。
+
+- 仅限 debug：release 构建会被 `compile_error!` 拦下；不能与 `dx serve --hot-patch` 同时使用。
+- 必须用 `cargo run` 启动：产物依赖 `libflowy_dylib` 和工具链的 `libstd` 动态库，直接双击或运行二进制会报 `dyld: Library not loaded`。
+- `flowy-dylib` 在 workspace `exclude` 中，不进 CI 账本，也不被 `--workspace` 构建；它的依赖清单改动后要手动跑一次上面的命令确认能链接。
+- Windows 未验证：单个 DLL 最多导出 65535 个符号，超限会报 `LNK1189`。
+- 改 dylib 内的 crate（如 `flowy-studio`）会重链这个约 450 MB 的 dylib，耗时与静态链接相当；同一 target 目录里切换开关只重编 `flowy-desktop`。
+
 ### 开发与三层验证速查
 
 - **前置安装**：Rust `1.100`（`rust-toolchain.toml` 已锁）、MSVC x64 + Windows SDK、`cargo install dioxus-cli --version 0.7.10 --locked`，Windows 推荐 `winget install --id nextest.cargo-nextest -e --source winget`。

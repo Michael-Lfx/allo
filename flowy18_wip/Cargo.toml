@@ -48,7 +48,9 @@ default-members = [
     "crates/flowy-mcp",
     "crates/flowy-local-engine",
 ]
-exclude = ["patches/accesskit_windows"]
+# `flowy-dylib` is a dev-only dylib reached solely through
+# `flowy-desktop --features dynamic_linking`; see its manifest.
+exclude = ["patches/accesskit_windows", "crates/flowy-dylib"]
 
 [workspace.package]
 version = "1.8.0"
@@ -102,6 +104,7 @@ flowy-obs = { path = "crates/flowy-obs" }
 flowy-skills = { path = "crates/flowy-skills" }
 flowy-mcp = { path = "crates/flowy-mcp" }
 flowy-local-engine = { path = "crates/flowy-local-engine" }
+flowy-dylib = { path = "crates/flowy-dylib" }
 rusqlite = { version = "0.32", features = ["bundled"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"

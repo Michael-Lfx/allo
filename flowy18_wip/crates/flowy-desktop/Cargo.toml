@@ -12,9 +12,16 @@ publish = false
 name = "flowy-app"
 path = "src/main.rs"
 
+[features]
+# Development only: link the stable crates from the `flowy-dylib` shared
+# library so app-level edits relink a small executable. Debug builds only;
+# cannot be combined with `dx serve --hot-patch`.
+dynamic_linking = ["dep:flowy-dylib"]
+
 [dependencies]
 flowy-app = { workspace = true }
 flowy-core = { workspace = true }
+flowy-dylib = { workspace = true, optional = true }
 flowy-obs = { workspace = true }
 flowy-shell = { workspace = true }
 # Direct dependencies so `dx 0.7.10`'s 1-hop `local_dependencies` watcher

@@ -2563,6 +2563,7 @@ dependencies = [
  "flowy-board",
  "flowy-composer",
  "flowy-core",
+ "flowy-dylib",
  "flowy-i18n",
  "flowy-library",
  "flowy-obs",
@@ -2575,6 +2576,31 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tracing",
+]
+
+[[package]]
+name = "flowy-dylib"
+version = "1.8.0"
+dependencies = [
+ "flowy-agent",
+ "flowy-agent-core",
+ "flowy-agent-store",
+ "flowy-auth",
+ "flowy-automation",
+ "flowy-board",
+ "flowy-composer",
+ "flowy-core",
+ "flowy-i18n",
+ "flowy-library",
+ "flowy-mcp",
+ "flowy-net",
+ "flowy-obs",
+ "flowy-ota",
+ "flowy-shell",
+ "flowy-skills",
+ "flowy-studio",
+ "flowy-studio-ports",
+ "flowy-ui",
 ]
 
 [[package]]

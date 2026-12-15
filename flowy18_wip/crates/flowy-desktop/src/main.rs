@@ -1,6 +1,16 @@
 use flowy_obs::{BootNoteLevel, Telemetry, TelemetryConfig};
 use std::sync::Arc;
 
+// Naming the facade is what makes rustc link its crates from the dylib.
+#[cfg(feature = "dynamic_linking")]
+use flowy_dylib as _;
+
+#[cfg(all(feature = "dynamic_linking", not(debug_assertions)))]
+compile_error!(
+    "`dynamic_linking` is development-only: the executable would need \
+     flowy-dylib and Rust's libstd shared library at runtime"
+);
+
 #[cfg(windows)]
 mod migration;
 
