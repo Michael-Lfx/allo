@@ -57,6 +57,7 @@ pub(super) struct WriteVerifyConfigInput<'a> {
     pub(super) scoped_target_lock:
         &'a Option<flowy_agent_core::ScopedFileEditLock>,
     pub(super) bound_verify_store: Option<crate::verify::BoundVerifyStore>,
+    pub(super) edit_hook: Option<flowy_agent_core::tools::GuardedWriteHook>,
     pub(super) run_config: &'a mut EngineConfig,
     pub(super) dependency_staging_output: &'a mut Option<PathBuf>,
     pub(super) staged_intents_for_turn:
@@ -103,6 +104,7 @@ impl AgentRuntime {
             claim_expected_deliverables,
             effective_dep_ctx,
             scoped_target_lock,
+            edit_hook,
             bound_verify_store,
             run_config,
             dependency_staging_output,
@@ -244,6 +246,10 @@ impl AgentRuntime {
             });
             let failures: crate::verify::VerifyFailureTracker =
                 Arc::new(Mutex::new(HashMap::new()));
+            crate::office_edit::register_editors(
+                &run_config.registry,
+                edit_hook,
+            );
             run_config.registry.register(
                 crate::verify::definition_with_bound_store(
                     Some(delivery.clone()),
@@ -345,6 +351,10 @@ impl AgentRuntime {
                 );
                 let failures: crate::verify::VerifyFailureTracker =
                     Arc::new(Mutex::new(HashMap::new()));
+                crate::office_edit::register_editors(
+                    &run_config.registry,
+                    edit_hook,
+                );
                 run_config.registry.register(
                     crate::verify::definition_with_bound_store(
                         Some(delivery.clone()),

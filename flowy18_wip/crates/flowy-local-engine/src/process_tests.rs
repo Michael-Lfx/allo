@@ -1,7 +1,8 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
 
+#[cfg(unix)]
+use std::path::PathBuf;
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
@@ -71,6 +72,7 @@ fn per_launch_key_never_looks_like_a_flowy_credential() {
     assert_ne!(key, super::random_api_key().unwrap());
 }
 
+#[cfg(unix)]
 fn temp_log(name: &str) -> PathBuf {
     let dir = std::env::temp_dir()
         .join(format!("flowy-local-engine-{name}-{}", std::process::id()));

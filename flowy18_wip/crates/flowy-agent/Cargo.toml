@@ -25,9 +25,13 @@ similar = { workspace = true }
 getrandom = { workspace = true }
 sha2 = { workspace = true }
 roxmltree = { workspace = true }
+oxml-opc = { workspace = true }
 rpptx = { workspace = true }
 docx-rs = { workspace = true }
 rust_xlsxwriter = { workspace = true }
+formualizer-eval.workspace = true
+formualizer-common.workspace = true
+formualizer-parse.workspace = true
 zip = { workspace = true }
 async-trait = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
@@ -42,7 +46,8 @@ url.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-flowy-agent = { path = ".", features = ["test-support"] }
+umya-spreadsheet.workspace = true
+flowy-agent = { path = ".", default-features = false, features = ["test-support"] }
 flowy-net = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(unix)'.dependencies]

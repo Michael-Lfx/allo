@@ -23,7 +23,11 @@ pub fn is_office_creator(name: &str) -> bool {
 
 /// Text editors plus the Office generators. Verify and publish stay separate.
 pub fn is_guarded_file_writer(name: &str) -> bool {
-    matches!(name, "write_file" | "edit_file") || is_office_creator(name)
+    matches!(name, "write_file" | "edit_file") || uses_output_root(name)
+}
+
+pub fn uses_output_root(name: &str) -> bool {
+    is_office_creator(name) || crate::office_edit::is_editor(name)
 }
 
 pub fn resolve_turn_path(
@@ -156,7 +160,7 @@ pub fn commit_generated_office_bytes(
     )
 }
 
-fn commit_generated_office_bytes_with(
+pub fn commit_generated_office_bytes_with(
     path: &Path,
     bytes: &[u8],
     guarded_write: Option<&GuardedWriteHook>,
@@ -209,7 +213,7 @@ type Generator = fn(
 
 pub fn generator_tool(
     name: &'static str,
-    description: &'static str,
+    description: impl Into<String>,
     parameters: Value,
     guarded_write: Option<GuardedWriteHook>,
     execute: Generator,
@@ -254,7 +258,12 @@ pub fn generate<T>(
     output_root: Option<&Path>,
     hook: Option<&GuardedWriteHook>,
     parse: impl FnOnce() -> Result<(String, T), String>,
-    render: impl FnOnce(&T) -> Result<(Vec<u8>, Value), String>,
+    render: impl FnOnce(
+        &T,
+    ) -> std::ops::ControlFlow<
+        ToolExecutionResult,
+        (Vec<u8>, Value),
+    >,
 ) -> ToolExecutionResult {
     if !available {
         return ToolExecutionResult::success_text(
@@ -279,8 +288,8 @@ pub fn generate<T>(
     };
     let failure = format!("{}_FAILED", extension.to_ascii_uppercase());
     let (bytes, mut details) = match render(&model) {
-        Ok(rendered) => rendered,
-        Err(error) => return ToolExecutionResult::error(failure, error),
+        std::ops::ControlFlow::Continue(rendered) => rendered,
+        std::ops::ControlFlow::Break(response) => return response,
     };
     details["status"] = json!("ready");
     details["path"] = json!(path.display().to_string());

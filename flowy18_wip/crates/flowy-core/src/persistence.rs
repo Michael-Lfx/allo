@@ -57,7 +57,7 @@ pub fn windows_extended_path(path: &Path) -> PathBuf {
 /// Returns an [`io::Error`] if the directory cannot be created or the file
 /// cannot be replaced.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_via_temp_rename(path, bytes, false)
+    write_via_temp(path, bytes, Publish::Replace)
 }
 
 /// Rejects symlinks on `path` and on any existing non-system ancestor directory.
@@ -164,13 +164,59 @@ fn is_root_or_empty_ancestor(path: &Path) -> bool {
 /// directory creation, write, flush, or rename.
 pub fn atomic_write_durable(path: &Path, bytes: &[u8]) -> io::Result<()> {
     ensure_no_symlink_components(path)?;
-    write_via_temp_rename(path, bytes, true)
+    write_via_temp(path, bytes, Publish::DurableReplace)
 }
 
-fn write_via_temp_rename(
+/// A visible target must not be treated as an aborted write by WAL callers.
+#[derive(Debug)]
+pub enum CreateError {
+    NotCreated(io::Error),
+    Cleanup(io::Error),
+    DirectorySync(io::Error),
+}
+
+/// Publish a fully written file only if its name is still free.
+///
+/// # Errors
+/// Distinguishes failure before publication from cleanup and durability failures.
+pub fn atomic_create_durable(
     path: &Path,
     bytes: &[u8],
-    sync_parent_dir: bool,
+) -> Result<(), CreateError> {
+    create_with_cleanup(path, bytes, |temp| fs::remove_file(temp))
+}
+
+fn create_with_cleanup(
+    path: &Path,
+    bytes: &[u8],
+    cleanup: fn(&Path) -> io::Result<()>,
+) -> Result<(), CreateError> {
+    ensure_no_symlink_components(path).map_err(CreateError::NotCreated)?;
+    let mut stage = CreateStage::BeforeLink;
+    write_via_temp(path, bytes, Publish::Create(&mut stage, cleanup)).map_err(
+        |err| match stage {
+            CreateStage::BeforeLink => CreateError::NotCreated(err),
+            CreateStage::Linked => CreateError::Cleanup(err),
+            CreateStage::Unlinked => CreateError::DirectorySync(err),
+        },
+    )
+}
+
+enum CreateStage {
+    BeforeLink,
+    Linked,
+    Unlinked,
+}
+enum Publish<'a> {
+    Replace,
+    DurableReplace,
+    Create(&'a mut CreateStage, fn(&Path) -> io::Result<()>),
+}
+
+fn write_via_temp(
+    path: &Path,
+    bytes: &[u8],
+    publish: Publish<'_>,
 ) -> io::Result<()> {
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -213,13 +259,21 @@ fn write_via_temp_rename(
         file.sync_all()?;
         drop(file);
 
-        fs::rename(&temporary_os, &target_os)?;
         #[cfg(unix)]
-        if sync_parent_dir {
+        let durable = !matches!(publish, Publish::Replace);
+        if let Publish::Create(stage, cleanup) = publish {
+            // A metadata check followed by rename could clobber a concurrent save.
+            fs::hard_link(&temporary_os, &target_os)?;
+            *stage = CreateStage::Linked;
+            cleanup(&temporary_os)?;
+            *stage = CreateStage::Unlinked;
+        } else {
+            fs::rename(&temporary_os, &target_os)?;
+        }
+        #[cfg(unix)]
+        if durable {
             sync_directory(parent)?;
         }
-        #[cfg(not(unix))]
-        let _ = sync_parent_dir;
         Ok(())
     })();
 
@@ -248,6 +302,46 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/flowy-test-data")
             .join(format!("{name}-{}-{stamp}.tmp", std::process::id()))
+    }
+
+    #[test]
+    fn atomic_create_has_one_winner_and_never_replaces_it() {
+        let path = scratch_path("competing-create");
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let path = &path;
+            let start = &start;
+            let writers =
+                [b"first".as_slice(), b"second".as_slice()].map(|bytes| {
+                    scope.spawn(move || {
+                        start.wait();
+                        (bytes, atomic_create_durable(path, bytes))
+                    })
+                });
+            let results = writers.map(|writer| writer.join().unwrap());
+            assert_eq!(results.iter().filter(|(_, r)| r.is_ok()).count(), 1);
+            for (bytes, result) in results {
+                match result {
+                    Ok(()) => assert_eq!(fs::read(path).unwrap(), bytes),
+                    Err(CreateError::NotCreated(e)) => {
+                        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+                    }
+                    other => panic!("unexpected create outcome: {other:?}"),
+                }
+            }
+        });
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn atomic_create_reports_visible_target_on_cleanup_failure() {
+        let path = scratch_path("cleanup");
+        let result = create_with_cleanup(&path, b"visible", |_| {
+            Err(io::Error::other("cleanup"))
+        });
+        assert!(matches!(result, Err(CreateError::Cleanup(_))));
+        assert_eq!(fs::read(&path).unwrap(), b"visible");
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

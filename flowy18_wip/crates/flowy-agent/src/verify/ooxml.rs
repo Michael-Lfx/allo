@@ -559,232 +559,15 @@ pub(super) fn resolve_xlsx_sheets(
         .collect()
 }
 
-#[derive(Debug)]
-struct ParsedXlsxCell {
-    col: String,
-    cell_ref: String,
-    value: String,
-}
-
-#[derive(Debug)]
-struct ParsedXlsxErrorCell {
-    sheet_title: String,
-    cell_ref: String,
-}
-
-#[derive(Debug)]
-struct ParsedXlsxSheet {
-    title: String,
-    rows: Vec<Vec<ParsedXlsxCell>>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum XlsxParseFailure {
-    InvalidArchive,
-    InvalidWorkbook,
-    NoSheets,
-}
-
-#[derive(Debug)]
-struct ParsedXlsxWorkbook {
-    sheets: Vec<ParsedXlsxSheet>,
-    error_cells: Vec<ParsedXlsxErrorCell>,
-    non_empty_rows: usize,
-    had_shared_strings_error: bool,
-    had_sheet_error: bool,
-    hit_cell_limit: bool,
-}
+use super::ooxml_spreadsheet_checks::{
+    check_parsed_workbook, parse_spreadsheet_model,
+};
 
 pub(super) fn is_excel_error_literal(value: &str) -> bool {
     let trimmed = value.trim();
     EXCEL_ERROR_LITERALS
         .iter()
         .any(|literal| trimmed.eq_ignore_ascii_case(literal))
-}
-
-fn extract_xlsx_cell_raw(
-    cell: roxmltree::Node<'_, '_>,
-    cell_type: Option<&str>,
-    shared_strings: &[String],
-) -> String {
-    match cell_type {
-        Some("s") => cell
-            .children()
-            .find(|n| n.is_element() && n.tag_name().name() == "v")
-            .and_then(|n| n.text())
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .and_then(|idx| shared_strings.get(idx))
-            .cloned()
-            .unwrap_or_default(),
-        Some("inlineStr") => cell
-            .descendants()
-            .filter(|n| n.is_element() && n.tag_name().name() == "t")
-            .filter_map(|n| n.text())
-            .collect::<String>(),
-        _ => {
-            let cached = cell
-                .children()
-                .find(|n| n.is_element() && n.tag_name().name() == "v")
-                .and_then(|n| n.text())
-                .map_or_default(str::trim);
-            if !cached.is_empty() {
-                cached.to_owned()
-            } else if let Some(formula) = cell
-                .children()
-                .find(|n| n.is_element() && n.tag_name().name() == "f")
-                .and_then(|n| n.text())
-                .map(str::trim)
-                .filter(|f| !f.is_empty())
-            {
-                format!("={formula}")
-            } else {
-                String::new()
-            }
-        }
-    }
-}
-
-fn parse_xlsx_workbook(
-    bytes: &[u8],
-) -> Result<ParsedXlsxWorkbook, XlsxParseFailure> {
-    let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) else {
-        return Err(XlsxParseFailure::InvalidArchive);
-    };
-    let mut xml_budget = MAX_ARCHIVE_XML_BYTES;
-    let Some(wb_xml) =
-        read_zip_xml_budgeted(&mut archive, "xl/workbook.xml", &mut xml_budget)
-    else {
-        return Err(XlsxParseFailure::InvalidWorkbook);
-    };
-    let Ok(wb_doc) = roxmltree::Document::parse(&wb_xml) else {
-        return Err(XlsxParseFailure::InvalidWorkbook);
-    };
-    let has_shared_strings = archive.by_name("xl/sharedStrings.xml").is_ok();
-    let mut had_shared_strings_error = false;
-    let shared_strings: Vec<String> = if has_shared_strings {
-        read_zip_xml_budgeted(
-            &mut archive,
-            "xl/sharedStrings.xml",
-            &mut xml_budget,
-        )
-        .and_then(|xml| {
-            let doc = roxmltree::Document::parse(&xml).ok()?;
-            Some(
-                doc.descendants()
-                    .filter(|node| {
-                        node.is_element() && node.tag_name().name() == "si"
-                    })
-                    .map(|si| {
-                        si.descendants()
-                            .filter(|node| {
-                                node.is_element()
-                                    && node.tag_name().name() == "t"
-                            })
-                            .filter_map(|node| node.text())
-                            .collect::<String>()
-                    })
-                    .collect(),
-            )
-        })
-        .unwrap_or_else(|| {
-            had_shared_strings_error = true;
-            Vec::new()
-        })
-    } else {
-        Vec::new()
-    };
-
-    let resolved_sheets =
-        resolve_xlsx_sheets(&mut archive, &wb_doc, &mut xml_budget);
-    if resolved_sheets.is_empty() {
-        return Err(XlsxParseFailure::NoSheets);
-    }
-
-    let mut sheets = Vec::with_capacity(resolved_sheets.len());
-    let mut error_cells = Vec::new();
-    let mut non_empty_rows = 0_usize;
-    let mut total_cells = 0_usize;
-    let mut had_sheet_error = false;
-    let mut hit_cell_limit = false;
-
-    'sheets: for (sheet_title, sheet_name) in resolved_sheets {
-        let Some(sheet_xml) =
-            read_zip_xml_budgeted(&mut archive, &sheet_name, &mut xml_budget)
-        else {
-            had_sheet_error = true;
-            if xml_budget == 0 {
-                break 'sheets;
-            }
-            continue;
-        };
-        let Ok(doc) = roxmltree::Document::parse(&sheet_xml) else {
-            had_sheet_error = true;
-            continue;
-        };
-        let sheet_idx = sheets.len();
-        sheets.push(ParsedXlsxSheet {
-            title: sheet_title.clone(),
-            rows: Vec::new(),
-        });
-        for (row_idx, row) in doc
-            .descendants()
-            .filter(|node| node.is_element() && node.tag_name().name() == "row")
-            .enumerate()
-        {
-            let mut row_cells: Vec<ParsedXlsxCell> = Vec::new();
-            for (col_idx, cell) in row
-                .children()
-                .filter(|node| {
-                    node.is_element() && node.tag_name().name() == "c"
-                })
-                .enumerate()
-            {
-                total_cells = total_cells.saturating_add(1);
-                if total_cells > MAX_XLSX_CELLS {
-                    hit_cell_limit = true;
-                    break 'sheets;
-                }
-                let cell_ref = cell.attribute("r").map_or_else(
-                    || format!("{}{}", column_letters(col_idx), row_idx + 1),
-                    str::to_ascii_uppercase,
-                );
-                let col: String = cell_ref
-                    .chars()
-                    .take_while(char::is_ascii_alphabetic)
-                    .collect();
-                let cell_type = cell.attribute("t");
-                let raw =
-                    extract_xlsx_cell_raw(cell, cell_type, &shared_strings);
-                let value = raw.trim().to_owned();
-                if cell_type == Some("e") || is_excel_error_literal(&value) {
-                    error_cells.push(ParsedXlsxErrorCell {
-                        sheet_title: sheet_title.clone(),
-                        cell_ref: cell_ref.clone(),
-                    });
-                }
-                if !value.is_empty() {
-                    row_cells.push(ParsedXlsxCell {
-                        col,
-                        cell_ref,
-                        value,
-                    });
-                }
-            }
-            if !row_cells.is_empty() {
-                non_empty_rows += 1;
-                sheets[sheet_idx].rows.push(row_cells);
-            }
-        }
-    }
-
-    Ok(ParsedXlsxWorkbook {
-        sheets,
-        error_cells,
-        non_empty_rows,
-        had_shared_strings_error,
-        had_sheet_error,
-        hit_cell_limit,
-    })
 }
 
 fn inspect_pptx_embedded_charts(
@@ -849,86 +632,94 @@ fn inspect_pptx_embedded_charts(
         remaining_bytes =
             remaining_bytes.saturating_sub(entry_bytes.len() as u64);
 
-        let parsed = match parse_xlsx_workbook(&entry_bytes) {
-            Ok(parsed) => parsed,
-            Err(
-                XlsxParseFailure::InvalidArchive
-                | XlsxParseFailure::InvalidWorkbook,
-            ) => {
-                push_unique(issues, STRUCTURE, &format!("chart:{chart_label}"));
-                continue;
-            }
-            Err(XlsxParseFailure::NoSheets) => {
+        let parsed = match parse_spreadsheet_model(&entry_bytes) {
+            Ok(model) => model,
+            Err(detail) => {
+                let suffix = if detail == "xlsx workbook contains no worksheets"
+                {
+                    ":empty"
+                } else {
+                    ""
+                };
                 push_unique(
                     issues,
                     STRUCTURE,
-                    &format!("chart:{chart_label}:empty"),
+                    &format!("chart:{chart_label}{suffix}"),
                 );
                 continue;
             }
         };
-        if parsed.had_shared_strings_error
-            || parsed.had_sheet_error
-            || parsed.hit_cell_limit
-        {
-            push_unique(issues, STRUCTURE, &format!("chart:{chart_label}"));
+        let mut empty = true;
+        for row in parsed.rows() {
+            for cell in row.iter().filter(|c| c.is_error()) {
+                empty = false;
+                push_unique(
+                    issues,
+                    STRUCTURE,
+                    &format!(
+                        "chart:{chart_label}!{}!{}",
+                        cell.sheet, cell.cell_ref
+                    ),
+                );
+            }
+            let values: Vec<_> = row
+                .iter()
+                .map(super::ooxml_spreadsheet_checks::CellRecord::anchor_value)
+                .filter(|v| !v.is_empty())
+                .collect();
+            let Some(first) = values.first() else {
+                continue;
+            };
+            empty = false;
+            let summary = values.join(" | ");
+            if chart_text_chars < MAX_CHART_TEXT_CHARS {
+                let avail = MAX_CHART_TEXT_CHARS - chart_text_chars;
+                let chunk: String = summary.chars().take(avail).collect();
+                chart_text_chars += chunk.chars().count();
+                if !chart_text.is_empty() {
+                    chart_text.push('\n');
+                }
+                chart_text.push_str(&chunk);
+            }
+            if chart_snippets_pushed < MAX_CHART_SNIPPETS {
+                let snippet: String =
+                    summary.chars().take(MAX_CHART_SNIPPET_CHARS).collect();
+                deck.push((
+                    format!("chart:{chart_label}!{}!{}", row[0].sheet, first),
+                    snippet,
+                ));
+                chart_snippets_pushed += 1;
+            }
         }
-        for err_cell in &parsed.error_cells {
-            push_unique(
-                issues,
-                STRUCTURE,
-                &format!(
-                    "chart:{chart_label}!{}!{}",
-                    err_cell.sheet_title, err_cell.cell_ref
-                ),
-            );
-        }
-        if parsed.non_empty_rows == 0
-            && parsed.error_cells.is_empty()
-            && !parsed.had_sheet_error
-        {
+        if empty {
             push_unique(
                 issues,
                 STRUCTURE,
                 &format!("chart:{chart_label}:empty"),
             );
-            continue;
-        }
-
-        for sheet in &parsed.sheets {
-            for row_cells in &sheet.rows {
-                let Some(first) = row_cells.first() else {
-                    continue;
-                };
-                let summary = row_cells
-                    .iter()
-                    .map(|cell| cell.value.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" | ");
-                if chart_text_chars < MAX_CHART_TEXT_CHARS {
-                    let avail = MAX_CHART_TEXT_CHARS - chart_text_chars;
-                    let chunk: String = summary.chars().take(avail).collect();
-                    chart_text_chars += chunk.chars().count();
-                    if !chart_text.is_empty() {
-                        chart_text.push('\n');
-                    }
-                    chart_text.push_str(&chunk);
-                }
-                if chart_snippets_pushed < MAX_CHART_SNIPPETS {
-                    let snippet: String =
-                        summary.chars().take(MAX_CHART_SNIPPET_CHARS).collect();
-                    deck.push((
-                        format!(
-                            "chart:{chart_label}!{}!{}",
-                            sheet.title, first.value
-                        ),
-                        snippet,
-                    ));
-                    chart_snippets_pushed += 1;
-                }
-            }
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum AnchorKind {
+    Row,
+    Cell,
+    Column,
+}
+
+fn anchor_key(raw: &str) -> (Option<String>, AnchorKind, String) {
+    let (sheet, target) = raw.rsplit_once('!').map_or((None, raw), |(s, t)| {
+        (Some(s.trim().to_ascii_lowercase()), t.trim())
+    });
+    let (kind, target) = if target.contains(':') {
+        (AnchorKind::Column, target.to_owned())
+    } else if is_cell_ref(target) {
+        (AnchorKind::Cell, target.to_ascii_uppercase())
+    } else {
+        (AnchorKind::Row, target.to_owned())
+    };
+    (sheet, kind, target)
 }
 
 pub(super) fn verify_xlsx_file(
@@ -948,131 +739,79 @@ pub(super) fn verify_xlsx_file(
     if expected.is_empty() {
         push_unique(&mut issues, STRUCTURE, "anchors");
     }
-    let parsed = match parse_xlsx_workbook(&bytes) {
-        Ok(parsed) => parsed,
-        Err(XlsxParseFailure::InvalidArchive) => {
-            push_unique(&mut issues, STRUCTURE, "xlsx_archive");
-            return Ok(VerifiedArtifact {
-                report: report_for(path, "row_key", issues),
-                bytes,
-                snippets: Vec::new(),
-                four_state_outcomes: Vec::new(),
-            });
-        }
-        Err(XlsxParseFailure::InvalidWorkbook) => {
-            push_unique(&mut issues, STRUCTURE, "xlsx_workbook");
-            return Ok(VerifiedArtifact {
-                report: report_for(path, "row_key", issues),
-                bytes,
-                snippets: Vec::new(),
-                four_state_outcomes: Vec::new(),
-            });
-        }
-        Err(XlsxParseFailure::NoSheets) => {
-            push_unique(&mut issues, STRUCTURE, "xlsx_sheets");
-            return Ok(VerifiedArtifact {
-                report: report_for(path, "row_key", issues),
-                bytes,
-                snippets: Vec::new(),
-                four_state_outcomes: Vec::new(),
-            });
-        }
-    };
-    if parsed.had_sheet_error {
-        push_unique(&mut issues, STRUCTURE, "xlsx_sheet");
-    }
-    if parsed.hit_cell_limit {
-        push_unique(&mut issues, STRUCTURE, "xlsx_cell_limit");
-    }
-
-    let mut cells: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut qualified_cells: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut row_summaries: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut qualified_row_summaries: BTreeMap<String, Vec<String>> =
-        BTreeMap::new();
-    let mut row_col_values: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut qualified_row_col: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut snippets: Vec<(String, String)> = Vec::new();
+    let parsed = parse_spreadsheet_model(&bytes);
+    let four_state = check_parsed_workbook(path, &parsed);
+    let mut snippets = Vec::new();
     let mut all_text = String::new();
-
-    for sheet in parsed.sheets {
-        let sheet_title = sheet.title;
-        let sheet_key = sheet_title.to_ascii_lowercase();
-        // Isolate column headers per sheet so Sheet 2 never inherits Sheet 1 headers.
-        let mut headers: BTreeMap<String, String> = BTreeMap::new();
-        for row_cells in sheet.rows {
-            if headers.is_empty() {
-                for cell in &row_cells {
-                    headers.insert(cell.col.clone(), cell.value.clone());
-                }
+    // Keep qualified and unqualified lookups separate, including labels that look like A1.
+    // Keep at most two matches per requested anchor. A second match is ambiguous.
+    let mut anchors: BTreeMap<_, Vec<String>> = expected
+        .iter()
+        .map(|a| (anchor_key(&a.anchor), Vec::new()))
+        .collect();
+    if let Ok(model) = &parsed {
+        let mut headers = BTreeMap::new();
+        let mut previous = None;
+        for row in model.rows() {
+            let sheet = row[0].sheet.as_str();
+            if previous != Some(sheet) {
+                headers.clear();
+                previous = Some(sheet);
             }
-            let row_key = row_cells[0].value.clone();
-            let summary = row_cells
+            let values: Vec<_> = row
                 .iter()
-                .map(|cell| cell.value.as_str())
+                .map(|c| (c, c.anchor_value()))
+                .filter(|(_, v)| !v.is_empty())
+                .collect();
+            let Some((_, key)) = values.first() else {
+                continue;
+            };
+            if headers.is_empty() {
+                headers.extend(
+                    values.iter().map(|(c, v)| (c.col.as_str(), v.clone())),
+                );
+            }
+            let summary = values
+                .iter()
+                .map(|(_, v)| v.as_ref())
                 .collect::<Vec<_>>()
                 .join(" | ");
             all_text.push_str(&summary);
             all_text.push('\n');
-            snippets
-                .push((format!("{sheet_title}!{row_key}"), summary.clone()));
-            qualified_row_summaries
-                .entry(format!("{sheet_key}!{row_key}"))
-                .or_default()
-                .push(summary.clone());
-            row_summaries
-                .entry(row_key.clone())
-                .or_default()
-                .push(summary);
-            for cell in row_cells {
-                qualified_cells
-                    .entry(format!("{sheet_key}!{}", cell.cell_ref))
-                    .or_default()
-                    .push(cell.value.clone());
-                cells
-                    .entry(cell.cell_ref)
-                    .or_default()
-                    .push(cell.value.clone());
-                if let Some(header) = headers.get(&cell.col) {
-                    qualified_row_col
-                        .entry(format!("{sheet_key}!{row_key}:{header}"))
-                        .or_default()
-                        .push(cell.value.clone());
-                    row_col_values
-                        .entry(format!("{row_key}:{header}"))
-                        .or_default()
-                        .push(cell.value);
+            snippets.push((format!("{sheet}!{key}"), summary.clone()));
+            let mut add = |kind, target: &str, value: &str| {
+                for name in [None, Some(sheet.to_ascii_lowercase())] {
+                    if let Some(matches) =
+                        anchors.get_mut(&(name, kind, target.to_owned()))
+                        && matches.len() < 2
+                    {
+                        matches.push(value.to_owned());
+                    }
+                }
+            };
+            add(AnchorKind::Row, key, &summary);
+            for (cell, value) in &values {
+                add(AnchorKind::Cell, &cell.cell_ref, value);
+                if let Some(header) = headers.get(cell.col.as_str()) {
+                    add(AnchorKind::Column, &format!("{key}:{header}"), value);
                 }
             }
         }
-    }
-    if parsed.non_empty_rows == 0 {
-        push_unique(&mut issues, STRUCTURE, "xlsx_empty");
+        if snippets.is_empty() {
+            push_unique(&mut issues, STRUCTURE, "xlsx_empty");
+        }
+    } else if let Err(detail) = &parsed {
+        let field = match detail.as_str() {
+            s if s.starts_with("invalid xlsx zip archive") => "xlsx_archive",
+            s if s.contains("xl/workbook.xml") => "xlsx_workbook",
+            "xlsx workbook contains no worksheets" => "xlsx_sheets",
+            s if s.starts_with("xlsx cell count") => "xlsx_cell_limit",
+            _ => "xlsx_sheet",
+        };
+        push_unique(&mut issues, STRUCTURE, field);
     }
     for anchor in expected {
-        let lookup = if let Some((sheet_part, target)) =
-            anchor.anchor.rsplit_once('!')
-        {
-            let sheet_norm = sheet_part.trim().to_ascii_lowercase();
-            let target_trimmed = target.trim();
-            if target_trimmed.contains(':') {
-                qualified_row_col.get(&format!("{sheet_norm}!{target_trimmed}"))
-            } else if is_cell_ref(target_trimmed) {
-                qualified_cells.get(&format!(
-                    "{sheet_norm}!{}",
-                    target_trimmed.to_ascii_uppercase()
-                ))
-            } else {
-                qualified_row_summaries
-                    .get(&format!("{sheet_norm}!{target_trimmed}"))
-            }
-        } else if anchor.anchor.contains(':') {
-            row_col_values.get(&anchor.anchor)
-        } else if is_cell_ref(&anchor.anchor) {
-            cells.get(&anchor.anchor.to_ascii_uppercase())
-        } else {
-            row_summaries.get(&anchor.anchor)
-        };
+        let lookup = anchors.get(&anchor_key(&anchor.anchor));
         match lookup.map(Vec::as_slice) {
             None | Some([]) => {
                 push_unique(&mut issues, ANCHOR_MISSING, &anchor.anchor);
@@ -1089,10 +828,6 @@ pub(super) fn verify_xlsx_file(
     if let Some(contract) = contract {
         contract.check_pinned_facts_for_path(path, &all_text, &mut issues);
     }
-    let four_state =
-        super::ooxml_spreadsheet_checks::run_xlsx_four_state_checks(
-            path, &bytes,
-        );
     for entry in &four_state.outcomes {
         match &entry.outcome {
             flowy_agent_store::CheckOutcome::Pass => {}
@@ -1150,18 +885,4 @@ pub(super) fn is_cell_ref(token: &str) -> bool {
     (1..=3).contains(&letters)
         && letters < bytes.len()
         && bytes[letters..].iter().all(u8::is_ascii_digit)
-}
-
-pub(super) fn column_letters(mut index: usize) -> String {
-    let mut out = Vec::new();
-    loop {
-        let rem = u8::try_from(index % 26).unwrap_or(0);
-        out.push(b'A' + rem);
-        if index < 26 {
-            break;
-        }
-        index = index / 26 - 1;
-    }
-    out.reverse();
-    String::from_utf8(out).unwrap_or_else(|_| "A".to_owned())
 }

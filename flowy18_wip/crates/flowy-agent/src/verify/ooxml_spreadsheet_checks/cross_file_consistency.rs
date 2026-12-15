@@ -7,7 +7,7 @@ use flowy_agent_store::{CheckOutcome, NamedCheckOutcome};
 use serde::Deserialize;
 
 use super::super::ooxml::preflight_pptx_archive;
-use super::formula_cents_eval::{fixed_to_cents_i64, parse_fixed_scaled};
+use super::precision::{fixed_to_cents_i64, parse_fixed_scaled};
 use super::{
     CellRecord, CurrencyCode, SpreadsheetModel, parse_spreadsheet_model,
 };
@@ -129,11 +129,11 @@ fn lookup_xlsx_cell<'a>(
         let sheet_lower =
             sheet_part.trim().trim_matches('\'').to_ascii_lowercase();
         let cell_ref = cell_part.trim().replace('$', "").to_ascii_uppercase();
-        model.cells.get(&(sheet_lower, cell_ref))
+        model.get(&(sheet_lower, cell_ref))
     } else {
         let cell_ref = anchor.trim().replace('$', "").to_ascii_uppercase();
         let first_sheet = model.sheets_order.first()?.to_ascii_lowercase();
-        model.cells.get(&(first_sheet, cell_ref))
+        model.get(&(first_sheet, cell_ref))
     }
 }
 

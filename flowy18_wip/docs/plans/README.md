@@ -4,6 +4,9 @@
 
 ## 按任务选择
 
+- 编辑已有 Word、Excel 和 PPT 时，先看 [Office 公共编辑引擎实施计划](office-editing.zh.md)，了解副本交付、原件覆盖和编辑核验边界。
+- 完善 Excel 创建与副本编辑时，见 [Excel 工具完善方案](excel-tools.zh.md)，重点覆盖条件统计、操作预检、缓存核对与复杂工作簿兼容性。
+
 - 维护已合入主分支的功能时，从[现行架构导航](../architecture/README.md)进入源码与测试。
 - 定时任务看[绑定对话方案](scheduled-task-conversation-binding.zh.md)开头的已落地状态、设计差异与 V6 非目标边界。
 - 资料库看[现行实施与验收记录](conversation-artifact-library-execution.zh.md)，需要产品原始约束时再看完整方案。

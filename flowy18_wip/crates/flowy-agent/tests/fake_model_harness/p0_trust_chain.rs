@@ -1349,12 +1349,12 @@ fn p0_scenario_5_four_state_ooxml_verify_and_stale_invalidation() {
         write_and_verify("stale-formula", &stale_formula);
     assert!(rec_formula.outcomes.iter().any(|o| o.outcome.is_fail()));
 
-    // 5e. Unsupported formula triggers `Unknown` (never degrades to Pass!).
+    // 5e. Unsupported approximate lookup triggers `Unknown` (never degrades to Pass!).
     let unknown_formula = build_minimal_xlsx(
         false,
         r#"<row r="1"><c r="A1" t="s"><v>0</v></c></row>
            <row r="2"><c r="A2"><v>10</v></c></row>
-           <row r="3"><c r="A3"><f>VLOOKUP(A2,A2:B3,2,FALSE)</f><v>10</v></c></row>"#,
+           <row r="3"><c r="A3"><f>VLOOKUP(A2,C2:D3,2,1)</f><v>10</v></c></row>"#,
         &["Lookup"],
     );
     let (unk_path, _, unk_rid, rec_unk) =

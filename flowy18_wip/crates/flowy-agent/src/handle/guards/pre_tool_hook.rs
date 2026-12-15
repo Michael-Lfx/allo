@@ -234,7 +234,7 @@ pub(in crate::handle) fn build_pre_tool_hook(
                             .and_then(serde_json::Value::as_str)
                             .is_some_and(|raw| {
                                 let path =
-                                    if crate::office_write::is_office_creator(
+                                    if crate::office_write::uses_output_root(
                                         tool_name,
                                     ) {
                                         crate::office_write::resolve_turn_path(
