@@ -318,7 +318,8 @@ impl AgentRuntime {
                         .approvals
                         .consume_irreversible_write_bypass(&bypass_sid, target_key)
                 });
-            let write_root = if core_session.role == SessionRole::Worker
+            let (write_root, edit_hook) = if core_session.role
+                == SessionRole::Worker
                 || pending_claim.is_some()
             {
                 let lease = state
@@ -350,10 +351,10 @@ impl AgentRuntime {
                     skills,
                     active_skills,
                     authorized_attachments,
-                    guarded_write,
+                    guarded_write.clone(),
                 );
                 work_slot_lease = Some(lease);
-                ws_root
+                (ws_root, guarded_write)
             } else {
                 let cap = crate::handle::work::issue_task_business_write(
                     &pool_task_id,
@@ -374,10 +375,10 @@ impl AgentRuntime {
                     skills,
                     active_skills,
                     authorized_attachments,
-                    guarded_write,
+                    guarded_write.clone(),
                 );
                 direct_business_write = Some(cap);
-                ws_root
+                (ws_root, guarded_write)
             };
             if let Ok(tid) = flowy_agent_store::TaskId::new(&pool_task_id) {
                 let rt_store = Arc::clone(&live_runtime_store);
@@ -444,6 +445,7 @@ impl AgentRuntime {
                     claim_expected_deliverables,
                     effective_dep_ctx,
                     scoped_target_lock: &scoped_target_lock,
+                    edit_hook,
                     bound_verify_store,
                     run_config: &mut run_config,
                     dependency_staging_output: &mut dependency_staging_output,

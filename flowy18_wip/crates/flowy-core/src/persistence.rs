@@ -57,7 +57,7 @@ pub fn windows_extended_path(path: &Path) -> PathBuf {
 /// Returns an [`io::Error`] if the directory cannot be created or the file
 /// cannot be replaced.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_via_temp_rename(path, bytes, false)
+    write_via_temp(path, bytes, Publish::Replace)
 }
 
 /// Rejects symlinks on `path` and on any existing non-system ancestor directory.
@@ -164,13 +164,29 @@ fn is_root_or_empty_ancestor(path: &Path) -> bool {
 /// directory creation, write, flush, or rename.
 pub fn atomic_write_durable(path: &Path, bytes: &[u8]) -> io::Result<()> {
     ensure_no_symlink_components(path)?;
-    write_via_temp_rename(path, bytes, true)
+    write_via_temp(path, bytes, Publish::DurableReplace)
 }
 
-fn write_via_temp_rename(
+/// Publish a fully written file only if its name is still free.
+///
+/// # Errors
+/// Fails on links, name collisions, unsupported hard links or I/O errors.
+pub fn atomic_create_durable(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    ensure_no_symlink_components(path)?;
+    write_via_temp(path, bytes, Publish::Create)
+}
+
+#[derive(Clone, Copy)]
+enum Publish {
+    Replace,
+    DurableReplace,
+    Create,
+}
+
+fn write_via_temp(
     path: &Path,
     bytes: &[u8],
-    sync_parent_dir: bool,
+    publish: Publish,
 ) -> io::Result<()> {
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -213,13 +229,17 @@ fn write_via_temp_rename(
         file.sync_all()?;
         drop(file);
 
-        fs::rename(&temporary_os, &target_os)?;
+        if matches!(publish, Publish::Create) {
+            // A metadata check followed by rename could clobber a concurrent save.
+            fs::hard_link(&temporary_os, &target_os)?;
+            fs::remove_file(&temporary_os)?;
+        } else {
+            fs::rename(&temporary_os, &target_os)?;
+        }
         #[cfg(unix)]
-        if sync_parent_dir {
+        if !matches!(publish, Publish::Replace) {
             sync_directory(parent)?;
         }
-        #[cfg(not(unix))]
-        let _ = sync_parent_dir;
         Ok(())
     })();
 

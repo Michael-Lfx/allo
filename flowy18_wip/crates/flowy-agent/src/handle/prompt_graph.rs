@@ -243,9 +243,12 @@ fn append_office_guidance(out: &mut String, tools: &BTreeSet<String>) {
         out.push_str("\n- Use create_docx for Word (fixed layout, no headers, footers or page numbers). Disclose unsupported requests.");
     }
     if excel {
-        out.push_str("\n- Use create_xlsx for Excel.");
+        out.push_str("\n- Use create_xlsx for new Excel files.");
     }
-    if word || excel {
+    if tools.contains("inspect_office") && tools.contains("edit_xlsx") {
+        out.push_str("\n- To modify an existing workbook, call inspect_office first, then edit_xlsx with its returned revision and a new copy path. Verify the copy with verify_artifact before publish_file.");
+    }
+    if word || excel || tools.contains("edit_xlsx") {
         out.push_str(
             " Do not post-process native Office files with shell scripts or ZIP/XML edits.",
         );

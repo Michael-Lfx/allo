@@ -150,7 +150,8 @@ pub(in crate::handle) fn path_guard(
 ) -> Option<String> {
     let key = match args.name.as_str() {
         "read_file" | "write_file" | "edit_file" | "glob" | "grep"
-        | "create_deck" | "create_docx" | "create_xlsx" | "verify_deck"
+        | "create_deck" | "create_docx" | "create_xlsx" | "edit_xlsx"
+        | "edit_docx" | "edit_deck" | "inspect_office" | "verify_deck"
         | "verify_artifact" => "path",
         _ => return None,
     };
@@ -544,7 +545,7 @@ pub(super) fn classify_target_files_write_scope(
             .filter(|s| !s.is_empty())
         else {
             return TargetFilesScopeCheck::HardDeny(format!(
-                "WRITE_SCOPE_RESTRICTED: `{tool_name}` requires a non-empty read-only command under scoped write targets [{}]; write ONLY via `write_file`, `edit_file`, `create_deck`, `create_docx`, or `create_xlsx`",
+                "WRITE_SCOPE_RESTRICTED: `{tool_name}` requires a non-empty read-only command under scoped write targets [{}]; write ONLY via `write_file`, `edit_file`, `create_deck`, `create_docx`, `create_xlsx`, or `edit_xlsx`",
                 declared_list()
             ));
         };
@@ -555,7 +556,7 @@ pub(super) fn classify_target_files_write_scope(
             return TargetFilesScopeCheck::Allowed;
         }
         return TargetFilesScopeCheck::HardDeny(format!(
-            "WRITE_SCOPE_RESTRICTED: this task holds a scoped file write lease restricted to declared targets [{}]; shell mutations, redirections, and script interpreters are forbidden under scoped locking — use read-only inspection or write ONLY via `write_file`/`edit_file`/`create_deck`/`create_docx`/`create_xlsx` on declared targets",
+            "WRITE_SCOPE_RESTRICTED: this task holds a scoped file write lease restricted to declared targets [{}]; shell mutations, redirections, and script interpreters are forbidden under scoped locking — use read-only inspection or write ONLY via `write_file`/`edit_file`/`create_deck`/`create_docx`/`create_xlsx`/`edit_xlsx` on declared targets",
             declared_list()
         ));
     }

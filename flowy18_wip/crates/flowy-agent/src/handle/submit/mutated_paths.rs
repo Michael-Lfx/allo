@@ -24,13 +24,12 @@ pub(super) fn resolve_mutated_tool_path(
                 cwd.join(raw)
             }
         }
-        "create_deck" | "create_docx" | "create_xlsx" => {
-            crate::pptx::resolve_turn_path(
-                cwd.to_str(),
-                output_root,
-                &raw.to_string_lossy(),
-            )
-        }
+        "create_deck" | "create_docx" | "create_xlsx" | "edit_xlsx"
+        | "edit_docx" | "edit_deck" => crate::pptx::resolve_turn_path(
+            cwd.to_str(),
+            output_root,
+            &raw.to_string_lossy(),
+        ),
         "publish_file" => {
             let raw_str = raw.to_string_lossy();
             if let Some(out_root) = output_root
@@ -64,6 +63,9 @@ fn parse_mutated_tool_call(
         "create_deck" => Some("create_deck"),
         "create_docx" => Some("create_docx"),
         "create_xlsx" => Some("create_xlsx"),
+        "edit_xlsx" => Some("edit_xlsx"),
+        "edit_docx" => Some("edit_docx"),
+        "edit_deck" => Some("edit_deck"),
         "publish_file" => Some("publish_file"),
         "bash" => {
             return Some(MutatedToolPath {
@@ -79,8 +81,17 @@ fn parse_mutated_tool_call(
         }
         _ => None,
     }?;
-    let path = serde_json::from_str::<serde_json::Value>(arguments)
-        .ok()
+    let parsed = serde_json::from_str::<serde_json::Value>(arguments).ok();
+    if matches!(name, "create_xlsx" | "edit_xlsx")
+        && parsed
+            .as_ref()
+            .and_then(|v| v.get("validate_only"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+    {
+        return None;
+    }
+    let path = parsed
         .and_then(|parsed| {
             parsed
                 .get("path")
@@ -168,21 +179,8 @@ pub(super) fn submission_invoked_mutating_file_tool(
     };
     slice.iter().any(|msg| {
         msg.content.iter().any(|block| {
-            matches!(
-                block,
-                flowy_agent_core::types::ContentBlock::ToolCall { name, .. }
-                    if matches!(
-                        name.as_str(),
-                        "write_file"
-                            | "edit_file"
-                            | "create_deck"
-                            | "create_docx"
-                            | "create_xlsx"
-                            | "publish_file"
-                            | "bash"
-                            | "powershell"
-                    )
-            )
+            matches!(block,flowy_agent_core::types::ContentBlock::ToolCall { name,arguments,.. }
+                    if parse_mutated_tool_call(name,arguments).is_some())
         })
     })
 }
@@ -232,6 +230,33 @@ pub(super) fn union_terminal_gate_wal_mutations(
 
 #[cfg(test)]
 mod mutated_path_tests {
+    #[test]
+    fn xlsx_validation_is_not_a_mutation() {
+        for name in ["create_xlsx", "edit_xlsx"] {
+            assert!(
+                super::parse_mutated_tool_call(
+                    name,
+                    r#"{"validate_only":true,"path":"a.xlsx"}"#
+                )
+                .is_none()
+            );
+            assert!(
+                super::parse_mutated_tool_call(
+                    name,
+                    r#"{"validate_only":false,"path":"a.xlsx"}"#
+                )
+                .is_some()
+            );
+        }
+        assert!(
+            super::parse_mutated_tool_call(
+                "write_file",
+                r#"{"validate_only":true,"path":"a.xlsx"}"#
+            )
+            .is_some()
+        );
+    }
+
     use std::path::{Path, PathBuf};
 
     use super::{resolve_mutated_tool_path, submission_mutated_files};

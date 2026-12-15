@@ -19,6 +19,7 @@ path = "src/main.rs"
 dynamic_linking = ["dep:flowy-dylib"]
 
 [dependencies]
+flowy-agent = { workspace = true }
 flowy-app = { workspace = true }
 flowy-core = { workspace = true }
 flowy-dylib = { workspace = true, optional = true }
@@ -39,7 +40,6 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-flowy-agent = { workspace = true }
 flowy-agent-core = { workspace = true }
 rusqlite = { workspace = true }
 sha2 = { workspace = true }

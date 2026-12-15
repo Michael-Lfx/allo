@@ -114,6 +114,8 @@ pub struct DeckAnchor {
 }
 
 mod contract;
+mod edit;
+pub use edit::validate_edit_candidate;
 pub mod four_state_engine;
 #[cfg(test)]
 mod four_state_tests;

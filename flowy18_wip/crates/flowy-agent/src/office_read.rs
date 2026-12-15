@@ -266,7 +266,7 @@ fn guard_xlsx_expansion(path: &Path, bytes: &[u8]) -> Result<(), String> {
     guard_xlsx_expansion_bytes(bytes)
 }
 
-fn guard_xlsx_expansion_bytes(bytes: &[u8]) -> Result<(), String> {
+pub fn guard_xlsx_expansion_bytes(bytes: &[u8]) -> Result<(), String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| format!("invalid spreadsheet archive: {error}"))?;
     let mut total = 0_usize;
@@ -371,31 +371,15 @@ fn cell_has_value(cell: roxmltree::Node<'_, '_>) -> bool {
 /// `0`-based column of an `A1` reference. Columns past `XFD` are ignored,
 /// matching the parser that would not place them.
 fn column_index(cell_ref: &str) -> Option<u32> {
-    const MAX_COLUMNS: u32 = 16_384;
-    let mut column: u32 = 0;
-    let mut saw_letter = false;
-    for byte in cell_ref.bytes() {
-        if byte.is_ascii_alphabetic() {
-            saw_letter = true;
-            column = column
-                .checked_mul(26)?
-                .checked_add(u32::from(byte.to_ascii_uppercase() - b'A' + 1))?;
-            if column > MAX_COLUMNS {
-                return None;
-            }
-        } else if byte.is_ascii_digit() {
-            break;
-        } else {
-            return None;
-        }
-    }
-    if !saw_letter || column == 0 {
-        return None;
-    }
-    Some(column - 1)
+    let end = cell_ref
+        .find(|c: char| c.is_ascii_digit())
+        .unwrap_or(cell_ref.len());
+    formualizer_common::col_index_from_letters_1based(&cell_ref[..end])
+        .ok()?
+        .checked_sub(1)
 }
 
-fn markdown_from_ooxml(bytes: &[u8]) -> Result<String, String> {
+pub fn markdown_from_ooxml(bytes: &[u8]) -> Result<String, String> {
     let document =
         undoc::parse_bytes(bytes).map_err(|error| error.to_string())?;
     let options = undoc::render::RenderOptions::default()
@@ -566,134 +550,73 @@ fn extract_sheet_table(section: &undoc::Section) -> OfficeSheetTable {
     let max_total_rows = MAX_XLSX_PREVIEW_ROWS.saturating_add(1);
     let mut extracted_rows: Vec<Vec<String>> = Vec::new();
     let mut sheet_chars = 0_usize;
-    let mut budget_exhausted = false;
     let mut truncated_rows = false;
     let mut truncated_cols = false;
-
-    for block in &section.content {
-        if budget_exhausted {
-            break;
+    let mut push_row = |row: Vec<String>, overflow: bool| {
+        if extracted_rows.len() >= max_total_rows {
+            return row.is_empty() && !overflow;
         }
-        match block {
+        let chars = row.iter().map(|s| s.chars().count()).sum::<usize>();
+        if !extracted_rows.is_empty()
+            && sheet_chars.saturating_add(chars) > MAX_XLSX_SHEET_TOTAL_CHARS
+        {
+            return false;
+        }
+        sheet_chars = sheet_chars.saturating_add(chars);
+        extracted_rows.push(row);
+        true
+    };
+    'blocks: for block in &section.content {
+        let paragraphs = match block {
             undoc::Block::Table(table) => {
-                let placements = table.cell_columns();
-                for (row, cols) in table.rows.iter().zip(placements.iter()) {
-                    let mut grid_row: Vec<String> = Vec::new();
-                    let mut row_has_overflow_value = false;
-                    for (cell, &col) in row.cells.iter().zip(cols.iter()) {
-                        let (value, cell_clipped) =
+                for (row, cols) in table.rows.iter().zip(table.cell_columns()) {
+                    let mut grid = Vec::new();
+                    let mut overflow = false;
+                    for (cell, col) in row.cells.iter().zip(cols) {
+                        let (value, clipped) =
                             bound_sheet_cell_text(&cell.plain_text());
                         if col >= MAX_XLSX_PREVIEW_COLS {
-                            if !value.is_empty() {
-                                truncated_cols = true;
-                                row_has_overflow_value = true;
-                            }
+                            overflow |= !value.is_empty();
                             continue;
                         }
-                        if cell_clipped {
-                            truncated_cols = true;
+                        truncated_cols |= clipped;
+                        if grid.len() <= col {
+                            grid.resize(col + 1, String::new());
                         }
-                        if grid_row.len() <= col {
-                            grid_row.resize(col + 1, String::new());
-                        }
-                        grid_row[col] = value;
+                        grid[col] = value;
                     }
-                    while grid_row.last().is_some_and(String::is_empty) {
-                        grid_row.pop();
+                    truncated_cols |= overflow;
+                    while grid.last().is_some_and(String::is_empty) {
+                        grid.pop();
                     }
-                    let row_chars: usize =
-                        grid_row.iter().map(|cell| cell.chars().count()).sum();
-                    if extracted_rows.len() >= max_total_rows {
-                        if !grid_row.is_empty() || row_has_overflow_value {
-                            truncated_rows = true;
-                            budget_exhausted = true;
-                            break;
-                        }
-                    } else if !extracted_rows.is_empty()
-                        && sheet_chars.saturating_add(row_chars)
-                            > MAX_XLSX_SHEET_TOTAL_CHARS
-                    {
+                    if !push_row(grid, overflow) {
                         truncated_rows = true;
-                        budget_exhausted = true;
-                        break;
-                    } else {
-                        sheet_chars = sheet_chars.saturating_add(row_chars);
-                        extracted_rows.push(grid_row);
+                        break 'blocks;
                     }
                 }
+                continue;
             }
-            undoc::Block::Paragraph(para) => {
-                let (text, cell_clipped) =
-                    bound_sheet_cell_text(&para.plain_text());
-                if !text.is_empty() {
-                    if cell_clipped {
-                        truncated_cols = true;
-                    }
-                    let row_chars = text.chars().count();
-                    if extracted_rows.len() >= max_total_rows
-                        || (!extracted_rows.is_empty()
-                            && sheet_chars.saturating_add(row_chars)
-                                > MAX_XLSX_SHEET_TOTAL_CHARS)
-                    {
-                        truncated_rows = true;
-                        budget_exhausted = true;
-                    } else {
-                        sheet_chars = sheet_chars.saturating_add(row_chars);
-                        extracted_rows.push(vec![text]);
-                    }
+            undoc::Block::Paragraph(para) => std::slice::from_ref(para),
+            undoc::Block::Note { content, .. } => content.as_slice(),
+            _ => continue,
+        };
+        for para in paragraphs {
+            let (text, clipped) = bound_sheet_cell_text(&para.plain_text());
+            if !text.is_empty() {
+                truncated_cols |= clipped;
+                if !push_row(vec![text], false) {
+                    truncated_rows = true;
+                    break 'blocks;
                 }
             }
-            undoc::Block::Note { content, .. } => {
-                for para in content {
-                    let (text, cell_clipped) =
-                        bound_sheet_cell_text(&para.plain_text());
-                    if !text.is_empty() {
-                        if cell_clipped {
-                            truncated_cols = true;
-                        }
-                        let row_chars = text.chars().count();
-                        if extracted_rows.len() >= max_total_rows
-                            || (!extracted_rows.is_empty()
-                                && sheet_chars.saturating_add(row_chars)
-                                    > MAX_XLSX_SHEET_TOTAL_CHARS)
-                        {
-                            truncated_rows = true;
-                            budget_exhausted = true;
-                            break;
-                        }
-                        sheet_chars = sheet_chars.saturating_add(row_chars);
-                        extracted_rows.push(vec![text]);
-                    }
-                }
-            }
-            _ => {}
         }
     }
-
     while extracted_rows.last().is_some_and(Vec::is_empty) {
         extracted_rows.pop();
     }
-    if let Some(first_non_empty) =
-        extracted_rows.iter().position(|row| !row.is_empty())
-    {
-        if first_non_empty > 0 {
-            extracted_rows.drain(..first_non_empty);
-        }
-    } else {
-        extracted_rows.clear();
-    }
-
-    let (mut headers, mut rows) = if extracted_rows.is_empty() {
-        (Vec::new(), Vec::new())
-    } else {
-        let first = extracted_rows.remove(0);
-        if extracted_rows.len() > MAX_XLSX_PREVIEW_ROWS {
-            truncated_rows = true;
-            extracted_rows.truncate(MAX_XLSX_PREVIEW_ROWS);
-        }
-        (first, extracted_rows)
-    };
-
+    let mut nonempty = extracted_rows.into_iter().skip_while(Vec::is_empty);
+    let mut headers = nonempty.next().unwrap_or_default();
+    let mut rows: Vec<_> = nonempty.collect();
     let col_count = headers
         .len()
         .max(rows.iter().map(Vec::len).max().unwrap_or(0))

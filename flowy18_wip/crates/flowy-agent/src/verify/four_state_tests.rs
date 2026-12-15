@@ -443,7 +443,7 @@ fn ooxml_formula_cents_catches_stale_cache_and_allows_zero_gift_and_negative_ref
             if code == "XLSX_FORMULA_CACHE_STALE" && detail.contains("evaluates to 360") && detail.contains("cached 300")
     ));
 
-    // 3. Hostile: unsupported function (`VLOOKUP`) returns Unknown, never guessed Pass.
+    // 3. Hostile: unsupported approximate lookup returns Unknown, never guessed Pass.
     let unsupported_bytes = build_zip_bytes(&[
         (
             "xl/workbook.xml",
@@ -451,7 +451,7 @@ fn ooxml_formula_cents_catches_stale_cache_and_allows_zero_gift_and_negative_ref
         ),
         (
             "xl/worksheets/sheet1.xml",
-            r#"<worksheet><sheetData><row r="1"><c r="A1"><f>VLOOKUP(B1,C1:D2,2,0)</f><v>42</v></c></row></sheetData></worksheet>"#,
+            r#"<worksheet><sheetData><row r="1"><c r="A1"><f>VLOOKUP(B1,C1:D2,2,1)</f><v>42</v></c></row></sheetData></worksheet>"#,
         ),
     ]);
     let unsup_run = run_xlsx_four_state_checks(
@@ -766,23 +766,28 @@ fn hostile_formula_edge_cases_rounding_depth_caps_exponents_and_shared_formulas(
         AggregateVerdict::Unknown { .. }
     ));
 
-    // 4. Nested SUBTOTAL and unparseable referenced numeric <v> both emit Unknown.
-    let nested_sub = build_zip_bytes(&[
-        (
-            "xl/workbook.xml",
-            r#"<workbook><sheets><sheet name="S" sheetId="1"/></sheets></workbook>"#,
-        ),
-        (
-            "xl/worksheets/sheet1.xml",
-            r#"<worksheet><sheetData><row r="1"><c r="A1"><v>10</v></c><c r="A2"><f>SUBTOTAL(9,A1:A1)</f><v>10</v></c><c r="A3"><f>SUBTOTAL(9,A1:A2)</f><v>10</v></c></row></sheetData></worksheet>"#,
-        ),
-    ]);
-    let nested_run =
-        run_xlsx_four_state_checks(&root.join("nested-sub.xlsx"), &nested_sub);
-    assert!(matches!(
-        nested_run.verdict,
-        AggregateVerdict::Unknown { .. }
-    ));
+    // Excel excludes nested subtotals. Counting A2 twice would yield a stale cache of 20.
+    for (cached, valid) in [(10, true), (20, false)] {
+        let xml = format!(
+            r#"<worksheet><sheetData><row r="1"><c r="A1"><v>10</v></c></row><row r="2"><c r="A2"><f>SUBTOTAL(9,A1:A1)</f><v>10</v></c></row><row r="3"><c r="A3"><f>SUBTOTAL(9,A1:A2)</f><v>{cached}</v></c></row></sheetData></worksheet>"#
+        );
+        let bytes = build_zip_bytes(&[
+            (
+                "xl/workbook.xml",
+                r#"<workbook><sheets><sheet name="S" sheetId="1"/></sheets></workbook>"#,
+            ),
+            ("xl/worksheets/sheet1.xml", &xml),
+        ]);
+        let run =
+            run_xlsx_four_state_checks(&root.join("nested-sub.xlsx"), &bytes);
+        if valid {
+            assert_eq!(run.verdict, AggregateVerdict::Pass);
+        } else {
+            assert!(
+                matches!(&run.outcomes[2].outcome, CheckOutcome::Fail {code, ..} if code == "XLSX_FORMULA_CACHE_STALE")
+            );
+        }
+    }
 
     let bad_num_ref = build_zip_bytes(&[
         (
@@ -920,6 +925,55 @@ fn scope_exemption_rejects_parent_dir_nonexistent_and_junction_or_symlink() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn xlsx_typed_formula_caches_and_cycles_block_incorrect_delivery() {
+    let root = scratch_dir("typed-caches");
+    let check = |cell: &str| {
+        let xml = format!(
+            r#"<worksheet><sheetData><row r="2">{cell}</row></sheetData></worksheet>"#
+        );
+        let bytes = build_zip_bytes(&[
+            (
+                "xl/workbook.xml",
+                r#"<workbook><sheets><sheet name="S" sheetId="1"/></sheets></workbook>"#,
+            ),
+            ("xl/worksheets/sheet1.xml", &xml),
+        ]);
+        run_xlsx_four_state_checks(&root.join("typed.xlsx"), &bytes)
+    };
+    let empty = check(r#"<c r="B2" t="str"><f>IF(1=1,"","x")</f><v/></c>"#);
+    assert_eq!(empty.verdict, AggregateVerdict::Pass);
+    let missing = check(r#"<c r="B2" t="str"><f>IF(1=1,"","x")</f></c>"#);
+    assert!(matches!(missing.verdict, AggregateVerdict::Unknown { .. }));
+    for (cell, expected) in [
+        (
+            r#"<c r="B2"><f>VLOOKUP(A2,A1:B2,2,0)</f><v>42</v></c>"#,
+            "XLSX_FORMULA_CYCLE",
+        ),
+        (
+            r#"<c r="B2" t="e"><f>1/0</f><v>#DIV/0!</v></c>"#,
+            "XLSX_FORMULA_ERROR",
+        ),
+        (
+            r#"<c r="B2"><f>1=1</f><v>1</v></c>"#,
+            "XLSX_FORMULA_CACHE_STALE",
+        ),
+        (
+            r#"<c r="B2" t="str"><f>IF(1=1,"001","002")</f><v>1</v></c>"#,
+            "XLSX_FORMULA_CACHE_STALE",
+        ),
+    ] {
+        let run = check(cell);
+        assert!(!run.verdict.allows_delivery());
+        assert!(
+            matches!(&run.outcomes[2].outcome, CheckOutcome::Fail{code,..} if code == expected),
+            "{cell}: {:?}",
+            run.outcomes
+        );
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[tokio::test]
 async fn verify_artifact_propagates_four_state_unknown_and_exposes_cross_file_schema()
  {
@@ -932,7 +986,7 @@ async fn verify_artifact_propagates_four_state_unknown_and_exposes_cross_file_sc
         ),
         (
             "xl/worksheets/sheet1.xml",
-            r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Val</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Row1</t></is></c><c r="B2"><f>VLOOKUP(A2,A1:B2,2,0)</f><v>42</v></c></row></sheetData></worksheet>"#,
+            r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Val</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Row1</t></is></c><c r="B2"><f>VLOOKUP(A2,C1:D2,2,1)</f><v>42</v></c></row></sheetData></worksheet>"#,
         ),
     ]);
     std::fs::write(&xlsx_path, bytes).expect("write vlookup.xlsx");
@@ -1349,5 +1403,41 @@ fn xlsx_genuine_date_columns_and_date_literals_still_reject_text_fake_dates() {
     assert!(matches!(
         &styled_run.outcomes[1].outcome,
         CheckOutcome::Fail { code, .. } if code == "XLSX_TEXT_FAKE_DATE"
+    ));
+}
+
+#[test]
+fn xlsx_readback_preserves_sparse_order_and_rejects_duplicate_addresses() {
+    use super::ooxml_spreadsheet_checks::parse_spreadsheet_model;
+    let workbook = |cells: &str| {
+        build_zip_bytes(&[
+            (
+                "xl/workbook.xml",
+                r#"<workbook><sheets><sheet name="Data"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                &format!(
+                    r#"<worksheet><sheetData><row r="8">{cells}</row></sheetData></worksheet>"#
+                ),
+            ),
+        ])
+    };
+    let bytes = workbook(
+        r#"<c r="C8"><v>12</v></c><c t="inlineStr"><is><r><t>AB</t></r><r><t>C</t></r></is></c>"#,
+    );
+    let model = parse_spreadsheet_model(&bytes).unwrap();
+    let row = model.rows().next().unwrap();
+    assert_eq!(row[1].cell_ref, "D8");
+    assert_eq!(row[1].anchor_value(), "ABC");
+    let bytes = workbook(r#"<c r="C8"><v>12</v></c><c r="c8"><v>99</v></c>"#);
+    assert!(
+        parse_spreadsheet_model(&bytes)
+            .unwrap_err()
+            .contains("duplicate cell")
+    );
+    assert!(matches!(
+        run_xlsx_four_state_checks(Path::new("duplicate.xlsx"), &bytes).verdict,
+        AggregateVerdict::Fail { .. }
     ));
 }

@@ -99,13 +99,19 @@ fn execute(
         guarded_write,
         || schema::parse(arguments),
         |model| {
-            let rendered = render::render(model)?;
+            use std::ops::ControlFlow::{Break, Continue};
+            let rendered = match render::render(model) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    return Break(ToolExecutionResult::error("DOCX_FAILED", e));
+                }
+            };
             let anchors: Vec<_> = rendered
                 .anchors
                 .iter()
                 .map(|a| json!({"name":a.name,"text":a.text}))
                 .collect();
-            Ok((
+            Continue((
                 rendered.bytes,
                 json!({"blocks":rendered.blocks,"anchors":anchors}),
             ))
