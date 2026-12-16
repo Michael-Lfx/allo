@@ -791,6 +791,23 @@ impl FlowyApp {
         });
     }
 
+    /// Opens the shared native Memory Management view inside Personalization
+    /// (reusable by Chat / Composer in PR-5).
+    pub(in crate::app) fn open_memory_management(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.screen != Screen::Main {
+            return;
+        }
+        self.push_section(Section::More, cx);
+        self.personalization.update(
+            cx,
+            personalization::PersonalizationController::open_memory_management,
+        );
+        cx.notify();
+    }
+
     pub(in crate::app) fn on_personalization_event(
         &mut self,
         event: &personalization::PersonalizationEvent,
@@ -808,6 +825,11 @@ impl FlowyApp {
                     self.active_dialog,
                     state::ActiveDialog::Import
                         | state::ActiveDialog::Knowledge
+                        | state::ActiveDialog::MemoryEditor
+                        | state::ActiveDialog::MemoryDetail
+                        | state::ActiveDialog::MemoryForgetConfirm
+                        | state::ActiveDialog::MemorySubjectEditor
+                        | state::ActiveDialog::MemoryDiscardConfirm
                 ) {
                     self.active_dialog = state::ActiveDialog::None;
                     cx.notify();
@@ -822,6 +844,7 @@ impl FlowyApp {
                     );
                 });
             }
+            E::OpenMemoryManagement => self.open_memory_management(cx),
             E::Notice(key) => self.note(key, cx),
         }
     }

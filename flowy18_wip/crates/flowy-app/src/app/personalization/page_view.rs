@@ -1,11 +1,12 @@
 //! Stateless Personalization ("More") page canvas, tab bar, and panel router.
 
 use flowy_ui as ui;
+use flowy_ui::prelude::*;
 use flowy_ui::{ResolvedTheme, UiContext};
 use gpui::{AnyElement, App, Entity, FontWeight, Window, div, prelude::*, px};
 
 use super::controller::{PersonalizationController, Tab};
-use super::{memory_view, profile_view};
+use super::{local_memory_view, memory_view, profile_view};
 use crate::i18n::I18n;
 
 const CONTENT_WIDTH: f32 = 768.;
@@ -25,6 +26,18 @@ pub(in crate::app) fn render_personalization_page(
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
+    if props.controller.read(cx).is_memory_management_open() {
+        let local_memory = props.controller.read(cx).local_memory().clone();
+        return local_memory_view::render_local_memory_page(
+            props.top_bar,
+            &local_memory,
+            props.i18n,
+            props.ui,
+            props.theme,
+            window,
+            cx,
+        );
+    }
     let selected = props.controller.read(cx).tab();
     let tabs = render_tabs(&props, selected, window, cx);
 
@@ -137,6 +150,19 @@ fn render_tabs(
         cx,
         i18n.locale().is_rtl(),
     );
+    let manage_target = props.controller.clone();
+    let manage_memory_btn = ui::Button::new(
+        "open-local-memory-management",
+        i18n.t("memory.manage_entry"),
+    )
+    .secondary()
+    .size(ui::ControlSize::Small)
+    .icon(ui::icons::book().size(px(14.)))
+    .on_click(move |_event, _window, cx| {
+        manage_target.update(cx, |_, cx| {
+            PersonalizationController::request_open_memory_management(cx);
+        });
+    });
     div()
         .w_full()
         .flex()
@@ -145,33 +171,42 @@ fn render_tabs(
             div()
                 .w_full()
                 .flex()
-                .items_start()
-                .gap(px(4.))
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
                 .child(
-                    ui::FilterTabs::new(
-                        "personal-tabs",
-                        i18n.t("more.personal"),
-                    )
-                    .child(
-                        tab_button(
-                            props,
-                            active_tab,
-                            Tab::Profile,
-                            "more-tab-profile",
-                            "more.profile",
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(4.))
+                        .child(
+                            ui::FilterTabs::new(
+                                "personal-tabs",
+                                i18n.t("more.personal"),
+                            )
+                            .child(
+                                tab_button(
+                                    props,
+                                    active_tab,
+                                    Tab::Profile,
+                                    "more-tab-profile",
+                                    "more.profile",
+                                )
+                                .mr(px(20.)),
+                            )
+                            .child(tab_button(
+                                props,
+                                active_tab,
+                                Tab::Knowledge,
+                                "more-tab-knowledge",
+                                "more.knowledge",
+                            ))
+                            .w_auto(),
                         )
-                        .mr(px(20.)),
-                    )
-                    .child(tab_button(
-                        props,
-                        active_tab,
-                        Tab::Knowledge,
-                        "more-tab-knowledge",
-                        "more.knowledge",
-                    ))
-                    .w_auto(),
+                        .child(help.mt(px(2.))),
                 )
-                .child(help.mt(px(2.))),
+                .child(div().pb(px(6.)).child(manage_memory_btn)),
         )
         .child(ui::h_divider())
 }

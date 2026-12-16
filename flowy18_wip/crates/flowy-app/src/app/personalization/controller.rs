@@ -6,12 +6,14 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use flowy_agent::memory::{MemoryResult, MemoryService};
 use gpui::{
-    App, ClipboardItem, Context, Entity, EventEmitter, Subscription, Window,
-    prelude::*,
+    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Subscription, Window, prelude::*,
 };
 use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 
+use super::local_memory_controller::{LocalMemoryController, LocalMemoryEvent};
 use crate::app::state::{ActiveDialog, PendingInputQueue};
 use crate::persona::{
     ABOUT_MAX, INSTRUCTIONS_MAX, KNOWLEDGE_MAX, Knowledge, NAME_MAX, Profile,
@@ -44,7 +46,7 @@ pub(super) struct ImportLabels {
 }
 
 /// Host-level side effects emitted by [`PersonalizationController`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(in crate::app) enum PersonalizationEvent {
     OpenDialog(ActiveDialog),
     CloseDialog,
@@ -52,13 +54,16 @@ pub(in crate::app) enum PersonalizationEvent {
         entries: Arc<[flowy_studio::KnowledgeMentionSeed]>,
         bodies: Arc<HashMap<String, String>>,
     },
+    OpenMemoryManagement,
     Notice(&'static str),
 }
 
 /// Owns Personalization ("More") tab state, local profile/knowledge fields,
-/// persistence, and input subscriptions.
+/// local memory management view state, persistence, and input subscriptions.
 pub(in crate::app) struct PersonalizationController {
     tab: Tab,
+    memory_view_open: bool,
+    local_memory: Entity<LocalMemoryController>,
     status: Option<&'static str>,
     profile_read_only: bool,
     knowledge: Vec<Knowledge>,
@@ -90,6 +95,7 @@ impl EventEmitter<PersonalizationEvent> for PersonalizationController {}
 impl PersonalizationController {
     pub(in crate::app) fn new(
         store_root: PathBuf,
+        memory_service: MemoryResult<MemoryService>,
         pending_inputs: PendingInputQueue,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -97,6 +103,19 @@ impl PersonalizationController {
         let loaded = load_checked(&store_root);
         let profile_read_only = loaded.read_only;
         let saved = loaded.profile;
+        let db_path = MemoryService::default_db_path(&store_root);
+        let local_memory = {
+            let pending = pending_inputs.clone();
+            cx.new(|cx| {
+                LocalMemoryController::new(
+                    db_path,
+                    memory_service,
+                    pending,
+                    window,
+                    cx,
+                )
+            })
+        };
         let nickname = cx.new(|cx| InputState::new(window, cx));
         let occupation = cx.new(|cx| InputState::new(window, cx));
         let about = cx.new(|cx| TextareaState::new(window, cx));
@@ -138,10 +157,28 @@ impl PersonalizationController {
             cx.subscribe(&knowledge_body, |_, _, _: &InputEvent, cx| {
                 cx.notify();
             }),
+            cx.observe(&local_memory, |_, _, cx| cx.notify()),
+            cx.subscribe(
+                &local_memory,
+                |ctrl, _, event: &LocalMemoryEvent, cx| match event {
+                    LocalMemoryEvent::OpenDialog(dialog) => {
+                        cx.emit(PersonalizationEvent::OpenDialog(*dialog));
+                    }
+                    LocalMemoryEvent::CloseDialog => {
+                        cx.emit(PersonalizationEvent::CloseDialog);
+                    }
+                    LocalMemoryEvent::CloseManagementPage => {
+                        ctrl.memory_view_open = false;
+                        cx.notify();
+                    }
+                },
+            ),
         ];
 
         Self {
             tab: Tab::Profile,
+            memory_view_open: false,
+            local_memory,
             status: None,
             profile_read_only,
             knowledge: saved.knowledge,
@@ -161,6 +198,69 @@ impl PersonalizationController {
 
     pub(super) const fn tab(&self) -> Tab {
         self.tab
+    }
+    pub(in crate::app) const fn is_memory_management_open(&self) -> bool {
+        self.memory_view_open
+    }
+    pub(in crate::app) const fn local_memory(
+        &self,
+    ) -> &Entity<LocalMemoryController> {
+        &self.local_memory
+    }
+    pub(super) fn request_open_memory_management(cx: &mut Context<'_, Self>) {
+        cx.emit(PersonalizationEvent::OpenMemoryManagement);
+    }
+    pub(in crate::app) fn open_memory_management(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.memory_view_open = true;
+        self.local_memory
+            .update(cx, LocalMemoryController::on_page_opened);
+        cx.notify();
+    }
+    pub(in crate::app) fn on_section_changed(
+        &self,
+        section: crate::app::Section,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if section != crate::app::Section::More {
+            self.local_memory
+                .update(cx, LocalMemoryController::pause_background_reads);
+        } else if self.memory_view_open {
+            self.local_memory
+                .update(cx, LocalMemoryController::on_page_opened);
+        }
+    }
+    pub(in crate::app) fn close_memory_picker(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.local_memory
+            .update(cx, LocalMemoryController::close_picker);
+    }
+    pub(in crate::app) fn handle_memory_dialog_close_request(
+        &self,
+        scope: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.local_memory.update(cx, |ctrl, cx| {
+            ctrl.handle_dialog_close_request(scope, cx);
+        });
+    }
+    pub(in crate::app) fn memory_modal_restore_focus(
+        &self,
+        cx: &App,
+    ) -> Option<FocusHandle> {
+        self.local_memory.read(cx).modal_restore_focus()
+    }
+    pub(in crate::app) fn clear_memory_restore_focus(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.local_memory.update(cx, |ctrl, _| {
+            ctrl.clear_pending_restore_focus();
+        });
     }
     pub(super) const fn status(&self) -> Option<&'static str> {
         self.status
@@ -415,12 +515,16 @@ impl PersonalizationController {
         project_knowledge_catalog(&self.knowledge)
     }
 
-    /// Clears transient status on sign-out while preserving `profile.json`.
+    /// Clears transient status and memory management UI state on sign-out
+    /// while preserving `profile.json` and `memory.sqlite` on disk.
     pub(in crate::app) fn reset_for_sign_out(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
         self.status = None;
+        self.memory_view_open = false;
+        self.local_memory
+            .update(cx, LocalMemoryController::reset_for_sign_out);
         cx.notify();
     }
 

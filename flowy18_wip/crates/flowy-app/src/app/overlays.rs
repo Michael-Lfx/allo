@@ -39,6 +39,10 @@ impl FlowyApp {
         self.skills.update(cx, |skills, cx| {
             let _ = skills.close_create_menu(cx);
         });
+        self.personalization.update(
+            cx,
+            personalization::PersonalizationController::close_memory_picker,
+        );
         self.ui
             .overlays
             .update(cx, flowy_ui::OverlayHost::clear_point_anchors);
@@ -50,6 +54,10 @@ impl FlowyApp {
     ) {
         self.settings
             .update(cx, settings::SettingsController::close_picker);
+        self.personalization.update(
+            cx,
+            personalization::PersonalizationController::close_memory_picker,
+        );
         self.close_dock_popovers();
         self.conversation_actions
             .update(cx, ConversationActionController::close_session_menu);
@@ -92,6 +100,23 @@ impl FlowyApp {
             "language-menu" | "accent-menu" | "density-menu" => {
                 self.settings
                     .update(cx, settings::SettingsController::close_picker);
+            }
+            "memory-contact-scope-menu"
+            | "memory-editor-subject-menu"
+            | "memory-editor-scope-menu" => {
+                self.personalization.update(
+                    cx,
+                    personalization::PersonalizationController::close_memory_picker,
+                );
+            }
+            "memory-editor"
+            | "memory-detail"
+            | "memory-forget-confirm"
+            | "memory-subject-editor"
+            | "memory-discard-confirm" => {
+                self.personalization.update(cx, |ctrl, cx| {
+                    ctrl.handle_memory_dialog_close_request(scope, cx);
+                });
             }
             "user-menu" => {
                 self.close_user_menu(cx);
@@ -535,6 +560,10 @@ impl FlowyApp {
                 self.skills.update(cx, |skills, cx| {
                     let _ = skills.close_create_menu(cx);
                 });
+                self.personalization.update(
+                    cx,
+                    personalization::PersonalizationController::close_memory_picker,
+                );
                 self.library
                     .update(cx, flowy_library::LibraryPanel::close_popup);
                 self.studio.update(cx, |panel, cx| {
