@@ -208,7 +208,10 @@ impl AgentRuntime {
                     } => contract,
                 }
             };
-            if !had_pre_resolved_contract && !skip_contract_evolve {
+            if !had_pre_resolved_contract
+                && !skip_contract_evolve
+                && self.is_creation_desk_context(core_session, None)
+            {
                 contract
                     .retain_declared_files(core_session.work_contract.as_ref());
             }
@@ -376,26 +379,29 @@ impl AgentRuntime {
             })
         } else {
             if office_write {
-                let project_contract =
-                    if let Some(resolved) = pre_resolved_contract {
-                        resolved
-                    } else if !claim_expected_deliverables.is_empty() {
-                        crate::verify::BriefContract::from_brief_with_required(
-                            text,
-                            claim_expected_deliverables,
-                        )
-                    } else if skip_contract_evolve {
-                        core_session.work_contract.as_ref().map_or_default(
-                            crate::verify::BriefContract::from_work_contract,
-                        )
-                    } else {
-                        let mut contract =
-                            crate::verify::BriefContract::from_brief(text);
-                        contract.retain_declared_files(
-                            core_session.work_contract.as_ref(),
-                        );
-                        contract
-                    };
+                let project_contract = if let Some(resolved) =
+                    pre_resolved_contract
+                {
+                    resolved
+                } else if !claim_expected_deliverables.is_empty() {
+                    crate::verify::BriefContract::from_brief_with_required(
+                        text,
+                        claim_expected_deliverables,
+                    )
+                } else if skip_contract_evolve {
+                    core_session.work_contract.as_ref().map_or_default(
+                        crate::verify::BriefContract::from_work_contract,
+                    )
+                } else if self.is_creation_desk_context(core_session, None) {
+                    let mut contract =
+                        crate::verify::BriefContract::from_brief(text);
+                    contract.retain_declared_files(
+                        core_session.work_contract.as_ref(),
+                    );
+                    contract
+                } else {
+                    crate::verify::BriefContract::from_brief(text)
+                };
                 let semantic =
                     build_semantic_verify_context(SemanticVerifyInput {
                         state,

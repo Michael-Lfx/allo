@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use flowy_creation::{
     AdoptResult, BRIEF_CHAR_BUDGET, BRIEF_TRUNCATION_MARK, BindFault,
@@ -678,9 +678,19 @@ fn parsing_two_hundred_kilobytes_stays_within_budget() {
     let doc = parse_episode(&source);
     let elapsed = started.elapsed();
     assert!(doc.episode.scenes.len() > 100);
+    // `profile.test` compiles with `opt-level = 0` (including `sha2` inside
+    // `hash_lines`); `creation-task-breakdown.zh.md` marks 50 ms as a target to
+    // calibrate on CI runners (Windows CI measured 59.9 ms on 200,014 bytes).
+    // Keep the strict 50 ms gate on optimized builds and allow unoptimized
+    // debug/CI runs headroom while still catching quadratic regressions.
+    let budget = if cfg!(debug_assertions) {
+        Duration::from_millis(500)
+    } else {
+        Duration::from_millis(50)
+    };
     assert!(
-        elapsed.as_millis() < 50,
-        "parse took {elapsed:?} for {} bytes",
+        elapsed < budget,
+        "parse took {elapsed:?} for {} bytes (budget {budget:?})",
         source.len()
     );
 }

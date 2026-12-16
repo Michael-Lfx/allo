@@ -4,10 +4,12 @@
 //! and the new folder is not attached to the conversation that produced it.
 
 use std::path::Path;
+use std::sync::atomic::Ordering;
 
+use flowy_agent_core::SessionRecord;
 use flowy_creation_tools::{IndexFault, index_imported_novel};
 
-use super::AgentHandle;
+use super::{AgentHandle, AgentRuntime};
 use crate::artifact_store::ArtifactRecord;
 use crate::office_read::MAX_OFFICE_READ_BYTES;
 
@@ -54,6 +56,44 @@ impl AgentHandle {
         )
         .map_err(notice_for)?;
         Ok(())
+    }
+}
+
+impl AgentRuntime {
+    /// True when the active request or session belongs to a Creation Desk opus
+    /// workflow: either targeting an explicit `goal_capability` tool, or running
+    /// under a root session bound to an opus while Creation Desk is enabled.
+    ///
+    /// Keeping general-Agent sessions (even when `creation_enabled` defaults to
+    /// `true`) outside this gate preserves pre-existing deliverable contract and
+    /// router-promise invariants without weakening `#744`'s opus pipeline.
+    pub(in crate::handle) fn is_creation_desk_context(
+        &self,
+        session: &SessionRecord,
+        requested_goal_capability: Option<&str>,
+    ) -> bool {
+        let has_goal = requested_goal_capability
+            .or_else(|| {
+                session
+                    .work_contract
+                    .as_ref()
+                    .and_then(|contract| contract.goal_capability.as_deref())
+            })
+            .is_some_and(|name| !name.trim().is_empty());
+        if has_goal {
+            return true;
+        }
+        if !self.creation_enabled.load(Ordering::Acquire) {
+            return false;
+        }
+        let catalog = flowy_creation_tools::catalog_path(&self.state.root);
+        flowy_creation_tools::session_opus(
+            &catalog,
+            session.effective_root_session_id(),
+        )
+        .ok()
+        .flatten()
+        .is_some()
     }
 }
 
@@ -190,5 +230,75 @@ mod tests {
             manuscript_from_bytes("docx", b"not-a-package"),
             Err("library.opus.adopt_unreadable")
         );
+    }
+
+    #[test]
+    fn creation_desk_context_scopes_to_goal_capability_or_bound_opus_session() {
+        use flowy_agent_core::{SessionRecord, WorkContract};
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir()
+            .join(format!("flowy-creation-ctx-test-{stamp}"));
+        let opuses_dir = root.join("opuses");
+        std::fs::create_dir_all(&opuses_dir).unwrap();
+        let catalog = flowy_creation_tools::catalog_path(&root);
+        let indexed = flowy_creation_tools::index_imported_novel(
+            &catalog,
+            &opuses_dir,
+            "雨夜",
+            "第一章\n正文",
+        )
+        .unwrap();
+        flowy_creation_tools::bind_session(
+            &catalog,
+            &indexed.opus_id,
+            "s-bound",
+        )
+        .unwrap();
+
+        let handle = super::AgentHandle::new(root.clone());
+        let unbound = SessionRecord {
+            id: "s-plain".to_owned(),
+            ..SessionRecord::default()
+        };
+        let bound_root = SessionRecord {
+            id: "s-bound".to_owned(),
+            ..SessionRecord::default()
+        };
+        let bound_worker = SessionRecord {
+            id: "w-bound-1".to_owned(),
+            root_session_id: Some("s-bound".to_owned()),
+            ..SessionRecord::default()
+        };
+        let goal_worker = SessionRecord {
+            id: "w-goal-1".to_owned(),
+            work_contract: Some(WorkContract {
+                goal_capability: Some("opus_create".to_owned()),
+                ..WorkContract::default()
+            }),
+            ..SessionRecord::default()
+        };
+
+        // Disabled flag: only explicit goal_capability opts in.
+        assert!(!handle.inner.is_creation_desk_context(&unbound, None));
+        assert!(!handle.inner.is_creation_desk_context(&bound_root, None));
+        assert!(
+            handle
+                .inner
+                .is_creation_desk_context(&unbound, Some("plan_open"))
+        );
+        assert!(handle.inner.is_creation_desk_context(&goal_worker, None));
+
+        // Enabled flag (FlowyApp default): unbound sessions still stay general.
+        handle.set_creation_enabled(true);
+        assert!(!handle.inner.is_creation_desk_context(&unbound, None));
+        assert!(!handle.inner.is_creation_desk_context(&unbound, Some("   ")));
+        assert!(handle.inner.is_creation_desk_context(&bound_root, None));
+        assert!(handle.inner.is_creation_desk_context(&bound_worker, None));
+
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -310,6 +310,27 @@ impl ChatProjection {
         self.pending.push_str(delta);
     }
 
+    pub(crate) fn active_turn_assistant_texts(&self) -> Vec<&str> {
+        let start = self
+            .lines
+            .iter()
+            .rposition(|line| matches!(line, ChatLine::User { .. }))
+            .map_or(0, |idx| idx + 1);
+        let mut texts: Vec<&str> = self.lines[start..]
+            .iter()
+            .filter_map(|line| match line {
+                ChatLine::Assistant { text, .. } if !text.trim().is_empty() => {
+                    Some(text.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        if !self.pending.trim().is_empty() {
+            texts.push(self.pending.as_str());
+        }
+        texts
+    }
+
     /// Accumulate streamed reasoning; it is finalized when the turn ends.
     pub fn apply_reasoning(&mut self, delta: &str) {
         if self.reasoning_started.is_none() {

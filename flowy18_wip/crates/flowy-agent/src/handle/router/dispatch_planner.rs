@@ -132,6 +132,38 @@ pub(super) fn dispatch_fingerprint_for_request(
     crate::delivery::hash_bytes(encoded.as_bytes())
 }
 
+fn push_unique_deliverable(
+    out: &mut Vec<flowy_agent_core::RequiredDeliverable>,
+    item: flowy_agent_core::RequiredDeliverable,
+) {
+    if item.filename.as_deref().is_some_and(|name| {
+        flowy_agent_core::is_scratch_deliverable_name(name, "")
+    }) {
+        return;
+    }
+    let dup = out.iter().any(|existing| {
+        existing.extension.eq_ignore_ascii_case(&item.extension)
+            && match (&existing.filename, &item.filename) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                (None | Some(_), None) => true,
+                (None, Some(_)) => false,
+            }
+    });
+    if dup {
+        return;
+    }
+    if let Some(name) = &item.filename
+        && let Some(slot) = out.iter_mut().find(|e| {
+            e.filename.is_none()
+                && e.extension.eq_ignore_ascii_case(&item.extension)
+        })
+    {
+        slot.filename = Some(name.clone());
+        return;
+    }
+    out.push(item);
+}
+
 pub(super) fn resolve_dispatch_expected_deliverables(
     req: &DispatchWorkRequest,
 ) -> Vec<flowy_agent_core::RequiredDeliverable> {
@@ -147,6 +179,88 @@ pub(super) fn resolve_dispatch_expected_deliverables(
         }
     }
     out
+}
+
+/// General-Agent deliverable resolution: prefers explicit `expected_files`,
+/// falling back to filenames promised in `req.brief` and the active router turn
+/// when the dispatch is outside Creation Desk opus context.
+pub(super) fn resolve_dispatch_expected_deliverables_with_fallback(
+    parent: &SessionRecord,
+    live_assistant_texts: &[String],
+    req: &DispatchWorkRequest,
+) -> Vec<flowy_agent_core::RequiredDeliverable> {
+    let mut out = resolve_dispatch_expected_deliverables(req);
+    if !out.is_empty() {
+        return out;
+    }
+    let trace = crate::handle::gate_trace::enabled();
+    let record = |source, item: &flowy_agent_core::RequiredDeliverable| {
+        if trace {
+            crate::handle::gate_trace::dispatch(
+                req.caller_submission_id.as_deref(),
+                req.call_id.as_deref(),
+                source,
+                item,
+            );
+        }
+    };
+    let brief = req.brief.trim();
+    if text_promises_file(brief) {
+        for item in
+            crate::verify::BriefContract::from_brief(brief).required_items
+        {
+            record("brief", &item);
+            push_unique_deliverable(&mut out, item);
+        }
+    }
+    let mut assistant_prose: Vec<String> = live_assistant_texts.to_vec();
+    if let Some(sub) = req.caller_submission_id.as_deref().map(str::trim)
+        && !sub.is_empty()
+        && let Some(start) = parent
+            .messages
+            .iter()
+            .position(|m| m.role == flowy_agent_core::Role::User && m.id == sub)
+    {
+        for msg in parent.messages[start + 1..]
+            .iter()
+            .take_while(|m| m.role != flowy_agent_core::Role::User)
+        {
+            if msg.role == flowy_agent_core::Role::Assistant {
+                assistant_prose.push(msg.text());
+            }
+        }
+    }
+    for text in assistant_prose {
+        if !text_promises_file(&text) {
+            continue;
+        }
+        for fname in crate::verify::extract_explicit_filenames(&text) {
+            let Some(ext) = std::path::Path::new(&fname)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+            else {
+                continue;
+            };
+            let item = flowy_agent_core::RequiredDeliverable {
+                filename: Some(fname),
+                extension: ext,
+            };
+            record("assistant", &item);
+            push_unique_deliverable(&mut out, item);
+        }
+    }
+    out
+}
+
+fn text_promises_file(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "生成", "保存", "导出", "写入", "交付", "output", "save", "write",
+        "create", "export", "deliver",
+    ]
+    .iter()
+    .any(|key| lower.contains(key))
 }
 
 pub(super) fn gate_open_goal_dispatch(
