@@ -881,7 +881,10 @@ impl FlowyApp {
             };
             if exists_active && active_matches {
                 self.studio.update(cx, |panel, cx| {
-                    if ctx.was_chat && panel.agent.has_messages() {
+                    if ctx.was_chat
+                        && (panel.agent.has_messages()
+                            || panel.is_work_stage_active())
+                    {
                         panel
                             .set_surface(flowy_studio::StudioSurface::Chat, cx);
                     }
@@ -889,7 +892,9 @@ impl FlowyApp {
                         panel.clear_memory_preview(cx);
                     }
                     panel.revalidate_dialogue_memory(cx);
-                    panel.focus_composer_on_next_render(cx);
+                    if !panel.is_read_only_receipt_active() {
+                        panel.focus_composer_on_next_render(cx);
+                    }
                 });
             } else if exists_active {
                 self.studio.update(cx, |panel, cx| {
@@ -904,9 +909,15 @@ impl FlowyApp {
             }
         } else {
             self.studio.update(cx, |panel, cx| {
-                panel.set_surface(flowy_studio::StudioSurface::Home, cx);
+                if ctx.was_chat && panel.is_work_stage_active() {
+                    panel.set_surface(flowy_studio::StudioSurface::Chat, cx);
+                } else {
+                    panel.set_surface(flowy_studio::StudioSurface::Home, cx);
+                }
                 panel.revalidate_dialogue_memory(cx);
-                panel.focus_composer_on_next_render(cx);
+                if !panel.is_read_only_receipt_active() {
+                    panel.focus_composer_on_next_render(cx);
+                }
             });
         }
         self.sync_studio_shell_nav(cx);

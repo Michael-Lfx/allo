@@ -520,21 +520,88 @@ fn ab_route_status_epoch_route_rev_and_inactive_remove_fence(
     let tx2 = senders.lock().unwrap().remove(0);
     tx2.resolve(Ok(ok_dispatch("w-ok", "rcpt-stale-route")));
     draw_settled(&mut vcx);
-    panel.read_with(&vcx, |p, _| {
+    panel.read_with(&vcx, |p, cx| {
         assert!(
-            !matches!(
+            matches!(
                 p.work_stage.revisions.phase("r-rev", "w-ok"),
-                Some(crate::work_stage::WorkRevisionPhase::Accepted { receipt_id, .. })
-                    if receipt_id == "rcpt-stale-route"
+                Some(crate::work_stage::WorkRevisionPhase::Unknown {
+                    reason_key: "work_stage.revision_unknown",
+                    ..
+                })
             ),
-            "stale route_revision callback must be ignored"
+            "stale route_revision Ok must release Submitting into Unknown for reconciliation, got {:?}",
+            p.work_stage.revisions.phase("r-rev", "w-ok")
+        );
+        assert_eq!(
+            p.prompt.read(cx).value().as_str(),
+            "First try",
+            "stale route_revision callback must preserve the live draft"
         );
     });
+
+    // Definite Err after route_revision change must transition to Failed (never
+    // deadlock in Submitting) so editing recovers to Idle.
+    let target_w2 = crate::composer::ActiveRevisionTarget {
+        root_session_id: "r-rev".into(),
+        work_id: "w-ok-2".into(),
+        label: "W2".into(),
+    };
+    panel.update(&mut vcx, |p, cx| {
+        let _ = p.agent.set_service_route(Some(route("uid:a")));
+        if let flowy_agent::SessionRouteStatus::ConfirmationRequired {
+            confirmation,
+            ..
+        } = p.agent.session_route_status("r-rev")
+        {
+            p.confirm_session_route(&confirmation, cx)
+                .expect("confirm route uid:a for w-ok-2");
+        }
+        assert!(p.open_work_in_main_stage("r-rev", "w-ok-2", "W2".into(), cx));
+        p.fill_prompt("W2 stale err", cx);
+        assert!(p.dispatch_work_revision(
+            target_w2,
+            "W2 stale err".into(),
+            "W2 stale err".into(),
+            cx,
+        ));
+        let _ = p.agent.set_service_route(Some(route("uid:b")));
+    });
+    draw_settled(&mut vcx);
+    assert_eq!(calls.lock().unwrap().len(), 3);
+    let tx3 = senders.lock().unwrap().remove(0);
+    tx3.resolve(Err("notice.agent_failed"));
+    draw_settled(&mut vcx);
+    panel.update(&mut vcx, |p, cx| {
+        assert!(
+            matches!(
+                p.work_stage.revisions.phase("r-rev", "w-ok-2"),
+                Some(crate::work_stage::WorkRevisionPhase::Failed {
+                    reason_key: "notice.agent_failed",
+                    ..
+                })
+            ),
+            "stale route_revision definite Err must settle to Failed, got {:?}",
+            p.work_stage.revisions.phase("r-rev", "w-ok-2")
+        );
+        assert_eq!(p.prompt.read(cx).value().as_str(), "W2 stale err");
+        assert!(p.work_stage.revisions.note_draft_edited(
+            "r-rev",
+            "w-ok-2",
+            "W2 updated",
+            &crate::work_stage::DraftAttachmentSignature::default(),
+        ));
+        assert!(matches!(
+            p.work_stage.revisions.phase("r-rev", "w-ok-2"),
+            Some(crate::work_stage::WorkRevisionPhase::Idle)
+        ));
+        p.return_to_router_stage(cx);
+    });
+    draw_settled(&mut vcx);
 
     // remove_inactive_draft must leave active view's memory_preview intact.
     let w2_key = crate::work_stage::work_draft_key("r-rev", "w-ok-2");
     panel.update(&mut vcx, |p, cx| {
-        p.open_work_in_main_stage("r-rev", "w-ok-2", "W2".into(), cx);
+        assert!(p.open_work_in_main_stage("r-rev", "w-ok-2", "W2".into(), cx));
         p.fill_prompt("Inactive W2", cx);
         p.stash_active_view_draft(cx);
         p.return_to_router_stage(cx);
@@ -582,6 +649,154 @@ fn ab_route_status_epoch_route_rev_and_inactive_remove_fence(
         .chat_draft_for(&w2_key)
         .expect("sign-out from WorkSession must persist its draft");
     assert_eq!(w2_snap.text, "Unsent W2 before signout");
+
+    drop(panel);
+    drop(vcx);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn ab_l2_rebind_set_surface_and_signout_guards(cx: &TestAppContext) {
+    let (panel, mut vcx, root, _memory) = open_ab_panel(cx, "l2-guards");
+    let w1_key = crate::work_stage::work_draft_key("r-rev", "w-ok");
+    let w2_key = crate::work_stage::work_draft_key("r-rev", "w-ok-2");
+    let unbound_receipt = || -> flowy_agent::AcceptedMessage {
+        serde_json::from_value(serde_json::json!({
+            "id": "rcpt-unbound-1",
+            "text": "Unbound queued receipt",
+            "created_at_ms": 1
+        }))
+        .expect("deserialize unbound receipt")
+    };
+
+    // R2a: bind_default_workspace exits WorkSession, stashes draft, clears Home.
+    panel.update(&mut vcx, |p, cx| {
+        p.open_session("r-rev", cx);
+        assert!(p.open_work_in_main_stage("r-rev", "w-ok", "W1".into(), cx));
+        p.fill_prompt("rev W1 rebind", cx);
+    });
+    draw_settled(&mut vcx);
+    panel.update(&mut vcx, StudioPanel::bind_default_workspace);
+    draw_settled(&mut vcx);
+    panel.read_with(&vcx, |p, cx| {
+        assert!(!p.work_stage.is_active());
+        assert_eq!(p.surface, crate::StudioSurface::Home);
+        assert!(p.work_stage_draft_key().is_none());
+        assert_eq!(p.prompt.read(cx).value().as_str(), "");
+    });
+    assert_eq!(
+        ComposerDraftStore::load(&root)
+            .0
+            .chat_draft_for(&w1_key)
+            .expect("W1 draft persisted on bind_default_workspace")
+            .text,
+        "rev W1 rebind"
+    );
+
+    // R2a (unbound ReadOnlyReceipt): does not hit early return.
+    panel.update(&mut vcx, |p, cx| {
+        p.open_receipt_in_main_stage(unbound_receipt(), cx);
+        assert!(p.is_read_only_receipt_active());
+        assert_eq!(p.surface, crate::StudioSurface::Chat);
+        p.bind_default_workspace(cx);
+    });
+    draw_settled(&mut vcx);
+    panel.read_with(&vcx, |p, _| {
+        assert!(!p.work_stage.is_active());
+        assert_eq!(p.surface, crate::StudioSurface::Home);
+    });
+
+    // R2b: bind_draft_workspace exits WorkSession and preserves its draft.
+    let ws_dir = root.join("bound-folder");
+    std::fs::create_dir_all(&ws_dir).expect("create workspace folder");
+    panel.update(&mut vcx, |p, cx| {
+        p.open_session("r-rev", cx);
+        assert!(p.open_work_in_main_stage("r-rev", "w-ok-2", "W2".into(), cx));
+        p.fill_prompt("rev W2 folder", cx);
+    });
+    draw_settled(&mut vcx);
+    panel.update(&mut vcx, |p, cx| {
+        p.bind_draft_workspace(&ws_dir, cx)
+            .expect("bind draft workspace");
+    });
+    draw_settled(&mut vcx);
+    panel.read_with(&vcx, |p, cx| {
+        assert!(!p.work_stage.is_active());
+        assert_eq!(p.surface, crate::StudioSurface::Home);
+        assert_eq!(p.prompt.read(cx).value().as_str(), "");
+    });
+    assert_eq!(
+        ComposerDraftStore::load(&root)
+            .0
+            .chat_draft_for(&w2_key)
+            .expect("W2 draft persisted on bind_draft_workspace")
+            .text,
+        "rev W2 folder"
+    );
+
+    // R3: set_surface(Home) invariant guard clears unbound ReadOnlyReceipt.
+    panel.update(&mut vcx, |p, cx| {
+        p.open_receipt_in_main_stage(unbound_receipt(), cx);
+        p.set_surface(crate::StudioSurface::Home, cx);
+    });
+    draw_settled(&mut vcx);
+    panel.read_with(&vcx, |p, _| {
+        assert!(!p.work_stage.is_active());
+        assert_eq!(p.surface, crate::StudioSurface::Home);
+    });
+
+    // R4a & R4b: Router sign-out stashes queued attachment & clears Home prompt.
+    let ext_router = root.join("router-signout.txt");
+    std::fs::write(&ext_router, b"router").expect("write router file");
+    panel.update(&mut vcx, |p, cx| {
+        p.open_session("r-rev", cx);
+        p.fill_prompt("Keep R1 text", cx);
+    });
+    draw_settled(&mut vcx);
+    panel.update(&mut vcx, |p, cx| {
+        p.insert_local_file_and_focus(ext_router, cx);
+        p.prepare_for_sign_out(flowy_agent::LlmConfig::default(), cx);
+        p.reset_session(cx);
+    });
+    draw_settled(&mut vcx);
+    panel.read_with(&vcx, |p, cx| {
+        assert_eq!(p.surface, crate::StudioSurface::Home);
+        assert_eq!(
+            p.prompt.read(cx).value().as_str(),
+            "",
+            "Router prompt must not leak onto Home after reset_session"
+        );
+    });
+    let r_store = ComposerDraftStore::load(&root).0;
+    let r_snap = r_store
+        .chat_draft_for("r-rev")
+        .expect("Router draft + queued attachment persisted on sign-out");
+    assert_eq!(r_snap.text, "Keep R1 text");
+    assert_eq!(r_snap.attachments.len(), 1);
+
+    // R4a (unbound Home): sign-out stashes queued attachment while keeping dm06 text.
+    let ext_home = root.join("home-signout.txt");
+    std::fs::write(&ext_home, b"home").expect("write home file");
+    panel.update(&mut vcx, |p, cx| {
+        assert!(p.agent.active_session_id().is_none());
+        p.fill_prompt("Keep Home text", cx);
+    });
+    draw_settled(&mut vcx);
+    panel.update(&mut vcx, |p, cx| {
+        p.insert_local_file_and_focus(ext_home, cx);
+        p.prepare_for_sign_out(flowy_agent::LlmConfig::default(), cx);
+        p.reset_session(cx);
+    });
+    draw_settled(&mut vcx);
+    panel.read_with(&vcx, |p, cx| {
+        assert_eq!(p.prompt.read(cx).value().as_str(), "Keep Home text");
+    });
+    let h_store = ComposerDraftStore::load(&root).0;
+    let h_snap = h_store
+        .recoverable_home_draft()
+        .expect("unbound Home queued attachment persisted on sign-out");
+    assert_eq!(h_snap.text, "Keep Home text");
+    assert_eq!(h_snap.attachments.len(), 1);
 
     drop(panel);
     drop(vcx);

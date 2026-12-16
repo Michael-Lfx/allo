@@ -515,6 +515,71 @@ fn ui0c_escape_key_dismisses_drawer_then_work_stage_in_studio(
         );
     });
 
+    // R3: returning from Memory Management while an unbound work view is active
+    // preserves StudioSurface::Chat when was_chat is true, and resets on Home.
+    app.update(&mut vcx, |app, cx| {
+        app.studio.update(cx, |panel, cx| {
+            assert!(panel.open_work_in_main_stage(
+                "r-esc",
+                "w-esc-1",
+                "Esc 工单".to_owned(),
+                cx,
+            ));
+        });
+        app.memory_return_context = Some(state::MemoryReturnContext {
+            root_session_id: None,
+            matter_id: None,
+            was_chat: true,
+        });
+        app.return_from_memory_management(cx);
+    });
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |app, cx| {
+        let s = app.studio.read(cx);
+        assert_eq!(s.surface, flowy_studio::StudioSurface::Chat);
+        assert!(s.is_work_stage_active());
+    });
+    app.update(&mut vcx, |app, cx| {
+        app.memory_return_context = Some(state::MemoryReturnContext {
+            root_session_id: None,
+            matter_id: None,
+            was_chat: false,
+        });
+        app.return_from_memory_management(cx);
+    });
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |app, cx| {
+        let s = app.studio.read(cx);
+        assert_eq!(s.surface, flowy_studio::StudioSurface::Home);
+        assert!(!s.is_work_stage_active());
+    });
+
+    // R2: CreationEvent::Start from an active WorkSession exits the work stage
+    // cleanly and lands on StudioSurface::Home.
+    app.update(&mut vcx, |app, cx| {
+        app.studio.update(cx, |panel, cx| {
+            panel.open_session("r-esc", cx);
+            assert!(panel.open_work_in_main_stage(
+                "r-esc",
+                "w-esc-1",
+                "Esc 工单".to_owned(),
+                cx,
+            ));
+            panel.fill_prompt("Draft before creation start", cx);
+        });
+    });
+    settle_frames(&mut vcx);
+    app.update(&mut vcx, |app, cx| {
+        app.on_creation_event(&creation::CreationEvent::Start, cx);
+    });
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |app, cx| {
+        let s = app.studio.read(cx);
+        assert_eq!(s.surface, flowy_studio::StudioSurface::Home);
+        assert!(!s.is_work_stage_active());
+        assert_eq!(s.prompt.read(cx).value().as_str(), "");
+    });
+
     drop(app);
     let _ = std::fs::remove_dir_all(root);
 }

@@ -507,6 +507,21 @@ impl StudioPanel {
                 if panel.agent.service_epoch() != expected_epoch
                     || panel.agent.route_revision() != expected_route_rev
                 {
+                    let stale_outcome =
+                        outcome.and(Err("work_stage.revision_unknown"));
+                    let decision = panel.work_stage.revisions.settle_dispatch(
+                        &root_id,
+                        &work_id,
+                        generation,
+                        &req_id_for_settle,
+                        stale_outcome,
+                    );
+                    if !matches!(
+                        decision,
+                        crate::work_stage::RevisionSettleDecision::StaleIgnored
+                    ) {
+                        cx.notify();
+                    }
                     return;
                 }
                 panel.settle_work_revision_outcome(

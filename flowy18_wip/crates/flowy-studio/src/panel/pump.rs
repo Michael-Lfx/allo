@@ -657,9 +657,7 @@ impl StudioPanel {
         self.pending_card_scroll_target = None;
         self.pending_card_focus_target = None;
         let was_work = self.work_stage.is_active();
-        if was_work {
-            self.stash_active_view_draft(cx);
-        }
+        self.stash_active_view_draft(cx);
         self.work_stage.reset_to_router();
         self.work_stage.revisions =
             crate::work_stage::WorkRevisionLedger::default();

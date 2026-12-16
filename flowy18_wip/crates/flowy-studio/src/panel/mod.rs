@@ -393,12 +393,14 @@ impl StudioPanel {
     ) {
         if self.draft_workspace.is_none()
             && self.agent.active_session_id().is_none()
+            && !self.work_stage.is_active()
         {
             self.apply_draft_workspace(None);
             self.refresh_local_env();
             cx.notify();
             return;
         }
+        let _ = self.exit_work_stage_for_home(cx);
         let clear_error = if self.agent.active_session_id().is_some() {
             let err = self.agent.clear_active().err();
             self.composer.update(cx, |c, cx| {
@@ -418,6 +420,7 @@ impl StudioPanel {
             self.refresh_chat(cx);
         }
         self.sync_dialogue_memory_context(false, cx);
+        self.sync_dialogue_memory_popovers(cx);
         self.refresh_popover_works();
         self.refresh_local_env();
         self.emit_notice(clear_error, cx);

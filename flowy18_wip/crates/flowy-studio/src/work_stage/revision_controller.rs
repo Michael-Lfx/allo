@@ -138,6 +138,7 @@ pub fn is_uncertain_revision_error(code: &str) -> bool {
         code,
         "notice.receipt_quarantined"
             | "notice.work_revision_unknown"
+            | "work_stage.revision_unknown"
             | "UNKNOWN"
             | "TIMEOUT"
             | "WORK_REVISION_UNCERTAIN"

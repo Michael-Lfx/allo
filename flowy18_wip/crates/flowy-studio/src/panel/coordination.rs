@@ -1424,9 +1424,44 @@ impl StudioPanel {
         cx.notify();
     }
 
+    /// Stashes any active Work view draft and resets the composer back to a
+    /// clean unbound `HomeDraft` before a workspace-rebind transition moves to
+    /// `StudioSurface::Home`. Leaves plain `Router` drafts untouched.
+    pub(super) fn exit_work_stage_for_home(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if !self.work_stage.is_active() {
+            return false;
+        }
+        self.stash_active_view_draft(cx);
+        self.work_stage.reset_to_router();
+        self.revision_target = None;
+        self.active_quote = None;
+        self.quote_session = None;
+        self.clear_pending_composer_inputs();
+        self.composer.update(cx, |composer, _| {
+            composer.clear_transient_state();
+            composer.sync_draft_context(
+                crate::composer::ComposerSurfaceMode::HomeDraft,
+                None,
+            );
+        });
+        self.set_prompt_text("", cx);
+        true
+    }
+
     #[must_use]
     pub const fn is_work_stage_active(&self) -> bool {
         self.work_stage.is_active()
+    }
+
+    #[must_use]
+    pub const fn is_read_only_receipt_active(&self) -> bool {
+        matches!(
+            self.work_stage.active_view,
+            crate::work_stage::ActiveWorkView::ReadOnlyReceipt { .. }
+        )
     }
 
     #[must_use]

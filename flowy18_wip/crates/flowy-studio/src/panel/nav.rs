@@ -8,10 +8,15 @@ impl StudioPanel {
         surface: StudioSurface,
         cx: &mut Context<'_, Self>,
     ) {
+        let prev_surface = self.surface;
+        if matches!(surface, StudioSurface::Home) && self.work_stage.is_active()
+        {
+            self.return_to_router_stage(cx);
+        }
         if matches!(surface, StudioSurface::Chat) {
             self.session_opened_by_user = true;
         }
-        if self.surface != surface {
+        if prev_surface != surface || self.surface != surface {
             if surface != StudioSurface::Home
                 && self.popover == ActivePopover::WorkspacePicker
             {
@@ -34,6 +39,7 @@ impl StudioPanel {
     }
 
     pub fn reset_session(&mut self, cx: &mut Context<'_, Self>) {
+        let had_active_session = self.agent.active_session_id().is_some();
         if let Some(current) = self.agent.active_session_id() {
             self.draft_quotes.remove(&current);
         }
@@ -58,7 +64,7 @@ impl StudioPanel {
                 None,
             );
         });
-        if was_work {
+        if was_work || had_active_session {
             self.set_prompt_text("", cx);
         }
         self.sync_dialogue_memory_context(false, cx);
@@ -186,6 +192,7 @@ impl StudioPanel {
             self.emit_notice(Some(key), cx);
             key
         })?;
+        let _ = self.exit_work_stage_for_home(cx);
         if self.agent.active_session_id().is_some() {
             let _ = self.agent.clear_active();
             self.sync_quote_session();
@@ -202,6 +209,7 @@ impl StudioPanel {
         self.close_board_modal_state(cx);
         self.surface = StudioSurface::Home;
         self.sync_dialogue_memory_context(false, cx);
+        self.sync_dialogue_memory_popovers(cx);
         self.refresh_local_env();
         self.emit_notice(None, cx);
         cx.notify();
