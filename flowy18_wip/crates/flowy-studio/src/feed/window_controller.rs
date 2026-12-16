@@ -144,17 +144,7 @@ impl HistoryWindowController {
 
     pub fn clear_for_deleted_session(&mut self, session_id: &str) {
         if self.session_id.as_deref() == Some(session_id) {
-            self.session_id = None;
-            self.invalidate_view();
-            self.first_turn = 0;
-            self.end_turn = 0;
-            self.total_turns = 0;
-            self.has_older = false;
-            self.has_newer = false;
-            self.oldest_anchor = None;
-            self.newest_anchor = None;
-            self.last_revision = None;
-            self.last_summary_revision = None;
+            let _ = self.ensure_session(None);
         }
     }
 

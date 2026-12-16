@@ -124,6 +124,7 @@ pub struct ChatFeed {
     pub(in crate::feed) deliverables_force_dirty: bool,
     pub(in crate::feed) suppress_unread_delta_once: bool,
     pub(in crate::feed) outgoing_anchor_captured: bool,
+    pub(in crate::feed) window_total_turns_changed: bool,
     pub(in crate::feed) theme: ResolvedTheme,
     pub(in crate::feed) i18n: I18n,
     verify_summary: Option<flowy_studio_ports::VerifySummaryProjection>,
@@ -213,6 +214,7 @@ impl ChatFeed {
             deliverables_force_dirty: false,
             suppress_unread_delta_once: false,
             outgoing_anchor_captured: false,
+            window_total_turns_changed: false,
             theme,
             i18n,
             verify_summary: None,
@@ -286,6 +288,33 @@ impl ChatFeed {
             st.anchor_turn.map(ChatHistoryAnchor::TurnIndex)
         };
         (false, anchor)
+    }
+
+    pub(crate) fn clear_saved_anchor(&mut self, session_id: &str) {
+        if let Some(st) = self.reading_states.get_mut(session_id) {
+            st.follow_bottom = true;
+            st.anchor_row_kind = None;
+            st.anchor_message_id = None;
+            st.anchor_row_id = None;
+            st.anchor_fallback_ix = None;
+            st.anchor_turn = None;
+            st.anchor_offset_px = 0.0;
+        }
+    }
+
+    pub(crate) fn set_window_edges(
+        &mut self,
+        has_older: bool,
+        has_newer: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.window_has_older != has_older
+            || self.window_has_newer != has_newer
+        {
+            self.window_has_older = has_older;
+            self.window_has_newer = has_newer;
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_window_load_status(
@@ -537,6 +566,30 @@ impl ChatFeed {
     #[cfg(test)]
     pub(crate) const fn test_window_error_older(&self) -> bool {
         self.window_error_older
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_row_ids(&self) -> &[u64] {
+        &self.row_ids
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_any_live_fold(&self) -> bool {
+        self.projection.fold_meta.values().any(|m| m.live)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_unread_and_last_turn(&self) -> (usize, usize) {
+        let st = self.current_reading_state();
+        (st.unread_turns, st.last_turn_count)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_saved_reading_state(
+        &self,
+        session_id: &str,
+    ) -> Option<reading_anchor::ReadingAnchorState> {
+        self.reading_states.get(session_id).cloned()
     }
 
     #[cfg(test)]

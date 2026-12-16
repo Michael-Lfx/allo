@@ -12,13 +12,14 @@
 mod index;
 mod project;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::time::Instant;
+use std::path::Path;
+use std::time::{Instant, UNIX_EPOCH};
 
 use flowy_agent_core::{
     DispatchRecord, Engine, PendingCard, PendingRouterFollowup,
-    QuestionResultRecord, SessionRole,
+    QuestionResultRecord, SessionRecord, SessionRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -29,12 +30,15 @@ use self::index::{
 use self::project::{
     CardProjectInput, WindowClassifyInput, build_sparse_summary_lines,
     classify_window_rows, compute_pending_router_followups,
-    project_child_and_qr_cards, resolve_turn_range,
+    is_valid_committed_artifact, project_child_and_qr_cards,
+    resolve_card_origin_turn, resolve_turn_range,
 };
-use crate::handle::chat_projection::append_projected_question_results_for_range;
+use crate::handle::chat_projection::{
+    append_projected_question_results_for_range, artifact_receipt_key,
+};
 use crate::handle::{
-    AgentHandle, AttentionItem, ChatHistory, ChatLine, ChildWorkSummary,
-    TurnStatus, attention, lock, observer,
+    AgentHandle, AttentionItem, ChatHistory, ChatLine, ChildWorkState,
+    ChildWorkSummary, TurnStatus, attention, lock, observer,
 };
 use crate::projection::estimate_line_bytes;
 
@@ -76,7 +80,6 @@ pub enum ChatHistoryAnchor {
         report_id: String,
         artifact_path: String,
     },
-    OriginKey(String),
 }
 
 /// Direction of a windowed history request.
@@ -205,6 +208,12 @@ struct CachedSessionWindowIndex {
     last_used_tick: u64,
     boundary: HistoryBoundaryIndex,
     origin: CachedOriginIndex,
+    router_meta: Option<RouterMetaSnapshot>,
+    child_works_fp: Option<u64>,
+    child_works: Vec<ChildWorkSummary>,
+    child_works_has_timed_state: bool,
+    child_lines_fp: Option<u64>,
+    child_lines: Vec<ChildLineSnapshot>,
 }
 
 /// Bounded per-session cache stored directly on `HostState` as a strict leaf lock.
@@ -248,25 +257,33 @@ impl HistoryWindowCache {
     }
 }
 
+#[derive(Debug)]
 struct ChildMetaSnapshot {
     default_origin: Option<String>,
     is_legacy_unversioned: bool,
 }
 
+#[derive(Debug)]
 struct RouterMetaSnapshot {
     child_ids: Vec<String>,
+    child_artifact_ids: Vec<String>,
     question_results: Vec<QuestionResultRecord>,
     pending_cards: Vec<PendingCard>,
     card_origins: BTreeMap<String, String>,
     dispatch_requests: BTreeMap<String, DispatchRecord>,
     pending_router_followups: Vec<PendingRouterFollowup>,
     child_meta: HashMap<String, ChildMetaSnapshot>,
-    origin_delta: OriginDelta,
-    pending_legacy_key: Option<(usize, usize, Vec<String>)>,
     meta_fingerprint: u64,
 }
 
-#[derive(Clone)]
+struct RouterMetaRead {
+    origin_delta: OriginDelta,
+    pending_legacy_key: Option<(usize, usize, Vec<String>)>,
+    child_engine_fp: u64,
+    updated_meta: Option<RouterMetaSnapshot>,
+}
+
+#[derive(Clone, Debug)]
 struct ChildLineSnapshot {
     child_id: String,
     card_receipts: BTreeMap<String, String>,
@@ -287,9 +304,9 @@ struct LiveReadResult {
     newest_anchor: Option<ChatHistoryAnchor>,
     rows: Vec<ChatLine>,
     slice_start_line: usize,
+    slice_end_line: usize,
     sparse_base_deliverables: Option<Vec<(Option<usize>, ChatLine)>>,
     recent_sent_prompts: Option<Vec<ChatLine>>,
-    child_lines: Vec<ChildLineSnapshot>,
     stats: WindowReadStats,
     revision: u64,
     summary_revision: u64,
@@ -328,29 +345,37 @@ impl AgentHandle {
         let max_bytes = req.max_bytes.max(1);
         let mut full_session_clones = 0_usize;
 
-        // Step 1: Compact engine metadata via `with_sessions` (0 full record clones).
+        // Step 1: Compact engine metadata via `with_sessions` (0 full record clones;
+        // steady-state reuses cached `RouterMetaSnapshot` without cloning Vecs/maps).
         let engine = lock(&self.inner.engine).clone();
-        let (mut router_meta, engine_lock_ns) = if let Some(ref eng) = engine {
+        let (meta_read, engine_lock_ns) = if let Some(ref eng) = engine {
             let t0 = Instant::now();
             let cursor = cached.origin.cursor();
-            let meta = read_router_meta(eng, &req.session_id, &cursor);
+            let prev_fp =
+                cached.router_meta.as_ref().map(|m| m.meta_fingerprint);
+            let read = read_router_meta(eng, &req.session_id, &cursor, prev_fp);
             (
-                meta,
+                read,
                 u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX),
             )
         } else {
             (None, 0)
         };
-        if let Some(ref mut meta) = router_meta {
-            let delta = std::mem::replace(
-                &mut meta.origin_delta,
-                OriginDelta::Unchanged,
-            );
-            cached.origin.apply_delta(delta);
-            if meta.child_ids.is_empty() {
+        let mut child_engine_fp = 0_u64;
+        if let Some(read) = meta_read {
+            child_engine_fp = read.child_engine_fp;
+            cached.origin.apply_delta(read.origin_delta);
+            if let Some(updated) = read.updated_meta {
+                cached.router_meta = Some(updated);
+            }
+            let has_children = cached
+                .router_meta
+                .as_ref()
+                .is_some_and(|m| !m.child_ids.is_empty());
+            if !has_children {
                 cached.origin.legacy_key = None;
                 cached.origin.legacy_work_event_turns.clear();
-            } else if let Some(key) = meta.pending_legacy_key.take()
+            } else if let Some(key) = read.pending_legacy_key
                 && let Some(ref eng) = engine
             {
                 // Run outside `with_sessions` because `persisted_legacy_work_event_projection`
@@ -366,26 +391,22 @@ impl AgentHandle {
                     cached.origin.legacy_key = Some(key);
                 }
             }
-        }
-        let child_ids: Vec<String> = router_meta
-            .as_ref()
-            .map_or_else(Vec::new, |m| m.child_ids.clone());
-        let child_works = if child_ids.is_empty() {
-            Vec::new()
         } else {
-            self.child_works(&req.session_id)
-        };
+            cached.router_meta = None;
+        }
+        refresh_cached_child_works(
+            self,
+            &req.session_id,
+            engine.as_deref(),
+            child_engine_fp,
+            &mut cached,
+        );
 
         // Step 2: Brief `live` lock — sync boundary index, resolve range, check
         // `Unchanged` before cloning `visible_slice`.
-        let Some(mut live_read) = read_live_window(
-            self,
-            req,
-            (max_turns, max_bytes),
-            &mut cached,
-            &child_works,
-            router_meta.as_ref(),
-        ) else {
+        let Some(mut live_read) =
+            read_live_window(self, req, (max_turns, max_bytes), &mut cached)
+        else {
             return ChatHistoryWindow::empty(
                 req,
                 ChatHistoryWindowOutcome::SessionMissing,
@@ -403,7 +424,7 @@ impl AgentHandle {
         let global_reply_count = cached.boundary.durable_reply_count
             + usize::from(live_read.has_pending_text)
             + count_projected_qr_replies(
-                router_meta.as_ref(),
+                cached.router_meta.as_ref(),
                 &cached.origin,
                 live_read.total_turns,
             );
@@ -444,7 +465,7 @@ impl AgentHandle {
             req.known_summary_revision != Some(live_read.summary_revision);
 
         if live_read.role == SessionRole::Router
-            && let Some(ref meta) = router_meta
+            && let Some(ref meta) = cached.router_meta
         {
             let stream_snapshot =
                 local_streaming.and_then(|idx| rows.get(idx).cloned());
@@ -465,13 +486,15 @@ impl AgentHandle {
                     boundary: &cached.boundary,
                     origin: &cached.origin,
                     meta,
-                    child_lines: &live_read.child_lines,
+                    child_lines: &cached.child_lines,
                     artifact_store: self.inner.state.artifact_store.get(),
                     first_turn: live_read.first_turn,
                     end_turn: live_read.end_turn,
                     include_tail: !live_read.has_newer,
                     total_turns: live_read.total_turns,
                     slice_start_line: live_read.slice_start_line,
+                    slice_end_line: live_read.slice_end_line,
+                    need_summary,
                 },
                 &mut rows,
                 &mut projected_result_rows,
@@ -513,10 +536,10 @@ impl AgentHandle {
                 projected_result_rows: &projected_result_rows,
                 first_turn_index: live_read.first_turn,
                 total_base_turns: live_read.total_turns,
-                router_meta: router_meta.as_ref(),
+                router_meta: cached.router_meta.as_ref(),
                 origin: &cached.origin,
                 boundary: &cached.boundary,
-                child_works: &child_works,
+                child_works: &cached.child_works,
             });
 
         let summary = if need_summary {
@@ -584,58 +607,100 @@ impl AgentHandle {
     ) -> bool {
         let mut cached =
             lock(&self.inner.state.window_cache).take_or_default(session_id);
-        let Some(in_live) =
+        let Some((in_live, role, total_turns)) =
             lock(&self.inner.state.live).get(session_id).map(|session| {
                 let _ = cached.boundary.sync(&session.projection);
                 (
                     cached.boundary.artifact_ids.contains(artifact_id),
                     session.role,
+                    cached.boundary.total_turns(),
                 )
             })
         else {
             return false;
         };
-        lock(&self.inner.state.window_cache).put(session_id, cached);
-        if in_live.0 {
+        if in_live {
+            lock(&self.inner.state.window_cache).put(session_id, cached);
             return true;
         }
-        if in_live.1 != SessionRole::Router {
+        if role != SessionRole::Router {
+            lock(&self.inner.state.window_cache).put(session_id, cached);
             return false;
         }
         let Some(engine) = lock(&self.inner.engine).clone() else {
+            lock(&self.inner.state.window_cache).put(session_id, cached);
             return false;
         };
-        let (child_ids, has_in_qr) = engine.with_sessions(|records| {
-            let mut has_qr = false;
-            let mut children = Vec::new();
-            for rec in records {
-                if rec.id == session_id {
-                    has_qr = rec.question_results.iter().any(|qr| {
-                        !qr.is_error
-                            && !qr.legacy_fallback
-                            && qr.delivered_to_chat
-                            && qr.artifact_ids.iter().any(|a| a == artifact_id)
-                    });
-                } else if rec.root_session_id.as_deref() == Some(session_id) {
-                    children.push(rec.id.clone());
-                }
+        let cursor = cached.origin.cursor();
+        let prev_fp = cached.router_meta.as_ref().map(|m| m.meta_fingerprint);
+        if let Some(read) =
+            read_router_meta(&engine, session_id, &cursor, prev_fp)
+        {
+            cached.origin.apply_delta(read.origin_delta);
+            if let Some(updated) = read.updated_meta {
+                cached.router_meta = Some(updated);
             }
-            (children, has_qr)
-        });
+        } else {
+            cached.router_meta = None;
+        }
+        let Some(meta) = cached.router_meta.as_ref() else {
+            lock(&self.inner.state.window_cache).put(session_id, cached);
+            return false;
+        };
+        let has_in_qr =
+            self.inner.state.artifact_store.get().is_some_and(|store| {
+                meta.question_results.iter().any(|qr| {
+                    if qr.is_error
+                        || qr.legacy_fallback
+                        || !qr.delivered_to_chat
+                        || !qr.artifact_ids.iter().any(|a| a == artifact_id)
+                    {
+                        return false;
+                    }
+                    let anchored = (qr.result_key.starts_with("paste:")
+                        && qr.origin_message_id.is_none())
+                        || qr
+                            .origin_message_id
+                            .as_deref()
+                            .and_then(|o| cached.origin.origin_to_turn.get(o))
+                            .is_some_and(|&t| t < total_turns);
+                    anchored && is_valid_committed_artifact(store, artifact_id)
+                })
+            });
         if has_in_qr {
+            lock(&self.inner.state.window_cache).put(session_id, cached);
             return true;
         }
-        if child_ids.is_empty() {
-            return false;
-        }
-        let live = lock(&self.inner.state.live);
-        child_ids.iter().any(|cid| {
-            live.get(cid).is_some_and(|child| {
-                child.projection.lines.iter().any(|line| {
-                    matches!(line, ChatLine::Artifact { artifact_id: aid } if aid == artifact_id)
+        let found_in_child = if meta.child_ids.is_empty() {
+            false
+        } else {
+            let receipt_key = artifact_receipt_key(artifact_id);
+            let live = lock(&self.inner.state.live);
+            meta.child_ids.iter().any(|cid| {
+                live.get(cid).is_some_and(|child| {
+                    let has_line = child.projection.lines.iter().any(|line| {
+                        matches!(line, ChatLine::Artifact { artifact_id: aid } if aid == artifact_id)
+                    });
+                    if !has_line {
+                        return false;
+                    }
+                    let receipt = child
+                        .card_receipts
+                        .get(&receipt_key)
+                        .map(String::as_str);
+                    resolve_card_origin_turn(
+                        cid,
+                        receipt,
+                        &cached.boundary,
+                        &cached.origin,
+                        Some(meta),
+                    )
+                    .is_some_and(|t| t < total_turns)
                 })
             })
-        })
+        };
+        lock(&self.inner.state.window_cache).put(session_id, cached);
+        found_in_child
     }
 
     /// Resolves `AttentionItem` origin turns using the cached incremental
@@ -668,16 +733,204 @@ impl AgentHandle {
     }
 }
 
+fn hash_child_engine_record(h: &mut impl Hasher, child: &SessionRecord) {
+    child.id.hash(h);
+    child.title.hash(h);
+    child.updated_at.hash(h);
+    std::mem::discriminant(&child.status).hash(h);
+    child.messages.len().hash(h);
+    child.messages.last().map(|m| m.id.as_str()).hash(h);
+    child.active_task_version.hash(h);
+    child.revision_ledger.len().hash(h);
+    for entry in &child.revision_ledger {
+        std::mem::discriminant(&entry.status).hash(h);
+    }
+    if let Some(ref wc) = child.work_contract {
+        true.hash(h);
+        wc.revision.hash(h);
+        wc.objects.len().hash(h);
+        for obj in &wc.objects {
+            std::mem::discriminant(&obj.verify_state).hash(h);
+        }
+    } else {
+        false.hash(h);
+    }
+    child.submission_outcomes.len().hash(h);
+    for (k, v) in &child.submission_outcomes {
+        k.hash(h);
+        std::mem::discriminant(v).hash(h);
+    }
+    child.submission_revisions.len().hash(h);
+    for (k, v) in &child.submission_revisions {
+        k.hash(h);
+        v.hash(h);
+    }
+    child.pending_cards.len().hash(h);
+    for card in &child.pending_cards {
+        card.card_id().hash(h);
+    }
+    child.delivery_commits.len().hash(h);
+    for commit in &child.delivery_commits {
+        commit.submission_id.hash(h);
+        commit.artifact_ids.hash(h);
+    }
+    child.question_results.len().hash(h);
+}
+
+fn hash_file_stat(h: &mut impl Hasher, path: &Path) {
+    match flowy_core::fs::metadata(path) {
+        Ok(meta) => {
+            true.hash(h);
+            meta.len().hash(h);
+            if let Ok(modified) = meta.modified()
+                && let Ok(dur) = modified.duration_since(UNIX_EPOCH)
+            {
+                dur.as_secs().hash(h);
+                dur.subsec_nanos().hash(h);
+            }
+        }
+        Err(_) => false.hash(h),
+    }
+}
+
+fn refresh_cached_child_works(
+    handle: &AgentHandle,
+    session_id: &str,
+    engine: Option<&Engine>,
+    child_engine_fp: u64,
+    cached: &mut CachedSessionWindowIndex,
+) {
+    let Some(meta) = cached.router_meta.as_ref() else {
+        cached.child_works.clear();
+        cached.child_works_fp = None;
+        cached.child_works_has_timed_state = false;
+        cached.child_lines.clear();
+        cached.child_lines_fp = None;
+        return;
+    };
+    if meta.child_ids.is_empty() {
+        cached.child_works.clear();
+        cached.child_works_fp = None;
+        cached.child_works_has_timed_state = false;
+        cached.child_lines.clear();
+        cached.child_lines_fp = None;
+        return;
+    }
+    let active_ids: HashSet<String> = engine
+        .map_or_default(|eng| eng.active_session_ids().into_iter().collect());
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    child_engine_fp.hash(&mut h);
+    {
+        let live = lock(&handle.inner.state.live);
+        for cid in &meta.child_ids {
+            cid.hash(&mut h);
+            active_ids.contains(cid).hash(&mut h);
+            if let Some(child) = live.get(cid) {
+                true.hash(&mut h);
+                child.status.key().hash(&mut h);
+                if let TurnStatus::Error { message } = &child.status {
+                    message.hash(&mut h);
+                }
+                child.title.hash(&mut h);
+                child.updated_at.hash(&mut h);
+                child.projection.version().hash(&mut h);
+                child.projection.structural_epoch().hash(&mut h);
+                child.projection.lines.len().hash(&mut h);
+                if let Some(ref hb) = child.heartbeat {
+                    true.hash(&mut h);
+                    hb.last_completed.hash(&mut h);
+                    hb.last_completed_at_ms.hash(&mut h);
+                    hb.current_action.hash(&mut h);
+                    hb.next_check_hint.hash(&mut h);
+                    hb.awaiting_evidence.hash(&mut h);
+                } else {
+                    false.hash(&mut h);
+                }
+            } else {
+                false.hash(&mut h);
+            }
+        }
+    }
+    let root = &handle.inner.state.root;
+    hash_file_stat(&mut h, &root.join("acceptance").join("journal.jsonl"));
+    hash_file_stat(&mut h, &root.join("delivery").join("events.jsonl"));
+    hash_file_stat(&mut h, &root.join("delivery").join("reports.jsonl"));
+    handle
+        .inner
+        .state
+        .artifact_store
+        .get()
+        .is_some()
+        .hash(&mut h);
+    let items_root = root.join("artifacts").join("items");
+    for aid in &meta.child_artifact_ids {
+        let dir = items_root.join(aid);
+        hash_file_stat(&mut h, &dir);
+        hash_file_stat(&mut h, &dir.join("manifest.json"));
+        hash_file_stat(&mut h, &dir.join("preference.json"));
+        hash_file_stat(&mut h, &dir.join("payload"));
+    }
+    let fp = h.finish();
+    if cached.child_works_has_timed_state || cached.child_works_fp != Some(fp) {
+        let works = handle.child_works(session_id);
+        cached.child_works_has_timed_state = works.iter().any(|w| {
+            matches!(w.state, ChildWorkState::Retrying | ChildWorkState::Queued)
+        });
+        cached.child_works = works;
+        cached.child_works_fp = Some(fp);
+    }
+}
+
 fn read_router_meta(
     engine: &Engine,
     session_id: &str,
     cursor: &OriginCursor,
-) -> Option<RouterMetaSnapshot> {
+    prev_meta_fp: Option<u64>,
+) -> Option<RouterMetaRead> {
     engine.with_sessions(|records| {
         let rec = records.iter().find(|r| r.id == session_id)?;
         let origin_delta = CachedOriginIndex::compute_delta(cursor, rec);
-        let mut child_ids = Vec::new();
-        let mut child_meta = HashMap::new();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut ch = std::collections::hash_map::DefaultHasher::new();
+        rec.messages.len().hash(&mut h);
+        rec.updated_at.hash(&mut h);
+        std::mem::discriminant(&rec.role).hash(&mut h);
+        rec.question_results.len().hash(&mut h);
+        for qr in &rec.question_results {
+            qr.result_key.hash(&mut h);
+            qr.contract_revision.hash(&mut h);
+            qr.delivered_to_chat.hash(&mut h);
+            qr.delivered_via_router_message.hash(&mut h);
+            qr.delivered_router_message_id.hash(&mut h);
+            qr.is_error.hash(&mut h);
+            qr.legacy_fallback.hash(&mut h);
+            qr.worker_id.hash(&mut h);
+            qr.origin_message_id.hash(&mut h);
+            qr.artifact_ids.hash(&mut h);
+            qr.body.hash(&mut h);
+        }
+        rec.pending_cards.len().hash(&mut h);
+        for c in &rec.pending_cards {
+            c.card_id().hash(&mut h);
+        }
+        rec.card_origins.len().hash(&mut h);
+        for (k, v) in &rec.card_origins {
+            k.hash(&mut h);
+            v.hash(&mut h);
+        }
+        rec.dispatch_requests.len().hash(&mut h);
+        for (k, d) in &rec.dispatch_requests {
+            k.hash(&mut h);
+            d.worker_id.hash(&mut h);
+            d.receipt_id.hash(&mut h);
+            d.origin_message_id.hash(&mut h);
+        }
+        rec.pending_router_followups.len().hash(&mut h);
+        for fu in &rec.pending_router_followups {
+            fu.submission_id.hash(&mut h);
+            fu.text.hash(&mut h);
+        }
+        let mut child_records: Vec<&SessionRecord> = Vec::new();
         let mut has_legacy_unversioned = false;
         if rec.role == SessionRole::Router {
             for child in records {
@@ -685,58 +938,86 @@ fn read_router_meta(
                     let is_legacy = child.active_task_version.is_none()
                         && child.revision_ledger.is_empty();
                     has_legacy_unversioned |= is_legacy;
-                    child_ids.push(child.id.clone());
-                    child_meta.insert(
-                        child.id.clone(),
-                        ChildMetaSnapshot {
-                            default_origin:
-                                attention::default_origin_message_id(child),
-                            is_legacy_unversioned: is_legacy,
-                        },
-                    );
+                    child.id.hash(&mut h);
+                    is_legacy.hash(&mut h);
+                    attention::default_origin_message_id(child).hash(&mut h);
+                    hash_child_engine_record(&mut ch, child);
+                    child_records.push(child);
                 }
             }
         }
+        child_records.len().hash(&mut h);
+        child_records.len().hash(&mut ch);
+        let meta_fingerprint = h.finish();
+        let child_engine_fp = ch.finish();
+
+        let meta_unchanged = prev_meta_fp == Some(meta_fingerprint);
+        let legacy_matches =
+            cursor.legacy_key.as_ref().is_some_and(|(ml, ql, cids)| {
+                *ml == rec.messages.len()
+                    && *ql == rec.question_results.len()
+                    && cids.len() == child_records.len()
+                    && cids
+                        .iter()
+                        .zip(&child_records)
+                        .all(|(id, c)| id == &c.id)
+            });
+        if meta_unchanged && (!has_legacy_unversioned || legacy_matches) {
+            return Some(RouterMetaRead {
+                origin_delta,
+                pending_legacy_key: None,
+                child_engine_fp,
+                updated_meta: None,
+            });
+        }
+        let child_ids: Vec<String> =
+            child_records.iter().map(|c| c.id.clone()).collect();
         let pending_legacy_key = pending_legacy_work_event_key(
             rec,
             &child_ids,
             has_legacy_unversioned,
             cursor.legacy_key.as_ref(),
         );
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        rec.messages.len().hash(&mut h);
-        rec.updated_at.hash(&mut h);
-        rec.question_results.len().hash(&mut h);
-        for qr in &rec.question_results {
-            qr.result_key.hash(&mut h);
-            qr.contract_revision.hash(&mut h);
-            qr.delivered_to_chat.hash(&mut h);
-            qr.is_error.hash(&mut h);
-            qr.artifact_ids.len().hash(&mut h);
-            qr.body.len().hash(&mut h);
-        }
-        rec.pending_cards.len().hash(&mut h);
-        for c in &rec.pending_cards {
-            c.card_id().hash(&mut h);
-        }
-        rec.card_origins.len().hash(&mut h);
-        rec.dispatch_requests.len().hash(&mut h);
-        rec.pending_router_followups.len().hash(&mut h);
-        for fu in &rec.pending_router_followups {
-            fu.submission_id.hash(&mut h);
-        }
-        child_ids.hash(&mut h);
-        Some(RouterMetaSnapshot {
-            child_ids,
-            question_results: rec.question_results.clone(),
-            pending_cards: rec.pending_cards.clone(),
-            card_origins: rec.card_origins.clone(),
-            dispatch_requests: rec.dispatch_requests.clone(),
-            pending_router_followups: rec.pending_router_followups.clone(),
-            child_meta,
+        let updated_meta = if meta_unchanged {
+            None
+        } else {
+            let mut child_meta = HashMap::with_capacity(child_records.len());
+            let mut artifact_set = BTreeSet::new();
+            for child in &child_records {
+                let is_legacy = child.active_task_version.is_none()
+                    && child.revision_ledger.is_empty();
+                child_meta.insert(
+                    child.id.clone(),
+                    ChildMetaSnapshot {
+                        default_origin: attention::default_origin_message_id(
+                            child,
+                        ),
+                        is_legacy_unversioned: is_legacy,
+                    },
+                );
+                for commit in &child.delivery_commits {
+                    for aid in &commit.artifact_ids {
+                        artifact_set.insert(aid.clone());
+                    }
+                }
+            }
+            Some(RouterMetaSnapshot {
+                child_ids,
+                child_artifact_ids: artifact_set.into_iter().collect(),
+                question_results: rec.question_results.clone(),
+                pending_cards: rec.pending_cards.clone(),
+                card_origins: rec.card_origins.clone(),
+                dispatch_requests: rec.dispatch_requests.clone(),
+                pending_router_followups: rec.pending_router_followups.clone(),
+                child_meta,
+                meta_fingerprint,
+            })
+        };
+        Some(RouterMetaRead {
             origin_delta,
             pending_legacy_key,
-            meta_fingerprint: h.finish(),
+            child_engine_fp,
+            updated_meta,
         })
     })
 }
@@ -746,15 +1027,21 @@ fn read_live_window(
     req: &ChatHistoryWindowRequest,
     budget: (usize, usize),
     cached: &mut CachedSessionWindowIndex,
-    child_works: &[ChildWorkSummary],
-    router_meta: Option<&RouterMetaSnapshot>,
 ) -> Option<LiveReadResult> {
     let (max_turns, max_bytes) = budget;
+    let CachedSessionWindowIndex {
+        boundary,
+        origin,
+        router_meta,
+        child_works,
+        child_lines_fp,
+        child_lines,
+        ..
+    } = cached;
+    let router_meta = router_meta.as_ref();
     let live = lock(&handle.inner.state.live);
     let session = live.get(&req.session_id)?;
-    let sync = cached.boundary.sync(&session.projection);
-    let boundary = &cached.boundary;
-    let origin = &cached.origin;
+    let sync = boundary.sync(&session.projection);
     let total_turns = boundary.total_turns();
     let total_source_lines = session.projection.lines.len();
     let streaming_source_row = session.projection.streaming_row();
@@ -781,9 +1068,27 @@ fn read_live_window(
     let has_older = first_turn > 0;
     let has_newer = end_turn < total_turns;
 
-    let child_lines: Vec<ChildLineSnapshot> =
-        if role == SessionRole::Router && !child_ids.is_empty() {
-            child_ids
+    if role == SessionRole::Router && !child_ids.is_empty() {
+        let mut lh = std::collections::hash_map::DefaultHasher::new();
+        for cid in child_ids {
+            cid.hash(&mut lh);
+            if let Some(child) = live.get(cid) {
+                true.hash(&mut lh);
+                child.projection.version().hash(&mut lh);
+                child.projection.structural_epoch().hash(&mut lh);
+                child.projection.lines.len().hash(&mut lh);
+                child.card_receipts.len().hash(&mut lh);
+                for (k, v) in &child.card_receipts {
+                    k.hash(&mut lh);
+                    v.hash(&mut lh);
+                }
+            } else {
+                false.hash(&mut lh);
+            }
+        }
+        let next_fp = lh.finish();
+        if *child_lines_fp != Some(next_fp) {
+            *child_lines = child_ids
                 .iter()
                 .filter_map(|cid| {
                     let child = live.get(cid)?;
@@ -806,10 +1111,13 @@ fn read_live_window(
                         card_lines,
                     })
                 })
-                .collect()
-        } else {
-            Vec::new()
-        };
+                .collect();
+            *child_lines_fp = Some(next_fp);
+        }
+    } else if !child_lines.is_empty() || child_lines_fp.is_some() {
+        child_lines.clear();
+        *child_lines_fp = None;
+    }
 
     let line_range_preview = boundary.turn_line_range(first_turn, end_turn);
     let streaming_for_stamp = if has_newer && !sync.rebuilt {
@@ -846,12 +1154,12 @@ fn read_live_window(
         summary_rev: boundary.summary_revision,
         meta_fp: router_meta.map_or(0, |m| m.meta_fingerprint),
         child_works,
-        child_lines: &child_lines,
+        child_lines,
     });
     let summary_revision = compute_summary_revision(
         boundary.summary_revision,
         router_meta,
-        &child_lines,
+        child_lines,
     );
 
     if early_outcome.is_none()
@@ -887,9 +1195,9 @@ fn read_live_window(
             newest_anchor: None,
             rows: Vec::new(),
             slice_start_line: 0,
+            slice_end_line: 0,
             sparse_base_deliverables: None,
             recent_sent_prompts: None,
-            child_lines,
             stats,
             revision,
             summary_revision,
@@ -899,6 +1207,7 @@ fn read_live_window(
 
     let line_range = boundary.turn_line_range(first_turn, end_turn);
     let slice_start_line = line_range.start;
+    let slice_end_line = line_range.end;
     let rows = session.projection.visible_slice(line_range, !has_newer);
 
     let oldest_anchor = (first_turn < end_turn).then(|| {
@@ -959,9 +1268,9 @@ fn read_live_window(
         newest_anchor,
         rows,
         slice_start_line,
+        slice_end_line,
         sparse_base_deliverables,
         recent_sent_prompts,
-        child_lines,
         stats,
         revision,
         summary_revision,

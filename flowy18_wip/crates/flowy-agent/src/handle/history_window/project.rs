@@ -32,6 +32,8 @@ pub(super) struct CardProjectInput<'a> {
     pub(super) include_tail: bool,
     pub(super) total_turns: usize,
     pub(super) slice_start_line: usize,
+    pub(super) slice_end_line: usize,
+    pub(super) need_summary: bool,
 }
 
 pub(super) struct WindowClassifyInput<'a> {
@@ -205,7 +207,7 @@ fn take_forward_from(
     (start, end)
 }
 
-fn resolve_card_origin_turn(
+pub(super) fn resolve_card_origin_turn(
     work_id: &str,
     receipt_id: Option<&str>,
     boundary: &HistoryBoundaryIndex,
@@ -239,28 +241,33 @@ fn resolve_anchor_turn(
     let total = boundary.total_turns();
     match anchor {
         ChatHistoryAnchor::TurnIndex(t) => (*t < total).then_some(*t),
-        ChatHistoryAnchor::OriginKey(key) => {
-            if let Some(id) = key.strip_prefix("msg:") {
-                origin
-                    .origin_to_turn
-                    .get(id)
-                    .copied()
-                    .filter(|&t| t < total)
-                    .or_else(|| {
-                        boundary
-                            .find_line_by_kind_id(ChatHistoryRowKind::User, id)
-                            .and_then(|ix| boundary.line_to_turn(ix))
-                    })
-            } else if let Some(raw) = key.strip_prefix("turn:") {
-                raw.parse::<usize>().ok().filter(|&t| t < total)
-            } else {
-                None
-            }
-        }
         ChatHistoryAnchor::Message { kind, id } => {
             let trimmed = id.trim();
             if trimmed.is_empty() {
                 return None;
+            }
+            if *kind == Some(ChatHistoryRowKind::Artifact) {
+                return resolve_anchor_turn(
+                    &ChatHistoryAnchor::Artifact(trimmed.to_owned()),
+                    boundary,
+                    origin,
+                    live,
+                    child_ids,
+                    router_meta,
+                );
+            }
+            if *kind == Some(ChatHistoryRowKind::Verification) {
+                return resolve_anchor_turn(
+                    &ChatHistoryAnchor::Verification {
+                        report_id: trimmed.to_owned(),
+                        artifact_path: String::new(),
+                    },
+                    boundary,
+                    origin,
+                    live,
+                    child_ids,
+                    router_meta,
+                );
             }
             let direct = match kind {
                 Some(k) => boundary.find_line_by_kind_id(*k, trimmed),
@@ -279,10 +286,21 @@ fn resolve_anchor_turn(
                     }
                     let qr_id =
                         qr.delivered_router_message_id.as_deref().unwrap_or("");
+                    let matches_qsum = trimmed
+                        .strip_prefix("qsum:")
+                        .and_then(|rest| rest.rsplit_once(":v"))
+                        .filter(|(_, ver)| {
+                            !ver.is_empty()
+                                && ver.bytes().all(|b| b.is_ascii_digit())
+                        })
+                        .is_some_and(|(keys, _)| {
+                            keys.split('+').any(|rk| rk == qr.result_key)
+                        });
                     let matches_id = qr_id == trimmed
                         || trimmed
                             .strip_prefix("qres:")
-                            .is_some_and(|rk| rk == qr.result_key);
+                            .is_some_and(|rk| rk == qr.result_key)
+                        || matches_qsum;
                     if matches_id {
                         if let Some(orig) = qr.origin_message_id.as_deref() {
                             return origin
@@ -356,15 +374,23 @@ fn resolve_anchor_turn(
             report_id,
             artifact_path,
         } => {
-            let key = verification_dedup_key(report_id, artifact_path);
-            if let Some(&ix) = boundary.report_last_line.get(&key) {
-                return boundary.line_to_turn(ix);
-            }
-            if !artifact_path.trim().is_empty() {
-                let path_key = verification_dedup_key("", artifact_path);
-                if let Some(&ix) = boundary.report_last_line.get(&path_key) {
+            let trimmed_id = report_id.trim();
+            let trimmed_path = artifact_path.trim();
+            if !trimmed_id.is_empty() || !trimmed_path.is_empty() {
+                let key = verification_dedup_key(trimmed_id, trimmed_path);
+                if let Some(&ix) = boundary.report_last_line.get(&key) {
                     return boundary.line_to_turn(ix);
                 }
+            }
+            let path_key = (!trimmed_path.is_empty())
+                .then(|| verification_dedup_key("", trimmed_path));
+            if let Some(ref pk) = path_key
+                && let Some(&ix) = boundary
+                    .report_last_line
+                    .get(pk)
+                    .or_else(|| boundary.report_last_line_by_path.get(pk))
+            {
+                return boundary.line_to_turn(ix);
             }
             for cid in child_ids {
                 let Some(child) = live.get(cid) else {
@@ -376,13 +402,13 @@ fn resolve_anchor_turn(
                         artifact_path: ap,
                         ..
                     } = line
-                        && ((!report_id.is_empty() && rid == report_id)
-                            || (!artifact_path.is_empty()
-                                && verification_dedup_key("", ap)
-                                    == verification_dedup_key(
-                                        "",
-                                        artifact_path,
-                                    )))
+                        && ((!trimmed_id.is_empty()
+                            && rid.trim() == trimmed_id)
+                            || path_key.as_ref().is_some_and(|pk| {
+                                !ap.trim().is_empty()
+                                    && verification_dedup_key("", ap.trim())
+                                        == *pk
+                            }))
                     {
                         let receipt = child
                             .card_receipts
@@ -405,6 +431,22 @@ fn resolve_anchor_turn(
             None
         }
     }
+}
+
+pub(super) fn is_valid_committed_artifact(
+    store: &ArtifactStore,
+    aid: &str,
+) -> bool {
+    store.get(aid).ok().flatten().is_some_and(|item| {
+        item.available
+            && !item.corrupt
+            && matches!(
+                item.manifest.publication_state,
+                PublicationState::Committed
+            )
+            && !item.manifest.superseded
+            && item.preference.trashed_at_ms.is_none()
+    })
 }
 
 pub(super) fn project_child_and_qr_cards(
@@ -431,13 +473,15 @@ pub(super) fn project_child_and_qr_cards(
     let mut added_artifacts: BTreeSet<String> = BTreeSet::new();
     #[derive(Clone, Copy)]
     enum Slot {
-        InWindowRow(usize),
-        OffWindow,
+        InWindowRow(usize, Option<usize>),
+        OffWindow(Option<usize>),
         Turn(usize, usize),
     }
     let mut seen_reports: HashMap<String, Slot> = HashMap::new();
     for (key, &src_ix) in &input.boundary.report_last_line {
+        let base_turn = input.boundary.line_to_turn(src_ix);
         if src_ix >= input.slice_start_line
+            && src_ix < input.slice_end_line
             && let Some(local_ix) = rows.iter().enumerate().rev().find_map(
                 |(i, l)| {
                     matches!(
@@ -449,9 +493,10 @@ pub(super) fn project_child_and_qr_cards(
                 },
             )
         {
-            seen_reports.insert(key.clone(), Slot::InWindowRow(local_ix));
+            seen_reports
+                .insert(key.clone(), Slot::InWindowRow(local_ix, base_turn));
         } else {
-            seen_reports.insert(key.clone(), Slot::OffWindow);
+            seen_reports.insert(key.clone(), Slot::OffWindow(base_turn));
         }
     }
     let mut turn_inserts: Vec<Vec<(ChatLine, bool)>> =
@@ -502,25 +547,35 @@ pub(super) fn project_child_and_qr_cards(
                         provenance_warnings: provenance_warnings.clone(),
                         source_session_id: Some(child.child_id.clone()),
                     };
-                    summary_cards.push((Some(target_turn), card.clone()));
-                    match seen_reports.get(&key).copied() {
-                        Some(Slot::InWindowRow(ix)) => rows[ix] = card,
-                        Some(Slot::Turn(lt, p)) => {
-                            turn_inserts[lt][p] = (card, false);
+                    let summary_turn = match seen_reports.get(&key).copied() {
+                        Some(Slot::InWindowRow(ix, existing_turn)) => {
+                            rows[ix] = card.clone();
+                            existing_turn
                         }
-                        Some(Slot::OffWindow) => {}
+                        Some(Slot::Turn(lt, p)) => {
+                            turn_inserts[lt][p] = (card.clone(), false);
+                            Some(input.first_turn + lt)
+                        }
+                        Some(Slot::OffWindow(existing_turn)) => existing_turn,
                         None => {
                             if target_turn >= input.first_turn
                                 && target_turn < input.end_turn
                             {
                                 let lt = target_turn - input.first_turn;
                                 let p = turn_inserts[lt].len();
-                                turn_inserts[lt].push((card, false));
+                                turn_inserts[lt].push((card.clone(), false));
                                 seen_reports.insert(key, Slot::Turn(lt, p));
                             } else {
-                                seen_reports.insert(key, Slot::OffWindow);
+                                seen_reports.insert(
+                                    key,
+                                    Slot::OffWindow(Some(target_turn)),
+                                );
                             }
+                            Some(target_turn)
                         }
+                    };
+                    if input.need_summary {
+                        summary_cards.push((summary_turn, card));
                     }
                 }
                 ChatLine::Artifact { artifact_id } => {
@@ -546,7 +601,9 @@ pub(super) fn project_child_and_qr_cards(
                     let card = ChatLine::Artifact {
                         artifact_id: artifact_id.clone(),
                     };
-                    summary_cards.push((Some(target_turn), card.clone()));
+                    if input.need_summary {
+                        summary_cards.push((Some(target_turn), card.clone()));
+                    }
                     if target_turn >= input.first_turn
                         && target_turn < input.end_turn
                     {
@@ -613,23 +670,36 @@ pub(super) fn project_child_and_qr_cards(
                     input.boundary.artifact_ids.contains(aid)
                         || added_artifacts.contains(aid)
                 };
-                if !already_here
-                    && store.get(aid).ok().flatten().is_some_and(|item| {
-                        item.available
-                            && !item.corrupt
-                            && matches!(
-                                item.manifest.publication_state,
-                                PublicationState::Committed
-                            )
-                            && !item.manifest.superseded
-                            && item.preference.trashed_at_ms.is_none()
-                    })
-                {
+                let in_window = matches!(
+                    target_turn,
+                    Some(t) if t >= input.first_turn && t < input.end_turn
+                ) || (target_turn.is_none()
+                    && input.include_tail);
+                if already_here {
+                    continue;
+                }
+                if !in_window && !input.need_summary {
+                    // An earlier off-window non-paste QR always suppresses a
+                    // later in-window duplicate: either `aid` is valid (claimed
+                    // off-window) or invalid (rejected everywhere).
+                    if is_paste {
+                        paste_seen_off_window
+                            .entry(target_turn)
+                            .or_default()
+                            .insert(aid.clone());
+                    } else {
+                        added_artifacts.insert(aid.clone());
+                    }
+                    continue;
+                }
+                if is_valid_committed_artifact(store, aid) {
                     added_artifacts.insert(aid.clone());
                     let card = ChatLine::Artifact {
                         artifact_id: aid.clone(),
                     };
-                    summary_cards.push((target_turn, card.clone()));
+                    if input.need_summary {
+                        summary_cards.push((target_turn, card.clone()));
+                    }
                     match target_turn {
                         Some(t)
                             if t >= input.first_turn && t < input.end_turn =>

@@ -41,15 +41,18 @@ pub(super) struct HistoryBoundaryIndex {
     typed_id_to_line: HashMap<(ChatHistoryRowKind, String), usize>,
     /// Latest verification line index by canonical `verification_dedup_key`.
     pub(super) report_last_line: HashMap<String, usize>,
+    /// Latest verification line index by normalized non-empty artifact path
+    /// (supports empty-`report_id` lookups for base rows that carry a `report_id`).
+    pub(super) report_last_line_by_path: HashMap<String, usize>,
     /// Artifact IDs directly present in `projection.lines` (for child dedup).
     pub(super) artifact_ids: BTreeSet<String>,
     /// Indices of rows affecting deliverables/verifications/trace attention,
     /// strictly ascending.
     pub(super) deliverable_rows: Vec<usize>,
-    /// Tracked `(line_ix, fingerprint)` of every `ChatLine::Verification` so
-    /// in-place `override_used` flips or `upsert_verification_line` `retain`s
-    /// invalidate/rebuild without editing every caller.
-    verification_checks: Vec<(usize, u64)>,
+    /// Tracked `(line_ix, dedup_key, fingerprint)` of every `ChatLine::Verification`
+    /// so in-place replacements changing `report_id`/path force a rebuild and
+    /// field flips bump `summary_revision`.
+    verification_checks: Vec<(usize, String, u64)>,
     /// Tracked line indices of currently `running: true` `ToolCall` rows.
     running_tool_rows: Vec<usize>,
     /// Tracked line indices of `Status { text: "chat.status_delivery_failed" }`
@@ -77,7 +80,7 @@ pub(super) struct HistoryBoundaryIndex {
     /// User-visible `User` line counts by trimmed text (for `pending_router_followups`
     /// dedup without scanning all `N` lines).
     pub(super) projected_user_text_counts: HashMap<String, usize>,
-    /// Whether the session had a previous pending tail count.
+    /// Whether this index has been populated at least once.
     initialized: bool,
 }
 
@@ -98,11 +101,23 @@ impl HistoryBoundaryIndex {
 
             // Check verification rows (O(#verifications), typically 0..50).
             let mut verifications_shifted = false;
-            for (ix, expected_fp) in &mut self.verification_checks {
+            for (ix, expected_key, expected_fp) in &mut self.verification_checks
+            {
                 scanned += 1;
-                if let Some(line @ ChatLine::Verification { .. }) =
-                    lines.get(*ix)
+                if let Some(
+                    line @ ChatLine::Verification {
+                        report_id,
+                        artifact_path,
+                        ..
+                    },
+                ) = lines.get(*ix)
                 {
+                    if verification_dedup_key(report_id, artifact_path)
+                        != *expected_key
+                    {
+                        verifications_shifted = true;
+                        break;
+                    }
                     let fp = verification_fp(line);
                     if fp != *expected_fp {
                         *expected_fp = fp;
@@ -116,11 +131,10 @@ impl HistoryBoundaryIndex {
             if !verifications_shifted {
                 let tail_matches =
                     slice_tail_fp(lines, self.indexed_len) == self.tail_fp;
-                let tail_only_mutated = !tail_matches
-                    && len == self.indexed_len
-                    && self.last_turn_header_intact(lines);
+                let unchanged_len_version_bump = len == self.indexed_len
+                    && proj.version() != self.proj_version;
 
-                if tail_matches || tail_only_mutated {
+                if tail_matches && !unchanged_len_version_bump {
                     // Refresh running tool call rows (typically 0..2).
                     let mut running_shifted = false;
                     self.running_tool_rows.retain(|&ix| {
@@ -137,21 +151,6 @@ impl HistoryBoundaryIndex {
                     if !running_shifted {
                         self.running_tool_count = self.running_tool_rows.len();
 
-                        if tail_only_mutated
-                            || (len == self.indexed_len
-                                && proj.version() != self.proj_version)
-                        {
-                            // Only the active (last) turn may have been mutated in
-                            // place (e.g. `bind_committed_assistant_message_ids`,
-                            // `finish_tool_call`, or `push_file_change` fold).
-                            let last_start =
-                                self.turn_starts.last().copied().unwrap_or(0);
-                            scanned += len - last_start;
-                            if self.refresh_last_turn_in_place(lines) {
-                                summary_changed = true;
-                            }
-                        }
-
                         if len > self.indexed_len {
                             let start = self.indexed_len;
                             scanned += len - start;
@@ -162,13 +161,18 @@ impl HistoryBoundaryIndex {
                                 let (is_sum, is_user) =
                                     self.index_line(ix, line);
                                 summary_changed |= is_sum;
-                                if is_user
-                                    && let Some(prev_t) =
+                                if is_user {
+                                    if let Some(prev_t) =
                                         self.turn_starts.len().checked_sub(2)
-                                {
-                                    self.recompute_turn_reply_count(
-                                        lines, prev_t,
-                                    );
+                                    {
+                                        self.recompute_turn_reply_count(
+                                            lines, prev_t,
+                                        );
+                                    } else if self.turn_starts.len() == 1 {
+                                        self.recompute_prefix_reply_count(
+                                            lines,
+                                        );
+                                    }
                                 }
                             }
                             if let Some(last_turn) =
@@ -216,15 +220,6 @@ impl HistoryBoundaryIndex {
         })
     }
 
-    fn last_turn_header_intact(&self, lines: &[ChatLine]) -> bool {
-        match self.turn_starts.last().copied() {
-            Some(start) => {
-                matches!(lines.get(start), Some(ChatLine::User { .. }))
-            }
-            None => true,
-        }
-    }
-
     fn rebuild(&mut self, proj: &ChatProjection) {
         let lines = &proj.lines;
         let next_sum_rev = self.summary_revision.wrapping_add(1);
@@ -247,61 +242,6 @@ impl HistoryBoundaryIndex {
             self.recompute_turn_reply_count(lines, t);
         }
         self.running_tool_count = self.running_tool_rows.len();
-    }
-
-    fn refresh_last_turn_in_place(&mut self, lines: &[ChatLine]) -> bool {
-        let start = self.turn_starts.last().copied().unwrap_or(0);
-        let mut bytes = 0_usize;
-        let mut summary_changed = false;
-        self.pending_tool_names.clear();
-        let current_turn = self.turn_starts.len().checked_sub(1);
-        for (offset, line) in lines[start..].iter().enumerate() {
-            let ix = start + offset;
-            bytes = bytes.saturating_add(estimate_line_bytes(line));
-            if let Some((kind, id)) = typed_line_id(line) {
-                self.typed_id_to_line.insert((kind, id), ix);
-            }
-            if matches!(
-                line,
-                ChatLine::FileChanges { .. } | ChatLine::FileChange { .. }
-            ) {
-                summary_changed = true;
-            }
-            match line {
-                ChatLine::ToolCall { name, .. } => {
-                    self.pending_tool_names.push_back(name.clone());
-                }
-                ChatLine::ToolResult {
-                    text,
-                    is_error: false,
-                } => {
-                    let prev_tool = self.pending_tool_names.pop_front();
-                    if let Some(turn) = current_turn {
-                        record_work_dispatch(
-                            &mut self.work_turns,
-                            turn,
-                            prev_tool.as_deref(),
-                            text,
-                        );
-                    }
-                }
-                ChatLine::ToolResult { is_error: true, .. } => {
-                    let _ = self.pending_tool_names.pop_front();
-                }
-                _ => {}
-            }
-        }
-        if let Some(slot) = self.turn_bytes.last_mut() {
-            *slot = bytes;
-        } else {
-            self.prefix_bytes = bytes;
-        }
-        if let Some(last_turn) = current_turn {
-            self.recompute_turn_reply_count(lines, last_turn);
-        } else {
-            self.recompute_prefix_reply_count(lines);
-        }
-        summary_changed
     }
 
     /// Indexes one newly appended line at `ix`; returns `(affects_summary, is_user)`.
@@ -378,9 +318,14 @@ impl HistoryBoundaryIndex {
                 ..
             } => {
                 let key = verification_dedup_key(report_id, artifact_path);
-                self.report_last_line.insert(key, ix);
+                self.report_last_line.insert(key.clone(), ix);
+                if !artifact_path.trim().is_empty() {
+                    let path_key = verification_dedup_key("", artifact_path);
+                    self.report_last_line_by_path.insert(path_key, ix);
+                }
                 self.deliverable_rows.push(ix);
-                self.verification_checks.push((ix, verification_fp(line)));
+                self.verification_checks
+                    .push((ix, key, verification_fp(line)));
                 self.verification_count += 1;
                 summary_changed = true;
             }
@@ -660,15 +605,11 @@ fn hash_line_header(h: &mut impl Hasher, line: &ChatLine) {
             b[..b.len().min(24)].hash(h);
             b[b.len().saturating_sub(24)..].hash(h);
         }
-        ChatLine::ToolCall {
-            name,
-            call_id,
-            running,
-            ..
-        } => {
+        ChatLine::ToolCall { name, call_id, .. } => {
+            // Omit `running`: `finish_tool_call` flips `true -> false` in place
+            // and is already tracked by `running_tool_rows`.
             name.hash(h);
             call_id.hash(h);
-            running.hash(h);
         }
         ChatLine::ToolResult { text, is_error } => {
             is_error.hash(h);
@@ -893,9 +834,7 @@ impl CachedOriginIndex {
                 .iter()
                 .filter(|e| rec.submission_attributions.contains_key(&e.msg_id))
                 .count();
-            if cursor.attributions_len + new_attr_count == attr_len
-                || attr_len == cursor.attributions_len
-            {
+            if cursor.attributions_len + new_attr_count == attr_len {
                 return OriginDelta::Append {
                     new_len: len,
                     first_id,

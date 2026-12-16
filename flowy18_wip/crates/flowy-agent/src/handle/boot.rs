@@ -389,6 +389,7 @@ impl AgentHandle {
                             && matches!(live.status, TurnStatus::DeliveryFailed)
                         {
                             live.status = TurnStatus::Completed;
+                            let before = live.projection.lines.len();
                             live.projection.lines.retain(|line| {
                                 !matches!(
                                     line,
@@ -396,6 +397,9 @@ impl AgentHandle {
                                         if text == "chat.status_delivery_failed"
                                 )
                             });
+                            if live.projection.lines.len() != before {
+                                live.projection.mark_structural_mutation();
+                            }
                         }
                     }
                     Err(error) => {

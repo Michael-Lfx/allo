@@ -420,25 +420,6 @@ pub fn render_older_history_banner(
             i18n.t("library.retry")
         )
     };
-    let style_pill = |el: gpui::Stateful<gpui::Div>, label: String| {
-        el.h(px(26.))
-            .px(theme.space(12.))
-            .rounded(theme.radius_pill())
-            .border_1()
-            .border_color(if error {
-                theme.danger().opacity(0.45)
-            } else {
-                theme.control_border()
-            })
-            .bg(theme.card())
-            .shadow_sm()
-            .flex()
-            .items_center()
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(if error { theme.danger() } else { theme.muted() })
-            .child(label)
-    };
     let pill = if error {
         theme::interactive("chat-history-older-retry", label.clone(), &theme)
             .debug_selector(|| "chat-history-older-retry".to_owned())
@@ -461,13 +442,23 @@ pub fn render_older_history_banner(
             .child(label)
             .into_any_element()
     } else {
-        style_pill(
-            div()
-                .id("chat-history-older-loading")
-                .debug_selector(|| "chat-history-older-loading".to_owned()),
-            label,
-        )
-        .into_any_element()
+        div()
+            .id("chat-history-older-loading")
+            .debug_selector(|| "chat-history-older-loading".to_owned())
+            .h(px(26.))
+            .px(theme.space(12.))
+            .rounded(theme.radius_pill())
+            .border_1()
+            .border_color(theme.control_border())
+            .bg(theme.card())
+            .shadow_sm()
+            .flex()
+            .items_center()
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.muted())
+            .child(label)
+            .into_any_element()
     };
     Some(
         div()

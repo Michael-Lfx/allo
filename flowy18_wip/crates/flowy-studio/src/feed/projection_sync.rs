@@ -189,6 +189,36 @@ impl ChatFeed {
         }
     }
 
+    fn capture_outgoing_anchor(&mut self, record_turns: bool) {
+        if self.session.is_empty() || self.lines.is_empty() {
+            return;
+        }
+        let outgoing_top = self.list.logical_scroll_top();
+        let outgoing_turns = self
+            .global_reply_count_override
+            .unwrap_or_else(|| count_logical_turns(&self.lines));
+        let outgoing_anchor_turn = (outgoing_top.item_ix < self.lines.len())
+            .then(|| self.global_turn_for_row(outgoing_top.item_ix))
+            .flatten();
+        let lines_ref = &self.lines;
+        let row_ids_ref = &self.row_ids;
+        let st = self.reading_states.entry(self.session.clone()).or_default();
+        if outgoing_top.item_ix < lines_ref.len() {
+            st.follow_bottom = false;
+            capture_visible_anchor(
+                st,
+                outgoing_top,
+                lines_ref,
+                row_ids_ref,
+                outgoing_anchor_turn,
+            );
+        }
+        if record_turns {
+            st.last_turn_count = outgoing_turns;
+        }
+        self.outgoing_anchor_captured = true;
+    }
+
     /// Synchronizes an authoritative windowed snapshot from
     /// [`flowy_agent::AgentHandle::chat_history_window`].
     pub(crate) fn sync_window(
@@ -200,38 +230,12 @@ impl ChatFeed {
         let session_changed = self.session != window.session_id;
         if session_changed {
             // Capture the outgoing session's reading anchor *before* replacing
-            // `window_first_turn` and `global_reply_count_override` with the
-            // incoming session's metadata.
-            if !self.session.is_empty() && !self.lines.is_empty() {
-                let outgoing_top = self.list.logical_scroll_top();
-                let outgoing_turns = self
-                    .global_reply_count_override
-                    .unwrap_or_else(|| count_logical_turns(&self.lines));
-                let outgoing_anchor_turn = (outgoing_top.item_ix
-                    < self.lines.len())
-                .then(|| self.global_turn_for_row(outgoing_top.item_ix))
-                .flatten();
-                let lines_ref = &self.lines;
-                let row_ids_ref = &self.row_ids;
-                let st = self
-                    .reading_states
-                    .entry(self.session.clone())
-                    .or_default();
-                if outgoing_top.item_ix < lines_ref.len() {
-                    st.follow_bottom = false;
-                    capture_visible_anchor(
-                        st,
-                        outgoing_top,
-                        lines_ref,
-                        row_ids_ref,
-                        outgoing_anchor_turn,
-                    );
-                }
-                st.last_turn_count = outgoing_turns;
-                self.outgoing_anchor_captured = true;
-            }
+            // `window_first_turn` and `global_reply_count_override`.
+            self.capture_outgoing_anchor(true);
             self.global_deliverables_lines = None;
         }
+        self.window_total_turns_changed =
+            !session_changed && window.total_turns != self.window_total_turns;
         self.window_first_turn = window.first_turn_index;
         self.window_end_turn = window.end_turn_index;
         self.window_total_turns = window.total_turns;
@@ -268,6 +272,9 @@ impl ChatFeed {
         if self.session != window.session_id {
             return;
         }
+        let prev_total = self.window_total_turns;
+        let edges_changed = self.window_has_older != window.has_older
+            || self.window_has_newer != window.has_newer;
         self.window_total_turns = window.total_turns;
         self.window_has_older = window.has_older;
         self.window_has_newer = window.has_newer;
@@ -277,11 +284,25 @@ impl ChatFeed {
         self.window_total_source_lines = Some(window.total_source_lines);
         let st = self.reading_states.entry(self.session.clone()).or_default();
         let prev = st.last_turn_count;
-        st.last_turn_count = window.global_reply_count;
-        if !st.follow_bottom && window.global_reply_count > prev && prev > 0 {
+        let notify = if (!st.follow_bottom || self.window_has_newer)
+            && window.global_reply_count > prev
+            && (prev > 0 || !self.lines.is_empty())
+        {
             st.unread_turns = st
                 .unread_turns
                 .saturating_add(window.global_reply_count - prev);
+            true
+        } else {
+            edges_changed
+        };
+        // Keep `last_turn_count` non-decreasing within the same turn count so
+        // mid-turn `apply_text -> push_tool_call -> final reply` is counted once.
+        st.last_turn_count = if window.total_turns == prev_total {
+            prev.max(window.global_reply_count)
+        } else {
+            window.global_reply_count
+        };
+        if notify {
             cx.notify();
         }
     }
@@ -292,9 +313,13 @@ impl ChatFeed {
         history: ChatHistory,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.session != session.as_deref().unwrap_or_default() {
+            self.capture_outgoing_anchor(true);
+        }
         self.window_first_turn = 0;
         self.window_end_turn = 0;
         self.window_total_turns = 0;
+        self.window_total_turns_changed = false;
         self.window_has_older = false;
         self.window_has_newer = false;
         self.window_oldest_anchor = None;
@@ -380,7 +405,7 @@ impl ChatFeed {
             &self.history.rows,
             &self.history.roles,
             self.history.streaming,
-            !self.history.status.is_busy(),
+            !self.history.status.is_busy() || self.window_has_newer,
             self.history.pending_user_rows,
             local_expanded.as_ref(),
         );
@@ -522,40 +547,12 @@ impl ChatFeed {
     ) {
         let session = session.unwrap_or_default();
         let changed_session = self.session != session;
+        let already_captured =
+            std::mem::take(&mut self.outgoing_anchor_captured);
         if changed_session {
-            let already_captured =
-                std::mem::take(&mut self.outgoing_anchor_captured);
-            if !already_captured
-                && !self.session.is_empty()
-                && !self.lines.is_empty()
-            {
-                let outgoing_top = self.list.logical_scroll_top();
-                let outgoing_turns = self
-                    .global_reply_count_override
-                    .unwrap_or_else(|| count_logical_turns(&self.lines));
-                let outgoing_anchor_turn = (outgoing_top.item_ix
-                    < self.lines.len())
-                .then(|| self.global_turn_for_row(outgoing_top.item_ix))
-                .flatten();
-                let lines_ref = &self.lines;
-                let row_ids_ref = &self.row_ids;
-                let st = self
-                    .reading_states
-                    .entry(self.session.clone())
-                    .or_default();
-                if outgoing_top.item_ix < lines_ref.len() {
-                    st.follow_bottom = false;
-                    capture_visible_anchor(
-                        st,
-                        outgoing_top,
-                        lines_ref,
-                        row_ids_ref,
-                        outgoing_anchor_turn,
-                    );
-                }
-                if !self.suppress_unread_delta_once {
-                    st.last_turn_count = outgoing_turns;
-                }
+            if !already_captured {
+                self.capture_outgoing_anchor(!self.suppress_unread_delta_once);
+                self.outgoing_anchor_captured = false;
             }
             // Evict ALL heavy resources for the outgoing session so cycling
             // 100+ sessions keeps rows, FocusHandles, and Entity<f32> bounded.
@@ -579,6 +576,8 @@ impl ChatFeed {
         }
         let suppress_unread =
             std::mem::take(&mut self.suppress_unread_delta_once);
+        let total_turns_changed =
+            std::mem::take(&mut self.window_total_turns_changed);
         let force_deliv = std::mem::take(&mut self.deliverables_force_dirty);
         let old_len = self.lines.len();
         let new_len = lines.len();
@@ -636,7 +635,8 @@ impl ChatFeed {
                     prev_anchor_turn,
                 );
             }
-            if st.last_turn_count == 0
+            if self.global_reply_count_override.is_none()
+                && st.last_turn_count == 0
                 && prev_turns_in_lines > 0
                 && !changed_session
             {
@@ -680,13 +680,20 @@ impl ChatFeed {
         let mut ids = self.row_ids[..prefix].to_vec();
         for (offset, row) in lines[prefix..new_end].iter().enumerate() {
             let previous = prefix + offset;
+            let can_reuse_unkeyed = previous < old_end
+                && line_stable_key(&self.lines[previous]).is_none()
+                && same_row_kind(&self.lines[previous], row);
             let reused = if let Some((kind, id)) = line_stable_key(row) {
                 reusable_by_key
                     .get_mut(&(kind, id.to_owned()))
                     .and_then(VecDeque::pop_front)
                     .filter(|rid| claimed_ids.insert(*rid))
-            } else if previous < old_end
-                && same_row_kind(&self.lines[previous], row)
+                    .or_else(|| {
+                        (can_reuse_unkeyed
+                            && claimed_ids.insert(self.row_ids[previous]))
+                        .then(|| self.row_ids[previous])
+                    })
+            } else if can_reuse_unkeyed
                 && claimed_ids.insert(self.row_ids[previous])
             {
                 Some(self.row_ids[previous])
@@ -727,7 +734,17 @@ impl ChatFeed {
             let st =
                 self.reading_states.entry(self.session.clone()).or_default();
             let prev_turns = st.last_turn_count;
-            st.last_turn_count = new_turns;
+            let reset_floor = changed_session
+                || (st.follow_bottom && !self.window_has_newer)
+                || total_turns_changed
+                || (self.global_reply_count_override.is_none()
+                    && new_len < old_len
+                    && !suppress_unread);
+            st.last_turn_count = if reset_floor {
+                new_turns
+            } else {
+                prev_turns.max(new_turns)
+            };
             if st.follow_bottom && !self.window_has_newer {
                 st.unread_turns = 0;
                 None

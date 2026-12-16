@@ -438,6 +438,7 @@ impl AgentRuntime {
             if let Some(session) = live.get_mut(session_id) {
                 session.status = TurnStatus::Idle;
                 if !has_remaining_cards {
+                    let before = session.projection.lines.len();
                     session.projection.lines.retain(|line| {
                         !matches!(
                             line,
@@ -445,6 +446,9 @@ impl AgentRuntime {
                                 if text == TurnStatus::WaitingForUser.key()
                         )
                     });
+                    if session.projection.lines.len() != before {
+                        session.projection.mark_structural_mutation();
+                    }
                 }
             }
         }

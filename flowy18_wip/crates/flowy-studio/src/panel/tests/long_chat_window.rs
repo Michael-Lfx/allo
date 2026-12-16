@@ -15,8 +15,9 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use flowy_agent::{
-    ChatHistoryWindow, ChatHistoryWindowRequest, ChatLine, LlmConfig,
-    ServiceRouteDescriptor, SessionRouteStatus,
+    ChatHistory, ChatHistoryDirection, ChatHistoryWindow,
+    ChatHistoryWindowOutcome, ChatHistoryWindowRequest, ChatLine, LlmConfig,
+    ServiceRouteDescriptor, SessionRouteStatus, TurnStatus,
 };
 use gpui::{AppContext as _, Entity, TestAppContext, px, size};
 use serde_json::{Value, json};
@@ -594,7 +595,25 @@ fn h04_async_barriers_aba_out_of_order_retry_and_hundred_session_recycling(
         );
         assert!(p.feed.read(cx).test_window_error_older());
     });
-    assert!(vcx.debug_bounds("chat-history-older-retry").is_some());
+    let retry_bounds = vcx
+        .debug_bounds("chat-history-older-retry")
+        .expect("retry banner mounted");
+    vcx.simulate_click(retry_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    let (_, req_retry, gate_retry) = recorded.lock().unwrap().remove(0);
+    let win_retry =
+        panel.read_with(&vcx, |p, _| p.agent.chat_history_window(&req_retry));
+    gate_retry.resolve(Ok(win_retry));
+    vcx.run_until_parked();
+    panel.read_with(&vcx, |p, cx| {
+        assert!(!p.feed.read(cx).test_window_error_older());
+        assert!(
+            p.history_window.first_turn < before_range.0,
+            "retry did not load older turns: {}..{} vs {before_range:?}",
+            p.history_window.first_turn,
+            p.history_window.end_turn
+        );
+    });
 
     // 4. Disable observer, verify missing quote does not move viewport or steal focus.
     panel.update(&mut vcx, |p, _| {
@@ -870,4 +889,242 @@ fn h06_outbound_request_identical_across_start_mid_tail_and_zero_paging_posts(
         captured_bodies[1], captured_bodies[2],
         "mid vs tail diverged"
     );
+}
+
+#[gpui::test]
+fn r3_r4_r5_r6_r7_l2_regressions(cx: &TestAppContext) {
+    let root = crate::test_support::temp_test_path("l2-r3-r7");
+    seed_sessions(&root, &[("s-v", 60, true)], Some("s-v"));
+    let (panel, mut vcx) =
+        open_test_panel(cx, root.clone(), LlmConfig::default());
+
+    panel.update(&mut vcx, |p, cx| p.open_session("s-v", cx));
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+
+    // R3: whitespace-padded `report_id` and empty `report_id` resolve without looping;
+    // missing verification emits notice without stealing focus or recursing.
+    panel.update(&mut vcx, |p, cx| {
+        p.feed.update(cx, |feed, cx| {
+            let _ = feed.focus_verification_row("  rep-early-05  ", "", cx);
+        });
+    });
+    vcx.run_until_parked();
+    panel.read_with(&vcx, |p, _| {
+        assert!(
+            p.history_window.first_turn <= 5 && 5 < p.history_window.end_turn
+        );
+    });
+    panel.update(&mut vcx, |p, cx| {
+        super::super::history_paging::handle_history_page_request(
+            p,
+            HistoryPageRequest::JumpToLatest,
+            cx,
+        );
+    });
+    vcx.run_until_parked();
+    panel.update(&mut vcx, |p, cx| {
+        p.feed.update(cx, |feed, cx| {
+            let _ = feed.focus_verification_row("", "early-fail.md", cx);
+        });
+    });
+    vcx.run_until_parked();
+    panel.read_with(&vcx, |p, _| {
+        assert!(
+            p.history_window.first_turn <= 5 && 5 < p.history_window.end_turn
+        );
+    });
+    let sentinel = vcx.update(|_, cx| cx.focus_handle());
+    vcx.update(|w, cx| sentinel.focus(w, cx));
+    panel.update(&mut vcx, |p, cx| {
+        p.notice = None;
+        p.feed.update(cx, |feed, cx| {
+            let _ =
+                feed.focus_verification_row("  missing-rep  ", "none.md", cx);
+        });
+    });
+    vcx.run_until_parked();
+    assert_eq!(
+        vcx.read_entity(&panel, |p, _| p.notice),
+        Some("notice.quote_target_missing")
+    );
+    vcx.update(|w, _cx| assert!(sentinel.is_focused(w)));
+
+    // R4: historical window `0..20` (`has_newer == true`) while busy must not mark folds live.
+    panel.update(&mut vcx, |p, cx| {
+        let mut w = p.agent.chat_history_window(&ChatHistoryWindowRequest {
+            session_id: "s-v".into(),
+            view_instance: 9,
+            request_seq: 1,
+            direction: ChatHistoryDirection::Range {
+                first_turn: 0,
+                end_turn: 20,
+            },
+            max_turns: 20,
+            max_bytes: usize::MAX,
+            known_revision: None,
+            known_summary_revision: None,
+        });
+        assert!(w.has_newer);
+        w.history.status = TurnStatus::Running;
+        p.feed.update(cx, |feed, cx| feed.sync_window(w, true, cx));
+    });
+    panel.read_with(&vcx, |p, cx| {
+        assert!(
+            !p.feed.read(cx).test_any_live_fold(),
+            "historical window fold marked live while busy"
+        );
+    });
+
+    // R5: `0 -> 1` unread on `Unchanged` and no multi-tool double-count within same turn.
+    panel.update(&mut vcx, |p, cx| {
+        let mut base = p.agent.chat_history_window(&ChatHistoryWindowRequest {
+            session_id: "s-v".into(),
+            view_instance: 10,
+            request_seq: 1,
+            direction: ChatHistoryDirection::Range {
+                first_turn: 0,
+                end_turn: 1,
+            },
+            max_turns: 1,
+            max_bytes: usize::MAX,
+            known_revision: None,
+            known_summary_revision: None,
+        });
+        base.session_id = "s-r5".into();
+        base.total_turns = 1;
+        base.end_turn_index = 1;
+        base.has_older = false;
+        base.has_newer = false;
+        base.global_reply_count = 0;
+        base.history = ChatHistory {
+            rows: vec![ChatLine::User {
+                text: "hello".into(),
+                message_id: Some("r5-u0".into()),
+                submission: None,
+            }],
+            ..ChatHistory::default()
+        };
+        let mut upd = base.clone();
+        upd.outcome = ChatHistoryWindowOutcome::Unchanged;
+        p.feed.update(cx, |feed, cx| {
+            feed.sync_window(base, true, cx);
+            feed.set_historical_scroll_anchor(0, 0.0, cx);
+            upd.global_reply_count = 1;
+            feed.sync_window_unchanged(&upd, cx);
+            assert_eq!(feed.test_unread_and_last_turn().0, 1);
+            // Mid-turn tool call drops global_reply_count back to 0, then final reply returns to 1.
+            upd.global_reply_count = 0;
+            feed.sync_window_unchanged(&upd, cx);
+            upd.global_reply_count = 1;
+            feed.sync_window_unchanged(&upd, cx);
+            assert_eq!(
+                feed.test_unread_and_last_turn().0,
+                1,
+                "multi-tool turn double-counted unread"
+            );
+            // Next turn advances unread to 2.
+            upd.total_turns = 2;
+            upd.global_reply_count = 2;
+            feed.sync_window_unchanged(&upd, cx);
+            assert_eq!(feed.test_unread_and_last_turn().0, 2);
+        });
+    });
+
+    // R6: `sync_history(None)` captures global `anchor_turn` and `last_turn_count` before zeroing.
+    panel.update(&mut vcx, |p, cx| {
+        let mut w = p.agent.chat_history_window(&ChatHistoryWindowRequest {
+            session_id: "s-v".into(),
+            view_instance: 11,
+            request_seq: 1,
+            direction: ChatHistoryDirection::Range {
+                first_turn: 40,
+                end_turn: 60,
+            },
+            max_turns: 20,
+            max_bytes: usize::MAX,
+            known_revision: None,
+            known_summary_revision: None,
+        });
+        w.session_id = "s-r6-noid".into();
+        for row in &mut w.history.rows {
+            match row {
+                ChatLine::User { message_id, .. }
+                | ChatLine::Assistant { message_id, .. } => *message_id = None,
+                _ => {}
+            }
+        }
+        p.feed.update(cx, |feed, cx| {
+            feed.sync_window(w, true, cx);
+            let ix_45 = feed
+                .test_lines()
+                .iter()
+                .position(|l| {
+                    matches!(l, ChatLine::User { text, .. } if text.contains("turn 45"))
+                })
+                .expect("turn 45 present");
+            feed.set_historical_scroll_anchor(ix_45, 4.0, cx);
+            feed.sync_history(None, ChatHistory::default(), cx);
+            let saved = feed
+                .test_saved_reading_state("s-r6-noid")
+                .expect("saved anchor for outgoing session");
+            assert_eq!(saved.anchor_turn, Some(45));
+            assert_eq!(saved.last_turn_count, 60);
+        });
+    });
+
+    // R7: streaming `Assistant(None)` keeps `row_id` on commit; ID-less insert never steals keyed `row_id`.
+    panel.update(&mut vcx, |p, cx| {
+        p.feed.update(cx, |feed, cx| {
+            feed.sync_history(
+                Some("s-r7".into()),
+                ChatHistory {
+                    rows: vec![ChatLine::Assistant {
+                        text: "hi".into(),
+                        message_id: None,
+                    }],
+                    ..ChatHistory::default()
+                },
+                cx,
+            );
+            let rid = feed.test_row_ids()[0];
+            feed.sync_history(
+                Some("s-r7".into()),
+                ChatHistory {
+                    rows: vec![ChatLine::Assistant {
+                        text: "hi!".into(),
+                        message_id: Some("a-1".into()),
+                    }],
+                    ..ChatHistory::default()
+                },
+                cx,
+            );
+            assert_eq!(feed.test_row_ids()[0], rid, "commit dropped row_id");
+            feed.sync_history(
+                Some("s-r7".into()),
+                ChatHistory {
+                    rows: vec![
+                        ChatLine::Assistant {
+                            text: "prepended".into(),
+                            message_id: None,
+                        },
+                        ChatLine::Assistant {
+                            text: "hi!".into(),
+                            message_id: Some("a-1".into()),
+                        },
+                    ],
+                    ..ChatHistory::default()
+                },
+                cx,
+            );
+            assert_eq!(
+                feed.test_row_ids()[1],
+                rid,
+                "ID-less row stole keyed row_id"
+            );
+            assert_ne!(feed.test_row_ids()[0], rid);
+        });
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
 }

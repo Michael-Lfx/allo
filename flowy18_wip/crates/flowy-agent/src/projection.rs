@@ -351,6 +351,15 @@ impl ChatProjection {
         self.structural_epoch
     }
 
+    /// Marks an in-place or structural mutation of `self.lines` (such as
+    /// `retain`, `pop`, verification replacement, or binding committed IDs)
+    /// so [`crate::handle::history_window`] forces a full re-index.
+    #[inline]
+    pub(crate) const fn mark_structural_mutation(&mut self) {
+        self.structural_epoch = self.structural_epoch.wrapping_add(1);
+        self.bump();
+    }
+
     #[inline]
     #[must_use]
     pub(crate) const fn has_pending_text(&self) -> bool {
@@ -519,7 +528,7 @@ impl ChatProjection {
             .rposition(|line| matches!(line, ChatLine::User { .. }))
             .map_or(0, |idx| idx + 1);
         bind_assistant_message_ids(&mut self.lines[start..], messages, false);
-        self.bump();
+        self.mark_structural_mutation();
     }
 
     /// Rows the UI should render now, including in-flight rows.
@@ -605,6 +614,7 @@ impl ChatProjection {
         removed: u32,
         binary: bool,
     ) {
+        let before_len = self.lines.len();
         Self::push_file_change_into(
             &mut self.lines,
             path,
@@ -613,7 +623,11 @@ impl ChatProjection {
             removed,
             binary,
         );
-        self.bump();
+        if self.lines.len() == before_len {
+            self.mark_structural_mutation();
+        } else {
+            self.bump();
+        }
     }
 
     /// Shared single-source-of-truth helper folding one settled file change

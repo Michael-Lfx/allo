@@ -213,13 +213,14 @@ impl AgentRuntime {
     }
 
     pub(super) fn root_session_id_for(&self, session_id: &str) -> String {
-        lock(&self.engine)
-            .as_ref()
-            .and_then(|engine| engine.session(session_id))
-            .map_or_else(
-                || session_id.to_owned(),
-                |record| record.effective_root_session_id().to_owned(),
-            )
+        let engine = lock(&self.engine).clone();
+        engine
+            .and_then(|engine| {
+                engine.with_session(session_id, |record| {
+                    record.effective_root_session_id().to_owned()
+                })
+            })
+            .unwrap_or_else(|| session_id.to_owned())
     }
 
     /// If `UiObserver::finished`/`waiting_for_user`/`stop_settled` has already

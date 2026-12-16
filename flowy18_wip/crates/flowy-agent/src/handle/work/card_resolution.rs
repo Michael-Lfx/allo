@@ -688,6 +688,7 @@ impl AgentHandle {
                         if !has_remaining && !sess.status.is_busy() {
                             sess.status = TurnStatus::Stopped;
                             sess.turn_started_at = None;
+                            let before = sess.projection.lines.len();
                             sess.projection.lines.retain(|line| {
                                 !matches!(
                                     line,
@@ -695,6 +696,9 @@ impl AgentHandle {
                                         if text == TurnStatus::WaitingForUser.key()
                                 )
                             });
+                            if sess.projection.lines.len() != before {
+                                sess.projection.mark_structural_mutation();
+                            }
                         }
                         sess.updated_at = now_ms();
                     }

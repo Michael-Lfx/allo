@@ -814,3 +814,479 @@ fn h01_missing_session_anchor_and_target_outcomes() {
     drop(handle);
     let _ = std::fs::remove_dir_all(root);
 }
+
+fn make_verif(report_id: &str, artifact_path: &str, ok: bool) -> ChatLine {
+    ChatLine::Verification {
+        report_id: report_id.into(),
+        artifact_path: artifact_path.into(),
+        artifact_hash: format!("hash-{report_id}"),
+        ok,
+        issues: Vec::new(),
+        semantic_hint: None,
+        override_used: false,
+        provenance_warnings: Vec::new(),
+        source_session_id: None,
+    }
+}
+
+fn make_worker_live(
+    root_id: &str,
+    lines: Vec<ChatLine>,
+    card_receipts: BTreeMap<String, String>,
+) -> LiveSessionState {
+    LiveSessionState {
+        projection: ChatProjection::from_lines(lines),
+        title: "worker".into(),
+        titled: true,
+        pinned: false,
+        archived: false,
+        auto_title_pending: false,
+        auto_title_in_flight: false,
+        auto_title_attempts: 0,
+        title_signal: flowy_agent_core::types::CancelToken::new(),
+        status: TurnStatus::Completed,
+        updated_at: 2_000,
+        turn_started_at: None,
+        workspace: None,
+        origin: SessionOrigin::Home,
+        session_workspace: None,
+        heartbeat: None,
+        role: SessionRole::Worker,
+        root_session_id: Some(root_id.into()),
+        access_mode: WorkAccessMode::ReadOnly,
+        active_turn_is_internal: false,
+        active_turn_prev_status: None,
+        card_receipts,
+        active_dispatch_receipt_id: None,
+        last_route_key: None,
+        matter_id: None,
+        created_in_service_epoch: None,
+    }
+}
+
+#[test]
+fn r1_r2_index_soundness_and_incremental_finish_tool_call() {
+    fn with_proj(
+        h: &AgentHandle,
+        sid: &str,
+        f: impl FnOnce(&mut ChatProjection),
+    ) {
+        f(&mut lock(&h.inner.state.live).get_mut(sid).unwrap().projection);
+    }
+    let (handle, root) =
+        seed_router_handle("r1r2", "r-r1", 5, false, None, None);
+    let _ = handle.chat_history_window(&req(
+        "r-r1",
+        ChatHistoryDirection::Latest,
+        5,
+    ));
+
+    // (a) In-place `bind_committed_assistant_message_ids` + append in same gap.
+    with_proj(&handle, "r-r1", |proj| {
+        proj.push_user_with_submission("new q", Some("u-bound".into()), None);
+        proj.apply_text("committed reply");
+        proj.flush();
+    });
+    let _ = handle.chat_history_window(&req(
+        "r-r1",
+        ChatHistoryDirection::Latest,
+        5,
+    ));
+    let commit_msgs = vec![
+        Message {
+            id: "u-bound".into(),
+            role: Role::User,
+            content: vec![ContentBlock::text("new q")],
+            source: MessageSource::User,
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        },
+        Message {
+            id: "a-bound".into(),
+            role: Role::Assistant,
+            content: vec![ContentBlock::text("committed reply")],
+            source: MessageSource::Model {
+                provider: "mock".into(),
+                model: "mock".into(),
+            },
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        },
+    ];
+    with_proj(&handle, "r-r1", |proj| {
+        proj.bind_committed_assistant_message_ids(&commit_msgs);
+        // Push 3 extra lines so the mutated row is older than the 2-line tail fp.
+        proj.push_user_with_submission("later q", Some("u-later".into()), None);
+        proj.push_tool_call("read_file", "x.md", "c-x");
+        proj.finish_tool_call("c-x", "ok", false);
+    });
+    let found = handle.chat_history_window(&req(
+        "r-r1",
+        ChatHistoryDirection::Around(ChatHistoryAnchor::Message {
+            kind: Some(ChatHistoryRowKind::Assistant),
+            id: "a-bound".into(),
+        }),
+        2,
+    ));
+    assert_eq!(found.outcome, ChatHistoryWindowOutcome::Loaded);
+    assert!(found.stats.index_rebuilt);
+
+    // (b) In-place `push_file_change` fold + append bumps summary_revision.
+    let w_before_fc = {
+        let mut live = lock(&handle.inner.state.live);
+        let proj = &mut live.get_mut("r-r1").unwrap().projection;
+        proj.push_file_change("out/a.md", FileChangeKind::Add, 2, 0, false);
+        drop(live);
+        handle.chat_history_window(&req(
+            "r-r1",
+            ChatHistoryDirection::Latest,
+            5,
+        ))
+    };
+    let prev_sum_rev = w_before_fc.summary.as_ref().unwrap().revision;
+    with_proj(&handle, "r-r1", |proj| {
+        proj.push_file_change("out/a.md", FileChangeKind::Update, 5, 1, false);
+        // Push 3 non-summary rows so only the in-place fold can bump summary_revision.
+        proj.apply_text("done");
+        proj.flush();
+        proj.apply_text("more");
+        proj.flush();
+        proj.apply_text("tail");
+        proj.flush();
+    });
+    let mut r_fc = req("r-r1", ChatHistoryDirection::Latest, 5);
+    r_fc.known_summary_revision = Some(prev_sum_rev);
+    let w_after_fc = handle.chat_history_window(&r_fc);
+    assert!(w_after_fc.summary.is_some());
+
+    // (c) Same-slot verification replacement refreshes `report_last_line`.
+    with_proj(&handle, "r-r1", |proj| {
+        proj.lines.push(make_verif("rep-old", "out/v.md", false));
+    });
+    let _ = handle.chat_history_window(&req(
+        "r-r1",
+        ChatHistoryDirection::Latest,
+        5,
+    ));
+    with_proj(&handle, "r-r1", |proj| {
+        *proj.lines.last_mut().unwrap() =
+            make_verif("rep-new", "out/v.md", true);
+    });
+    assert_eq!(
+        handle
+            .chat_history_window(&req(
+                "r-r1",
+                ChatHistoryDirection::Around(ChatHistoryAnchor::Verification {
+                    report_id: "rep-new".into(),
+                    artifact_path: String::new(),
+                }),
+                2,
+            ))
+            .outcome,
+        ChatHistoryWindowOutcome::Loaded
+    );
+    assert_eq!(
+        handle
+            .chat_history_window(&req(
+                "r-r1",
+                ChatHistoryDirection::Around(ChatHistoryAnchor::Verification {
+                    report_id: "rep-old".into(),
+                    artifact_path: String::new(),
+                }),
+                2,
+            ))
+            .outcome,
+        ChatHistoryWindowOutcome::TargetMissing
+    );
+
+    // (d) Equal-length `pop` + `mark_structural_mutation` + `push` removes old artifact.
+    with_proj(&handle, "r-r1", |proj| {
+        proj.lines.push(ChatLine::Artifact {
+            artifact_id: "art-popped".into(),
+        });
+    });
+    assert!(handle.session_contains_artifact("r-r1", "art-popped"));
+    with_proj(&handle, "r-r1", |proj| {
+        proj.lines.pop();
+        proj.mark_structural_mutation();
+        proj.lines.push(ChatLine::Status {
+            text: "chat.status_stopped".into(),
+        });
+    });
+    assert!(!handle.session_contains_artifact("r-r1", "art-popped"));
+
+    // (e) Prefix Assistant + first User appended in one batch counts prefix reply.
+    {
+        let mut live = lock(&handle.inner.state.live);
+        live.get_mut("r-r1").unwrap().projection = ChatProjection::new();
+    }
+    let _ = handle.chat_history_window(&req(
+        "r-r1",
+        ChatHistoryDirection::Latest,
+        5,
+    ));
+    with_proj(&handle, "r-r1", |proj| {
+        proj.apply_text("prefix greeting");
+        proj.flush();
+        proj.push_user_with_submission("first", Some("u-0".into()), None);
+    });
+    let w_prefix = handle.chat_history_window(&req(
+        "r-r1",
+        ChatHistoryDirection::Latest,
+        5,
+    ));
+    assert_eq!(w_prefix.global_reply_count, 1);
+
+    // R2: `finish_tool_call` on a 500-turn session must stay incremental (`!index_rebuilt`).
+    let (big, big_root) =
+        seed_router_handle("r2big", "r-big", 500, false, None, None);
+    let _ = big.chat_history_window(&req(
+        "r-big",
+        ChatHistoryDirection::Latest,
+        20,
+    ));
+    {
+        let mut live = lock(&big.inner.state.live);
+        live.get_mut("r-big").unwrap().projection.push_tool_call(
+            "read_file",
+            "doc.md",
+            "c-live",
+        );
+    }
+    let w_start = big.chat_history_window(&req(
+        "r-big",
+        ChatHistoryDirection::Latest,
+        20,
+    ));
+    assert!(!w_start.stats.index_rebuilt);
+    assert_eq!(w_start.global_running_tools, 1);
+    {
+        let mut live = lock(&big.inner.state.live);
+        live.get_mut("r-big")
+            .unwrap()
+            .projection
+            .finish_tool_call("c-live", "done", false);
+    }
+    let w_end = big.chat_history_window(&req(
+        "r-big",
+        ChatHistoryDirection::Latest,
+        20,
+    ));
+    assert!(
+        !w_end.stats.index_rebuilt,
+        "finish_tool_call triggered full O(N) rebuild"
+    );
+    assert_eq!(w_end.global_running_tools, 0);
+
+    drop(big);
+    drop(handle);
+    let _ = std::fs::remove_dir_all(big_root);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn r3_r8_r9_r10_path_lookup_qsum_window_bounds_and_cache() {
+    let (handle, root) =
+        seed_router_handle("r38910", "r-x", 35, false, None, None);
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+
+    // Inject base verifications at turns 2, 10, 30 and dispatches at turns 20 & 30.
+    let mut rebuilt = Vec::new();
+    for t in 0..35_usize {
+        rebuilt.extend(make_turn_lines(t, false, false, None));
+        if t == 2 {
+            rebuilt.push(make_verif("rep-1", "out/spec.md", true));
+            rebuilt.push(make_verif("rep-dup", "out/dup.md", true));
+        } else if t == 10 {
+            rebuilt.push(make_verif("rep-2", "out/spec.md", true));
+        } else if t == 20 {
+            rebuilt.push(ChatLine::ToolCall {
+                name: "dispatch_work".into(),
+                target: "w-20".into(),
+                call_id: "dc-20".into(),
+                running: false,
+            });
+            rebuilt.push(ChatLine::ToolResult {
+                text: json!({"work_id":"w-20","receipt_id":"rc-20"})
+                    .to_string(),
+                is_error: false,
+            });
+        } else if t == 30 {
+            rebuilt.push(make_verif("rep-dup", "out/dup.md", true));
+            rebuilt.push(ChatLine::ToolCall {
+                name: "dispatch_work".into(),
+                target: "w-30".into(),
+                call_id: "dc-30".into(),
+                running: false,
+            });
+            rebuilt.push(ChatLine::ToolResult {
+                text: json!({"work_id":"w-30","receipt_id":"rc-30"})
+                    .to_string(),
+                is_error: false,
+            });
+        }
+    }
+    lock(&handle.inner.state.live)
+        .get_mut("r-x")
+        .unwrap()
+        .projection = ChatProjection::from_lines(rebuilt);
+
+    let mut rec = engine.session("r-x").unwrap();
+    rec.question_results.push(QuestionResultRecord {
+        result_key: "k1".into(),
+        origin_message_id: Some("u-000004".into()),
+        worker_id: "w-4".into(),
+        body: "part 1".into(),
+        delivered_to_chat: true,
+        artifact_ids: vec!["art-uncommitted".into()],
+        ..QuestionResultRecord::default()
+    });
+    engine.insert_session(rec).unwrap();
+
+    for wid in ["w-20", "w-30", "w-unanchored"] {
+        engine
+            .insert_session(SessionRecord {
+                id: wid.into(),
+                role: SessionRole::Worker,
+                root_session_id: Some("r-x".into()),
+                active_task_version: Some(1),
+                ..SessionRecord::default()
+            })
+            .unwrap();
+    }
+    let mut r20 = BTreeMap::new();
+    r20.insert(artifact_receipt_key("art-child-20"), "rc-20".into());
+    lock(&handle.inner.state.live).insert(
+        "w-20".into(),
+        make_worker_live(
+            "r-x",
+            vec![
+                make_verif("rep-1", "out/spec.md", false),
+                ChatLine::Artifact {
+                    artifact_id: "art-child-20".into(),
+                },
+            ],
+            r20,
+        ),
+    );
+    lock(&handle.inner.state.live).insert(
+        "w-30".into(),
+        make_worker_live(
+            "r-x",
+            vec![make_verif("rep-dup", "out/dup.md", false)],
+            BTreeMap::new(),
+        ),
+    );
+    lock(&handle.inner.state.live).insert(
+        "w-unanchored".into(),
+        make_worker_live(
+            "r-x",
+            vec![ChatLine::Artifact {
+                artifact_id: "art-orphan".into(),
+            }],
+            BTreeMap::new(),
+        ),
+    );
+
+    // R3: empty `report_id` resolves base verification with non-empty `report_id` by path.
+    let by_path = handle.chat_history_window(&req(
+        "r-x",
+        ChatHistoryDirection::Around(ChatHistoryAnchor::Verification {
+            report_id: String::new(),
+            artifact_path: "out/spec.md".into(),
+        }),
+        4,
+    ));
+    assert_eq!(by_path.outcome, ChatHistoryWindowOutcome::Loaded);
+    assert!(by_path.first_turn_index <= 10 && 10 < by_path.end_turn_index);
+
+    // R8: `Message { kind: Some(Artifact) }` finds child artifact; `qsum:` finds grouped QR.
+    let by_child_art = handle.chat_history_window(&req(
+        "r-x",
+        ChatHistoryDirection::Around(ChatHistoryAnchor::Message {
+            kind: Some(ChatHistoryRowKind::Artifact),
+            id: "art-child-20".into(),
+        }),
+        4,
+    ));
+    assert_eq!(by_child_art.outcome, ChatHistoryWindowOutcome::Loaded);
+    assert!(
+        by_child_art.first_turn_index <= 20 && 20 < by_child_art.end_turn_index
+    );
+    let by_qsum = handle.chat_history_window(&req(
+        "r-x",
+        ChatHistoryDirection::Around(ChatHistoryAnchor::Message {
+            kind: Some(ChatHistoryRowKind::Assistant),
+            id: "qsum:k1+k2:v2".into(),
+        }),
+        4,
+    ));
+    assert_eq!(by_qsum.outcome, ChatHistoryWindowOutcome::Loaded);
+    assert!(by_qsum.first_turn_index <= 4 && 4 < by_qsum.end_turn_index);
+
+    // R9a: window `0..15` must NOT let turn-30 child `rep-dup` overwrite turn-2 `rep-dup`.
+    let early = handle.chat_history_window(&req(
+        "r-x",
+        ChatHistoryDirection::Range {
+            first_turn: 0,
+            end_turn: 15,
+        },
+        15,
+    ));
+    let dup_ok = early.history.rows.iter().find_map(|l| match l {
+        ChatLine::Verification { report_id, ok, .. }
+            if report_id == "rep-dup" =>
+        {
+            Some(*ok)
+        }
+        _ => None,
+    });
+    assert_eq!(
+        dup_ok,
+        Some(true),
+        "off-window rep-dup overwrote turn-2 row"
+    );
+
+    // R9b: summary keeps overwritten `rep-1` before turn-10 `rep-2`.
+    let sum_lines = &early.summary.as_ref().unwrap().lines;
+    let last_rep1 = sum_lines.iter().rposition(|l| {
+        matches!(l, ChatLine::Verification { report_id, .. } if report_id == "rep-1")
+    });
+    let last_rep2 = sum_lines.iter().rposition(|l| {
+        matches!(l, ChatLine::Verification { report_id, .. } if report_id == "rep-2")
+    });
+    assert!(
+        last_rep1 < last_rep2,
+        "overwritten rep-1 ({last_rep1:?}) moved after rep-2 ({last_rep2:?})"
+    );
+
+    // R9c: `session_contains_artifact` rejects uncommitted QR and unanchored child artifacts.
+    assert!(handle.session_contains_artifact("r-x", "art-child-20"));
+    assert!(!handle.session_contains_artifact("r-x", "art-uncommitted"));
+    assert!(!handle.session_contains_artifact("r-x", "art-orphan"));
+
+    // R10: `root_session_id` returns router without cloning; steady-state caches meta & child_works.
+    assert_eq!(handle.root_session_id("w-20"), "r-x");
+    let mut steady_req = req("r-x", ChatHistoryDirection::Latest, 10);
+    let w1 = handle.chat_history_window(&steady_req);
+    steady_req.known_revision = Some(w1.revision);
+    steady_req.known_summary_revision = w1.summary.as_ref().map(|s| s.revision);
+    let w2 = handle.chat_history_window(&steady_req);
+    assert_eq!(w2.outcome, ChatHistoryWindowOutcome::Unchanged);
+    assert_eq!(w2.stats.full_session_clones, 0);
+    let (has_meta, has_cw) = lock(&handle.inner.state.window_cache)
+        .entries
+        .get("r-x")
+        .map(|entry| {
+            (entry.router_meta.is_some(), entry.child_works_fp.is_some())
+        })
+        .expect("cached entry");
+    assert!(has_meta && has_cw);
+
+    drop(handle);
+    let _ = std::fs::remove_dir_all(root);
+}

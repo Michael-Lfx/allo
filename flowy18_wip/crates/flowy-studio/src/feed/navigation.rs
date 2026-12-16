@@ -56,29 +56,59 @@ impl ChatFeed {
         artifact_path: &str,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        let row = if report_id.is_empty() {
+        self.focus_verification_row_inner(report_id, artifact_path, true, cx)
+    }
+
+    pub(crate) fn focus_loaded_verification_row(
+        &mut self,
+        report_id: &str,
+        artifact_path: &str,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        self.focus_verification_row_inner(report_id, artifact_path, false, cx)
+    }
+
+    fn focus_verification_row_inner(
+        &mut self,
+        report_id: &str,
+        artifact_path: &str,
+        allow_remote: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let trimmed_id = report_id.trim();
+        let trimmed_path = artifact_path.trim();
+        let row = if trimmed_id.is_empty() {
             None
         } else {
             self.lines.iter().rposition(|line| {
-                matches!(line, ChatLine::Verification { report_id: id, .. } if id == report_id)
+                matches!(line, ChatLine::Verification { report_id: id, .. } if id.trim() == trimmed_id)
             })
         }
         .or_else(|| {
-            let target = crate::ports::canonical_path_key(artifact_path);
+            if trimmed_path.is_empty() {
+                return None;
+            }
+            let target = crate::ports::canonical_path_key(trimmed_path);
+            if target.is_empty() {
+                return None;
+            }
             self.lines.iter().rposition(|line| {
                 matches!(
                     line,
                     ChatLine::Verification { artifact_path: p, .. }
-                        if crate::ports::canonical_path_key(p) == target
+                        if !p.trim().is_empty()
+                            && crate::ports::canonical_path_key(p) == target
                 )
             })
         });
         let Some(row) = row else {
-            if self.is_windowed() {
+            if allow_remote && self.is_windowed() {
                 cx.emit(super::HistoryPageRequest::LocateVerification {
-                    report_id: report_id.to_owned(),
-                    artifact_path: artifact_path.to_owned(),
+                    report_id: trimmed_id.to_owned(),
+                    artifact_path: trimmed_path.to_owned(),
                 });
+            } else if !allow_remote {
+                cx.emit(super::FeedNotice("notice.quote_target_missing"));
             }
             return false;
         };

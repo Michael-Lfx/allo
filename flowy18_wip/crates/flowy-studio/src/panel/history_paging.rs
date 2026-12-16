@@ -29,7 +29,9 @@ pub type HistoryPageObserver = std::sync::Arc<
 >;
 
 /// Narrow host contract implemented by the panel in `panel/mod.rs` so this
-/// pagination helper never couples directly to the panel struct.
+/// pagination helper never couples directly to the panel struct (required by
+/// `check-ui-contracts.mjs`, which forbids referencing `StudioPanel` outside
+/// core panel modules).
 pub(super) trait HistoryPagingHost: Sized + 'static {
     fn agent(&self) -> &AgentHandle;
     fn feed(&self) -> &Entity<ChatFeed>;
@@ -131,7 +133,11 @@ pub(super) fn fetch_active_history_window<P: HistoryPagingHost>(
         ChatHistoryWindowOutcome::TargetMissing
             | ChatHistoryWindowOutcome::AnchorMissing
     ) {
-        // Saved anchor was deleted since last visit; fall back cleanly to Latest.
+        // Saved anchor was deleted since last visit; clear the stale anchor so
+        // later visits do not loop, then fall back cleanly to Latest.
+        host.feed().clone().update(cx, |feed, _| {
+            feed.clear_saved_anchor(sid);
+        });
         let fallback = ChatHistoryWindowRequest {
             direction: ChatHistoryDirection::Latest,
             known_revision: None,
@@ -246,6 +252,9 @@ pub(super) fn handle_history_page_request<P: HistoryPagingHost>(
     cx: &mut Context<'_, P>,
 ) {
     let Some(sid) = host.agent().active_session_id() else {
+        host.feed().clone().update(cx, |feed, cx| {
+            feed.set_window_load_status((false, false), (false, false), cx);
+        });
         return;
     };
     let _ = host.history_window_mut().ensure_session(Some(&sid));
@@ -447,6 +456,11 @@ fn finish_history_page<P: HistoryPagingHost>(
                         } else {
                             hw.has_newer = false;
                         }
+                        let (has_older, has_newer) =
+                            (hw.has_older, hw.has_newer);
+                        host.feed().clone().update(cx, |feed, cx| {
+                            feed.set_window_edges(has_older, has_newer, cx);
+                        });
                         sync_feed_window_load_status(host, cx);
                         return;
                     }
@@ -460,7 +474,13 @@ fn finish_history_page<P: HistoryPagingHost>(
                         } else {
                             (page.first_turn_index, page.end_turn_index)
                         };
-                    let anchor_turn = host.feed().read(cx).active_anchor_turn();
+                    let anchor_turn =
+                        host.feed().read(cx).active_anchor_turn().or_else(
+                            || {
+                                (kind == HistoryPageKind::Newer)
+                                    .then(|| merged_end.saturating_sub(1))
+                            },
+                        );
                     let (lo, hi) = hw.clamp_merged_range(
                         merged_first,
                         merged_end,
@@ -552,8 +572,11 @@ fn apply_jump_completion<P: HistoryPagingHost>(
             artifact_path,
         }) => {
             feed.clone().update(cx, |feed, cx| {
-                let _ =
-                    feed.focus_verification_row(&report_id, &artifact_path, cx);
+                let _ = feed.focus_loaded_verification_row(
+                    &report_id,
+                    &artifact_path,
+                    cx,
+                );
             });
         }
         Some(PendingJumpCompletion::ReturnQuote { anchor }) => {

@@ -487,6 +487,7 @@ impl AgentHandle {
                 session.status = if other_delivery_pending {
                     TurnStatus::DeliveryFailed
                 } else {
+                    let before = session.projection.lines.len();
                     session.projection.lines.retain(|line| {
                         !matches!(
                             line,
@@ -494,6 +495,9 @@ impl AgentHandle {
                                 if text == "chat.status_delivery_failed"
                         )
                     });
+                    if session.projection.lines.len() != before {
+                        session.projection.mark_structural_mutation();
+                    }
                     TurnStatus::Completed
                 };
                 session.turn_started_at = None;
@@ -938,6 +942,7 @@ fn finish_override_live_update(
             })
             .flatten();
         let mut path_receipt = None;
+        let mut mutated = false;
         for line in &mut live.projection.lines {
             if let ChatLine::Verification {
                 report_id: existing_id,
@@ -950,6 +955,7 @@ fn finish_override_live_update(
                         == target_key)
             {
                 *override_used = true;
+                mutated = true;
                 if path_receipt.is_none() {
                     path_receipt = live
                         .card_receipts
@@ -960,6 +966,9 @@ fn finish_override_live_update(
                         .cloned();
                 }
             }
+        }
+        if mutated {
+            live.projection.mark_structural_mutation();
         }
         if let Some(rid) = exact_receipt
             .or(path_receipt)
