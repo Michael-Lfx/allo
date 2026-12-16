@@ -150,7 +150,7 @@ fn record_human_turn(
         let goal_line = sanitized_checkpoint_line(trimmed, MAX_GOAL_CHARS);
         ev.goal = Some(format!("[turn #{turn_num}] {goal_line}"));
         if is_cons && (!has_trial || is_corr) {
-            push_unique_indexed(
+            push_turn_entry(
                 &mut ev.constraints,
                 turn_num,
                 sanitized_checkpoint_line(trimmed, MAX_CONSTRAINT_CHARS),
@@ -173,20 +173,20 @@ fn record_human_turn(
     }
 
     if is_cons {
-        push_unique_indexed(
+        push_turn_entry(
             &mut ev.constraints,
             turn_num,
             sanitized_checkpoint_line(trimmed, MAX_CONSTRAINT_CHARS),
         );
     }
     if is_corr {
-        push_unique_indexed(
+        push_turn_entry(
             &mut ev.corrections,
             turn_num,
             sanitized_checkpoint_line(trimmed, MAX_CORRECTION_CHARS),
         );
     } else if !is_cons {
-        push_unique_indexed(
+        push_turn_entry(
             &mut ev.fallback_recent,
             turn_num,
             sanitized_checkpoint_line(trimmed, MAX_CORRECTION_CHARS),
@@ -626,12 +626,16 @@ fn single_line_preview(text: &str, max_chars: usize) -> String {
     log_preview(&collapsed, max_chars)
 }
 
-fn push_unique_indexed(
+fn push_turn_entry(
     list: &mut Vec<(usize, String)>,
     turn_num: usize,
     item: String,
 ) {
-    if !item.is_empty() && !list.iter().any(|(_, existing)| existing == &item) {
+    if !item.is_empty()
+        && !list
+            .iter()
+            .any(|(turn, existing)| *turn == turn_num && existing == &item)
+    {
         list.push((turn_num, item));
     }
 }
@@ -663,5 +667,28 @@ fn write_set_list(out: &mut String, items: &BTreeSet<String>) {
     }
     for item in items {
         let _ = write!(out, "\n- {item}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::push_turn_entry;
+
+    #[test]
+    fn push_turn_entry_retains_cross_turn_repeats_and_dedups_same_turn() {
+        let mut entries = Vec::new();
+        push_turn_entry(&mut entries, 11, String::new());
+        push_turn_entry(&mut entries, 11, "32 万含税".to_owned());
+        push_turn_entry(&mut entries, 11, "32 万含税".to_owned());
+        push_turn_entry(&mut entries, 12, "33 万含税".to_owned());
+        push_turn_entry(&mut entries, 13, "32 万含税".to_owned());
+        assert_eq!(
+            entries,
+            vec![
+                (11, "32 万含税".to_owned()),
+                (12, "33 万含税".to_owned()),
+                (13, "32 万含税".to_owned()),
+            ]
+        );
     }
 }

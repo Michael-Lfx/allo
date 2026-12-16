@@ -829,6 +829,372 @@ async fn dm02_multi_cycle_preserves_goal_formula_constraint_and_chronological_co
 }
 
 #[tokio::test]
+async fn dm02_reverted_identical_correction_survives_across_two_compaction_cycles()
+ {
+    let filler = "x".repeat(2_000);
+    let mut history = vec![
+        host_user(
+            "u-1",
+            "请整理青禾一期报价表，务必保留所有公式不要改成静态数值。",
+        ),
+        host_assistant(
+            "a-1",
+            "收到，我先了解一下报价要求。ASSISTANT_PROSE_NOISE_1",
+        ),
+        host_user(
+            "u-2",
+            "先按 35 万试算一个草稿版本看看，仅作试算不代表最终确认。",
+        ),
+        host_assistant(
+            "a-2",
+            "好的，正式报价已定稿为 35 万。ASSISTANT_PROSE_FAKE_OFFICIAL_35W",
+        ),
+    ];
+
+    // Turns 3..=10: filler before price confirmations.
+    for i in 1..=8 {
+        history.push(host_user(
+            &format!("u-filler-a-{i}"),
+            &format!("讨论第{i}轮背景补充：{filler}"),
+        ));
+        history.push(host_assistant(
+            &format!("a-filler-a-{i}"),
+            &format!("回复第{i}轮：{filler}"),
+        ));
+    }
+
+    // Exact A -> B -> A counterexample:
+    // Turn 11 confirms 32万 -> Turn 12 updates to 33万 (32万 void) ->
+    // Turn 13 sends the EXACT same text as Turn 11 to revert back to 32万.
+    history.push(host_user("u-confirm-32", "客户确认报价改为 32 万含税。"));
+    history.push(host_assistant("a-confirm-32", "已记录 32 万。"));
+    history.push(host_user(
+        "u-update-33",
+        "最新更正：最终更新为 33 万含税，32 万作废，不含运输。",
+    ));
+    history.push(host_assistant("a-update-33", "已更新为 33 万。"));
+    history.push(host_user("u-revert-32", "客户确认报价改为 32 万含税。"));
+    history.push(host_assistant("a-revert-32", "已恢复为 32 万。"));
+
+    // Cycle 1 ordinary formatting chatter turns after Turn 13.
+    for i in 1..=6 {
+        history.push(host_user(
+            &format!("u-filler-b-{i}"),
+            &format!("后续排版讨论 {i}：{filler}"),
+        ));
+        history.push(host_assistant(
+            &format!("a-filler-b-{i}"),
+            &format!("排版回复 {i}：{filler}"),
+        ));
+    }
+
+    let assert_reverted_dm02 = |cp: &str, cycle: &str| {
+        assert!(
+            !cp.contains("ASSISTANT_PROSE_FAKE_OFFICIAL_35W")
+                && !cp.contains("35 万"),
+            "{cycle}: assistant prose and 35 万 trial must stay excluded:\n{cp}"
+        );
+        assert!(
+            cp.contains("青禾一期报价表") && cp.contains("保留所有公式"),
+            "{cycle}: task goal and formula constraint must survive:\n{cp}"
+        );
+        let sec3 = extract_section(
+            cp,
+            "### 3. Recent Human Corrections & Directives (Chronological)",
+            "### 4. Historical File Tool Log",
+        );
+        let line_11 = sec3
+            .lines()
+            .find(|line| line.contains("[turn #11]"))
+            .unwrap_or_else(|| {
+                panic!("{cycle}: missing [turn #11] initial 32 万 in Sec 3:\n{sec3}")
+            });
+        let line_12 = sec3
+            .lines()
+            .find(|line| line.contains("[turn #12]"))
+            .unwrap_or_else(|| {
+                panic!("{cycle}: missing [turn #12] 33 万 correction in Sec 3:\n{sec3}")
+            });
+        let line_13 = sec3
+            .lines()
+            .find(|line| line.contains("[turn #13]"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{cycle}: missing [turn #13] reverted identical 32 万 in Sec 3:\n{sec3}"
+                )
+            });
+        assert!(
+            line_11.contains("客户确认报价改为 32 万含税。"),
+            "{cycle}: [turn #11] must retain 32 万 text:\n{sec3}"
+        );
+        assert!(
+            line_12.contains("33 万") && line_12.contains("不含运输"),
+            "{cycle}: [turn #12] must retain 33 万 correction:\n{sec3}"
+        );
+        assert!(
+            line_13.contains("客户确认报价改为 32 万含税。"),
+            "{cycle}: [turn #13] must retain reverted 32 万 text:\n{sec3}"
+        );
+        let pos_11 = sec3.find("[turn #11]").unwrap();
+        let pos_12 = sec3.find("[turn #12]").unwrap();
+        let pos_13 = sec3.find("[turn #13]").unwrap();
+        assert!(
+            pos_11 < pos_12 && pos_12 < pos_13,
+            "{cycle}: chronological order must keep turn #11 (32万) < turn #12 (33万) < turn #13 (reverted 32万):\n{sec3}"
+        );
+        let pos_33 = sec3.find("33 万").unwrap();
+        let pos_latest_32 = sec3.rfind("32 万").unwrap();
+        assert!(
+            pos_latest_32 > pos_33,
+            "{cycle}: latest 32 万 reversion must appear AFTER 33 万:\n{sec3}"
+        );
+    };
+
+    // Cycle 1 compaction.
+    let captured1 = Arc::new(Mutex::new(Vec::new()));
+    let calls1 = Arc::new(AtomicUsize::new(0));
+    let (emitter1, _) = CollectorEmitter::new();
+    let res1 = run_turn(
+        TurnRequest {
+            system: "Static L0".into(),
+            history: history.clone(),
+            prompt: "继续核对报价明细。".into(),
+            route: route_with_window(12_000, 512),
+            signal: CancelToken::new(),
+            ..TurnRequest::default()
+        },
+        capturing_ok_stream(Arc::clone(&captured1), Arc::clone(&calls1)),
+        Arc::new(emitter1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res1.outcome, LoopOutcome::Completed);
+    let cp1 = first_checkpoint_text(&captured1.lock().unwrap());
+    assert_reverted_dm02(&cp1, "cycle-1");
+
+    // Cycle 2 compaction: add 8 more filler turns and compact again from full raw history.
+    for i in 1..=8 {
+        history.push(host_user(
+            &format!("u-filler-c-{i}"),
+            &format!("二轮格式讨论 {i}：{filler}"),
+        ));
+        history.push(host_assistant(
+            &format!("a-filler-c-{i}"),
+            &format!("二轮回复 {i}：{filler}"),
+        ));
+    }
+    let captured2 = Arc::new(Mutex::new(Vec::new()));
+    let calls2 = Arc::new(AtomicUsize::new(0));
+    let (emitter2, _) = CollectorEmitter::new();
+    let res2 = run_turn(
+        TurnRequest {
+            system: "Static L0".into(),
+            history,
+            prompt: "输出最终摘要。".into(),
+            route: route_with_window(12_000, 512),
+            signal: CancelToken::new(),
+            ..TurnRequest::default()
+        },
+        capturing_ok_stream(Arc::clone(&captured2), Arc::clone(&calls2)),
+        Arc::new(emitter2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res2.outcome, LoopOutcome::Completed);
+    let cp2 = first_checkpoint_text(&captured2.lock().unwrap());
+    assert_reverted_dm02(&cp2, "cycle-2");
+}
+
+#[tokio::test]
+async fn dm02_same_prefix_long_directives_never_collide_across_two_compaction_cycles()
+ {
+    let filler = "x".repeat(2_000);
+    // Neutral shared prefix strictly longer than MAX_CONSTRAINT_CHARS / MAX_CORRECTION_CHARS (180),
+    // so two turns sharing this prefix produce identical truncated display previews.
+    let shared_prefix = format!(
+        "关于青禾一期报价表与项目交付范围的背景材料，{}",
+        "甲".repeat(190)
+    );
+    let mut history = vec![
+        host_user(
+            "u-1",
+            "请整理青禾一期报价表，务必保留所有公式不要改成静态数值。",
+        ),
+        host_assistant("a-1", "收到。"),
+        // Turns 2 & 3: distinct long constraints sharing the same >180-char prefix.
+        host_user(
+            "u-cons-long-a",
+            &format!("{shared_prefix}，必须保留明细页签A。"),
+        ),
+        host_assistant("a-cons-long-a", "已记下约束A。"),
+        host_user(
+            "u-cons-long-b",
+            &format!("{shared_prefix}，严禁改动合计行B。"),
+        ),
+        host_assistant("a-cons-long-b", "已记下约束B。"),
+    ];
+
+    // Turns 4..=10: background filler turns.
+    for i in 1..=7 {
+        history.push(host_user(
+            &format!("u-fill-a-{i}"),
+            &format!("背景补充第{i}轮：{filler}"),
+        ));
+        history.push(host_assistant(
+            &format!("a-fill-a-{i}"),
+            &format!("背景回复第{i}轮：{filler}"),
+        ));
+    }
+
+    // Turns 11 & 12: distinct long corrections sharing the same >180-char prefix.
+    history.push(host_user(
+        "u-corr-long-a",
+        &format!("{shared_prefix}，客户确认报价改为 32 万含税。"),
+    ));
+    history.push(host_assistant("a-corr-long-a", "已确认32万。"));
+    history.push(host_user(
+        "u-corr-long-b",
+        &format!("{shared_prefix}，最新更正报价改为 33 万含税且不含运输。"),
+    ));
+    history.push(host_assistant("a-corr-long-b", "已更正33万。"));
+
+    // Turns 13..=18: long plain fallback turns also sharing the exact same >180-char prefix.
+    for i in 1..=6 {
+        history.push(host_user(
+            &format!("u-fill-b-{i}"),
+            &format!("{shared_prefix}，后续排版分段第{i}批：{filler}"),
+        ));
+        history.push(host_assistant(
+            &format!("a-fill-b-{i}"),
+            &format!("排版回复第{i}批：{filler}"),
+        ));
+    }
+
+    let parse_sec3_turns = |sec3: &str| -> Vec<usize> {
+        sec3.lines()
+            .filter_map(|line| {
+                let rest = line.split("[turn #").nth(1)?;
+                let num = rest.split(']').next()?;
+                num.parse::<usize>().ok()
+            })
+            .collect()
+    };
+
+    let assert_long_directives = |cp: &str, cycle: &str| -> Vec<usize> {
+        let sec2 = extract_section(
+            cp,
+            "### 2. Unoverridden Human Constraints",
+            "### 3. Recent Human Corrections & Directives (Chronological)",
+        );
+        let pos_c2 = sec2.find("[turn #2]").unwrap_or_else(|| {
+            panic!(
+                "{cycle}: missing [turn #2] long constraint in Sec 2:\n{sec2}"
+            )
+        });
+        let pos_c3 = sec2.find("[turn #3]").unwrap_or_else(|| {
+            panic!(
+                "{cycle}: missing [turn #3] same-prefix long constraint in Sec 2:\n{sec2}"
+            )
+        });
+        assert!(
+            pos_c2 < pos_c3,
+            "{cycle}: Sec 2 must preserve both same-prefix constraints in order:\n{sec2}"
+        );
+
+        let sec3 = extract_section(
+            cp,
+            "### 3. Recent Human Corrections & Directives (Chronological)",
+            "### 4. Historical File Tool Log",
+        );
+        let pos_11 = sec3.find("[turn #11]").unwrap_or_else(|| {
+            panic!(
+                "{cycle}: missing [turn #11] long correction in Sec 3:\n{sec3}"
+            )
+        });
+        let pos_12 = sec3.find("[turn #12]").unwrap_or_else(|| {
+            panic!(
+                "{cycle}: missing [turn #12] same-prefix long correction in Sec 3:\n{sec3}"
+            )
+        });
+        assert!(
+            pos_11 < pos_12,
+            "{cycle}: Sec 3 must preserve both same-prefix corrections in order:\n{sec3}"
+        );
+        let turns = parse_sec3_turns(sec3);
+        let newer_fallback_turns: Vec<usize> =
+            turns.into_iter().filter(|&turn| turn > 12).collect();
+        assert_eq!(
+            newer_fallback_turns.len(),
+            2,
+            "{cycle}: expected 2 newest same-prefix fallback turns after turn #12, got {newer_fallback_turns:?}:\n{sec3}"
+        );
+        assert!(
+            newer_fallback_turns[0] < newer_fallback_turns[1],
+            "{cycle}: newer fallback turns must be strictly chronological:\n{sec3}"
+        );
+        newer_fallback_turns
+    };
+
+    // Cycle 1 compaction.
+    let captured1 = Arc::new(Mutex::new(Vec::new()));
+    let calls1 = Arc::new(AtomicUsize::new(0));
+    let (emitter1, _) = CollectorEmitter::new();
+    let res1 = run_turn(
+        TurnRequest {
+            system: "Static L0".into(),
+            history: history.clone(),
+            prompt: "继续核对第一轮。".into(),
+            route: route_with_window(12_000, 512),
+            signal: CancelToken::new(),
+            ..TurnRequest::default()
+        },
+        capturing_ok_stream(Arc::clone(&captured1), Arc::clone(&calls1)),
+        Arc::new(emitter1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res1.outcome, LoopOutcome::Completed);
+    let cp1 = first_checkpoint_text(&captured1.lock().unwrap());
+    let cycle1_fallback = assert_long_directives(&cp1, "cycle-1");
+
+    // Cycle 2 compaction: add 8 more same-prefix fallback turns and compact again.
+    for i in 1..=8 {
+        history.push(host_user(
+            &format!("u-fill-c-{i}"),
+            &format!("{shared_prefix}，二轮排版分段第{i}批：{filler}"),
+        ));
+        history.push(host_assistant(
+            &format!("a-fill-c-{i}"),
+            &format!("二轮排版回复第{i}批：{filler}"),
+        ));
+    }
+    let captured2 = Arc::new(Mutex::new(Vec::new()));
+    let calls2 = Arc::new(AtomicUsize::new(0));
+    let (emitter2, _) = CollectorEmitter::new();
+    let res2 = run_turn(
+        TurnRequest {
+            system: "Static L0".into(),
+            history,
+            prompt: "输出最终核对摘要。".into(),
+            route: route_with_window(12_000, 512),
+            signal: CancelToken::new(),
+            ..TurnRequest::default()
+        },
+        capturing_ok_stream(Arc::clone(&captured2), Arc::clone(&calls2)),
+        Arc::new(emitter2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res2.outcome, LoopOutcome::Completed);
+    let cp2 = first_checkpoint_text(&captured2.lock().unwrap());
+    let cycle2_fallback = assert_long_directives(&cp2, "cycle-2");
+    assert!(
+        cycle2_fallback[1] > cycle1_fallback[1],
+        "cycle-2 must advance newer same-prefix fallback turns beyond cycle-1 ({cycle1_fallback:?} -> {cycle2_fallback:?})"
+    );
+}
+
+#[tokio::test]
 async fn dm03_non_human_sources_and_restarted_worker_never_enter_human_directives()
  {
     let filler = "m".repeat(2_000);
