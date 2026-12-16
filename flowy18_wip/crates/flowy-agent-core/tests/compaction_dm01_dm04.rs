@@ -329,6 +329,7 @@ fn make_agent_tool(
             ToolRunContext {
                 signal: CancelToken::new(),
                 agent_id: None,
+                project_session_id: None,
                 cwd: None,
                 todos: None,
                 submission_id: None,
@@ -1419,6 +1420,8 @@ async fn dm03_non_human_sources_and_restarted_worker_never_enter_human_directive
         pre_tool_hook: None,
         pre_activated_tools: Vec::new(),
         committed_wal_seq: None,
+        ledger_seq: None,
+        project_session_id: None,
         dynamic_context_tail: None,
     };
     let engine =
