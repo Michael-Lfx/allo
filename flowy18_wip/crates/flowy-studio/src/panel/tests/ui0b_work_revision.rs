@@ -2701,3 +2701,127 @@ fn independent_r4_background_reload(cx: &mut TestAppContext) {
         "accepted text should not return as an unsent draft"
     );
 }
+
+#[gpui::test]
+fn verify_r5_staged_mix(cx: &mut TestAppContext) {
+    let root = crate::test_support::temp_test_path("r5-mixed");
+    seed_two_revisable_works(&root);
+    let store_root = root.clone();
+    let (panel, vcx) = cx.add_window_view(move |window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            crate::test_support::test_studio_config(store_root),
+            ui,
+            window,
+            cx,
+        )
+    });
+    vcx.simulate_resize(size(px(1240.), px(820.)));
+    wait_ready(&panel, vcx);
+    let (calls, senders) = install_revision_recorder(&panel, vcx);
+
+    panel.update(vcx, |panel, cx| {
+        panel.open_session("r-rev", cx);
+        assert!(panel.open_work_in_main_stage(
+            "r-rev",
+            "w-ok",
+            "可修订分析工单".into(),
+            cx,
+        ));
+    });
+    draw_settled(vcx);
+
+    type_in_prompt(&panel, vcx, "A");
+
+    let (path, byte_len) = flowy_composer::stage_composer_image_bytes(
+        &root,
+        &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0,
+            0, 1, 0, 0, 0, 1, 8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73,
+            68, 65, 84, 120, 218, 99, 100, 248, 15, 0, 1, 5, 1, 1, 39, 24, 227,
+            102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ],
+        "png",
+    )
+    .unwrap();
+    let outside = root.join("other.txt");
+    std::fs::write(&outside, "note").unwrap();
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let spec = ws.join("资料.md");
+    std::fs::write(&spec, "hello").unwrap();
+    let file = flowy_agent::AttachmentReference {
+        path: path.clone(),
+        display_name: "test.png".into(),
+        mime: "image/png".into(),
+        byte_len,
+        staged: true,
+    };
+    let key = crate::work_stage::work_draft_key("r-rev", "w-ok");
+
+    panel.update(vcx, StudioPanel::send_prompt);
+    draw_settled(vcx);
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    panel.update(vcx, |p, cx| {
+        p.apply_draft_workspace(Some(ws));
+        p.attach_staged_file(file.clone(), cx);
+        p.insert_local_file_and_focus(spec, cx);
+        p.insert_local_file_and_focus(outside, cx);
+        p.attach_staged_file(file, cx);
+        assert!(p.has_queued_attachment_inputs());
+        assert!(p.open_work_in_main_stage("r-rev", "w-ok-2", "W2".into(), cx));
+    });
+    draw_settled(vcx);
+    assert_eq!(vcx.read_entity(&panel, tray_len), 0);
+    senders
+        .lock()
+        .unwrap()
+        .remove(0)
+        .resolve(Ok(ok_dispatch("w-ok", "rcpt-x")));
+    draw_settled(vcx);
+    assert!(vcx.read_entity(&panel, |p, _| matches!(
+        p.work_stage.revisions.phase("r-rev", "w-ok"),
+        Some(crate::work_stage::WorkRevisionPhase::Accepted { .. })
+    )));
+
+    let (store, _) = flowy_composer::ComposerDraftStore::load(&root);
+    let snap = store.chat_draft_for(&key);
+    println!("disk={:?}", snap.map(|s| (&s.text, s.attachments.len())));
+
+    panel.update(vcx, |p, cx| {
+        p.open_session("r-rev", cx);
+        assert!(p.open_work_in_main_stage("r-rev", "w-ok", "W".into(), cx));
+    });
+    draw_settled(vcx);
+
+    println!(
+        "same update revisit={:?} tray={}",
+        vcx.read_entity(&panel, super::visible_prompt),
+        vcx.read_entity(&panel, tray_len)
+    );
+
+    let draft = snap.unwrap();
+    assert_eq!(draft.text, "A @资料.md ");
+    assert_eq!(draft.tokens.len(), 1);
+    assert_eq!(draft.attachments.len(), 2);
+    assert_eq!(draft.attachments.iter().filter(|a| a.staged).count(), 1);
+    assert_eq!(vcx.read_entity(&panel, tray_len), 2);
+    vcx.read_entity(&panel, |p, cx| {
+        let sub = p.compiled_draft_submission(cx);
+        assert_eq!(sub.references.len(), 1);
+        assert_eq!(sub.attachments.len(), 2);
+        assert!(
+            sub.attachments
+                .iter()
+                .any(|a| a.staged && a.byte_len == byte_len)
+        );
+    });
+    panel.update(vcx, StudioPanel::send_prompt);
+    draw_settled(vcx);
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    assert_eq!(vcx.read_entity(&panel, tray_len), 2);
+    assert!(flowy_core::fs::is_file(&path));
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
