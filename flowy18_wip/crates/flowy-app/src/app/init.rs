@@ -406,6 +406,7 @@ impl FlowyApp {
                     enum QuickSearchKey {
                         Move(isize),
                         Scope(isize),
+                        EscapeStudioLayer,
                     }
                     let action = match ks.key.as_str() {
                         "up" if !ks.modifiers.shift => QuickSearchKey::Move(-1),
@@ -417,10 +418,34 @@ impl FlowyApp {
                         } else {
                             1
                         }),
+                        "escape" if !ks.modifiers.shift => {
+                            QuickSearchKey::EscapeStudioLayer
+                        }
                         _ => return,
                     };
                     let handled = weak
                         .update(cx, |app, cx| {
+                            if matches!(
+                                action,
+                                QuickSearchKey::EscapeStudioLayer
+                            ) {
+                                if app.screen == Screen::Main
+                                    && app.section == Section::Studio
+                                    && app.active_dialog
+                                        == state::ActiveDialog::None
+                                    && app
+                                        .ui
+                                        .overlays
+                                        .read(cx)
+                                        .active_scope()
+                                        .is_none()
+                                {
+                                    return app.studio.update(cx, |panel, cx| {
+                                        panel.dismiss_top_studio_layer(cx)
+                                    });
+                                }
+                                return false;
+                            }
                             if app.active_dialog
                                 != state::ActiveDialog::QuickSearch
                             {
@@ -435,6 +460,7 @@ impl FlowyApp {
                                         delta, window, cx,
                                     );
                                 }
+                                QuickSearchKey::EscapeStudioLayer => {}
                             }
                             true
                         })
@@ -477,6 +503,7 @@ impl FlowyApp {
             personalization: personalization_entity,
             user_menu: false,
             notifications: notifications::NotificationCenter::default(),
+            updates: super::updates::UpdatesState::default(),
             prefs,
             dock_resize: None,
             i18n,

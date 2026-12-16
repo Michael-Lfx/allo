@@ -13,6 +13,7 @@ mod shell;
 mod skills;
 mod state;
 mod studio_bridge;
+mod updates;
 
 use crate::i18n::{I18n, Locale};
 use crate::prefs::Preferences;
@@ -58,6 +59,7 @@ pub enum Screen {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Studio,
+    Updates,
     Board,
     // Computer,
     // Agent,
@@ -98,6 +100,7 @@ pub struct FlowyApp {
     personalization: Entity<personalization::PersonalizationController>,
     pub user_menu: bool,
     notifications: notifications::NotificationCenter,
+    updates: updates::UpdatesState,
     pub prefs: Preferences,
     pub(crate) dock_resize: Option<flowy_ui::PanelResizeDrag>,
     pub i18n: I18n,
@@ -197,6 +200,7 @@ impl FlowyApp {
         self.set_input_text(&self.quick_search.query, "", cx);
         self.dismiss_transient_popovers(cx);
         self.clear_notifications_for_sign_out();
+        self.updates.reset();
         self.notice = None;
         self.undo_verify_task = None;
         self.memory_return_context = None;
@@ -1002,3 +1006,5 @@ mod dialogue_memory_tests;
 mod test_support;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod ui0c_nav_updates_tests;

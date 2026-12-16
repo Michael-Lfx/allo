@@ -19,7 +19,7 @@ const BELL_POPOVER_GAP: gpui::Pixels = px(22.);
 
 impl FlowyApp {
     fn main_canvas(
-        &self,
+        &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
@@ -38,7 +38,7 @@ impl FlowyApp {
                 let top_bar = self
                     .section_top_bar(
                         "more-top-bar",
-                        self.t("dock.more"),
+                        self.t("dock.memory"),
                         None,
                         cx,
                     )
@@ -187,10 +187,75 @@ impl FlowyApp {
                         ),
                 )
             }
+            Section::Updates => {
+                let on_action = Self::updates_action_handler(cx);
+                let on_board = Rc::clone(&on_action);
+                let board_btn = flowy_ui::Button::new(
+                    "updates-open-board",
+                    self.t("updates.open_board"),
+                )
+                .secondary()
+                .size(flowy_ui::ControlSize::Small)
+                .on_click(move |_, window, cx| {
+                    on_board(
+                        super::updates::UpdatesAction::OpenBoard,
+                        window,
+                        cx,
+                    );
+                })
+                .into_any_element();
+                let top_bar = self
+                    .section_top_bar(
+                        "updates-top-bar",
+                        self.t("updates.title"),
+                        Some(board_btn),
+                        cx,
+                    )
+                    .into_any_element();
+                let items = self.updates_items(cx);
+                let notice = self.notice;
+                let theme = self.theme;
+                let page = super::updates::render_updates_page(
+                    super::updates::UpdatesPageProps {
+                        top_bar,
+                        notice,
+                        items: &items,
+                        state: &mut self.updates,
+                        theme,
+                        i18n: &self.i18n,
+                        on_action,
+                    },
+                    cx,
+                );
+                if self.updates.pending_restore_focus {
+                    self.updates.pending_restore_focus = false;
+                    let target_focus = self
+                        .updates
+                        .selected_item_id
+                        .as_deref()
+                        .and_then(|id| self.updates.item_focus_handles.get(id))
+                        .or_else(|| {
+                            self.updates.item_focus_handles.values().next()
+                        });
+                    if let Some(fh) = target_focus {
+                        window.focus(fh, cx);
+                    }
+                }
+                canvas.child(page)
+            }
             Section::Studio | Section::Board => {
                 canvas.child(self.studio.clone())
             }
         };
+        if self.section != Section::Updates
+            && self.updates.return_snapshot.is_some()
+            && !self.ui.overlays.read(cx).modal_active()
+        {
+            canvas = canvas.child(super::updates::render_updates_return_bar(
+                &self.i18n,
+                Self::updates_action_handler(cx),
+            ));
+        }
         if self.dock_resize.is_some() {
             canvas = canvas.child(flowy_ui::panel_resize_capture(
                 cx.listener(|app, event, _, cx| {
