@@ -1265,3 +1265,102 @@ fn queued_followup_cancel_lossless_empty_box_pullback_and_immediate_working_refr
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn send_prompt_rejects_deleted_knowledge_and_unconfirmed_route_until_confirmed(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = submission_panel(cx, "dm05-dm08-panel-gates");
+    panel.update(cx, |panel, cx| {
+        // 1. DM-05: A draft token referencing deleted entry A MUST be rejected
+        // cleanly even when a same-name entry B still exists in the catalog.
+        let remaining_b = crate::composer::KnowledgeMentionSeed {
+            entry_id: "kn-live-b".into(),
+            source_kind: "profile_local".into(),
+            name: "Runbook".into(),
+            usage: Some("Deploy".into()),
+            excerpt: "Body B".into(),
+        };
+        let mut bodies = std::collections::HashMap::new();
+        bodies.insert("kn-live-b".into(), "Body B".into());
+        panel.set_knowledge_catalog(
+            std::sync::Arc::from([remaining_b]),
+            std::sync::Arc::new(bodies),
+            cx,
+        );
+        let token =
+            flowy_ui::InlineToken::new("knowledge:kn-deleted-a", "@Runbook")
+                .with_label("@Runbook");
+        let content = flowy_ui::InputContent::new("Check @Runbook now")
+            .with_token(6..14, token)
+            .expect("valid knowledge token span");
+        panel.set_prompt_content(content, cx);
+        panel.send_prompt(cx);
+        assert_eq!(panel.notice, Some("notice.knowledge_not_found"));
+        assert!(!panel.submission_pending);
+
+        // 2. DM-08: An existing session opened under a different verified
+        // service route MUST reject send_prompt until explicitly confirmed.
+        let route_a = flowy_agent::ServiceRouteDescriptor {
+            channel: "flowy_cloud".into(),
+            issuer: "https://auth.example.com".into(),
+            service: "flowy".into(),
+            endpoint: "https://api.example.com".into(),
+            verified_subject: Some("uid:101".into()),
+            billing_identity: "flowy_cloud_jwt".into(),
+            credential_ref_version: None,
+        };
+        let route_b = flowy_agent::ServiceRouteDescriptor {
+            channel: "flowy_cloud".into(),
+            issuer: "https://auth.example.com".into(),
+            service: "flowy".into(),
+            endpoint: "https://api.example.com".into(),
+            verified_subject: Some("uid:202".into()),
+            billing_identity: "flowy_cloud_jwt".into(),
+            credential_ref_version: None,
+        };
+        panel.agent.set_service_route(Some(route_a));
+        let sid = panel.agent.create_router_session().unwrap();
+        panel.open_session(&sid, cx);
+        // Simulate route switch to account B (no persisted route_b on session).
+        panel.agent.set_service_route(Some(route_b.clone()));
+        assert!(
+            panel.route_confirmation_banner(&sid, cx).is_some(),
+            "ConfirmationRequired must render inline route confirmation Notice"
+        );
+        panel.fill_prompt("should be blocked before confirm", cx);
+        panel.send_prompt(cx);
+        assert_eq!(panel.notice, Some("notice.route_confirmation_required"));
+        assert!(!panel.submission_pending);
+
+        // Explicit confirmation clears the gate, banner, and notice.
+        let confirmed_key = panel
+            .confirm_active_session_route(cx)
+            .expect("route confirmation succeeds");
+        assert_eq!(confirmed_key, route_b.canonical_route_key().unwrap());
+        assert_eq!(panel.notice, None);
+        assert!(panel.route_confirmation_banner(&sid, cx).is_none());
+        assert!(matches!(
+            panel.agent.session_route_status(&sid),
+            flowy_agent::SessionRouteStatus::Confirmed { .. }
+        ));
+
+        // 3. DestinationUnverified renders a warning Notice and rejects
+        //    both `confirm_active_session_route` and `send_prompt`.
+        panel.agent.set_service_route(None);
+        assert!(
+            panel.route_confirmation_banner(&sid, cx).is_some(),
+            "DestinationUnverified must render warning Notice"
+        );
+        assert_eq!(
+            panel.confirm_active_session_route(cx),
+            Err("notice.route_identity_unverified")
+        );
+        panel.fill_prompt("blocked while unverified", cx);
+        panel.send_prompt(cx);
+        assert_eq!(panel.notice, Some("notice.route_identity_unverified"));
+        assert!(!panel.submission_pending);
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}

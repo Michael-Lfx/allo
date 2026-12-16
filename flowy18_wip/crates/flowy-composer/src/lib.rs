@@ -30,6 +30,7 @@ pub use completion::{
     ThreadMentionSeed,
 };
 pub use persistence::draft_staging::stage_composer_image_bytes;
+pub use persistence::submission_compiler::find_missing_knowledge_references;
 pub use state::{
     ComposerEvent, ComposerSurfaceMode, ComposerViewState, ContextRingSnapshot,
     SubmitCommitDisposition,

@@ -1527,5 +1527,9 @@
   "creation.editor.keep": "Quedarme con la mía",
   "creation.starter": "Quiero empezar una obra. Pregunta si es novela o guion, luego el título y una frase de premisa. Crea la obra y escribe el comienzo.",
   "a11y.creation_desk": "Manuscrito",
-  "a11y.creation_pages": "Capítulos"
+  "a11y.creation_pages": "Capítulos",
+  "notice.knowledge_not_found": "La entrada de conocimiento referenciada ya no existe.",
+  "notice.route_confirmation_required": "Esta conversación usó por última vez otra cuenta o ruta de servicio. Confirma antes de continuar.",
+  "notice.route_identity_unverified": "La identidad del servicio activo no está disponible o no está verificada. Vuelve a iniciar sesión antes de enviar.",
+  "chat.route_confirm_action": "Continuar con esta cuenta"
 }

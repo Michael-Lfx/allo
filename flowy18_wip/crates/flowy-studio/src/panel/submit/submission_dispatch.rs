@@ -160,6 +160,7 @@ pub(super) enum PromptSubmissionPlan {
     Defer {
         active_session: Option<String>,
         submission: PromptSubmission,
+        allow_cold_start_draft: bool,
     },
     DispatchRouter {
         active_session: Option<String>,
@@ -187,6 +188,7 @@ fn mentioned_opus(
 pub(super) fn plan_prompt_submission(
     agent: &AgentHandle,
     composer: &Entity<ComposerView>,
+    knowledge_catalog: &[crate::composer::KnowledgeMentionSeed],
     cloud_state: (Option<String>, bool, bool),
     draft_ctx: (
         Option<&flowy_ui::InputContent>,
@@ -210,6 +212,14 @@ pub(super) fn plan_prompt_submission(
         submitted_quote,
         cx,
     );
+    if !crate::composer::find_missing_knowledge_references(
+        &submission,
+        knowledge_catalog,
+    )
+    .is_empty()
+    {
+        return PromptSubmissionPlan::Reject("notice.knowledge_not_found");
+    }
     let text = if submission.text.trim().is_empty() {
         submission.display_text.clone().unwrap_or_default()
     } else {
@@ -259,6 +269,11 @@ pub(super) fn plan_prompt_submission(
             "chat.legacy_session_handoff_hint",
         );
     }
+    if let Some(sid) = active_session.as_deref()
+        && let Some(notice) = agent.session_route_status(sid).rejection_notice()
+    {
+        return PromptSubmissionPlan::Reject(notice);
+    }
     if let Some(target) = revision_target {
         let rev_brief = text.trim().to_owned();
         if rev_brief.is_empty() {
@@ -273,11 +288,22 @@ pub(super) fn plan_prompt_submission(
     let waiting_for_cloud = catalog_loading
         || ((!cloud_ready || model_id.is_none())
             && agent.requires_cloud_ready());
+    // When NOT in active cold-start catalog loading, a brand-new draft MUST
+    // have a verified service route (never silently deferring offline).
+    if active_session.is_none()
+        && !catalog_loading
+        && !agent.can_send_new_session_route()
+    {
+        return PromptSubmissionPlan::Reject(
+            "notice.route_identity_unverified",
+        );
+    }
     // Fresh drafts defer whenever awaiting cloud startup; existing Router
     // sessions defer only during cold-start catalog load (warm busy Routers
     // continue through `pending_router_followups`).
     if waiting_for_cloud && (active_session.is_none() || catalog_loading) {
         return PromptSubmissionPlan::Defer {
+            allow_cold_start_draft: active_session.is_none() && catalog_loading,
             active_session,
             submission,
         };
@@ -290,6 +316,11 @@ pub(super) fn plan_prompt_submission(
             "reject"
         );
         return PromptSubmissionPlan::Reject("notice.agent_failed");
+    }
+    if active_session.is_none() && !agent.can_send_new_session_route() {
+        return PromptSubmissionPlan::Reject(
+            "notice.route_identity_unverified",
+        );
     }
     PromptSubmissionPlan::DispatchRouter {
         active_session,
@@ -317,12 +348,13 @@ pub(super) fn spawn_work_revision_job(
 pub(super) fn commit_deferred_prompt(
     agent: &AgentHandle,
     composer: &Entity<ComposerView>,
-    target: (Option<&str>, Option<AgentWorkspace>, PromptSubmission),
+    target: (Option<&str>, Option<AgentWorkspace>, PromptSubmission, bool),
     draft_overrides: (Option<&flowy_ui::InputContent>, Option<ActiveQuote>),
     draft_quotes: &mut HashMap<String, ActiveQuote>,
     cx: &mut gpui::App,
 ) -> Result<(), &'static str> {
-    let (active_session, draft_workspace, submission) = target;
+    let (active_session, draft_workspace, submission, allow_cold_start_draft) =
+        target;
     let (pending_override, submitted_quote) = draft_overrides;
     if draft_workspace.as_ref().is_some_and(|workspace| {
         !crate::workspaces::root_available(&workspace.root)
@@ -339,12 +371,21 @@ pub(super) fn commit_deferred_prompt(
             },
             None => SessionOrigin::Home,
         };
-        agent.accept_deferred_draft_submission(
-            submission,
-            draft_origin,
-            draft_workspace,
-            SessionRole::Router,
-        )?
+        if allow_cold_start_draft {
+            agent.accept_cold_start_draft_submission(
+                submission,
+                draft_origin,
+                draft_workspace,
+                SessionRole::Router,
+            )?
+        } else {
+            agent.accept_deferred_draft_submission(
+                submission,
+                draft_origin,
+                draft_workspace,
+                SessionRole::Router,
+            )?
+        }
     };
     tracing::debug!(
         target: "flowy.prompt",

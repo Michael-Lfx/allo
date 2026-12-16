@@ -1527,5 +1527,9 @@
   "creation.editor.keep": "Benimkini tut",
   "creation.starter": "Yeni bir eser başlatmak istiyorum. Önce roman mı senaryo mu olduğunu, sonra başlığı ve tek cümlelik fikri sor. Eseri oluştur ve başlangıcı yaz.",
   "a11y.creation_desk": "Metin",
-  "a11y.creation_pages": "Bölümler"
+  "a11y.creation_pages": "Bölümler",
+  "notice.knowledge_not_found": "Başvurulan bilgi girişi artık mevcut değil.",
+  "notice.route_confirmation_required": "Bu görüşme en son farklı bir hesap veya hizmet rotası kullandı. Devam etmeden önce onaylayın.",
+  "notice.route_identity_unverified": "Etkin hizmet kimliği kullanılamıyor veya doğrulanmadı. Göndermeden önce yeniden oturum açın.",
+  "chat.route_confirm_action": "Bu hesapla devam et"
 }

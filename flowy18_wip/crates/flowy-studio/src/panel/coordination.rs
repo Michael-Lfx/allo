@@ -270,6 +270,7 @@ impl StudioPanel {
         let Some(session_id) = self.agent.active_session_id() else {
             return div().into_any_element();
         };
+        let route_banner = self.route_confirmation_banner(&session_id, cx);
         let Some((
             routed_cards,
             child_titles,
@@ -282,7 +283,7 @@ impl StudioPanel {
             &self.active_attentions,
         )
         else {
-            return div().into_any_element();
+            return route_banner.unwrap_or_else(|| div().into_any_element());
         };
         let runner = self.work_actions.read(cx);
         let props = crate::pending_card::PendingCardsSlotProps {
@@ -306,8 +307,21 @@ impl StudioPanel {
                     panel.handle_pending_card_action(action, cx);
                 });
             });
-        crate::pending_card::PendingCardsSlotView::new(props, on_action)
-            .into_any_element()
+        let cards_el =
+            crate::pending_card::PendingCardsSlotView::new(props, on_action)
+                .into_any_element();
+        if let Some(banner) = route_banner {
+            use gpui::{ParentElement as _, Styled as _};
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .child(banner)
+                .child(cards_el)
+                .into_any_element()
+        } else {
+            cards_el
+        }
     }
 
     pub(crate) fn stop_handoff_slot(&self) -> AnyElement {

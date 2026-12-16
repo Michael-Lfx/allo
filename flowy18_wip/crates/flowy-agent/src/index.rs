@@ -64,6 +64,10 @@ pub struct SessionRecord {
     /// Dispatch `receipt_id` for the currently active (or latest) Worker turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_dispatch_receipt_id: Option<String>,
+    /// Projected canonical service route key (`v1:<sha256>`) of the last
+    /// verified outbound destination used by this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_route_key: Option<String>,
 }
 
 /// Current on-disk schema version written to `sessions/index.json`.

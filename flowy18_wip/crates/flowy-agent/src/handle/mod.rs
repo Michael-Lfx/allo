@@ -78,6 +78,7 @@ mod prompt_graph;
 #[cfg(test)]
 mod provider_tests;
 mod queue;
+mod route_gate;
 mod router;
 mod router_submission;
 #[cfg(test)]

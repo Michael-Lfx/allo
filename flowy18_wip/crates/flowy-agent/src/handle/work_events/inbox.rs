@@ -248,11 +248,14 @@ fn schedule_router_inbox_flush_after(
     router_id: &str,
     delay: Duration,
 ) {
+    let expected_epoch = harness.service_epoch();
     let weak = Arc::downgrade(harness);
     let router_id = router_id.to_owned();
     harness.runtime.spawn(async move {
         tokio::time::sleep(delay).await;
-        if let Some(harness) = weak.upgrade() {
+        if let Some(harness) = weak.upgrade()
+            && harness.service_epoch() == expected_epoch
+        {
             schedule_router_inbox_flush(&harness, &router_id);
         }
     });
@@ -263,12 +266,16 @@ fn post_announcement_fallback(
     router_id: &str,
     batch: Vec<WorkEvent>,
 ) {
+    let expected_epoch = harness.service_epoch();
     let weak = Arc::downgrade(harness);
     let router_id = router_id.to_owned();
     harness.runtime.spawn_blocking(move || {
         let Some(harness) = weak.upgrade() else {
             return;
         };
+        if harness.service_epoch() != expected_epoch {
+            return;
+        }
         if let Err(err) = harness.post_work_results(&router_id, &batch) {
             tracing::warn!(
                 target: "flowy.router",
@@ -407,6 +414,7 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
         inbox.flush_scheduled = true;
         drop(inboxes);
     }
+    let expected_epoch = harness.service_epoch();
     let weak = Arc::downgrade(harness);
     let router_id = router_id.to_owned();
     harness.runtime.spawn(async move {
@@ -421,7 +429,9 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
             drop(inboxes);
         }
         if harness.state.shutdown_requested.load(Ordering::Acquire)
+            || harness.service_epoch() != expected_epoch
             || !harness.can_run_turns()
+            || !harness.is_session_route_allowed(&router_id)
         {
             return;
         }

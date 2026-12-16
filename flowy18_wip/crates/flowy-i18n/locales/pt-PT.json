@@ -1527,5 +1527,9 @@
   "creation.editor.keep": "Ficar com a minha",
   "creation.starter": "Quero começar uma obra. Pergunta se é romance ou argumento, depois o título e uma frase de premissa. Cria a obra e escreve o início.",
   "a11y.creation_desk": "Manuscrito",
-  "a11y.creation_pages": "Capítulos"
+  "a11y.creation_pages": "Capítulos",
+  "notice.knowledge_not_found": "A entrada de conhecimento referenciada já não existe.",
+  "notice.route_confirmation_required": "Esta conversa utilizou da última vez uma conta ou rota de serviço diferente. Confirme antes de continuar.",
+  "notice.route_identity_unverified": "A identidade do serviço ativo está indisponível ou não verificada. Inicie sessão novamente antes de enviar.",
+  "chat.route_confirm_action": "Continuar com esta conta"
 }

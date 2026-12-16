@@ -88,6 +88,9 @@ pub(in crate::handle) fn apply_delivery_commit_to_live(
 
 impl TurnObserver for UiObserver {
     fn saving_files(&self, session_id: &str) {
+        if self.is_stale_service_epoch(session_id) {
+            return;
+        }
         // Durable turn history (including telemetry) already committed before
         // `saving_files`; drop the in-flight tail now and bump revision so
         // cached UI views (including Worker Diagnostics) reconcile immediately.
@@ -108,6 +111,9 @@ impl TurnObserver for UiObserver {
     }
 
     fn delivery_committed(&self, commit: &DeliveryCommit) {
+        if self.is_stale_service_epoch(&commit.session_id) {
+            return;
+        }
         if let Some(store) = self.state.artifact_store.get() {
             confirm_commit_audit(&self.state.root, store, commit);
         }
@@ -121,6 +127,9 @@ impl TurnObserver for UiObserver {
     }
 
     fn delivery_failed(&self, commit: &DeliveryCommit, error: &str) {
+        if self.is_stale_service_epoch(&commit.session_id) {
+            return;
+        }
         if error.starts_with("DEPENDENCY_SUPERSEDED:") {
             tracing::info!(
                 target: "flowy.timeline",
@@ -164,6 +173,9 @@ impl TurnObserver for UiObserver {
     }
 
     fn text(&self, session: &str, delta: &str) {
+        if self.is_stale_service_epoch(session) {
+            return;
+        }
         if let Some(live) = lock(&self.state.live).get_mut(session) {
             if live.active_turn_is_internal {
                 return;
@@ -184,6 +196,9 @@ impl TurnObserver for UiObserver {
     }
 
     fn reasoning(&self, session: &str, delta: &str) {
+        if self.is_stale_service_epoch(session) {
+            return;
+        }
         if let Some(live) = lock(&self.state.live).get_mut(session) {
             if live.active_turn_is_internal {
                 return;
@@ -202,7 +217,7 @@ impl TurnObserver for UiObserver {
     }
 
     fn assistant_text(&self, session: &str, text: &str) {
-        if text.is_empty() {
+        if text.is_empty() || self.is_stale_service_epoch(session) {
             return;
         }
         if let Some(live) = lock(&self.state.live).get_mut(session) {
@@ -230,6 +245,9 @@ impl TurnObserver for UiObserver {
         name: &str,
         args: &serde_json::Value,
     ) {
+        if self.is_stale_service_epoch(session) {
+            return;
+        }
         let key = tool_arg_key(session, call_id);
         lock(&self.state.tool_started_at)
             .insert(key.clone(), std::time::Instant::now());
@@ -309,6 +327,9 @@ impl TurnObserver for UiObserver {
         text: &str,
         is_error: bool,
     ) {
+        if self.is_stale_service_epoch(session) {
+            return;
+        }
         let key = tool_arg_key(session, call_id);
         let duration_ms = lock(&self.state.tool_started_at)
             .remove(&key)
@@ -486,6 +507,10 @@ impl TurnObserver for UiObserver {
     }
 
     fn finished(&self, session: &str, outcome: LoopOutcome) {
+        if self.is_stale_service_epoch(session) {
+            return;
+        }
+        self.clear_active_turn_epoch_if_current(session);
         let suppressed_dep_requeue = outcome == LoopOutcome::Failed
             && lock(&self.state.dependency_requeue_sessions).remove(session);
         let next_status = {
@@ -550,6 +575,9 @@ impl TurnObserver for UiObserver {
     }
 
     fn waiting_for_user(&self, session: &str, card: &PendingCard) {
+        if self.is_stale_service_epoch(session) {
+            return;
+        }
         let hint = match card {
             PendingCard::ToolApproval { tool_name, .. } => {
                 format!("awaiting user approval for {tool_name}")
@@ -608,6 +636,10 @@ impl TurnObserver for UiObserver {
     }
 
     fn stop_settled(&self, session: &str, _manifest: &StopHandoffManifest) {
+        if self.is_stale_service_epoch(session) {
+            return;
+        }
+        self.clear_active_turn_epoch_if_current(session);
         self.settle_stop_transition(session, false);
     }
 
@@ -616,10 +648,13 @@ impl TurnObserver for UiObserver {
         session: &str,
         _manifest: &StopHandoffManifest,
     ) {
+        if self.is_stale_service_epoch(session) {
+            return;
+        }
         self.settle_stop_transition(session, true);
     }
     fn turn_messages_committed(&self, session: &str, messages: &[Message]) {
-        if messages.is_empty() {
+        if messages.is_empty() || self.is_stale_service_epoch(session) {
             return;
         }
         if let Some(live) = lock(&self.state.live).get_mut(session)
@@ -645,6 +680,9 @@ impl TurnObserver for UiObserver {
     }
 
     fn telemetry(&self, session: &str, record: &InvocationTelemetryRecord) {
+        if self.is_stale_service_epoch(session) {
+            return;
+        }
         append_live_telemetry(
             &mut lock(&self.state.live_telemetry),
             session,
@@ -680,6 +718,27 @@ pub(in crate::handle) fn clear_live_heartbeat(live: &mut LiveSessionState) {
 }
 
 impl UiObserver {
+    fn is_stale_service_epoch(&self, session: &str) -> bool {
+        let current = self
+            .state
+            .service_epoch
+            .load(std::sync::atomic::Ordering::Acquire);
+        lock(&self.state.active_turn_service_epochs)
+            .get(session)
+            .is_some_and(|&turn_epoch| turn_epoch != current)
+    }
+
+    fn clear_active_turn_epoch_if_current(&self, session: &str) {
+        let current = self
+            .state
+            .service_epoch
+            .load(std::sync::atomic::Ordering::Acquire);
+        let mut epochs = lock(&self.state.active_turn_service_epochs);
+        if epochs.get(session) == Some(&current) {
+            epochs.remove(session);
+        }
+    }
+
     fn notify_root_if_worker(&self, session: &str) {
         let root_id = lock(&self.state.live).get(session).and_then(|live| {
             (live.role == SessionRole::Worker)

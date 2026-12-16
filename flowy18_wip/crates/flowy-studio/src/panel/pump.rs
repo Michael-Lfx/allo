@@ -654,6 +654,7 @@ impl StudioPanel {
         self.verify_summary_refresh
             .clear(&self.feed, &self.drawer, cx);
         self.expanded_reason_keys.clear();
+        self.overriding_reports.clear();
         self.revision_target = None;
         self.close_all_popovers();
         self.update_board_state(
@@ -663,32 +664,10 @@ impl StudioPanel {
         self.reset_drawer(cx);
         self.workspace_availability.clear();
         self.diagnostics_cache.clear_all();
-        // Apply disconnected config first so autonomous drain cannot claim new
-        // receipts while we synchronously cancel in-flight work.
-        let _ = self.agent.apply_config(disconnected);
-        let mut busy = self.agent.busy_session_ids();
-        if busy.is_empty()
-            && let Some(active) = self.agent.active_session_id()
-        {
-            busy.push(active);
-        }
-        for session_id in busy {
-            let _ = self
-                .agent
-                .cancel_task(flowy_agent::TaskTarget::Session(session_id));
-        }
-        for (receipt, state) in self.agent.visible_acceptances() {
-            if matches!(
-                state,
-                flowy_agent::ReceiptState::Queued
-                    | flowy_agent::ReceiptState::Running
-                    | flowy_agent::ReceiptState::Retrying
-            ) {
-                let _ = self
-                    .agent
-                    .cancel_task(flowy_agent::TaskTarget::Receipt(receipt.id));
-            }
-        }
+        // Advance service epoch, disconnect/unverify active route, clear
+        // in-memory approvals/inboxes/titles, apply disconnected config, and
+        // synchronously cancel running sessions & non-terminal receipts.
+        let _ = self.agent.prepare_for_service_switch(disconnected);
         self.sync_receipts();
         self.refresh_local_env();
         self.refresh_board_snapshot(cx);

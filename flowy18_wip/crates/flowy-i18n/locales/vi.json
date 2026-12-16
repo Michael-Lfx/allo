@@ -1527,5 +1527,9 @@
   "creation.editor.keep": "Giữ bản của tôi",
   "creation.starter": "Tôi muốn bắt đầu một tác phẩm. Hãy hỏi đó là tiểu thuyết hay kịch bản, rồi tên và một câu ý tưởng. Tạo tác phẩm và viết đoạn mở đầu.",
   "a11y.creation_desk": "Bản thảo",
-  "a11y.creation_pages": "Chương"
+  "a11y.creation_pages": "Chương",
+  "notice.knowledge_not_found": "Mục kiến thức được tham chiếu không còn tồn tại.",
+  "notice.route_confirmation_required": "Cuộc trò chuyện này lần gần nhất dùng tài khoản hoặc tuyến dịch vụ khác. Hãy xác nhận trước khi tiếp tục.",
+  "notice.route_identity_unverified": "Danh tính dịch vụ hiện tại không khả dụng hoặc chưa được xác minh. Hãy đăng nhập lại trước khi gửi.",
+  "chat.route_confirm_action": "Tiếp tục với tài khoản này"
 }

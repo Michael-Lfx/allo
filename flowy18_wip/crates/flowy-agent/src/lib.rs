@@ -26,6 +26,7 @@ mod office_write;
 mod pptx;
 mod projection;
 mod publish_tool;
+mod route_identity;
 pub mod scope;
 mod semantic_verify;
 mod session_attachments;
@@ -109,6 +110,11 @@ pub use office_read::{
 pub use projection::{
     ChatHistory, ChatLine, ChatLineRole, FileChangeKind, FileEntry,
     QuestionTurnPhase, QuestionTurnStatus, TurnStatus, VerificationIssue,
+};
+pub use route_identity::{
+    CredentialRefVersion, ROUTE_KEY_VERSION_PREFIX, RouteKeyError,
+    ServiceRouteDescriptor, SessionRouteStatus, canonicalize_route_endpoint,
+    is_valid_canonical_route_key, route_keys_match,
 };
 pub use session_attachments::is_under_managed_attachment_dir;
 pub use title::{

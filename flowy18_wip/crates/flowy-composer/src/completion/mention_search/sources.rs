@@ -447,6 +447,9 @@ impl MentionSource for KnowledgeMentionSource {
         }
         let mut scored: Vec<(u8, usize, MentionCandidate)> = Vec::new();
         for (idx, entry) in self.entries.iter().enumerate() {
+            if entry.entry_id.trim().is_empty() {
+                continue;
+            }
             let usage = entry
                 .usage
                 .as_deref()

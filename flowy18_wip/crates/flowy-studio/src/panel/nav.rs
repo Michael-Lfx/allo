@@ -629,12 +629,16 @@ impl StudioPanel {
             return;
         }
         cx.notify();
+        let expected_epoch = self.agent.service_epoch();
         let agent = self.agent.clone();
         let sid = session_id.to_owned();
         let rid = report_id.to_owned();
         let apath = artifact_path.to_owned();
         let guard_key = rid.clone();
         let job = cx.background_executor().spawn(async move {
+            if agent.service_epoch() != expected_epoch {
+                return (Err("notice.agent_busy"), Vec::new());
+            }
             let result = agent.apply_card_action(CardAction::OverrideDeliver {
                 session_id: sid,
                 report_id: rid,
@@ -647,6 +651,9 @@ impl StudioPanel {
             let (result, updates) = job.await;
             let _ = weak.update(cx, |panel, cx| {
                 panel.overriding_reports.remove(guard_key.as_str());
+                if panel.agent.service_epoch() != expected_epoch {
+                    return;
+                }
                 panel.process_agent_updates(updates, cx);
                 match result {
                     Ok(_) => {

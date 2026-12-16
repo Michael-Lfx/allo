@@ -14,9 +14,9 @@ pub(super) use artifact_capture::{
     confirm_commit_audit, sync_artifact_title,
 };
 pub(super) use auto_title_and_deletions::{
-    cancel_receipts_for_sessions, generate_title,
+    AutoTitleRequest, cancel_receipts_for_sessions, generate_title,
     migrate_legacy_source_deletions, recover_session_deletions,
-    try_claim_auto_title,
+    try_claim_auto_title_in_epoch,
 };
 pub(super) use history_restore::{
     import_engine_sessions, is_internal_resume_message,
@@ -38,7 +38,9 @@ pub(super) use verification_cards::{
 };
 
 #[cfg(test)]
-pub(super) use auto_title_and_deletions::title_model_route;
+pub(super) use auto_title_and_deletions::{
+    title_model_route, try_claim_auto_title,
+};
 #[cfg(test)]
 pub(super) use file_change_diff::{take_file_change, tool_arg_key};
 #[cfg(test)]

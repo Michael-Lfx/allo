@@ -37,6 +37,7 @@ impl AgentHandle {
         let engine = lock(&self.inner.engine)
             .clone()
             .ok_or("notice.agent_failed")?;
+        self.inner.ensure_session_route_allowed(session_id)?;
         let record = engine.session(session_id).ok_or("notice.agent_failed")?;
         if record.consumed_card_resolutions.contains(card_id) {
             return Err("notice.card_not_found");

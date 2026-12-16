@@ -115,9 +115,13 @@ impl StudioPanel {
             stage = "StudioPanel::new",
             "→ AgentHandle::with_config"
         );
+        let disconnected_cloud = llm.requires_cloud_ready();
         let agent = if background {
             let handle =
                 AgentHandle::with_config_background(store_root.clone(), llm);
+            if disconnected_cloud {
+                let _ = handle.set_service_route(None);
+            }
             handle.set_autonomous_drain(true);
             handle
         } else {

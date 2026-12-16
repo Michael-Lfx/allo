@@ -1056,6 +1056,8 @@ mod tests {
                     active_turn_prev_status: None,
                     card_receipts: std::collections::BTreeMap::new(),
                     active_dispatch_receipt_id: None,
+                    last_route_key: None,
+                    created_in_service_epoch: None,
                 },
             );
 
@@ -1129,6 +1131,8 @@ mod tests {
                         active_turn_prev_status: None,
                         card_receipts: std::collections::BTreeMap::new(),
                         active_dispatch_receipt_id: None,
+                        last_route_key: None,
+                        created_in_service_epoch: None,
                     },
                 );
             }
@@ -1421,6 +1425,8 @@ mod tests {
                         active_turn_prev_status: None,
                         card_receipts: std::collections::BTreeMap::new(),
                         active_dispatch_receipt_id: None,
+                        last_route_key: None,
+                        created_in_service_epoch: None,
                     },
                 );
             };
@@ -1635,6 +1641,8 @@ mod tests {
                 active_turn_prev_status: None,
                 card_receipts: std::collections::BTreeMap::new(),
                 active_dispatch_receipt_id: None,
+                last_route_key: None,
+                created_in_service_epoch: None,
             },
         );
         lock(&handle.inner.state.live_telemetry).insert(
@@ -1802,6 +1810,8 @@ mod tests {
                     active_turn_prev_status: None,
                     card_receipts: std::collections::BTreeMap::new(),
                     active_dispatch_receipt_id: None,
+                    last_route_key: None,
+                    created_in_service_epoch: None,
                 },
             );
         };

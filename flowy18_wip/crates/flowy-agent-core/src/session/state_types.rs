@@ -355,6 +355,10 @@ pub struct SessionRecord {
     pub open_goals: Vec<OpenGoal>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub telemetry: Vec<InvocationTelemetryRecord>,
+    /// Versioned, non-secret canonical service route key (`v1:<sha256>`) of
+    /// the last verified outbound destination used by this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_route_key: Option<String>,
 }
 
 impl SessionRecord {
@@ -403,6 +407,7 @@ impl SessionRecord {
             dismissed_attentions: self.dismissed_attentions.clone(),
             open_goals: self.open_goals.clone(),
             telemetry: Vec::new(),
+            last_route_key: self.last_route_key.clone(),
         }
     }
 }
@@ -428,6 +433,20 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<SessionRecord>(&patch).unwrap(),
             record
+        );
+    }
+
+    #[test]
+    fn last_route_key_roundtrips_json_and_metadata_patch() {
+        let key = "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let raw = format!(r#"{{"id":"s-route","last_route_key":"{key}"}}"#);
+        let record: SessionRecord = serde_json::from_str(&raw).unwrap();
+        let serialized =
+            serde_json::to_value(record.metadata_only_clone()).unwrap();
+        assert_eq!(
+            serialized.get("last_route_key").and_then(|v| v.as_str()),
+            Some(key),
+            "SessionRecord and metadata_only_clone must preserve last_route_key"
         );
     }
 }

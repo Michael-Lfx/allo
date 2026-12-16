@@ -1527,5 +1527,9 @@
   "creation.editor.keep": "Meine Fassung behalten",
   "creation.starter": "Ich möchte ein neues Werk beginnen. Frag zuerst, ob Roman oder Drehbuch, dann nach Titel und einem Satz zur Idee. Lege das Werk an und schreib den Anfang.",
   "a11y.creation_desk": "Manuskript",
-  "a11y.creation_pages": "Kapitel"
+  "a11y.creation_pages": "Kapitel",
+  "notice.knowledge_not_found": "Der referenzierte Wissenseintrag existiert nicht mehr.",
+  "notice.route_confirmation_required": "Diese Unterhaltung verwendete zuletzt ein anderes Konto oder eine andere Dienstroute. Bitte vor dem Fortfahren bestätigen.",
+  "notice.route_identity_unverified": "Die aktive Dienstidentität ist nicht verfügbar oder nicht verifiziert. Bitte vor dem Senden erneut anmelden.",
+  "chat.route_confirm_action": "Mit diesem Konto fortfahren"
 }

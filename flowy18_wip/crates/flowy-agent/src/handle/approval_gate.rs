@@ -105,6 +105,15 @@ impl ApprovalGate {
         }
     }
 
+    /// Clear all approval state across every session (used on sign-out and
+    /// service/account switch so prior permits never auto-revive).
+    pub(super) fn clear_all(&self) {
+        lock(&self.approved_tool_calls).clear();
+        lock(&self.denied_tool_turns).clear();
+        lock(&self.pending_provider_approvals).clear();
+        lock(&self.irreversible_write_bypasses).clear();
+    }
+
     /// Clear all approval state for a single deleted session.
     pub(super) fn clear_session(&self, session_id: &str) {
         lock(&self.approved_tool_calls).remove(session_id);

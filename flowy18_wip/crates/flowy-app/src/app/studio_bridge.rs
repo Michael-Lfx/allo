@@ -361,6 +361,7 @@ impl FlowyApp {
         let worker_session = origin_session.clone();
         let origin_for_apply = origin_session.clone();
         let origin_root_for_apply = origin_root;
+        let expected_service_epoch = self.service_epoch;
         let spawned = crate::app::runtime::background_worker::spawn_one_shot(
             self,
             cx,
@@ -374,6 +375,9 @@ impl FlowyApp {
             },
             |failure| Err(failure.to_string()),
             move |app, outcome, cx| {
+                if app.service_epoch != expected_service_epoch {
+                    return;
+                }
                 app.undo_verify_task = None;
                 let still_on_origin = app
                     .studio
@@ -433,11 +437,13 @@ impl FlowyApp {
         self.workspace_picker_generation =
             self.workspace_picker_generation.wrapping_add(1);
         let generation = self.workspace_picker_generation;
+        let expected_service_epoch = self.service_epoch;
         cx.spawn(async move |weak, cx| {
             let result = picked.await;
             let prompt_focus = weak
                 .update(cx, |app, cx| {
-                    if app.workspace_picker_generation != generation
+                    if app.service_epoch != expected_service_epoch
+                        || app.workspace_picker_generation != generation
                         || app.section != Section::Studio
                         || app.studio.read(cx).surface != StudioSurface::Home
                     {
@@ -596,6 +602,9 @@ impl FlowyApp {
         event: &LocalEngineEvent,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.screen != super::Screen::Main {
+            return;
+        }
         let route = match event {
             LocalEngineEvent::Ready(route) => route.clone(),
             LocalEngineEvent::Failed(key) => {
@@ -604,7 +613,10 @@ impl FlowyApp {
             }
         };
         let agent = self.studio.read(cx).agent.clone();
-        if let Err(key) = agent.apply_config(route) {
+        let service_route = local_engine_service_route(&route);
+        if let Err(key) =
+            agent.apply_config_with_route(route, Some(service_route))
+        {
             self.local_engine.update(cx, |rt, _| rt.stop());
             self.note(key, cx);
             return;
@@ -628,8 +640,10 @@ impl FlowyApp {
                 // A catalog refresh clears `cloud_ready`; keep the local
                 // route instead of falling back to a cloud tier.
                 let agent = self.studio.read(cx).agent.clone();
-                let applied = agent.current_config().base_url == route.base_url
-                    || agent.apply_config(route).is_ok();
+                let service_route = local_engine_service_route(&route);
+                let applied = agent
+                    .apply_config_with_route(route, Some(service_route))
+                    .is_ok();
                 if applied {
                     self.studio.update(
                         cx,
@@ -819,5 +833,22 @@ impl FlowyApp {
                 self.poll_credits_if_capable(cx);
             }
         }
+    }
+}
+
+fn local_engine_service_route(
+    config: &flowy_agent::LlmConfig,
+) -> flowy_agent::ServiceRouteDescriptor {
+    flowy_agent::ServiceRouteDescriptor {
+        channel: "local_engine".to_owned(),
+        issuer: "local-device".to_owned(),
+        service: config.provider.clone(),
+        endpoint: config.base_url.clone(),
+        verified_subject: Some("local-device".to_owned()),
+        billing_identity: "local_engine".to_owned(),
+        credential_ref_version: config
+            .api_key
+            .as_deref()
+            .and_then(flowy_agent::CredentialRefVersion::from_secret),
     }
 }

@@ -327,6 +327,8 @@ pub(in crate::handle) fn import_engine_sessions(
                 card_receipts: projected.card_receipts,
                 active_dispatch_receipt_id: projected
                     .active_dispatch_receipt_id,
+                last_route_key: record.last_route_key,
+                created_in_service_epoch: None,
             },
         );
     }

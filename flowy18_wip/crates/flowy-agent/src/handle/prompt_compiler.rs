@@ -410,7 +410,7 @@ pub(super) fn append_submission_context_to_prompt(
     owner_session_id: &str,
     submission: &PromptSubmission,
     knowledge_bodies: &HashMap<String, String>,
-) {
+) -> Result<(), &'static str> {
     let mut lines = Vec::new();
     for reference in &submission.references {
         match reference {
@@ -530,8 +530,14 @@ pub(super) fn append_submission_context_to_prompt(
                 source_kind,
                 name,
                 usage,
-                excerpt,
+                excerpt: _,
             } => {
+                // Fail closed strictly by stable `entry_id`: a deleted or
+                // unknown entry must NEVER fall back to a stale excerpt or a
+                // same-name peer entry.
+                let Some(raw_body) = knowledge_bodies.get(entry_id) else {
+                    return Err("notice.knowledge_not_found");
+                };
                 let sanitize_inline = |s: &str| {
                     s.split_whitespace().collect::<Vec<_>>().join(" ")
                 };
@@ -551,14 +557,8 @@ pub(super) fn append_submission_context_to_prompt(
                     line.push_str(" usage=");
                     line.push_str(&u);
                 }
-                fn non_empty(s: Option<&str>) -> Option<&str> {
-                    s.map(str::trim).filter(|v| !v.is_empty())
-                }
-                if let Some(body) = non_empty(
-                    knowledge_bodies.get(entry_id).map(String::as_str),
-                )
-                .or_else(|| non_empty(excerpt.as_deref()))
-                {
+                let body = raw_body.trim();
+                if !body.is_empty() {
                     let bounded: String = body.chars().take(2000).collect();
                     line.push_str("\n  ");
                     line.push_str(&bounded.replace('\n', "\n  "));
@@ -609,13 +609,14 @@ pub(super) fn append_submission_context_to_prompt(
         ));
     }
     if lines.is_empty() {
-        return;
+        return Ok(());
     }
     if !prompt.model.trim().is_empty() {
         prompt.model.push_str("\n\n");
     }
     prompt.model.push_str("[SubmissionContext]\n");
     prompt.model.push_str(&lines.join("\n"));
+    Ok(())
 }
 
 pub(super) fn extract_authorized_image_blocks(

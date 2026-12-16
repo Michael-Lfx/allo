@@ -143,3 +143,294 @@ fn otp_is_locked_while_verifying_and_login_buttons_match_large_control_height(
     drop(app);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn sign_out_pauses_enabled_automations_so_relogin_does_not_auto_revive(
+    cx: &TestAppContext,
+) {
+    let root = test_root("sign-out-pauses-auto");
+    let store = SessionStore::new(root.clone());
+    store
+        .save(&crate::session::Session {
+            access_token: "jwt-account-a".into(),
+            email: "a@example.com".into(),
+            display_name: "Alice".into(),
+            user_id: Some(101),
+        })
+        .unwrap();
+    let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+
+    let auto_id = app.update(&mut vcx, |app, cx| {
+        let router_id = app
+            .studio
+            .read(cx)
+            .agent
+            .create_router_session()
+            .expect("create router session");
+        let service = app
+            .automations
+            .read(cx)
+            .service()
+            .expect("automation service running")
+            .clone();
+        let created = service
+            .create(
+                &router_id,
+                flowy_automation::AutomationInput {
+                    title: "Daily Brief".into(),
+                    action: flowy_automation::Action::Reminder {
+                        text: "Ping".into(),
+                    },
+                    trigger: flowy_automation::schedule::TriggerSpec::Calendar(
+                        flowy_automation::schedule::CalendarRule {
+                            time_zone: "Etc/UTC".parse().unwrap(),
+                            local_time: chrono::NaiveTime::from_hms_opt(
+                                9, 0, 0,
+                            )
+                            .unwrap(),
+                            frequency: flowy_automation::schedule::CalendarFrequency::Daily,
+                        },
+                    ),
+                    access: flowy_automation::Access::Read,
+                },
+            )
+            .expect("create automation");
+        assert!(created.enabled, "new reminder automation starts enabled");
+        app.sign_out(cx);
+        created.id
+    });
+    vcx.run_until_parked();
+
+    app.read_with(&vcx, |app, cx| {
+        let service = app
+            .automations
+            .read(cx)
+            .service()
+            .expect("automation service still open");
+        let persisted = service
+            .list()
+            .expect("list automations")
+            .into_iter()
+            .find(|item| item.id == auto_id)
+            .expect("automation remains stored locally");
+        assert!(
+            !persisted.enabled,
+            "sign_out must pause enabled automations so re-login never auto-revives them"
+        );
+    });
+
+    // Re-signing in via `A -> B -> A` advances monotonic service_epoch, keeps
+    // local data on disk, keeps prior automations paused, and rejects stale
+    // epoch-1 cloud catalog events in epoch 3+.
+    let (epoch_before_b, catalog_gen_before_b, session_id_on_disk) = app
+        .read_with(&vcx, |app, cx| {
+            let sid = app
+                .studio
+                .read(cx)
+                .agent
+                .list_sessions()
+                .first()
+                .map(|s| s.id.clone())
+                .expect("local session preserved on disk across sign-out");
+            (
+                app.service_epoch,
+                app.cloud_sync.read(cx).catalog_generation(),
+                sid,
+            )
+        });
+
+    let session_b = crate::session::Session {
+        access_token: "jwt-account-b".into(),
+        email: "b@example.com".into(),
+        display_name: "Bob".into(),
+        user_id: Some(202),
+    };
+    let session_a_again = crate::session::Session {
+        access_token: "jwt-account-a".into(),
+        email: "a@example.com".into(),
+        display_name: "Alice".into(),
+        user_id: Some(101),
+    };
+
+    app.update(&mut vcx, |app, cx| {
+        app.auth.update(cx, |auth, _| {
+            auth.set_session_for_test(Some(session_b.clone()));
+        });
+        app.on_auth_event(
+            &crate::app::auth::AuthEvent::SignedIn(session_b),
+            cx,
+        );
+    });
+    vcx.run_until_parked();
+
+    let epoch_b = app.read_with(&vcx, |app, _| app.service_epoch);
+    assert!(epoch_b > epoch_before_b);
+
+    app.update(&mut vcx, |app, cx| {
+        app.auth.update(cx, |auth, _| {
+            auth.set_session_for_test(Some(session_a_again.clone()));
+        });
+        app.on_auth_event(
+            &crate::app::auth::AuthEvent::SignedIn(session_a_again),
+            cx,
+        );
+    });
+    vcx.run_until_parked();
+
+    app.update(&mut vcx, |app, cx| {
+        assert!(
+            app.service_epoch > epoch_b,
+            "A -> B -> A switch must strictly advance runtime service_epoch"
+        );
+        // Late epoch-1 CloudSyncEvent carrying Account A's old token + old
+        // generation MUST be rejected in epoch 3 despite identical access_token!
+        app.on_cloud_sync_event(
+            &crate::app::runtime::cloud_sync::CloudSyncEvent::CatalogLoaded {
+                generation: catalog_gen_before_b,
+                expected_token: "jwt-account-a".into(),
+                effective_tier: 2,
+                plan: flowy_agent::Plan::Pro,
+                models: vec![flowy_agent::CatalogModel::default()],
+                model_account: "stale-epoch1-a".into(),
+            },
+            cx,
+        );
+        assert_eq!(
+            app.cloud_sync.read(cx).effective_tier(),
+            0,
+            "stale epoch-1 catalog callback must be rejected in epoch 3 (A -> B -> A)"
+        );
+        // Local session remains preserved on disk across A -> B -> A.
+        assert!(
+            app.studio
+                .read(cx)
+                .agent
+                .list_sessions()
+                .iter()
+                .any(|s| s.id == session_id_on_disk),
+            "local sessions must remain intact across sign-out and A -> B -> A"
+        );
+        // Automation remains paused (never auto-revived by re-login).
+        let service = app
+            .automations
+            .read(cx)
+            .service()
+            .expect("automation service");
+        let persisted = service
+            .list()
+            .expect("list automations")
+            .into_iter()
+            .find(|item| item.id == auto_id)
+            .expect("automation still present");
+        assert!(
+            !persisted.enabled,
+            "re-signing into Account A (A -> B -> A) must NOT auto-revive paused automations"
+        );
+    });
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn l2_cold_boot_flowy_app_starts_destination_unverified_and_local_engine_key_rotation_triggers_dm08(
+    cx: &TestAppContext,
+) {
+    let root = test_root("l2-cold-boot-and-local-rotation");
+    let store = SessionStore::new(root.clone());
+    store
+        .save(&crate::session::Session {
+            access_token: "jwt-account-a".into(),
+            email: "a@example.com".into(),
+            display_name: "Alice".into(),
+            user_id: Some(101),
+        })
+        .unwrap();
+    let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+
+    // 1. Fix #1: Cold-boot `FlowyApp` MUST start in `DestinationUnverified`
+    //    (NOT permissive `Unconfigured`) and block existing sessions & unbound
+    //    deferred accepts until a verified route is configured.
+    let sid = app.update(&mut vcx, |app, cx| {
+        let agent = app.studio.read(cx).agent.clone();
+        assert!(
+            !agent.can_send_new_session_route(),
+            "cold-boot FlowyApp must start fail-closed (DestinationUnverified)"
+        );
+        let sid = agent.create_router_session().expect("create session");
+        assert_eq!(
+            agent.session_route_status(&sid),
+            flowy_agent::SessionRouteStatus::DestinationUnverified
+        );
+        assert_eq!(
+            agent.accept_deferred_router(&sid, "blocked before verified route"),
+            Err("notice.route_identity_unverified")
+        );
+        app.studio.update(cx, |panel, cx| {
+            panel.open_session(&sid, cx);
+            panel.catalog_loading = false;
+            panel.cloud_ready = false;
+            panel.fill_prompt("blocked on cold boot", cx);
+            panel.send_prompt(cx);
+            assert_eq!(panel.notice, Some("notice.route_identity_unverified"));
+        });
+        sid
+    });
+
+    // 2. Fix #2: Same-`base_url` local-engine credential rotation via
+    //    `apply_selected_tier` MUST NOT short-circuit on `base_url` equality;
+    //    it must update `active_route` and require DM-08 confirmation.
+    let route_key_1 = flowy_agent::LlmConfig {
+        provider: "openai".into(),
+        base_url: "http://127.0.0.1:18080/v1".into(),
+        model: "local-test-model".into(),
+        api_key: Some("local-secret-v1".into()),
+        ..flowy_agent::LlmConfig::default()
+    };
+    let route_key_2 = flowy_agent::LlmConfig {
+        provider: "openai".into(),
+        base_url: "http://127.0.0.1:18080/v1".into(),
+        model: "local-test-model".into(),
+        api_key: Some("local-secret-v2".into()),
+        ..flowy_agent::LlmConfig::default()
+    };
+    app.update(&mut vcx, |app, cx| {
+        app.prefs.model = flowy_agent::Model::Local;
+        app.local_engine.update(cx, |rt, _| {
+            rt.set_ready_route_for_test(Some(route_key_1.clone()));
+        });
+        app.apply_selected_tier(cx);
+        let agent = app.studio.read(cx).agent.clone();
+        assert_eq!(
+            agent.current_config().api_key.as_deref(),
+            Some("local-secret-v1")
+        );
+        // Confirm `sid` under v1 so `sid` is allowed on v1.
+        let _ = agent.confirm_session_route(&sid).expect("confirm v1");
+        assert!(matches!(
+            agent.session_route_status(&sid),
+            flowy_agent::SessionRouteStatus::Confirmed { .. }
+        ));
+
+        // Rotate ONLY `api_key` on the EXACT same `base_url` and call `apply_selected_tier`.
+        app.local_engine.update(cx, |rt, _| {
+            rt.set_ready_route_for_test(Some(route_key_2.clone()));
+        });
+        app.apply_selected_tier(cx);
+        assert_eq!(
+            agent.current_config().api_key.as_deref(),
+            Some("local-secret-v2"),
+            "apply_selected_tier must not short-circuit on base_url when api_key rotates"
+        );
+        assert!(
+            matches!(
+                agent.session_route_status(&sid),
+                flowy_agent::SessionRouteStatus::ConfirmationRequired { .. }
+            ),
+            "same-endpoint local-engine api_key rotation must trigger DM-08 ConfirmationRequired"
+        );
+    });
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}

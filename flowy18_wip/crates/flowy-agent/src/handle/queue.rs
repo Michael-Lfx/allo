@@ -115,6 +115,7 @@ impl AgentHandle {
             None,
             false,
             Some(target),
+            false,
         )
     }
 
@@ -134,7 +135,7 @@ impl AgentHandle {
             workspace: workspace.map(|ws| SessionWorkspace { root: ws.root }),
             role,
         };
-        self.accept_deferred_inner(None, text, None, false, Some(target))
+        self.accept_deferred_inner(None, text, None, false, Some(target), false)
     }
 
     /// Durably accept a cold-start structured [`PromptSubmission`] draft while
@@ -159,6 +160,34 @@ impl AgentHandle {
             Some(submission),
             false,
             Some(target),
+            false,
+        )
+    }
+
+    /// Durably accept a brand-new draft during active cold-start catalog load
+    /// before the verified service route arrives. The queued receipt remains
+    /// unclaimable until a verified route is applied and is cancelled on any
+    /// sign-out / service switch boundary.
+    pub fn accept_cold_start_draft_submission(
+        &self,
+        submission: PromptSubmission,
+        origin: SessionOrigin,
+        workspace: Option<AgentWorkspace>,
+        role: SessionRole,
+    ) -> Result<AcceptedMessage, &'static str> {
+        let target = DraftTarget {
+            origin,
+            workspace: workspace.map(|ws| SessionWorkspace { root: ws.root }),
+            role,
+        };
+        let text = submission.text.clone();
+        self.accept_deferred_inner(
+            None,
+            &text,
+            Some(submission),
+            false,
+            Some(target),
+            true,
         )
     }
 
@@ -173,7 +202,14 @@ impl AgentHandle {
         if self.inner.session_role(router_id) != SessionRole::Router {
             return Err("notice.agent_failed");
         }
-        self.accept_deferred_inner(Some(router_id), text, None, true, None)
+        self.accept_deferred_inner(
+            Some(router_id),
+            text,
+            None,
+            true,
+            None,
+            false,
+        )
     }
 
     /// Durably accept a structured [`PromptSubmission`] strictly targeted at an
@@ -193,6 +229,7 @@ impl AgentHandle {
             Some(submission),
             true,
             None,
+            false,
         )
     }
 
@@ -203,6 +240,7 @@ impl AgentHandle {
         submission: Option<PromptSubmission>,
         strict_target: bool,
         target: Option<DraftTarget>,
+        allow_cold_start_draft: bool,
     ) -> Result<AcceptedMessage, &'static str> {
         let text = text.trim();
         let is_empty = submission
@@ -226,7 +264,12 @@ impl AgentHandle {
             }
         }
         if let Some(sid) = session_hint {
+            self.inner.ensure_session_route_allowed(sid)?;
             self.inner.validate_session_bound_workspace(sid)?;
+        } else if !allow_cold_start_draft
+            && !self.inner.can_send_new_session_route()
+        {
+            return Err("notice.route_identity_unverified");
         }
         let queue = AcceptanceQueue::new(self.inner.state.root.clone());
         let receipt = match submission {

@@ -163,8 +163,13 @@ impl AgentRuntime {
                     .target_session_id
                     .as_deref()
                     .or(r.session_hint.as_deref());
+                if target.is_none() && !self.can_send_new_session_route() {
+                    return false;
+                }
                 if let Some(sid) = target {
-                    if (r.strict_target && verification_blocked.contains(sid))
+                    if !self.is_session_route_allowed(sid)
+                        || (r.strict_target
+                            && verification_blocked.contains(sid))
                         || self.is_blocking_waiting_for_user(sid)
                     {
                         return false;

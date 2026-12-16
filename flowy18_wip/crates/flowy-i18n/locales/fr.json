@@ -1527,5 +1527,9 @@
   "creation.editor.keep": "Garder la mienne",
   "creation.starter": "Je veux commencer une œuvre. Demande d’abord s’il s’agit d’un roman ou d’un scénario, puis le titre et une phrase d’intention. Crée l’œuvre et écris le début.",
   "a11y.creation_desk": "Manuscrit",
-  "a11y.creation_pages": "Chapitres"
+  "a11y.creation_pages": "Chapitres",
+  "notice.knowledge_not_found": "L'entrée de connaissance référencée n'existe plus.",
+  "notice.route_confirmation_required": "Cette conversation a utilisé un autre compte ou itinéraire de service la dernière fois. Confirmez avant de continuer.",
+  "notice.route_identity_unverified": "L'identité du service actif est indisponible ou non vérifiée. Reconnectez-vous avant d'envoyer.",
+  "chat.route_confirm_action": "Continuer avec ce compte"
 }

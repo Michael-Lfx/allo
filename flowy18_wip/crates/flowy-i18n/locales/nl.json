@@ -1527,5 +1527,9 @@
   "creation.editor.keep": "De mijne houden",
   "creation.starter": "Ik wil een nieuw werk beginnen. Vraag of het een roman of scenario is, daarna de titel en één zin premisse. Maak het werk en schrijf het begin.",
   "a11y.creation_desk": "Manuscript",
-  "a11y.creation_pages": "Hoofdstukken"
+  "a11y.creation_pages": "Hoofdstukken",
+  "notice.knowledge_not_found": "Het verwezen kennisitem bestaat niet meer.",
+  "notice.route_confirmation_required": "Dit gesprek gebruikte laatst een ander account of andere serviceroute. Bevestig voordat je doorgaat.",
+  "notice.route_identity_unverified": "De actieve service-identiteit is niet beschikbaar of niet geverifieerd. Meld je opnieuw aan voordat je verzendt.",
+  "chat.route_confirm_action": "Doorgaan met dit account"
 }

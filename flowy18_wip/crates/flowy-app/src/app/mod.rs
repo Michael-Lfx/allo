@@ -103,6 +103,7 @@ pub struct FlowyApp {
     pub i18n: I18n,
     cloud_sync: Entity<runtime::cloud_sync::CloudSyncRuntime>,
     local_engine: Entity<runtime::local_engine::LocalEngineRuntime>,
+    service_epoch: u64,
     workspace_picker_generation: u64,
     opus_watch: u64,
     /// Filled into the composer after an opus session opens, when it is empty.
@@ -148,24 +149,34 @@ impl FlowyApp {
         self.i18n.tf(key, vars)
     }
 
-    pub fn sign_out(&mut self, cx: &mut Context<'_, Self>) {
+    /// Shared runtime reset executed at every sign-out and account/service
+    /// switch boundary (including `A -> B` and `A -> B -> A`).
+    ///
+    /// Advances the monotonic `service_epoch`, cancels in-flight async tasks,
+    /// durably pauses enabled automations so they never auto-revive, clears
+    /// transient host/panel state, and preserves local sessions/profile on disk.
+    fn reset_for_service_boundary(
+        &mut self,
+        clear_auth_and_settings: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.service_epoch = self.service_epoch.wrapping_add(1);
+        self.workspace_picker_generation =
+            self.workspace_picker_generation.wrapping_add(1);
         self.cloud_sync
             .update(cx, runtime::cloud_sync::CloudSyncRuntime::reset);
         self.local_engine.update(cx, |rt, _| rt.stop());
+        self.automations.read(cx).pause_all_for_service_switch();
         self.studio.update(cx, |panel, cx| {
             panel.prepare_for_sign_out(Self::disconnected_config(), cx);
         });
-        self.auth
-            .update(cx, auth::AuthController::reset_for_sign_out);
-        self.set_automation_signed_in(false, cx);
+        if clear_auth_and_settings {
+            self.auth
+                .update(cx, auth::AuthController::reset_for_sign_out);
+            self.settings
+                .update(cx, settings::SettingsController::reset_for_sign_out);
+        }
         self.active_dialog = state::ActiveDialog::None;
-        self.settings
-            .update(cx, settings::SettingsController::reset_for_sign_out);
-        self.screen = Screen::Login;
-        self.section = Section::Studio;
-        self.dock_visible = true;
-        self.nav_back.clear();
-        self.nav_forward.clear();
         self.opus_prompt = None;
         self.automation_view
             .update(cx, flowy_studio::AutomationManagerView::reset);
@@ -188,11 +199,20 @@ impl FlowyApp {
         self.notice = None;
         self.undo_verify_task = None;
         self.studio.update(cx, StudioPanel::reset_session);
-        self.sync_studio_shell_nav(cx);
         self.skills
             .update(cx, skills::SkillsController::reset_for_sign_out);
         self.sync_studio_skills(cx);
         self.ota.update(cx, |ota, _| ota.reset());
+    }
+
+    pub fn sign_out(&mut self, cx: &mut Context<'_, Self>) {
+        self.reset_for_service_boundary(true, cx);
+        self.screen = Screen::Login;
+        self.section = Section::Studio;
+        self.dock_visible = true;
+        self.nav_back.clear();
+        self.nav_forward.clear();
+        self.sync_studio_shell_nav(cx);
         cx.notify();
     }
 
@@ -203,6 +223,19 @@ impl FlowyApp {
     ) {
         match event {
             auth::AuthEvent::SignedIn(_session) => {
+                // Always run the shared service-boundary reset so direct
+                // account switches (`A -> B` or `A -> B -> A`) advance
+                // `service_epoch`, cancel in-flight work, pause automations,
+                // and invalidate prior route confirmations without erasing
+                // login-screen pending invites.
+                let switching_active_session = self.screen == Screen::Main;
+                self.reset_for_service_boundary(false, cx);
+                if switching_active_session {
+                    self.settings.update(
+                        cx,
+                        settings::SettingsController::reset_for_sign_out,
+                    );
+                }
                 self.set_automation_signed_in(true, cx);
                 self.load_account_notifications(cx);
                 self.notice = None;

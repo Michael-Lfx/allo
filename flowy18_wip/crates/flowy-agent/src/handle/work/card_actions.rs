@@ -184,6 +184,11 @@ impl AgentHandle {
                         ..
                     } => Err("notice.retry_deterministic_blocked"),
                     flowy_agent_core::RetrySafetyDecision::SafeRetry => {
+                        if let Some(sid) = target_sid.as_deref() {
+                            self.inner.ensure_session_route_allowed(sid)?;
+                        } else if !self.inner.can_send_new_session_route() {
+                            return Err("notice.route_identity_unverified");
+                        }
                         let Some(requeued) =
                             queue.retry_dead(&receipt_id, now_ms()).map_err(
                                 |_| {

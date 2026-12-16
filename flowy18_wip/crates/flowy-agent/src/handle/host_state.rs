@@ -20,6 +20,7 @@ use crate::projection::{ChatProjection, TurnStatus};
 #[cfg(test)]
 use super::ACCEPTED_RELEASE_BASE_MS;
 use super::approval_gate::ApprovalGate;
+use super::route_gate::{ActiveServiceRoute, ConfirmedSessionRoute};
 use super::workspace_lock::WorkspaceLockTable;
 use super::{
     ACCEPTED_LEASE_MS, AgentUpdate, DEFAULT_MAX_CONCURRENT_WORKS, guards, lock,
@@ -56,8 +57,13 @@ pub(super) struct LiveSessionState {
     pub(super) active_turn_prev_status: Option<TurnStatus>,
     /// Canonical card key (`verify:...` / `artifact:...`) -> originating dispatch `receipt_id`.
     pub(super) card_receipts: BTreeMap<String, String>,
-    /// Dispatch `receipt_id` for the currently active (or latest) Worker dispatch cycle.
+    /// Dispatch `receipt_id` for the currently active (or latest) Worker turn.
     pub(super) active_dispatch_receipt_id: Option<String>,
+    /// Persisted/projected canonical service route key (`v1:<sha256>`) for this session.
+    pub(super) last_route_key: Option<String>,
+    /// Runtime service epoch in which this session was freshly created live
+    /// (`None` for sessions restored from disk).
+    pub(super) created_in_service_epoch: Option<u64>,
 }
 
 impl LiveSessionState {
@@ -301,6 +307,16 @@ pub(super) struct HostState {
     pub(super) knowledge_bodies: Mutex<Arc<HashMap<String, String>>>,
     pub(super) initializing: Mutex<bool>,
     pub(super) context_generation: AtomicU64,
+    /// Monotonic service boundary epoch bumped on sign-out / account switch.
+    pub(super) service_epoch: AtomicU64,
+    /// Active verified host service route identity (leaf lock).
+    pub(super) active_route: Mutex<ActiveServiceRoute>,
+    /// Explicitly confirmed session routes keyed by `root_session_id` (leaf lock).
+    pub(super) confirmed_session_routes:
+        Mutex<HashMap<String, ConfirmedSessionRoute>>,
+    /// Runtime `service_epoch` recorded when each session's currently running
+    /// turn started so `UiObserver` drops late callbacks from superseded epochs.
+    pub(super) active_turn_service_epochs: Mutex<HashMap<String, u64>>,
     pub(super) semantic_verify_enabled: AtomicBool,
     /// Network master switch for the built-in web tools (default on).
     pub(super) web_tools_enabled: Arc<AtomicBool>,
@@ -458,6 +474,10 @@ impl HostState {
             knowledge_bodies: Mutex::new(Arc::new(HashMap::new())),
             initializing: Mutex::new(true),
             context_generation: AtomicU64::new(0),
+            service_epoch: AtomicU64::new(1),
+            active_route: Mutex::new(ActiveServiceRoute::Unconfigured),
+            confirmed_session_routes: Mutex::new(HashMap::new()),
+            active_turn_service_epochs: Mutex::new(HashMap::new()),
             semantic_verify_enabled: AtomicBool::new(
                 env_semantic_verify_enabled(),
             ),

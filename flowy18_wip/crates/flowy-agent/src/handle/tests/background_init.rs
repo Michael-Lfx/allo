@@ -367,6 +367,8 @@ fn review_attention_retry_delivery_recovers_only_the_selected_submission() {
             active_turn_prev_status: None,
             card_receipts: std::collections::BTreeMap::new(),
             active_dispatch_receipt_id: None,
+            last_route_key: None,
+            created_in_service_epoch: None,
         },
     );
 

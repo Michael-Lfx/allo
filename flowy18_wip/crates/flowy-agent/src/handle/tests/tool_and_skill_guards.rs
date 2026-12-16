@@ -716,12 +716,15 @@ fn cross_session_managed_attachments_are_rejected_for_staged_and_external_submis
     }
 
     let mut prompt = PromptTurn::plain("inspect");
-    append_submission_context_to_prompt(
-        &mut prompt,
-        &data_root,
-        "sess-B",
-        &hostile_sub,
-        &HashMap::new(),
+    assert_eq!(
+        append_submission_context_to_prompt(
+            &mut prompt,
+            &data_root,
+            "sess-B",
+            &hostile_sub,
+            &HashMap::new(),
+        ),
+        Ok(())
     );
     assert!(
         !prompt.model.contains("a_secret.txt")
@@ -742,7 +745,7 @@ fn cross_session_managed_attachments_are_rejected_for_staged_and_external_submis
 }
 
 #[test]
-fn submission_context_resolves_explicit_knowledge_only_and_falls_back_to_excerpt()
+fn submission_context_resolves_explicit_knowledge_only_and_fails_closed_when_deleted()
  {
     use crate::handle::append_submission_context_to_prompt;
     use flowy_agent_core::{ContextReference, PromptSubmission, PromptTurn};
@@ -750,6 +753,10 @@ fn submission_context_resolves_explicit_knowledge_only_and_falls_back_to_excerpt
     bodies.insert(
         "local-abc".to_owned(),
         "Full company tone guidelines: keep sentences crisp.".to_owned(),
+    );
+    bodies.insert(
+        "local-peer-same-name".to_owned(),
+        "Different entry sharing the same name.".to_owned(),
     );
     let root = std::env::temp_dir();
 
@@ -759,12 +766,15 @@ fn submission_context_resolves_explicit_knowledge_only_and_falls_back_to_excerpt
         ..PromptSubmission::default()
     };
     let mut plain_prompt = PromptTurn::plain("Hello world");
-    append_submission_context_to_prompt(
-        &mut plain_prompt,
-        &root,
-        "sess-1",
-        &plain_sub,
-        &bodies,
+    assert_eq!(
+        append_submission_context_to_prompt(
+            &mut plain_prompt,
+            &root,
+            "sess-1",
+            &plain_sub,
+            &bodies,
+        ),
+        Ok(())
     );
     assert_eq!(plain_prompt.model, "Hello world");
 
@@ -781,12 +791,15 @@ fn submission_context_resolves_explicit_knowledge_only_and_falls_back_to_excerpt
         ..PromptSubmission::default()
     };
     let mut ref_prompt = PromptTurn::plain("Draft intro using @Tone");
-    append_submission_context_to_prompt(
-        &mut ref_prompt,
-        &root,
-        "sess-1",
-        &ref_sub,
-        &bodies,
+    assert_eq!(
+        append_submission_context_to_prompt(
+            &mut ref_prompt,
+            &root,
+            "sess-1",
+            &ref_sub,
+            &bodies,
+        ),
+        Ok(())
     );
     assert!(ref_prompt.model.contains("knowledge_entry: id=local-abc"));
     assert!(
@@ -795,16 +808,34 @@ fn submission_context_resolves_explicit_knowledge_only_and_falls_back_to_excerpt
             .contains("Full company tone guidelines: keep sentences crisp.")
     );
 
-    // 3. Deleted entry from live map degrades cleanly to persisted excerpt.
-    let mut fallback_prompt = PromptTurn::plain("Draft intro using @Tone");
-    append_submission_context_to_prompt(
-        &mut fallback_prompt,
-        &root,
-        "sess-1",
-        &ref_sub,
-        &HashMap::new(),
+    // 3. Deleted entry from live map must fail closed without falling back to
+    //    stale excerpt OR a same-name peer entry.
+    let mut only_peer = HashMap::new();
+    only_peer.insert(
+        "local-peer-same-name".to_owned(),
+        "Different entry sharing the same name.".to_owned(),
     );
-    assert!(fallback_prompt.model.contains("Short excerpt"));
+    let mut fallback_prompt = PromptTurn::plain("Draft intro using @Tone");
+    assert_eq!(
+        append_submission_context_to_prompt(
+            &mut fallback_prompt,
+            &root,
+            "sess-1",
+            &ref_sub,
+            &only_peer,
+        ),
+        Err("notice.knowledge_not_found")
+    );
+    assert!(
+        !fallback_prompt.model.contains("Short excerpt"),
+        "deleted knowledge entry must not inject stale excerpt: {}",
+        fallback_prompt.model
+    );
+    assert!(
+        !fallback_prompt.model.contains("Different entry sharing"),
+        "deleted knowledge entry must not fall back to same-name peer: {}",
+        fallback_prompt.model
+    );
 }
 
 #[test]

@@ -478,3 +478,67 @@ impl SessionIndex {
         Some(record)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{SessionIndex, SessionRecord};
+
+    #[test]
+    fn last_route_key_persists_across_snapshot_metadata_patch_and_reload() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "flowy-core-last-route-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let key_a = "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let key_b = "v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+        let mut index = SessionIndex::default();
+        let mut rec = SessionRecord {
+            id: "sess-route-1".to_owned(),
+            title: "Route Check".to_owned(),
+            updated_at: 100,
+            last_route_key: Some(key_a.to_owned()),
+            ..SessionRecord::default()
+        };
+        index.upsert(rec.clone());
+        index.save(&root).expect("save snapshot");
+
+        // Reload snapshot verifies persisted `last_route_key`.
+        let loaded = SessionIndex::load(&root).expect("load snapshot");
+        assert_eq!(
+            loaded
+                .get("sess-route-1")
+                .and_then(|r| r.last_route_key.as_deref()),
+            Some(key_a)
+        );
+
+        // Incremental O(1) MetadataPatch updates `last_route_key` without rewriting snapshot.
+        rec.last_route_key = Some(key_b.to_owned());
+        SessionIndex::append_session_delta(
+            &root,
+            Some("sess-route-1"),
+            false,
+            "sess-route-1",
+            &[],
+            &[],
+            &rec,
+        )
+        .expect("append metadata patch");
+
+        let reloaded = SessionIndex::load(&root).expect("reload after patch");
+        assert_eq!(
+            reloaded
+                .get("sess-route-1")
+                .and_then(|r| r.last_route_key.as_deref()),
+            Some(key_b),
+            "JSONL replay of MetadataPatch must preserve updated last_route_key"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

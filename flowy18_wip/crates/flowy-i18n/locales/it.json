@@ -1527,5 +1527,9 @@
   "creation.editor.keep": "Tieni la mia",
   "creation.starter": "Voglio iniziare un’opera. Chiedi se è un romanzo o una sceneggiatura, poi titolo e una frase di premessa. Crea l’opera e scrivi l’inizio.",
   "a11y.creation_desk": "Manoscritto",
-  "a11y.creation_pages": "Capitoli"
+  "a11y.creation_pages": "Capitoli",
+  "notice.knowledge_not_found": "La voce di conoscenza a cui si fa riferimento non esiste più.",
+  "notice.route_confirmation_required": "Questa conversazione ha utilizzato l'ultima volta un account o un percorso di servizio diverso. Conferma prima di continuare.",
+  "notice.route_identity_unverified": "L'identità del servizio attivo non è disponibile o non è verificata. Accedi di nuovo prima di inviare.",
+  "chat.route_confirm_action": "Continua con questo account"
 }

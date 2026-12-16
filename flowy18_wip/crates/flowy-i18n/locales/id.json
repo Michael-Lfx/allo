@@ -1527,5 +1527,9 @@
   "creation.editor.keep": "Simpan milik saya",
   "creation.starter": "Saya ingin memulai karya baru. Tanyakan novel atau skenario, lalu judul dan satu kalimat premis. Buat karyanya dan tulis pembukanya.",
   "a11y.creation_desk": "Naskah",
-  "a11y.creation_pages": "Bab"
+  "a11y.creation_pages": "Bab",
+  "notice.knowledge_not_found": "Entri pengetahuan yang dirujuk tidak lagi ada.",
+  "notice.route_confirmation_required": "Percakapan ini terakhir menggunakan akun atau rute layanan yang berbeda. Konfirmasi sebelum melanjutkan.",
+  "notice.route_identity_unverified": "Identitas layanan aktif tidak tersedia atau belum terverifikasi. Masuk lagi sebelum mengirim.",
+  "chat.route_confirm_action": "Lanjutkan dengan akun ini"
 }
