@@ -519,6 +519,7 @@ pub async fn run_turn_with_provider(
     priority: PriorityHint,
 ) -> Result<TurnResult, String> {
     let run_ctx = ToolRunContext {
+        project_session_id: None,
         cwd,
         output_root: None,
         signal: request.signal.clone(),

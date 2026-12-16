@@ -30,7 +30,8 @@ pub(in crate::handle) fn dispatch_work_tool(
                 "mode": { "type": "string", "enum": ["read_write", "read_only", "xlsx_preflight"], "description": "Use xlsx_preflight only for an independent Project Excel check without files to deliver, targets or dependencies. It enforces read-only validation. Otherwise use homogeneous `read_write` (legacy `read_only` normalizes to `read_write`), which provides the unified toolset (`read_file`/`write_file`/`edit_file`/`glob`/`grep`/`web_search`/`web_fetch`, shell, verification, extensions) with per-task scoped write capabilities." },
                 "target_work_id": { "type": "string", "description": "Existing child Worker ID to continue (keeps original origin, workspace, and access_mode)." },
                 "target_object_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional opaque host-issued IDs for TWO narrow cases only: (1) `obj-...` owned by a child Worker from `query_work_status`, or (2) `file:...` explicitly issued in `[CardChoiceConfirmed]` to lock an in-place edit to ONE existing file (passing `file:...` strictly forbids creating other files or running shell/deck tools). NEVER fabricate `file:<filename>` and NEVER pass read-only source/input files here; when creating or editing known workspace paths normally, omit `target_object_ids` and pass `expected_files`." },
-                "expected_files": { "type": "array", "items": { "type": "string" }, "description": "Optional file deliverables explicitly requested by the user, including a follow-up export, to bind to this task's contract. Omit for questions, news searches, and research answered in chat; do not invent a file requirement. List only files this worker must create. Do not list files it should only read." },
+                "expected_files": { "type": "array", "items": { "type": "string" }, "description": "Optional file deliverables the user asked to create, save, or export. A filename written only inside brief is an instruction, not a deliverable. Omit for questions, news searches, and research answered in chat. List only files this worker must create. Do not list files it should only read." },
+                "goal_capability": { "type": "string", "description": "Name of one Worker tool whose successful result completes this task. Use when that tool's outcome is the goal. Omit when the user asked to save or export a file; put those names only in expected_files. A filename written inside brief is an instruction, not the goal. Omit both when the worker should answer in chat." },
                 "completes_request": { "type": "boolean", "description": "True only when this worker's success finishes the user's request. Set false when this step is a prerequisite. The host then wakes a later turn that can dispatch the next step. Defaults to true when omitted." },
                 "request_id": { "type": "string", "description": "Caller-supplied idempotency key preventing duplicate work creation on retries." },
                 "depends_on_work_id": { "type": "string", "description": "Optional predecessor child Worker ID that this task depends on." },
@@ -202,6 +203,19 @@ pub(in crate::handle) fn dispatch_work_tool(
                         })
                     }
                 };
+                let goal_capability =
+                    match arg_opt_str(&args.arguments, "goal_capability") {
+                        None => None,
+                        Some(name) if valid_capability_name(&name) => {
+                            Some(name)
+                        }
+                        Some(_) => {
+                            return ToolExecutionResult::error(
+                                "INVALID_ARGS",
+                                "`goal_capability` must be one tool name",
+                            );
+                        }
+                    };
                 let call_id = (!args.call_id.trim().is_empty())
                     .then(|| args.call_id.trim().to_owned());
                 let turn_submission =
@@ -217,6 +231,7 @@ pub(in crate::handle) fn dispatch_work_tool(
                     target_work_id,
                     target_object_ids,
                     expected_files,
+                    goal_capability,
                     request_id,
                     call_id,
                     caller_submission_id: ctx.submission_id,
@@ -373,4 +388,14 @@ pub(in crate::handle) fn dispatch_work_tool(
             })
         },
     ))
+}
+
+fn valid_capability_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    name.len() <= 64
+        && (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }

@@ -130,6 +130,24 @@ impl LibraryItem {
             self.extension.trim_start_matches('.'),
         )) && self.availability == ArtifactAvailability::Available
     }
+
+    /// A delivered `.docx`, `.md`, or `.txt` can be copied into an opus folder.
+    #[must_use]
+    pub fn can_adopt_as_opus(&self) -> bool {
+        self.availability == ArtifactAvailability::Available
+            && (manuscript_extension(&self.extension)
+                || (self.extension.trim().is_empty()
+                    && manuscript_extension(title_extension(&self.title))))
+    }
+}
+
+fn manuscript_extension(raw: &str) -> bool {
+    let ext = raw.trim().trim_start_matches('.').to_ascii_lowercase();
+    matches!(ext.as_str(), "docx" | "md" | "markdown" | "txt")
+}
+
+fn title_extension(title: &str) -> &str {
+    title.rsplit_once('.').map_or("", |(_, ext)| ext)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -426,5 +444,25 @@ mod tests {
                 "{ext} should not claim inline preview"
             );
         }
+    }
+
+    #[test]
+    fn manuscript_documents_can_become_an_opus() {
+        let mut docx = item("a", "雾港.docx", Category::Document, "09:58");
+        docx.extension = "docx".into();
+        assert!(docx.can_adopt_as_opus());
+        docx.extension = "MD".into();
+        assert!(docx.can_adopt_as_opus());
+        docx.extension = ".txt".into();
+        assert!(docx.can_adopt_as_opus());
+        docx.extension = "markdown".into();
+        assert!(docx.can_adopt_as_opus());
+        docx.availability = ArtifactAvailability::Missing;
+        assert!(!docx.can_adopt_as_opus());
+        let mut image = item("b", "cover.png", Category::Image, "09:58");
+        image.extension = "png".into();
+        assert!(!image.can_adopt_as_opus());
+        let titled = item("c", "雾港.docx", Category::Document, "09:58");
+        assert!(titled.can_adopt_as_opus());
     }
 }

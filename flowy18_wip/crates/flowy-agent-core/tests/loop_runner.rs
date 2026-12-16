@@ -843,6 +843,7 @@ fn make_test_tool(
             registry,
             def,
             flowy_agent_core::types::ToolRunContext {
+                project_session_id: None,
                 signal: CancelToken::new(),
                 agent_id: None,
                 cwd: None,
@@ -2038,6 +2039,8 @@ async fn engine_persists_image_metadata_without_base64_and_enforces_k3_window()
         pre_tool_hook: None,
         pre_activated_tools: Vec::new(),
         committed_wal_seq: None,
+        ledger_seq: None,
+        project_session_id: None,
         dynamic_context_tail: None,
     };
     let eng = Arc::new(

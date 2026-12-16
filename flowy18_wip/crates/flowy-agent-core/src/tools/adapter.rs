@@ -224,6 +224,7 @@ mod tests {
 
     fn ctx() -> ToolRunContext {
         ToolRunContext {
+            project_session_id: None,
             signal: CancelToken::new(),
             agent_id: Some("agent".into()),
             cwd: None,

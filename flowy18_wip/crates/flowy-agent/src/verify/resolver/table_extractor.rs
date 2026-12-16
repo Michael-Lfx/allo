@@ -396,6 +396,7 @@ pub(super) fn apply_scoped_facts_or_disambiguate(
         required_items,
         pinned_facts,
         objects,
+        goal_capability: prev.goal_capability.clone(),
     };
     ResolveOutcome::Resolved {
         contract: BriefContract::from_work_contract(&work),

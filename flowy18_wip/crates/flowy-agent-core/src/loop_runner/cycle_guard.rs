@@ -193,6 +193,7 @@ pub struct CycleGuard {
     turn_signatures: Vec<String>,
     consecutive_all_error_turns: usize,
     last_committed_wal_seq: Option<u64>,
+    last_ledger_seq: Option<u64>,
     zero_commit_steps: usize,
 }
 
@@ -210,12 +211,18 @@ impl CycleGuard {
             turn_signatures: Vec::new(),
             consecutive_all_error_turns: 0,
             last_committed_wal_seq: None,
+            last_ledger_seq: None,
             zero_commit_steps: 0,
         }
     }
 
     pub const fn seed_wal_seq(&mut self, committed_wal_seq: u64) {
         self.last_committed_wal_seq = Some(committed_wal_seq);
+    }
+
+    /// Baseline for a second progress clock, such as the production book.
+    pub const fn seed_ledger_seq(&mut self, ledger_seq: u64) {
+        self.last_ledger_seq = Some(ledger_seq);
     }
 
     #[must_use]
@@ -254,6 +261,19 @@ impl CycleGuard {
         calls: &[(String, serde_json::Value)],
         outcomes: &[Option<ToolOutcomeClass>],
         committed_wal_seq: Option<u64>,
+    ) -> Option<CycleTrip> {
+        self.record_turn_with_ledger(calls, outcomes, committed_wal_seq, None)
+    }
+
+    /// Same as [`Self::record_turn_aligned`], plus a second monotonic clock.
+    /// Either clock moving forward resets the zero-commit stall. A successful
+    /// read or directory listing resets neither.
+    pub fn record_turn_with_ledger(
+        &mut self,
+        calls: &[(String, serde_json::Value)],
+        outcomes: &[Option<ToolOutcomeClass>],
+        committed_wal_seq: Option<u64>,
+        ledger_seq: Option<u64>,
     ) -> Option<CycleTrip> {
         if calls.is_empty() {
             return None;
@@ -339,32 +359,49 @@ impl CycleGuard {
             }
         }
 
-        if let Some(seq) = committed_wal_seq {
-            match self.last_committed_wal_seq {
-                Some(prev) if seq > prev => {
-                    self.last_committed_wal_seq = Some(seq);
-                    self.zero_commit_steps = 0;
-                }
-                Some(_) => {
-                    self.zero_commit_steps =
-                        self.zero_commit_steps.saturating_add(1);
-                }
-                None => {
-                    self.last_committed_wal_seq = Some(seq);
-                    self.zero_commit_steps = 1;
-                }
+        if committed_wal_seq.is_some() || ledger_seq.is_some() {
+            let wal_moved = seq_advanced(
+                &mut self.last_committed_wal_seq,
+                committed_wal_seq,
+            );
+            let ledger_moved =
+                seq_advanced(&mut self.last_ledger_seq, ledger_seq);
+            if wal_moved || ledger_moved {
+                self.zero_commit_steps = 0;
+            } else {
+                self.zero_commit_steps =
+                    self.zero_commit_steps.saturating_add(1);
             }
             if self.zero_commit_steps >= self.thresholds.zero_commit_stall_steps
             {
                 return Some(CycleTrip::ZeroCommitStall {
                     steps: self.zero_commit_steps,
                     limit: self.thresholds.zero_commit_stall_steps,
-                    committed_wal_seq: seq,
+                    committed_wal_seq: committed_wal_seq.unwrap_or(0),
                 });
             }
         }
 
         None
+    }
+}
+
+/// True only when `seq` is strictly newer than the stored baseline.
+/// The first observation stores the baseline and is not progress.
+const fn seq_advanced(last: &mut Option<u64>, seq: Option<u64>) -> bool {
+    let Some(seq) = seq else {
+        return false;
+    };
+    match *last {
+        Some(prev) if seq > prev => {
+            *last = Some(seq);
+            true
+        }
+        Some(_) => false,
+        None => {
+            *last = Some(seq);
+            false
+        }
     }
 }
 
@@ -446,4 +483,62 @@ pub(super) fn tool_result_plain_text(result: &ToolResultMessage) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CycleGuard, CycleGuardThresholds, CycleTrip, ToolOutcomeClass,
+    };
+
+    fn guard() -> CycleGuard {
+        CycleGuard::with_thresholds(CycleGuardThresholds {
+            max_turns: 24,
+            identical_call_limit: 50,
+            consecutive_all_error_limit: 50,
+            alternating_cycle_rounds: 50,
+            zero_commit_stall_steps: 3,
+        })
+    }
+
+    fn listing(n: u64) -> Vec<(String, serde_json::Value)> {
+        vec![("powershell".to_owned(), serde_json::json!({ "n": n }))]
+    }
+
+    #[test]
+    fn a_book_write_resets_the_stall_and_a_listing_does_not() {
+        let mut guard = guard();
+        guard.seed_wal_seq(0);
+        guard.seed_ledger_seq(0);
+        let ok = [Some(ToolOutcomeClass::Success)];
+        assert!(
+            guard
+                .record_turn_with_ledger(&listing(1), &ok, Some(0), Some(0))
+                .is_none()
+        );
+        assert!(
+            guard
+                .record_turn_with_ledger(&listing(2), &ok, Some(0), Some(0))
+                .is_none()
+        );
+        assert!(
+            guard
+                .record_turn_with_ledger(&listing(3), &ok, Some(0), Some(1))
+                .is_none()
+        );
+        assert_eq!(guard.zero_commit_steps(), 0);
+        assert!(
+            guard
+                .record_turn_with_ledger(&listing(4), &ok, Some(0), Some(1))
+                .is_none()
+        );
+        assert!(
+            guard
+                .record_turn_with_ledger(&listing(5), &ok, Some(0), Some(1))
+                .is_none()
+        );
+        let trip =
+            guard.record_turn_with_ledger(&listing(6), &ok, Some(0), Some(1));
+        assert!(matches!(trip, Some(CycleTrip::ZeroCommitStall { .. })));
+    }
 }

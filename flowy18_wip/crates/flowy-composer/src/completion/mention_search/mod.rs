@@ -20,7 +20,8 @@ pub use slash::search_slash_candidates;
 pub use sources::{
     ConversationThreadMentionSource, DeliverableArtifactMentionSource,
     DeliverableMentionSeed, KnowledgeMentionSeed, KnowledgeMentionSource,
-    ThreadMentionSeed, WorkspaceFileMentionSource, drillable_directory_text,
+    OpusMentionSeed, OpusMentionSource, ThreadMentionSeed,
+    WorkspaceFileMentionSource, drillable_directory_text,
 };
 
 /// Debounce window (milliseconds) for asynchronous workspace mention queries.
@@ -33,6 +34,7 @@ pub enum MentionCategory {
     DeliverableArtifacts,
     ConversationThreads,
     KnowledgeEntries,
+    Opus,
     /// Reserved extension point for Slice 3/4 connector & MCP resources.
     #[cfg_attr(
         not(any(test, feature = "test-support")),
@@ -54,6 +56,7 @@ impl MentionCategory {
             Self::DeliverableArtifacts => "composer.mention_group_deliverables",
             Self::ConversationThreads => "composer.mention_group_threads",
             Self::KnowledgeEntries => "composer.mention_group_knowledge",
+            Self::Opus => "composer.mention_group_opus",
             Self::ConnectorResources => "composer.add_connectors_heading",
             Self::SlashSkill => "composer.add_skills_heading",
             Self::SlashCommand => "composer.slash_group_commands",
@@ -70,6 +73,7 @@ pub enum MentionFilterTab {
     Deliverables,
     Threads,
     Knowledge,
+    Opus,
 }
 
 impl MentionFilterTab {
@@ -81,6 +85,7 @@ impl MentionFilterTab {
             Self::Deliverables => "composer.mention_tab_deliverables",
             Self::Threads => "composer.mention_tab_threads",
             Self::Knowledge => "composer.mention_tab_knowledge",
+            Self::Opus => "composer.mention_tab_opus",
         }
     }
 
@@ -98,23 +103,43 @@ impl MentionFilterTab {
             Self::Knowledge => {
                 matches!(category, MentionCategory::KnowledgeEntries)
             }
+            Self::Opus => matches!(category, MentionCategory::Opus),
         }
     }
 
-    /// Returns visible tabs in display order; hides `Knowledge` when no
-    /// knowledge entries are available from the host catalog.
+    /// Returns visible tabs in display order. Knowledge and opus tabs stay
+    /// hidden until the host has something to list.
     #[must_use]
-    pub const fn visible_tabs(has_knowledge: bool) -> &'static [Self] {
-        if has_knowledge {
-            &[
+    pub const fn visible_tabs(
+        has_knowledge: bool,
+        has_opuses: bool,
+    ) -> &'static [Self] {
+        match (has_knowledge, has_opuses) {
+            (true, true) => &[
                 Self::All,
                 Self::Files,
                 Self::Deliverables,
                 Self::Threads,
                 Self::Knowledge,
-            ]
-        } else {
-            &[Self::All, Self::Files, Self::Deliverables, Self::Threads]
+                Self::Opus,
+            ],
+            (true, false) => &[
+                Self::All,
+                Self::Files,
+                Self::Deliverables,
+                Self::Threads,
+                Self::Knowledge,
+            ],
+            (false, true) => &[
+                Self::All,
+                Self::Files,
+                Self::Deliverables,
+                Self::Threads,
+                Self::Opus,
+            ],
+            (false, false) => {
+                &[Self::All, Self::Files, Self::Deliverables, Self::Threads]
+            }
         }
     }
 }
@@ -224,17 +249,19 @@ impl MentionSearchMachine {
     }
 
     /// Cycles to the next visible `@` category filter tab (`Ctrl+Tab`).
-    pub fn cycle_filter_tab(&mut self, has_knowledge: bool) {
-        let tabs = MentionFilterTab::visible_tabs(has_knowledge);
+    pub fn cycle_filter_tab(&mut self, has_knowledge: bool, has_opuses: bool) {
+        let tabs = MentionFilterTab::visible_tabs(has_knowledge, has_opuses);
         let cur = tabs.iter().position(|t| *t == self.filter_tab).unwrap_or(0);
         let next = tabs[(cur + 1) % tabs.len()];
         self.set_filter_tab(next);
     }
 
-    /// Ensures `Knowledge` tab resets cleanly to `All` if the knowledge catalog
-    /// becomes empty while the popover is open.
-    pub fn clamp_filter_tab(&mut self, has_knowledge: bool) {
-        if !has_knowledge && self.filter_tab == MentionFilterTab::Knowledge {
+    /// Resets a tab whose catalog disappeared while the popover is open.
+    pub fn clamp_filter_tab(&mut self, has_knowledge: bool, has_opuses: bool) {
+        let hidden = (!has_knowledge
+            && self.filter_tab == MentionFilterTab::Knowledge)
+            || (!has_opuses && self.filter_tab == MentionFilterTab::Opus);
+        if hidden {
             self.set_filter_tab(MentionFilterTab::All);
         }
     }

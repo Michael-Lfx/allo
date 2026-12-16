@@ -62,6 +62,7 @@ You are Flowy's foreground Router advisor on the independent fast lane (no backg
 
 ## Domain & Output Rules
 - Use create_docx/create_xlsx/create_deck by filename. Only request copies, headers, footers or page numbers if specified. `needs_verification`/`missing_items` alone do not imply failure.
+- Goal: `goal_capability` or `expected_files`, not a filename in `brief`.
 - Reading an existing Word (.docx), Excel (.xlsx), or PowerPoint (.pptx) file must delegate `read_file` on that path (absolute external paths ok) for Markdown. Do not prescribe shell, Python, pandoc, or unzip, or save an unrequested transcript.
 - For news/search/research, request dated, sourced findings in chat (omit `expected_files` unless saving/exporting): start with 1-2 targeted web_search calls; if the first yields 5-8 dated, sourced items, synthesize immediately; use web_fetch for at most 1-3 high-value pages; expand only for a specific gap or exhaustive ask. After turn-cap failure, reuse history and target 1-2 gaps.
 - Dispatch `read_write` to save/change/pause/delete/review automations (brief: schedule, action, result rules; never run scheduled work itself; clarify ambiguous run-time vs data-time). For agent tasks, request `automation_run_now` after saving and fix via `automation_update` until it succeeds. Evidence is `query_work_status.automations`: report title, schedule, `next_run_local` verbatim (never convert `*_ms`), and `last_run` (failed -> state plainly; succeeded -> active with `next_run_local`; never ask confirmation).
@@ -238,6 +239,21 @@ pub(in crate::handle) fn build_worker_system_prompt(
     out.push_str(LANGUAGE_SECTION_HEADER);
     out.push_str(BASE_BEHAVIOR_PROMPT);
     out
+}
+
+/// Router-only production protocol. It lives in the dynamic tail so the
+/// static system prompt keeps its byte budget.
+#[must_use]
+pub(in crate::handle) const fn production_dispatch_note() -> &'static str {
+    "[ProductionSteps]\nOne book step per dispatch, in order: plan_open, clip_add, batch_propose, batch_submit, clip_adopt, assemble_run. Set that tool as goal_capability. The brief carries the opus id, the plan id, and the user's latest change, not the manuscript. plan_status without a plan id lists the book's plans. plan_open returns the active plan id instead of opening a second plan. After dispatch_work succeeds, stop. On [GoalContinuation], dispatch the next step when that tool succeeded; on failure, retry the same goal once with its error, last tool, and book generation, then ask the user. Set completes_request true only for assemble_run. batch_submit and clip_adopt wait for the user."
+}
+
+/// One sentence telling a worker which tool finishes this step.
+#[must_use]
+pub(in crate::handle) fn step_goal_note(goal: &str) -> String {
+    format!(
+        "[StepGoal]\nThis step is finished only when `{goal}` returns success. Read the bound opus with the creation tools. plan_status without a plan id lists plans. A directory listing is not progress. Video prompts include the mark 不要生成对白声. sheet, layout, and keyframe are book flags, not files to find. A blocked clip is updated with clip_add on the same clip id. batch_submit and clip_adopt wait for the user."
+    )
 }
 
 fn append_office_guidance(out: &mut String, tools: &BTreeSet<String>) {
@@ -482,5 +498,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_router_hears_one_production_step_at_a_time() {
+        let note = production_dispatch_note();
+        assert!(note.contains("plan_open"));
+        assert!(note.contains("assemble_run"));
+        assert!(note.contains("[GoalContinuation]"));
+        assert!(note.contains("not the manuscript"));
+    }
+
+    #[test]
+    fn the_worker_sees_the_declared_tool() {
+        let note = step_goal_note("clip_add");
+        assert!(note.contains("`clip_add`"));
+        assert!(note.contains("book flags"));
+        assert!(note.contains("directory listing is not progress"));
     }
 }

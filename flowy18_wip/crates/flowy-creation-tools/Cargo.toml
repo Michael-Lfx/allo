@@ -1,0 +1,24 @@
+[package]
+name = "flowy-creation-tools"
+description = "Worker tools for opus folders: create, overview, bible, and screenplay checks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+flowy-agent-core = { workspace = true }
+flowy-core = { workspace = true }
+flowy-creation = { workspace = true }
+flowy-media-gen = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+flowy-core = { workspace = true }
+tokio = { workspace = true, features = ["rt"] }
+
+[lints]
+workspace = true

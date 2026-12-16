@@ -1969,6 +1969,7 @@ fn s2_t2c_oversize_binary_missing_running_and_announcement_restrictions() {
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     let test_ctx = |router_id: &str| flowy_agent_core::ToolRunContext {
+        project_session_id: None,
         signal: CancelToken::new(),
         agent_id: Some(router_id.to_owned()),
         cwd: None,
@@ -2311,6 +2312,7 @@ fn s2_t2c_counterexamples_cross_root_stale_revision_corrupt_trashed_never_guess(
     let wid_a = handle.child_works(&root_a)[0].work_id.clone();
 
     let test_ctx = |router_id: &str| flowy_agent_core::ToolRunContext {
+        project_session_id: None,
         signal: CancelToken::new(),
         agent_id: Some(router_id.to_owned()),
         cwd: None,

@@ -508,6 +508,7 @@ mod tests {
                 }),
             },
             ToolRunContext {
+                project_session_id: None,
                 signal: CancelToken::new(),
                 agent_id: Some("s1".into()),
                 cwd: Some(root.display().to_string()),

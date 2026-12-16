@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -60,6 +60,7 @@ const ACCEPTED_MAX_ATTEMPTS: u32 = 10;
 const DEFAULT_MAX_CONCURRENT_WORKS: usize =
     flowy_agent_store::MAX_WORK_SLOTS as usize;
 
+mod adopt_opus;
 mod approval_gate;
 mod artifacts;
 mod attention;
@@ -196,6 +197,7 @@ struct AgentRuntime {
     process_nonce: String,
     next_provider_registration_id: AtomicU64,
     providers: Mutex<Vec<RegisteredProvider>>,
+    creation_enabled: AtomicBool,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -319,6 +321,7 @@ impl AgentHandle {
                 process_nonce,
                 next_provider_registration_id: AtomicU64::new(1),
                 providers: Mutex::new(Vec::new()),
+                creation_enabled: AtomicBool::new(false),
             }),
             _runtime: owner,
         };
@@ -349,6 +352,32 @@ impl AgentHandle {
     #[must_use]
     pub fn unregister_tool_provider(&self, provider_id: &str) -> bool {
         self.inner.unregister_tool_provider(provider_id)
+    }
+
+    /// Mount or remove the opus tools. The host turns this on from preferences.
+    pub fn set_creation_enabled(&self, enabled: bool) {
+        self.inner
+            .creation_enabled
+            .store(enabled, Ordering::Release);
+        if enabled {
+            let path =
+                flowy_creation_tools::catalog_path(&self.inner.state.root);
+            self.register_tool_provider(Arc::new(
+                flowy_creation_tools::CreationToolProvider::new(path),
+            ));
+        } else {
+            let _ = self.unregister_tool_provider("creation");
+        }
+    }
+
+    #[must_use]
+    pub fn creation_enabled(&self) -> bool {
+        self.inner.creation_enabled.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn creation_catalog_path(&self) -> std::path::PathBuf {
+        flowy_creation_tools::catalog_path(&self.inner.state.root)
     }
 
     /// Snapshot IDs of currently registered [`ToolProvider`]s in order.
@@ -485,6 +514,8 @@ fn engine_config(
         pre_tool_hook: None,
         pre_activated_tools: Vec::new(),
         committed_wal_seq: None,
+        ledger_seq: None,
+        project_session_id: None,
         dynamic_context_tail: None,
     }
 }

@@ -1,6 +1,7 @@
 //! Co-planar 44px shell top bars (dock + non-studio sections) and section navigation history.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use flowy_studio::StudioSurface;
 use flowy_ui as theme;
@@ -279,12 +280,39 @@ impl FlowyApp {
         self.apply_section(section, cx);
     }
 
+    pub(in crate::app) fn on_creation_event(
+        &mut self,
+        event: &super::creation::CreationEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match event {
+            super::creation::CreationEvent::Continue(opus_id) => {
+                self.opus_prompt = None;
+                let opus_id = opus_id.clone();
+                self.artifact_library.update(cx, |coord, cx| {
+                    coord.continue_opus(&opus_id, Section::Creation, cx);
+                });
+            }
+            super::creation::CreationEvent::Start => {
+                let starter = self.t("creation.starter");
+                self.push_section(Section::Studio, cx);
+                self.studio.update(cx, |panel, cx| {
+                    panel.start_fresh_home_task(&starter, cx);
+                });
+            }
+        }
+    }
+
     pub(in crate::app) fn apply_section(
         &mut self,
         section: Section,
         cx: &mut Context<'_, Self>,
     ) {
         self.section = section;
+        self.opus_watch = self.opus_watch.wrapping_add(1);
+        if matches!(section, Section::Library | Section::Creation) {
+            self.watch_opus_shelf(self.opus_watch, cx);
+        }
         self.dismiss_transient_popovers(cx);
         if section == Section::Studio {
             self.notice = None;
@@ -294,6 +322,39 @@ impl FlowyApp {
         self.skills
             .update(cx, |skills, cx| skills.on_section_changed(section, cx));
         cx.notify();
+    }
+
+    fn watch_opus_shelf(&self, watch: u64, cx: &mut Context<'_, Self>) {
+        self.artifact_library.update(cx, |coord, cx| {
+            coord.refresh_opuses(cx);
+        });
+        let enabled = self.studio.read(cx).agent.creation_enabled();
+        if !enabled {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let keep = this.update(cx, |app, cx| {
+                    if app.opus_watch != watch
+                        || !matches!(
+                            app.section,
+                            Section::Library | Section::Creation
+                        )
+                    {
+                        return false;
+                    }
+                    app.artifact_library.update(cx, |coord, cx| {
+                        coord.refresh_opuses(cx);
+                    });
+                    true
+                });
+                if !keep.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub(in crate::app) fn select_navigation(
@@ -464,6 +525,7 @@ impl FlowyApp {
                 ui: &self.ui,
                 i18n: &self.i18n,
                 on_action,
+                creation_enabled: self.studio.read(cx).agent.creation_enabled(),
             },
             window,
             cx,

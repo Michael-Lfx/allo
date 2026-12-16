@@ -562,6 +562,7 @@ mod tests {
 
     fn run_ctx() -> ToolRunContext {
         ToolRunContext {
+            project_session_id: None,
             signal: CancelToken::new(),
             agent_id: Some("w-test".into()),
             cwd: None,

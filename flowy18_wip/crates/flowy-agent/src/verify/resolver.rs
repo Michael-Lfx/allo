@@ -355,6 +355,7 @@ fn apply_object_fact_updates(
         required_items: previous.required_items.clone(),
         pinned_facts: previous.pinned_facts.clone(),
         objects,
+        goal_capability: previous.goal_capability.clone(),
     };
     Ok(BriefContract::from_work_contract(&work))
 }

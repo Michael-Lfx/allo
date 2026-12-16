@@ -454,6 +454,19 @@ impl StudioPanel {
         self.set_prompt_text(text, cx);
     }
 
+    /// Puts `text` in the composer when the user has not already typed there.
+    pub fn seed_prompt_if_empty(
+        &mut self,
+        text: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let starter = text.trim();
+        if starter.is_empty() || !self.prompt_text(cx).trim().is_empty() {
+            return;
+        }
+        self.fill_prompt(starter, cx);
+    }
+
     /// The prompt text the user sees, including text queued for the next render.
     pub(crate) fn prompt_text(&self, cx: &Context<'_, Self>) -> String {
         cq::resolve_prompt_text(

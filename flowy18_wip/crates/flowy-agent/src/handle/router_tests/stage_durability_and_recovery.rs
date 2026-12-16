@@ -158,6 +158,7 @@ fn stage1_crash_between_receipt_and_dispatch_ledger_recovers_and_dedups_while_ke
         router_id.clone(),
     );
     let replay_ctx = flowy_agent_core::ToolRunContext {
+        project_session_id: None,
         signal: CancelToken::new(),
         agent_id: Some(router_id.clone()),
         cwd: None,
@@ -221,6 +222,7 @@ fn stage1_crash_between_receipt_and_dispatch_ledger_recovers_and_dedups_while_ke
         .unwrap();
     wait_idle(&reopened, &router_id, "no-req anchor turn settled");
     let no_req_ctx = flowy_agent_core::ToolRunContext {
+        project_session_id: None,
         signal: CancelToken::new(),
         agent_id: Some(router_id.clone()),
         cwd: None,

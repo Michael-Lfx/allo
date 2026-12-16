@@ -263,6 +263,17 @@ pub(super) fn render_primary_nav(
             DockIcon::Library,
             &props.on_action,
         ))
+        .when(props.creation_enabled, |column| {
+            column.child(nav_item(
+                theme,
+                "creation",
+                props.i18n.t("dock.creation"),
+                props.section == Section::Creation,
+                Section::Creation,
+                DockIcon::Creation,
+                &props.on_action,
+            ))
+        })
         .child(skills_row)
 }
 

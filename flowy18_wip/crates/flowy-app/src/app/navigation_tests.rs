@@ -715,7 +715,7 @@ fn all_main_sections_converge_onto_44px_top_bar_and_reach_credit_pill(
             )
         });
 
-    let sections: [(&str, Section, Option<StudioSurface>, &'static str); 8] = [
+    let sections: [(&str, Section, Option<StudioSurface>, &'static str); 9] = [
         (
             "Home",
             Section::Studio,
@@ -741,6 +741,7 @@ fn all_main_sections_converge_onto_44px_top_bar_and_reach_credit_pill(
             "automation-top-bar",
         ),
         ("Library", Section::Library, None, "library-top-bar"),
+        ("Creation", Section::Creation, None, "creation-top-bar"),
         ("Skills", Section::Skills, None, "skills-top-bar"),
         ("MySkills", Section::MySkills, None, "my-skills-top-bar"),
         ("More", Section::More, None, "more-top-bar"),

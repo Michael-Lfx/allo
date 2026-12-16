@@ -385,15 +385,22 @@ pub(super) fn spawn_turn_settlement<F>(
                 && session_root_id.as_deref().is_some_and(|root| {
                     root != id && AgentRuntime::is_run_worker(&engine, root, &id)
                 });
-            let is_worker_failure = matches!(
+            let capability_met = session_role == SessionRole::Worker
+                && !dep_superseded
+                && !preflight_rejected
+                && !office_unverified_blocked
+                && work_events::capability_goal_met(&engine, &id);
+            let is_worker_failure = (matches!(
                 outcome,
                 Ok(LoopOutcome::Failed) | Err(_)
-            ) || office_unverified_blocked;
+            ) || office_unverified_blocked)
+                && !capability_met;
             let saved_result = if !dep_superseded
                 && !run_worker
                 && session_role == SessionRole::Worker
                 && (matches!(outcome, Ok(LoopOutcome::Completed))
-                    || is_worker_failure)
+                    || is_worker_failure
+                    || capability_met)
                 && let Some(root_id) = session_root_id.as_deref()
                 && root_id != id
             {
@@ -442,12 +449,15 @@ pub(super) fn spawn_turn_settlement<F>(
             if committed_is_error {
                 fallback_pool_status = flowy_agent_store::WorkQueueStatus::Failed;
             }
-            let pool_status_override = if terminal_blocked
-                || live_delivery_failed
-                || committed_is_error
+            let pool_status_override = if !capability_met
+                && (terminal_blocked
+                    || live_delivery_failed
+                    || committed_is_error)
             {
                 Some(flowy_agent_store::WorkQueueStatus::Failed)
-            } else if matches!(outcome, Ok(LoopOutcome::Aborted)) {
+            } else if !capability_met
+                && matches!(outcome, Ok(LoopOutcome::Aborted))
+            {
                 Some(flowy_agent_store::WorkQueueStatus::Cancelled)
             } else {
                 None
@@ -512,6 +522,7 @@ pub(super) fn spawn_turn_settlement<F>(
                         || (dependency_staging_output.is_some() && office_unverified_blocked);
                     let completed = !dep_superseded && !gate_rejected
                         && (matches!(outcome, Ok(LoopOutcome::Completed))
+                            || capability_met
                             || live_delivery_failed
                             || (matches!(outcome, Err(RunError::Storage(_)))
                                 && has_durable_commit));
@@ -519,6 +530,8 @@ pub(super) fn spawn_turn_settlement<F>(
                         Some("DEPENDENCY_SUPERSEDED".to_owned())
                     } else if gate_rejected {
                         Some(super::DELIVERY_GATE_REJECTED.to_owned())
+                    } else if capability_met {
+                        None
                     } else {
                         match &outcome {
                             Err(err) => Some(format!("{err}")),
@@ -573,6 +586,14 @@ pub(super) fn spawn_turn_settlement<F>(
                     Ok(LoopOutcome::WaitingForUser) => {
                         work_events::WorkEventKind::WaitingForUser
                     }
+                    Ok(
+                        LoopOutcome::Aborted | LoopOutcome::Failed,
+                    )
+                    | Err(_)
+                        if capability_met =>
+                    {
+                        work_events::WorkEventKind::Completed
+                    }
                     Ok(LoopOutcome::Aborted) => {
                         work_events::WorkEventKind::Cancelled
                     }
@@ -582,6 +603,7 @@ pub(super) fn spawn_turn_settlement<F>(
                 };
                 let committed = saved_result.ok().flatten();
                 if kind == work_events::WorkEventKind::Completed
+                    && !capability_met
                     && (terminal_blocked
                         || committed.as_ref().is_some_and(|c| c.record.is_error))
                 {

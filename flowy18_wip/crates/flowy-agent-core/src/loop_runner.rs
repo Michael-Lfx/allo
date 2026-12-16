@@ -156,6 +156,7 @@ pub struct TurnRequest {
     pub on_vision_downgrade: Option<VisionDowngradeHook>,
     pub max_turns: Option<usize>,
     pub committed_wal_seq: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
+    pub ledger_seq: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
     pub core_skills: Vec<CoreSkillRef>,
     pub dynamic_context_tail: Option<String>,
     pub retry_boundary: Option<RetryBoundaryController>,

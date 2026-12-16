@@ -794,6 +794,70 @@ impl AgentHandle {
         Ok(id)
     }
 
+    /// Open the project session whose workspace is the indexed opus folder.
+    ///
+    /// The current Home session stays Home. Selecting the project session is
+    /// what carries an unsent composer draft; this method does not copy a
+    /// transcript and does not rebind the previous session.
+    pub fn open_opus_project_session(
+        &self,
+        opus_id: &str,
+    ) -> Result<String, &'static str> {
+        let catalog =
+            flowy_creation_tools::catalog_path(&self.inner.state.root);
+        let Some(binding) =
+            flowy_creation_tools::lookup_opus(&catalog, opus_id)?
+        else {
+            return Err("creation.opus_missing");
+        };
+        let folder = PathBuf::from(&binding.folder);
+        if flowy_core::fs::metadata(&folder).is_err() {
+            return Err("project.folder_unavailable");
+        }
+        if let Some(session_id) = binding.session_id.as_deref()
+            && self.list_sessions().iter().any(|row| row.id == session_id)
+        {
+            self.select_session(session_id)?;
+            return Ok(session_id.to_string());
+        }
+        let id = self.create_router_project_session(AgentWorkspace {
+            project_id: opus_id.to_string(),
+            root: folder,
+        })?;
+        self.set_workspace_for_new_sessions(None);
+        self.set_origin_for_new_sessions(SessionOrigin::Home);
+        flowy_creation_tools::bind_session(&catalog, opus_id, &id)?;
+        self.select_session(&id)?;
+        Ok(id)
+    }
+
+    /// Keep the bound project session, or open one, when the draft mentions an opus.
+    ///
+    /// A session already bound to a different opus is rejected. Home is not rebound.
+    pub fn prepare_mentioned_opus(
+        &self,
+        opus_id: &str,
+    ) -> Result<String, &'static str> {
+        let catalog =
+            flowy_creation_tools::catalog_path(&self.inner.state.root);
+        if let Some(active) = self.active_session_id() {
+            let bound = flowy_creation_tools::session_opus(&catalog, &active)?;
+            match flowy_creation_tools::mention_switch(
+                bound.as_deref(),
+                opus_id,
+            ) {
+                flowy_creation_tools::MentionSwitch::Stay => {
+                    return Ok(active);
+                }
+                flowy_creation_tools::MentionSwitch::Occupied => {
+                    return Err("creation.session_has_opus");
+                }
+                flowy_creation_tools::MentionSwitch::Open => {}
+            }
+        }
+        self.open_opus_project_session(opus_id)
+    }
+
     /// Create a legacy `Standard` session using the configured draft origin and
     /// workspace.
     ///

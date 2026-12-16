@@ -957,10 +957,18 @@ fn stage3_multi_action_replay_evidence_survives_compaction() {
         reopened.pending_effects[1].outcome,
         EffectOutcome::ConfirmedNotApplied
     );
-    assert!(matches!(
-        evaluate_retry_safety(Some("HTTP 503"), None, &reopened.pending_effects, None),
-        RetrySafetyDecision::NeedsVerification { effect, .. } if effect.call_id == "first"
-    ));
+    assert!(
+        matches!(
+            evaluate_retry_safety(
+                Some("HTTP 503"),
+                None,
+                &reopened.pending_effects,
+                None
+            ),
+            RetrySafetyDecision::DeterministicBlocked { .. }
+        ),
+        "an observed write is a known result, not a missing item to verify"
+    );
     fs::remove_dir_all(root).unwrap();
 }
 

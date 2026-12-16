@@ -1,5 +1,6 @@
 mod auth;
 mod bootstrap;
+mod creation;
 mod init;
 mod navigation;
 mod notifications;
@@ -61,6 +62,7 @@ pub enum Section {
     // Computer,
     // Agent,
     Library,
+    Creation,
     Automation,
     More,
     Skills,
@@ -83,6 +85,7 @@ pub struct FlowyApp {
     pub studio: Entity<StudioPanel>,
     automation_view: Entity<flowy_studio::AutomationManagerView>,
     library: Entity<LibraryPanel>,
+    creation: Entity<creation::CreationDesk>,
     artifact_library:
         Entity<shell::artifact_library::ArtifactLibraryCoordinator>,
     conversation_actions:
@@ -101,6 +104,9 @@ pub struct FlowyApp {
     cloud_sync: Entity<runtime::cloud_sync::CloudSyncRuntime>,
     local_engine: Entity<runtime::local_engine::LocalEngineRuntime>,
     workspace_picker_generation: u64,
+    opus_watch: u64,
+    /// Filled into the composer after an opus session opens, when it is empty.
+    opus_prompt: Option<String>,
     locale_watch: Option<Task<()>>,
     automations: Entity<runtime::automation_runtime::AutomationRuntime>,
     shell_watch: Option<Task<()>>,
@@ -160,6 +166,7 @@ impl FlowyApp {
         self.dock_visible = true;
         self.nav_back.clear();
         self.nav_forward.clear();
+        self.opus_prompt = None;
         self.automation_view
             .update(cx, flowy_studio::AutomationManagerView::reset);
         self.personalization.update(
@@ -430,6 +437,16 @@ impl FlowyApp {
             }
             settings::PrefToggle::Activity => {
                 self.prefs.activity = !self.prefs.activity;
+            }
+            settings::PrefToggle::Creation => {
+                self.prefs.creation_enabled = !self.prefs.creation_enabled;
+                let enabled = self.prefs.creation_enabled;
+                self.studio.update(cx, |panel, _cx| {
+                    panel.agent.set_creation_enabled(enabled);
+                });
+                self.artifact_library.update(cx, |coord, cx| {
+                    coord.refresh_opuses(cx);
+                });
             }
         }
         self.prefs.save(self.store.root());

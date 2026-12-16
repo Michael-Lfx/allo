@@ -1,0 +1,15 @@
+[package]
+name = "flowy-media-compose"
+description = "Host-built subtitle timing and ffmpeg arguments for an adopted cut"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+flowy-core = { workspace = true }
+
+[lints]
+workspace = true

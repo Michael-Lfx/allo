@@ -67,6 +67,7 @@ fn test_state(mode: ComposerSurfaceMode, legacy: bool) -> ComposerViewState {
             subtitle: None,
         }],
         knowledge: std::sync::Arc::from([]),
+        opuses: std::sync::Arc::from([]),
         sent_prompt_history: std::sync::Arc::from([]),
         active_quote: None,
         revision_target: None,

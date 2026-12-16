@@ -450,6 +450,14 @@ fn general_body(
             "settings.launch_at_login",
             prefs.launch_at_login,
             PrefToggle::LaunchAtLogin,
+        ))
+        .child(toggle_row(
+            settings,
+            i18n,
+            "pref-creation",
+            "dock.creation",
+            prefs.creation_enabled,
+            PrefToggle::Creation,
         ));
     v_flex().w_full().child(section)
 }

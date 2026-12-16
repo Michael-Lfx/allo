@@ -1,7 +1,7 @@
 //! Dispatch fingerprinting, expected deliverable resolution, open-goal gating, and argument parsing.
 
 use flowy_agent_core::{
-    Engine, GoalPhase, OpenGoal, SessionRecord, WorkAccessMode,
+    Engine, GoalPhase, OpenGoal, SessionRecord, TurnState, WorkAccessMode,
     WorkDependencySpec, brief_fingerprint,
 };
 use serde_json::{Value, json};
@@ -105,7 +105,7 @@ pub(super) fn dispatch_fingerprint_for_request(
     expected_deliverables: &[flowy_agent_core::RequiredDeliverable],
     propagated: &RouterTurnSubmissionContext,
 ) -> String {
-    let base = dispatch_fingerprint_with_dependency(
+    let mut base = dispatch_fingerprint_with_dependency(
         "dispatch",
         req.target_work_id.as_deref(),
         req.requested_mode,
@@ -114,6 +114,11 @@ pub(super) fn dispatch_fingerprint_for_request(
         req.dependency.as_ref(),
         expected_deliverables,
     );
+    if let Some(capability) = req.goal_capability.as_deref() {
+        base = crate::delivery::hash_bytes(
+            format!("{base}\n{capability}").as_bytes(),
+        );
+    }
     if propagated.is_empty() {
         return base;
     }
@@ -127,107 +132,18 @@ pub(super) fn dispatch_fingerprint_for_request(
     crate::delivery::hash_bytes(encoded.as_bytes())
 }
 
-fn push_unique_deliverable(
-    out: &mut Vec<flowy_agent_core::RequiredDeliverable>,
-    item: flowy_agent_core::RequiredDeliverable,
-) {
-    if item.filename.as_deref().is_some_and(|name| {
-        flowy_agent_core::is_scratch_deliverable_name(name, "")
-    }) {
-        return;
-    }
-    let dup = out.iter().any(|existing| {
-        existing.extension.eq_ignore_ascii_case(&item.extension)
-            && match (&existing.filename, &item.filename) {
-                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-                (None | Some(_), None) => true,
-                (None, Some(_)) => false,
-            }
-    });
-    if dup {
-        return;
-    }
-    if let Some(name) = &item.filename
-        && let Some(slot) = out.iter_mut().find(|e| {
-            e.filename.is_none()
-                && e.extension.eq_ignore_ascii_case(&item.extension)
-        })
-    {
-        slot.filename = Some(name.clone());
-        return;
-    }
-    out.push(item);
-}
-
 pub(super) fn resolve_dispatch_expected_deliverables(
-    parent: &SessionRecord,
-    live_assistant_texts: &[String],
     req: &DispatchWorkRequest,
 ) -> Vec<flowy_agent_core::RequiredDeliverable> {
-    let mut out = crate::verify::parse_deliverable_specs(&req.expected_files);
-    let trace = crate::handle::gate_trace::enabled();
-    let record = |source, item: &flowy_agent_core::RequiredDeliverable| {
-        if trace {
+    let out = crate::verify::parse_deliverable_specs(&req.expected_files);
+    if crate::handle::gate_trace::enabled() {
+        for item in &out {
             crate::handle::gate_trace::dispatch(
                 req.caller_submission_id.as_deref(),
                 req.call_id.as_deref(),
-                source,
+                "explicit",
                 item,
             );
-        }
-    };
-    if !out.is_empty() {
-        if trace {
-            for item in &out {
-                record("explicit", item);
-            }
-        }
-        return out;
-    }
-    let brief = req.brief.trim();
-    if text_promises_file(brief) {
-        for item in
-            crate::verify::BriefContract::from_brief(brief).required_items
-        {
-            record("brief", &item);
-            push_unique_deliverable(&mut out, item);
-        }
-    }
-    let mut assistant_prose: Vec<String> = live_assistant_texts.to_vec();
-    if let Some(sub) = req.caller_submission_id.as_deref().map(str::trim)
-        && !sub.is_empty()
-        && let Some(start) = parent
-            .messages
-            .iter()
-            .position(|m| m.role == flowy_agent_core::Role::User && m.id == sub)
-    {
-        for msg in parent.messages[start + 1..]
-            .iter()
-            .take_while(|m| m.role != flowy_agent_core::Role::User)
-        {
-            if msg.role == flowy_agent_core::Role::Assistant {
-                assistant_prose.push(msg.text());
-            }
-        }
-    }
-    for text in assistant_prose {
-        if !text_promises_file(&text) {
-            continue;
-        }
-        for fname in crate::verify::extract_explicit_filenames(&text) {
-            let Some(ext) = std::path::Path::new(&fname)
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(str::to_ascii_lowercase)
-            else {
-                continue;
-            };
-            let item = flowy_agent_core::RequiredDeliverable {
-                filename: Some(fname),
-                extension: ext,
-            };
-            record("assistant", &item);
-            push_unique_deliverable(&mut out, item);
         }
     }
     out
@@ -346,14 +262,82 @@ pub(super) fn record_goal_step(
         .map(|_| ())
 }
 
-fn text_promises_file(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    [
-        "生成", "保存", "导出", "写入", "交付", "output", "save", "write",
-        "create", "export", "deliver",
-    ]
-    .iter()
-    .any(|key| lower.contains(key))
+#[derive(Clone, Copy)]
+pub(super) struct StepWatch<'a> {
+    pub(super) goal: Option<&'a str>,
+    pub(super) busy: bool,
+    pub(super) failed: bool,
+    pub(super) on_this_request: bool,
+}
+
+/// Block a second worker for a step that is already running, and a third try
+/// after two failures of that same goal on this user request.
+#[must_use]
+pub(super) fn production_goal_block(
+    requested: &str,
+    steps: &[StepWatch<'_>],
+) -> Option<&'static str> {
+    let same = |step: &StepWatch<'_>| step.goal == Some(requested);
+    if steps.iter().any(|step| same(step) && step.busy) {
+        return Some(
+            "GOAL_IN_FLIGHT: this step is already running; wait for it",
+        );
+    }
+    let failed = steps
+        .iter()
+        .filter(|step| same(step) && step.failed && step.on_this_request)
+        .count();
+    if failed >= 2 {
+        return Some(
+            "GOAL_RETRY_EXHAUSTED: this step failed twice; ask the user and do not dispatch it again",
+        );
+    }
+    None
+}
+
+pub(super) fn gate_same_production_goal(
+    engine: &Engine,
+    router_id: &str,
+    origin_message_id: Option<&str>,
+    goal_capability: Option<&str>,
+) -> Result<(), &'static str> {
+    let Some(goal) = goal_capability
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return Ok(());
+    };
+    let Some(parent) = engine.session(router_id) else {
+        return Ok(());
+    };
+    let on_request: Vec<String> = parent
+        .dispatch_requests
+        .values()
+        .filter(|record| {
+            origin_message_id.is_some_and(|origin| {
+                record.origin_message_id.as_deref() == Some(origin)
+            })
+        })
+        .map(|record| record.worker_id.clone())
+        .collect();
+    let children = engine.child_sessions(router_id);
+    let watches: Vec<StepWatch<'_>> = children
+        .iter()
+        .map(|child| StepWatch {
+            goal: child
+                .work_contract
+                .as_ref()
+                .and_then(|contract| contract.goal_capability.as_deref()),
+            busy: child.status.is_busy()
+                || matches!(child.status, TurnState::WaitingForUser),
+            failed: matches!(child.status, TurnState::Error { .. }),
+            on_this_request: on_request.iter().any(|id| id == &child.id),
+        })
+        .collect();
+    match production_goal_block(goal, &watches) {
+        Some(reason) => Err(reason),
+        None => Ok(()),
+    }
 }
 
 pub(super) fn parse_work_access_mode(
@@ -381,4 +365,68 @@ pub(super) fn arg_opt_str(args: &Value, key: &str) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{StepWatch, production_goal_block};
+
+    #[test]
+    fn a_running_step_blocks_only_that_goal() {
+        let steps = [StepWatch {
+            goal: Some("clip_add"),
+            busy: true,
+            failed: false,
+            on_this_request: true,
+        }];
+        let blocked = production_goal_block("clip_add", &steps);
+        assert!(
+            blocked.is_some_and(|reason| reason.contains("GOAL_IN_FLIGHT"))
+        );
+        assert_eq!(production_goal_block("plan_open", &steps), None);
+    }
+
+    #[test]
+    fn one_failure_can_be_retried_and_a_second_goes_to_the_user() {
+        let once = [StepWatch {
+            goal: Some("assemble_run"),
+            busy: false,
+            failed: true,
+            on_this_request: true,
+        }];
+        assert_eq!(production_goal_block("assemble_run", &once), None);
+        let twice = [
+            once[0],
+            StepWatch {
+                goal: Some("assemble_run"),
+                busy: false,
+                failed: true,
+                on_this_request: true,
+            },
+        ];
+        let blocked = production_goal_block("assemble_run", &twice);
+        assert!(
+            blocked
+                .is_some_and(|reason| reason.contains("GOAL_RETRY_EXHAUSTED"))
+        );
+    }
+
+    #[test]
+    fn an_older_request_does_not_spend_this_retry() {
+        let steps = [
+            StepWatch {
+                goal: Some("plan_open"),
+                busy: false,
+                failed: true,
+                on_this_request: false,
+            },
+            StepWatch {
+                goal: Some("plan_open"),
+                busy: false,
+                failed: true,
+                on_this_request: false,
+            },
+        ];
+        assert_eq!(production_goal_block("plan_open", &steps), None);
+    }
 }

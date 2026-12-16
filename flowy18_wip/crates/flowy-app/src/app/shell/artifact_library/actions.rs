@@ -5,13 +5,15 @@ use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use flowy_agent::AgentHandle;
+use flowy_creation::OpusAvailability;
 use flowy_library::{ArtifactAvailability, LibraryEvent};
 use flowy_ui::UiContext;
 use gpui::{Context, FocusHandle};
 
 use super::{
     ArtifactLibraryCoordinator, ArtifactLibraryEvent as E,
-    ComposerDeliverablePayload, StageImageSpec, preview_error,
+    ComposerDeliverablePayload, OpusMentionRow, StageImageSpec, preview_error,
 };
 use crate::app::{Section, state::ActiveDialog};
 use crate::i18n::I18n;
@@ -75,7 +77,14 @@ impl ArtifactLibraryCoordinator {
             }
             let has_issues =
                 !store.diagnostics().is_ok_and(|issues| issues.is_empty());
-            Ok::<_, &'static str>((items, has_issues))
+            let (show_opuses, opuses, mentions) = project_opus_shelf(&agent);
+            Ok::<_, &'static str>((
+                items,
+                has_issues,
+                show_opuses,
+                opuses,
+                mentions,
+            ))
         });
         cx.spawn(async move |weak, cx| {
             let result = job.await;
@@ -83,16 +92,21 @@ impl ArtifactLibraryCoordinator {
                 if generation != coord.library_generation {
                     return;
                 }
-                if let Ok((items, _)) = &result {
+                if let Ok((items, _, _, _, mentions)) = &result {
                     coord
                         .emit_or_collect(E::ArtifactsLoaded(items.clone()), cx);
+                    coord.emit_or_collect(
+                        E::OpusShelfReady(mentions.clone()),
+                        cx,
+                    );
                     coord.sync_artifact_preview(items, cx);
                 }
                 coord.library.update(cx, |panel, cx| {
                     panel.set_loading(false, cx);
                     match result {
-                        Ok((items, issues)) => {
+                        Ok((items, issues, show_opuses, opuses, _)) => {
                             panel.set_items(items, cx);
+                            panel.set_opuses(opuses, show_opuses, cx);
                             panel.set_status(
                                 issues.then_some("library.error.catalog"),
                                 cx,
@@ -160,6 +174,12 @@ impl ArtifactLibraryCoordinator {
             }
             LibraryEvent::StartConversationRequested => {
                 c.start_library_conversation(ctx.section, cx);
+            }
+            LibraryEvent::ContinueOpusRequested(opus_id) => {
+                c.continue_opus(opus_id, ctx.section, cx);
+            }
+            LibraryEvent::AdoptAsOpusRequested(artifact_id) => {
+                c.adopt_artifact_as_opus(artifact_id, cx);
             }
             LibraryEvent::ClearFiltersRequested => {}
             LibraryEvent::RetryLoadRequested => c.load_library(cx),
@@ -285,6 +305,95 @@ impl ArtifactLibraryCoordinator {
                         cx,
                     );
                 }
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::app) fn continue_opus(
+        &mut self,
+        opus_id: &str,
+        origin_section: Section,
+        cx: &Context<'_, Self>,
+    ) {
+        self.artifact_navigation_generation =
+            self.artifact_navigation_generation.wrapping_add(1);
+        let generation = self.artifact_navigation_generation;
+        let agent = self.agent.clone();
+        let opus_id = opus_id.to_string();
+        let job = cx
+            .background_executor()
+            .spawn(async move { agent.open_opus_project_session(&opus_id) });
+        cx.spawn(async move |weak, cx| {
+            let result = job.await;
+            let _ = weak.update(cx, |coord, cx| {
+                if generation == coord.artifact_navigation_generation {
+                    coord.emit_or_collect(
+                        E::ContinueOpusFinished {
+                            generation,
+                            origin_section,
+                            result,
+                        },
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::app) fn adopt_artifact_as_opus(
+        &mut self,
+        artifact_id: &str,
+        cx: &Context<'_, Self>,
+    ) {
+        if self.adopt_in_flight {
+            return;
+        }
+        self.adopt_in_flight = true;
+        let generation = self.adopt_generation;
+        let agent = self.agent.clone();
+        let artifact_id = artifact_id.to_owned();
+        let job = cx
+            .background_executor()
+            .spawn(async move { agent.adopt_artifact_as_opus(&artifact_id) });
+        cx.spawn(async move |weak, cx| {
+            let result = job.await;
+            let _ = weak.update(cx, |coord, cx| {
+                if generation != coord.adopt_generation {
+                    coord.adopt_in_flight = false;
+                    return;
+                }
+                coord.adopt_in_flight = false;
+                match result {
+                    Ok(()) => {
+                        coord.refresh_opuses(cx);
+                        coord.emit_or_collect(
+                            E::Notice("library.opus.adopted"),
+                            cx,
+                        );
+                    }
+                    Err(key) => {
+                        coord.emit_or_collect(E::Notice(key), cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::app) fn refresh_opuses(&self, cx: &Context<'_, Self>) {
+        let agent = self.agent.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { project_opus_shelf(&agent) });
+        cx.spawn(async move |weak, cx| {
+            let (show_opuses, opuses, mentions) = job.await;
+            let _ = weak.update(cx, |coord, cx| {
+                coord.library.update(cx, |panel, cx| {
+                    panel.set_opuses(opuses, show_opuses, cx);
+                });
+                coord.emit_or_collect(E::OpusShelfReady(mentions), cx);
             });
         })
         .detach();
@@ -474,4 +583,29 @@ impl ArtifactLibraryCoordinator {
             cx,
         );
     }
+}
+
+fn project_opus_shelf(
+    agent: &AgentHandle,
+) -> (
+    bool,
+    Vec<flowy_creation::OpusLibraryEntry>,
+    Vec<OpusMentionRow>,
+) {
+    if !agent.creation_enabled() {
+        return (false, Vec::new(), Vec::new());
+    }
+    let entries =
+        flowy_creation::project_opus_library(&agent.creation_catalog_path())
+            .unwrap_or_default();
+    let mentions = entries
+        .iter()
+        .filter(|entry| entry.availability == OpusAvailability::Present)
+        .map(|entry| OpusMentionRow {
+            opus_id: entry.opus_id.clone(),
+            title: entry.title.clone(),
+            logline: entry.logline.clone(),
+        })
+        .collect();
+    (true, entries, mentions)
 }

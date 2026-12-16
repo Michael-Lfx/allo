@@ -762,6 +762,7 @@ impl Render for StudioPanel {
             deliverables: &self.cached_mention_deliverables,
             threads: &self.cached_mention_threads,
             knowledge: &self.knowledge_catalog,
+            opuses: &self.opus_mentions,
             sent_prompt_history: &self.cached_sent_prompts,
             active_quote: self.active_quote.as_ref(),
             revision_target: self.revision_target.as_ref(),

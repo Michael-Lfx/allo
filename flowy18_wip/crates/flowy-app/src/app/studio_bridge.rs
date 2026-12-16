@@ -126,7 +126,7 @@ impl FlowyApp {
                 self.refresh_automation(cx);
                 self.mark_automation_notifications_read(cx);
             }
-            Section::Library => {
+            Section::Library | Section::Creation => {
                 self.studio.update(cx, |panel, cx| {
                     panel.close_all_popovers();
                     panel.close_board_drawer(cx);

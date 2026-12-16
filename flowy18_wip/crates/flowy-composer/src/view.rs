@@ -209,8 +209,10 @@ impl ComposerView {
             self.state = next;
             if self.host.is_mention_popup_open() {
                 let prev = self.current_highlight_top();
-                self.host
-                    .clamp_popup_filter_tab(!self.state.knowledge.is_empty());
+                self.host.clamp_popup_filter_tab(
+                    !self.state.knowledge.is_empty(),
+                    !self.state.opuses.is_empty(),
+                );
                 self.update_highlight_target(prev);
             }
             cx.notify();
@@ -628,6 +630,7 @@ impl ComposerView {
                         let prev = this.current_highlight_top();
                         this.host.cycle_popup_filter_tab(
                             !this.state.knowledge.is_empty(),
+                            !this.state.opuses.is_empty(),
                         );
                         this.update_highlight_target(prev);
                         cx.notify();

@@ -127,6 +127,38 @@ impl FlowyApp {
                     view.render_surface(top_bar, banner, cx)
                 }))
             }
+            Section::Creation => {
+                let entries = self.library.read(cx).opus_entries().to_vec();
+                let catalog =
+                    self.studio.read(cx).agent.creation_catalog_path();
+                let fresh = if self.creation.read(cx).needs_locale(&self.i18n) {
+                    Some(self.i18n.clone())
+                } else {
+                    None
+                };
+                let theme = self.theme;
+                let desk = self.creation.update(cx, |desk, cx| {
+                    if let Some(i18n) = fresh {
+                        desk.install(i18n);
+                    }
+                    desk.show(entries, theme, catalog, window, cx)
+                });
+                canvas.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .child(self.section_top_bar(
+                            "creation-top-bar",
+                            self.t("dock.creation"),
+                            None,
+                            cx,
+                        ))
+                        .child(desk),
+                )
+            }
             Section::Library => {
                 let library_actions = self
                     .library

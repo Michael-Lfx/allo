@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 flowy-core = { workspace = true }
+flowy-creation = { workspace = true }
 flowy-i18n = { workspace = true }
 flowy-ui = { workspace = true }
 fontdb = { workspace = true }

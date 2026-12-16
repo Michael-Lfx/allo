@@ -2909,6 +2909,7 @@ fn w30a_inspect_file_stays_read_only_and_guards_conflicting_target_locks() {
     // 1. inspect_file is read-only and must NOT emit `object_id` (prevents poisoning
     //    `target_object_ids` with a single-file write lock on read-only inputs).
     let ctx = flowy_agent_core::ToolRunContext {
+        project_session_id: None,
         signal: flowy_agent_core::types::CancelToken::new(),
         agent_id: Some(router_id.clone()),
         cwd: None,

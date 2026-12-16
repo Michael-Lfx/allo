@@ -101,6 +101,7 @@ pub(in crate::app) struct DockProps<'a> {
     pub(in crate::app) ui: &'a UiContext,
     pub(in crate::app) i18n: &'a I18n,
     pub(in crate::app) on_action: DockActionHandler,
+    pub(in crate::app) creation_enabled: bool,
 }
 
 /// Renders the left dock rail with optional top bar slot, scrollable body,
@@ -161,6 +162,7 @@ enum DockIcon {
     NewTask,
     Board,
     Library,
+    Creation,
     Skills,
     Personalization,
     Task,
@@ -171,7 +173,7 @@ impl DockIcon {
         match self {
             Self::NewTask => theme::icons::square_pen(),
             Self::Board => theme::icons::layout_grid(),
-            Self::Library => theme::icons::library(),
+            Self::Library | Self::Creation => theme::icons::library(),
             Self::Skills => theme::icons::sparkles(),
             Self::Personalization => theme::icons::sliders_horizontal(),
             Self::Task => theme::icons::list_check(),

@@ -9,6 +9,7 @@
 
 mod batch_synthesis;
 mod deliverable_verification;
+mod goal_belief;
 mod goal_continuation;
 mod inbox;
 mod result_settlement;
@@ -23,6 +24,7 @@ pub(super) use deliverable_verification::{
     verify_submission_deliverables, verify_submission_deliverables_with_lookup,
     visible_user_message_origins,
 };
+pub(super) use goal_belief::capability_goal_met;
 pub(super) use goal_continuation::{
     try_park_readonly_disambiguation_for_worker, worker_goal_needs_wake,
 };

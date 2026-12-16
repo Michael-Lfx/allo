@@ -541,6 +541,7 @@ impl StudioPanel {
             cached_mention_deliverables: Vec::new(),
             cached_mention_threads: Vec::new(),
             knowledge_catalog: std::sync::Arc::from([]),
+            opus_mentions: std::sync::Arc::from([]),
             cached_sent_prompts: std::sync::Arc::from([]),
             cached_sent_prompts_key: None,
             cached_queued_followups: std::sync::Arc::from([]),
@@ -624,6 +625,16 @@ impl StudioPanel {
     ) {
         self.knowledge_catalog = entries;
         self.agent.set_knowledge_bodies(bodies);
+        cx.notify();
+    }
+
+    /// Replaces the `@` opus list. The manuscript is not copied into the composer.
+    pub fn set_opus_mentions(
+        &mut self,
+        entries: std::sync::Arc<[crate::composer::OpusMentionSeed]>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.opus_mentions = entries;
         cx.notify();
     }
 

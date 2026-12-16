@@ -565,6 +565,18 @@ pub(super) fn append_submission_context_to_prompt(
                 }
                 lines.push(line);
             }
+            ContextReference::Opus { opus_id, title } => {
+                let sanitize_inline = |s: &str| {
+                    s.split_whitespace().collect::<Vec<_>>().join(" ")
+                };
+                let safe_id = sanitize_inline(opus_id);
+                let label = title
+                    .as_deref()
+                    .map(sanitize_inline)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| safe_id.clone());
+                lines.push(format!("- opus: id={safe_id} title={label}"));
+            }
         }
     }
     for attachment in &submission.attachments {

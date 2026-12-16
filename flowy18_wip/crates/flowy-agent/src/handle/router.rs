@@ -148,6 +148,8 @@ pub(super) struct DispatchWorkRequest {
     pub(super) target_work_id: Option<String>,
     pub(super) target_object_ids: Vec<String>,
     pub(super) expected_files: Vec<String>,
+    /// Tool whose successful result completes this task.
+    pub(super) goal_capability: Option<String>,
     pub(super) request_id: Option<String>,
     pub(super) call_id: Option<String>,
     pub(super) caller_submission_id: Option<String>,
@@ -169,6 +171,7 @@ impl Default for DispatchWorkRequest {
             target_work_id: None,
             target_object_ids: Vec::new(),
             expected_files: Vec::new(),
+            goal_capability: None,
             request_id: None,
             call_id: None,
             caller_submission_id: None,

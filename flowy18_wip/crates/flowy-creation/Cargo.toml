@@ -1,0 +1,25 @@
+[package]
+name = "flowy-creation"
+description = "Opus text kernel: screenplay, novel, bible, normalization, and the creation catalog"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+flowy-core = { workspace = true }
+getrandom = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+trash = { workspace = true }
+unicode-normalization = { workspace = true }
+
+[dev-dependencies]
+flowy-core = { workspace = true }
+
+[lints]
+workspace = true

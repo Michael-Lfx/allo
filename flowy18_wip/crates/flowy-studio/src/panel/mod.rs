@@ -151,6 +151,8 @@ pub struct StudioPanel {
     pub(crate) cached_mention_threads: Vec<crate::composer::ThreadMentionSeed>,
     pub(crate) knowledge_catalog:
         std::sync::Arc<[crate::composer::KnowledgeMentionSeed]>,
+    pub(crate) opus_mentions:
+        std::sync::Arc<[crate::composer::OpusMentionSeed]>,
     /// Event-driven cached per-session sent user prompts (oldest -> newest)
     /// for empty-composer `Up`/`Down` recall (zero per-frame locks/clones).
     cached_sent_prompts: Arc<[String]>,
@@ -338,6 +340,23 @@ impl StudioPanel {
     ) {
         if let Err(notice) = crate::open_safe_local_file(path) {
             self.emit_notice(Some(notice), cx);
+        }
+    }
+
+    /// Leaves the current task so a new work can start from Home.
+    ///
+    /// An empty Home composer receives `starter`. A draft the user already
+    /// typed is left in place.
+    pub fn start_fresh_home_task(
+        &mut self,
+        starter: &str,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        let idle_home = self.agent.active_session_id().is_none()
+            && self.surface != StudioSurface::Chat;
+        self.bind_default_workspace(cx);
+        if idle_home && self.prompt_text(cx).trim().is_empty() {
+            self.fill_prompt(starter, cx);
         }
     }
 

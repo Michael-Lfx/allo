@@ -142,6 +142,22 @@ impl LibraryPanel {
                 let open_id = id.clone();
                 let favorite_id = id.clone();
                 let next_favorite = !item.favorite;
+                if self.show_opuses && item.can_adopt_as_opus() {
+                    let adopt_id = id.clone();
+                    menu = menu.child(Self::action_menu_row(
+                        "library-menu-adopt-opus",
+                        self.t("library.opus.adopt"),
+                        theme::icons::book().size(px(16.)),
+                        t,
+                        cx.listener(move |panel, _, _, cx| {
+                            cx.emit(LibraryEvent::AdoptAsOpusRequested(
+                                adopt_id.clone(),
+                            ));
+                            panel.popup = None;
+                            cx.notify();
+                        }),
+                    ));
+                }
                 if is_available {
                     menu = menu.child(Self::action_menu_row(
                         "library-menu-send-to-composer",

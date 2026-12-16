@@ -17,7 +17,7 @@
 
 - **模块与文件名（`snake_case`）**：按领域对象或具体行为命名；新建模块建议顶部用一句 `//!` 写明职责与非职责（泛名文件与 `types.rs` 行限由 [`AGENTS.md` 强制器表](../AGENTS.md)自动拦截）。
 - **类型、函数与变量**：新类型避免空泛后缀（`FooManager`/`BarHelper`/`BazUtil`/`XxxData`/`XxxInfo`），改用精准角色词（`Registry`/`Store`/`Coordinator`/`Policy`/`Snapshot`/`Projection`/`Guard`）；少量既定公开视图类型（如 `AutomationManagerView`）保持兼容稳定，不再新增类似命名。跨多行作用域避免用 `val`/`res`/`obj`/`item`/`d`/`v` 替代业务名；合法短名仅限几何（`x`/`y`/`w`/`h`）、循环下标（`i`/`j`）、单行闭包（`|(k, v)|`）及约定缩写（`cx`/`ui`/`id`/`url`/`cwd`/`ota`/`llm`）。
-- **Flowy 统一领域词表**（禁同义混造）：`Session`（会话）、`Turn`（单轮交互）、`Work`（后台派发任务）、`Deliverable`（可交付产物）、`Composer`（输入编排区）、`Drawer`（右侧工作台抽屉）、`CaptionBar`（窗口标题栏）、`TopBar`（44px 导航顶栏）。
+- **Flowy 统一领域词表**（禁同义混造）：`Session`（会话）、`Turn`（单轮交互）、`Work`（后台派发任务）、`Deliverable`（可交付产物）、`Opus`（作品。用户可见目录是真源，身份是 `opus.md` 的 `id`，不进入对话交付件）、`Composer`（输入编排区）、`Drawer`（右侧工作台抽屉）、`CaptionBar`（窗口标题栏）、`TopBar`（44px 导航顶栏）。
 
 | 避免（模糊 / 敷衍） | 推荐（领域职责清晰） |
 | --- | --- |

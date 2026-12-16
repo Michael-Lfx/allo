@@ -354,6 +354,7 @@ pub mod tests {
         runtime.block_on(async {
             let tool = crate::verify::artifact_definition(None, None);
             let ctx = flowy_agent_core::ToolRunContext {
+                project_session_id: None,
                 signal: flowy_agent_core::CancelToken::new(),
                 agent_id: Some("office-verify".to_owned()),
                 cwd: Some(root.display().to_string()),

@@ -26,6 +26,10 @@
 | [scheduled-task-conversation-binding.zh.md](scheduled-task-conversation-binding.zh.md) | 已合入主干（PR #641 / #645，核心功能、UI 收尾与隔离真机双主题 E2E 视觉复核已通过；V6 外发明确不做） | 定时任务绑定对话：独立 agent 运行、结束后整块写回原对话、权限确认快照（列表内确认）、归档暂停与删除联动、对话内列表与全局页按对话分组 |
 | [conversation-artifact-library-execution.zh.md](conversation-artifact-library-execution.zh.md) | 实施与验证中 | 代码链路、自动化证据、TC-01–35 与待完成原生/发行门禁 |
 | [conversation-artifact-library.zh.md](conversation-artifact-library.zh.md) | 2026-11-21 原始计划，已进入实现 | 首页对话文件交付、自动归集、独立存储、共享预览与来源定位的原始约束 |
+| [creation-script-format.zh.md](creation-script-format.zh.md) | 2026-12-15 系统核对后可开工 | 小说与剧本格式、项目会话写入、归一化与编辑冲突 |
+| [creation-production-plan.zh.md](creation-production-plan.zh.md) | 2026-12-15 系统核对后可开工 | 制作计划、同步生图与视频状态机、`[ProductionWake]`、关键帧顺序 |
+| [creation-cost-compliance-mvp.zh.md](creation-cost-compliance-mvp.zh.md) | 2026-12-15 系统核对后可开工 | D1 至 D19、成本、合规、MVP 验收 |
+| [creation-task-breakdown.zh.md](creation-task-breakdown.zh.md) | 2026-12-15 系统核对后可开工 | M0 至 M4 的任务、依赖和验收。开工先看第 0.4 节 |
 | [agent-core-migration-handoff.md](agent-core-migration-handoff.md) | 已归档（迁移与主体收尾已完成） | 历史存档：agent 内核迁移后的收尾项记录（主体能力已并入主干） |
 | [agent-observability-plan.md](agent-observability-plan.md) | 待确认 | 为每次 agent turn 增加本地可查询轨迹的最小方案 |
 | [document-preview-dependencies.zh.md](document-preview-dependencies.zh.md) | 调研结论（2026-11-20） | GPUI CE / GPUI Web 中 PPTX、PDF、JPG 预览的依赖选型与兼容性 |

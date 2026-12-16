@@ -361,6 +361,7 @@ fn two_routers_cross_root_query_dispatch_control_and_card_routing_all_rejected()
                     overrides: BTreeMap::new(),
                     verify_state: ObjectVerifyState::Unverified,
                 }],
+                goal_capability: None,
             },
             None,
         )

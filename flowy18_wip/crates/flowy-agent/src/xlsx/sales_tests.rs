@@ -44,6 +44,7 @@ fn sales_copy_recalculates_and_verifies_without_touching_source() {
                 arguments,
             },
             ToolRunContext {
+                project_session_id: None,
                 signal: flowy_agent_core::CancelToken::new(),
                 agent_id: None,
                 cwd: Some(root.display().to_string()),

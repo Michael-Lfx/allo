@@ -734,6 +734,7 @@ async fn create_verify_and_publish_deck_succeed_in_one_home_turn() {
     let output_root = workspace.join("outputs").join(&submission_id);
     std::fs::create_dir_all(&output_root).unwrap();
     let context = flowy_agent_core::ToolRunContext {
+        project_session_id: None,
         signal: CancelToken::new(),
         agent_id: Some("s-home".into()),
         cwd: Some(workspace.display().to_string()),

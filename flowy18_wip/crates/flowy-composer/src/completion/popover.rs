@@ -354,8 +354,10 @@ impl ComposerView {
 
     fn mention_category_bar(&self, cx: &Context<'_, Self>) -> AnyElement {
         let active_tab = self.host.mention_search().filter_tab();
-        let tabs =
-            MentionFilterTab::visible_tabs(!self.state.knowledge.is_empty());
+        let tabs = MentionFilterTab::visible_tabs(
+            !self.state.knowledge.is_empty(),
+            !self.state.opuses.is_empty(),
+        );
         let soft = self.theme.soft();
         let ink = self.theme.ink();
         let active_bg = self.theme.status_active_bg();
@@ -379,6 +381,7 @@ impl ComposerView {
                 MentionFilterTab::Deliverables => "deliverables",
                 MentionFilterTab::Threads => "threads",
                 MentionFilterTab::Knowledge => "knowledge",
+                MentionFilterTab::Opus => "opus",
             };
             bar = bar.child(
                 div()
@@ -616,7 +619,7 @@ impl ComposerView {
             ContextChipKind::ConnectorResource => {
                 (theme::icons::plug(), self.theme.muted())
             }
-            ContextChipKind::KnowledgeEntry => {
+            ContextChipKind::KnowledgeEntry | ContextChipKind::Opus => {
                 (theme::icons::book(), self.theme.status_active())
             }
         };

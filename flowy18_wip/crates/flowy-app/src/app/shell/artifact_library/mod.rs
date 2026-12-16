@@ -120,11 +120,19 @@ pub(in crate::app) enum ArtifactLibraryEvent {
         feedback: ArtifactFeedback,
         ok: bool,
     },
+    /// Opus shelf projected for the library and the `@` menu.
+    OpusShelfReady(Vec<OpusMentionRow>),
     /// Async new-home conversation finished; host validates generation.
     StartLibraryConversationFinished {
         generation: u64,
         origin_section: Section,
         result: Result<(), &'static str>,
+    },
+    /// Async open of an opus project session finished.
+    ContinueOpusFinished {
+        generation: u64,
+        origin_section: Section,
+        result: Result<String, &'static str>,
     },
 }
 
@@ -135,6 +143,13 @@ struct StageImageSpec {
     origin_section: Section,
     origin_dialog: ActiveDialog,
     feedback: Option<ArtifactFeedback>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct OpusMentionRow {
+    pub opus_id: String,
+    pub title: String,
+    pub logline: String,
 }
 
 fn preview_error(error: io::Error) -> &'static str {
@@ -172,6 +187,8 @@ pub(in crate::app) struct ArtifactLibraryCoordinator {
     send_to_composer_generation: u64,
     send_to_composer_in_flight_key: Option<String>,
     action_generation: u64,
+    adopt_generation: u64,
+    adopt_in_flight: bool,
     sync_event_sink: Option<Vec<ArtifactLibraryEvent>>,
 }
 
@@ -207,6 +224,8 @@ impl ArtifactLibraryCoordinator {
             send_to_composer_generation: 0,
             send_to_composer_in_flight_key: None,
             action_generation: 0,
+            adopt_generation: 0,
+            adopt_in_flight: false,
             sync_event_sink: None,
         }
     }
@@ -224,6 +243,8 @@ impl ArtifactLibraryCoordinator {
             self.send_to_composer_generation.wrapping_add(1);
         self.send_to_composer_in_flight_key = None;
         self.action_generation = self.action_generation.wrapping_add(1);
+        self.adopt_generation = self.adopt_generation.wrapping_add(1);
+        self.adopt_in_flight = false;
         self.preview.request_id = self.preview.request_id.wrapping_add(1);
         self.preview.dialog_open = false;
         if let Some(view) = self.preview.view.take() {
@@ -488,6 +509,7 @@ pub(in crate::app) struct ArtifactHostContext<'a> {
     pub(in crate::app) screen: Screen,
     pub(in crate::app) section: Section,
     pub(in crate::app) active_dialog: &'a mut ActiveDialog,
+    pub(in crate::app) opus_prompt: &'a mut Option<String>,
 }
 
 /// Narrow host-level follow-up actions that still require `FlowyApp`
@@ -543,6 +565,19 @@ fn apply_one_artifact_event(
             if *host.active_dialog == ActiveDialog::None {
                 follow_ups.push(ArtifactHostFollowUp::Notice(key));
             }
+        }
+        E::OpusShelfReady(rows) => {
+            let seeds: std::sync::Arc<[_]> = rows
+                .iter()
+                .map(|row| flowy_studio::OpusMentionSeed {
+                    opus_id: row.opus_id.clone(),
+                    title: row.title.clone(),
+                    logline: row.logline.clone(),
+                })
+                .collect::<Vec<_>>()
+                .into();
+            host.studio
+                .update(cx, |panel, cx| panel.set_opus_mentions(seeds, cx));
         }
         E::ArtifactsLoaded(items) => {
             let items = items.clone();
@@ -684,6 +719,34 @@ fn apply_one_artifact_event(
                 Ok(()) => {
                     host.studio
                         .update(cx, flowy_studio::StudioPanel::show_new_home);
+                    follow_ups.push(ArtifactHostFollowUp::PushStudioSection);
+                }
+                Err(error) => {
+                    follow_ups.push(ArtifactHostFollowUp::Notice(error));
+                }
+            }
+        }
+        E::ContinueOpusFinished {
+            generation,
+            origin_section,
+            result,
+        } => {
+            if *generation
+                != host.coordinator.read(cx).artifact_navigation_generation()
+                || host.section != *origin_section
+            {
+                return;
+            }
+            match result {
+                Ok(session_id) => {
+                    let session_id = session_id.clone();
+                    let seed = host.opus_prompt.take();
+                    host.studio.update(cx, |panel, cx| {
+                        panel.open_session(&session_id, cx);
+                        if let Some(seed) = seed {
+                            panel.seed_prompt_if_empty(&seed, cx);
+                        }
+                    });
                     follow_ups.push(ArtifactHostFollowUp::PushStudioSection);
                 }
                 Err(error) => {

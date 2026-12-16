@@ -11,8 +11,8 @@ mod model_catalog;
 mod session;
 
 pub use client::{
-    AuthClient, UserProfile, display_name_from_email, normalize_email,
-    normalize_otp, valid_email,
+    AuthClient, AuthorizedBody, UserProfile, display_name_from_email,
+    normalize_email, normalize_otp, valid_email,
 };
 pub use config::{
     Config, DEFAULT_APP, DEFAULT_BASE_URL, DEFAULT_CHANNEL,

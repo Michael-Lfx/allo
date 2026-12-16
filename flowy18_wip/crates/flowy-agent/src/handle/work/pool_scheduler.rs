@@ -339,9 +339,10 @@ impl AgentRuntime {
                 dispatch_identity: dispatch_identity.clone(),
                 dispatch_fingerprint: Some(fingerprint.clone()),
                 expected_task_version: Some(target_version),
-                expected_deliverables:
-                    crate::verify::BriefContract::from_brief(brief)
-                        .required_items,
+                expected_deliverables: engine
+                    .session(worker_id)
+                    .and_then(|record| record.work_contract)
+                    .map_or_default(|contract| contract.required_items),
                 expected_write_paths: Vec::new(),
                 dependency: None,
             };
