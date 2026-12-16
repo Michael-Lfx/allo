@@ -1305,4 +1305,86 @@ impl StudioPanel {
             cx,
         );
     }
+
+    /// Initiates the PR-6 explicit isolated one-shot memory Q&A confirmation flow
+    /// for the active idle root Router session using the composer's raw plain text
+    /// and currently selected local preview entries. Never falls back to normal send.
+    pub(crate) fn request_isolated_memory_qa(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.close_all_popovers();
+        self.sync_dialogue_memory_popovers(cx);
+        if self.surface != super::StudioSurface::Chat
+            || self.work_stage.is_active()
+        {
+            self.emit_notice(Some("memory.qa_requires_session"), cx);
+            return;
+        }
+        let Some(sid) = self.agent.active_session_id() else {
+            self.emit_notice(Some("memory.qa_requires_session"), cx);
+            return;
+        };
+        if self.agent.session_role(&sid) != SessionRole::Router
+            || self.submission_pending
+            || self.status.is_busy()
+            || !self.conversation_stop_targets().is_empty()
+            || self.revision_target.is_some()
+            || !self.cached_queued_followups.is_empty()
+            || !self.agent.session_pending_cards(&sid).is_empty()
+        {
+            self.emit_notice(Some("memory.qa_session_not_idle"), cx);
+            return;
+        }
+        if let Some(notice) =
+            self.agent.session_route_status(&sid).rejection_notice()
+        {
+            self.emit_notice(Some(notice), cx);
+            return;
+        }
+        if !self.can_submit_prompt() || !self.agent.current_config().uses_live()
+        {
+            self.emit_notice(Some("notice.route_identity_unverified"), cx);
+            return;
+        }
+        if self.dialogue_memory.read(cx).pending_selection_count() > 0 {
+            self.emit_notice(Some("memory.qa_pending_selection"), cx);
+            return;
+        }
+        let pending_override = self.pending_prompt_content();
+        let composer = self.composer.read(cx);
+        if composer.is_editor_empty(cx) && pending_override.is_none() {
+            self.emit_notice(Some("notice.prompt_empty"), cx);
+            return;
+        }
+        let Some(question) = composer.read_raw_plain_text(
+            pending_override.as_ref(),
+            self.active_quote.as_ref(),
+            cx,
+        ) else {
+            self.emit_notice(Some("memory.qa_plain_text_only"), cx);
+            return;
+        };
+        let entries = composer.memory_preview_entries().to_vec();
+        if entries.is_empty() {
+            self.emit_notice(Some("memory.qa_invalid_selection"), cx);
+            return;
+        }
+        self.dialogue_memory.update(cx, |dm, cx| {
+            dm.open_isolated_qa_confirm(sid, question, entries, cx);
+        });
+        cx.notify();
+    }
+
+    /// Clears any ephemeral PR-6 isolated Q&A confirmation modal, loading task,
+    /// or temporary answer banner when leaving Studio (NAV-05).
+    pub fn clear_isolated_memory_qa(&mut self, cx: &mut Context<'_, Self>) {
+        let cleared = self.dialogue_memory.update(
+            cx,
+            crate::dialogue_memory::DialogueMemoryController::clear_isolated_qa_public,
+        );
+        if cleared {
+            cx.notify();
+        }
+    }
 }

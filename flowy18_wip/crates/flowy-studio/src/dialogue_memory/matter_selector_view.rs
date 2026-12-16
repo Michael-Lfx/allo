@@ -490,7 +490,7 @@ fn action_row(
         .on_click(on_click)
 }
 
-fn focusable_secondary_button(
+pub(super) fn focusable_secondary_button(
     id: &'static str,
     label: String,
     focus: &FocusHandle,

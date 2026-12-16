@@ -114,6 +114,12 @@ pub fn apply_dialogue_memory_event(
         DialogueMemoryEvent::SessionMatterChanged => {
             DialogueMemoryHostAction::SessionsChanged
         }
+        DialogueMemoryEvent::ConsumeIsolatedQaTokens(tokens) => {
+            composer.update(cx, |c, cx| {
+                let _ = c.retain_memory_preview_not_in(&tokens, cx);
+            });
+            DialogueMemoryHostAction::None
+        }
     }
 }
 
@@ -227,6 +233,7 @@ impl DialogueMemoryController {
         cx: &mut Context<'_, Self>,
     ) {
         self.bind_error = None;
+        self.clear_isolated_qa_state();
         self.drop_all_pending_selections();
         self.revalidate_task = None;
         self.bump_query_gen();
@@ -290,6 +297,7 @@ impl DialogueMemoryController {
         self.verified_matter = verified;
         self.verify_task = None;
         self.verify_pending = false;
+        self.clear_isolated_qa_state();
         self.drop_all_pending_selections();
         self.revalidate_task = None;
         self.picker_matter_items.clear();

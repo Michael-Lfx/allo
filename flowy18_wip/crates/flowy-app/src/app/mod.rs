@@ -842,6 +842,9 @@ impl FlowyApp {
                 was_chat: panel.surface == flowy_studio::StudioSurface::Chat,
             }
         };
+        self.studio.update(cx, |panel, cx| {
+            panel.clear_isolated_memory_qa(cx);
+        });
         self.open_memory_management(cx);
         self.memory_return_context = Some(ctx);
     }

@@ -7,7 +7,7 @@ use flowy_memory::{
     MAX_CONTACT_ORG_CHARS, MAX_ITEM_BODY_CHARS, MAX_ITEM_TITLE_CHARS,
     MAX_SOURCE_EXCERPT_CHARS, MAX_SUBJECT_NAME_CHARS, ManageScope,
     MemoryCategory, MemoryError, MemoryHistoryEntry, MemoryItem, MemorySubject,
-    SubjectKind,
+    MemoryUsageOutcome, MemoryUsageRecord, SubjectKind,
 };
 
 use crate::i18n::I18n;
@@ -324,6 +324,29 @@ pub(super) enum HistoryLoadState {
     Error,
 }
 
+/// Expandable read-only local `memory_usage` load state inside Memory Detail modal.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum UsageLoadState {
+    #[default]
+    Collapsed,
+    Loading,
+    Loaded(Vec<MemoryUsageRecord>),
+    Error,
+}
+
+#[must_use]
+pub(super) fn usage_outcome_label(
+    outcome: MemoryUsageOutcome,
+    i18n: &I18n,
+) -> String {
+    match outcome {
+        MemoryUsageOutcome::Unknown => i18n.t("memory.usage_outcome_unknown"),
+        MemoryUsageOutcome::NotSent => i18n.t("memory.usage_outcome_not_sent"),
+        MemoryUsageOutcome::Rejected => i18n.t("memory.usage_outcome_rejected"),
+        MemoryUsageOutcome::Answered => i18n.t("memory.usage_outcome_answered"),
+    }
+}
+
 /// Active state for the Memory Detail modal.
 #[derive(Clone)]
 pub(super) struct MemoryDetailState {
@@ -338,6 +361,7 @@ pub(super) struct MemoryDetailState {
     pub(super) error: Option<&'static str>,
     pub(super) status_busy: bool,
     pub(super) history: HistoryLoadState,
+    pub(super) usage: UsageLoadState,
 }
 
 impl fmt::Debug for MemoryDetailState {

@@ -19,7 +19,7 @@ const MAX_KEEP_RECENT_TOKENS: usize = 24_000;
 /// Fixed per-tool JSON schema framing overhead in token estimates.
 const TOOL_SCHEMA_OVERHEAD: usize = 16;
 /// Fixed per-message framing overhead in token estimates.
-pub(super) const MESSAGE_OVERHEAD: usize = 4;
+pub const MESSAGE_OVERHEAD: usize = 4;
 
 /// Hysteresis token thresholds governing segmented history compaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +103,7 @@ impl fmt::Display for BudgetExceededError {
 
 /// CJK-aware conservative token estimate: ~4 ASCII chars/token, ~1.5 non-ASCII chars/token.
 #[must_use]
-pub(super) fn estimate_text_tokens(text: &str) -> usize {
+pub fn estimate_text_tokens(text: &str) -> usize {
     let mut ascii = 0_usize;
     let mut non_ascii = 0_usize;
     for ch in text.chars() {
@@ -144,10 +144,7 @@ pub(super) fn estimate_tools_tokens(tools: &[Arc<dyn AgentTool>]) -> usize {
 }
 
 #[must_use]
-pub(super) fn output_reserve_tokens(
-    context_window: u64,
-    max_tokens: u64,
-) -> usize {
+pub fn output_reserve_tokens(context_window: u64, max_tokens: u64) -> usize {
     if context_window == 0 {
         return usize::try_from(max_tokens).unwrap_or(0);
     }

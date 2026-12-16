@@ -526,6 +526,12 @@ impl StudioPanel {
                 crate::dialogue_memory::DialogueMemoryController::cancel_switch_confirm,
             );
         }
+        if scope == crate::dialogue_memory::ISOLATED_QA_CONFIRM_SCOPE {
+            return self.dialogue_memory.update(
+                cx,
+                crate::dialogue_memory::DialogueMemoryController::cancel_isolated_qa_confirm,
+            );
+        }
         if matches!(scope, "board-agent-trace" | "board-context-detail") {
             if self.active_board_modal_scope(cx) == Some(scope) {
                 self.close_board_modal(cx);

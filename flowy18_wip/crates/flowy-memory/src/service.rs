@@ -18,8 +18,9 @@ use crate::{
     DialoguePreviewResolution, DialogueScope, ForgetItemInput, ForgetOutcome,
     MEMORY_DB_FILENAME, ManageItemDetail, ManageItemQuery, ManageScope,
     MemoryError, MemoryHistoryEntry, MemoryItem, MemoryItemPage, MemoryResult,
-    MemorySubject, PreviewSelectionRef, SetItemStatusInput, SubjectKind,
-    UpdateItemInput, UpdateSubjectInput,
+    MemorySubject, MemoryUsageOutcome, MemoryUsageRecord, PreviewSelectionRef,
+    ReserveUsageInput, ReservedUsageBatch, SetItemStatusInput,
+    SettleUsageInput, SubjectKind, UpdateItemInput, UpdateSubjectInput,
 };
 
 /// Result of a generation-checked scoped read operation.
@@ -36,9 +37,44 @@ pub enum ScopedReadOutcome<T> {
 
 type WorkerJob = Box<dyn FnOnce(&mut MemoryStore) + Send + 'static>;
 
+#[derive(Debug)]
+struct GateState {
+    in_flight_writes: usize,
+    mutation_epoch: u64,
+}
+
+struct MutationGateGuard {
+    gate: Arc<Mutex<GateState>>,
+}
+
+impl MutationGateGuard {
+    fn enter(gate: &Arc<Mutex<GateState>>) -> Self {
+        let mut guard = gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.in_flight_writes = guard.in_flight_writes.saturating_add(1);
+        guard.mutation_epoch = guard.mutation_epoch.wrapping_add(1).max(1);
+        drop(guard);
+        Self {
+            gate: Arc::clone(gate),
+        }
+    }
+}
+
+impl Drop for MutationGateGuard {
+    fn drop(&mut self) {
+        let mut guard = self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.in_flight_writes = guard.in_flight_writes.saturating_sub(1);
+    }
+}
+
 struct MemoryServiceInner {
     db_path: PathBuf,
     query_generation: Arc<AtomicU64>,
+    gate: Arc<Mutex<GateState>>,
     tx: Mutex<Option<mpsc::Sender<WorkerJob>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
@@ -110,6 +146,10 @@ impl MemoryService {
                 inner: Arc::new(MemoryServiceInner {
                     db_path: canonical_path,
                     query_generation: Arc::new(AtomicU64::new(1)),
+                    gate: Arc::new(Mutex::new(GateState {
+                        in_flight_writes: 0,
+                        mutation_epoch: 1,
+                    })),
                     tx: Mutex::new(Some(tx)),
                     worker: Mutex::new(Some(worker)),
                 }),
@@ -220,13 +260,56 @@ impl MemoryService {
         Ok(outcome)
     }
 
+    /// Returns the current monotonic mutation epoch (bumped on every item/subject write,
+    /// NEVER on search invalidation or `settle_memory_usage`).
+    #[must_use]
+    pub fn current_mutation_epoch(&self) -> u64 {
+        self.inner
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mutation_epoch
+    }
+
+    /// Synchronously checks that no item/subject write is in flight and that
+    /// `mutation_epoch` still equals `expected_mutation_epoch`, running `on_valid`
+    /// while holding the short gate mutex (never hold across `.await` or network I/O).
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "gate mutex must stay held across on_valid so no concurrent mutation can start before permit consumption"
+    )]
+    pub fn with_delivery_gate<R, E>(
+        &self,
+        expected_mutation_epoch: u64,
+        on_valid: impl FnOnce() -> Result<R, E>,
+    ) -> Result<Result<R, E>, MemoryError> {
+        let guard = self
+            .inner
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.in_flight_writes != 0
+            || guard.mutation_epoch != expected_mutation_epoch
+        {
+            return Err(MemoryError::Conflict {
+                expected_rev: i64::try_from(expected_mutation_epoch)
+                    .unwrap_or(i64::MAX),
+                current_rev: i64::try_from(guard.mutation_epoch)
+                    .unwrap_or(i64::MAX),
+            });
+        }
+        Ok(on_valid())
+    }
+
     async fn dispatch_mutation<T, F>(&self, op: F) -> MemoryResult<T>
     where
         T: Send + 'static,
         F: FnOnce(&mut MemoryStore) -> MemoryResult<T> + Send + 'static,
     {
+        let gate_guard = MutationGateGuard::enter(&self.inner.gate);
         let query_generation = Arc::clone(&self.inner.query_generation);
         self.dispatch(move |store| {
+            let _guard = gate_guard;
             let result = op(store)?;
             query_generation.fetch_add(1, Ordering::AcqRel);
             Ok(result)
@@ -423,6 +506,92 @@ impl MemoryService {
             store.resolve_dialogue_preview(&scope, &selections)
         })
         .await
+    }
+
+    pub async fn list_manage_item_usage(
+        &self,
+        scope: ManageScope,
+        item_id: String,
+        include_archived: bool,
+        generation: u64,
+    ) -> MemoryResult<ScopedReadOutcome<Vec<MemoryUsageRecord>>> {
+        self.dispatch_scoped_read(generation, move |store| {
+            store.list_item_usage(&scope, &item_id, include_archived)
+        })
+        .await
+    }
+
+    /// Atomically verifies a confirmed batch, writes `unknown` usage rows, and returns
+    /// the verified items paired with the `mutation_epoch` active during the reservation.
+    /// Does NOT bump `mutation_epoch` itself.
+    pub async fn reserve_memory_usage(
+        &self,
+        input: ReserveUsageInput,
+    ) -> MemoryResult<ReservedUsageBatch> {
+        let gate = Arc::clone(&self.inner.gate);
+        let turn_id = input.turn_id.clone();
+        let session_id = input.session_id.clone();
+        let item_ids: Vec<String> =
+            input.items.iter().map(|i| i.item_id.clone()).collect();
+        self.dispatch(move |store| {
+            let epoch_before = {
+                let guard = gate
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if guard.in_flight_writes != 0 {
+                    return Err(MemoryError::Conflict {
+                        expected_rev: i64::try_from(guard.mutation_epoch)
+                            .unwrap_or(i64::MAX),
+                        current_rev: i64::try_from(guard.mutation_epoch)
+                            .unwrap_or(i64::MAX),
+                    });
+                }
+                guard.mutation_epoch
+            };
+            let items = store.reserve_memory_usage(input)?;
+            let still_clean = {
+                let guard = gate
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.in_flight_writes == 0
+                    && guard.mutation_epoch == epoch_before
+            };
+            if !still_clean {
+                let _ = store.settle_memory_usage(SettleUsageInput {
+                    item_ids,
+                    turn_id,
+                    session_id,
+                    outcome: MemoryUsageOutcome::NotSent,
+                });
+                return Err(MemoryError::Conflict {
+                    expected_rev: i64::try_from(epoch_before)
+                        .unwrap_or(i64::MAX),
+                    current_rev: i64::try_from(
+                        gate.lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .mutation_epoch,
+                    )
+                    .unwrap_or(i64::MAX),
+                });
+            }
+            Ok(ReservedUsageBatch {
+                turn_id,
+                session_id,
+                mutation_epoch: epoch_before,
+                items,
+            })
+        })
+        .await
+    }
+
+    /// Conditionally updates `unknown` rows to `not_sent` / `rejected` / `answered`.
+    /// Uses `dispatch` (NOT `dispatch_mutation`) so settling never bumps `mutation_epoch`.
+    pub async fn settle_memory_usage(
+        &self,
+        input: SettleUsageInput,
+    ) -> MemoryResult<usize> {
+        self.dispatch(move |store| store.settle_memory_usage(input))
+            .await
     }
 }
 

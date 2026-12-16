@@ -13,7 +13,7 @@ use gpui::{AsyncApp, Context};
 use super::local_memory_controller::{LocalMemoryController, LocalMemoryEvent};
 use super::local_memory_state::{
     HistoryLoadState, MemoryDetailState, MemoryForgetState, MemoryPageBanner,
-    MemoryPicker,
+    MemoryPicker, UsageLoadState,
 };
 use crate::app::state::ActiveDialog;
 
@@ -95,6 +95,7 @@ impl LocalMemoryController {
             error: None,
             status_busy: false,
             history: HistoryLoadState::Collapsed,
+            usage: UsageLoadState::Collapsed,
         });
         self.fetch_detail_async(
             svc,
@@ -290,6 +291,61 @@ impl LocalMemoryController {
         }));
     }
 
+    pub(super) fn toggle_detail_usage(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(detail) = self.detail.as_mut() else {
+            return;
+        };
+        if !matches!(detail.usage, UsageLoadState::Collapsed) {
+            detail.usage = UsageLoadState::Collapsed;
+            self.usage_task = None;
+            cx.notify();
+            return;
+        }
+        let Some(svc) = self.service.clone() else {
+            return;
+        };
+        let scope = detail.scope.clone();
+        let item_id = detail.item_id.clone();
+        let include_archived = detail.include_archived;
+        detail.usage = UsageLoadState::Loading;
+        self.usage_epoch = self.usage_epoch.wrapping_add(1);
+        let req_usage_epoch = self.usage_epoch;
+        let req_detail_epoch = self.detail_epoch;
+        let sign_out_epoch = self.sign_out_epoch;
+        let generation = svc.current_query_generation();
+        self.usage_task = Some(cx.spawn(async move |weak, cx| {
+            let result = await_memory_op(
+                cx,
+                svc.list_manage_item_usage(
+                    scope,
+                    item_id,
+                    include_archived,
+                    generation,
+                ),
+            )
+            .await;
+            let _ = weak.update(cx, |ctrl, cx| {
+                if ctrl.sign_out_epoch != sign_out_epoch
+                    || ctrl.detail_epoch != req_detail_epoch
+                    || ctrl.usage_epoch != req_usage_epoch
+                {
+                    return;
+                }
+                let Some(detail) = ctrl.detail.as_mut() else {
+                    return;
+                };
+                detail.usage = match result {
+                    Ok(ScopedReadOutcome::Fresh { value, .. }) => {
+                        UsageLoadState::Loaded(value)
+                    }
+                    _ => UsageLoadState::Error,
+                };
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     pub(super) fn toggle_detail_item_status(
         &mut self,
         cx: &mut Context<'_, Self>,
@@ -473,8 +529,10 @@ impl LocalMemoryController {
                 self.detail = None;
                 self.detail_task = None;
                 self.history_task = None;
+                self.usage_task = None;
                 self.detail_epoch = self.detail_epoch.wrapping_add(1);
                 self.history_epoch = self.history_epoch.wrapping_add(1);
+                self.usage_epoch = self.usage_epoch.wrapping_add(1);
                 self.items.retain(|item| item.id != outcome.item_id);
                 self.cleanup_pending =
                     outcome.cleanup.state == CleanupState::Pending;
@@ -591,8 +649,10 @@ impl LocalMemoryController {
         self.forget = None;
         self.detail_task = None;
         self.history_task = None;
+        self.usage_task = None;
         self.detail_epoch = self.detail_epoch.wrapping_add(1);
         self.history_epoch = self.history_epoch.wrapping_add(1);
+        self.usage_epoch = self.usage_epoch.wrapping_add(1);
         cx.emit(LocalMemoryEvent::CloseDialog);
         cx.notify();
     }

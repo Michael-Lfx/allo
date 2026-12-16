@@ -19,11 +19,18 @@ use rpi_ai::types::{
 
 use crate::loop_runner::ModelRoute;
 
+pub mod isolated_oneshot;
 pub mod openai_provider;
 mod provider_errors;
 mod provider_stream_bridge;
 mod stream_telemetry;
 
+#[doc(hidden)]
+pub use isolated_oneshot::send_isolated_oneshot_with_post_gate_hook;
+pub use isolated_oneshot::{
+    IsolatedOneShotError, IsolatedOneShotReply, IsolatedOneShotRequest,
+    send_isolated_oneshot,
+};
 pub use openai_provider::{
     OpenAiModelProvider, TRUNCATED_TOOL_CALL_ARGS_CODE,
     adapt_assistant_event_stream, guard_truncated_tool_calls,

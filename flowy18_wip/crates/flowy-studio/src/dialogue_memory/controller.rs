@@ -18,6 +18,7 @@ use gpui::{
 };
 use gpui_kit::base::input::{InputEvent, InputState};
 
+use super::isolated_qa::{IsolatedQaBannerState, IsolatedQaConfirmDraft};
 use super::matter_selector_view;
 use super::memory_picker_view;
 use super::state::{
@@ -31,6 +32,7 @@ pub struct DialogueMemoryController {
     open_failed: bool,
     pub(super) fence: ContextFence,
     pub(super) last_seen_service_gen: u64,
+    pub(super) last_seen_mutation_epoch: u64,
     pub(super) query_gen: u64,
     pub(super) matters: Vec<MemorySubject>,
     pub(super) matters_phase: LoadPhase,
@@ -47,6 +49,11 @@ pub struct DialogueMemoryController {
     pub(super) preview_notice: Option<&'static str>,
     pub(super) switch_confirm: Option<MatterSwitchConfirm>,
     switch_cancel_focus: FocusHandle,
+    pub(super) isolated_qa_confirm: Option<IsolatedQaConfirmDraft>,
+    pub(super) isolated_qa_cancel_focus: FocusHandle,
+    pub(super) isolated_qa_banner: Option<IsolatedQaBannerState>,
+    pub(super) isolated_qa_task: Option<Task<()>>,
+    pub(super) isolated_qa_abort: Option<Box<dyn FnOnce() + Send>>,
     selector_open: bool,
     pub(super) picker_open: bool,
     pub(super) matters_task: Option<Task<()>>,
@@ -110,6 +117,7 @@ impl DialogueMemoryController {
             open_failed: false,
             fence,
             last_seen_service_gen: 0,
+            last_seen_mutation_epoch: 0,
             query_gen: 1,
             matters: Vec::new(),
             matters_phase: LoadPhase::Idle,
@@ -126,6 +134,11 @@ impl DialogueMemoryController {
             preview_notice: None,
             switch_confirm: None,
             switch_cancel_focus: cx.focus_handle(),
+            isolated_qa_confirm: None,
+            isolated_qa_cancel_focus: cx.focus_handle(),
+            isolated_qa_banner: None,
+            isolated_qa_task: None,
+            isolated_qa_abort: None,
             selector_open: false,
             picker_open: false,
             matters_task: None,
@@ -156,7 +169,12 @@ impl DialogueMemoryController {
             .service
             .as_ref()
             .map_or(0, MemoryService::current_query_generation);
+        self.last_seen_mutation_epoch = self
+            .service
+            .as_ref()
+            .map_or(0, MemoryService::current_mutation_epoch);
         if changed {
+            self.clear_isolated_qa_state();
             if self.service.is_some() {
                 if self.fence.matter_id.is_some() {
                     self.verify_bound_matter(cx);
@@ -321,6 +339,7 @@ impl DialogueMemoryController {
             self.binding_busy = false;
             self.bind_error = None;
             self.switch_confirm = None;
+            self.clear_isolated_qa_state();
             if self.verified_matter.as_ref().map(|m| m.id.as_str())
                 != matter_id.as_deref()
             {
@@ -345,7 +364,14 @@ impl DialogueMemoryController {
                 self.restart_pending_selections_for_new_fence(cx);
             }
             cx.notify();
-        } else if let Some(service) = &self.service {
+        } else if let Some(service) = self.service.clone() {
+            let current_mut_epoch = service.current_mutation_epoch();
+            if current_mut_epoch != self.last_seen_mutation_epoch {
+                self.last_seen_mutation_epoch = current_mut_epoch;
+                if self.clear_isolated_qa_state() {
+                    cx.notify();
+                }
+            }
             let current_gen = service.current_query_generation();
             if current_gen != self.last_seen_service_gen {
                 self.last_seen_service_gen = current_gen;
@@ -388,6 +414,7 @@ impl DialogueMemoryController {
         self.bind_error = None;
         self.verified_matter = None;
         self.switch_confirm = None;
+        self.clear_isolated_qa_state();
         self.preview_notice = None;
         self.selector_open = false;
         self.picker_open = false;
@@ -565,6 +592,7 @@ impl DialogueMemoryController {
         cx: &mut Context<'_, Self>,
     ) {
         self.switch_confirm = None;
+        self.clear_isolated_qa_state();
         cx.emit(DialogueMemoryEvent::ClosePopovers);
         cx.emit(DialogueMemoryEvent::OpenMemoryManagement);
         cx.notify();

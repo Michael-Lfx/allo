@@ -247,11 +247,13 @@ impl MemoryPreviewState {
 
 pub type OnRemoveMemoryPreview = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 pub type OnDismissMemoryPreviewNotice = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type OnSendWithMemory = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Renders the local-only memory preview strip inside `composer-card`.
 ///
 /// Shows explicit `仅本机预览，模型看不到` framing, removable chips, optional
-/// inline notice, and a scrollable full-body list (never truncated).
+/// inline notice, an optional explicit `本次附带并发送` button (keeping the main
+/// send path 100% zero-memory), and a scrollable full-body list (never truncated).
 pub fn memory_preview_strip(
     entries: &[MemoryPreviewEntry],
     notice_key: Option<&'static str>,
@@ -259,6 +261,7 @@ pub fn memory_preview_strip(
     i18n: &I18n,
     on_remove: OnRemoveMemoryPreview,
     on_dismiss_notice: OnDismissMemoryPreviewNotice,
+    send_with_memory: Option<(bool, OnSendWithMemory)>,
 ) -> Option<AnyElement> {
     if entries.is_empty() && notice_key.is_none() {
         return None;
@@ -367,11 +370,61 @@ pub fn memory_preview_strip(
         .child(
             div()
                 .flex_none()
-                .font(theme::ui_font())
-                .text_size(palette.caption_size())
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(palette.muted())
-                .child(count_label),
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_none()
+                        .font(theme::ui_font())
+                        .text_size(palette.caption_size())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.muted())
+                        .child(count_label),
+                )
+                .when_some(send_with_memory, |row, (disabled, on_send)| {
+                    let label = i18n.t("memory.qa_send_with_memory");
+                    let colors = palette
+                        .control_colors(theme::ControlVariant::Secondary);
+                    let hover = colors.hover;
+                    let hover_border = colors.hover_border;
+                    row.child(
+                        theme::button(
+                            "composer-send-with-memory",
+                            label.clone(),
+                            disabled,
+                            &palette,
+                            move |_, window, cx| {
+                                cx.stop_propagation();
+                                on_send(window, cx);
+                            },
+                        )
+                        .debug_selector(|| {
+                            "composer-send-with-memory".to_owned()
+                        })
+                        .h(px(22.))
+                        .px(px(8.))
+                        .rounded(palette.radius_control())
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.background)
+                        .font(theme::ui_font())
+                        .text_size(palette.caption_size())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(colors.foreground)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .whitespace_nowrap()
+                        .when(disabled, |el| el.opacity(0.5))
+                        .when(!disabled, move |el| {
+                            el.hover(move |s| {
+                                s.bg(hover).border_color(hover_border)
+                            })
+                        })
+                        .child(label),
+                    )
+                }),
         );
 
     let mut chips = div()

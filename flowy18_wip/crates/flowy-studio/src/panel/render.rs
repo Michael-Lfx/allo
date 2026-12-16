@@ -108,6 +108,12 @@ impl StudioPanel {
             pending_cards_slot: pending_cards_slot
                 .unwrap_or_else(|| gpui::div().into_any_element()),
             stop_handoff_slot: self.stop_handoff_slot(),
+            isolated_qa_slot: crate::dialogue_memory::DialogueMemoryController::render_isolated_qa_banner(
+                &self.dialogue_memory,
+                &self.i18n,
+                self.theme,
+                cx,
+            ),
             bg_pill,
             bg_tasks_open,
             ui: self.ui.clone(),
@@ -873,6 +879,11 @@ impl Render for StudioPanel {
                 add_menu_open: self.is_add_menu_open(),
                 show_memory_picker_button: !self.work_stage.is_active()
                     && self.dialogue_memory.read(cx).is_available_for_ui(),
+                show_send_with_memory: !self.work_stage.is_active()
+                    && self.surface == StudioSurface::Chat
+                    && active_sid.is_some()
+                    && self.dialogue_memory.read(cx).is_available_for_ui()
+                    && self.agent.current_config().uses_live(),
                 memory_picker_open: !self.work_stage.is_active()
                     && self.popover == ActivePopover::MemoryPicker,
                 memory_preview_notice: (!self.work_stage.is_active())

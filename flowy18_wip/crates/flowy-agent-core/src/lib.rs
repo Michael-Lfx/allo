@@ -32,14 +32,15 @@ pub use invocation_telemetry::{
 };
 pub use loop_runner::{
     CacheReadTelemetry, CoreSkillRef, CycleGuard, CycleGuardThresholds,
-    CycleTrip, IncompleteStopReason, LoopOutcome, ModelRoute, PreToolDecision,
-    PreToolHook, PromptCacheFence, PromptCacheLayout, RetryBoundaryContext,
-    RetryBoundaryController, RetryDecision, RetryErrorKind, RetryRedLine,
-    StructuredRequest, ToolEffectClass, ToolOutcomeClass, TurnRequest,
-    TurnResult, VisionDowngradeHook, args_only_call_signature,
-    canonical_tool_args_json, classify_tool_outcome,
+    CycleTrip, IncompleteStopReason, LoopOutcome, MESSAGE_OVERHEAD, ModelRoute,
+    PreToolDecision, PreToolHook, PromptCacheFence, PromptCacheLayout,
+    RetryBoundaryContext, RetryBoundaryController, RetryDecision,
+    RetryErrorKind, RetryRedLine, StructuredRequest, ToolEffectClass,
+    ToolOutcomeClass, TurnRequest, TurnResult, VisionDowngradeHook,
+    args_only_call_signature, canonical_tool_args_json, classify_tool_outcome,
     complete_structured_with_stream, complete_structured_with_telemetry,
-    complete_text_with_telemetry, log_preview, run_turn, stable_truncate_chars,
+    complete_text_with_telemetry, estimate_text_tokens, log_preview,
+    output_reserve_tokens, run_turn, stable_truncate_chars,
 };
 pub use multimodal::{
     MAX_ENCODED_IMAGE_BYTES, MAX_IMAGE_DECODE_ALLOC_BYTES, MAX_IMAGE_DIMENSION,
@@ -83,10 +84,11 @@ pub use tools::{
     ToolProvider, ToolProviderContext, ToolRegistry, ToolSource,
 };
 pub use transport::{
+    IsolatedOneShotError, IsolatedOneShotReply, IsolatedOneShotRequest,
     OpenAiModelProvider, TRUNCATED_TOOL_CALL_ARGS_CODE, echo_stream_fn,
     generate_turn_id, guard_truncated_tool_calls, is_trusted_flowy_origin,
     model_provider_stream_fn, openai_stream_fn, openai_structured_stream_fn,
-    prewarm_llm_origin, run_turn_with_provider,
+    prewarm_llm_origin, run_turn_with_provider, send_isolated_oneshot,
 };
 
 pub use types::{

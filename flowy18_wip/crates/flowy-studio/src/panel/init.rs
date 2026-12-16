@@ -450,6 +450,9 @@ impl StudioPanel {
                         });
                         cx.notify();
                     }
+                    ComposerEvent::SendWithMemory => {
+                        panel.request_isolated_memory_qa(cx);
+                    }
                 }
             });
         let board = cx.new(|cx| {

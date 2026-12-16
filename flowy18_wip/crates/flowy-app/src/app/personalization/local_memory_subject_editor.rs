@@ -325,6 +325,7 @@ impl LocalMemoryController {
         self.subjects_epoch = self.subjects_epoch.wrapping_add(1);
         self.detail_epoch = self.detail_epoch.wrapping_add(1);
         self.history_epoch = self.history_epoch.wrapping_add(1);
+        self.usage_epoch = self.usage_epoch.wrapping_add(1);
         if let Some(svc) = self.service.as_ref() {
             let _ = svc.invalidate_queries();
         }
@@ -345,6 +346,7 @@ impl LocalMemoryController {
         self.subjects_epoch = self.subjects_epoch.wrapping_add(1);
         self.detail_epoch = self.detail_epoch.wrapping_add(1);
         self.history_epoch = self.history_epoch.wrapping_add(1);
+        self.usage_epoch = self.usage_epoch.wrapping_add(1);
         self.editor_epoch = self.editor_epoch.wrapping_add(1);
         if let Some(svc) = self.service.as_ref() {
             let _ = svc.invalidate_queries();
@@ -356,6 +358,7 @@ impl LocalMemoryController {
         self.items_task = None;
         self.detail_task = None;
         self.history_task = None;
+        self.usage_task = None;
         self.conflict_task = None;
         self.mutation_task = None;
         self.subject_action_task = None;

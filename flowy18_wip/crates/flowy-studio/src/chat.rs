@@ -23,6 +23,7 @@ pub struct ChatCanvasView {
     pub working: Entity<crate::feed::WorkingIndicator>,
     pub pending_cards_slot: AnyElement,
     pub stop_handoff_slot: AnyElement,
+    pub isolated_qa_slot: Option<AnyElement>,
     pub bg_pill: Option<crate::router_works::BgPillSummary>,
     pub bg_tasks_open: bool,
     pub ui: flowy_ui::UiContext,
@@ -56,6 +57,7 @@ impl RenderOnce for ChatCanvasView {
             .when(!in_work_stage, |el| {
                 el.child(self.pending_cards_slot)
                     .child(self.stop_handoff_slot)
+                    .children(self.isolated_qa_slot)
                     .child(dock_slot)
             })
             .when(self.show_composer, |el| el.child(self.composer))

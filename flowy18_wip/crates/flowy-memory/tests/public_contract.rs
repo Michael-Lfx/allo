@@ -10,11 +10,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use flowy_core::fs;
 use flowy_core::persistence::windows_extended_path;
 use flowy_memory::{
-    CleanupState, CreateItemInput, CreateSubjectInput, DialogueCandidateQuery,
-    DialogueScope, ForgetItemInput, MEMORY_DB_FILENAME, MEMORY_SCHEMA_VERSION,
-    ManageItemQuery, ManageScope, MemoryCategory, MemoryError, MemoryService,
-    MemoryStatus, PageRequest, SELF_SUBJECT_ID, ScopedReadOutcome, SubjectKind,
-    UpdateItemInput,
+    CleanupState, ConfirmedMemoryRef, CreateItemInput, CreateSubjectInput,
+    DialogueCandidateQuery, DialogueScope, ForgetItemInput, MEMORY_DB_FILENAME,
+    MEMORY_SCHEMA_VERSION, ManageItemQuery, ManageScope, MemoryCategory,
+    MemoryError, MemoryService, MemoryStatus, MemoryUsageOutcome, PageRequest,
+    ReserveUsageInput, SELF_SUBJECT_ID, ScopedReadOutcome, SettleUsageInput,
+    SubjectKind, UpdateItemInput,
 };
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
@@ -701,7 +702,7 @@ async fn public_contract_reopens_external_presplit_v1_fixture() {
     }
 
     drop(service);
-    // Upgraded copy must be at schema version 2; original fixture must remain untouched.
+    // Upgraded copy must be at MEMORY_SCHEMA_VERSION; original fixture must remain untouched.
     {
         let raw = open_raw_sqlite(
             &copy_db,
@@ -797,4 +798,136 @@ async fn public_contract_source_excerpt_roundtrip_scope_and_stale_generation() {
     assert_eq!(forget.cleanup.state, CleanupState::Completed);
     drop(service);
     assert_no_managed_canary_bytes(&db_path, &["PUB_EXCERPT_9921"]);
+}
+
+#[tokio::test]
+async fn public_contract_v3_usage_gate_and_settle_epoch_isolation() {
+    let dir = ScratchDir::new("v3-usage-gate");
+    let db_path = MemoryService::default_db_path(&dir.0);
+    let service = MemoryService::open(&db_path).expect("open v3 service");
+    let clone = service.clone();
+
+    let item = service
+        .create_item(CreateItemInput {
+            subject_id: SELF_SUBJECT_ID.to_owned(),
+            matter_id: None,
+            category: MemoryCategory::Fact,
+            title: "报价口径".to_owned(),
+            body: "32万含税".to_owned(),
+        })
+        .await
+        .expect("create item");
+
+    let epoch_before = service.current_mutation_epoch();
+    let batch = service
+        .reserve_memory_usage(ReserveUsageInput {
+            scope: DialogueScope::Global,
+            turn_id: "turn-pub-1".to_owned(),
+            session_id: "sess-pub-1".to_owned(),
+            items: vec![ConfirmedMemoryRef {
+                item_id: item.id.clone(),
+                expected_rev: item.row_rev,
+                expected_title: item.title.clone(),
+                expected_body: item.body.clone(),
+            }],
+        })
+        .await
+        .expect("reserve usage");
+    assert_eq!(batch.mutation_epoch, epoch_before);
+    assert_eq!(
+        service.current_mutation_epoch(),
+        epoch_before,
+        "reserve_memory_usage must not bump mutation_epoch"
+    );
+
+    // Search invalidation does not invalidate the mutation delivery gate.
+    let _ = clone.invalidate_queries();
+    let gate_ok = service.with_delivery_gate(batch.mutation_epoch, || {
+        Ok::<&'static str, &'static str>("dispatched")
+    });
+    assert_eq!(gate_ok.expect("gate open"), Ok("dispatched"));
+
+    // Settling usage to answered MUST NOT bump mutation_epoch.
+    let updated_rows = service
+        .settle_memory_usage(SettleUsageInput {
+            item_ids: vec![item.id.clone()],
+            turn_id: "turn-pub-1".to_owned(),
+            session_id: "sess-pub-1".to_owned(),
+            outcome: MemoryUsageOutcome::Answered,
+        })
+        .await
+        .expect("settle answered");
+    assert_eq!(updated_rows, 1);
+    assert_eq!(
+        service.current_mutation_epoch(),
+        epoch_before,
+        "settle_memory_usage must not bump mutation_epoch"
+    );
+
+    // Reserve a second turn, then mutate via clone -> delivery gate rejects stale epoch.
+    let batch2 = service
+        .reserve_memory_usage(ReserveUsageInput {
+            scope: DialogueScope::Global,
+            turn_id: "turn-pub-2".to_owned(),
+            session_id: "sess-pub-1".to_owned(),
+            items: vec![ConfirmedMemoryRef {
+                item_id: item.id.clone(),
+                expected_rev: item.row_rev,
+                expected_title: item.title.clone(),
+                expected_body: item.body.clone(),
+            }],
+        })
+        .await
+        .expect("reserve turn 2");
+    let _ = clone
+        .update_item(UpdateItemInput {
+            scope: ManageScope::SelfGlobal,
+            item_id: item.id.clone(),
+            expected_rev: 1,
+            category: MemoryCategory::Fact,
+            title: "报价口径".to_owned(),
+            body: "33万含税".to_owned(),
+        })
+        .await
+        .expect("update via clone");
+    assert!(
+        service
+            .with_delivery_gate(batch2.mutation_epoch, || Ok::<(), ()>(()))
+            .is_err(),
+        "delivery gate must reject stale mutation_epoch after clone edit"
+    );
+
+    // Forget cascades memory_usage and late settle updates 0 rows (never UPSERTs).
+    let forget = clone
+        .forget_item(ForgetItemInput {
+            scope: ManageScope::SelfGlobal,
+            item_id: item.id.clone(),
+            expected_rev: 2,
+            include_archived: false,
+        })
+        .await
+        .expect("forget item");
+    assert_eq!(forget.cleanup.state, CleanupState::Completed);
+
+    let late_rows = service
+        .settle_memory_usage(SettleUsageInput {
+            item_ids: vec![item.id],
+            turn_id: "turn-pub-2".to_owned(),
+            session_id: "sess-pub-1".to_owned(),
+            outcome: MemoryUsageOutcome::NotSent,
+        })
+        .await
+        .expect("late settle succeeds with 0 rows");
+    assert_eq!(late_rows, 0);
+
+    drop(clone);
+    drop(service);
+    let raw = open_raw_sqlite(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    );
+    let remaining: i64 = raw
+        .query_row("SELECT COUNT(*) FROM memory_usage;", [], |r| r.get(0))
+        .expect("count memory_usage");
+    assert_eq!(remaining, 0, "forget must cascade all memory_usage rows");
 }

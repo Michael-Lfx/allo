@@ -49,11 +49,23 @@ PRAGMA user_version = 1;
 ";
 
 /// Incremental v1 -> v2 DDL adding `memory_source_excerpt` (PR-7).
-/// `PRAGMA user_version = 2` is executed only after `verify_v2_schema` succeeds in the same transaction.
-const UPGRADE_V1_TO_V2_DDL: &str = "
+pub const UPGRADE_V1_TO_V2_DDL: &str = "
 CREATE TABLE memory_source_excerpt (
     item_id TEXT PRIMARY KEY NOT NULL REFERENCES memory_item(id) ON DELETE CASCADE,
     excerpt TEXT NOT NULL CHECK(length(trim(excerpt)) BETWEEN 1 AND 4000)
+);
+";
+
+/// Incremental v2 -> v3 DDL adding `memory_usage` (PR-6).
+/// `PRAGMA user_version = 3` is executed only after `verify_v3_schema` succeeds in the same transaction.
+const UPGRADE_V2_TO_V3_DDL: &str = "
+CREATE TABLE memory_usage (
+    item_id TEXT NOT NULL REFERENCES memory_item(id) ON DELETE CASCADE,
+    turn_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    outcome TEXT NOT NULL CHECK(outcome IN ('unknown','not_sent','rejected','answered')),
+    PRIMARY KEY(item_id,turn_id)
 );
 ";
 
@@ -97,11 +109,13 @@ fn initialize_or_upgrade_schema_inner(
             .map_err(MemoryError::from_sqlite)?;
         tx.execute_batch(UPGRADE_V1_TO_V2_DDL)
             .map_err(MemoryError::from_sqlite)?;
+        tx.execute_batch(UPGRADE_V2_TO_V3_DDL)
+            .map_err(MemoryError::from_sqlite)?;
         if let Some(fault) = fault_before_commit {
             fault(&tx)?;
         }
-        verify_v2_schema(&tx)?;
-        tx.execute_batch("PRAGMA user_version = 2;")
+        verify_v3_schema(&tx)?;
+        tx.execute_batch("PRAGMA user_version = 3;")
             .map_err(MemoryError::from_sqlite)?;
         tx.commit().map_err(MemoryError::from_sqlite)?;
         return Ok(());
@@ -111,18 +125,35 @@ fn initialize_or_upgrade_schema_inner(
         verify_v1_schema(&tx)?;
         tx.execute_batch(UPGRADE_V1_TO_V2_DDL)
             .map_err(MemoryError::from_sqlite)?;
+        verify_v2_schema(&tx)?;
+        tx.execute_batch(UPGRADE_V2_TO_V3_DDL)
+            .map_err(MemoryError::from_sqlite)?;
         if let Some(fault) = fault_before_commit {
             fault(&tx)?;
         }
+        verify_v3_schema(&tx)?;
+        tx.execute_batch("PRAGMA user_version = 3;")
+            .map_err(MemoryError::from_sqlite)?;
+        tx.commit().map_err(MemoryError::from_sqlite)?;
+        return Ok(());
+    }
+
+    if user_version == 2 {
         verify_v2_schema(&tx)?;
-        tx.execute_batch("PRAGMA user_version = 2;")
+        tx.execute_batch(UPGRADE_V2_TO_V3_DDL)
+            .map_err(MemoryError::from_sqlite)?;
+        if let Some(fault) = fault_before_commit {
+            fault(&tx)?;
+        }
+        verify_v3_schema(&tx)?;
+        tx.execute_batch("PRAGMA user_version = 3;")
             .map_err(MemoryError::from_sqlite)?;
         tx.commit().map_err(MemoryError::from_sqlite)?;
         return Ok(());
     }
 
     if user_version == i64::from(MEMORY_SCHEMA_VERSION) {
-        verify_v2_schema(&tx)?;
+        verify_v3_schema(&tx)?;
         tx.commit().map_err(MemoryError::from_sqlite)?;
         return Ok(());
     }
@@ -163,6 +194,80 @@ pub fn verify_v2_schema(conn: &Connection) -> MemoryResult<()> {
             "memory_source_excerpt",
         ],
     )?;
+    verify_excerpt_table(conn, &tables)
+}
+
+/// Strictly validates the v3 5-table schema (v2 + `memory_usage`).
+pub fn verify_v3_schema(conn: &Connection) -> MemoryResult<()> {
+    let tables = verify_base_tables(
+        conn,
+        &[
+            "memory_subject",
+            "memory_item",
+            "memory_history",
+            "memory_source_excerpt",
+            "memory_usage",
+        ],
+    )?;
+    verify_excerpt_table(conn, &tables)?;
+    verify_table_columns(
+        conn,
+        "memory_usage",
+        &[
+            ExpectedColumn {
+                name: "item_id",
+                col_type: "TEXT",
+                notnull: true,
+                default_sql: None,
+                pk: 1,
+            },
+            ExpectedColumn {
+                name: "turn_id",
+                col_type: "TEXT",
+                notnull: true,
+                default_sql: None,
+                pk: 2,
+            },
+            ExpectedColumn {
+                name: "session_id",
+                col_type: "TEXT",
+                notnull: true,
+                default_sql: None,
+                pk: 0,
+            },
+            ExpectedColumn {
+                name: "created_at_ms",
+                col_type: "INTEGER",
+                notnull: true,
+                default_sql: None,
+                pk: 0,
+            },
+            ExpectedColumn {
+                name: "outcome",
+                col_type: "TEXT",
+                notnull: true,
+                default_sql: None,
+                pk: 0,
+            },
+        ],
+    )?;
+    verify_table_fks(
+        conn,
+        "memory_usage",
+        &[("item_id", "memory_item", "id", "CASCADE")],
+    )?;
+    verify_table_checks(
+        "memory_usage",
+        tables.get("memory_usage").map_or("", String::as_str),
+        &["CHECK(outcome IN ('unknown','not_sent','rejected','answered'))"],
+    )?;
+    Ok(())
+}
+
+fn verify_excerpt_table(
+    conn: &Connection,
+    tables: &BTreeMap<String, String>,
+) -> MemoryResult<()> {
     verify_table_columns(
         conn,
         "memory_source_excerpt",

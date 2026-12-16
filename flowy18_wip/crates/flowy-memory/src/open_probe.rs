@@ -20,6 +20,7 @@ use super::error::{MemoryError, MemoryResult};
 use super::requests::{CleanupReport, CleanupState};
 use super::schema::{
     initialize_or_upgrade_schema, verify_v1_schema, verify_v2_schema,
+    verify_v3_schema,
 };
 use super::types::{
     MEMORY_BUSY_TIMEOUT_MS, MEMORY_SCHEMA_VERSION, MemoryPragmas,
@@ -38,7 +39,8 @@ enum ProbeDecision {
     InitializeNew,
     InitializeEmpty,
     UpgradeVerifiedV1 { wal_non_empty: bool },
-    OpenVerifiedV2 { wal_non_empty: bool },
+    UpgradeVerifiedV2 { wal_non_empty: bool },
+    OpenVerifiedV3 { wal_non_empty: bool },
 }
 
 struct ProbeScratchDir(PathBuf);
@@ -120,12 +122,14 @@ pub fn open_and_initialize(
         ProbeDecision::InitializeNew | ProbeDecision::InitializeEmpty
     );
     let needs_init_or_upgrade =
-        !matches!(decision, ProbeDecision::OpenVerifiedV2 { .. });
+        !matches!(decision, ProbeDecision::OpenVerifiedV3 { .. });
     let existing_wal_non_empty = matches!(
         decision,
         ProbeDecision::UpgradeVerifiedV1 {
             wal_non_empty: true
-        } | ProbeDecision::OpenVerifiedV2 {
+        } | ProbeDecision::UpgradeVerifiedV2 {
+            wal_non_empty: true
+        } | ProbeDecision::OpenVerifiedV3 {
             wal_non_empty: true
         }
     );
@@ -151,7 +155,7 @@ pub fn open_and_initialize(
     if needs_init_or_upgrade {
         initialize_or_upgrade_schema(&mut conn)?;
     }
-    verify_v2_schema(&conn)?;
+    verify_v3_schema(&conn)?;
 
     let canonical_path = fs::canonicalize(path)?;
     let initial_cleanup = if existing_wal_non_empty {
@@ -245,7 +249,7 @@ fn probe_database_file(path: &Path) -> MemoryResult<ProbeDecision> {
     // Fast fail-closed version check before touching SQLite when no uncommitted sidecar exists.
     if !wal_non_empty
         && !journal_non_empty
-        && !matches!(header_user_version, 0 | 1 | MEMORY_SCHEMA_VERSION)
+        && !matches!(header_user_version, 0 | 1 | 2 | MEMORY_SCHEMA_VERSION)
     {
         return Err(MemoryError::UnsupportedSchemaVersion {
             found: header_user_version,
@@ -344,9 +348,13 @@ fn inspect_probe_connection(
             verify_v1_schema(probe_conn)?;
             Ok(ProbeDecision::UpgradeVerifiedV1 { wal_non_empty })
         }
-        MEMORY_SCHEMA_VERSION => {
+        2 => {
             verify_v2_schema(probe_conn)?;
-            Ok(ProbeDecision::OpenVerifiedV2 { wal_non_empty })
+            Ok(ProbeDecision::UpgradeVerifiedV2 { wal_non_empty })
+        }
+        MEMORY_SCHEMA_VERSION => {
+            verify_v3_schema(probe_conn)?;
+            Ok(ProbeDecision::OpenVerifiedV3 { wal_non_empty })
         }
         found => Err(MemoryError::UnsupportedSchemaVersion {
             found,
