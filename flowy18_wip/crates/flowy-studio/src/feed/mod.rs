@@ -24,6 +24,7 @@ mod indicator;
 mod navigation;
 mod process_blocks;
 mod projection_sync;
+mod reading_anchor;
 mod settlement;
 #[cfg(test)]
 mod tests;
@@ -55,6 +56,9 @@ pub struct ChatFeed {
     pub(in crate::feed) lines: Vec<ChatLine>,
     session: String,
     states: HashMap<String, StoredFeed>,
+    pub(in crate::feed) reading_states:
+        HashMap<String, reading_anchor::ReadingAnchorState>,
+    pub(in crate::feed) last_seen_scroll_top: Option<gpui::ListOffset>,
     pub(in crate::feed) row_ids: Vec<u64>,
     next_row_id: u64,
     pub(in crate::feed) row_focus: HashMap<u64, gpui::FocusHandle>,
@@ -140,6 +144,8 @@ impl ChatFeed {
             override_checked: HashSet::new(),
             session: session.unwrap_or_default(),
             states: HashMap::new(),
+            reading_states: HashMap::new(),
+            last_seen_scroll_top: None,
             list,
             expanded_rows: HashSet::new(),
             measured_heights: HashMap::new(),
@@ -186,6 +192,143 @@ impl ChatFeed {
             cx.notify();
         });
         self.thumbnails = cache;
+    }
+
+    pub(in crate::feed) fn current_reading_state(
+        &self,
+    ) -> reading_anchor::ReadingAnchorState {
+        self.reading_states
+            .get(&self.session)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(in crate::feed) fn current_reading_state_mut(
+        &mut self,
+    ) -> &mut reading_anchor::ReadingAnchorState {
+        self.reading_states.entry(self.session.clone()).or_default()
+    }
+
+    /// Pins the feed to a historical row + pixel offset (disabling follow-bottom)
+    /// so subsequent background writebacks preserve this reading anchor.
+    #[cfg(test)]
+    pub(crate) fn set_historical_scroll_anchor(
+        &mut self,
+        item_ix: usize,
+        offset_px: f32,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.lines.is_empty() {
+            return;
+        }
+        let clamped_ix = item_ix.min(self.lines.len().saturating_sub(1));
+        let top = gpui::ListOffset {
+            item_ix: clamped_ix,
+            offset_in_item: px(offset_px),
+        };
+        self.list.scroll_to(top);
+        self.last_seen_scroll_top = Some(top);
+        let turns = reading_anchor::count_logical_turns(&self.lines);
+        let lines = &self.lines;
+        let row_ids = &self.row_ids;
+        let state =
+            self.reading_states.entry(self.session.clone()).or_default();
+        state.follow_bottom = false;
+        state.last_turn_count = turns;
+        reading_anchor::capture_visible_anchor(state, top, lines, row_ids);
+        cx.notify();
+    }
+
+    /// Explicitly scrolls back to the newest message, clears unread turn count,
+    /// and resumes following the bottom.
+    pub(crate) fn jump_to_latest(&mut self, cx: &mut Context<'_, Self>) {
+        let len = self.lines.len();
+        let turns = reading_anchor::count_logical_turns(&self.lines);
+        let state = self.current_reading_state_mut();
+        state.follow_bottom = true;
+        state.unread_turns = 0;
+        state.anchor_message_id = None;
+        state.anchor_row_id = None;
+        state.anchor_offset_px = 0.0;
+        state.last_turn_count = turns;
+        let bottom = gpui::ListOffset {
+            item_ix: len,
+            offset_in_item: px(0.),
+        };
+        self.list.scroll_to(bottom);
+        self.last_seen_scroll_top = Some(bottom);
+        cx.notify();
+    }
+
+    /// Restores the saved scroll anchor captured right before a quote jump.
+    pub(crate) fn return_to_quote_origin(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let anchor = {
+            let state = self.current_reading_state_mut();
+            state.quote_return.take()
+        };
+        let Some(anchor) = anchor else {
+            return false;
+        };
+        if self.lines.is_empty() {
+            cx.emit(FeedNotice("notice.quote_target_missing"));
+            cx.notify();
+            return false;
+        }
+        let target_ix = if let Some(msg_id) = anchor.message_id.as_deref() {
+            self.lines.iter().position(|line| {
+                reading_anchor::line_stable_message_id(line) == Some(msg_id)
+            })
+        } else {
+            anchor.row_id.and_then(|rid| {
+                let ix = self.row_ids.iter().position(|&c| c == rid)?;
+                let line = self.lines.get(ix)?;
+                (reading_anchor::line_stable_message_id(line).is_none()
+                    && anchor.line_snapshot.as_ref() == Some(line))
+                .then_some(ix)
+            })
+        };
+        let Some(target_ix) = target_ix else {
+            cx.emit(FeedNotice("notice.quote_target_missing"));
+            cx.notify();
+            return false;
+        };
+        let top = gpui::ListOffset {
+            item_ix: target_ix,
+            offset_in_item: px(anchor.offset_px),
+        };
+        self.list.scroll_to(top);
+        let lines = &self.lines;
+        let row_ids = &self.row_ids;
+        let state =
+            self.reading_states.entry(self.session.clone()).or_default();
+        state.follow_bottom = false;
+        reading_anchor::capture_visible_anchor(state, top, lines, row_ids);
+        cx.notify();
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reading_anchor_snapshot(
+        &self,
+    ) -> reading_anchor::ReadingAnchorState {
+        self.current_reading_state()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn first_visible_offset(&self) -> gpui::ListOffset {
+        self.list.logical_scroll_top()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn first_visible_stable_message_id(&self) -> Option<String> {
+        let top = self.list.logical_scroll_top();
+        self.lines
+            .get(top.item_ix)
+            .and_then(reading_anchor::line_stable_message_id)
+            .map(str::to_owned)
     }
 
     #[cfg(test)]
@@ -483,8 +626,62 @@ impl Render for ChatFeed {
             })
             .size_full(),
         );
+        let top = self.list.logical_scroll_top();
+        let scroll_changed = self.last_seen_scroll_top != Some(top);
+        let viewport_laid_out =
+            self.list.viewport_bounds().size.height > px(0.);
+        if !self.lines.is_empty() && scroll_changed {
+            let lines = &self.lines;
+            let row_ids = &self.row_ids;
+            let state =
+                self.reading_states.entry(self.session.clone()).or_default();
+            if top.item_ix < lines.len() {
+                state.follow_bottom = false;
+                reading_anchor::capture_visible_anchor(
+                    state, top, lines, row_ids,
+                );
+            } else if viewport_laid_out
+                && self
+                    .last_seen_scroll_top
+                    .is_some_and(|prev| prev.item_ix < lines.len())
+            {
+                state.follow_bottom = true;
+                state.unread_turns = 0;
+                state.anchor_message_id = None;
+                state.anchor_row_id = None;
+                state.anchor_offset_px = 0.0;
+            }
+            self.last_seen_scroll_top = Some(top);
+        }
+        let reading_state = self.current_reading_state();
+        let weak_jump = cx.weak_entity();
+        let weak_quote = cx.weak_entity();
+        let floating_pills = reading_anchor::render_floating_reading_pills(
+            reading_state.unread_turns,
+            reading_state.quote_return.is_some(),
+            self.theme,
+            &self.i18n,
+            move |_, _, cx| {
+                let _ = weak_jump.update(cx, |feed, cx| {
+                    feed.jump_to_latest(cx);
+                });
+            },
+            move |_, _, cx| {
+                let _ = weak_quote.update(cx, |feed, cx| {
+                    let _ = feed.return_to_quote_origin(cx);
+                });
+            },
+        );
+        let feed_host = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .size_full()
+            .child(scroll_host)
+            .children(floating_pills);
         let Some(summary) = self.verify_summary.clone() else {
-            return scroll_host.into_any_element();
+            return feed_host.into_any_element();
         };
         let undo_weak = cx.weak_entity();
         let banner = VerifySummaryBanner::new(summary, self.i18n.clone())
@@ -508,14 +705,7 @@ impl Render for ChatFeed {
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .size_full()
-                    .child(scroll_host),
-            )
+            .child(feed_host)
             .child(
                 div()
                     .flex_none()

@@ -1,0 +1,739 @@
+//! Main-stage Work reading canvas displaying Router ↔ Work communication,
+//! folded internal substeps (goal, conclusion, error), capability-gated header
+//! actions, and read-only receipt inspection.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use flowy_agent::{
+    AcceptedMessage, AttentionItem, AttentionKind, ChatLine, ReceiptState,
+    SessionInspectorSnapshot,
+};
+use flowy_i18n::I18n;
+use flowy_ui as theme;
+use flowy_ui::prelude::*;
+use gpui::{
+    AnyElement, App, FontWeight, IntoElement, ScrollHandle, Window, div,
+    prelude::*, px,
+};
+
+use super::{
+    ActiveWorkView, WorkCapabilities, WorkRevisionPhase, WorkStageAction,
+    WorkStageActionHandler,
+};
+use crate::ports::execution_steps::{StepTurnGroup, collect_step_turns};
+
+/// Declarative main-stage Work reading canvas.
+#[derive(IntoElement)]
+pub struct WorkStageCanvasView {
+    pub active_view: ActiveWorkView,
+    pub snapshot: Option<SessionInspectorSnapshot>,
+    pub capabilities: WorkCapabilities,
+    pub revision_phase: Option<WorkRevisionPhase>,
+    pub revision_retry_target: Option<(String, u64)>,
+    pub receipt_state: Option<ReceiptState>,
+    pub receipt_owner: String,
+    pub work_progress: Option<crate::ports::WorkContractProgress>,
+    pub expanded_substeps: HashSet<String>,
+    pub scroll: ScrollHandle,
+    pub i18n: I18n,
+    pub on_action: WorkStageActionHandler,
+}
+
+impl RenderOnce for WorkStageCanvasView {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let body: AnyElement = match &self.active_view {
+            ActiveWorkView::ReadOnlyReceipt {
+                root_session_id,
+                receipt,
+            } => self.render_readonly_receipt(
+                root_session_id.as_deref(),
+                receipt,
+                theme,
+            ),
+            ActiveWorkView::WorkSession {
+                root_session_id,
+                work_id,
+                title,
+            } => {
+                self.render_work_session(root_session_id, work_id, title, theme)
+            }
+            ActiveWorkView::Router => div().into_any_element(),
+        };
+
+        div()
+            .id("work-stage-canvas")
+            .debug_selector(|| "work-stage-canvas".to_owned())
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                theme::scroll_area("work-stage-scroll", &theme)
+                    .track_scroll(&self.scroll)
+                    .a11y_label(self.i18n.t("work_stage.scroll_a11y"))
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .px(theme.space(32.))
+                            .py(theme.space(16.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .max_w(px(crate::STAGE_MAX_W))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(theme.space(12.))
+                                    .child(body),
+                            ),
+                    ),
+            )
+    }
+}
+
+impl WorkStageCanvasView {
+    fn render_readonly_receipt(
+        &self,
+        root_session_id: Option<&str>,
+        receipt: &AcceptedMessage,
+        theme: theme::ResolvedTheme,
+    ) -> AnyElement {
+        let state = self.receipt_state.unwrap_or(ReceiptState::Queued);
+        let (state_fg, state_label, _) =
+            flowy_board::receipt_state_visual(theme, &self.i18n, state);
+        let parent_id = root_session_id
+            .map(str::to_owned)
+            .or_else(|| receipt.target_session_id.clone())
+            .or_else(|| receipt.session_hint.clone());
+        let on_parent = Arc::clone(&self.on_action);
+
+        div()
+            .id("work-stage-receipt-readonly")
+            .debug_selector(|| "work-stage-receipt-readonly".to_owned())
+            .w_full()
+            .p(theme.space(16.))
+            .rounded(theme.radius_card())
+            .border_1()
+            .border_color(theme.hairline())
+            .bg(theme.card())
+            .flex()
+            .flex_col()
+            .gap(theme.space(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(theme.space(8.))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.ink())
+                            .child(crate::selectable::label(
+                                self.receipt_owner.clone(),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                theme::StatusPill::new(
+                                    self.i18n
+                                        .t("work_stage.receipt_readonly_badge"),
+                                )
+                                .warning(),
+                            )
+                            .child(
+                                theme::StatusPill::new(state_label)
+                                    .colors(theme.soft(), state_fg),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted())
+                    .whitespace_normal()
+                    .child(crate::selectable::label(
+                        self.i18n.t("work_stage.receipt_readonly_hint"),
+                    )),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .p(theme.space(12.))
+                    .rounded(theme.radius_control())
+                    .bg(theme.soft().opacity(0.55))
+                    .text_sm()
+                    .text_color(theme.ink())
+                    .whitespace_normal()
+                    .child(crate::selectable::label(
+                        crate::ports::redact_trace_text(&receipt.text),
+                    )),
+            )
+            .when_some(self.work_progress.as_ref(), |card, progress| {
+                card.child(flowy_board::contract_progress_checklist(
+                    theme, &self.i18n, progress,
+                ))
+            })
+            .when_some(parent_id, |card, sid| {
+                card.child(
+                    div().flex().items_center().child(
+                        theme::Button::new(
+                            "work-receipt-open-parent",
+                            self.i18n.t("work_stage.open_parent_chat"),
+                        )
+                        .variant(theme::ControlVariant::Secondary)
+                        .size(theme::ControlSize::Small)
+                        .on_click(
+                            move |_, window, cx| {
+                                on_parent(
+                                    WorkStageAction::OpenParentChat(
+                                        sid.clone(),
+                                    ),
+                                    window,
+                                    cx,
+                                );
+                            },
+                        ),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_work_session(
+        &self,
+        root_session_id: &str,
+        work_id: &str,
+        title: &str,
+        theme: theme::ResolvedTheme,
+    ) -> AnyElement {
+        let caps = self.capabilities;
+        let clean_title = crate::router_works::clean_public_task_title(
+            &self.i18n,
+            title,
+            "chat.bg_task_fallback",
+        );
+        let snap = self.snapshot.as_ref();
+        let lines: &[ChatLine] = snap.map_or(&[], |s| s.lines.as_slice());
+        let turn_status = snap
+            .map_or(flowy_agent::TurnStatus::Idle, |s| s.turn_status.clone());
+        let session_attns: Vec<&AttentionItem> = snap.map_or_default(|s| {
+            s.session_all_attentions
+                .iter()
+                .filter(|(item, dismissed)| {
+                    !*dismissed && item.owner_session_id == work_id
+                })
+                .map(|(item, _)| item)
+                .collect()
+        });
+
+        let status_pill = if caps.is_needs_verification {
+            theme::StatusPill::new(
+                self.i18n.t("chat.status_needs_verification"),
+            )
+            .warning()
+        } else if caps.is_running {
+            theme::StatusPill::new(self.i18n.t("chat.bg_task_running")).active()
+        } else if caps.can_resolve_card {
+            theme::StatusPill::new(self.i18n.t("board.state_needs_approval"))
+                .warning()
+        } else if caps.is_stopped {
+            theme::StatusPill::new(self.i18n.t("chat.status_stopped"))
+        } else if matches!(turn_status, flowy_agent::TurnStatus::Error { .. }) {
+            theme::StatusPill::new(self.i18n.t("chat.status_error")).danger()
+        } else {
+            theme::StatusPill::new(self.i18n.t("chat.status_completed"))
+                .success()
+        };
+
+        let mut actions =
+            div().flex().flex_wrap().items_center().gap(theme.space(8.));
+
+        if caps.can_revise {
+            let root_rev = root_session_id.to_owned();
+            let wid_rev = work_id.to_owned();
+            let title_rev = clean_title.clone();
+            let on_rev = Arc::clone(&self.on_action);
+            actions = actions.child(
+                theme::Button::new(
+                    "work-stage-revise",
+                    self.i18n.t("work_stage.submit_revision"),
+                )
+                .variant(theme::ControlVariant::Primary)
+                .size(theme::ControlSize::Small)
+                .on_click(move |_, window, cx| {
+                    on_rev(
+                        WorkStageAction::BeginRevision {
+                            root_session_id: root_rev.clone(),
+                            work_id: wid_rev.clone(),
+                            title: title_rev.clone(),
+                        },
+                        window,
+                        cx,
+                    );
+                }),
+            );
+        }
+
+        if caps.can_stop {
+            let root_stop = root_session_id.to_owned();
+            let wid_stop = work_id.to_owned();
+            let on_stop = Arc::clone(&self.on_action);
+            actions = actions.child(
+                theme::Button::new(
+                    "work-stage-stop",
+                    self.i18n.t("drawer.work_stop"),
+                )
+                .variant(theme::ControlVariant::Secondary)
+                .size(theme::ControlSize::Small)
+                .on_click(move |_, window, cx| {
+                    on_stop(
+                        WorkStageAction::StopWork {
+                            root_session_id: root_stop.clone(),
+                            work_id: wid_stop.clone(),
+                        },
+                        window,
+                        cx,
+                    );
+                }),
+            );
+        }
+
+        {
+            let trace_id = work_id.to_owned();
+            let on_trace = Arc::clone(&self.on_action);
+            actions = actions.child(
+                theme::Button::new(
+                    "work-stage-trace",
+                    self.i18n.t("drawer.quick_trace"),
+                )
+                .variant(theme::ControlVariant::Ghost)
+                .size(theme::ControlSize::Small)
+                .icon(theme::icons::sliders_horizontal())
+                .on_click(move |_, window, cx| {
+                    on_trace(
+                        WorkStageAction::OpenTrace(trace_id.clone()),
+                        window,
+                        cx,
+                    );
+                }),
+            );
+        }
+
+        let header = div()
+            .id("work-stage-header")
+            .debug_selector(|| "work-stage-header".to_owned())
+            .w_full()
+            .p(theme.space(14.))
+            .rounded(theme.radius_card())
+            .border_1()
+            .border_color(theme.hairline())
+            .bg(theme.card())
+            .flex()
+            .flex_col()
+            .gap(theme.space(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(theme.space(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.ink())
+                            .child(crate::selectable::label(clean_title)),
+                    )
+                    .child(status_pill),
+            )
+            .when(caps.is_needs_verification, |card| {
+                card.child(
+                    div()
+                        .id("work-stage-nv-banner")
+                        .debug_selector(|| "work-stage-nv-banner".to_owned())
+                        .w_full()
+                        .p(theme.space(8.))
+                        .rounded(theme.radius_control())
+                        .bg(theme.status_attention_bg())
+                        .text_xs()
+                        .text_color(theme.status_attention())
+                        .whitespace_normal()
+                        .child(crate::selectable::label(
+                            self.i18n
+                                .t("work_stage.needs_verification_readonly"),
+                        )),
+                )
+            })
+            .when(caps.is_running && caps.can_revise, |card| {
+                card.child(
+                    div()
+                        .id("work-stage-revision-hint")
+                        .debug_selector(|| {
+                            "work-stage-revision-hint".to_owned()
+                        })
+                        .w_full()
+                        .px(theme.space(8.))
+                        .py(px(6.))
+                        .rounded(theme.radius_control())
+                        .bg(theme.soft())
+                        .text_xs()
+                        .text_color(theme.muted())
+                        .whitespace_normal()
+                        .child(crate::selectable::label(
+                            self.i18n.t("work_stage.submit_revision_hint"),
+                        )),
+                )
+            })
+            .when_some(self.work_progress.as_ref(), |card, progress| {
+                card.child(flowy_board::contract_progress_checklist(
+                    theme, &self.i18n, progress,
+                ))
+            })
+            .child(actions);
+
+        let mut col = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(theme.space(12.))
+            .child(header);
+
+        if !caps.is_needs_verification
+            && let Some(banner) =
+                super::revision_controller::render_revision_status_banner(
+                    self.revision_phase.as_ref(),
+                    self.revision_retry_target.as_ref(),
+                    root_session_id,
+                    work_id,
+                    &self.i18n,
+                    theme,
+                    &self.on_action,
+                )
+        {
+            col = col.child(banner);
+        }
+
+        for (ix, item) in session_attns.iter().enumerate() {
+            col = col.child(self.render_attention_card(ix, item, theme));
+        }
+
+        let turns = collect_step_turns(lines, &turn_status);
+        let messages = self.render_communication_messages(lines, &turns, theme);
+        col = col.child(messages);
+
+        col.into_any_element()
+    }
+
+    fn render_attention_card(
+        &self,
+        index: usize,
+        item: &AttentionItem,
+        theme: theme::ResolvedTheme,
+    ) -> AnyElement {
+        let mut actions =
+            div().flex().flex_wrap().items_center().gap(theme.space(6.));
+
+        if !self.capabilities.is_needs_verification
+            && item.kind == AttentionKind::PendingCard
+            && item.capabilities.can_resolve_card
+        {
+            let target = crate::AttentionNavTarget::from_item(item);
+            let on_open = Arc::clone(&self.on_action);
+            actions = actions.child(
+                theme::Button::new(
+                    ("work-attn-locate", index as u64),
+                    self.i18n.t("drawer.locate_card"),
+                )
+                .variant(theme::ControlVariant::Primary)
+                .size(theme::ControlSize::Small)
+                .on_click(move |_, window, cx| {
+                    on_open(
+                        WorkStageAction::OpenAttentionTarget(target.clone()),
+                        window,
+                        cx,
+                    );
+                }),
+            );
+        }
+
+        if !self.capabilities.is_needs_verification
+            && item.capabilities.can_retry_delivery
+        {
+            let sid = item.owner_session_id.clone();
+            let sub = item.submission_id.clone();
+            let rid = item.receipt_id.clone();
+            let on_retry = Arc::clone(&self.on_action);
+            actions = actions.child(
+                theme::Button::new(
+                    ("work-attn-retry-deliv", index as u64),
+                    self.i18n.t("chat.attention_retry_delivery"),
+                )
+                .variant(theme::ControlVariant::Primary)
+                .size(theme::ControlSize::Small)
+                .on_click(move |_, window, cx| {
+                    if let Some(receipt_id) = rid.as_deref() {
+                        on_retry(
+                            WorkStageAction::RetryDeadReceipt(
+                                receipt_id.to_owned(),
+                            ),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        on_retry(
+                            WorkStageAction::RetryDelivery {
+                                session_id: sid.clone(),
+                                submission_id: sub.clone(),
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                }),
+            );
+        }
+
+        if !self.capabilities.is_needs_verification
+            && item.capabilities.can_retry_receipt
+            && let Some(rid) = item.receipt_id.clone()
+        {
+            let on_retry = Arc::clone(&self.on_action);
+            actions = actions.child(
+                theme::Button::new(
+                    ("work-attn-retry-rcpt", index as u64),
+                    self.i18n.t("board.retry_dead_receipt"),
+                )
+                .variant(theme::ControlVariant::Secondary)
+                .size(theme::ControlSize::Small)
+                .on_click(move |_, window, cx| {
+                    on_retry(
+                        WorkStageAction::RetryDeadReceipt(rid.clone()),
+                        window,
+                        cx,
+                    );
+                }),
+            );
+        }
+
+        let reason_text = if item.reason.trim().starts_with("notice.")
+            || item.reason.trim().starts_with("chat.")
+            || item.reason.trim().starts_with("verify.")
+        {
+            self.i18n.t(item.reason.trim())
+        } else {
+            crate::ports::redact_trace_text(item.reason.trim())
+        };
+
+        div()
+            .id(("work-stage-attn", index as u64))
+            .w_full()
+            .p(theme.space(12.))
+            .rounded(theme.radius_card())
+            .border_1()
+            .border_color(theme.status_attention().opacity(0.45))
+            .bg(theme.card())
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.status_attention())
+                    .child(crate::selectable::label(
+                        self.i18n.t("drawer.reason_title"),
+                    )),
+            )
+            .when(!reason_text.is_empty(), |card| {
+                card.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.ink())
+                        .whitespace_normal()
+                        .child(crate::selectable::label(reason_text)),
+                )
+            })
+            .child(actions)
+            .into_any_element()
+    }
+
+    fn render_communication_messages(
+        &self,
+        lines: &[ChatLine],
+        turns: &[StepTurnGroup],
+        theme: theme::ResolvedTheme,
+    ) -> AnyElement {
+        let mut list = div()
+            .id("work-stage-messages")
+            .debug_selector(|| "work-stage-messages".to_owned())
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(theme.space(10.));
+
+        let mut visible_count = 0usize;
+        let mut turn_idx = if !lines.is_empty()
+            && !matches!(lines.first(), Some(ChatLine::User { .. }))
+        {
+            if let Some(turn_group) = turns.first()
+                && !turn_group.steps.is_empty()
+            {
+                visible_count += 1;
+                list = list.child(super::substeps::render_folded_substeps(
+                    0,
+                    turn_group,
+                    &self.expanded_substeps,
+                    &self.i18n,
+                    theme,
+                    &self.on_action,
+                ));
+            }
+            1usize
+        } else {
+            0usize
+        };
+
+        for (ix, line) in lines.iter().enumerate() {
+            match line {
+                ChatLine::User {
+                    text, submission, ..
+                } => {
+                    visible_count += 1;
+                    let body = crate::quote::clean_user_message_body(
+                        text,
+                        submission.as_deref(),
+                    );
+                    let display = crate::ports::redact_trace_text(body.trim());
+                    list = list.child(Self::render_message_card(
+                        ("work-msg-user", ix as u64),
+                        self.i18n.t("work_stage.router_role_label"),
+                        display,
+                        true,
+                        theme,
+                    ));
+                    if let Some(turn_group) = turns.get(turn_idx)
+                        && !turn_group.steps.is_empty()
+                    {
+                        list = list.child(
+                            super::substeps::render_folded_substeps(
+                                turn_idx,
+                                turn_group,
+                                &self.expanded_substeps,
+                                &self.i18n,
+                                theme,
+                                &self.on_action,
+                            ),
+                        );
+                    }
+                    turn_idx += 1;
+                }
+                ChatLine::Assistant { text, .. }
+                | ChatLine::ArtifactText { text } => {
+                    let clean =
+                        crate::feed::sanitize_user_facing_bubble(text, &|k| {
+                            self.i18n.t(k)
+                        });
+                    if clean.trim().is_empty() {
+                        continue;
+                    }
+                    visible_count += 1;
+                    list = list.child(Self::render_message_card(
+                        ("work-msg-assistant", ix as u64),
+                        self.i18n.t("work_stage.work_role_label"),
+                        clean,
+                        false,
+                        theme,
+                    ));
+                }
+                ChatLine::Status { text } => {
+                    visible_count += 1;
+                    let label = if text.starts_with("chat.")
+                        || text.starts_with("notice.")
+                    {
+                        self.i18n.t(text)
+                    } else {
+                        crate::ports::redact_trace_text(text)
+                    };
+                    list = list.child(
+                        div()
+                            .id(("work-msg-status", ix as u64))
+                            .text_xs()
+                            .text_color(theme.muted())
+                            .child(crate::selectable::label(label)),
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        if visible_count == 0 {
+            list = list.child(
+                div()
+                    .p(theme.space(16.))
+                    .rounded(theme.radius_card())
+                    .border_1()
+                    .border_color(theme.hairline())
+                    .text_xs()
+                    .text_color(theme.muted())
+                    .child(self.i18n.t("work_stage.empty_messages")),
+            );
+        }
+
+        list.into_any_element()
+    }
+
+    fn render_message_card(
+        id: (&'static str, u64),
+        role_label: String,
+        body: String,
+        from_router: bool,
+        theme: theme::ResolvedTheme,
+    ) -> AnyElement {
+        let bg = if from_router {
+            theme.soft().opacity(0.65)
+        } else {
+            theme.card()
+        };
+        div()
+            .id(id)
+            .w_full()
+            .p(theme.space(12.))
+            .rounded(theme.radius_card())
+            .border_1()
+            .border_color(theme.hairline())
+            .bg(bg)
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted())
+                    .child(role_label),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.ink())
+                    .whitespace_normal()
+                    .child(crate::selectable::label(body)),
+            )
+            .into_any_element()
+    }
+}

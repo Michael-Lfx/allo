@@ -247,6 +247,7 @@ pub struct StudioWorkspaceFrame {
     pub notice_banner: Option<AnyElement>,
     pub content: AnyElement,
     pub drawer: Option<AnyElement>,
+    pub drawer_overlay: bool,
     pub popover: Option<AnyElement>,
     pub resize_capture: Option<AnyElement>,
     pub theme: ResolvedTheme,
@@ -258,6 +259,7 @@ pub fn render_studio_workspace_frame(
 ) -> impl IntoElement {
     let center_col = div()
         .id("workspace-center")
+        .debug_selector(|| "workspace-center".to_owned())
         .flex_1()
         .min_w_0()
         .h_full()
@@ -273,6 +275,26 @@ pub fn render_studio_workspace_frame(
                 .min_w_0()
                 .child(frame.content),
         );
+    let (docked_drawer, overlay_drawer) = if frame.drawer_overlay {
+        (
+            None,
+            frame.drawer.map(|el| {
+                div()
+                    .id("drawer-workbench-overlay")
+                    .debug_selector(|| "drawer-workbench-overlay".to_owned())
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .occlude()
+                    .shadow_lg()
+                    .child(el)
+                    .into_any_element()
+            }),
+        )
+    } else {
+        (frame.drawer, None)
+    };
     let workspace = div()
         .id("workspace")
         .flex_1()
@@ -284,7 +306,8 @@ pub fn render_studio_workspace_frame(
         .flex()
         .flex_row()
         .child(center_col)
-        .children(frame.drawer)
+        .children(docked_drawer)
+        .children(overlay_drawer)
         .children(frame.popover)
         .children(frame.resize_capture);
     theme::PrepaintBounds::new(workspace, on_bounds)

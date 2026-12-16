@@ -92,6 +92,11 @@ pub struct StudioPanel {
     pub(crate) pending_card_scroll_target: Option<String>,
     /// Card ID awaiting keyboard focus once scrolled into viewport.
     pub(crate) pending_card_focus_target: Option<String>,
+    /// Whether the pending decision-card stack above the composer is expanded
+    /// (defaults to collapsed capsule until expanded or attention-targeted).
+    pub(crate) pending_cards_expanded: bool,
+    /// Main-stage Swarm Work reading view state (Router vs child Work / Receipt).
+    pub(crate) work_stage: crate::work_stage::WorkStageState,
     /// Active (undismissed) unified attention items for the active conversation.
     pub(crate) active_attentions: Vec<flowy_agent::AttentionItem>,
     /// Snapshot of active unified attention items (`root_session_id` -> items).
@@ -211,7 +216,24 @@ pub struct StudioPanel {
     /// Rich prompt content (including inline tokens) waiting for the next render.
     prompt_pending_content: Option<flowy_ui::InputContent>,
     pump: Option<Task<()>>,
+    /// Test-only interceptor for `dispatch_work_revision` so native GPUI tests
+    /// can hold dispatches in flight and assert exact count, body, and `req_id`.
+    #[cfg(test)]
+    pub(crate) revision_dispatch_observer: Option<RevisionDispatchObserver>,
 }
+
+#[cfg(test)]
+pub type RevisionDispatchObserver = std::sync::Arc<
+    dyn Fn(
+            &str,
+            &str,
+            &str,
+            &str,
+        )
+            -> Task<Result<flowy_agent::DispatchWorkResult, &'static str>>
+        + Send
+        + Sync,
+>;
 
 impl std::fmt::Debug for StudioPanel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -886,6 +908,18 @@ impl StudioPanel {
             }
             E::OpenSession(sid) => self.open_session(&sid, cx),
             E::OpenAttentionTarget(t) => self.open_attention_target(t, cx),
+            E::OpenWorkInMainStage {
+                root_session_id,
+                work_id,
+                title,
+            } => {
+                let _ = self.open_work_in_main_stage(
+                    &root_session_id,
+                    &work_id,
+                    title,
+                    cx,
+                );
+            }
             E::BeginWorkRevision {
                 root_session_id,
                 work_id,

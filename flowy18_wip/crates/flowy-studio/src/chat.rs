@@ -16,6 +16,9 @@ pub type ToggleBgTasksHandler = Arc<dyn Fn(&mut Window, &mut App) + 'static>;
 #[derive(IntoElement)]
 pub struct ChatCanvasView {
     pub feed: Entity<crate::feed::ChatFeed>,
+    pub work_member_bar: Option<AnyElement>,
+    pub work_stage_body: Option<AnyElement>,
+    pub show_composer: bool,
     pub composer: Entity<crate::composer::ComposerView>,
     pub working: Entity<crate::feed::WorkingIndicator>,
     pub pending_cards_slot: AnyElement,
@@ -37,6 +40,10 @@ impl RenderOnce for ChatCanvasView {
             theme,
             self.on_toggle_bg_tasks,
         );
+        let in_work_stage = self.work_stage_body.is_some();
+        let primary_body = self
+            .work_stage_body
+            .unwrap_or_else(|| self.feed.into_any_element());
         div()
             .id("chat")
             .flex_1()
@@ -44,11 +51,14 @@ impl RenderOnce for ChatCanvasView {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.feed)
-            .child(self.pending_cards_slot)
-            .child(self.stop_handoff_slot)
-            .child(dock_slot)
-            .child(self.composer)
+            .children(self.work_member_bar)
+            .child(primary_body)
+            .when(!in_work_stage, |el| {
+                el.child(self.pending_cards_slot)
+                    .child(self.stop_handoff_slot)
+                    .child(dock_slot)
+            })
+            .when(self.show_composer, |el| el.child(self.composer))
     }
 }
 

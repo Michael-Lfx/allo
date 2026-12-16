@@ -15,10 +15,21 @@ use gpui::{
 use crate::drawer::workbench::WorkbenchDrawer;
 use crate::drawer::{DRAWER_EXPANDED_MAX_W, DrawerTabId, PreviewBody};
 
-pub const DRAWER_DEFAULT_W: f32 = 360.0;
+pub const DRAWER_DEFAULT_W: f32 = 336.0;
 pub const DRAWER_MIN_W: f32 = 280.0;
 pub const DRAWER_MAX_W: f32 = 620.0;
 pub const MIN_CHAT_W: f32 = 420.0;
+/// Pre-drawer main workspace width below which the workbench drawer switches to
+/// an overlay layer instead of squishing the chat column.
+pub const DRAWER_OVERLAY_THRESHOLD_W: f32 = 1040.0;
+
+/// Returns `true` when the measured pre-drawer workspace width is strictly
+/// narrower than [`DRAWER_OVERLAY_THRESHOLD_W`] (`1040` logical px).
+#[must_use]
+pub const fn should_drawer_overlay(pre_drawer_workspace_w: f32) -> bool {
+    pre_drawer_workspace_w > 0.0
+        && pre_drawer_workspace_w < DRAWER_OVERLAY_THRESHOLD_W
+}
 
 /// Active view scope inside the Workspace Files section of the Workbench Hub.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

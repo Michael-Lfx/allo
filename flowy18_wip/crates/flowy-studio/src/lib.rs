@@ -31,6 +31,7 @@ mod studio_top_bar;
 mod test_support;
 mod types;
 mod work_action_runner;
+mod work_stage;
 mod workspace_availability;
 mod workspace_picker;
 
@@ -76,6 +77,7 @@ pub use feed::{
     sanitize_user_facing_summary,
 };
 pub use pending_card::{ScopeConfirmCallback, ScopeConfirmCard};
+pub use router_works::work_row_badge_key;
 
 /// Shared maximum stage width for the Home hero, composer, starters, and chat stream.
 pub(crate) const STAGE_MAX_W: f32 = 760.;

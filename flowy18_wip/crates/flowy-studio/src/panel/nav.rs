@@ -43,16 +43,23 @@ impl StudioPanel {
         self.close_all_popovers();
         self.close_board_drawer_state(cx);
         self.reset_drawer(cx);
+        self.work_stage.reset_to_router();
+        self.revision_target = None;
+        self.clear_pending_composer_inputs();
+        self.pending_cards_expanded = false;
         let _ = self.agent.clear_active();
         self.apply_draft_workspace(None);
         self.surface = StudioSurface::Home;
         self.composer.update(cx, |composer, _| {
             composer.clear_transient_state();
+        });
+        self.composer.update(cx, |composer, _| {
             composer.sync_draft_context(
                 crate::composer::ComposerSurfaceMode::HomeDraft,
                 None,
             );
         });
+        self.set_prompt_text("", cx);
         self.sync_dialogue_memory_context(false, cx);
         self.sync_dialogue_memory_popovers(cx);
         self.refresh_chat(cx);
@@ -82,21 +89,51 @@ impl StudioPanel {
         }
     }
 
+    /// Stashes the active view's unsent composer text, inline tokens,
+    /// attachments, and quote strictly under its owning view key before
+    /// switching to Home or another conversation.
+    pub fn stash_current_session_draft(&mut self, cx: &mut Context<'_, Self>) {
+        self.stash_active_view_draft(cx);
+    }
+
     fn start_new_task(
         &mut self,
         skill: Option<crate::ports::SkillChip>,
         cx: &mut Context<'_, Self>,
     ) {
+        let already_home_draft = self.surface == StudioSurface::Home
+            && self.agent.active_session_id().is_none()
+            && !self.work_stage.is_active();
+        if already_home_draft && skill.is_none() {
+            self.close_all_popovers();
+            self.close_board_drawer_state(cx);
+            self.work_stage.reset_to_router();
+            self.revision_target = None;
+            self.apply_draft_workspace(None);
+            self.emit_notice(None, cx);
+            self.starter_confirm = None;
+            self.home_hero.reset_clicks();
+            cx.notify();
+            return;
+        }
+        self.stash_current_session_draft(cx);
         match self.agent.clear_active() {
             Ok(()) => {
                 self.invalidate_submission(cx);
                 self.close_all_popovers();
                 self.close_board_drawer_state(cx);
                 self.reset_drawer(cx);
+                self.work_stage.reset_to_router();
+                self.revision_target = None;
+                self.active_quote = None;
+                self.quote_session = None;
+                self.pending_cards_expanded = false;
                 self.apply_draft_workspace(None);
                 self.surface = StudioSurface::Home;
                 self.composer.update(cx, |composer, _| {
                     composer.clear_transient_state();
+                });
+                self.composer.update(cx, |composer, _| {
                     composer.sync_draft_context(
                         crate::composer::ComposerSurfaceMode::HomeDraft,
                         None,
@@ -239,15 +276,24 @@ impl StudioPanel {
     /// Present a global-home state after the host has cleared the active
     /// session and prepared its origin on a background worker.
     pub fn show_new_home(&mut self, cx: &mut Context<'_, Self>) {
+        self.sync_quote_session();
         self.invalidate_submission(cx);
         self.close_all_popovers();
         self.close_board_drawer_state(cx);
         self.reset_drawer(cx);
+        self.work_stage.reset_to_router();
+        self.revision_target = None;
+        self.active_quote = None;
+        self.quote_session = None;
+        self.pending_cards_expanded = false;
+        self.clear_pending_composer_inputs();
         self.draft_workspace = None;
         self.submission = None;
         self.surface = StudioSurface::Home;
         self.composer.update(cx, |composer, _| {
             composer.clear_transient_state();
+        });
+        self.composer.update(cx, |composer, _| {
             composer.sync_draft_context(
                 crate::composer::ComposerSurfaceMode::HomeDraft,
                 None,
@@ -489,24 +535,8 @@ impl StudioPanel {
         self.session_opened_by_user = true;
         // Reopening the current session must not round-trip its own draft.
         let same = self.agent.active_session_id().as_deref() == Some(id);
-        let previous_session = if same {
-            None
-        } else {
-            self.agent.active_session_id()
-        };
-        if let Some(current) = &previous_session {
-            let draft = self.prompt_text(cx);
-            self.drafts.insert(current.clone(), draft);
-            let quote = self.active_quote.clone();
-            let pending_override = self.pending_prompt_content();
-            self.composer.update(cx, |composer, cx| {
-                composer.stash_current_draft(
-                    current,
-                    pending_override.as_ref(),
-                    quote,
-                    cx,
-                );
-            });
+        if !same {
+            self.stash_active_view_draft(cx);
         }
         match self.agent.select_session(id) {
             Ok(()) => {
@@ -517,39 +547,25 @@ impl StudioPanel {
                 } else if !same {
                     self.close_board_modal_state(cx);
                 }
-                if !same {
+                if same {
+                    if self.work_stage.is_active() {
+                        self.return_to_router_stage(cx);
+                    }
+                } else {
                     self.close_all_popovers();
                     self.clear_pending_composer_inputs();
-                    self.sync_quote_session();
                     self.starter_confirm = None;
                     self.home_hero.reset_clicks();
                     if !preserve_card_focus {
                         self.pending_card_focus = None;
                         self.pending_card_scroll_target = None;
                         self.pending_card_focus_target = None;
+                        self.pending_cards_expanded = false;
                         self.stale_attention_notice = None;
                     }
-                    // Restore whatever this session had typed before (preserving
-                    // persisted inline tokens + quote across restarts).
-                    if let Some((content, persisted_quote)) =
-                        self.composer.update(cx, |composer, _| {
-                            composer.restore_chat_draft(id)
-                        })
-                    {
-                        self.set_prompt_content(content, cx);
-                        if self.active_quote.is_none()
-                            && let Some(quote) = persisted_quote
-                        {
-                            self.active_quote = Some(quote);
-                        }
-                    } else {
-                        self.composer.update(cx, |composer, _| {
-                            composer.clear_transient_state();
-                        });
-                        let draft =
-                            self.drafts.get(id).cloned().unwrap_or_default();
-                        self.fill_prompt(&draft, cx);
-                    }
+                    self.work_stage.reset_to_router();
+                    self.revision_target = None;
+                    self.restore_router_draft_for(id, cx);
                     self.reset_drawer(cx);
                 }
                 // The journal is global, but re-read it on every open so the
@@ -721,10 +737,15 @@ impl StudioPanel {
             self.invalidate_submission(cx);
             self.close_board_modal_state(cx);
             self.reset_drawer(cx);
+            self.work_stage.reset_to_router();
+            self.revision_target = None;
+            self.pending_cards_expanded = false;
             self.surface = StudioSurface::Home;
             self.apply_draft_workspace(None);
             self.composer.update(cx, |composer, _| {
                 composer.clear_transient_state();
+            });
+            self.composer.update(cx, |composer, _| {
                 composer.sync_draft_context(
                     crate::composer::ComposerSurfaceMode::HomeDraft,
                     None,
@@ -744,11 +765,46 @@ impl StudioPanel {
                                 .any(|work| work.work_id == id))
                 })
             };
-            self.sync_drawer_host_quiet(cx);
+            let active_sid = self.agent.active_session_id();
+            let stale_work_stage = match &self.work_stage.active_view {
+                crate::work_stage::ActiveWorkView::WorkSession {
+                    root_session_id,
+                    work_id,
+                    ..
+                } => {
+                    active_sid.as_deref() != Some(root_session_id.as_str())
+                        || !still_exists(root_session_id)
+                        || !still_exists(work_id)
+                }
+                crate::work_stage::ActiveWorkView::ReadOnlyReceipt {
+                    root_session_id: Some(root_id),
+                    ..
+                } => {
+                    active_sid.as_deref() != Some(root_id.as_str())
+                        || !still_exists(root_id)
+                }
+                _ => false,
+            };
+            let stale_revision_target =
+                self.revision_target.as_ref().is_some_and(|t| {
+                    !still_exists(&t.root_session_id)
+                        || !still_exists(&t.work_id)
+                });
             let (changed, close_popovers, needs_ctx) =
                 self.drawer.update(cx, |d, cx| {
                     d.evict_missing_session_inspectors_local(still_exists, cx)
                 });
+            if stale_work_stage {
+                self.work_stage.reset_to_router();
+                self.revision_target = None;
+                self.clear_pending_composer_inputs();
+                if let Some(sid) = active_sid.as_deref() {
+                    self.restore_router_draft_for(sid, cx);
+                }
+            } else if stale_revision_target {
+                self.revision_target = None;
+            }
+            self.sync_drawer_host_quiet(cx);
             if close_popovers {
                 self.close_all_popovers();
             }
@@ -783,6 +839,10 @@ impl StudioPanel {
             return Err("library.source.unavailable");
         }
         let previous = self.agent.active_session_id();
+        let switching_root = previous.as_deref() != Some(target_root.as_str());
+        if switching_root {
+            self.stash_active_view_draft(cx);
+        }
         self.agent.select_session(&target_root)?;
         self.invalidate_submission(cx);
         self.refresh_chat(cx);
@@ -794,6 +854,19 @@ impl StudioPanel {
             }
             self.refresh_chat(cx);
             return Err("library.source.unavailable");
+        }
+        if switching_root {
+            self.work_stage.reset_to_router();
+            self.revision_target = None;
+            self.composer.update(cx, |composer, _| {
+                composer.sync_draft_context(
+                    crate::composer::ComposerSurfaceMode::ActiveChat,
+                    Some(&target_root),
+                );
+            });
+            self.restore_router_draft_for(&target_root, cx);
+        } else {
+            self.return_to_router_stage(cx);
         }
         self.draft_workspace = None;
         self.close_all_popovers();
@@ -829,6 +902,22 @@ impl StudioPanel {
         self.close_all_popovers();
         self.session_opened_by_user = true;
         self.surface = StudioSurface::Chat;
+        if self.work_stage.is_active() {
+            let active_id = self.agent.active_session_id();
+            let same_root = active_id.is_some()
+                && self.work_stage.active_view.root_session_id()
+                    == active_id.as_deref();
+            if same_root {
+                self.return_to_router_stage(cx);
+            } else {
+                self.work_stage.reset_to_router();
+                self.revision_target = None;
+                self.clear_pending_composer_inputs();
+                if let Some(sid) = active_id.as_deref() {
+                    self.restore_router_draft_for(sid, cx);
+                }
+            }
+        }
         self.sync_dialogue_memory_context(false, cx);
         self.sync_dialogue_memory_popovers(cx);
         self.refresh_active_workspace_availability();

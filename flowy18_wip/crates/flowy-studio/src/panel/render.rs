@@ -78,14 +78,38 @@ impl StudioPanel {
         &self,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
+        let work_member_bar = self.work_member_bar_element(cx);
+        let work_stage_body = self.work_stage_body_element(cx);
+        let show_composer = if work_stage_body.is_some() {
+            let caps = self.active_work_capabilities();
+            caps.can_revise
+                && !caps.is_needs_verification
+                && !caps.is_readonly_receipt
+        } else {
+            true
+        };
+        let pending_cards_slot = self.pending_cards_slot(cx);
+        let bg_tasks_open = self.popover == ActivePopover::BgTasks;
+        // Keep the pending-decision capsule uncluttered by omitting the
+        // redundant chat `bg-tasks-pill` unless its popover is actively open
+        // and needs the `bg-tasks-trigger` anchor.
+        let bg_pill = if pending_cards_slot.is_some() && !bg_tasks_open {
+            None
+        } else {
+            self.router_bg_pill_summary()
+        };
         crate::chat::ChatCanvasView {
             feed: self.feed.clone(),
+            work_member_bar,
+            work_stage_body,
+            show_composer,
             composer: self.composer.clone(),
             working: self.working.clone(),
-            pending_cards_slot: self.pending_cards_slot(cx),
+            pending_cards_slot: pending_cards_slot
+                .unwrap_or_else(|| gpui::div().into_any_element()),
             stop_handoff_slot: self.stop_handoff_slot(),
-            bg_pill: self.router_bg_pill_summary(),
-            bg_tasks_open: self.popover == ActivePopover::BgTasks,
+            bg_pill,
+            bg_tasks_open,
             ui: self.ui.clone(),
             on_toggle_bg_tasks: Self::panel_cb(cx, Self::toggle_bg_tasks),
         }
@@ -504,6 +528,8 @@ impl StudioPanel {
         let drawer = (surface_supports_drawer(self.surface)
             && self.drawer.read(cx).is_open())
         .then(|| self.drawer.clone().into_any_element());
+        let drawer_overlay =
+            crate::drawer::should_drawer_overlay(self.workspace_width_px);
         let popover = if self.has_board_drawer() {
             None
         } else {
@@ -532,6 +558,7 @@ impl StudioPanel {
                 notice_banner,
                 content,
                 drawer,
+                drawer_overlay,
                 popover,
                 resize_capture,
                 theme: self.theme,
@@ -541,8 +568,14 @@ impl StudioPanel {
                 let next_h = f32::from(bounds.size.height);
                 if next_w >= 200.0 || next_h >= 120.0 {
                     let _ = weak_panel.update(cx, |panel, cx| {
+                        let crossed_overlay =
+                            crate::drawer::should_drawer_overlay(
+                                panel.workspace_width_px,
+                            ) != crate::drawer::should_drawer_overlay(next_w);
                         let w_changed = next_w >= 200.0
-                            && (panel.workspace_width_px - next_w).abs() > 2.0;
+                            && ((panel.workspace_width_px - next_w).abs()
+                                > 2.0
+                                || crossed_overlay);
                         if w_changed {
                             panel.workspace_width_px = next_w;
                             panel
@@ -816,41 +849,50 @@ impl Render for StudioPanel {
             && self.agent.has_messages())
         .then(|| self.active_router_context_report(active_sid.as_deref()))
         .flatten();
-        let composer_state = build_composer_view_state(ComposerStateInputs {
-            surface: self.surface,
-            agent: &self.agent,
-            i18n: &self.i18n,
-            model: self.model,
-            model_label: self.model_label(),
-            model_menu_open: self.is_model_menu_open(),
-            cloud_ready: self.can_submit_prompt(),
-            submission_pending: self.submission_pending,
-            status: &self.status,
-            draft_workspace: self.draft_workspace.as_ref(),
-            workspace_menu_open: self.is_workspace_menu_open(),
-            add_menu_open: self.is_add_menu_open(),
-            show_memory_picker_button: self
-                .dialogue_memory
-                .read(cx)
-                .is_available_for_ui(),
-            memory_picker_open: self.popover == ActivePopover::MemoryPicker,
-            memory_preview_notice: self
-                .dialogue_memory
-                .read(cx)
-                .preview_notice(),
-            installed_skills: &self.installed_skills,
-            deliverables: &self.cached_mention_deliverables,
-            threads: &self.cached_mention_threads,
-            knowledge: &self.knowledge_catalog,
-            opuses: &self.opus_mentions,
-            sent_prompt_history: &self.cached_sent_prompts,
-            active_quote: self.active_quote.as_ref(),
-            revision_target: self.revision_target.as_ref(),
-            queued_followups: &self.cached_queued_followups,
-            recoverable_home_draft_excerpt: recoverable_home_draft_excerpt
-                .as_deref(),
-            router_context_report,
-        });
+        let empty_followups: Arc<[crate::composer::QueuedFollowupBannerItem]> =
+            Arc::from([]);
+        let queued_followups = if self.work_stage.is_active() {
+            &empty_followups
+        } else {
+            &self.cached_queued_followups
+        };
+        let mut composer_state =
+            build_composer_view_state(ComposerStateInputs {
+                surface: self.surface,
+                agent: &self.agent,
+                i18n: &self.i18n,
+                model: self.model,
+                model_label: self.model_label(),
+                model_menu_open: self.is_model_menu_open(),
+                cloud_ready: self.can_submit_prompt(),
+                submission_pending: self.submission_pending,
+                status: &self.status,
+                draft_workspace: self.draft_workspace.as_ref(),
+                workspace_menu_open: self.is_workspace_menu_open(),
+                add_menu_open: self.is_add_menu_open(),
+                show_memory_picker_button: !self.work_stage.is_active()
+                    && self.dialogue_memory.read(cx).is_available_for_ui(),
+                memory_picker_open: !self.work_stage.is_active()
+                    && self.popover == ActivePopover::MemoryPicker,
+                memory_preview_notice: (!self.work_stage.is_active())
+                    .then(|| self.dialogue_memory.read(cx).preview_notice())
+                    .flatten(),
+                installed_skills: &self.installed_skills,
+                deliverables: &self.cached_mention_deliverables,
+                threads: &self.cached_mention_threads,
+                knowledge: &self.knowledge_catalog,
+                opuses: &self.opus_mentions,
+                sent_prompt_history: &self.cached_sent_prompts,
+                active_quote: self.active_quote.as_ref(),
+                revision_target: self.revision_target.as_ref(),
+                queued_followups,
+                recoverable_home_draft_excerpt: recoverable_home_draft_excerpt
+                    .as_deref(),
+                router_context_report,
+            });
+        if let Some(key) = self.work_stage_draft_key() {
+            composer_state.active_session_id = Some(key);
+        }
         // Synchronize composer surface/session draft key BEFORE applying any
         // queued programmatic prompt so session/surface switches never stamp
         // into the previous session's or Home's persisted draft slot.
@@ -878,6 +920,7 @@ impl Render for StudioPanel {
         self.dialogue_memory
             .update(cx, |dm, cx| dm.apply_pending_inputs(window, cx));
         self.apply_pending_composer_inputs(window, cx);
+        let _ = self.sync_active_revision_draft(cx);
         self.apply_pending_card_scroll_and_focus(window, cx);
         self.studio_shell(window, cx)
     }
