@@ -72,6 +72,12 @@ pub enum ContextReference {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         excerpt: Option<String>,
     },
+    /// One indexed opus. The manuscript stays on disk; this only names it.
+    Opus {
+        opus_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
 }
 
 impl ContextReference {
@@ -129,6 +135,12 @@ impl ContextReference {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(entry_id.as_str())
+                .to_owned(),
+            Self::Opus { opus_id, title } => title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(opus_id.as_str())
                 .to_owned(),
         }
     }

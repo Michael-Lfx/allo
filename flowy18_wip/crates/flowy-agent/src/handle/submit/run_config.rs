@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use flowy_agent_core::{
     Engine, EngineConfig, PromptSubmission, SessionOrigin, SessionRecord,
@@ -19,6 +20,7 @@ use crate::handle::guards::{
 };
 use crate::handle::prompt_graph::{
     WorkerPromptMode, WorkerPromptSpec, build_worker_system_prompt,
+    production_dispatch_note, step_goal_note,
 };
 use crate::handle::{
     AcceptedClaim, AgentRuntime, HostState, RouterTurnSubmissionContext,
@@ -668,6 +670,40 @@ impl AgentRuntime {
                 advertised_tools: &advertised_tools,
                 skills,
             });
+        }
+        if self.creation_enabled.load(Ordering::Acquire) {
+            if core_session.role == SessionRole::Router {
+                append_dynamic_tail(
+                    &mut run_config.dynamic_context_tail,
+                    production_dispatch_note(),
+                );
+            }
+            let project_id = core_session.effective_root_session_id();
+            if let Some(brief) = flowy_creation_tools::bound_session_brief(
+                &flowy_creation_tools::catalog_path(&self.state.root),
+                project_id,
+            ) {
+                append_dynamic_tail(
+                    &mut run_config.dynamic_context_tail,
+                    &brief,
+                );
+            }
+            let book_root = self.state.root.clone();
+            run_config.ledger_seq = Some(Arc::new(move || {
+                flowy_creation_tools::production_generation(&book_root)
+            }));
+        }
+        if core_session.role == SessionRole::Worker
+            && let Some(goal) = core_session
+                .work_contract
+                .as_ref()
+                .and_then(|contract| contract.goal_capability.as_deref())
+                .filter(|goal| !goal.is_empty())
+        {
+            append_dynamic_tail(
+                &mut run_config.dynamic_context_tail,
+                &step_goal_note(goal),
+            );
         }
         Ok(RunConfigOutcome::Ready(Box::new(BuiltRunConfig {
             run_config,

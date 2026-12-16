@@ -267,9 +267,18 @@ pub(super) fn format_work_event_batch(
                     (Some(ev_rev), None) => format!("rev=v{ev_rev}"),
                     (None, None) => "rev=-".to_owned(),
                 };
+                let succeeded = lock(&harness.engine)
+                    .as_ref()
+                    .and_then(|engine| engine.session(&work.work_id))
+                    .map_or_default(|record| {
+                        super::goal_belief::succeeded_tool_names(
+                            &record.messages,
+                        )
+                        .join(",")
+                    });
                 let _ = writeln!(
                     out,
-                    "- work_id={} event={} authoritative_state={} {} delivered={} missing=[{}] pending_cards={} stale={} result_committed={} sources={} timestamp={}",
+                    "- work_id={} event={} authoritative_state={} {} delivered={} missing=[{}] pending_cards={} stale={} result_committed={} sources={} timestamp={} succeeded=[{succeeded}]",
                     work.work_id,
                     event.kind.as_str(),
                     work.state.as_str(),
@@ -329,7 +338,7 @@ pub(super) fn format_work_event_batch(
                 });
             let evidence = serde_json::json!({
                 "work_id": rec.worker_id,
-                "body": rec.body.chars().take(per_result_chars).collect::<String>(),
+                "body": evidence_body(harness, rec, per_result_chars),
                 "sources": rec.sources,
                 "data_timestamp": rec.data_timestamp,
                 "missing_items": rec.missing_items,
@@ -346,4 +355,29 @@ pub(super) fn format_work_event_batch(
     );
     let _ = writeln!(out, "[SynthesisMode complex={complex}]");
     out
+}
+
+fn evidence_body(
+    harness: &AgentRuntime,
+    rec: &QuestionResultRecord,
+    limit: usize,
+) -> String {
+    let raw = if rec.is_error {
+        lock(&harness.engine).as_ref().map_or_else(
+            || rec.body.clone(),
+            |engine| {
+                super::result_settlement::worker_failure_evidence(
+                    engine,
+                    &rec.worker_id,
+                    rec.submission_id.as_deref(),
+                    flowy_creation_tools::production_generation(
+                        &harness.state.root,
+                    ),
+                )
+            },
+        )
+    } else {
+        rec.body.clone()
+    };
+    raw.chars().take(limit).collect()
 }

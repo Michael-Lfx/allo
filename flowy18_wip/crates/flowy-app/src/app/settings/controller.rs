@@ -53,6 +53,7 @@ pub(in crate::app) enum PrefToggle {
     Telemetry,
     LaunchAtLogin,
     Activity,
+    Creation,
 }
 
 /// Host-level side effects emitted by [`SettingsController`].

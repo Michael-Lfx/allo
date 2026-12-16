@@ -128,6 +128,7 @@ fn cancel_trace_only_records_passing_verify_and_updates_pending_checks() {
                     verify_state: crate::session::ObjectVerifyState::Unverified,
                 },
             ],
+            goal_capability: None,
         }),
         ..crate::session::SessionRecord::default()
     };

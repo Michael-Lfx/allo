@@ -14,7 +14,7 @@ use gpui_kit::base::input::TextareaState;
 use crate::completion::mention_search::{
     ConversationThreadMentionSource, DeliverableArtifactMentionSource,
     KnowledgeMentionSource, MentionCandidate, MentionFilterTab, MentionSource,
-    drillable_directory_text, search_slash_candidates,
+    OpusMentionSource, drillable_directory_text, search_slash_candidates,
 };
 use crate::completion::trigger_machine::TriggerKind;
 use crate::context_chips::ContextChipKind;
@@ -66,17 +66,27 @@ impl ComposerHost {
     }
 
     /// Cycles the active `@` mention category filter pill (`Ctrl+Tab`).
-    pub fn cycle_popup_filter_tab(&mut self, has_knowledge: bool) {
+    pub fn cycle_popup_filter_tab(
+        &mut self,
+        has_knowledge: bool,
+        has_opuses: bool,
+    ) {
         if self.is_mention_popup_open() {
-            self.mention_search.cycle_filter_tab(has_knowledge);
+            self.mention_search
+                .cycle_filter_tab(has_knowledge, has_opuses);
         }
     }
 
-    /// Clamps the active filter tab if the knowledge catalog becomes empty while
-    /// the `@` popover is open.
-    pub fn clamp_popup_filter_tab(&mut self, has_knowledge: bool) {
+    /// Clamps the active filter tab if a catalog becomes empty while the
+    /// `@` popover is open.
+    pub fn clamp_popup_filter_tab(
+        &mut self,
+        has_knowledge: bool,
+        has_opuses: bool,
+    ) {
         if self.is_mention_popup_open() {
-            self.mention_search.clamp_filter_tab(has_knowledge);
+            self.mention_search
+                .clamp_filter_tab(has_knowledge, has_opuses);
         }
     }
 
@@ -148,8 +158,10 @@ impl ComposerHost {
         let mut pending_workspace_scan = None;
         match matched.kind {
             TriggerKind::Mention | TriggerKind::DollarAlias => {
-                self.mention_search
-                    .clamp_filter_tab(!state.knowledge.is_empty());
+                self.mention_search.clamp_filter_tab(
+                    !state.knowledge.is_empty(),
+                    !state.opuses.is_empty(),
+                );
                 let deliverables = DeliverableArtifactMentionSource::new(
                     state.deliverables.clone(),
                 );
@@ -157,8 +169,9 @@ impl ComposerHost {
                     ConversationThreadMentionSource::new(state.threads.clone());
                 let knowledge =
                     KnowledgeMentionSource::new(Arc::clone(&state.knowledge));
-                let sources: [&dyn MentionSource; 3] =
-                    [&deliverables, &threads, &knowledge];
+                let opuses = OpusMentionSource::new(Arc::clone(&state.opuses));
+                let sources: [&dyn MentionSource; 4] =
+                    [&deliverables, &threads, &knowledge, &opuses];
                 let seq = self.mention_search.search_sources_sync(
                     &matched.query,
                     show_guide,

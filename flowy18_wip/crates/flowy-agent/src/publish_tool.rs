@@ -571,6 +571,7 @@ mod tests {
         std::fs::create_dir_all(&output_root).unwrap();
         std::fs::write(output_root.join("deck.pptx"), b"PK deck").unwrap();
         let context = ToolRunContext {
+            project_session_id: None,
             signal: CancelToken::new(),
             agent_id: Some("session-1".to_owned()),
             cwd: Some(root.display().to_string()),
@@ -622,6 +623,7 @@ mod tests {
             .unwrap();
         std::fs::write(output_root.join("sales.csv"), b"col\n1\n").unwrap();
         let make_ctx = || ToolRunContext {
+            project_session_id: None,
             signal: CancelToken::new(),
             agent_id: Some("session-2".to_owned()),
             cwd: Some(root.display().to_string()),
@@ -713,6 +715,7 @@ mod tests {
                 }),
             },
             ToolRunContext {
+                project_session_id: None,
                 signal: CancelToken::new(),
                 agent_id: Some("session-3".to_owned()),
                 cwd: Some(root.display().to_string()),
@@ -779,6 +782,7 @@ mod tests {
                 }),
             },
             ToolRunContext {
+                project_session_id: None,
                 signal: CancelToken::new(),
                 agent_id: Some("session-prefix".to_owned()),
                 cwd: Some(root.display().to_string()),
@@ -843,6 +847,7 @@ mod tests {
                 }),
             },
             ToolRunContext {
+                project_session_id: None,
                 signal: CancelToken::new(),
                 agent_id: Some("session-rev".to_owned()),
                 cwd: Some(root.display().to_string()),
@@ -944,6 +949,7 @@ mod tests {
                 }),
             },
             ToolRunContext {
+                project_session_id: None,
                 signal: CancelToken::new(),
                 agent_id: Some("session-abs".to_owned()),
                 cwd: Some(root.display().to_string()),
@@ -1002,6 +1008,7 @@ mod tests {
                 }),
             },
             ToolRunContext {
+                project_session_id: None,
                 signal: CancelToken::new(),
                 agent_id: Some("session-abs".to_owned()),
                 cwd: Some(root.display().to_string()),

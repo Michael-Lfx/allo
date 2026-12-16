@@ -6,5 +6,6 @@ pub mod popover;
 pub mod trigger_machine;
 
 pub use mention_search::{
-    DeliverableMentionSeed, KnowledgeMentionSeed, ThreadMentionSeed,
+    DeliverableMentionSeed, KnowledgeMentionSeed, OpusMentionSeed,
+    ThreadMentionSeed,
 };

@@ -207,6 +207,28 @@ impl BriefContract {
             && self.objects.is_empty()
     }
 
+    /// Keep file deliverables that were already declared. Names found only in
+    /// the latest instructions are not added.
+    pub(crate) fn retain_declared_files(
+        &mut self,
+        previous: Option<&WorkContract>,
+    ) {
+        if let Some(previous) = previous {
+            self.required_items.clone_from(&previous.required_items);
+            self.expected_filenames = previous
+                .required_items
+                .iter()
+                .filter_map(|item| item.filename.clone())
+                .collect();
+            self.objects.clone_from(&previous.objects);
+        } else {
+            self.required_items.clear();
+            self.expected_filenames.clear();
+            self.objects
+                .retain(|obj| obj.kind != TrackedObjectKind::Deliverable);
+        }
+    }
+
     #[must_use]
     pub fn to_work_contract(&self) -> WorkContract {
         WorkContract {
@@ -215,6 +237,7 @@ impl BriefContract {
             min_slides: self.min_slides,
             pinned_facts: self.pinned_facts.clone(),
             objects: self.objects.clone(),
+            goal_capability: None,
         }
     }
 
@@ -425,5 +448,57 @@ fn deliverable_filename_matches_ext<'a>(
         obj.filename.as_deref()
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BriefContract;
+    use flowy_agent_core::{RequiredDeliverable, WorkContract};
+
+    #[test]
+    fn retain_declared_files_keeps_only_previously_declared_names() {
+        let brief = "生成十页，报价 30 万，并保存 新文件.docx";
+        let mut evolved = BriefContract::from_brief(brief);
+        assert!(
+            evolved
+                .expected_filenames
+                .iter()
+                .any(|name| name.ends_with("新文件.docx")),
+            "{:?}",
+            evolved.expected_filenames
+        );
+        let slides = evolved.min_slides;
+        let facts = evolved.pinned_facts.clone();
+        evolved.retain_declared_files(None);
+        assert_eq!(evolved.required_items, Vec::new());
+        assert_eq!(evolved.expected_filenames, Vec::<String>::new());
+        assert_eq!(evolved.min_slides, slides);
+        assert_eq!(evolved.pinned_facts, facts);
+
+        let previous = WorkContract {
+            required_items: vec![RequiredDeliverable {
+                filename: Some("已声明.md".into()),
+                extension: "md".into(),
+            }],
+            ..WorkContract::default()
+        };
+        let mut next = BriefContract::from_brief("另外生成 另一份.docx");
+        let follow_slides = next.min_slides;
+        next.retain_declared_files(Some(&previous));
+        assert_eq!(
+            next.required_items
+                .iter()
+                .filter_map(|item| item.filename.clone())
+                .collect::<Vec<_>>(),
+            vec!["已声明.md".to_owned()]
+        );
+        assert_eq!(next.min_slides, follow_slides);
+        assert!(
+            !next
+                .expected_filenames
+                .iter()
+                .any(|name| name.contains("另一份"))
+        );
     }
 }

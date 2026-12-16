@@ -175,8 +175,8 @@ fn probe_router_prompt_budget_and_language_last_placement() {
         req.system_prompt.len()
     );
     assert!(
-        req.system_prompt.len() <= 4_400,
-        "Router system_prompt must stay compact (<= 4400B), got {}B",
+        req.system_prompt.len() <= 4_800,
+        "Router system_prompt must stay compact (<= 4800B, including provider hints), got {}B",
         req.system_prompt.len()
     );
     let lang_needle = "same language";

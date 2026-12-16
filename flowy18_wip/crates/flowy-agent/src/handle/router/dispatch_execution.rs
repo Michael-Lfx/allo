@@ -11,7 +11,8 @@ use flowy_agent_core::{
 
 use super::dispatch_planner::{
     dispatch_fingerprint_for_request, gate_open_goal_dispatch,
-    record_goal_step, resolve_dispatch_expected_deliverables,
+    gate_same_production_goal, record_goal_step,
+    resolve_dispatch_expected_deliverables,
 };
 use super::managed_plan::guard_dispatch_directory_hijack;
 use super::ownership_guard::{
@@ -84,14 +85,9 @@ impl AgentRuntime {
             let engine =
                 lock(&self.engine).clone().ok_or("HOST_UNAVAILABLE")?;
             let parent = engine.session(router_id).ok_or("ROUTER_NOT_FOUND")?;
-            let live_assistant_texts: Vec<String> = lock(&self.state.live)
-                .get(router_id)
-                .ok_or("ROUTER_NOT_FOUND")?
-                .projection
-                .active_turn_assistant_texts()
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
+            if !lock(&self.state.live).contains_key(router_id) {
+                return Err("ROUTER_NOT_FOUND");
+            }
             if parent.role != SessionRole::Router {
                 return Err("ROUTER_NOT_FOUND");
             }
@@ -153,11 +149,7 @@ impl AgentRuntime {
             };
             let expected_deliverables = match intent {
                 DispatchIntent::Standard => {
-                    resolve_dispatch_expected_deliverables(
-                        &parent,
-                        &live_assistant_texts,
-                        &req,
-                    )
+                    resolve_dispatch_expected_deliverables(&req)
                 }
                 DispatchIntent::ProjectXlsxPreflight => {
                     // Never erase a claim, inherit obligations or downgrade an
@@ -222,6 +214,14 @@ impl AgentRuntime {
                     || resolved_target_lock.is_some())
             {
                 return Err("XLSX_PREFLIGHT_REQUIRES_INDEPENDENT_PROJECT_TASK");
+            }
+            if effective_target.is_none() {
+                gate_same_production_goal(
+                    &engine,
+                    router_id,
+                    origin_message_id.as_deref(),
+                    req.goal_capability.as_deref(),
+                )?;
             }
             if let Some(dep) = req.dependency.as_ref() {
                 validate_dependency_spec(
@@ -436,6 +436,17 @@ impl AgentRuntime {
                     self.state.report_storage_error();
                     return Err("STORAGE_ERROR");
                 }
+            }
+            if engine
+                .note_goal_capability(
+                    &worker_id,
+                    req.goal_capability.as_deref(),
+                )
+                .is_err()
+            {
+                rollback_new_worker();
+                self.state.report_storage_error();
+                return Err("STORAGE_ERROR");
             }
             let queue = AcceptanceQueue::new(self.state.root.clone());
             if crate::handle::gate_trace::enabled() {

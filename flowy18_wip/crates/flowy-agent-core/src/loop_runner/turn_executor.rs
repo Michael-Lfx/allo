@@ -322,6 +322,9 @@ async fn run_turn_attempt(
     if let Some(wal_observer) = request.committed_wal_seq.as_ref() {
         initial_cycle_guard.seed_wal_seq(wal_observer());
     }
+    if let Some(ledger_observer) = request.ledger_seq.as_ref() {
+        initial_cycle_guard.seed_ledger_seq(ledger_observer());
+    }
     let cycle_guard = Arc::new(Mutex::new(initial_cycle_guard));
     let evaluated_turns = Arc::new(AtomicUsize::new(0));
     let normalized_readonly: Arc<HashSet<String>> = Arc::new(
@@ -349,6 +352,7 @@ async fn run_turn_attempt(
         evaluated_turns: Arc::clone(&evaluated_turns),
         normalized_readonly: Arc::clone(&normalized_readonly),
         committed_wal_seq: request.committed_wal_seq.clone(),
+        ledger_seq: request.ledger_seq.clone(),
     });
     let get_steering_messages = build_steering_hook(
         steering_pending,

@@ -2,6 +2,12 @@
 resolver = "3"
 members = [
     "crates/flowy-core",
+    "crates/flowy-creation",
+    "crates/flowy-creation-tools",
+    "crates/flowy-media-gateway",
+    "crates/flowy-media-gen",
+    "crates/flowy-media-compose",
+    "crates/flowy-manuscript",
     "crates/flowy-agent-store",
     "crates/flowy-app",
     "crates/flowy-auth",
@@ -26,6 +32,12 @@ members = [
 ]
 default-members = [
     "crates/flowy-core",
+    "crates/flowy-creation",
+    "crates/flowy-creation-tools",
+    "crates/flowy-media-gateway",
+    "crates/flowy-media-gen",
+    "crates/flowy-media-compose",
+    "crates/flowy-manuscript",
     "crates/flowy-agent-store",
     "crates/flowy-app",
     "crates/flowy-auth",
@@ -84,6 +96,10 @@ formualizer-parse = "=4.4.1"
 formualizer-eval = { version = "=0.17.1", default-features = false }
 formualizer-common = "=4.4.1"
 flowy-core = { path = "crates/flowy-core" }
+flowy-creation = { path = "crates/flowy-creation" }
+flowy-creation-tools = { path = "crates/flowy-creation-tools" }
+flowy-media-gen = { path = "crates/flowy-media-gen" }
+flowy-manuscript = { path = "crates/flowy-manuscript" }
 # Pre-registered in Wave 0 so Wave 1 parallel worktrees do not collide on Cargo.toml.
 flowy-agent-store = { path = "crates/flowy-agent-store" }
 flowy-app = { path = "crates/flowy-app" }
@@ -153,6 +169,8 @@ serde_json = "1"
 sha2 = "0.10"
 rustix = { version = "1.1.6", features = ["fs"] }
 thiserror = "2"
+unicode-normalization = "0.1.26"
+trash = "5.2.3"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
 async-compression = { version = "0.4", default-features = false, features = ["tokio", "gzip", "zlib", "brotli"] }

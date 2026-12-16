@@ -553,7 +553,12 @@ impl AgentRuntime {
                 .and_then(|c| c.expected_task_version)
                 .unwrap_or(1)
                 .max(1);
-            run_config.work_contract = Some(contract.to_work_contract());
+            let mut wc = contract.to_work_contract();
+            wc.goal_capability = core_session
+                .work_contract
+                .as_ref()
+                .and_then(|existing| existing.goal_capability.clone());
+            run_config.work_contract = Some(wc);
         }
         let evolved_worker_ver = run_config
             .work_contract

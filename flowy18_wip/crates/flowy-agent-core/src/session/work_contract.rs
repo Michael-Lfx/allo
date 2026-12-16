@@ -122,6 +122,10 @@ pub struct WorkContract {
     /// Multi-object deliverables and lightweight records with isolated overrides.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<TrackedObject>,
+    /// Tool whose successful result completes this task. A filename that
+    /// appears only in the task instructions is not this predicate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_capability: Option<String>,
 }
 
 /// Checks whether a deliverable name or key designates an internal scratch note.

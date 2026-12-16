@@ -24,6 +24,7 @@ pub enum ContextChipKind {
     PastedSnippet,
     ConnectorResource,
     KnowledgeEntry,
+    Opus,
 }
 
 /// Domain action dispatched when a user clicks a context chip.
@@ -120,6 +121,7 @@ pub fn context_reference_chip_parts(
         ContextReference::KnowledgeEntry { .. } => {
             (ContextChipKind::KnowledgeEntry, false, None)
         }
+        ContextReference::Opus { .. } => (ContextChipKind::Opus, false, None),
     }
 }
 
@@ -184,7 +186,7 @@ pub fn render_chip_icon(
         ContextChipKind::ConnectorResource => {
             (icons::plug().size(px(11.)), theme.muted())
         }
-        ContextChipKind::KnowledgeEntry => {
+        ContextChipKind::KnowledgeEntry | ContextChipKind::Opus => {
             (icons::book().size(px(11.)), theme.status_active())
         }
     };
@@ -261,7 +263,8 @@ pub fn resolve_context_reference_action(
             Some(ContextChipAction::InspectPastedSnippet(staging_id.clone()))
         }
         ContextReference::ConnectorResource { .. }
-        | ContextReference::KnowledgeEntry { .. } => None,
+        | ContextReference::KnowledgeEntry { .. }
+        | ContextReference::Opus { .. } => None,
     }
 }
 
@@ -311,6 +314,12 @@ pub fn resolve_context_reference_tooltip(
                 None => title.to_owned(),
             }
         }
+        ContextReference::Opus { opus_id, title } => title
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or(opus_id.as_str())
+            .to_owned(),
     }
 }
 

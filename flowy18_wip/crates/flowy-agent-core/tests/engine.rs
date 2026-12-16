@@ -1142,6 +1142,7 @@ async fn cancel_stays_stopping_while_tool_reaps_then_settles_with_handoff_manife
             verify_state:
                 flowy_agent_core::session::ObjectVerifyState::Unverified,
         }],
+        goal_capability: None,
     });
 
     let observer = Arc::new(StopObserver::default());

@@ -164,6 +164,7 @@ pub(super) struct StopHookInputs {
     pub(super) evaluated_turns: Arc<AtomicUsize>,
     pub(super) normalized_readonly: Arc<HashSet<String>>,
     pub(super) committed_wal_seq: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
+    pub(super) ledger_seq: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
 }
 
 pub(super) fn build_should_stop_hook(
@@ -209,11 +210,14 @@ pub(super) fn build_should_stop_hook(
                     latest_assistant_turn_calls_and_outcomes(ctx.new_messages);
                 let wal_seq =
                     inputs.committed_wal_seq.as_ref().map(|obs| obs());
+                let ledger_seq = inputs.ledger_seq.as_ref().map(|obs| obs());
                 cycle_trip = inputs
                     .cycle_guard
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .record_turn_aligned(&calls, &outcomes, wal_seq);
+                    .record_turn_with_ledger(
+                        &calls, &outcomes, wal_seq, ledger_seq,
+                    );
             }
         }
 

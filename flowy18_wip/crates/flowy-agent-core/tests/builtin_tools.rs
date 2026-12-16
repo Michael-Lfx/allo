@@ -27,6 +27,7 @@ impl TodoSink for RecordingTodos {
 
 fn ctx(cwd: PathBuf) -> ToolRunContext {
     ToolRunContext {
+        project_session_id: None,
         signal: CancelToken::new(),
         agent_id: Some("agent-1".into()),
         cwd: Some(cwd.display().to_string()),

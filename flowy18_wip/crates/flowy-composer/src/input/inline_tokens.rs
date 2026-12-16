@@ -396,6 +396,12 @@ fn reference_token_spec(
             format!("@{summary}"),
             vec![format!("@{summary}")],
         ),
+        ContextReference::Opus { opus_id, .. } => (
+            format!("opus:{opus_id}"),
+            summary.clone(),
+            format!("@{summary}"),
+            vec![format!("@{summary}")],
+        ),
     };
     needles.retain(|needle| !needle.is_empty());
     needles.sort_by_key(|needle| std::cmp::Reverse(needle.len()));
@@ -506,6 +512,8 @@ pub fn infer_token_kind(token_id: &str) -> ContextChipKind {
         ContextChipKind::ConnectorResource
     } else if token_id.starts_with("knowledge:") {
         ContextChipKind::KnowledgeEntry
+    } else if token_id.starts_with("opus:") {
+        ContextChipKind::Opus
     } else {
         ContextChipKind::WorkspaceFile
     }

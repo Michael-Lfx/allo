@@ -30,6 +30,7 @@ fn write_zip(path: &Path, entries: &[(&str, &str)]) {
 
 fn tool_context(root: &Path) -> ToolRunContext {
     ToolRunContext {
+        project_session_id: None,
         signal: flowy_agent_core::CancelToken::new(),
         agent_id: Some("s-verify".to_owned()),
         cwd: Some(root.display().to_string()),

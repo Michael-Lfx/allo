@@ -348,7 +348,7 @@ fn knowledge_source_disambiguates_duplicates_and_filter_tabs_preserve_raw() {
         }]);
 
     assert_eq!(
-        MentionFilterTab::visible_tabs(false),
+        MentionFilterTab::visible_tabs(false, false),
         &[
             MentionFilterTab::All,
             MentionFilterTab::Files,
@@ -357,7 +357,7 @@ fn knowledge_source_disambiguates_duplicates_and_filter_tabs_preserve_raw() {
         ]
     );
     assert_eq!(
-        MentionFilterTab::visible_tabs(true).last(),
+        MentionFilterTab::visible_tabs(true, false).last(),
         Some(&MentionFilterTab::Knowledge)
     );
 
@@ -374,7 +374,7 @@ fn knowledge_source_disambiguates_duplicates_and_filter_tabs_preserve_raw() {
     );
 
     // Cycling back to All restores deliverables from raw_candidates without re-querying.
-    machine.cycle_filter_tab(true);
+    machine.cycle_filter_tab(true, false);
     assert_eq!(machine.filter_tab(), MentionFilterTab::All);
     assert_eq!(machine.candidates().len(), 3);
 }

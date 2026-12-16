@@ -26,7 +26,8 @@ pub use banners::{
     ActiveRevisionTarget, DraftRecoveryBannerSpec, QueuedFollowupBannerItem,
 };
 pub use completion::{
-    DeliverableMentionSeed, KnowledgeMentionSeed, ThreadMentionSeed,
+    DeliverableMentionSeed, KnowledgeMentionSeed, OpusMentionSeed,
+    ThreadMentionSeed,
 };
 pub use persistence::draft_staging::stage_composer_image_bytes;
 pub use state::{

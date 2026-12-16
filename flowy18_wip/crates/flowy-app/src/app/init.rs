@@ -9,7 +9,7 @@ use gpui_kit::base::input::InputEvent;
 
 use super::state::PendingInputQueue;
 use super::{
-    FlowyApp, Screen, Section, auth, input_field, notifications,
+    FlowyApp, Screen, Section, auth, creation, input_field, notifications,
     personalization, runtime, settings, shell, skills, state,
 };
 use crate::i18n::I18n;
@@ -116,6 +116,7 @@ impl FlowyApp {
             stage = "FlowyApp::new",
             "→ StudioPanel::new"
         );
+        let creation_enabled = prefs.creation_enabled;
         let studio = {
             let config = flowy_studio::StudioConfig {
                 product: crate::brand::product(),
@@ -136,6 +137,7 @@ impl FlowyApp {
                     StudioPanel::new_background(config, ui, window, cx)
                 };
                 panel.set_host_owns_global_popovers(true);
+                panel.agent.set_creation_enabled(creation_enabled);
                 panel
             })
         };
@@ -154,6 +156,7 @@ impl FlowyApp {
                 panel
             })
         };
+        let creation = cx.new(|_| creation::CreationDesk::new());
         let automation_view = {
             let i18n = i18n.clone();
             cx.new(|_| flowy_studio::AutomationManagerView::new(i18n))
@@ -300,6 +303,13 @@ impl FlowyApp {
             cx.subscribe(&library, |app, _, event: &LibraryEvent, cx| {
                 app.library_event(event, cx);
             }),
+            cx.observe(&creation, |_, _, cx| cx.notify()),
+            cx.subscribe(
+                &creation,
+                |app, _, event: &creation::CreationEvent, cx| {
+                    app.on_creation_event(event, cx);
+                },
+            ),
             cx.subscribe(
                 &ui.overlays,
                 |app, _, event: &flowy_ui::OverlayEvent, cx| {
@@ -440,6 +450,7 @@ impl FlowyApp {
             studio,
             automation_view,
             library,
+            creation,
             artifact_library,
             conversation_actions,
             quick_search: shell::quick_search::QuickSearchState::new(
@@ -458,6 +469,8 @@ impl FlowyApp {
             cloud_sync,
             local_engine,
             workspace_picker_generation: 0,
+            opus_watch: 0,
+            opus_prompt: None,
             locale_watch: None,
             automations,
             shell_watch: None,

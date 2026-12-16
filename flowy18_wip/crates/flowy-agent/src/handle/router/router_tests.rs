@@ -479,7 +479,6 @@ fn router_fast_lane_blocks_flowy_auth_internal_stores_host_creds_and_junctions()
 
 #[test]
 fn w29a_resolve_dispatch_expected_deliverables_uses_explicit_as_single_truth() {
-    let parent = flowy_agent_core::SessionRecord::default();
     let req = DispatchWorkRequest {
         brief:
             "读取 alpha_data.csv（只读，不要修改），整理并生成 sales_summary.md"
@@ -487,14 +486,8 @@ fn w29a_resolve_dispatch_expected_deliverables_uses_explicit_as_single_truth() {
         expected_files: vec!["sales_summary.md".to_owned()],
         ..DispatchWorkRequest::default()
     };
-    let prose = vec![
-        "我会让后台读取 alpha_data.csv 和 beta_notes.md 并生成 sales_summary.md。"
-            .to_owned(),
-    ];
     let resolved =
-        super::dispatch_planner::resolve_dispatch_expected_deliverables(
-            &parent, &prose, &req,
-        );
+        super::dispatch_planner::resolve_dispatch_expected_deliverables(&req);
     assert_eq!(
         resolved.len(),
         1,
@@ -558,11 +551,8 @@ fn preflight_example_preserves_mixed_outputs_and_source_data() {
         .split_once('\'')
         .unwrap()
         .0;
-    let parent = flowy_agent_core::SessionRecord::default();
     let resolve = |brief: &str, files: Vec<String>| {
         super::dispatch_planner::resolve_dispatch_expected_deliverables(
-            &parent,
-            &["我先检查原件。".into()],
             &DispatchWorkRequest {
                 brief: brief.into(),
                 expected_files: files,
@@ -592,34 +582,41 @@ fn preflight_example_preserves_mixed_outputs_and_source_data() {
             resolve(&mixed, vec!["report.xlsx".into()])[0].label(),
             "report.xlsx"
         );
-        assert!(
-            resolve(&mixed, vec![])
-                .iter()
-                .any(|item| item.label() == "report.xlsx")
-        );
+        assert_eq!(resolve(&mixed, vec![]), Vec::new());
     }
-    // Abridged historical editexact brief, with empty expected_files.
-    // Its filenames enter via brief fallback; keep this as a shadow comparison
-    // until a trusted no-write scope exists at dispatch time.
+    // A filename inside the brief is an instruction. Empty expected_files
+    // declares no file goal.
     let historical = resolve(
         "只读工具预检任务。\n - source_path: 销售原表.xlsx\n - path: 历史预检.xlsx\n - validate_only: true\n不得真正写入或创建「历史预检.xlsx」，不得留下任何文件产物。",
         vec![],
     );
-    assert!(
-        historical
-            .iter()
-            .any(|item| item.label() == "销售原表.xlsx")
-    );
-    assert!(
-        historical
-            .iter()
-            .any(|item| item.label() == "历史预检.xlsx")
-    );
+    assert_eq!(historical, Vec::new());
     // Model-authored validate_only text is never authority to drop an output.
     assert_eq!(
         resolve(example, vec!["required.xlsx".into()])[0].label(),
         "required.xlsx"
     );
+}
+
+#[test]
+fn brief_filename_is_not_a_deliverable_until_expected_files_names_it() {
+    let brief = "请创建并保存 chapter.docx，写完第一章。";
+    let empty = super::dispatch_planner::resolve_dispatch_expected_deliverables(
+        &DispatchWorkRequest {
+            brief: brief.into(),
+            ..DispatchWorkRequest::default()
+        },
+    );
+    assert_eq!(empty, Vec::new());
+    let named = super::dispatch_planner::resolve_dispatch_expected_deliverables(
+        &DispatchWorkRequest {
+            brief: brief.into(),
+            expected_files: vec!["chapter.docx".into()],
+            ..DispatchWorkRequest::default()
+        },
+    );
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert_eq!(named[0].filename.as_deref(), Some("chapter.docx"));
 }
 
 #[test]
@@ -642,6 +639,7 @@ fn w29a_dispatch_work_schema_and_title_priority() {
 
     let rt = tokio::runtime::Runtime::new().unwrap();
     let ctx = || flowy_agent_core::ToolRunContext {
+        project_session_id: None,
         signal: flowy_agent_core::types::CancelToken::new(),
         agent_id: Some(router_id.clone()),
         cwd: None,
@@ -861,6 +859,7 @@ fn xlsx_preflight_rejects_obligations_targets_home_and_write_attempts() {
         .unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let ctx = || flowy_agent_core::ToolRunContext {
+        project_session_id: None,
         signal: flowy_agent_core::types::CancelToken::new(),
         agent_id: None,
         cwd: None,

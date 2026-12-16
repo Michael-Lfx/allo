@@ -514,6 +514,7 @@ mod tests {
                 }),
             },
             ToolRunContext {
+                project_session_id: None,
                 signal: CancelToken::new(),
                 agent_id: Some("session-long".to_owned()),
                 cwd: Some(root.to_string_lossy().into_owned()),

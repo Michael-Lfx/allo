@@ -222,6 +222,7 @@ fn disabled_semantic_verify_makes_zero_cloud_requests() {
         None,
     );
     let context = flowy_agent_core::ToolRunContext {
+        project_session_id: None,
         signal: CancelToken::new(),
         agent_id: Some("s-l3".to_owned()),
         cwd: Some(root.display().to_string()),

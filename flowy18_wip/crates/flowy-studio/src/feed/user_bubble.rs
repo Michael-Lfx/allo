@@ -49,7 +49,9 @@ fn ref_target(r: &ContextReference) -> Option<ChipTarget> {
         R::PastedSnippet { staged_path, .. } => {
             ChipTarget::Snip(staged_path.clone())
         }
-        R::ConnectorResource { .. } | R::KnowledgeEntry { .. } => return None,
+        R::ConnectorResource { .. }
+        | R::KnowledgeEntry { .. }
+        | R::Opus { .. } => return None,
     })
 }
 

@@ -46,7 +46,8 @@ pub use board_projection::{
     StudioReadSnapshot, StudioSessionSnapshot, open_safe_local_file,
 };
 pub use flowy_composer::{
-    KnowledgeMentionSeed, SubmitComposer, stage_composer_image_bytes,
+    KnowledgeMentionSeed, OpusMentionSeed, SubmitComposer,
+    stage_composer_image_bytes,
 };
 pub use flowy_studio_ports::{
     AttentionNavTarget, LocalFilePreviewRequest, ScopeConfirmProjection,

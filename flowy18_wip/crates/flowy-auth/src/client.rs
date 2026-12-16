@@ -8,6 +8,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 
+/// Raw status and body from [`AuthClient::authorized_send`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthorizedBody {
+    pub status: u16,
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Clone, Debug)]
 pub struct AuthClient {
     config: Config,
@@ -373,6 +380,93 @@ impl AuthClient {
         outcome
     }
 
+    /// Blocking request with the signed-in bearer token.
+    ///
+    /// The status and body are returned as the gateway sent them, including
+    /// 4xx and 5xx. Callers classify those. This method does not log the body.
+    pub fn authorized_send(
+        &self,
+        method: &str,
+        path: &str,
+        access_token: &str,
+        body: Option<&[u8]>,
+    ) -> Result<AuthorizedBody, AuthError> {
+        let token = access_token.trim();
+        if token.is_empty() {
+            return Err(AuthError::AuthRequired);
+        }
+        if path.contains("://") || path.trim().starts_with("//") {
+            return Err(AuthError::Server(
+                "authorized requests stay on the signed-in API host".into(),
+            ));
+        }
+        let client = http_client()?;
+        let url = self.url(path);
+        let safe_url = flowy_net::sanitize_url_for_log(&url);
+        let method_name = method.trim().to_ascii_uppercase();
+        let mut request = match method_name.as_str() {
+            "GET" if body.is_none() => client.get(&url),
+            "POST" => client.post(&url),
+            _ => {
+                return Err(AuthError::Server(
+                    "authorized requests are GET or POST".into(),
+                ));
+            }
+        };
+        request = request
+            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+            .header("User-Agent", user_agent())
+            .header("Authorization", format!("Bearer {token}"))
+            .header("token", token);
+        if let Some(body) = body {
+            request = request
+                .header("Content-Type", "application/json")
+                .body(body.to_vec());
+        }
+        let started = std::time::Instant::now();
+        let response = match request.send() {
+            Ok(response) => response,
+            Err(error) => {
+                tracing::warn!(
+                    target: "flowy.auth",
+                    method = %method_name,
+                    url = %safe_url,
+                    duration_ms = elapsed_ms(started),
+                    is_timeout = error.is_timeout(),
+                    error = %error,
+                    "authorized HTTP request failed"
+                );
+                return Err(AuthError::Transport);
+            }
+        };
+        let status = response.status().as_u16();
+        let bytes = match response.bytes() {
+            Ok(bytes) => bytes.to_vec(),
+            Err(error) => {
+                tracing::warn!(
+                    target: "flowy.auth",
+                    method = %method_name,
+                    url = %safe_url,
+                    status,
+                    duration_ms = elapsed_ms(started),
+                    error = %error,
+                    "authorized HTTP body failed"
+                );
+                return Err(AuthError::Transport);
+            }
+        };
+        tracing::debug!(
+            target: "flowy.auth",
+            method = %method_name,
+            url = %safe_url,
+            status,
+            bytes = bytes.len(),
+            duration_ms = elapsed_ms(started),
+            "authorized HTTP request completed"
+        );
+        Ok(AuthorizedBody { status, bytes })
+    }
+
     fn url(&self, path: &str) -> String {
         let base = self.config.effective_base_url();
         let path = path.trim().trim_start_matches('/');
@@ -481,6 +575,10 @@ fn is_trusted_model_endpoint(origin: &reqwest::Url, endpoint: &str) -> bool {
             && url.query().is_none()
             && url.fragment().is_none()
     })
+}
+
+fn elapsed_ms(started: std::time::Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 fn http_client() -> Result<reqwest::blocking::Client, AuthError> {

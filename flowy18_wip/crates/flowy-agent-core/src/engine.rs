@@ -117,6 +117,12 @@ pub struct EngineConfig {
     /// Optional live committed WAL sequence reader driving `CycleGuard`'s
     /// 12-step zero-commit stall watchdog.
     pub committed_wal_seq: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
+    /// Optional second progress clock. A write that does not touch the file
+    /// WAL, such as the production book, still resets the zero-commit stall.
+    pub ledger_seq: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
+    /// Session that owns shared work for this run. Workers carry the root
+    /// session; a router carries its own id. `None` means tools use `agent_id`.
+    pub project_session_id: Option<String>,
     /// Volatile per-turn context appended strictly after Breakpoint #2 so the
     /// L0 `system` prompt stays byte-stable for KV cache hits.
     pub dynamic_context_tail: Option<String>,

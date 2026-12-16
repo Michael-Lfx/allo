@@ -1,4 +1,5 @@
 mod content;
+mod opus_shelf;
 mod overlays;
 #[cfg(test)]
 mod tests;
@@ -7,6 +8,7 @@ mod toolbar;
 use crate::model::{Category, LibraryItem, LibraryModel};
 use crate::preview_view::{PreviewEvent, PreviewPanel};
 use flowy_core::file_kind::{self, FileKind};
+use flowy_creation::OpusLibraryEntry;
 use flowy_i18n::I18n;
 use flowy_ui::{self as theme, UiContext};
 use gpui::{
@@ -36,6 +38,10 @@ pub enum LibraryEvent {
     ClearFiltersRequested,
     /// Re-run the host catalogue load after a failed first load or refresh.
     RetryLoadRequested,
+    /// Open the project session bound to this opus.
+    ContinueOpusRequested(String),
+    /// Copy this document into a new opus folder. The deliverable stays.
+    AdoptAsOpusRequested(String),
 }
 
 impl gpui::EventEmitter<LibraryEvent> for LibraryPanel {}
@@ -105,6 +111,8 @@ pub struct LibraryPanel {
     /// confirmed. Cleared when the host reloads items or reports a status.
     favorite_pending: std::collections::HashSet<String>,
     subscriptions: Vec<Subscription>,
+    opuses: Vec<OpusLibraryEntry>,
+    show_opuses: bool,
 }
 
 impl std::fmt::Debug for LibraryPanel {
@@ -179,6 +187,8 @@ impl LibraryPanel {
             item_focus,
             favorite_pending: std::collections::HashSet::new(),
             subscriptions,
+            opuses: Vec::new(),
+            show_opuses: false,
         }
     }
 
@@ -543,6 +553,7 @@ impl Render for LibraryPanel {
                     .min_h_0()
                     .child(
                         theme::PageColumn::new()
+                            .children(self.opus_shelf(cx))
                             .child(self.filters(cx))
                             .child(
                                 self.result_summary(cx).unwrap_or_else(|| {

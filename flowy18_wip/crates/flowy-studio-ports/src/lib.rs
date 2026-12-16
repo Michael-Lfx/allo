@@ -3,8 +3,10 @@
 //! shared data types.
 //!
 //! Boundary invariant: this crate never depends on `gpui`, `gpui_kit`,
-//! `flowy_ui`, or `flowy_i18n`. It only reads through `flowy_agent::AgentHandle`
-//! public APIs and `crate::workspaces::RecentWorkspace`.
+//! `flowy_ui`, or `flowy_i18n`. It reads through `flowy_agent::AgentHandle`
+//! public APIs and `crate::workspaces::RecentWorkspace`. The opus shelf type
+//! is re-exported from the text kernel so the library does not take an agent
+//! dependency.
 
 mod board;
 pub mod context_report;
@@ -25,6 +27,10 @@ mod trace;
 mod types;
 pub mod verify_summary;
 pub mod workspaces;
+
+pub use flowy_creation::{
+    OpusAvailability, OpusLibraryEntry, project_opus_library,
+};
 
 pub use board::{
     AgentActionKind, AgentContextStats, AgentLiveActivity, AgentPersonaRole,

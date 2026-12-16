@@ -621,6 +621,7 @@ fn collect_session_record_attentions(
         let effect_items: Vec<String> = r
             .pending_effects
             .iter()
+            .filter(|effect| effect.outcome_unobserved())
             .map(|e| format!("{}: {}", e.tool_name, e.target_summary))
             .collect();
 
@@ -740,8 +741,10 @@ fn collect_session_record_attentions(
                             && !has_nv_receipt
                             && !deterministic,
                         can_stop: false,
-                        retry_blocked_reason: deterministic
-                            .then_some("notice.retry_deterministic_blocked"),
+                        retry_blocked_reason: deterministic_retry_hint(
+                            deterministic,
+                            &reason_text,
+                        ),
                     },
                     reason_text,
                     key,
@@ -859,6 +862,8 @@ fn collect_session_record_attentions(
         if let Some(msg) = error_msg {
             let deterministic =
                 classify_failure(&msg) == FailureClass::Deterministic;
+            let retry_blocked_reason =
+                deterministic_retry_hint(deterministic, &msg);
             let key = format!(
                 "fail:{}:v{}:{}:{}",
                 rec.id,
@@ -895,8 +900,7 @@ fn collect_session_record_attentions(
                             && !has_nv_receipt
                             && !deterministic,
                         can_stop: false,
-                        retry_blocked_reason: deterministic
-                            .then_some("notice.retry_deterministic_blocked"),
+                        retry_blocked_reason,
                     },
                     updated_at,
                 },
@@ -1147,6 +1151,11 @@ fn collect_orphan_receipt_attentions(
             .trim()
             .to_owned();
         let owner_sid = target_sid.unwrap_or(root_rec.id.as_str()).to_owned();
+        let retry_blocked_reason = if is_nv {
+            Some("notice.retry_needs_verification")
+        } else {
+            deterministic_retry_hint(is_deterministic, &reason)
+        };
         out.push((
             AttentionItem {
                 event_key,
@@ -1172,11 +1181,17 @@ fn collect_orphan_receipt_attentions(
                 task_version: r.expected_task_version.unwrap_or(0),
                 reason,
                 known_results: Vec::new(),
-                missing_items: r
-                    .pending_effects
-                    .iter()
-                    .map(|e| format!("{}: {}", e.tool_name, e.target_summary))
-                    .collect(),
+                missing_items: if is_nv {
+                    r.pending_effects
+                        .iter()
+                        .filter(|effect| effect.outcome_unobserved())
+                        .map(|e| {
+                            format!("{}: {}", e.tool_name, e.target_summary)
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                },
                 capabilities: AttentionCapabilities {
                     can_resolve_card: false,
                     can_inspect_reason: true,
@@ -1185,13 +1200,7 @@ fn collect_orphan_receipt_attentions(
                     can_retry_receipt: r.dead && !is_nv && !is_deterministic,
                     can_revise: false,
                     can_stop: false,
-                    retry_blocked_reason: if is_nv {
-                        Some("notice.retry_needs_verification")
-                    } else if is_deterministic {
-                        Some("notice.retry_deterministic_blocked")
-                    } else {
-                        None
-                    },
+                    retry_blocked_reason,
                 },
                 updated_at: r.created_at_ms,
             },
@@ -1199,6 +1208,19 @@ fn collect_orphan_receipt_attentions(
         ));
     }
     out
+}
+
+fn deterministic_retry_hint(
+    deterministic: bool,
+    reason: &str,
+) -> Option<&'static str> {
+    if deterministic
+        && !reason.to_ascii_lowercase().contains("cycle_guard_tripped")
+    {
+        Some("notice.retry_deterministic_blocked")
+    } else {
+        None
+    }
 }
 
 fn sort_attention_items(items: &mut [AttentionItem]) {
@@ -1805,5 +1827,25 @@ impl AgentHandle {
                 Some((turn, item.clone()))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::deterministic_retry_hint;
+
+    #[test]
+    fn a_cycle_guard_stop_can_continue_from_the_book() {
+        assert_eq!(
+            deterministic_retry_hint(
+                true,
+                "CYCLE_GUARD_TRIPPED: consecutive all-error turns reached 4/4",
+            ),
+            None
+        );
+        assert_eq!(
+            deterministic_retry_hint(true, "invalid_api_key"),
+            Some("notice.retry_deterministic_blocked")
+        );
     }
 }

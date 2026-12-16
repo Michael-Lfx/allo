@@ -98,6 +98,7 @@ fn make_agent_tool(def: ToolDefinition) -> Arc<dyn AgentTool> {
             registry,
             def,
             ToolRunContext {
+                project_session_id: None,
                 signal: CancelToken::new(),
                 agent_id: None,
                 cwd: None,
@@ -1173,6 +1174,8 @@ fn legacy_history_migrates_once_and_single_session_append_touches_only_its_jsonl
         pre_tool_hook: None,
         pre_activated_tools: Vec::new(),
         committed_wal_seq: None,
+        ledger_seq: None,
+        project_session_id: None,
         dynamic_context_tail: None,
     };
     let engine =
@@ -1848,6 +1851,8 @@ fn engine_incremental_delta_prevents_quadratic_growth_and_wires_archive_gc_and_q
         work_contract: None,
         pre_activated_tools: Vec::new(),
         committed_wal_seq: None,
+        ledger_seq: None,
+        project_session_id: None,
         dynamic_context_tail: None,
     };
     let engine =
@@ -2060,6 +2065,8 @@ async fn openai_provider_stream_eof_parse_retry_after_and_engine_truncation_tele
         work_contract: None,
         pre_activated_tools: Vec::new(),
         committed_wal_seq: None,
+        ledger_seq: None,
+        project_session_id: None,
         dynamic_context_tail: None,
     };
     let engine =

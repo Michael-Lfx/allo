@@ -8,6 +8,12 @@ Windows 编译/热补丁排坑见 [`docs/plans/windows-build-rebase-pitfalls.md`
 | `flowy-ota` | 更新镜像、清单、rollout、验签、缓存槽与各平台安装 |
 | `flowy-obs` | 日志、Sentry 崩溃上报、遥测 allowlist/outbox |
 | `flowy-core` | 长路径安全文件网关（`flowy_core::fs`）、原子/持久化落盘（`atomic_write*`、`windows_extended_path`）与单调时钟 |
+| `flowy-creation` | 零 GPUI、零 HTTP 的作品文本内核：剧本/小说/设定集解析、校验、对白估时、保存归一化、摘要，以及应用数据目录里的作品索引。不注册工具，不写会话 JSONL，不在作品目录里放 `.flowy` 数据库 |
+| `flowy-creation-tools` | 作品工具：建目录、摘要、设定集写入、剧本校验与估时。只挂在完整权限的 Worker 上，不调用 `publish_file` |
+| `flowy-media-gateway` | 已登录的媒体网关请求：模型族请求体、错误分类和视频退避。登录仍在 `flowy-auth` |
+| `flowy-media-gen` | 成片状态：镜头转移、图片和视频阶段、崩溃后的 `submit_unknown`，以及空闲回合的唤醒出箱。不调用网络 |
+| `flowy-media-compose` | 字幕时间点和主机生成的 ffmpeg 参数。不下载 ffmpeg，不接受模型传入的参数 |
+| `flowy-manuscript` | 稿件编辑：大纲、源文、`@` 说话人补全和保存冲突。不包含第二条对话 |
 | `flowy-agent-store` | 零 GPUI/HTTP/LLM 持久化契约、SQLite WAL 短事务、CAS 配额、可续回滚与会话 JSONL |
 | `flowy-auth` | 云登录 Email OTP + JWT 落盘（env：`FLOWY_API_BASE_URL` / `FLOWY_AUTH_CHANNEL` / `FLOWY_AUTH_APP` / `FLOWY_INVITE_CODE`） |
 | `flowy-skills` | 本地/远程技能注册表、安全边界、预算裁剪与提示注入 |
@@ -39,7 +45,7 @@ Windows 编译/热补丁排坑见 [`docs/plans/windows-build-rebase-pitfalls.md`
 | 生产禁裸 `std::fs` / `File::{open,create,create_new}` / `OpenOptions::open`（强制走 `flowy_core::fs` 或 `flowy_core::persistence::atomic_write_durable`，仅豁免 `crates/flowy-core/src/fs.rs` 与 `crates/flowy-core/src/persistence.rs`） | [`scripts/check-ui-contracts.mjs`](scripts/check-ui-contracts.mjs)（`inspectRawStdFs`） |
 | 架构防膨胀（God Struct 扩散、层级 DAG、`flowy-desktop` 6 个热补丁直连 UI 依赖、顶层 `src/<mod>/mod.rs` `pub(super)`、`types.rs` `<=300` 行、`flowy-ui` 遗留 `pub fn render`、800 行非阻断 `[WARN]`） | [`scripts/lib/architecture-gates.mjs`](scripts/lib/architecture-gates.mjs) |
 | 模块/文件泛名拦截（`utils`/`helpers`/`misc`/`common`/`manager`/`data`/`part<N>`） | [`scripts/lib/module-naming.mjs`](scripts/lib/module-naming.mjs) |
-| 活文档路径 / `#L` 行号与 Markdown 章节锚点 / BOM & CRLF / `a11y.*` 键命名 / 22-crate 双方账本（`Cargo.toml` ↔ `flowy18-ui.yml`）/ DAG 分片 / `nextest.toml` 与 CI 过滤名防漂移 | [`scripts/check-docs-and-scroll.mjs`](scripts/check-docs-and-scroll.mjs) |
+| 活文档路径 / `#L` 行号与 Markdown 章节锚点 / BOM & CRLF / `a11y.*` 键命名 / workspace crate 双方账本（`Cargo.toml` ↔ `flowy18-ui.yml`）/ DAG 分片 / `nextest.toml` 与 CI 过滤名防漂移 | [`scripts/check-docs-and-scroll.mjs`](scripts/check-docs-and-scroll.mjs) |
 | 并发测试分组串行化（`flowy-automation`、`flowy-agent` 高争用/Router 集成测试） | [`.config/nextest.toml`](.config/nextest.toml) |
 | `pre-push` 自动 2s 快检 + 推送 Rust/Cargo 改动时自动对直改 crate 跑 `--all-targets --no-deps` Clippy（全局配置改动 fail-closed 全仓；纯文档/脚本 0s Cargo），以及提 PR 前 DAG 全量测试收口（防假绿 `passed > 0`） | [`scripts/check-fast.mjs`](scripts/check-fast.mjs) · [`scripts/verify-touched.mjs`](scripts/verify-touched.mjs) · [`../scripts/pre-push-flowy18.mjs`](../scripts/pre-push-flowy18.mjs) |
 
@@ -65,7 +71,7 @@ Windows 编译/热补丁排坑见 [`docs/plans/windows-build-rebase-pitfalls.md`
 ### 开发与三层验证速查
 
 - **前置安装**：Rust `1.100`（`rust-toolchain.toml` 已锁）、MSVC x64 + Windows SDK、`cargo install dioxus-cli --version 0.7.10 --locked`，Windows 推荐 `winget install --id nextest.cargo-nextest -e --source winget`。
-- **三层作用域验证（禁止每次小改动盲跑全仓 22-crate 回归）**：
+- **三层作用域验证（禁止每次小改动盲跑全仓 workspace crate 回归）**：
   1. **本地内循环**：UI 走 `.\scripts\dev-hotpatch.ps1`；逻辑只对改动 crate 跑定向 `cargo test -p <crate> <关键词> --locked`（**必核 `running N > 0`**）与 `bun scripts/check-fast.mjs`（约 2s，Bun/Node 均支持）。保持 `~/.cargo/config.toml` 的 `sccache` 生效（见仓根 `.cargo/config.local.toml.example`），并将仓目录、`~/.cargo`、构建目录与 `sccache` 缓存加入杀软白名单防 `incremental` `os error 5`。
   2. **主动真机 E2E**：涉及 UI、交互、状态持久化、Agent 工具链或 Windows 路径改动时，用 `pwsh`（防 PS 5.1 误解码 UTF-8 中文选择器）调 `flowy-gpui-e2e`（`-DataMode IsolatedDir`）跑 Mock/受权真云端/长路径场景，跑完立刻清零临时目录与复制的 `auth/`。
   3. **提 PR 前一键收口**：在仓根运行 `bun flowy18_wip/scripts/verify-touched.mjs`（按 Cargo DAG 对受影响 crate 跑完整测试并核 `passed > 0`、`--all-targets` Clippy 与 `flowy-desktop` check；支持 `--clippy-only` / `--crates a,b` / `--dry-run`；`git push` hook 已自动拦截直改 crate 及全局配置改动时的全仓 `--all-targets` Clippy 告警）；跨 OS 全量回归交异步 PR CI。

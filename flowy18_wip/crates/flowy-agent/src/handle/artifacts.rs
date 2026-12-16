@@ -351,6 +351,17 @@ impl AgentHandle {
                 self.inner.state.report_storage_error();
             }
         }
+        if let Err(error) = flowy_creation_tools::unbind_deleted_session(
+            &flowy_creation_tools::catalog_path(&self.inner.state.root),
+            session_id,
+        ) {
+            tracing::warn!(
+                target: "flowy.storage",
+                session_id,
+                error = %error,
+                "opus binding was not cleared with the conversation"
+            );
+        }
         self.inner.state.push_update(AgentUpdate::Sessions);
         self.inner.state.push_update(AgentUpdate::Artifacts);
         Ok(())

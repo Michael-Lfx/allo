@@ -742,6 +742,7 @@ impl FlowyApp {
                 screen: self.screen,
                 section: self.section,
                 active_dialog: &mut self.active_dialog,
+                opus_prompt: &mut self.opus_prompt,
             };
             apply_artifact_library_events_to_host(&mut host, events, cx)
         };

@@ -17,6 +17,24 @@ use crate::handle::{
     log_storage_io_error, model_route, now_ms, title, workspace_has_user_files,
 };
 
+fn append_task_goal(slot: &mut Option<String>, session: &SessionRecord) {
+    let Some(name) = session
+        .work_contract
+        .as_ref()
+        .and_then(|contract| contract.goal_capability.as_deref())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return;
+    };
+    append_dynamic_tail(
+        slot,
+        &format!(
+            "[TaskGoal]\nThis task is complete when `{name}` returns success. A later tool error does not erase that success. Do not create a file unless expected_files names it."
+        ),
+    );
+}
+
 pub(super) fn append_dynamic_tail(slot: &mut Option<String>, block: &str) {
     let trimmed = block.trim();
     if trimmed.is_empty() {
@@ -190,6 +208,10 @@ impl AgentRuntime {
                     } => contract,
                 }
             };
+            if !had_pre_resolved_contract && !skip_contract_evolve {
+                contract
+                    .retain_declared_files(core_session.work_contract.as_ref());
+            }
             if crate::handle::gate_trace::enabled() {
                 let previous = core_session.work_contract.as_ref();
                 for (source, items) in [
@@ -248,6 +270,10 @@ impl AgentRuntime {
                 .and_then(|claim| claim.expected_task_version);
             if core_session.work_contract.is_some() || !contract.is_empty() {
                 let mut wc = contract.to_work_contract();
+                wc.goal_capability = core_session
+                    .work_contract
+                    .as_ref()
+                    .and_then(|existing| existing.goal_capability.clone());
                 if let Some(pinned) = pinned_task_version {
                     wc.revision = pinned.max(1);
                 }
@@ -341,6 +367,10 @@ impl AgentRuntime {
                 &mut run_config.dynamic_context_tail,
                 &turn_workspace_block,
             );
+            append_task_goal(
+                &mut run_config.dynamic_context_tail,
+                core_session,
+            );
             Ok(WriteVerifyConfigOutcome::Ready {
                 home_delivery: true,
             })
@@ -359,7 +389,12 @@ impl AgentRuntime {
                             crate::verify::BriefContract::from_work_contract,
                         )
                     } else {
-                        crate::verify::BriefContract::from_brief(text)
+                        let mut contract =
+                            crate::verify::BriefContract::from_brief(text);
+                        contract.retain_declared_files(
+                            core_session.work_contract.as_ref(),
+                        );
+                        contract
                     };
                 let semantic =
                     build_semantic_verify_context(SemanticVerifyInput {
@@ -387,6 +422,10 @@ impl AgentRuntime {
                     None,
                 );
             }
+            append_task_goal(
+                &mut run_config.dynamic_context_tail,
+                core_session,
+            );
             Ok(WriteVerifyConfigOutcome::Ready {
                 home_delivery: false,
             })

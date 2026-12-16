@@ -52,6 +52,18 @@ pub fn bundled_markdown(slug: &str) -> Option<&'static str> {
         "find-skills" => {
             Some(include_str!("../assets/official/find-skills/SKILL.md"))
         }
+        "creation-writing" => {
+            Some(include_str!("../assets/official/creation-writing/SKILL.md"))
+        }
+        "creation-novel" => {
+            Some(include_str!("../assets/official/creation-novel/SKILL.md"))
+        }
+        "creation-continuity" => Some(include_str!(
+            "../assets/official/creation-continuity/SKILL.md"
+        )),
+        "creation-production" => Some(include_str!(
+            "../assets/official/creation-production/SKILL.md"
+        )),
         _ => None,
     }
 }
@@ -259,6 +271,28 @@ mod tests {
     }
 
     #[test]
+    fn bundled_creation_skills_keep_the_session_and_the_truncation_mark() {
+        let skills = bundled_official().unwrap();
+        for slug in [
+            "creation-writing",
+            "creation-novel",
+            "creation-continuity",
+            "creation-production",
+        ] {
+            assert!(skills.iter().any(|skill| skill.id.slug == slug));
+            let markdown = bundled_markdown(slug).unwrap();
+            assert!(
+                markdown.contains("…（已截断）")
+                    || slug == "creation-production"
+            );
+        }
+        let production = bundled_markdown("creation-production").unwrap();
+        assert!(production.contains("ffmpeg"));
+        assert!(production.contains("no spoken dialogue"));
+        assert!(production.contains("No canvas"));
+    }
+
+    #[test]
     fn malformed_official_entry_fails_the_whole_catalog() {
         let body = r#"
         [
@@ -293,7 +327,7 @@ mod tests {
     fn seed_is_idempotent_and_preserves_user_toggles() {
         let dir = TestDir::new("seed");
         let records = seed_official(&dir.0).unwrap();
-        assert_eq!(records.len(), 4);
+        assert_eq!(records.len(), 8);
         let creator = records
             .iter()
             .find(|record| record.id.slug == "skill-creator")

@@ -112,6 +112,10 @@ pub trait TodoSink: Send + Sync {
 pub struct ToolRunContext {
     pub signal: CancelToken,
     pub agent_id: Option<String>,
+    /// Session that owns the shared work. A worker carries its root session
+    /// here; a router carries its own id. Catalog lookups use this instead of
+    /// the leaf worker id.
+    pub project_session_id: Option<String>,
     pub cwd: Option<String>,
     pub todos: Option<Arc<dyn TodoSink>>,
     /// Stable identifier created and persisted by the host before the turn.
@@ -134,10 +138,23 @@ impl std::fmt::Debug for ToolRunContext {
             .field("submission_id", &self.submission_id)
             .field("session_origin", &self.session_origin)
             .field("output_root", &self.output_root)
+            .field("project_session_id", &self.project_session_id)
             .field(
                 "artifact_delivery_available",
                 &self.artifact_delivery_available,
             )
             .finish()
+    }
+}
+
+impl ToolRunContext {
+    /// Catalog identity for this run: the project session when the host set
+    /// one, otherwise the leaf session.
+    #[must_use]
+    pub fn bound_session_id(&self) -> Option<&str> {
+        self.project_session_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .or(self.agent_id.as_deref())
     }
 }

@@ -1,8 +1,8 @@
 //! Durable Worker question-result commits and announcement batch reconciliation.
 
 use flowy_agent_core::{
-    AcceptanceQueue, Engine, Message, MessageSource, QuestionResultRecord,
-    Role, TurnState,
+    AcceptanceQueue, ContentBlock, Engine, Message, MessageSource,
+    QuestionResultRecord, Role, SessionRecord, TurnState,
 };
 
 use crate::handle::{AgentRuntime, HostState, lock, now_ms};
@@ -328,23 +328,124 @@ pub(in crate::handle) fn worker_failure_error_key(
     let Some(rec) = engine.session(worker_id) else {
         return "chat.status_error";
     };
-    let sub_err =
-        submission_id.and_then(|sub| match rec.submission_outcomes.get(sub) {
-            Some(flowy_agent_core::SubmissionOutcome::Failed { message }) => {
-                Some(message.as_str())
-            }
-            _ => None,
-        });
-    let status_err = match &rec.status {
-        TurnState::Error { message } => Some(message.as_str()),
-        _ => None,
-    };
-    let raw = sub_err.or(status_err).unwrap_or("");
+    let raw = raw_failure_text(&rec, submission_id);
     if raw.to_ascii_lowercase().contains("max_tool_turns_reached") {
         "chat.error_turn_limit_reached"
     } else {
         "chat.status_error"
     }
+}
+
+/// Facts the router reads when a worker stops. The chat status stays an i18n
+/// key; this line is the evidence body.
+pub(in crate::handle) fn worker_failure_evidence(
+    engine: &Engine,
+    worker_id: &str,
+    submission_id: Option<&str>,
+    book_generation: u64,
+) -> String {
+    let Some(rec) = engine.session(worker_id) else {
+        return "chat.status_error".to_owned();
+    };
+    let raw = raw_failure_text(&rec, submission_id);
+    let tool_error = last_tool_error(&rec.messages);
+    let shown = displayed_failure(&raw, &tool_error);
+    let error = if shown.is_empty() {
+        worker_failure_error_key(engine, worker_id, submission_id)
+    } else {
+        shown.as_str()
+    };
+    let goal = rec
+        .work_contract
+        .as_ref()
+        .and_then(|contract| contract.goal_capability.as_deref())
+        .unwrap_or("-");
+    let succeeded =
+        super::goal_belief::succeeded_tool_names(&rec.messages).join(",");
+    failure_evidence_line(
+        goal,
+        &last_tool_name(&rec.messages),
+        book_generation,
+        &succeeded,
+        error,
+    )
+}
+
+pub(super) fn failure_evidence_line(
+    goal: &str,
+    last_tool: &str,
+    book_generation: u64,
+    succeeded: &str,
+    error: &str,
+) -> String {
+    let error: String = error.chars().take(400).collect();
+    let last_tool = if last_tool.is_empty() { "-" } else { last_tool };
+    format!(
+        "goal={goal} last_tool={last_tool} book_generation={book_generation} succeeded=[{succeeded}] error={error}"
+    )
+}
+
+fn raw_failure_text(
+    rec: &SessionRecord,
+    submission_id: Option<&str>,
+) -> String {
+    let submitted =
+        submission_id.and_then(|sub| match rec.submission_outcomes.get(sub) {
+            Some(flowy_agent_core::SubmissionOutcome::Failed { message }) => {
+                Some(message.clone())
+            }
+            _ => None,
+        });
+    let status = match &rec.status {
+        TurnState::Error { message } => Some(message.clone()),
+        _ => None,
+    };
+    submitted.or(status).unwrap_or_default()
+}
+
+fn displayed_failure(loop_error: &str, tool_error: &str) -> String {
+    if loop_error
+        .to_ascii_lowercase()
+        .contains("cycle_guard_tripped")
+        && !tool_error.is_empty()
+    {
+        format!("{tool_error} | {loop_error}")
+    } else {
+        loop_error.to_owned()
+    }
+}
+
+fn last_tool_error(messages: &[Message]) -> String {
+    messages
+        .iter()
+        .rev()
+        .find_map(|message| {
+            message.content.iter().rev().find_map(|block| match block {
+                ContentBlock::ToolResult {
+                    is_error: Some(true),
+                    content,
+                    ..
+                } => content
+                    .iter()
+                    .find_map(ContentBlock::as_text)
+                    .map(str::to_owned),
+                _ => None,
+            })
+        })
+        .unwrap_or_default()
+}
+
+fn last_tool_name(messages: &[Message]) -> String {
+    messages
+        .iter()
+        .rev()
+        .find_map(|message| {
+            message.content.iter().rev().find_map(|block| match block {
+                ContentBlock::ToolCall { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+        })
+        .unwrap_or_default()
 }
 
 pub(super) fn reconcile_successful_announcement(
@@ -561,4 +662,36 @@ pub(super) fn reconcile_successful_announcement(
         delivered_to_slot = keys_for_slot.len(),
         "reconciled WorkEventBatch delivery"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{displayed_failure, failure_evidence_line};
+
+    #[test]
+    fn a_stopped_worker_reports_the_watchdog_not_the_status_key() {
+        let line = failure_evidence_line(
+            "assemble_run",
+            "powershell",
+            0,
+            "powershell,glob,read_file",
+            "CYCLE_GUARD_TRIPPED: zero-commit stall watchdog tripped after 10/10 steps at committed_wal_seq=0",
+        );
+        assert!(line.contains("goal=assemble_run"));
+        assert!(line.contains("last_tool=powershell"));
+        assert!(line.contains("book_generation=0"));
+        assert!(line.contains("CYCLE_GUARD_TRIPPED"));
+        assert!(!line.contains("chat.status_error"));
+    }
+
+    #[test]
+    fn a_cycle_guard_keeps_the_book_fault_in_front() {
+        let shown = displayed_failure(
+            "CYCLE_GUARD_TRIPPED: consecutive all-error turns reached 4/4",
+            "Error: missing: no plan plan-rebirth-120s-01. known plans: plan-rebirth-120s",
+        );
+        assert!(shown.starts_with("Error: missing"));
+        assert!(shown.contains("plan-rebirth-120s"));
+        assert!(shown.contains("CYCLE_GUARD_TRIPPED"));
+    }
 }

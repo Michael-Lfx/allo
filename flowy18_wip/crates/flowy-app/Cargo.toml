@@ -15,9 +15,12 @@ flowy-agent = { workspace = true }
 flowy-auth = { workspace = true }
 flowy-automation = { workspace = true }
 flowy-core = { workspace = true }
+flowy-creation = { workspace = true }
 flowy-i18n = { workspace = true }
 flowy-library = { workspace = true }
 flowy-local-engine = { workspace = true }
+flowy-manuscript = { workspace = true }
+flowy-media-gen = { workspace = true }
 flowy-obs = { workspace = true }
 flowy-ota = { workspace = true }
 flowy-shell = { workspace = true }

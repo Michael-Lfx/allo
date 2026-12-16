@@ -66,6 +66,7 @@ fn build_deck_bytes(
 
 fn tool_ctx(cwd: &Path) -> ToolRunContext {
     ToolRunContext {
+        project_session_id: None,
         cwd: Some(cwd.display().to_string()),
         output_root: None,
         signal: CancelToken::new(),
@@ -998,6 +999,7 @@ async fn verify_artifact_propagates_four_state_unknown_and_exposes_cross_file_sc
     assert!(props.get("cross_file_anchors").is_some());
 
     let ctx = flowy_agent_core::ToolRunContext {
+        project_session_id: None,
         signal: flowy_agent_core::CancelToken::new(),
         agent_id: Some("s-verify-4state".to_owned()),
         cwd: Some(root.display().to_string()),

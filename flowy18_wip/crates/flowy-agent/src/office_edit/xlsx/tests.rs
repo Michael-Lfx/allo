@@ -291,6 +291,7 @@ fn even_median_preserves_original_xml_in_a_modified_sheet() {
     let copy = root.join("副本.xlsx");
     std::fs::write(&source, &original).unwrap();
     let context = flowy_agent_core::ToolRunContext {
+        project_session_id: None,
         signal: flowy_agent_core::CancelToken::new(),
         agent_id: None,
         cwd: Some(root.display().to_string()),

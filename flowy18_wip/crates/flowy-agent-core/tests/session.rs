@@ -292,6 +292,7 @@ fn multi_object_work_contract_and_pending_cards_roundtrip_compatibly() {
                 verify_state: ObjectVerifyState::Unverified,
             },
         ],
+        goal_capability: None,
     };
     assert_eq!(contract.writable_deliverables().len(), 1);
     let facts = contract.confirmed_facts_for("obj-ppt-1");

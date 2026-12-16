@@ -565,6 +565,7 @@ fn make_test_tool(
             registry,
             def,
             crate::types::ToolRunContext {
+                project_session_id: None,
                 signal: CancelToken::new(),
                 agent_id: None,
                 cwd: None,

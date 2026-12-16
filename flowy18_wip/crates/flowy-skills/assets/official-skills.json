@@ -30,5 +30,37 @@
     "title": "Find Skills",
     "summary": "Discover and install agent skills",
     "auto_invoke": true
+  },
+  {
+    "owner_handle": "flowy",
+    "slug": "creation-writing",
+    "version": "1.0.0",
+    "title": "Creation writing",
+    "summary": "Draft and revise one novel or screenplay in the project session",
+    "auto_invoke": true
+  },
+  {
+    "owner_handle": "flowy",
+    "slug": "creation-novel",
+    "version": "1.0.0",
+    "title": "Creation novel",
+    "summary": "Continue novel chapters in the bound opus folder",
+    "auto_invoke": true
+  },
+  {
+    "owner_handle": "flowy",
+    "slug": "creation-continuity",
+    "version": "1.0.0",
+    "title": "Creation continuity",
+    "summary": "Check cast and plot continuity, and read files when the brief is truncated",
+    "auto_invoke": true
+  },
+  {
+    "owner_handle": "flowy",
+    "slug": "creation-production",
+    "version": "1.0.0",
+    "title": "Creation production",
+    "summary": "Plan silent video clips without a canvas; the host assembles the cut",
+    "auto_invoke": true
   }
 ]

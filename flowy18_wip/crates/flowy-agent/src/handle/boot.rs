@@ -741,7 +741,12 @@ impl AgentHandle {
                                         expected_task_version: Some(
                                             pending_corr.target_version,
                                         ),
-                                        expected_deliverables: crate::verify::BriefContract::from_brief(&pending_corr.brief).required_items,
+                                        expected_deliverables: rec
+                                            .work_contract
+                                            .as_ref()
+                                            .map_or_default(|contract| {
+                                                contract.required_items.clone()
+                                            }),
                                         expected_write_paths: Vec::new(),
                                         dependency: None,
                                     },

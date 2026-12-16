@@ -630,6 +630,9 @@ impl Engine {
         );
         let delivery_committer = config.delivery_committer.clone();
         let artifact_receipts = Arc::new(Mutex::new(Vec::new()));
+        config.project_session_id = self
+            .session(session_id)
+            .map(|record| record.effective_root_session_id().to_owned());
         let prepared_tools = prepare_turn_tools(
             &config,
             session_id,
@@ -675,6 +678,7 @@ impl Engine {
             pre_tool_hook: config.pre_tool_hook,
             on_vision_downgrade: Some(on_vision_downgrade),
             committed_wal_seq: config.committed_wal_seq,
+            ledger_seq: config.ledger_seq,
             dynamic_context_tail: prepared_tools.dynamic_context_tail,
             ..TurnRequest::default()
         };
@@ -1275,6 +1279,7 @@ fn prepare_turn_tools(
     let run_ctx = ToolRunContext {
         signal,
         agent_id: Some(session_id.to_owned()),
+        project_session_id: config.project_session_id.clone(),
         cwd: config.cwd.clone(),
         todos: config.todos.clone(),
         submission_id,

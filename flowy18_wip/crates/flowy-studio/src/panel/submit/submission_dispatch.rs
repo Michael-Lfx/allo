@@ -9,7 +9,8 @@ use std::sync::{
 };
 
 use flowy_agent::{
-    AgentHandle, AgentWorkspace, PromptSubmission, SessionOrigin, SessionRole,
+    AgentHandle, AgentWorkspace, ContextReference, PromptSubmission,
+    SessionOrigin, SessionRole,
 };
 use gpui::{BackgroundExecutor, Entity, Task};
 
@@ -166,6 +167,23 @@ pub(super) enum PromptSubmissionPlan {
     },
 }
 
+fn mentioned_opus(
+    submission: &PromptSubmission,
+) -> Result<Option<String>, &'static str> {
+    let mut found = None;
+    for reference in &submission.references {
+        let ContextReference::Opus { opus_id, .. } = reference else {
+            continue;
+        };
+        match &found {
+            None => found = Some(opus_id.clone()),
+            Some(current) if current == opus_id => {}
+            Some(_) => return Err("creation.session_has_opus"),
+        }
+    }
+    Ok(found)
+}
+
 pub(super) fn plan_prompt_submission(
     agent: &AgentHandle,
     composer: &Entity<ComposerView>,
@@ -216,7 +234,14 @@ pub(super) fn plan_prompt_submission(
         );
         return PromptSubmissionPlan::Reject("notice.prompt_empty");
     }
-    let active_session = agent.active_session_id();
+    let active_session = match mentioned_opus(&submission) {
+        Ok(None) => agent.active_session_id(),
+        Ok(Some(opus_id)) => match agent.prepare_mentioned_opus(&opus_id) {
+            Ok(session_id) => Some(session_id),
+            Err(key) => return PromptSubmissionPlan::Reject(key),
+        },
+        Err(key) => return PromptSubmissionPlan::Reject(key),
+    };
     let active_role =
         active_session.as_deref().map(|sid| agent.session_role(sid));
     // The live `Standard` dual-send path is retired: legacy conversations keep

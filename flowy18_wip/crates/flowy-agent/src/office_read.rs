@@ -27,8 +27,9 @@ use flowy_agent_core::{ToolCallArgs, ToolExecutionResult, ToolRunContext};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// Largest Office package accepted by `read_file`.
-const MAX_OFFICE_READ_BYTES: u64 = 20 * 1024 * 1024;
+/// Largest Office package accepted by `read_file` and by adopting a document
+/// as an opus.
+pub const MAX_OFFICE_READ_BYTES: u64 = 20 * 1024 * 1024;
 /// Largest Office package accepted by the drawer quick preview parser.
 pub const MAX_OFFICE_PREVIEW_BYTES: u64 = MAX_OFFICE_READ_BYTES;
 /// Characters returned in one Office page, snapped to a line when possible.
@@ -973,6 +974,7 @@ mod tests {
 
     fn context(root: &Path) -> ToolRunContext {
         ToolRunContext {
+            project_session_id: None,
             signal: CancelToken::new(),
             agent_id: Some("office-test".to_owned()),
             cwd: Some(root.display().to_string()),

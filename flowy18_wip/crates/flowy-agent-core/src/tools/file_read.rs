@@ -456,6 +456,7 @@ mod tests {
             let reg = ToolRegistry::new();
             register_builtin_tools(&reg);
             let ctx = ToolRunContext {
+                project_session_id: None,
                 signal: CancelToken::new(),
                 agent_id: Some("agent-1".into()),
                 cwd: Some(self.0.display().to_string()),

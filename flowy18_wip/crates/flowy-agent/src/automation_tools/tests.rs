@@ -54,6 +54,7 @@ async fn call(registry: &ToolRegistry, name: &str, arguments: Value) -> Value {
             arguments,
         },
         ToolRunContext {
+            project_session_id: None,
             signal: flowy_agent_core::types::CancelToken::new(),
             agent_id: Some("w-0".to_owned()),
             cwd: None,

@@ -44,6 +44,7 @@ pub struct Preferences {
     pub activity: bool,
     pub telemetry_opt_out: bool,
     pub launch_at_login: bool,
+    pub creation_enabled: bool,
     pub flex_provider: Option<FlexProvider>,
     pub flex_api_key: String,
     pub skills: Vec<String>,
@@ -88,6 +89,8 @@ struct PreferencesFile {
     telemetry_opt_out: bool,
     #[serde(default)]
     launch_at_login: bool,
+    #[serde(default = "default_true")]
+    creation_enabled: bool,
     #[serde(default)]
     flex_provider: Option<FlexProvider>,
     #[serde(default)]
@@ -160,6 +163,7 @@ impl Default for Preferences {
             activity: false,
             telemetry_opt_out: false,
             launch_at_login: false,
+            creation_enabled: true,
             flex_provider: None,
             flex_api_key: String::new(),
             skills: Vec::new(),
@@ -198,6 +202,7 @@ impl Preferences {
                 activity: false,
                 telemetry_opt_out: false,
                 launch_at_login: false,
+                creation_enabled: true,
                 flex_provider: None,
                 flex_api_key: String::new(),
                 skills: Vec::new(),
@@ -243,6 +248,7 @@ impl Preferences {
             activity: file.activity,
             telemetry_opt_out: file.telemetry_opt_out,
             launch_at_login: file.launch_at_login,
+            creation_enabled: file.creation_enabled,
             flex_provider: file.flex_provider,
             flex_api_key: file.flex_api_key,
             skills: file.skills,
@@ -291,6 +297,7 @@ impl Preferences {
             activity: self.activity,
             telemetry_opt_out: self.telemetry_opt_out,
             launch_at_login: self.launch_at_login,
+            creation_enabled: self.creation_enabled,
             flex_provider: self.flex_provider,
             flex_api_key: self.flex_api_key.clone(),
             skills: self.skills.clone(),
@@ -462,6 +469,7 @@ mod tests {
         let minimal = Preferences::load(&dir);
         assert_eq!(minimal.locale, Locale::En);
         assert!(minimal.notify_browser);
+        assert!(minimal.creation_enabled);
         assert_eq!(minimal.send_mode, super::SendMode::Quiet);
         let _ = fs::remove_dir_all(dir);
     }

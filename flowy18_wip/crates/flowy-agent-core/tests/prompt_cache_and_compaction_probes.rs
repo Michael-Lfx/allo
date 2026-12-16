@@ -75,6 +75,7 @@ fn make_tool(
             reg,
             def,
             ToolRunContext {
+                project_session_id: None,
                 signal: CancelToken::new(),
                 agent_id: None,
                 cwd: None,

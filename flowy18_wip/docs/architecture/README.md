@@ -25,6 +25,12 @@
 | Shell、目录隔离与取消 | [Shell 策略](agent-shell-strategy.md) · [沙箱能力和 Windows 可行性](flowy-v0/跨平台Shell沙箱与进程回收.md)。Linux 与 macOS 已接 OS 后端，Windows 产品仍上报 Degraded。 |
 | 唤醒队列与旧数据迁移 | [Wake 队列](../../crates/flowy-shell/src/wake.rs) · [启动监听](../../crates/flowy-app/src/app/bootstrap.rs) · [旧数据迁移](../../crates/flowy-desktop/src/migration.rs)。#571 将 `wake.request` 收口为启动期 `drain_legacy_wake_once` 一次性排空，250ms 轮询只扫 `wake/`；#569 支持 Windows 目录联接重定向旧数据安全迁移。 |
 | 技能市场、安装与本地导入 | [市场实现](../../crates/flowy-skills/src/market.rs) · [安装状态机与审核门禁](../../crates/flowy-skills/src/install.rs) · [技能页](../../crates/flowy-app/src/app/skills/mod.rs) · [技能控制与导入](../../crates/flowy-app/src/app/skills/controller.rs)。#557 调整市场、安装与试用入口，#558 新增本地技能包导入和内置技能创建器。 |
+| 创作作品文本 | [作品文本内核](../../crates/flowy-creation/src/lib.rs)。剧本、小说、设定集、保存归一化和应用数据目录里的作品索引在这里；不注册工具，不写会话 JSONL。 |
+| 创作工具 | [作品工具](../../crates/flowy-creation-tools/src/lib.rs)。Worker 上的建档、摘要、设定集和剧本检查。 |
+| 媒体网关 | [网关客户端](../../crates/flowy-media-gateway/src/lib.rs)。沿用现有登录的阻塞请求，请求体和视频退避在这里。 |
+| 成片状态 | [镜头与唤醒](../../crates/flowy-media-gen/src/lib.rs)。本地阶段和出箱在这里，不发起付费请求。 |
+| 成片合成 | [字幕与 ffmpeg 参数](../../crates/flowy-media-compose/src/lib.rs)。主机生成参数，不下载 ffmpeg。 |
+| 稿件编辑 | [稿件编辑器](../../crates/flowy-manuscript/src/lib.rs)。大纲和源文，对话仍走项目会话。 |
 | 仍待补验的范围 | [BLOCKED · 现役冻结裁决总览](flowy-v0/BLOCKED.md#现役冻结裁决总览)与[运行与验收环境红线](flowy-v0/BLOCKED.md#运行与验收环境红线)。数据隔离、前台物理键盘与 Windows AppContainer 生产接入（§6）各有验收边界；§3 已锁定 **V6 外发通道明确不做**，用户电脑为唯一执行与数据环境（不上云电脑和云任务），未来自研移动 App 定位为本机出站加密中转映射客户端；§4 暂缓 `persona.rs` Profile 注入，§5 已移除本地 stdio MCP。 |
 
 ## 按需追溯

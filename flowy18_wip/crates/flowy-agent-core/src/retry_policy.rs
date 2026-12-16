@@ -1,9 +1,10 @@
 //! Shared failure classification and replay-safety evaluation for retries.
 //!
 //! Both automatic acceptance-queue settlement and manual dead-receipt retries
-//! consult [`classify_failure`] and [`evaluate_retry_safety`] so deterministic
-//! errors settle once, committed deliverables reuse delivery retry, and
-//! non-idempotent mutating effects verify before re-execution.
+//! consult [`classify_failure`] and [`evaluate_retry_safety`]. A deterministic
+//! stop stays that stop. A tool result that came back is known and is not a
+//! missing item. Only a mutation the host never observed asks for verification
+//! before another attempt.
 
 use std::sync::Arc;
 
@@ -44,6 +45,18 @@ pub struct PendingExternalEffect {
     pub isolated_staging: bool,
     #[serde(default)]
     pub outcome: EffectOutcome,
+}
+
+impl PendingExternalEffect {
+    /// The host dispatched this call and never recorded a result.
+    ///
+    /// A returned success ([`EffectOutcome::Applied`]) and a returned miss
+    /// ([`EffectOutcome::ConfirmedNotApplied`]) are both observed.
+    #[must_use]
+    pub const fn outcome_unobserved(&self) -> bool {
+        self.call_id.is_empty()
+            || matches!(self.outcome, EffectOutcome::Unknown)
+    }
 }
 
 /// Read-only verification outcome for an uncertain mutating effect.
@@ -248,11 +261,17 @@ pub fn evaluate_retry_safety(
             submission_id,
         };
     }
+    // A known stop is the attempt's result. Listings, book writes, and files
+    // that already returned must not reclassify it as an unknown side effect.
+    if let Some(err) = error_text
+        && classify_failure(err) == FailureClass::Deterministic
+    {
+        return RetrySafetyDecision::DeterministicBlocked {
+            reason: err.to_owned(),
+        };
+    }
     // Older snapshots inferred "not applied" from tool error text.
-    for effect in effects.iter().filter(|effect| {
-        effect.call_id.is_empty()
-            || effect.outcome != EffectOutcome::ConfirmedNotApplied
-    }) {
+    for effect in effects.iter().filter(|effect| effect.outcome_unobserved()) {
         let reason = match verifier.map(|check| check(effect)) {
             Some(EffectVerification::ConfirmedApplied { summary })
                 if effects.len() == 1 =>
@@ -263,15 +282,7 @@ pub fn evaluate_retry_safety(
                 "an action already took effect in a multi-action attempt"
                     .to_owned()
             }
-            Some(EffectVerification::NotApplied)
-                if effect.outcome != EffectOutcome::Applied =>
-            {
-                continue;
-            }
-            Some(EffectVerification::NotApplied) => {
-                "verification conflicts with an observed successful action"
-                    .to_owned()
-            }
+            Some(EffectVerification::NotApplied) => continue,
             Some(EffectVerification::Unknown { reason }) => reason,
             None => error_text
                 .map(str::trim)
@@ -284,19 +295,43 @@ pub fn evaluate_retry_safety(
             reason,
         };
     }
-    if let Some(err) = error_text
-        && classify_failure(err) == FailureClass::Deterministic
-    {
+    // The call returned success. Replaying the receipt could repeat it, and
+    // the result is not something the user has to go and check.
+    if effects.iter().any(|effect| {
+        effect.outcome == EffectOutcome::Applied && !effect.isolated_staging
+    }) {
         return RetrySafetyDecision::DeterministicBlocked {
-            reason: err.to_owned(),
+            reason: blocked_reason(error_text),
         };
     }
     RetrySafetyDecision::SafeRetry
 }
 
+fn blocked_reason(error_text: Option<&str>) -> String {
+    match error_text.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(text) => text.to_owned(),
+        None => "a completed action is already on record".to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{FailureClass, classify_failure};
+    use super::{
+        EffectOutcome, FailureClass, PendingExternalEffect,
+        RetrySafetyDecision, classify_failure, evaluate_retry_safety,
+    };
+
+    fn effect(call_id: &str, outcome: EffectOutcome) -> PendingExternalEffect {
+        PendingExternalEffect {
+            attempt_id: "attempt".to_owned(),
+            call_id: call_id.to_owned(),
+            tool_name: "powershell".to_owned(),
+            target_summary: "list the workspace".to_owned(),
+            args_hash: String::new(),
+            isolated_staging: false,
+            outcome,
+        }
+    }
 
     #[test]
     fn unavailable_bound_workspace_classifies_as_deterministic() {
@@ -304,5 +339,81 @@ mod tests {
             classify_failure("project.folder_unavailable"),
             FailureClass::Deterministic
         );
+    }
+
+    #[test]
+    fn an_observed_listing_does_not_hide_a_stall() {
+        let decision = evaluate_retry_safety(
+            Some(
+                "CYCLE_GUARD_TRIPPED: zero-commit stall watchdog tripped after 10/10 steps",
+            ),
+            None,
+            &[effect("list", EffectOutcome::Applied)],
+            None,
+        );
+        assert!(matches!(
+            decision,
+            RetrySafetyDecision::DeterministicBlocked { .. }
+        ));
+    }
+
+    #[test]
+    fn a_stall_beats_an_in_flight_listing() {
+        let decision = evaluate_retry_safety(
+            Some("CYCLE_GUARD_TRIPPED: zero-commit stall"),
+            None,
+            &[effect("list", EffectOutcome::Unknown)],
+            None,
+        );
+        assert!(matches!(
+            decision,
+            RetrySafetyDecision::DeterministicBlocked { .. }
+        ));
+    }
+
+    #[test]
+    fn an_observed_write_is_not_an_unknown_outcome() {
+        let decision = evaluate_retry_safety(
+            Some("HTTP 503"),
+            None,
+            &[effect("write", EffectOutcome::Applied)],
+            None,
+        );
+        assert!(matches!(
+            decision,
+            RetrySafetyDecision::DeterministicBlocked { reason } if reason == "HTTP 503"
+        ));
+    }
+
+    #[test]
+    fn an_unobserved_mutation_still_needs_verification() {
+        let decision = evaluate_retry_safety(
+            Some("HTTP 504"),
+            None,
+            &[effect("write", EffectOutcome::Unknown)],
+            None,
+        );
+        assert!(matches!(
+            decision,
+            RetrySafetyDecision::NeedsVerification { effect, .. } if effect.call_id == "write"
+        ));
+    }
+
+    #[test]
+    fn a_transient_error_with_no_mutation_can_retry() {
+        assert!(matches!(
+            evaluate_retry_safety(Some("HTTP 503"), None, &[], None),
+            RetrySafetyDecision::SafeRetry
+        ));
+    }
+
+    #[test]
+    fn a_staged_draft_can_be_retried() {
+        let mut draft = effect("draft", EffectOutcome::Applied);
+        draft.isolated_staging = true;
+        assert!(matches!(
+            evaluate_retry_safety(Some("HTTP 503"), None, &[draft], None),
+            RetrySafetyDecision::SafeRetry
+        ));
     }
 }

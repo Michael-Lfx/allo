@@ -239,6 +239,40 @@ impl Engine {
         saved
     }
 
+    /// Record the capability predicate for a worker. `None` clears it.
+    ///
+    /// An empty session gains a contract only when a capability is declared.
+    /// Existing deliverables stay as they are.
+    pub fn note_goal_capability(
+        &self,
+        id: &str,
+        capability: Option<&str>,
+    ) -> std::io::Result<()> {
+        let cleaned = capability.map(str::trim).filter(|name| !name.is_empty());
+        let mut inner = self.lock_inner();
+        let record = inner.index.get_mut(id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {id} not found"),
+            )
+        })?;
+        match (record.work_contract.as_mut(), cleaned) {
+            (Some(contract), capability) => {
+                contract.goal_capability = capability.map(str::to_owned);
+            }
+            (None, Some(name)) => {
+                record.work_contract = Some(WorkContract {
+                    goal_capability: Some(name.to_owned()),
+                    ..WorkContract::default()
+                });
+            }
+            (None, None) => return Ok(()),
+        }
+        let saved = self.persist_session_locked(&inner, id);
+        drop(inner);
+        saved
+    }
+
     /// Record the contract revision for an auxiliary submission (such as an
     /// explicit override delivery or conversation auto-import) without changing
     /// the session's active `work_contract`.

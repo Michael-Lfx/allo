@@ -510,3 +510,72 @@ impl MentionSource for KnowledgeMentionSource {
             .collect()
     }
 }
+
+/// One indexed opus the host projected for `@` search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpusMentionSeed {
+    pub opus_id: String,
+    pub title: String,
+    pub logline: String,
+}
+
+/// First-party source for works in the creation catalog.
+#[derive(Clone, Debug, Default)]
+pub struct OpusMentionSource {
+    entries: Arc<[OpusMentionSeed]>,
+}
+
+impl OpusMentionSource {
+    #[must_use]
+    pub const fn new(entries: Arc<[OpusMentionSeed]>) -> Self {
+        Self { entries }
+    }
+}
+
+impl MentionSource for OpusMentionSource {
+    fn category(&self) -> MentionCategory {
+        MentionCategory::Opus
+    }
+
+    fn search(&self, query: &str, limit: usize) -> Vec<MentionCandidate> {
+        if self.entries.is_empty() {
+            return Vec::new();
+        }
+        let needle = query.trim().to_lowercase();
+        let mut scored: Vec<(u8, usize, MentionCandidate)> = Vec::new();
+        for (idx, entry) in self.entries.iter().enumerate() {
+            let Some(rank) = match_rank(&needle, &entry.title, &entry.logline)
+            else {
+                continue;
+            };
+            let subtitle = (!entry.logline.trim().is_empty())
+                .then(|| entry.logline.clone());
+            scored.push((
+                rank,
+                idx,
+                MentionCandidate {
+                    id: format!("opus:{}", entry.opus_id),
+                    category: MentionCategory::Opus,
+                    title: entry.title.clone(),
+                    hint: None,
+                    subtitle,
+                    token_kind: ContextChipKind::Opus,
+                    display_label: entry.title.clone(),
+                    canonical_text: format!("@{}", entry.title),
+                    reference: Some(ContextReference::Opus {
+                        opus_id: entry.opus_id.clone(),
+                        title: Some(entry.title.clone()),
+                    }),
+                    skill: None,
+                    builtin_action: None,
+                },
+            ));
+        }
+        scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        scored
+            .into_iter()
+            .take(limit)
+            .map(|(_, _, item)| item)
+            .collect()
+    }
+}
