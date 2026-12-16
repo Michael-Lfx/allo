@@ -1327,6 +1327,17 @@ fn supp_round4_anchor_settled_across_view_decision_and_revision_paths(
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             panel.open_session("r-a", cx);
+            if matches!(path, Path::DecisionCard)
+                && let Some(anchor) = panel.history_window.oldest_anchor.clone()
+            {
+                // Default initial window shows the latest 20 turns (5..=24);
+                // page older once so Turn #4 (`m-u-4`) is loaded before pinning.
+                super::super::history_paging::handle_history_page_request(
+                    panel,
+                    crate::feed::HistoryPageRequest::LoadOlder { anchor },
+                    cx,
+                );
+            }
             panel.feed.update(cx, |feed, cx| {
                 if !matches!(path, Path::DecisionCard) {
                     feed.sync_history(
@@ -1340,7 +1351,23 @@ fn supp_round4_anchor_settled_across_view_decision_and_revision_paths(
                         cx,
                     );
                 }
-                feed.set_historical_scroll_anchor(6, 12.0, cx);
+                let target_ix = if matches!(path, Path::DecisionCard) {
+                    feed.test_lines()
+                        .iter()
+                        .position(|l| {
+                            matches!(
+                                l,
+                                flowy_agent::ChatLine::User {
+                                    message_id: Some(id),
+                                    ..
+                                } if id == "m-u-4"
+                            )
+                        })
+                        .expect("m-u-4 loaded after paging older")
+                } else {
+                    6
+                };
+                feed.set_historical_scroll_anchor(target_ix, 12.0, cx);
             });
         });
         for _ in 0..3 {
