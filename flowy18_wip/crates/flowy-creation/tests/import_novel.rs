@@ -63,7 +63,7 @@ fn headings_split_and_a_plain_document_stays_one_chapter() {
         plain.first().map(|chapter| chapter.body.as_str()),
         Some("第一章写完了。\n他离开了。")
     );
-    assert!(split_manuscript(" \n\n", "雾港").is_empty());
+    assert_eq!(split_manuscript(" \n\n", "雾港").len(), 0);
 }
 
 #[test]
