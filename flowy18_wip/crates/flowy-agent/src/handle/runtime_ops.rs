@@ -152,6 +152,7 @@ impl AgentRuntime {
             .filter(|rec| {
                 rec.role == SessionRole::Router
                     && !rec.pending_router_followups.is_empty()
+                    && self.is_session_route_allowed(&rec.id)
             })
             .map(|rec| rec.id)
             .collect();
@@ -575,6 +576,8 @@ impl AgentRuntime {
                 active_turn_prev_status: None,
                 card_receipts: BTreeMap::new(),
                 active_dispatch_receipt_id: None,
+                last_route_key: None,
+                created_in_service_epoch: Some(self.service_epoch()),
             },
         );
         if make_active {

@@ -78,6 +78,7 @@ mod prompt_graph;
 #[cfg(test)]
 mod provider_tests;
 mod queue;
+mod route_gate;
 mod router;
 mod router_submission;
 #[cfg(test)]
@@ -119,8 +120,8 @@ pub use self::contracts::{
 #[cfg(test)]
 pub use self::guards::read_only_tool_registry;
 pub use self::guards::tool_registry;
+use self::guards::tool_target;
 pub use self::guards::{confined_to, has_reserved_device_component};
-use self::guards::{ensure_tool_cwd, tool_target};
 use self::host_state::{
     AcceptedClaim, HostState, LiveSessionState, RegisteredProvider,
     ResumedSubmission, RouterTurnSubmissionContext,
@@ -412,34 +413,10 @@ impl AgentHandle {
     }
 
     pub fn apply_config(&self, config: LlmConfig) -> Result<(), &'static str> {
-        {
-            let initializing = lock(&self.inner.state.initializing);
-            if *initializing {
-                *lock(&self.inner.config) = config;
-                self.prewarm_connection();
-                return Ok(());
-            }
-        }
-        if *lock(&self.inner.state.load_failed) {
-            return Err("notice.session_storage_failed");
-        }
-        let Some(engine) = lock(&self.inner.engine).clone() else {
-            return Err("notice.agent_failed");
-        };
-        let cwd = ensure_tool_cwd(&self.inner.state.root);
-        engine.set_config(engine_config(&config, &cwd, &self.inner.state.root));
-        let runnable = config.can_run_turns();
-        *lock(&self.inner.config) = config;
-        self.prewarm_connection();
-        if runnable && self.inner.state.autonomous_drain.load(Ordering::Acquire)
-        {
-            self.inner.kick_autonomous_drain();
-        }
-        if runnable {
-            self.inner.schedule_pending_card_resolutions();
-            self.inner.schedule_pending_router_followups();
-        }
-        Ok(())
+        self.apply_config_and_route(
+            config,
+            route_gate::RouteConfigUpdate::KeepCurrent,
+        )
     }
 
     /// Snapshot of the currently active LLM configuration (provider, endpoint,

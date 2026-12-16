@@ -239,7 +239,7 @@ impl AgentRuntime {
                 attachment_owner,
                 sub,
                 &knowledge_bodies,
-            );
+            )?;
         }
         let authorized_attachments = AuthorizedReadAttachments::from_submission(
             &state.root,

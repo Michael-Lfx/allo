@@ -259,12 +259,14 @@ impl AgentRuntime {
         let Some(engine) = engine else {
             return;
         };
+        let expected_epoch = self.service_epoch();
         let staged_sessions: Vec<String> = engine
             .sessions()
             .into_iter()
             .filter(|rec| {
-                rec.pending_card_resolution.is_some()
-                    || !rec.pending_card_resolutions.is_empty()
+                (rec.pending_card_resolution.is_some()
+                    || !rec.pending_card_resolutions.is_empty())
+                    && self.is_session_route_allowed(&rec.id)
             })
             .map(|rec| rec.id)
             .collect();
@@ -274,6 +276,9 @@ impl AgentRuntime {
                 let Some(harness) = weak.upgrade() else {
                     return;
                 };
+                if harness.service_epoch() != expected_epoch {
+                    return;
+                }
                 harness.resume_staged_card_resolution(&session_id);
             });
         }
@@ -283,12 +288,16 @@ impl AgentRuntime {
         self: &Arc<Self>,
         session_id: &str,
     ) {
+        let expected_epoch = self.service_epoch();
         let weak = Arc::downgrade(self);
         let sid = session_id.to_owned();
         self.runtime.spawn(async move {
             let Some(harness) = weak.upgrade() else {
                 return;
             };
+            if harness.service_epoch() != expected_epoch {
+                return;
+            }
             harness.resume_staged_card_resolution(&sid);
         });
     }
@@ -298,6 +307,7 @@ impl AgentRuntime {
         if self.state.shutdown_requested.load(Ordering::Acquire)
             || !self.can_run_turns()
             || !lock(&self.config).uses_live()
+            || !self.is_session_route_allowed(session_id)
             || self.is_session_busy_or_active(session_id)
         {
             return;

@@ -96,6 +96,9 @@ fn knowledge_row(
 ) -> gpui::Div {
     let helper_size = theme.helper_size();
     let remove_target = controller.clone();
+    let item_id = item.id.trim().to_owned();
+    let button_id = format!("knowledge-remove-{index}-{item_id}");
+    let remove_disabled = item_id.is_empty();
     div()
         .w_full()
         .p(px(12.))
@@ -123,20 +126,17 @@ fn knowledge_row(
                         .child(item.name.clone()),
                 )
                 .child(
-                    ui::Button::new(
-                        format!("knowledge-remove-{index}"),
-                        i18n.t("more.remove"),
-                    )
-                    .danger()
-                    .size(ui::ControlSize::Small)
-                    .min_width(px(72.))
-                    .on_click(
-                        move |_event, _window, cx| {
+                    ui::Button::new(button_id, i18n.t("more.remove"))
+                        .danger()
+                        .size(ui::ControlSize::Small)
+                        .min_width(px(72.))
+                        .disabled(remove_disabled)
+                        .on_click(move |_event, _window, cx| {
+                            let id = item_id.clone();
                             remove_target.update(cx, |ctrl, cx| {
-                                ctrl.remove_knowledge(index, cx);
+                                ctrl.remove_knowledge(&id, cx);
                             });
-                        },
-                    ),
+                        }),
                 ),
         )
         .when(!item.usage.is_empty(), |row| {

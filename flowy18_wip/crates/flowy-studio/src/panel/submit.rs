@@ -181,6 +181,7 @@ impl StudioPanel {
         let plan = sd::plan_prompt_submission(
             &self.agent,
             &self.composer,
+            &self.knowledge_catalog,
             (model_id, self.cloud_ready, self.catalog_loading),
             (
                 pending_override.as_ref(),
@@ -200,6 +201,7 @@ impl StudioPanel {
             } => {
                 self.revision_target = None;
                 self.set_prompt_text("", cx);
+                let expected_epoch = self.agent.service_epoch();
                 let job = sd::spawn_work_revision_job(
                     self.agent.clone(),
                     target,
@@ -210,6 +212,9 @@ impl StudioPanel {
                 cx.spawn(async move |weak, cx| {
                     let outcome = job.await;
                     let _ = weak.update(cx, |panel, cx| {
+                        if panel.agent.service_epoch() != expected_epoch {
+                            return;
+                        }
                         match outcome {
                             Ok(_) => {
                                 panel.sync_receipts();
@@ -229,12 +234,18 @@ impl StudioPanel {
             PromptSubmissionPlan::Defer {
                 active_session,
                 submission,
+                allow_cold_start_draft,
             } => {
                 let draft_ws = self.draft_workspace();
                 match sd::commit_deferred_prompt(
                     &self.agent,
                     &self.composer,
-                    (active_session.as_deref(), draft_ws, submission),
+                    (
+                        active_session.as_deref(),
+                        draft_ws,
+                        submission,
+                        allow_cold_start_draft,
+                    ),
                     (pending_override.as_ref(), submitted_quote),
                     &mut self.draft_quotes,
                     cx,
@@ -410,6 +421,7 @@ impl StudioPanel {
             cx.notify();
             return;
         };
+        let expected_epoch = self.agent.service_epoch();
         let agent = self.agent.clone();
         let job = cx.background_executor().spawn(async move {
             (agent.stop_all_in_conversation(&sid), agent.drain_updates())
@@ -417,6 +429,9 @@ impl StudioPanel {
         cx.spawn(async move |weak, cx| {
             let (res, updates) = job.await;
             let _ = weak.update(cx, |panel, cx| {
+                if panel.agent.service_epoch() != expected_epoch {
+                    return;
+                }
                 panel.process_agent_updates(updates, cx);
                 if let Err(error) = res {
                     panel.emit_notice(Some(error), cx);
@@ -638,6 +653,7 @@ impl StudioPanel {
     }
 
     pub(crate) fn pick_composer_local_files(&self, cx: &Context<'_, Self>) {
+        let expected_epoch = self.agent.service_epoch();
         let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -647,6 +663,9 @@ impl StudioPanel {
         cx.spawn(async move |weak, cx| {
             let result = picked.await;
             let _ = weak.update(cx, |panel, cx| {
+                if panel.agent.service_epoch() != expected_epoch {
+                    return;
+                }
                 if let Ok(Ok(Some(paths))) = result
                     && !paths.is_empty()
                 {
@@ -736,6 +755,148 @@ impl StudioPanel {
     #[must_use]
     pub fn is_composer_completion_open(&self, cx: &gpui::App) -> bool {
         self.composer.read(cx).is_completion_open()
+    }
+
+    /// Explicitly confirms continuing the conversation bound to `token` under
+    /// the exact `(session_id, current_route_key, service_epoch)` snapshot
+    /// displayed to the user (DM-08).
+    ///
+    /// Stale or mismatched clicks (after a session switch, `B -> C`, or
+    /// `B -> C -> B`) are rejected without writing confirmation, refresh the
+    /// inline route banner, preserve the composer draft, and never auto-send.
+    pub(super) fn confirm_session_route(
+        &mut self,
+        token: &flowy_agent::RouteConfirmationToken,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<String, &'static str> {
+        let active_session = self.agent.active_session_id();
+        if active_session.as_deref() != Some(token.session_id.as_str()) {
+            let refreshed_notice = active_session.as_deref().and_then(|sid| {
+                self.agent.session_route_status(sid).rejection_notice()
+            });
+            if refreshed_notice.is_some()
+                || self.notice == Some("notice.route_confirmation_required")
+                || self.notice == Some("notice.route_identity_unverified")
+            {
+                self.emit_notice(refreshed_notice, cx);
+            }
+            cx.notify();
+            return Err(refreshed_notice
+                .unwrap_or("notice.route_confirmation_required"));
+        }
+        match self.agent.confirm_session_route(token) {
+            Ok(route_key) => {
+                if matches!(
+                    self.notice,
+                    Some(
+                        "notice.route_confirmation_required"
+                            | "notice.route_identity_unverified"
+                    )
+                ) {
+                    self.emit_notice(None, cx);
+                }
+                cx.notify();
+                Ok(route_key)
+            }
+            Err(err) => {
+                let refreshed_notice = self
+                    .agent
+                    .session_route_status(&token.session_id)
+                    .rejection_notice();
+                if refreshed_notice.is_some()
+                    || matches!(
+                        self.notice,
+                        Some(
+                            "notice.route_confirmation_required"
+                                | "notice.route_identity_unverified"
+                        )
+                    )
+                {
+                    self.emit_notice(refreshed_notice, cx);
+                }
+                cx.notify();
+                Err(err)
+            }
+        }
+    }
+
+    /// Inline route status banner shown above the composer when an opened
+    /// conversation requires explicit destination confirmation (DM-08) or the
+    /// active destination is currently unverified.
+    pub(super) fn route_confirmation_banner(
+        &self,
+        session_id: &str,
+        cx: &Context<'_, Self>,
+    ) -> Option<gpui::AnyElement> {
+        use flowy_ui::{Button, Clickable as _, ControlSize, Notice};
+        use gpui::{IntoElement, ParentElement as _, Styled as _, div, px};
+
+        let notice = match self.agent.session_route_status(session_id) {
+            flowy_agent::SessionRouteStatus::ConfirmationRequired {
+                confirmation,
+                ..
+            } => {
+                // Bind element identities to the exact `(session_id,
+                // current_route_key, service_epoch)` snapshot so an in-flight
+                // MouseDown->repaint->MouseUp gesture can NEVER carry press
+                // state onto a replacement session/route/epoch button.
+                let snapshot_id = format!(
+                    "{}:{}:{}",
+                    confirmation.session_id,
+                    confirmation.current_route_key,
+                    confirmation.service_epoch,
+                );
+                let button_id = gpui::SharedString::from(format!(
+                    "confirm-session-route:{snapshot_id}"
+                ));
+                let banner_id = gpui::SharedString::from(format!(
+                    "route-confirm-banner:{snapshot_id}"
+                ));
+                let weak = cx.entity().downgrade();
+                let action =
+                    Button::new(button_id, self.t("chat.route_confirm_action"))
+                        .primary()
+                        .size(ControlSize::Small)
+                        .on_click(move |_event, _window, cx| {
+                            let _ = weak.update(cx, |panel, cx| {
+                                let _ = panel
+                                    .confirm_session_route(&confirmation, cx);
+                            });
+                        });
+                Notice::new(
+                    banner_id,
+                    self.t("notice.route_confirmation_required"),
+                )
+                .bordered()
+                .trailing(action)
+            }
+            flowy_agent::SessionRouteStatus::DestinationUnverified => {
+                Notice::new(
+                    "route-unverified-banner",
+                    self.t("notice.route_identity_unverified"),
+                )
+                .error()
+                .bordered()
+            }
+            _ => return None,
+        };
+        let theme = self.theme;
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .px(theme.space(32.))
+                .pb(theme.space(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .max_w(px(crate::STAGE_MAX_W))
+                        .child(notice),
+                )
+                .into_any_element(),
+        )
     }
 
     pub(super) fn apply_pending_composer_inputs(

@@ -15,7 +15,7 @@ use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 use crate::app::state::{ActiveDialog, PendingInputQueue};
 use crate::persona::{
     ABOUT_MAX, INSTRUCTIONS_MAX, KNOWLEDGE_MAX, Knowledge, NAME_MAX, Profile,
-    limited, load, read_patch, save,
+    limited, load_checked, new_knowledge_id, read_patch, save_checked,
 };
 
 const LOCAL_KNOWLEDGE_SOURCE_KIND: &str = "profile_local";
@@ -60,6 +60,7 @@ pub(in crate::app) enum PersonalizationEvent {
 pub(in crate::app) struct PersonalizationController {
     tab: Tab,
     status: Option<&'static str>,
+    profile_read_only: bool,
     knowledge: Vec<Knowledge>,
     nickname: Entity<InputState>,
     occupation: Entity<InputState>,
@@ -93,7 +94,9 @@ impl PersonalizationController {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let saved = load(&store_root);
+        let loaded = load_checked(&store_root);
+        let profile_read_only = loaded.read_only;
+        let saved = loaded.profile;
         let nickname = cx.new(|cx| InputState::new(window, cx));
         let occupation = cx.new(|cx| InputState::new(window, cx));
         let about = cx.new(|cx| TextareaState::new(window, cx));
@@ -140,6 +143,7 @@ impl PersonalizationController {
         Self {
             tab: Tab::Profile,
             status: None,
+            profile_read_only,
             knowledge: saved.knowledge,
             nickname,
             occupation,
@@ -192,7 +196,11 @@ impl PersonalizationController {
     pub(in crate::app) fn touch_profile(&self, cx: &mut Context<'_, Self>) {
         // Subscription callbacks have no `Window` to rewrite inputs; `save`
         // bounds persisted values and the knowledge modal tracks live counts.
-        self.write_profile(cx);
+        if self.write_profile(cx).is_err() {
+            cx.emit(PersonalizationEvent::Notice(
+                "notice.session_storage_failed",
+            ));
+        }
         cx.notify();
     }
     pub(super) fn select_tab(&mut self, tab: Tab, cx: &mut Context<'_, Self>) {
@@ -273,6 +281,37 @@ impl PersonalizationController {
         let next_about = patch.about.map(|v| limited(&v, ABOUT_MAX));
         let next_instructions =
             patch.instructions.map(|v| limited(&v, INSTRUCTIONS_MAX));
+        let wrote = next_nickname.is_some()
+            || next_occupation.is_some()
+            || next_about.is_some()
+            || next_instructions.is_some();
+        // Queued text lands on the next frame without firing a change event,
+        // so persist the resolved values directly BEFORE mutating inputs or
+        // claiming success.
+        let profile = Profile {
+            nickname: next_nickname
+                .clone()
+                .unwrap_or_else(|| self.nickname.read(cx).value().to_string()),
+            occupation: next_occupation.clone().unwrap_or_else(|| {
+                self.occupation.read(cx).value().to_string()
+            }),
+            about: next_about
+                .clone()
+                .unwrap_or_else(|| self.about.read(cx).value().to_string()),
+            instructions: next_instructions.clone().unwrap_or_else(|| {
+                self.instructions.read(cx).value().to_string()
+            }),
+            knowledge: self.knowledge.clone(),
+        };
+        if self.profile_read_only
+            || save_checked(&self.store_root, &profile).is_err()
+        {
+            cx.emit(PersonalizationEvent::Notice(
+                "notice.session_storage_failed",
+            ));
+            cx.notify();
+            return;
+        }
         for (field, next) in [
             (&self.nickname, &next_nickname),
             (&self.occupation, &next_occupation),
@@ -289,26 +328,6 @@ impl PersonalizationController {
                 self.pending_inputs.set_textarea(field, value.clone(), cx);
             }
         }
-        let wrote = next_nickname.is_some()
-            || next_occupation.is_some()
-            || next_about.is_some()
-            || next_instructions.is_some();
-        // Queued text lands on the next frame without firing a change event,
-        // so persist the resolved values directly instead of stale inputs.
-        let profile = Profile {
-            nickname: next_nickname
-                .unwrap_or_else(|| self.nickname.read(cx).value().to_string()),
-            occupation: next_occupation.unwrap_or_else(|| {
-                self.occupation.read(cx).value().to_string()
-            }),
-            about: next_about
-                .unwrap_or_else(|| self.about.read(cx).value().to_string()),
-            instructions: next_instructions.unwrap_or_else(|| {
-                self.instructions.read(cx).value().to_string()
-            }),
-            knowledge: self.knowledge.clone(),
-        };
-        save(&self.store_root, &profile);
         self.pending_inputs.set_textarea(&self.import_paste, "", cx);
         self.status = None;
         self.tab = Tab::Profile;
@@ -333,10 +352,27 @@ impl PersonalizationController {
             self.knowledge_body.read(cx).value().as_str(),
             KNOWLEDGE_MAX,
         );
-        self.knowledge.push(Knowledge { name, usage, body });
+        let mut next_knowledge = self.knowledge.clone();
+        next_knowledge.push(Knowledge {
+            id: new_knowledge_id(),
+            name,
+            usage,
+            body,
+        });
+        // Persist atomically BEFORE mutating in-memory state or publishing new IDs.
+        if self
+            .write_profile_with_knowledge(&next_knowledge, cx)
+            .is_err()
+        {
+            cx.emit(PersonalizationEvent::Notice(
+                "notice.session_storage_failed",
+            ));
+            cx.notify();
+            return;
+        }
+        self.knowledge = next_knowledge;
         self.clear_knowledge_fields(cx);
         self.status = None;
-        self.write_profile(cx);
         cx.emit(PersonalizationEvent::CloseDialog);
         self.emit_knowledge_catalog(cx);
         cx.emit(PersonalizationEvent::Notice("more.knowledge_saved"));
@@ -345,15 +381,32 @@ impl PersonalizationController {
 
     pub(super) fn remove_knowledge(
         &mut self,
-        index: usize,
+        id: &str,
         cx: &mut Context<'_, Self>,
     ) {
-        if index < self.knowledge.len() {
-            self.knowledge.remove(index);
-            self.write_profile(cx);
-            self.emit_knowledge_catalog(cx);
-            cx.notify();
+        let id = id.trim();
+        if id.is_empty() {
+            return;
         }
+        let Some(pos) = self.knowledge.iter().position(|item| item.id == id)
+        else {
+            return;
+        };
+        let mut next_knowledge = self.knowledge.clone();
+        next_knowledge.remove(pos);
+        if self
+            .write_profile_with_knowledge(&next_knowledge, cx)
+            .is_err()
+        {
+            cx.emit(PersonalizationEvent::Notice(
+                "notice.session_storage_failed",
+            ));
+            cx.notify();
+            return;
+        }
+        self.knowledge = next_knowledge;
+        self.emit_knowledge_catalog(cx);
+        cx.notify();
     }
 
     pub(in crate::app) fn knowledge_catalog_projection(
@@ -416,15 +469,29 @@ impl PersonalizationController {
             bodies,
         });
     }
-    fn write_profile(&self, cx: &Context<'_, Self>) {
+    fn write_profile(&self, cx: &Context<'_, Self>) -> std::io::Result<()> {
+        self.write_profile_with_knowledge(&self.knowledge, cx)
+    }
+
+    fn write_profile_with_knowledge(
+        &self,
+        knowledge: &[Knowledge],
+        cx: &Context<'_, Self>,
+    ) -> std::io::Result<()> {
+        if self.profile_read_only {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "profile.json is read-only after incompatible or failed load",
+            ));
+        }
         let profile = Profile {
             nickname: self.nickname.read(cx).value().to_string(),
             occupation: self.occupation.read(cx).value().to_string(),
             about: self.about.read(cx).value().to_string(),
             instructions: self.instructions.read(cx).value().to_string(),
-            knowledge: self.knowledge.clone(),
+            knowledge: knowledge.to_vec(),
         };
-        save(&self.store_root, &profile);
+        save_checked(&self.store_root, &profile)
     }
 }
 
@@ -438,46 +505,38 @@ pub(super) fn insert_line_break(
     state.update(cx, |state, cx| state.insert("\n", window, cx));
 }
 
-fn fnv1a_64(parts: &[&str]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for part in parts {
-        for &byte in part.as_bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        hash ^= 0xff;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
-
 /// Projects `profile.json` knowledge into `flowy-studio`'s `@knowledge`
-/// mention catalog + on-demand body map with deletion-stable IDs keyed on
-/// `(name, usage, occurrence)`.
+/// mention catalog + on-demand body map keyed strictly by each entry's stable
+/// persisted `id`.
+///
+/// Entries with missing, blank, or duplicate IDs are excluded so unpersisted
+/// backfill failures or corrupt duplicates are never published.
 fn project_knowledge_catalog(items: &[Knowledge]) -> KnowledgeCatalog {
-    let mut seen_keys: HashMap<(&str, &str), usize> = HashMap::new();
+    let mut id_counts: HashMap<&str, usize> =
+        HashMap::with_capacity(items.len());
+    for item in items {
+        let id = item.id.trim();
+        if !id.is_empty() {
+            *id_counts.entry(id).or_insert(0) += 1;
+        }
+    }
     let mut seeds = Vec::with_capacity(items.len());
     let mut bodies = HashMap::with_capacity(items.len());
     for item in items {
         let name = item.name.trim();
-        if name.is_empty() {
+        let entry_id = item.id.trim();
+        if name.is_empty()
+            || entry_id.is_empty()
+            || id_counts.get(entry_id).copied().unwrap_or(0) != 1
+        {
             continue;
         }
         let usage_trimmed = item.usage.trim();
-        let occurrence = seen_keys
-            .entry((name, usage_trimmed))
-            .and_modify(|n| *n += 1)
-            .or_insert(0);
-        let occ_str = occurrence.to_string();
-        let hash = fnv1a_64(&[name, usage_trimmed, &occ_str]);
-        let entry_id = format!("local-{hash:016x}");
         let excerpt =
             flowy_studio::KnowledgeMentionSeed::compact_excerpt(&item.body);
-        if !item.body.trim().is_empty() {
-            bodies.insert(entry_id.clone(), item.body.clone());
-        }
+        bodies.insert(entry_id.to_owned(), item.body.clone());
         seeds.push(flowy_studio::KnowledgeMentionSeed {
-            entry_id,
+            entry_id: entry_id.to_owned(),
             source_kind: LOCAL_KNOWLEDGE_SOURCE_KIND.to_owned(),
             name: name.to_owned(),
             usage: (!usage_trimmed.is_empty())
@@ -499,16 +558,19 @@ mod tests {
         let long_body = "中文知识正文内容，包含换行。\n".repeat(30);
         let items = vec![
             Knowledge {
+                id: "kb-brand-mkt".into(),
                 name: "Brand Style".into(),
                 usage: "Marketing".into(),
                 body: long_body.clone(),
             },
             Knowledge {
+                id: "kb-brand-eng-a".into(),
                 name: "Brand Style".into(),
                 usage: "Engineering".into(),
                 body: "Use strict technical precision.".into(),
             },
             Knowledge {
+                id: "kb-brand-eng-b".into(),
                 name: "Brand Style".into(),
                 usage: "Engineering".into(),
                 body: "Second engineering note.".into(),
@@ -517,8 +579,9 @@ mod tests {
         let (seeds, bodies) = project_knowledge_catalog(&items);
         assert_eq!(seeds.len(), 3);
         assert_eq!(bodies.len(), 3);
-        assert_ne!(seeds[0].entry_id, seeds[1].entry_id);
-        assert_ne!(seeds[1].entry_id, seeds[2].entry_id);
+        assert_eq!(seeds[0].entry_id, "kb-brand-mkt");
+        assert_eq!(seeds[1].entry_id, "kb-brand-eng-a");
+        assert_eq!(seeds[2].entry_id, "kb-brand-eng-b");
         assert!(
             seeds[0].excerpt.chars().count()
                 <= KnowledgeMentionSeed::MAX_EXCERPT_CHARS
@@ -530,22 +593,57 @@ mod tests {
             Some(long_body.as_str())
         );
 
-        // Deleting entry 0 must NOT shift or corrupt entry 1's deterministic entry_id.
+        // Deleting entry 0 must NOT shift or corrupt entry 1's stable entry_id.
         let (after_delete, _) = project_knowledge_catalog(&items[1..]);
         assert_eq!(after_delete.len(), 2);
         assert_eq!(after_delete[0].entry_id, seeds[1].entry_id);
         assert_eq!(after_delete[1].entry_id, seeds[2].entry_id);
+
+        // Deleting the FIRST of two identical (name, usage) entries must NEVER
+        // shift the second entry's ID to steal the deleted entry's ID.
+        let (after_dup_delete, bodies_after_dup_delete) =
+            project_knowledge_catalog(&items[2..]);
+        assert_eq!(after_dup_delete.len(), 1);
+        assert_eq!(
+            after_dup_delete[0].entry_id, seeds[2].entry_id,
+            "deleting duplicate-name/usage entry A must leave entry B's ID unchanged"
+        );
+        assert!(
+            !bodies_after_dup_delete.contains_key(&seeds[1].entry_id),
+            "deleted entry A's ID must be absent from live body map"
+        );
     }
 
     #[test]
-    fn knowledge_catalog_projection_skips_blank_names_and_omits_blank_bodies() {
+    fn knowledge_catalog_projection_skips_blank_names_and_missing_or_duplicate_ids()
+     {
         let items = vec![
             Knowledge {
+                id: "kb-blank-name".into(),
                 name: "   ".into(),
                 usage: "Ignored".into(),
                 body: "Should be skipped".into(),
             },
             Knowledge {
+                id: "   ".into(),
+                name: "Missing ID".into(),
+                usage: "Ignored".into(),
+                body: "Unpersisted backfill".into(),
+            },
+            Knowledge {
+                id: "kb-dup".into(),
+                name: "Dup A".into(),
+                usage: String::new(),
+                body: "Ambiguous A".into(),
+            },
+            Knowledge {
+                id: "kb-dup".into(),
+                name: "Dup B".into(),
+                usage: String::new(),
+                body: "Ambiguous B".into(),
+            },
+            Knowledge {
+                id: "kb-glossary".into(),
                 name: "  Glossary  ".into(),
                 usage: "  ".into(),
                 body: "   ".into(),
@@ -553,8 +651,9 @@ mod tests {
         ];
         let (seeds, bodies) = project_knowledge_catalog(&items);
         assert_eq!(seeds.len(), 1);
+        assert_eq!(seeds[0].entry_id, "kb-glossary");
         assert_eq!(seeds[0].name, "Glossary");
         assert_eq!(seeds[0].usage, None);
-        assert!(bodies.is_empty());
+        assert_eq!(bodies.get("kb-glossary").map(String::as_str), Some("   "));
     }
 }

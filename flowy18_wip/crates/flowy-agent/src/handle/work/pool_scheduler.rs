@@ -82,6 +82,7 @@ impl AgentRuntime {
                 lock(&self.engine).clone().ok_or("notice.agent_failed")?;
             let worker =
                 verify_child_ownership(&engine, root_session_id, worker_id)?;
+            self.ensure_session_route_allowed(root_session_id)?;
             // Fail closed on missing/unsafe bound workspace directories BEFORE
             // registering a correction or destructively cancelling the active worker.
             self.validate_session_workspace_by_record(worker_id, &worker)?;

@@ -1527,5 +1527,9 @@
   "creation.editor.keep": "保留我的",
   "creation.starter": "我想开始一部新作品。请先问我是小说还是剧本、标题和一句话简介，然后创建作品并写下开头。",
   "a11y.creation_desk": "作品稿件",
-  "a11y.creation_pages": "章节"
+  "a11y.creation_pages": "章节",
+  "notice.knowledge_not_found": "引用的知识条目已不存在，请移除失效引用后再发送。",
+  "notice.route_confirmation_required": "此对话上次使用了不同的账号或服务路径，请确认后再继续发送。",
+  "notice.route_identity_unverified": "当前服务身份不可用或未验证，请重新登录后再发送。",
+  "chat.route_confirm_action": "确认使用当前服务继续"
 }

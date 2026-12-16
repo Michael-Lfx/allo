@@ -11,6 +11,7 @@ use flowy_agent::{
 };
 use flowy_ui::InputContent;
 
+use crate::completion::KnowledgeMentionSeed;
 use crate::context_chips::ContextChipKind;
 use crate::input::inline_tokens::ComposerTokenCatalog;
 use crate::quote::{ActiveQuote, compose_quoted_prompt};
@@ -90,6 +91,22 @@ pub fn compile_prompt_submission(
                         att.clone(),
                     );
                 }
+            } else if let Some(entry_id) =
+                token.id().as_ref().strip_prefix("knowledge:")
+            {
+                // Preserve orphaned knowledge token IDs so downstream
+                // validation fails closed instead of silently dropping them.
+                push_reference_unique(
+                    &mut references,
+                    &mut seen_refs,
+                    ContextReference::KnowledgeEntry {
+                        entry_id: entry_id.to_owned(),
+                        source_kind: None,
+                        name: Some(token.label().to_string()),
+                        usage: None,
+                        excerpt: None,
+                    },
+                );
             }
         }
         cursor = range.end;
@@ -135,6 +152,34 @@ pub fn compile_prompt_submission(
         attachments: merged_attachments,
         quote,
     }
+}
+
+/// Returns every `KnowledgeEntry` `entry_id` in `submission` that is missing
+/// from `live_entries`.
+///
+/// Resolution is strictly by stable `entry_id` — NEVER by `name`, `usage`, or
+/// array position — so a draft referencing deleted entry A fails cleanly
+/// without ever falling back to same-name entry B.
+#[must_use]
+pub fn find_missing_knowledge_references<'a>(
+    submission: &'a PromptSubmission,
+    live_entries: &[KnowledgeMentionSeed],
+) -> Vec<&'a str> {
+    let live_ids: HashSet<&str> = live_entries
+        .iter()
+        .map(|entry| entry.entry_id.trim())
+        .filter(|id| !id.is_empty())
+        .collect();
+    let mut missing = Vec::new();
+    for reference in &submission.references {
+        if let ContextReference::KnowledgeEntry { entry_id, .. } = reference {
+            let trimmed = entry_id.trim();
+            if trimmed.is_empty() || !live_ids.contains(trimmed) {
+                missing.push(entry_id.as_str());
+            }
+        }
+    }
+    missing
 }
 
 /// Serializes `selected_range` from `content` into canonical clipboard text so
@@ -449,5 +494,80 @@ mod tests {
         let compiled = compile_prompt_submission(&content, &catalog, None, &[]);
         assert_eq!(compiled.skills.len(), MAX_SKILL_INVOCATIONS);
         assert_eq!(compiled.text, "run now");
+    }
+
+    #[test]
+    fn deleted_knowledge_draft_reference_fails_strictly_by_id_without_same_name_fallback()
+     {
+        use crate::persistence::draft_store::ComposerDraftSnapshot;
+
+        let mut catalog = ComposerTokenCatalog::new();
+        let meta_a = ComposerTokenMetadata {
+            kind: ContextChipKind::KnowledgeEntry,
+            display_label: "Tone".into(),
+            canonical_text: "@Tone".into(),
+            skill: None,
+            reference: Some(ContextReference::KnowledgeEntry {
+                entry_id: "kb-entry-a".into(),
+                source_kind: Some("profile_local".into()),
+                name: Some("Tone".into()),
+                usage: Some("Engineering".into()),
+                excerpt: Some("Old excerpt A".into()),
+            }),
+            attachment: None,
+        };
+        catalog.register("knowledge:kb-entry-a", meta_a.clone());
+        let content = InputContent::new("Apply @Tone guidelines")
+            .with_token(
+                6..11,
+                ComposerTokenCatalog::build_inline_token(
+                    "knowledge:kb-entry-a",
+                    &meta_a,
+                ),
+            )
+            .expect("knowledge token");
+
+        // Round-trip through persistent draft snapshot.
+        let snapshot =
+            ComposerDraftSnapshot::from_parts(&content, &catalog, None, vec![]);
+        let mut restored_catalog = ComposerTokenCatalog::new();
+        let restored_content =
+            snapshot.restore_into_content(&mut restored_catalog);
+        let submission = compile_prompt_submission(
+            &restored_content,
+            &restored_catalog,
+            None,
+            &[],
+        );
+
+        // Only same-name, same-usage entry B remains live after A was deleted.
+        let live_after_delete = vec![KnowledgeMentionSeed {
+            entry_id: "kb-entry-b".into(),
+            source_kind: "profile_local".into(),
+            name: "Tone".into(),
+            usage: Some("Engineering".into()),
+            excerpt: "Entry B body".into(),
+        }];
+        assert_eq!(
+            find_missing_knowledge_references(&submission, &live_after_delete),
+            vec!["kb-entry-a"],
+            "deleted entry A must fail cleanly without matching same-name peer B"
+        );
+
+        // When entry A IS present, resolution succeeds strictly by ID.
+        let live_with_a = vec![
+            KnowledgeMentionSeed {
+                entry_id: "kb-entry-a".into(),
+                source_kind: "profile_local".into(),
+                name: "Renamed Tone".into(),
+                usage: None,
+                excerpt: "Updated body A".into(),
+            },
+            live_after_delete[0].clone(),
+        ];
+        assert_eq!(
+            find_missing_knowledge_references(&submission, &live_with_a),
+            Vec::<String>::new()
+        );
     }
 }

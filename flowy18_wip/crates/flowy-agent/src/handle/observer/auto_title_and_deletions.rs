@@ -1,12 +1,16 @@
 //! Sidecar auto-title generation and crash-recoverable cascade session deletion.
 
+use std::sync::Weak;
+use std::sync::atomic::Ordering;
+
 use flowy_agent_core::ThinkingLevel;
 
 use crate::handle::{
-    AcceptanceQueue, AgentUpdate, Arc, ArtifactStore, BTreeSet, CancelToken,
-    Engine, HostState, LlmConfig, ReceiptState, SessionDeletionState,
-    SessionRole, TITLE_MAX_CHARS, complete_text_with_telemetry, lock,
-    log_storage_io_error, model_route, now_ms, title,
+    AcceptanceQueue, AgentRuntime, AgentUpdate, Arc, ArtifactStore, BTreeSet,
+    CancelToken, Engine, HostState, LlmConfig, ReceiptState,
+    SessionDeletionState, SessionRole, TITLE_MAX_CHARS,
+    complete_text_with_telemetry, lock, log_storage_io_error, model_route,
+    now_ms, title,
 };
 
 use super::artifact_capture::sync_artifact_title;
@@ -46,6 +50,20 @@ impl Drop for AutoTitleClaimGuard {
         }
         self.state.push_update(AgentUpdate::Sessions);
     }
+}
+
+pub(in crate::handle) fn try_claim_auto_title_in_epoch(
+    harness: &AgentRuntime,
+    id: &str,
+    signal: &CancelToken,
+    expected_epoch: u64,
+) -> Option<AutoTitleClaimGuard> {
+    if harness.service_epoch() != expected_epoch
+        || !harness.is_session_route_allowed(id)
+    {
+        return None;
+    }
+    try_claim_auto_title(&harness.state, id, signal)
 }
 
 pub(in crate::handle) fn try_claim_auto_title(
@@ -95,15 +113,41 @@ pub(in crate::handle) fn title_model_route(
     route
 }
 
+pub(in crate::handle) struct AutoTitleRequest {
+    pub(in crate::handle) weak_harness: Weak<AgentRuntime>,
+    pub(in crate::handle) engine: Arc<Engine>,
+    pub(in crate::handle) state: Arc<HostState>,
+    pub(in crate::handle) config: LlmConfig,
+    pub(in crate::handle) signal: CancelToken,
+    pub(in crate::handle) id: String,
+    pub(in crate::handle) prompt: String,
+    pub(in crate::handle) expected_epoch: u64,
+}
+
 pub(in crate::handle) async fn generate_title(
-    engine: Arc<Engine>,
-    state: Arc<HostState>,
-    config: LlmConfig,
-    signal: CancelToken,
-    id: String,
-    prompt: String,
+    req: AutoTitleRequest,
     mut claim: AutoTitleClaimGuard,
 ) {
+    let AutoTitleRequest {
+        weak_harness,
+        engine,
+        state,
+        config,
+        signal,
+        id,
+        prompt,
+        expected_epoch,
+    } = req;
+    if state.service_epoch.load(Ordering::Acquire) != expected_epoch {
+        claim.disarm();
+        return;
+    }
+    if !weak_harness
+        .upgrade()
+        .is_some_and(|harness| harness.is_session_route_allowed(&id))
+    {
+        return;
+    }
     let prompt: String = prompt.chars().take(2000).collect();
     let route = title_model_route(&engine, &id, &config);
     let (generated, telemetry) = complete_text_with_telemetry(
@@ -116,6 +160,10 @@ pub(in crate::handle) async fn generate_title(
         0,
     )
     .await;
+    if state.service_epoch.load(Ordering::Acquire) != expected_epoch {
+        claim.disarm();
+        return;
+    }
     if !telemetry.is_empty()
         && engine.append_session_telemetry(&id, telemetry).is_ok()
     {
@@ -136,9 +184,13 @@ pub(in crate::handle) async fn generate_title(
         // `AgentUpdate::Sessions` so T#1 settles cleanly without hanging.
         return;
     };
-    // Serialize the title commit with session deletion and manual rename.
-    // Once the user renames or deletes the session, this task must not overwrite it.
+    // Serialize the title commit with session deletion, manual rename, and
+    // service-switch epoch bumps.
     let _dispatch = lock(&state.dispatch);
+    if state.service_epoch.load(Ordering::Acquire) != expected_epoch {
+        claim.disarm();
+        return;
+    }
     let still_pending = lock(&state.live)
         .get(&id)
         .is_some_and(|session| session.auto_title_pending);

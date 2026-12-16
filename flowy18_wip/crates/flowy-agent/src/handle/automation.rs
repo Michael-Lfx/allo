@@ -56,6 +56,7 @@ impl AgentHandle {
     pub fn automation_executor(&self) -> Arc<dyn RunExecutor> {
         Arc::new(AgentRunExecutor {
             harness: Arc::downgrade(&self.inner),
+            run_epochs: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
 
@@ -126,6 +127,7 @@ impl AgentRuntime {
         run_id: RunId,
         prompt: &str,
     ) -> Result<String, &'static str> {
+        self.ensure_session_route_allowed(&automation.conversation_id)?;
         let mode = match automation.access {
             Access::Read => WorkAccessMode::ReadOnly,
             Access::Write => WorkAccessMode::ReadWrite,
@@ -444,6 +446,9 @@ impl AgentRuntime {
 struct AgentRunExecutor {
     /// Weak so the worker never keeps the agent (and its runtime) alive.
     harness: Weak<AgentRuntime>,
+    /// Binds each dispatched automation `RunId` to the runtime `service_epoch`
+    /// in which it started so late `deliver()` calls drop across switches.
+    run_epochs: std::sync::Mutex<std::collections::HashMap<RunId, u64>>,
 }
 
 impl RunExecutor for AgentRunExecutor {
@@ -461,7 +466,10 @@ impl RunExecutor for AgentRunExecutor {
                 .unwrap_or(false);
             !archived
                 && (matches!(automation.action, Action::Reminder { .. })
-                    || harness.can_run_turns())
+                    || (harness.can_run_turns()
+                        && harness.is_session_route_allowed(
+                            &automation.conversation_id,
+                        )))
         })
     }
 
@@ -489,9 +497,28 @@ impl RunExecutor for AgentRunExecutor {
         run: &'a Run,
     ) -> DeliverFuture<'a> {
         Box::pin(async move {
+            let expected_epoch = self
+                .run_epochs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&run.id);
             if matches!(automation.action, Action::Reminder { .. })
                 || run.status == RunStatus::Running
             {
+                return false;
+            }
+            // Drop delivery and verification-confirm if the service epoch
+            // advanced since this run started (or, for cold-recovered runs,
+            // if the conversation route is not currently allowed).
+            let conv_id = automation.conversation_id.clone();
+            let route_still_valid = self
+                .blocking(move |harness| match expected_epoch {
+                    Some(epoch) => harness.service_epoch() == epoch,
+                    None => harness.is_session_route_allowed(&conv_id),
+                })
+                .await
+                .unwrap_or(false);
+            if !route_still_valid {
                 return false;
             }
             // A test run that succeeded on the current definition enables
@@ -500,18 +527,41 @@ impl RunExecutor for AgentRunExecutor {
                 && matches!(automation.action, Action::AgentTask { .. })
             {
                 let id = automation.id;
-                self.blocking(move |harness| {
-                    let service = lock(&harness.state.automation).clone();
-                    if let Some(service) = service {
-                        let _ = service.confirm_if_verified(id);
-                    }
-                })
-                .await;
+                let conv_id = automation.conversation_id.clone();
+                let confirmed = self
+                    .blocking(move |harness| {
+                        let valid = match expected_epoch {
+                            Some(epoch) => harness.service_epoch() == epoch,
+                            None => harness.is_session_route_allowed(&conv_id),
+                        };
+                        if !valid {
+                            return false;
+                        }
+                        let service = lock(&harness.state.automation).clone();
+                        if let Some(service) = service {
+                            let _ = service.confirm_if_verified(id);
+                        }
+                        true
+                    })
+                    .await
+                    .unwrap_or(false);
+                if !confirmed {
+                    return false;
+                }
             }
             for _ in 0..DELIVER_ATTEMPTS {
                 let (owned, finished) = (automation.clone(), run.clone());
                 match self
                     .blocking(move |harness| {
+                        let valid = match expected_epoch {
+                            Some(epoch) => harness.service_epoch() == epoch,
+                            None => harness.is_session_route_allowed(
+                                &owned.conversation_id,
+                            ),
+                        };
+                        if !valid {
+                            return Ok(false);
+                        }
                         harness.deliver_run(&owned, &finished)
                     })
                     .await
@@ -584,32 +634,64 @@ impl AgentRunExecutor {
     ) -> RunReport {
         let (owned, prompt) = (automation.clone(), prompt.to_owned());
         let dispatch_cancel = cancel.clone();
-        let work_id = match self
+        let (run_epoch, work_id) = match self
             .blocking(move |harness| {
-                (!dispatch_cancel.is_cancelled())
-                    .then(|| harness.dispatch_run(&owned, run_id, &prompt))
+                if dispatch_cancel.is_cancelled() {
+                    return None;
+                }
+                let epoch = harness.service_epoch();
+                Some((epoch, harness.dispatch_run(&owned, run_id, &prompt)))
             })
             .await
         {
             None => return report(None, failed("agent unavailable")),
             Some(None) => return report(None, RunOutcome::Cancelled),
-            Some(Some(Err(code))) => return report(None, failed(code)),
-            Some(Some(Ok(work_id))) => work_id,
+            Some(Some((_, Err(code)))) => return report(None, failed(code)),
+            Some(Some((epoch, Ok(work_id)))) => (epoch, work_id),
         };
+        {
+            let mut epochs = self
+                .run_epochs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if epochs.len() >= 512 {
+                epochs.clear();
+            }
+            epochs.insert(run_id, run_epoch);
+        }
         let outcome = self
-            .wait(&automation.conversation_id, &work_id, cancel)
+            .wait(&automation.conversation_id, &work_id, run_epoch, cancel)
             .await;
         let output = if outcome == RunOutcome::Succeeded {
             let work = work_id.clone();
-            self.blocking(move |harness| harness.run_output(&work))
-                .await
-                .flatten()
+            self.blocking(move |harness| {
+                (harness.service_epoch() == run_epoch)
+                    .then(|| harness.run_output(&work))
+                    .flatten()
+            })
+            .await
+            .flatten()
         } else {
             None
         };
+        let final_outcome = if outcome == RunOutcome::Succeeded {
+            let still_same_epoch = self
+                .blocking(move |harness| harness.service_epoch() == run_epoch)
+                .await
+                .unwrap_or(false);
+            if still_same_epoch {
+                outcome
+            } else {
+                RunOutcome::Cancelled
+            }
+        } else {
+            outcome
+        };
         RunReport {
-            output,
-            ..report(Some(work_id), outcome)
+            output: (final_outcome == RunOutcome::Succeeded)
+                .then_some(output)
+                .flatten(),
+            ..report(Some(work_id), final_outcome)
         }
     }
 
@@ -617,17 +699,30 @@ impl AgentRunExecutor {
         &self,
         conversation: &str,
         work_id: &str,
+        expected_epoch: u64,
         cancel: &RunCancel,
     ) -> RunOutcome {
         let mut cancel_deadline = None;
         loop {
             let (owner, work) = (conversation.to_owned(), work_id.to_owned());
-            let Some(state) = self
-                .blocking(move |harness| harness.work_state(&owner, &work))
+            let Some((epoch_matches, state)) = self
+                .blocking(move |harness| {
+                    let matches = harness.service_epoch() == expected_epoch;
+                    let state = harness.work_state(&owner, &work);
+                    (matches, state)
+                })
                 .await
             else {
                 return failed("agent unavailable");
             };
+            if !epoch_matches {
+                let (owner, work) =
+                    (conversation.to_owned(), work_id.to_owned());
+                let _ = self
+                    .blocking(move |harness| harness.cancel_work(&owner, &work))
+                    .await;
+                return RunOutcome::Cancelled;
+            }
             let Some(state) = state else {
                 return failed("the run's work was removed");
             };

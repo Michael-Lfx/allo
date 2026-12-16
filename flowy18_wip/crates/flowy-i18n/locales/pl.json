@@ -1527,5 +1527,9 @@
   "creation.editor.keep": "Zostaw moją",
   "creation.starter": "Chcę zacząć nowy utwór. Zapytaj, czy to powieść czy scenariusz, potem o tytuł i jednozdaniowy pomysł. Utwórz utwór i napisz początek.",
   "a11y.creation_desk": "Rękopis",
-  "a11y.creation_pages": "Rozdziały"
+  "a11y.creation_pages": "Rozdziały",
+  "notice.knowledge_not_found": "Przywołany wpis wiedzy już nie istnieje.",
+  "notice.route_confirmation_required": "Ta rozmowa ostatnio korzystała z innego konta lub trasy usługi. Potwierdź przed kontynuowaniem.",
+  "notice.route_identity_unverified": "Aktywna tożsamość usługi jest niedostępna lub niezweryfikowana. Zaloguj się ponownie przed wysłaniem.",
+  "chat.route_confirm_action": "Kontynuuj z tym kontem"
 }

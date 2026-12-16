@@ -260,6 +260,9 @@ impl AgentHandle {
                 },
             );
         }
+        if !self.inner.can_send_new_session_route() {
+            return Err("notice.route_identity_unverified");
+        }
         let origin = match &expected_workspace {
             Some(ws) => SessionOrigin::Project {
                 project_id: (!ws.project_id.trim().is_empty())

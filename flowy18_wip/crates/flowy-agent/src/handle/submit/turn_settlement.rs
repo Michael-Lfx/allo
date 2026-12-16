@@ -21,38 +21,41 @@ use super::terminal_gate::{
     TerminalGateInput, TerminalGateVerdict, evaluate_terminal_gate,
 };
 
-pub(super) struct TurnSettlementSpec {
-    pub(super) state: Arc<HostState>,
-    pub(super) weak_harness: Weak<AgentRuntime>,
-    pub(super) engine: Arc<Engine>,
-    pub(super) config: crate::LlmConfig,
-    pub(super) id: String,
-    pub(super) turn_generation: u64,
-    pub(super) turn_done_signal: Option<CancelToken>,
-    pub(super) prompt: PromptTurn,
-    pub(super) completed_submission: Option<u128>,
-    pub(super) pool_task_id: String,
-    pub(super) cwd: PathBuf,
-    pub(super) dependency_staging_output: Option<PathBuf>,
-    pub(super) staged_intents_for_turn:
+pub(in crate::handle) struct TurnSettlementSpec {
+    pub(in crate::handle) state: Arc<HostState>,
+    pub(in crate::handle) weak_harness: Weak<AgentRuntime>,
+    pub(in crate::handle) engine: Arc<Engine>,
+    pub(in crate::handle) config: crate::LlmConfig,
+    pub(in crate::handle) id: String,
+    pub(in crate::handle) turn_generation: u64,
+    pub(in crate::handle) submit_service_epoch: u64,
+    pub(in crate::handle) turn_done_signal: Option<CancelToken>,
+    pub(in crate::handle) prompt: PromptTurn,
+    pub(in crate::handle) completed_submission: Option<u128>,
+    pub(in crate::handle) pool_task_id: String,
+    pub(in crate::handle) cwd: PathBuf,
+    pub(in crate::handle) dependency_staging_output: Option<PathBuf>,
+    pub(in crate::handle) staged_intents_for_turn:
         Option<crate::publish_tool::StagedIntentLog>,
-    pub(super) expected_write_paths_for_post: Vec<String>,
-    pub(super) session_role: SessionRole,
-    pub(super) core_access_mode: WorkAccessMode,
-    pub(super) origin_message_id_for_post: Option<String>,
-    pub(super) session_root_id: Option<String>,
-    pub(super) dep_ctx_for_post: Option<crate::handle::work::DependencyContext>,
-    pub(super) is_router_announcement: bool,
-    pub(super) workspace_lease:
+    pub(in crate::handle) expected_write_paths_for_post: Vec<String>,
+    pub(in crate::handle) session_role: SessionRole,
+    pub(in crate::handle) core_access_mode: WorkAccessMode,
+    pub(in crate::handle) origin_message_id_for_post: Option<String>,
+    pub(in crate::handle) session_root_id: Option<String>,
+    pub(in crate::handle) dep_ctx_for_post:
+        Option<crate::handle::work::DependencyContext>,
+    pub(in crate::handle) is_router_announcement: bool,
+    pub(in crate::handle) workspace_lease:
         Option<crate::handle::workspace_lock::WorkspaceLease>,
-    pub(super) work_slot_lease: Option<crate::handle::work::WorkSlotLease>,
-    pub(super) direct_business_write:
+    pub(in crate::handle) work_slot_lease:
+        Option<crate::handle::work::WorkSlotLease>,
+    pub(in crate::handle) direct_business_write:
         Option<flowy_agent_store::ScopedBusinessWrite>,
-    pub(super) title_signal: Option<CancelToken>,
-    pub(super) title_prompt: String,
+    pub(in crate::handle) title_signal: Option<CancelToken>,
+    pub(in crate::handle) title_prompt: String,
 }
 
-pub(super) fn spawn_turn_settlement<F>(
+pub(in crate::handle) fn spawn_turn_settlement<F>(
     runtime: &tokio::runtime::Handle,
     turn: F,
     spec: TurnSettlementSpec,
@@ -66,6 +69,7 @@ pub(super) fn spawn_turn_settlement<F>(
         config,
         id,
         turn_generation,
+        submit_service_epoch,
         turn_done_signal,
         prompt,
         completed_submission,
@@ -108,6 +112,72 @@ pub(super) fn spawn_turn_settlement<F>(
         let outcome = turn.await;
         if let Some(signal) = turn_done_signal {
             signal.cancel();
+        }
+        let epoch_changed =
+            state.service_epoch.load(Ordering::Acquire) != submit_service_epoch;
+        if epoch_changed {
+            // A sign-out or account/service switch happened while this turn was
+            // in flight. Release local resource leases and suppress all late
+            // side effects (artifact capture, worker commits, announcements,
+            // title generation, drain kicks, and SessionResultSettled).
+            if let Some(lease) = workspace_lease.as_mut() {
+                lease.release();
+            }
+            if let Some(lease) = work_slot_lease.as_mut() {
+                lease.revoke_business_write();
+            }
+            let lease_sqlite_target = work_slot_lease
+                .as_ref()
+                .and_then(crate::handle::work::WorkSlotLease::sqlite_target);
+            drop(direct_business_write.take());
+            if session_role == SessionRole::Worker {
+                state.work_pool.teardown_worker_context(&state, &id, false);
+            }
+            if let Some((task_id, true)) = lease_sqlite_target {
+                let pool_for_settle = Arc::clone(&state.work_pool);
+                let _ = tokio::task::spawn_blocking(move || {
+                    pool_for_settle.reconcile_running_task_status(
+                        &task_id,
+                        flowy_agent_store::WorkQueueStatus::Cancelled,
+                    );
+                })
+                .await;
+            }
+            if let Some(lease) = work_slot_lease.as_mut() {
+                lease.release_slot_after_sqlite_settled();
+            }
+            let orphaned_claims =
+                crate::handle::take_session_claims(&state.active_claims, &id);
+            if !orphaned_claims.is_empty() {
+                let queue = AcceptanceQueue::new(state.root.clone());
+                for claim in orphaned_claims {
+                    claim.heartbeat_cancel.cancel();
+                    let _ = queue.cancel(&claim.receipt_id, now_ms());
+                    state.work_pool.settle_task_status(
+                        &claim.receipt_id,
+                        flowy_agent_store::WorkQueueStatus::Cancelled,
+                    );
+                    state.push_update(AgentUpdate::Receipt {
+                        id: claim.receipt_id,
+                        state: ReceiptState::Cancelled,
+                    });
+                }
+            }
+            {
+                let mut epochs = lock(&state.active_turn_service_epochs);
+                if epochs.get(&id) == Some(&submit_service_epoch) {
+                    epochs.remove(&id);
+                }
+            }
+            state.clear_deferred_terminal_status(&id);
+            if let Some(live) = lock(&state.live).get_mut(&id)
+                && live.status.is_busy()
+            {
+                live.status = TurnStatus::Stopped;
+                live.turn_started_at = None;
+            }
+            drop(deferred_guard);
+            return;
         }
         match &outcome {
             Ok(LoopOutcome::Completed) => {
@@ -717,8 +787,14 @@ pub(super) fn spawn_turn_settlement<F>(
             // `active_turn_ids` across the RunFence -> generate_title handoff.
             let title_claim = if matches!(outcome, Ok(LoopOutcome::Completed))
                 && let Some(signal) = title_signal.as_ref()
+                && let Some(harness) = weak_harness.upgrade()
             {
-                observer::try_claim_auto_title(&state, &id, signal)
+                observer::try_claim_auto_title_in_epoch(
+                    &harness,
+                    &id,
+                    signal,
+                    submit_service_epoch,
+                )
             } else {
                 None
             };
@@ -771,12 +847,16 @@ pub(super) fn spawn_turn_settlement<F>(
                     "sidecar LLM"
                 );
                 observer::generate_title(
-                    engine,
-                    state,
-                    config,
-                    signal,
-                    id,
-                    title_prompt,
+                    observer::AutoTitleRequest {
+                        weak_harness,
+                        engine,
+                        state,
+                        config,
+                        signal,
+                        id,
+                        prompt: title_prompt,
+                        expected_epoch: submit_service_epoch,
+                    },
                     claim,
                 )
                 .await;

@@ -49,6 +49,7 @@ pub(super) fn persist_index_with_status(
             active_dispatch_receipt_id: session
                 .active_dispatch_receipt_id
                 .clone(),
+            last_route_key: session.last_route_key.clone(),
         })
         .collect();
     sessions.sort_by_key(|row| std::cmp::Reverse(row.updated_at));
@@ -164,6 +165,7 @@ pub(in crate::handle) fn hydrate_engine(
                 role: session.role,
                 root_session_id: session.root_session_id.clone(),
                 access_mode: session.access_mode,
+                last_route_key: session.last_route_key.clone(),
                 ..SessionRecord::default()
             })
             .is_err()

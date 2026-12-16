@@ -1527,5 +1527,9 @@
   "creation.editor.keep": "Nechat moji",
   "creation.starter": "Chci začít nové dílo. Zeptej se, jestli je to román nebo scénář, pak na název a jednu větu záměru. Dílo založ a napiš začátek.",
   "a11y.creation_desk": "Rukopis",
-  "a11y.creation_pages": "Kapitoly"
+  "a11y.creation_pages": "Kapitoly",
+  "notice.knowledge_not_found": "Odkazovaná položka znalostí již neexistuje.",
+  "notice.route_confirmation_required": "Tato konverzace naposledy použila jiný účet nebo cestu služby. Před pokračováním ji potvrďte.",
+  "notice.route_identity_unverified": "Aktivní identita služby není dostupná nebo ověřená. Před odesláním se znovu přihlaste.",
+  "chat.route_confirm_action": "Pokračovat s tímto účtem"
 }

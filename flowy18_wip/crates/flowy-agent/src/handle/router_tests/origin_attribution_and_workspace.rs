@@ -1411,6 +1411,7 @@ fn pr4_r14_restored_project_unknown_bound_root_and_hydrate_engine_fail_closed()
             access_mode: WorkAccessMode::ReadWrite,
             card_receipts: BTreeMap::new(),
             active_dispatch_receipt_id: None,
+            last_route_key: None,
         }],
         ..crate::index::SessionIndex::default()
     }

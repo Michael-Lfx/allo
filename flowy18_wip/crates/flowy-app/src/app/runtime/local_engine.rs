@@ -77,6 +77,14 @@ impl LocalEngineRuntime {
         self.route.as_ref()
     }
 
+    #[cfg(test)]
+    pub(in crate::app) fn set_ready_route_for_test(
+        &mut self,
+        route: Option<LlmConfig>,
+    ) {
+        self.route = route;
+    }
+
     pub(in crate::app) const fn is_starting(&self) -> bool {
         self.process.is_some() && self.route.is_none()
     }

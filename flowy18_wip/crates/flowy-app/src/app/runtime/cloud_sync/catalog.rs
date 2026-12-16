@@ -2,9 +2,9 @@
 //! classification, and entitlement routing on [`CloudSyncRuntime`].
 
 use flowy_agent::{
-    AgentHandle, CLOUD_TIERS, CatalogModel, LlmConfig, Model, Plan,
-    TierResolution, is_locked, is_trusted_flowy_origin, resolve_tier,
-    supports_vision,
+    AgentHandle, CLOUD_TIERS, CatalogModel, CredentialRefVersion, LlmConfig,
+    Model, Plan, ServiceRouteDescriptor, TierResolution, is_locked,
+    is_trusted_flowy_origin, resolve_tier, supports_vision,
 };
 use flowy_auth::{AuthClient, AuthError};
 use flowy_studio::{BillingMode, TierView};
@@ -62,6 +62,68 @@ fn cloud_model_config(
         context_window: model.context_window,
         max_tokens: model.max_tokens,
         supports_vision: Some(supports_vision(tier, Some(model))),
+    }
+}
+
+/// Builds a non-secret canonical [`ServiceRouteDescriptor`] for a cloud / BYOK
+/// LLM configuration bound to `session` and `issuer_base_url`.
+#[must_use]
+pub(in crate::app) fn build_cloud_service_route(
+    session: &Session,
+    config: &LlmConfig,
+    issuer_base_url: &str,
+) -> ServiceRouteDescriptor {
+    let mode = detect_billing_mode_with_origin(
+        Some(session),
+        Some(config),
+        Some(issuer_base_url),
+    );
+    let verified_subject = session.user_id.map(|id| format!("uid:{id}"));
+    match mode {
+        BillingMode::FlowyCloudJwt => ServiceRouteDescriptor {
+            channel: "flowy_cloud".to_owned(),
+            issuer: issuer_base_url.to_owned(),
+            service: config.provider.clone(),
+            endpoint: config.base_url.clone(),
+            verified_subject,
+            billing_identity: "flowy_cloud_jwt".to_owned(),
+            credential_ref_version: None,
+        },
+        BillingMode::FlowyApiKey => ServiceRouteDescriptor {
+            channel: "flowy_cloud".to_owned(),
+            issuer: issuer_base_url.to_owned(),
+            service: config.provider.clone(),
+            endpoint: config.base_url.clone(),
+            verified_subject,
+            billing_identity: "flowy_api_key".to_owned(),
+            credential_ref_version: config
+                .api_key
+                .as_deref()
+                .and_then(CredentialRefVersion::from_secret),
+        },
+        BillingMode::CustomThirdPartyKey { provider } => {
+            ServiceRouteDescriptor {
+                channel: "byok".to_owned(),
+                issuer: issuer_base_url.to_owned(),
+                service: config.provider.clone(),
+                endpoint: config.base_url.clone(),
+                verified_subject,
+                billing_identity: format!("byok:{provider}"),
+                credential_ref_version: config
+                    .api_key
+                    .as_deref()
+                    .and_then(CredentialRefVersion::from_secret),
+            }
+        }
+        BillingMode::SignedOut => ServiceRouteDescriptor {
+            channel: "flowy_cloud".to_owned(),
+            issuer: issuer_base_url.to_owned(),
+            service: config.provider.clone(),
+            endpoint: config.base_url.clone(),
+            verified_subject: None,
+            billing_identity: "signed_out".to_owned(),
+            credential_ref_version: None,
+        },
     }
 }
 
@@ -311,7 +373,10 @@ impl CloudSyncRuntime {
                 return;
             }
             let config = cloud_model_config(tier, model, &session.access_token);
-            match input.agent.apply_config(config) {
+            let issuer_base = rt.auth_client().config().effective_base_url();
+            let route =
+                build_cloud_service_route(session, &config, &issuer_base);
+            match input.agent.apply_config_with_route(config, Some(route)) {
                 Ok(()) => {
                     rt.applied_tier = Some(tier);
                     let views = rt.tier_views(input.models, tier);
@@ -501,7 +566,91 @@ impl CloudSyncRuntime {
 
 #[cfg(test)]
 mod tests {
-    use super::cloud_model_config;
+    use super::{build_cloud_service_route, cloud_model_config};
+    use crate::session::Session;
+    use flowy_agent::RouteKeyError;
+
+    #[test]
+    fn build_cloud_service_route_is_non_secret_and_distinguishes_account_issuer_endpoint_and_key()
+     {
+        let model = flowy_agent::CatalogModel {
+            id: "selected-model".into(),
+            endpoint: "https://server.flowyaipc.com/claw/v1".into(),
+            ..Default::default()
+        };
+        let session_a = Session {
+            access_token: "sk-api-key-alpha".into(),
+            email: "a@example.com".into(),
+            display_name: "A".into(),
+            user_id: Some(101),
+        };
+        let session_b = Session {
+            user_id: Some(202),
+            ..session_a.clone()
+        };
+        let session_key2 = Session {
+            access_token: "sk-api-key-beta".into(),
+            ..session_a.clone()
+        };
+        let session_unverified = Session {
+            user_id: None,
+            ..session_a.clone()
+        };
+
+        let cfg_a = cloud_model_config(
+            flowy_agent::Model::Standard,
+            &model,
+            &session_a.access_token,
+        );
+        let cfg_key2 = cloud_model_config(
+            flowy_agent::Model::Standard,
+            &model,
+            &session_key2.access_token,
+        );
+
+        let key_a = build_cloud_service_route(
+            &session_a,
+            &cfg_a,
+            "https://server.flowyaipc.com",
+        )
+        .canonical_route_key()
+        .expect("route key A");
+        let key_b = build_cloud_service_route(
+            &session_b,
+            &cfg_a,
+            "https://server.flowyaipc.com",
+        )
+        .canonical_route_key()
+        .expect("route key B");
+        let key_issuer = build_cloud_service_route(
+            &session_a,
+            &cfg_a,
+            "https://staging.flowyaipc.com",
+        )
+        .canonical_route_key()
+        .expect("route key issuer");
+        let key_cred2 = build_cloud_service_route(
+            &session_key2,
+            &cfg_key2,
+            "https://server.flowyaipc.com",
+        )
+        .canonical_route_key()
+        .expect("route key cred2");
+
+        assert_ne!(key_a, key_b);
+        assert_ne!(key_a, key_issuer);
+        assert_ne!(key_a, key_cred2);
+        assert!(!key_a.contains("sk-api-key"));
+        assert_eq!(
+            build_cloud_service_route(
+                &session_unverified,
+                &cfg_a,
+                "https://server.flowyaipc.com",
+            )
+            .canonical_route_key(),
+            Err(RouteKeyError::UnverifiedSubject)
+        );
+    }
 
     #[test]
     fn selected_cloud_model_sets_fixed_provider_and_account_credential() {

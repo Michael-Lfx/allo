@@ -1527,5 +1527,9 @@
   "creation.editor.keep": "Keep mine",
   "creation.starter": "I want to start a new work. Ask whether it is a novel or a screenplay, then ask for the title and a one-line premise. Create the work and write the opening.",
   "a11y.creation_desk": "Manuscript",
-  "a11y.creation_pages": "Chapters"
+  "a11y.creation_pages": "Chapters",
+  "notice.knowledge_not_found": "Referenced knowledge entry no longer exists.",
+  "notice.route_confirmation_required": "This conversation last used a different account or service route. Confirm before continuing.",
+  "notice.route_identity_unverified": "Active service identity is unavailable or unverified. Sign in again before sending.",
+  "chat.route_confirm_action": "Continue on this account"
 }

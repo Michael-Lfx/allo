@@ -1527,5 +1527,9 @@
   "creation.editor.keep": "أبقِ نسختي",
   "creation.starter": "أريد بدء عمل جديد. اسأل أولًا إن كان رواية أو سيناريو، ثم العنوان وجملة للفكرة. أنشئ العمل واكتب البداية.",
   "a11y.creation_desk": "المخطوطة",
-  "a11y.creation_pages": "الفصول"
+  "a11y.creation_pages": "الفصول",
+  "notice.knowledge_not_found": "لم يعد عنصر المعرفة المشار إليه موجوداً.",
+  "notice.route_confirmation_required": "استخدمت هذه المحادثة حساباً أو مسار خدمة مختلفاً في المرة السابقة. يرجى التأكيد قبل المتابعة.",
+  "notice.route_identity_unverified": "هوية الخدمة النشطة غير متوفرة أو غير موثقة. يرجى تسجيل الدخول مجدداً قبل الإرسال.",
+  "chat.route_confirm_action": "المتابعة بهذا الحساب"
 }

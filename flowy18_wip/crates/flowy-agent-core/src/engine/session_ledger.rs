@@ -478,6 +478,40 @@ impl Engine {
         Ok(())
     }
 
+    /// Persist the canonical non-secret `last_route_key` for one session
+    /// without altering `updated_at`, rolling back in-memory state if disk
+    /// persistence fails.
+    pub fn set_session_last_route_key(
+        &self,
+        id: &str,
+        last_route_key: Option<String>,
+    ) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        let prev = {
+            let record = inner.index.get_mut(id).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("session {id} not found"),
+                )
+            })?;
+            if record.last_route_key == last_route_key {
+                return Ok(());
+            }
+            let prev = record.last_route_key.clone();
+            record.last_route_key = last_route_key;
+            prev
+        };
+        let saved = self.persist_session_locked(&inner, id);
+        if let Err(error) = saved {
+            if let Some(record) = inner.index.get_mut(id) {
+                record.last_route_key = prev;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(())
+    }
+
     /// Persist the user-pinned flag for one session without altering its
     /// activity timestamp (`updated_at`), rolling back in-memory state if disk
     /// persistence fails.
@@ -653,5 +687,48 @@ impl Engine {
         }
         drop(inner);
         Ok(removed)
+    }
+
+    /// Clears all durable pending Router follow-up queues and staged pending
+    /// card resolutions across sessions on a service/account switch boundary
+    /// so re-login or destination confirmation never auto-revives stale work.
+    pub fn clear_all_pending_service_switch_queues(
+        &self,
+    ) -> std::io::Result<usize> {
+        let mut inner = self.lock_inner();
+        let target_ids: Vec<String> = inner
+            .index
+            .sessions
+            .iter()
+            .filter(|rec| {
+                !rec.pending_router_followups.is_empty()
+                    || rec.pending_card_resolution.is_some()
+                    || !rec.pending_card_resolutions.is_empty()
+            })
+            .map(|rec| rec.id.clone())
+            .collect();
+        let mut cleared = 0usize;
+        for id in target_ids {
+            let Some(record) = inner.index.get_mut(&id) else {
+                continue;
+            };
+            let prev_followups =
+                std::mem::take(&mut record.pending_router_followups);
+            let prev_single = record.pending_card_resolution.take();
+            let prev_multi =
+                std::mem::take(&mut record.pending_card_resolutions);
+            if let Err(error) = self.persist_session_locked(&inner, &id) {
+                if let Some(record) = inner.index.get_mut(&id) {
+                    record.pending_router_followups = prev_followups;
+                    record.pending_card_resolution = prev_single;
+                    record.pending_card_resolutions = prev_multi;
+                }
+                drop(inner);
+                return Err(error);
+            }
+            cleared += 1;
+        }
+        drop(inner);
+        Ok(cleared)
     }
 }

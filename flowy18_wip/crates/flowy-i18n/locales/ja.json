@@ -1527,5 +1527,9 @@
   "creation.editor.keep": "自分の版を残す",
   "creation.starter": "新しい作品を始めたいです。小説か脚本か、題名、一行のあらすじを順に聞いてから、作品を作り、書き出しを書いてください。",
   "a11y.creation_desk": "原稿",
-  "a11y.creation_pages": "章"
+  "a11y.creation_pages": "章",
+  "notice.knowledge_not_found": "参照されたナレッジ項目はもう存在しません。",
+  "notice.route_confirmation_required": "この会話は前回別のアカウントまたはサービス経路を使用しました。続行する前に確認してください。",
+  "notice.route_identity_unverified": "現在のサービスIDが利用できないか未確認です。送信前に再度サインインしてください。",
+  "chat.route_confirm_action": "このアカウントで続行"
 }

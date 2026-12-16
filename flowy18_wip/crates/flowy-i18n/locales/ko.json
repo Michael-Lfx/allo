@@ -1527,5 +1527,9 @@
   "creation.editor.keep": "내 버전 유지",
   "creation.starter": "새 작품을 시작하고 싶습니다. 소설인지 극본인지, 제목, 한 줄 소개를 차례로 물은 다음 작품을 만들고 첫 부분을 써 주세요.",
   "a11y.creation_desk": "원고",
-  "a11y.creation_pages": "장"
+  "a11y.creation_pages": "장",
+  "notice.knowledge_not_found": "참조한 지식 항목이 더 이상 존재하지 않습니다.",
+  "notice.route_confirmation_required": "이 대화는 이전에 다른 계정 또는 서비스 경로를 사용했습니다. 계속하기 전에 확인하세요.",
+  "notice.route_identity_unverified": "현재 서비스 ID를 사용할 수 없거나 확인되지 않았습니다. 전송 전에 다시 로그인하세요.",
+  "chat.route_confirm_action": "이 계정으로 계속"
 }

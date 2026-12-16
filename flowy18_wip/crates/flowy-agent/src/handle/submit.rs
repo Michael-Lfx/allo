@@ -8,7 +8,10 @@ mod prompt_assembly;
 mod run_config;
 mod staging_lifecycle;
 mod terminal_gate;
+#[cfg(not(test))]
 mod turn_settlement;
+#[cfg(test)]
+pub(in crate::handle) mod turn_settlement;
 mod verify_and_disambiguation;
 
 use std::sync::Arc;
@@ -267,6 +270,13 @@ impl AgentRuntime {
         }) {
             return Err("notice.agent_busy");
         }
+        let submit_service_epoch = self.service_epoch();
+        if explicit_session_id.is_none()
+            && lock(&state.active).is_none()
+            && !self.can_send_new_session_route()
+        {
+            return Err("notice.route_identity_unverified");
+        }
         let id = match explicit_session_id {
             Some(target_id) => {
                 if !lock(&state.live).contains_key(target_id) {
@@ -285,6 +295,7 @@ impl AgentRuntime {
             state.report_storage_error();
         }
         let core_session = engine.session(&id).ok_or("notice.agent_failed")?;
+        let _ = self.ensure_session_route_allowed(&id)?;
         // Re-verify queued follow-up liveness inside `dispatch` so a concurrent
         // `cancel_router_followup` between peek and submit never dispatches a
         // cancelled or pulled-back prompt.
@@ -566,6 +577,12 @@ impl AgentRuntime {
             .filter(|_| core_session.role == SessionRole::Worker)
             .map(|wc| wc.revision)
             .or(worker_fallback_revision);
+        if self.service_epoch() != submit_service_epoch {
+            return Err("notice.agent_busy");
+        }
+        let resolved_route_key = self.ensure_session_route_allowed(&id)?;
+        lock(&state.active_turn_service_epochs)
+            .insert(id.clone(), submit_service_epoch);
         let stream = config
             .api_key
             .is_none()
@@ -579,6 +596,11 @@ impl AgentRuntime {
                 submission,
             )
             .map_err(|error| {
+                let mut epochs = lock(&state.active_turn_service_epochs);
+                if epochs.get(&id) == Some(&submit_service_epoch) {
+                    epochs.remove(&id);
+                }
+                drop(epochs);
                 if let Some(sub_key) = recorded_router_context_key.as_deref() {
                     state.record_router_turn_submission(
                         &id,
@@ -599,6 +621,22 @@ impl AgentRuntime {
                     _ => "notice.agent_failed",
                 }
             })?;
+        if let Some(ref route_key) = resolved_route_key
+            && let Err(error) =
+                self.persist_session_route_key(&engine, &id, route_key)
+        {
+            drop(turn);
+            let _ = engine.request_cancel(&id);
+            let mut epochs = lock(&state.active_turn_service_epochs);
+            if epochs.get(&id) == Some(&submit_service_epoch) {
+                epochs.remove(&id);
+            }
+            drop(epochs);
+            if let Some(claim) = pending_claim {
+                claim.heartbeat_cancel.cancel();
+            }
+            return Err(error);
+        }
         if let Some(promo) = prepared_attachments {
             promo.commit();
         }
@@ -772,6 +810,7 @@ impl AgentRuntime {
                 config,
                 id,
                 turn_generation,
+                submit_service_epoch,
                 turn_done_signal,
                 prompt,
                 completed_submission,

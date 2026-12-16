@@ -313,6 +313,13 @@ impl AgentHandle {
                     status = TurnStatus::Stopped;
                     finish_interrupted_lines(&mut lines);
                 }
+                let last_route_key = record.last_route_key.or_else(|| {
+                    engine
+                        .with_session(&record.id, |rec| {
+                            rec.last_route_key.clone()
+                        })
+                        .flatten()
+                });
                 live.insert(
                     record.id,
                     LiveSessionState {
@@ -340,6 +347,8 @@ impl AgentHandle {
                         card_receipts: record.card_receipts,
                         active_dispatch_receipt_id: record
                             .active_dispatch_receipt_id,
+                        last_route_key,
+                        created_in_service_epoch: None,
                     },
                 );
             }

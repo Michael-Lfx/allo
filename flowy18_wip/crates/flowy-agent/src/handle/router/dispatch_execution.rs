@@ -92,6 +92,7 @@ impl AgentRuntime {
             if parent.role != SessionRole::Router {
                 return Err("ROUTER_NOT_FOUND");
             }
+            self.ensure_session_route_allowed(router_id)?;
             if self
                 .state
                 .artifact_store
@@ -355,6 +356,7 @@ impl AgentRuntime {
                             access_mode: mode,
                             xlsx_preflight: intent
                                 == DispatchIntent::ProjectXlsxPreflight,
+                            last_route_key: parent.last_route_key.clone(),
                             ..Default::default()
                         })
                         .is_err()
@@ -391,6 +393,10 @@ impl AgentRuntime {
                             active_turn_prev_status: None,
                             card_receipts: BTreeMap::new(),
                             active_dispatch_receipt_id: None,
+                            last_route_key: parent.last_route_key.clone(),
+                            created_in_service_epoch: Some(
+                                self.service_epoch(),
+                            ),
                         },
                     );
                     let _ = engine.set_session_title(

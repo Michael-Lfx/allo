@@ -206,11 +206,12 @@ impl AgentRuntime {
                     let needs_verification = receipt.strict_target
                         && verification_blocked.contains(sid);
                     !(needs_verification
+                        || !self.is_session_route_allowed(sid)
                         || self.is_session_busy_or_active(sid)
                         || self.is_blocking_waiting_for_user(sid)
                         || self.is_receipt_workspace_locked(&receipt))
                 }
-                None => true,
+                None => self.can_send_new_session_route(),
             };
             let ready = ready
                 && engine.as_ref().is_none_or(|eng| {
@@ -313,9 +314,11 @@ impl AgentRuntime {
                 if self.is_session_busy_or_active(target)
                     || self.is_blocking_waiting_for_user(target)
                     || self.is_receipt_workspace_locked(&claimed)
+                    || !self.is_session_route_allowed(target)
                 {
-                    // Lost the race after selection: wait with 0 ms backoff,
-                    // do not fork or write an unnecessary bind.
+                    // Lost the race after selection (or route became gated):
+                    // wait with 0 ms backoff without burning attempts or writing
+                    // an unnecessary bind.
                     if queue
                         .release(&claimed.id, &attempt_id, now_ms(), 0)
                         .unwrap_or(false)
@@ -356,6 +359,22 @@ impl AgentRuntime {
                         state.push_update(AgentUpdate::Receipt {
                             id: claimed.id,
                             state: ReceiptState::Cancelled,
+                        });
+                    }
+                    return Ok(None);
+                }
+                if !self.can_send_new_session_route() {
+                    if queue
+                        .release(&claimed.id, &attempt_id, now_ms(), 0)
+                        .unwrap_or(false)
+                    {
+                        state.work_pool.settle_task_status(
+                            &claimed.id,
+                            flowy_agent_store::WorkQueueStatus::Queued,
+                        );
+                        state.push_update(AgentUpdate::Receipt {
+                            id: claimed.id,
+                            state: ReceiptState::Queued,
                         });
                     }
                     return Ok(None);
@@ -493,7 +512,11 @@ impl AgentRuntime {
             if error == RECEIPT_SUPERSEDED_ERR {
                 return Ok(None);
             }
-            if error == "notice.agent_busy" || error == "notice.card_pending" {
+            if error == "notice.agent_busy"
+                || error == "notice.card_pending"
+                || error == "notice.route_confirmation_required"
+                || error == "notice.route_identity_unverified"
+            {
                 if queue
                     .release(&claimed.id, &attempt_id, now_ms(), 0)
                     .unwrap_or(false)

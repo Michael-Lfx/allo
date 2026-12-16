@@ -167,6 +167,29 @@ impl AutomationRuntime {
         }
     }
 
+    /// Cancels in-flight runs and durably pauses all enabled automations on
+    /// sign-out or account/service switch so re-signing in (including
+    /// `A -> B -> A`) NEVER auto-revives prior automations.
+    pub(in crate::app) fn pause_all_for_service_switch(&self) {
+        let Some(service) = &self.service else {
+            return;
+        };
+        service.set_signed_in(false);
+        if let Ok(items) = service.list() {
+            for item in items {
+                if item.enabled
+                    && let Err(error) = service.pause(item.id)
+                {
+                    tracing::warn!(
+                        %error,
+                        automation = %item.id,
+                        "could not pause automation on service switch"
+                    );
+                }
+            }
+        }
+    }
+
     /// Stops scheduled runs, cancels in-flight runs, and drops the worker and
     /// refresh task before agent shutdown flushes session state.
     pub(in crate::app) fn stop(&mut self) {

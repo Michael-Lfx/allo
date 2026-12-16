@@ -1219,6 +1219,8 @@ fn restore_existing_history_replaces_and_clears_active_dispatch_receipt_id() {
             active_turn_prev_status: None,
             card_receipts: BTreeMap::new(),
             active_dispatch_receipt_id: receipt.map(str::to_owned),
+            last_route_key: None,
+            created_in_service_epoch: None,
         };
 
     // Case A: trailing un-claimed `submission-` turn must clear stale `active_dispatch_receipt_id`.

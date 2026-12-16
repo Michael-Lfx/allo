@@ -162,6 +162,9 @@ impl FlowyApp {
             cx.new(|_| flowy_studio::AutomationManagerView::new(i18n))
         };
         let agent = studio.read(cx).agent.clone();
+        // Cold boot MUST start fail-closed (`DestinationUnverified`) until the
+        // host applies a verified cloud or local engine service route.
+        let _ = agent.set_service_route(None);
         let initial_installed_skills = studio.read(cx).skill_catalog();
         let skills_entity = {
             let root = store_root.clone();
@@ -468,6 +471,7 @@ impl FlowyApp {
             i18n,
             cloud_sync,
             local_engine,
+            service_epoch: 1,
             workspace_picker_generation: 0,
             opus_watch: 0,
             opus_prompt: None,
