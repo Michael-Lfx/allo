@@ -220,6 +220,7 @@ impl AgentHandle {
                 &self.inner.state,
                 std::iter::once(session_id),
             );
+            lock(&self.inner.state.window_cache).remove(session_id);
             lock(&self.inner.state.router_inboxes).remove(session_id);
             lock(&self.inner.state.latest_verify_refs).remove(session_id);
             self.inner.state.clear_live_telemetry(session_id);
@@ -277,6 +278,13 @@ impl AgentHandle {
                 drop(live);
             }
             lock(&self.inner.state.router_inboxes).remove(session_id);
+            {
+                let mut cache = lock(&self.inner.state.window_cache);
+                cache.remove(session_id);
+                for cid in &child_ids {
+                    cache.remove(cid);
+                }
+            }
             {
                 let mut refs = lock(&self.inner.state.latest_verify_refs);
                 refs.remove(session_id);

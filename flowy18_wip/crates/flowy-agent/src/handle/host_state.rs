@@ -212,6 +212,10 @@ pub(super) struct DeferredTerminalSlot {
 pub(super) struct HostState {
     pub(super) root: PathBuf,
     pub(super) live: Mutex<HashMap<String, LiveSessionState>>,
+    /// Bounded incremental turn-boundary & origin-turn index cache for windowed
+    /// chat history reads. Strict leaf lock (entries are moved out in O(1) and
+    /// returned afterward; never held alongside `live` or `engine`).
+    pub(super) window_cache: Mutex<super::history_window::HistoryWindowCache>,
     /// File-tool arguments held between `tool_start` and `tool_end`, keyed by
     /// session and call id, so the change card never re-reads the file.
     pub(super) tool_args: Mutex<HashMap<String, serde_json::Value>>,
@@ -425,6 +429,9 @@ impl HostState {
         Self {
             root: root.clone(),
             live: Mutex::new(HashMap::new()),
+            window_cache: Mutex::new(
+                super::history_window::HistoryWindowCache::new(),
+            ),
             tool_args: Mutex::new(HashMap::new()),
             tool_started_at: Mutex::new(HashMap::new()),
             live_telemetry: Mutex::new(HashMap::new()),
