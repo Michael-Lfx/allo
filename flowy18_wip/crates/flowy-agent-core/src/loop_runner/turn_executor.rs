@@ -17,7 +17,7 @@ use rpi_agent::{
 };
 use rpi_ai::types::{AssistantMessageEvent, UserContent, UserMessage};
 
-use super::context_compaction::prepare_outbound_inputs;
+use super::context_compaction::{MessageProvenance, prepare_outbound_inputs};
 use super::cycle_guard::{CycleGuard, CycleTrip};
 use super::loop_hooks::{
     StopHookInputs, TOOL_TURN_FINAL_TEXT, TOOL_TURN_STEERING_AT,
@@ -32,7 +32,7 @@ use super::retry_boundary::RetryBoundaryController;
 use super::retry_stream_guard::wrap_stream_with_retry_boundary;
 use super::same_error_breaker::{SameErrorTrip, normalize_signature};
 use super::segmented_compaction::{
-    CompactionPolicy, compact_segmented_history,
+    BudgetedCompactionInput, prepare_budgeted_turn_messages,
 };
 use super::turn_outcome::{
     collect_written_files, failure_detail, has_assistant_or_tool_output,
@@ -200,8 +200,17 @@ async fn run_turn_attempt(
         let history = request.history.clone();
         let prompt = request.prompt.clone();
         let prompt_images = request.prompt_images.clone();
+        let session_role = request.session_role;
+        let prompt_source = request.prompt_source.clone();
         tokio::task::spawn_blocking(move || {
-            prepare_outbound_inputs(&history, &prompt, &prompt_images, true)
+            prepare_outbound_inputs(
+                &history,
+                &prompt,
+                &prompt_images,
+                true,
+                session_role,
+                prompt_source.as_ref(),
+            )
         })
         .await
         .map_err(|err| format!("multimodal preparation task failed: {err}"))
@@ -212,6 +221,8 @@ async fn run_turn_attempt(
             &request.prompt,
             &request.prompt_images,
             supports_vision,
+            request.session_role,
+            request.prompt_source.as_ref(),
         )
     };
     let outbound = match outbound_result {
@@ -255,42 +266,79 @@ async fn run_turn_attempt(
         final_at,
         max_turns,
     ));
+    let initial_history_len = outbound.history.len();
+    let mut initial_provenance =
+        Vec::with_capacity(outbound.history_provenance.len() + 1);
+    initial_provenance.extend(outbound.history_provenance);
+    initial_provenance.push(outbound.prompt_provenance);
+    let initial_provenance: Arc<Vec<MessageProvenance>> =
+        Arc::new(initial_provenance);
+    let budget_rejection_slot: Arc<Mutex<Option<String>>> =
+        Arc::new(Mutex::new(None));
+
     let context = AgentContext {
-        system_prompt: outbound_system,
+        system_prompt: outbound_system.clone(),
         messages: outbound.history,
         tools: initial_tools,
     };
     let mut attempt_route = request.route.clone();
     attempt_route.supports_vision = supports_vision;
     let pi_model = attempt_route.rpi_model();
-    let compaction_policy =
-        CompactionPolicy::for_context_window(attempt_route.context_window);
+    let context_window = attempt_route.context_window;
+    let max_output_tokens = attempt_route.max_tokens;
     let fence_for_transform = Arc::clone(&cache_fence);
     let tools_for_transform = Arc::clone(&active_tools_snapshot);
+    let system_for_transform: Arc<str> = Arc::from(outbound_system);
+    let read_only_for_transform = Arc::new(request.read_only_tools.clone());
+    let rejection_for_transform = Arc::clone(&budget_rejection_slot);
     let transform_context: rpi_agent::hooks::TransformContext =
         Arc::new(move |messages, _signal| {
             let fence = Arc::clone(&fence_for_transform);
             let tools = Arc::clone(&tools_for_transform);
+            let provenance = Arc::clone(&initial_provenance);
+            let system = Arc::clone(&system_for_transform);
+            let read_only = Arc::clone(&read_only_for_transform);
+            let rejection = Arc::clone(&rejection_for_transform);
             let tail = dynamic_context_tail.clone();
             Box::pin(async move {
-                let mut compacted =
-                    compact_segmented_history(messages, compaction_policy);
-                let stable_count = compacted.len();
+                *rejection
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                 let current_tools = tools
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone();
-                let layout = fence
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .plan_turn(stable_count, tail, &current_tools);
-                if let Some(block) = layout.trailing_dynamic_block {
-                    compacted.push(AgentMessage::User(UserMessage::new(
-                        UserContent::Text(block),
-                        0,
-                    )));
+                match prepare_budgeted_turn_messages(BudgetedCompactionInput {
+                    messages,
+                    initial_provenance: &provenance,
+                    active_turn_start: initial_history_len,
+                    read_only_tools: &read_only,
+                    system_prompt: &system,
+                    tools: &current_tools,
+                    dynamic_context_tail: tail.as_deref(),
+                    context_window,
+                    max_tokens: max_output_tokens,
+                }) {
+                    Ok(mut compacted) => {
+                        let stable_count = compacted.len();
+                        let layout = fence
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .plan_turn(stable_count, tail, &current_tools);
+                        if let Some(block) = layout.trailing_dynamic_block {
+                            compacted.push(AgentMessage::User(
+                                UserMessage::new(UserContent::Text(block), 0),
+                            ));
+                        }
+                        compacted
+                    }
+                    Err(err) => {
+                        *rejection.lock().unwrap_or_else(
+                            std::sync::PoisonError::into_inner,
+                        ) = Some(err.to_string());
+                        Vec::new()
+                    }
                 }
-                compacted
             })
         });
 
@@ -405,8 +453,12 @@ async fn run_turn_attempt(
         .retry_boundary
         .clone()
         .unwrap_or_else(RetryBoundaryController::zero_auto_retry);
-    let guarded_stream = wrap_stream_with_retry_boundary(
+    let budget_guarded_stream = wrap_stream_with_budget_guard(
         crate::transport::guard_truncated_tool_calls(stream_fn),
+        budget_rejection_slot,
+    );
+    let guarded_stream = wrap_stream_with_retry_boundary(
+        budget_guarded_stream,
         retry_controller,
         request.signal.clone(),
         Arc::clone(&needs_verification_slot),
@@ -552,4 +604,38 @@ async fn run_turn_attempt(
         attempted_live_images,
         emitted_output: has_emitted_output,
     }
+}
+
+fn wrap_stream_with_budget_guard(
+    inner: StreamFn,
+    budget_rejection_slot: Arc<Mutex<Option<String>>>,
+) -> StreamFn {
+    rpi_agent::stream_fn(move |requested, context, options| {
+        let rejection = budget_rejection_slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(reason) = rejection {
+            let mut err = rpi_ai::types::AssistantMessage::empty(
+                requested.api.clone(),
+                requested.provider.clone(),
+                requested.id.clone(),
+                0,
+            );
+            err.stop_reason = rpi_ai::types::StopReason::Error;
+            err.error_message = Some(reason);
+            let (mut producer, consumer) =
+                rpi_ai::event_stream::create_assistant_message_event_stream();
+            tokio::spawn(async move {
+                let _ = producer
+                    .push(AssistantMessageEvent::Error {
+                        reason: rpi_ai::types::ErrorReason::Error,
+                        error: err,
+                    })
+                    .await;
+            });
+            return consumer;
+        }
+        inner(requested, context, options)
+    })
 }

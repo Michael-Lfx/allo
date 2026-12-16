@@ -134,12 +134,25 @@ pub fn host_messages_to_rpi_messages(
 pub(super) fn repair_tool_call_history(
     history: Vec<AgentMessage>,
 ) -> Vec<AgentMessage> {
+    let tagged: Vec<(AgentMessage, ())> =
+        history.into_iter().map(|msg| (msg, ())).collect();
+    repair_tool_call_history_with_provenance(tagged, ())
+        .into_iter()
+        .map(|(msg, ())| msg)
+        .collect()
+}
+
+/// Repair tool-call pairing while preserving per-message host provenance tags.
+pub(super) fn repair_tool_call_history_with_provenance<T: Clone>(
+    history: Vec<(AgentMessage, T)>,
+    synthetic_tag: T,
+) -> Vec<(AgentMessage, T)> {
     let mut input = history.into_iter().peekable();
-    let mut repaired: Vec<AgentMessage> = Vec::new();
-    while let Some(message) = input.next() {
+    let mut repaired: Vec<(AgentMessage, T)> = Vec::new();
+    while let Some((message, tag)) = input.next() {
         let AgentMessage::Assistant(assistant) = &message else {
             if !matches!(message, AgentMessage::ToolResult(_)) {
-                repaired.push(message);
+                repaired.push((message, tag));
             }
             continue;
         };
@@ -154,12 +167,12 @@ pub(super) fn repair_tool_call_history(
                 _ => None,
             })
             .collect();
-        repaired.push(message);
+        repaired.push((message, tag));
         let mut interleaved = Vec::new();
-        while input.peek().is_some_and(|message| {
+        while input.peek().is_some_and(|(message, _)| {
             !matches!(message, AgentMessage::Assistant(_))
         }) {
-            let Some(message) = input.next() else {
+            let Some((message, next_tag)) = input.next() else {
                 break;
             };
             if let AgentMessage::ToolResult(result) = &message {
@@ -167,15 +180,15 @@ pub(super) fn repair_tool_call_history(
                     id == &result.tool_call_id && name == &result.tool_name
                 }) {
                     pending.remove(index);
-                    repaired.push(message);
+                    repaired.push((message, next_tag));
                 }
             } else {
-                interleaved.push(message);
+                interleaved.push((message, next_tag));
             }
         }
         for (tool_call_id, tool_name) in pending {
-            repaired.push(AgentMessage::ToolResult(Box::new(
-                ToolResultMessage {
+            repaired.push((
+                AgentMessage::ToolResult(Box::new(ToolResultMessage {
                     role: ToolResultRole,
                     tool_call_id,
                     tool_name,
@@ -185,8 +198,9 @@ pub(super) fn repair_tool_call_history(
                     added_tool_names: Vec::new(),
                     is_error: true,
                     timestamp,
-                },
-            )));
+                })),
+                synthetic_tag.clone(),
+            ));
         }
         repaired.extend(interleaved);
     }

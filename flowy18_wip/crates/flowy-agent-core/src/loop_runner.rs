@@ -14,12 +14,15 @@ use rpi_ai::model::{
 use rpi_ai::types::{Api, ThinkingLevel};
 
 use crate::multimodal::VisionDowngradeReason;
-use crate::session::PendingCard;
+use crate::session::{PendingCard, SessionRole};
 use crate::tools::ActivatedToolSet;
-use crate::types::{CancelToken, ContentBlock, Message};
+use crate::types::{CancelToken, ContentBlock, Message, MessageSource};
 
+mod checkpoint_evidence;
+mod compaction_budget;
 mod context_compaction;
 pub mod cycle_guard;
+mod directive_classifier;
 mod loop_hooks;
 pub(crate) mod message_codec;
 pub mod prompt_cache_fence;
@@ -142,9 +145,11 @@ pub type VisionDowngradeHook = Arc<dyn Fn(VisionDowngradeReason) + Send + Sync>;
 #[derive(Default)]
 pub struct TurnRequest {
     pub session_id: Option<String>,
+    pub session_role: SessionRole,
     pub system: String,
     pub history: Vec<Message>,
     pub prompt: String,
+    pub prompt_source: Option<MessageSource>,
     pub prompt_images: Vec<ContentBlock>,
     pub route: ModelRoute,
     pub tools: Vec<Arc<dyn AgentTool>>,
@@ -231,7 +236,7 @@ pub enum LoopOutcome {
 #[cfg(test)]
 use crate::retry_policy::is_transient_tool_error;
 #[cfg(test)]
-use context_compaction::{MAX_TOOL_RESULT_CHARS, prepare_outbound_inputs};
+use context_compaction::{MAX_TOOL_RESULT_CHARS, MessageProvenance};
 #[cfg(test)]
 use loop_hooks::{
     TOOL_TURN_FINAL_TEXT, TOOL_TURN_STEERING_AT, TOOL_TURN_STEERING_TEXT,
@@ -244,7 +249,7 @@ use same_error_breaker::{
     should_trip_same_error_breaker_with_readonly,
 };
 #[cfg(test)]
-use segmented_compaction::{CompactionPolicy, compact_segmented_history};
+use segmented_compaction::CompactionPolicy;
 #[cfg(test)]
 use sidecar_completion::{
     complete_structured_with_streams_and_telemetry,
@@ -252,6 +257,45 @@ use sidecar_completion::{
 };
 #[cfg(test)]
 use turn_outcome::failure_detail;
+
+#[cfg(test)]
+fn prepare_outbound_inputs(
+    history_messages: &[Message],
+    prompt: &str,
+    prompt_images: &[ContentBlock],
+    supports_vision: bool,
+) -> Result<context_compaction::PreparedOutboundInputs, String> {
+    context_compaction::prepare_outbound_inputs(
+        history_messages,
+        prompt,
+        prompt_images,
+        supports_vision,
+        SessionRole::Standard,
+        Some(&MessageSource::User),
+    )
+}
+
+#[cfg(test)]
+fn compact_segmented_history(
+    messages: Vec<rpi_agent::AgentMessage>,
+    policy: CompactionPolicy,
+) -> Vec<rpi_agent::AgentMessage> {
+    let provenances: Vec<MessageProvenance> = messages
+        .iter()
+        .map(|msg| match msg {
+            rpi_agent::AgentMessage::User(_) => {
+                MessageProvenance::HumanSubmission
+            }
+            _ => MessageProvenance::ModelOrTool,
+        })
+        .collect();
+    segmented_compaction::compact_segmented_history_with_provenance(
+        messages,
+        &provenances,
+        &HashSet::new(),
+        policy,
+    )
+}
 
 #[cfg(test)]
 fn should_trip_same_error_breaker(

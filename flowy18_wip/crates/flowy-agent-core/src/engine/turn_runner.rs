@@ -38,6 +38,8 @@ pub(super) struct PreparedTurn {
     pub(super) ticket: RunTicket,
     history: Vec<Message>,
     prompt_images: Vec<ContentBlock>,
+    prompt_source: Option<MessageSource>,
+    session_role: SessionRole,
     config: EngineConfig,
     submission_id: Option<String>,
     turn_id: String,
@@ -387,6 +389,7 @@ impl Engine {
             };
             let history = record.messages.clone();
             let origin = record.origin.clone();
+            let session_role = record.role;
             let submission_id =
                 submission.map(|id| format!("submission-{id:032x}"));
             let turn_id = prompt
@@ -555,10 +558,20 @@ impl Engine {
                 drop(inner);
                 return Err(RunError::Storage(error));
             }
+            let is_derived_resume = prompt.display.as_deref() == Some("")
+                || prompt
+                    .attribution
+                    .as_ref()
+                    .and_then(|attr| attr.dispatch_identity.as_deref())
+                    .is_some_and(|id| id.starts_with("resume:"));
+            let prompt_source =
+                (!is_derived_resume).then(|| prompt.source.clone());
             let prepared = PreparedTurn {
                 ticket,
                 history,
                 prompt_images,
+                prompt_source,
+                session_role,
                 config,
                 submission_id,
                 turn_id,
@@ -586,6 +599,8 @@ impl Engine {
             ticket,
             history,
             prompt_images,
+            prompt_source,
+            session_role,
             mut config,
             submission_id,
             turn_id,
@@ -665,9 +680,11 @@ impl Engine {
             });
         let request = TurnRequest {
             session_id: Some(session_id.to_owned()),
+            session_role,
             system: config.system,
             history,
             prompt: prompt.to_owned(),
+            prompt_source,
             prompt_images,
             route: config.route,
             tools: prepared_tools.eager_tools,

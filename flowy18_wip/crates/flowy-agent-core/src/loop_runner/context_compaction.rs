@@ -8,13 +8,15 @@ use rpi_agent::AgentMessage;
 use rpi_ai::types::{Content, UserContent, UserMessage};
 
 use super::message_codec::{
-    log_preview, now_ms, repair_tool_call_history, to_agent_message,
+    log_preview, now_ms, repair_tool_call_history_with_provenance,
+    to_agent_message,
 };
 use super::prompt_cache_fence::stable_truncate_chars;
 use crate::multimodal::{
     MultimodalWindowBudget, apply_multimodal_window,
     build_user_content_with_images,
 };
+use crate::session::SessionRole;
 use crate::types::{
     AutomationRunOutcome, ContentBlock, Message, MessageSource, Role,
 };
@@ -28,10 +30,141 @@ pub(super) const MAX_TOOL_RESULT_CHARS: usize = 32_000;
 const MAX_FULL_AUTOMATION_RESULTS_IN_CONTEXT: usize = 3;
 const COMPACT_AUTOMATION_SUMMARY_CHARS: usize = 240;
 
+/// Host-classified provenance captured BEFORE outbound codec conversion flattens
+/// non-human turns (automation, card resumes, system events, Worker instructions)
+/// into provider-facing `AgentMessage::User` messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MessageProvenance {
+    /// Verified direct human submission on a Standard/Router session.
+    HumanSubmission,
+    /// Scheduled automation result (typed or legacy system event).
+    Automation,
+    /// Internal card/disambiguation/approval resume prompt.
+    CardResume,
+    /// Internal host system event (e.g., `work_event_batch`).
+    SystemEvent,
+    /// Router-derived or restarted Worker instruction.
+    WorkerInstruction,
+    /// Model assistant message or tool result.
+    ModelOrTool,
+    /// Runtime-injected or unproven provenance (never promoted as human input).
+    Unknown,
+}
+
+impl MessageProvenance {
+    #[must_use]
+    pub(super) const fn is_genuine_human(self) -> bool {
+        matches!(self, Self::HumanSubmission)
+    }
+}
+
 pub(super) struct PreparedOutboundInputs {
     pub(super) prompts: Vec<AgentMessage>,
+    pub(super) prompt_provenance: MessageProvenance,
     pub(super) history: Vec<AgentMessage>,
+    pub(super) history_provenance: Vec<MessageProvenance>,
     pub(super) live_image_count: usize,
+}
+
+fn is_internal_control_or_resume_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    const INTERNAL_PREFIXES: &[&str] = &[
+        "[WorkEventBatch]",
+        "[CardChoiceConfirmed]",
+        "[ToolApproved]",
+        "[ToolDenied]",
+        "[UserApproved]",
+        "[UserDenied]",
+        "[ScopeApproved]",
+        "[ScopeApprovalInvalidated]",
+        "[ApprovalInvalidated]",
+        "[GoalContinuation]",
+        "[Scheduled automation result]",
+        "[Scheduled automation result (summary)]",
+        "[已确认修改目标：",
+    ];
+    INTERNAL_PREFIXES
+        .iter()
+        .any(|prefix| trimmed.starts_with(prefix))
+        || text.contains("\n\n[已确认修改目标：")
+}
+
+/// Classifies a persisted host [`Message`] BEFORE codec conversion loses
+/// `MessageSource`, `dispatch_receipt_id`, `display_text`, and `SessionRole`.
+#[must_use]
+pub(super) fn classify_host_message(
+    message: &Message,
+    session_role: SessionRole,
+) -> MessageProvenance {
+    if message.role == Role::Assistant
+        || matches!(
+            message.source,
+            MessageSource::Model { .. } | MessageSource::Tool { .. }
+        )
+    {
+        return MessageProvenance::ModelOrTool;
+    }
+    match &message.source {
+        MessageSource::AutomationResult(_) => MessageProvenance::Automation,
+        MessageSource::SystemEvent { event_kind }
+            if event_kind == "automation_result" =>
+        {
+            MessageProvenance::Automation
+        }
+        MessageSource::SystemEvent { .. } | MessageSource::Reminder { .. } => {
+            MessageProvenance::SystemEvent
+        }
+        MessageSource::CardResume => MessageProvenance::CardResume,
+        MessageSource::User if message.role == Role::User => {
+            if session_role == SessionRole::Worker {
+                return MessageProvenance::WorkerInstruction;
+            }
+            if message.display_text.as_deref() == Some("") {
+                return MessageProvenance::CardResume;
+            }
+            let text = message.text();
+            if is_internal_control_or_resume_text(&text) {
+                return MessageProvenance::CardResume;
+            }
+            MessageProvenance::HumanSubmission
+        }
+        _ => MessageProvenance::Unknown,
+    }
+}
+
+/// Classifies the active turn's prompt BEFORE wrapping into `AgentMessage::User`.
+#[must_use]
+pub(super) fn classify_prompt_provenance(
+    prompt: &str,
+    prompt_source: Option<&MessageSource>,
+    session_role: SessionRole,
+) -> MessageProvenance {
+    if session_role == SessionRole::Worker {
+        return MessageProvenance::WorkerInstruction;
+    }
+    match prompt_source {
+        Some(MessageSource::AutomationResult(_)) => {
+            MessageProvenance::Automation
+        }
+        Some(MessageSource::SystemEvent { event_kind })
+            if event_kind == "automation_result" =>
+        {
+            MessageProvenance::Automation
+        }
+        Some(
+            MessageSource::SystemEvent { .. } | MessageSource::Reminder { .. },
+        ) => MessageProvenance::SystemEvent,
+        Some(MessageSource::CardResume) => MessageProvenance::CardResume,
+        Some(MessageSource::User) => {
+            if is_internal_control_or_resume_text(prompt) {
+                MessageProvenance::CardResume
+            } else {
+                MessageProvenance::HumanSubmission
+            }
+        }
+        Some(MessageSource::Model { .. } | MessageSource::Tool { .. })
+        | None => MessageProvenance::Unknown,
+    }
 }
 
 fn image_refs(blocks: &[ContentBlock]) -> Vec<&ContentBlock> {
@@ -114,6 +247,8 @@ pub(super) fn prepare_outbound_inputs(
     prompt: &str,
     prompt_images: &[ContentBlock],
     supports_vision: bool,
+    session_role: SessionRole,
+    prompt_source: Option<&MessageSource>,
 ) -> Result<PreparedOutboundInputs, String> {
     let budget = MultimodalWindowBudget::default();
     let (mut rem_turns, mut rem_total, mut live_total) =
@@ -168,25 +303,48 @@ pub(super) fn prepare_outbound_inputs(
         }
     }
 
-    let mut history = Vec::with_capacity(history_messages.len());
+    let mut tagged_history = Vec::with_capacity(history_messages.len());
     for (idx, msg) in history_messages.iter().enumerate() {
+        let provenance = classify_host_message(msg, session_role);
         if compact_auto[idx] {
-            history.push(AgentMessage::User(UserMessage::new(
-                UserContent::Text(compact_automation_result_text(msg)),
-                now_ms(),
-            )));
+            tagged_history.push((
+                AgentMessage::User(UserMessage::new(
+                    UserContent::Text(compact_automation_result_text(msg)),
+                    now_ms(),
+                )),
+                provenance,
+            ));
         } else if let Some(uc) = hist_user[idx].take() {
-            history.push(AgentMessage::User(UserMessage::new(uc, now_ms())));
+            tagged_history.push((
+                AgentMessage::User(UserMessage::new(uc, now_ms())),
+                provenance,
+            ));
         } else if let Some(conv) = to_agent_message(msg)? {
-            history.push(conv);
+            tagged_history.push((conv, provenance));
         }
+    }
+    let repaired = repair_tool_call_history_with_provenance(
+        tagged_history,
+        MessageProvenance::ModelOrTool,
+    );
+    let mut history = Vec::with_capacity(repaired.len());
+    let mut history_provenance = Vec::with_capacity(repaired.len());
+    for (msg, prov) in repaired {
+        history.push(msg);
+        history_provenance.push(prov);
     }
     Ok(PreparedOutboundInputs {
         prompts: vec![AgentMessage::User(UserMessage::new(
             prompt_content,
             now_ms(),
         ))],
-        history: repair_tool_call_history(history),
+        prompt_provenance: classify_prompt_provenance(
+            prompt,
+            prompt_source,
+            session_role,
+        ),
+        history,
+        history_provenance,
         live_image_count: live_total,
     })
 }
