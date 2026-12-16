@@ -717,8 +717,7 @@ impl StudioPanel {
         artifact_id: &str,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        self.feed
-            .update(cx, |feed, cx| feed.focus_artifact(artifact_id, cx))
+        super::history_paging::focus_artifact_windowed(self, artifact_id, cx)
     }
 
     pub fn artifact_focus(
@@ -736,8 +735,19 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         let sessions = self.agent.list_sessions();
+        let live_ids: std::collections::HashSet<&str> =
+            sessions.iter().map(|s| s.id.as_str()).collect();
         self.draft_quotes
-            .retain(|sid, _| sessions.iter().any(|s| s.id == *sid));
+            .retain(|sid, _| live_ids.contains(sid.as_str()));
+        if let Some(tracked) =
+            self.history_window.session_id().map(str::to_owned)
+            && !live_ids.contains(tracked.as_str())
+        {
+            self.history_window.clear_for_deleted_session(&tracked);
+        }
+        self.feed.update(cx, |feed, _| {
+            feed.retain_sessions(&live_ids);
+        });
         if self.agent.active_session_id().is_none() {
             self.close_all_popovers();
             self.clear_pending_composer_inputs();

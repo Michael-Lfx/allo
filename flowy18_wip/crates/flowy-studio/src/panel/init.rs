@@ -299,6 +299,16 @@ impl StudioPanel {
                 }
             },
         );
+        let history_page_sub = cx.subscribe(
+            &feed,
+            |panel, _, event: &crate::feed::HistoryPageRequest, cx| {
+                super::history_paging::handle_history_page_request(
+                    panel,
+                    event.clone(),
+                    cx,
+                );
+            },
+        );
         let composer = cx.new(|cx| {
             let mut view = ComposerView::new(
                 ui.clone(),
@@ -519,6 +529,7 @@ impl StudioPanel {
             preview_local_sub,
             feed_notice_sub,
             retry_auto_sub,
+            history_page_sub,
             working_sub,
             theme_sub,
             overlay_sub,
@@ -653,6 +664,9 @@ impl StudioPanel {
             prompt_pending: None,
             prompt_pending_content: None,
             pump: None,
+            history_window: crate::feed::HistoryWindowController::default(),
+            #[cfg(test)]
+            history_page_observer: None,
             #[cfg(test)]
             revision_dispatch_observer: None,
         };

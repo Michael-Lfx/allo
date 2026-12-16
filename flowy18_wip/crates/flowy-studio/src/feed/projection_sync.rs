@@ -1,17 +1,28 @@
-//! History-to-projection reconciliation, incremental row diffing, session
-//! list-state switching, and fold expansion for `ChatFeed`. Owns row/scroll
-//! synchronization only; does not render rows or format verification cards.
+//! History-to-projection reconciliation, incremental row diffing with typed
+//! identity reuse, session-switch heavy-resource eviction, and stable fold
+//! expansion for `ChatFeed`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
-use flowy_agent::{ChatHistory, ChatLine, QuestionTurnStatus, TurnStatus};
+use flowy_agent::{
+    ChatHistory, ChatHistoryRowKind, ChatHistoryWindow, ChatLine,
+    QuestionTurnStatus, TurnStatus,
+};
 use gpui::{Context, ListAlignment, ListState, px};
 
-use super::{ChatFeed, StoredFeed};
+use super::ChatFeed;
+use super::reading_anchor::{
+    capture_visible_anchor, count_logical_turns, line_stable_key,
+    resolve_anchor_index,
+};
 use crate::history::Projection;
 
+/// Maximum number of sessions whose lightweight reading anchor and fold keys
+/// are retained in memory (heavy row entities are evicted on every switch).
+const MAX_RETAINED_SESSION_ANCHORS: usize = 256;
+
 /// A tool call has a real domain identity; streamed prose keeps its row
-/// identity while its text grows. Exact prefix/suffix matches handle insertions.
+/// identity while its text grows.
 fn same_row_kind(old: &ChatLine, new: &ChatLine) -> bool {
     match (old, new) {
         (
@@ -21,6 +32,26 @@ fn same_row_kind(old: &ChatLine, new: &ChatLine) -> bool {
         | (
             ChatLine::Artifact { artifact_id: old },
             ChatLine::Artifact { artifact_id: new },
+        )
+        | (
+            ChatLine::User {
+                message_id: Some(old),
+                ..
+            },
+            ChatLine::User {
+                message_id: Some(new),
+                ..
+            },
+        )
+        | (
+            ChatLine::Assistant {
+                message_id: Some(old),
+                ..
+            },
+            ChatLine::Assistant {
+                message_id: Some(new),
+                ..
+            },
         ) => old == new,
         (
             ChatLine::Verification {
@@ -71,10 +102,85 @@ pub(in crate::feed) const fn line_affects_deliverables_cache(
     }
 }
 
+fn stable_turn_key_for_user(line: &ChatLine, global_turn: usize) -> String {
+    if let ChatLine::User {
+        message_id: Some(id),
+        ..
+    } = line
+        && !id.trim().is_empty()
+    {
+        return format!("msg:{id}");
+    }
+    format!("turn:{global_turn}")
+}
+
+fn stable_turn_key_for_source_row(
+    rows: &[ChatLine],
+    first_turn: usize,
+    source_ix: usize,
+) -> Option<String> {
+    if source_ix >= rows.len() {
+        return None;
+    }
+    let mut local_turn = 0_usize;
+    let mut owning: Option<(usize, &ChatLine)> = None;
+    for line in rows.iter().take(source_ix + 1) {
+        if matches!(line, ChatLine::User { .. }) {
+            owning = Some((first_turn + local_turn, line));
+            local_turn += 1;
+        }
+    }
+    let (global_turn, user_line) = owning?;
+    Some(stable_turn_key_for_user(user_line, global_turn))
+}
+
+/// Maps persisted stable turn keys (`msg:<id>` / `turn:<global_turn>`) onto
+/// every non-`User` source index in that turn so `Projection::build_live_with_roles`
+/// keeps folds expanded even when older turns are prepended or evicted.
+fn local_expanded_source_indices(
+    rows: &[ChatLine],
+    first_turn: usize,
+    saved_keys: Option<&HashSet<String>>,
+) -> Option<HashSet<usize>> {
+    let saved = saved_keys.filter(|s| !s.is_empty())?;
+    let mut out = HashSet::new();
+    let mut local_turn = 0_usize;
+    let mut current_expanded = false;
+    for (ix, line) in rows.iter().enumerate() {
+        if matches!(line, ChatLine::User { .. }) {
+            let key = stable_turn_key_for_user(line, first_turn + local_turn);
+            current_expanded = saved.contains(&key);
+            local_turn += 1;
+        } else if current_expanded {
+            out.insert(ix);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 impl ChatFeed {
+    pub(in crate::feed) fn touch_session_lru(&mut self, session: &str) {
+        if session.is_empty() {
+            return;
+        }
+        if let Some(pos) = self.session_lru.iter().position(|s| s == session) {
+            self.session_lru.remove(pos);
+        }
+        self.session_lru.push_back(session.to_owned());
+        while self.session_lru.len() > MAX_RETAINED_SESSION_ANCHORS {
+            let Some(oldest) = self.session_lru.pop_front() else {
+                break;
+            };
+            if oldest != self.session {
+                self.reading_states.remove(&oldest);
+                self.expanded_turn_keys.remove(&oldest);
+            }
+        }
+    }
+
     pub(in crate::feed) fn rebuild_user_turn_ordinals(&mut self) {
         self.user_turn_ordinals.clear();
-        let mut ord = 0_usize;
+        let mut ord = self.window_first_turn;
         for (idx, line) in self.lines.iter().enumerate() {
             if matches!(line, ChatLine::User { .. }) {
                 self.user_turn_ordinals.insert(idx, ord);
@@ -83,10 +189,133 @@ impl ChatFeed {
         }
     }
 
+    /// Synchronizes an authoritative windowed snapshot from
+    /// [`flowy_agent::AgentHandle::chat_history_window`].
+    pub(crate) fn sync_window(
+        &mut self,
+        window: ChatHistoryWindow,
+        is_paging_or_jump: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let session_changed = self.session != window.session_id;
+        if session_changed {
+            // Capture the outgoing session's reading anchor *before* replacing
+            // `window_first_turn` and `global_reply_count_override` with the
+            // incoming session's metadata.
+            if !self.session.is_empty() && !self.lines.is_empty() {
+                let outgoing_top = self.list.logical_scroll_top();
+                let outgoing_turns = self
+                    .global_reply_count_override
+                    .unwrap_or_else(|| count_logical_turns(&self.lines));
+                let outgoing_anchor_turn = (outgoing_top.item_ix
+                    < self.lines.len())
+                .then(|| self.global_turn_for_row(outgoing_top.item_ix))
+                .flatten();
+                let lines_ref = &self.lines;
+                let row_ids_ref = &self.row_ids;
+                let st = self
+                    .reading_states
+                    .entry(self.session.clone())
+                    .or_default();
+                if outgoing_top.item_ix < lines_ref.len() {
+                    st.follow_bottom = false;
+                    capture_visible_anchor(
+                        st,
+                        outgoing_top,
+                        lines_ref,
+                        row_ids_ref,
+                        outgoing_anchor_turn,
+                    );
+                }
+                st.last_turn_count = outgoing_turns;
+                self.outgoing_anchor_captured = true;
+            }
+            self.global_deliverables_lines = None;
+        }
+        self.window_first_turn = window.first_turn_index;
+        self.window_end_turn = window.end_turn_index;
+        self.window_total_turns = window.total_turns;
+        self.window_has_older = window.has_older;
+        self.window_has_newer = window.has_newer;
+        self.window_oldest_anchor = window.oldest_anchor;
+        self.window_newest_anchor = window.newest_anchor;
+        self.global_reply_count_override = Some(window.global_reply_count);
+        self.global_running_tools = Some(window.global_running_tools);
+        self.global_verifications = Some(window.global_verifications);
+        self.window_total_source_lines = Some(window.total_source_lines);
+        if let Some(summary) = window.summary {
+            self.global_deliverables_lines = Some(summary.lines);
+            self.deliverables_force_dirty = true;
+        }
+        if is_paging_or_jump || session_changed {
+            self.suppress_unread_delta_once = true;
+        }
+        self.sync_history_inner(
+            Some(window.session_id),
+            window.history,
+            is_paging_or_jump,
+            cx,
+        );
+    }
+
+    /// Updates only global reply/unread/`has_newer` counters when the agent
+    /// reports `ChatHistoryWindowOutcome::Unchanged` for the active window.
+    pub(crate) fn sync_window_unchanged(
+        &mut self,
+        window: &ChatHistoryWindow,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.session != window.session_id {
+            return;
+        }
+        self.window_total_turns = window.total_turns;
+        self.window_has_older = window.has_older;
+        self.window_has_newer = window.has_newer;
+        self.global_reply_count_override = Some(window.global_reply_count);
+        self.global_running_tools = Some(window.global_running_tools);
+        self.global_verifications = Some(window.global_verifications);
+        self.window_total_source_lines = Some(window.total_source_lines);
+        let st = self.reading_states.entry(self.session.clone()).or_default();
+        let prev = st.last_turn_count;
+        st.last_turn_count = window.global_reply_count;
+        if !st.follow_bottom && window.global_reply_count > prev && prev > 0 {
+            st.unread_turns = st
+                .unread_turns
+                .saturating_add(window.global_reply_count - prev);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn sync_history(
         &mut self,
         session: Option<String>,
         history: ChatHistory,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.window_first_turn = 0;
+        self.window_end_turn = 0;
+        self.window_total_turns = 0;
+        self.window_has_older = false;
+        self.window_has_newer = false;
+        self.window_oldest_anchor = None;
+        self.window_newest_anchor = None;
+        self.window_loading_older = false;
+        self.window_loading_newer = false;
+        self.window_error_older = false;
+        self.window_error_newer = false;
+        self.global_reply_count_override = None;
+        self.global_running_tools = None;
+        self.global_verifications = None;
+        self.window_total_source_lines = None;
+        self.global_deliverables_lines = None;
+        self.sync_history_inner(session, history, false, cx);
+    }
+
+    fn sync_history_inner(
+        &mut self,
+        session: Option<String>,
+        history: ChatHistory,
+        is_paging_or_jump: bool,
         cx: &mut Context<'_, Self>,
     ) {
         let next_statuses: HashMap<usize, QuestionTurnStatus> = history
@@ -111,7 +340,7 @@ impl ChatFeed {
         let same_session =
             session.as_deref().unwrap_or_default() == self.session;
         let top = self.list.logical_scroll_top();
-        let anchor = same_session
+        let anchor = (same_session && !is_paging_or_jump)
             .then(|| self.projection.source_rows.get(top.item_ix).copied())
             .flatten();
         let anchor = anchor.filter(|&source| {
@@ -142,20 +371,21 @@ impl ChatFeed {
         cx: &mut Context<'_, Self>,
     ) {
         let name = session.as_deref().unwrap_or_default();
+        let local_expanded = local_expanded_source_indices(
+            &self.history.rows,
+            self.window_first_turn,
+            self.expanded_turn_keys.get(name),
+        );
         let mut projection = Projection::build_live_with_roles(
             &self.history.rows,
             &self.history.roles,
             self.history.streaming,
             !self.history.status.is_busy(),
             self.history.pending_user_rows,
-            self.expanded_turns.get(name),
+            local_expanded.as_ref(),
         );
-        // When a detailed StopHandoffManifest card already surfaces "已停止"
-        // directly below the feed, omit the redundant trailing status row at
-        // projection time so no empty list item or padding row is emitted.
-        // Fast-cancels and restored stopped sessions without a manifest keep
-        // the trailing status row visible.
         if self.suppress_trailing_stopped
+            && !self.window_has_newer
             && matches!(self.history.status, TurnStatus::Stopped)
             && projection.source_rows.last().is_some_and(|&idx| {
                 matches!(
@@ -239,12 +469,20 @@ impl ChatFeed {
         show: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        let expanded =
-            self.expanded_turns.entry(self.session.clone()).or_default();
+        let Some(stable_key) = stable_turn_key_for_source_row(
+            &self.history.rows,
+            self.window_first_turn,
+            key,
+        ) else {
+            return;
+        };
+        let session_name = self.session.clone();
+        self.touch_session_lru(&session_name);
+        let expanded = self.expanded_turn_keys.entry(session_name).or_default();
         let changed = if show {
-            expanded.insert(key)
+            expanded.insert(stable_key)
         } else {
-            expanded.remove(&key)
+            expanded.remove(&stable_key)
         };
         if !changed {
             return;
@@ -258,7 +496,7 @@ impl ChatFeed {
                 .iter()
                 .position(|&row| row == source)
         }) {
-            self.list.scroll_to(gpui::ListOffset {
+            let restored = gpui::ListOffset {
                 item_ix: index,
                 offset_in_item: if self
                     .projection
@@ -270,7 +508,9 @@ impl ChatFeed {
                 } else {
                     top.offset_in_item
                 },
-            });
+            };
+            self.list.scroll_to(restored);
+            self.last_seen_scroll_top = Some(restored);
         }
     }
 
@@ -283,10 +523,20 @@ impl ChatFeed {
         let session = session.unwrap_or_default();
         let changed_session = self.session != session;
         if changed_session {
-            if !self.session.is_empty() && !self.lines.is_empty() {
+            let already_captured =
+                std::mem::take(&mut self.outgoing_anchor_captured);
+            if !already_captured
+                && !self.session.is_empty()
+                && !self.lines.is_empty()
+            {
                 let outgoing_top = self.list.logical_scroll_top();
-                let outgoing_turns =
-                    super::reading_anchor::count_logical_turns(&self.lines);
+                let outgoing_turns = self
+                    .global_reply_count_override
+                    .unwrap_or_else(|| count_logical_turns(&self.lines));
+                let outgoing_anchor_turn = (outgoing_top.item_ix
+                    < self.lines.len())
+                .then(|| self.global_turn_for_row(outgoing_top.item_ix))
+                .flatten();
                 let lines_ref = &self.lines;
                 let row_ids_ref = &self.row_ids;
                 let st = self
@@ -295,42 +545,41 @@ impl ChatFeed {
                     .or_default();
                 if outgoing_top.item_ix < lines_ref.len() {
                     st.follow_bottom = false;
-                    super::reading_anchor::capture_visible_anchor(
+                    capture_visible_anchor(
                         st,
                         outgoing_top,
                         lines_ref,
                         row_ids_ref,
+                        outgoing_anchor_turn,
                     );
                 }
-                st.last_turn_count = outgoing_turns;
+                if !self.suppress_unread_delta_once {
+                    st.last_turn_count = outgoing_turns;
+                }
             }
-            self.states.insert(
-                self.session.clone(),
-                StoredFeed {
-                    lines: std::mem::take(&mut self.lines),
-                    row_ids: std::mem::take(&mut self.row_ids),
-                    list: self.list.clone(),
-                },
-            );
-            let stored =
-                self.states.remove(&session).unwrap_or_else(|| StoredFeed {
-                    lines: Vec::new(),
-                    row_ids: Vec::new(),
-                    list: ListState::new(0, ListAlignment::Bottom, px(200.))
-                        .with_uniform_item_height(px(36.)),
-                });
-            self.lines = stored.lines;
-            self.row_ids = stored.row_ids;
-            self.list = stored.list;
-            self.session = session;
+            // Evict ALL heavy resources for the outgoing session so cycling
+            // 100+ sessions keeps rows, FocusHandles, and Entity<f32> bounded.
+            self.lines.clear();
+            self.row_ids.clear();
+            self.row_focus.clear();
+            self.expanded_rows.clear();
+            self.measured_heights.clear();
+            self.list = ListState::new(0, ListAlignment::Bottom, px(200.))
+                .with_uniform_item_height(px(36.));
+            self.session.clone_from(&session);
+            self.touch_session_lru(&session);
             self.last_seen_scroll_top = None;
             self.highlighted_quote_row = None;
             self.quote_highlight_task = None;
+            self.pending_row_focus = None;
+            self.copied_row = None;
+            self.override_checked.clear();
             self.verify_summary = None;
             self.verify_undo_in_flight = false;
-            // Saved sessions may have been measured with another theme/locale.
-            self.list.remeasure_items(0..self.lines.len());
         }
+        let suppress_unread =
+            std::mem::take(&mut self.suppress_unread_delta_once);
+        let force_deliv = std::mem::take(&mut self.deliverables_force_dirty);
         let old_len = self.lines.len();
         let new_len = lines.len();
         let prefix = self
@@ -340,22 +589,25 @@ impl ChatFeed {
             .take_while(|(old, new)| old == new)
             .count();
         if prefix == old_len && old_len == new_len {
-            if changed_session {
-                let saved = self.current_reading_state();
-                if !saved.follow_bottom
-                    && let Some(target_ix) =
-                        super::reading_anchor::resolve_anchor_index(
+            if changed_session || force_deliv {
+                if changed_session {
+                    let saved = self.current_reading_state();
+                    if !saved.follow_bottom
+                        && let Some(target_ix) = resolve_anchor_index(
                             &saved,
                             &self.lines,
                             &self.row_ids,
                         )
-                {
-                    self.list.scroll_to(gpui::ListOffset {
-                        item_ix: target_ix,
-                        offset_in_item: px(saved.anchor_offset_px),
-                    });
+                    {
+                        let restored = gpui::ListOffset {
+                            item_ix: target_ix,
+                            offset_in_item: px(saved.anchor_offset_px.max(0.0)),
+                        };
+                        self.list.scroll_to(restored);
+                        self.last_seen_scroll_top = Some(restored);
+                    }
+                    self.rebuild_user_turn_ordinals();
                 }
-                self.rebuild_user_turn_ordinals();
                 self.refresh_deliverables_cache();
                 cx.notify();
             }
@@ -363,8 +615,12 @@ impl ChatFeed {
         }
         let old_top = self.list.logical_scroll_top();
         let top_id = self.row_ids.get(old_top.item_ix).copied();
-        let prev_turns_in_lines =
-            super::reading_anchor::count_logical_turns(&self.lines);
+        let prev_turns_in_lines = self
+            .global_reply_count_override
+            .unwrap_or_else(|| count_logical_turns(&self.lines));
+        let prev_anchor_turn = (!changed_session && old_top.item_ix < old_len)
+            .then(|| self.global_turn_for_row(old_top.item_ix))
+            .flatten();
         {
             let lines_ref = &self.lines;
             let row_ids_ref = &self.row_ids;
@@ -372,14 +628,18 @@ impl ChatFeed {
                 self.reading_states.entry(self.session.clone()).or_default();
             if !changed_session && old_top.item_ix < old_len {
                 st.follow_bottom = false;
-                super::reading_anchor::capture_visible_anchor(
+                capture_visible_anchor(
                     st,
                     old_top,
                     lines_ref,
                     row_ids_ref,
+                    prev_anchor_turn,
                 );
             }
-            if st.last_turn_count == 0 && prev_turns_in_lines > 0 {
+            if st.last_turn_count == 0
+                && prev_turns_in_lines > 0
+                && !changed_session
+            {
                 st.last_turn_count = prev_turns_in_lines;
             }
         }
@@ -392,17 +652,49 @@ impl ChatFeed {
         let old_end = old_len - suffix;
         let new_end = new_len - suffix;
         let deliverables_dirty = changed_session
-            || self.lines[prefix..old_end]
-                .iter()
-                .any(line_affects_deliverables_cache)
-            || lines[prefix..new_end]
-                .iter()
-                .any(line_affects_deliverables_cache);
+            || force_deliv
+            || (self.global_deliverables_lines.is_none()
+                && (self.lines[prefix..old_end]
+                    .iter()
+                    .any(line_affects_deliverables_cache)
+                    || lines[prefix..new_end]
+                        .iter()
+                        .any(line_affects_deliverables_cache)));
+
+        // Build typed-ID pool across `prefix..old_end` so simultaneous prepend +
+        // suffix eviction (sliding window shift) reuses surviving row IDs and
+        // preserves FocusHandles and expanded detail state.
+        let mut reusable_by_key: HashMap<
+            (ChatHistoryRowKind, String),
+            VecDeque<u64>,
+        > = HashMap::new();
+        for ix in prefix..old_end {
+            if let Some((kind, id)) = line_stable_key(&self.lines[ix]) {
+                reusable_by_key
+                    .entry((kind, id.to_owned()))
+                    .or_default()
+                    .push_back(self.row_ids[ix]);
+            }
+        }
+        let mut claimed_ids: HashSet<u64> = HashSet::new();
         let mut ids = self.row_ids[..prefix].to_vec();
         for (offset, row) in lines[prefix..new_end].iter().enumerate() {
             let previous = prefix + offset;
-            if previous < old_end && same_row_kind(&self.lines[previous], row) {
-                ids.push(self.row_ids[previous]);
+            let reused = if let Some((kind, id)) = line_stable_key(row) {
+                reusable_by_key
+                    .get_mut(&(kind, id.to_owned()))
+                    .and_then(VecDeque::pop_front)
+                    .filter(|rid| claimed_ids.insert(*rid))
+            } else if previous < old_end
+                && same_row_kind(&self.lines[previous], row)
+                && claimed_ids.insert(self.row_ids[previous])
+            {
+                Some(self.row_ids[previous])
+            } else {
+                None
+            };
+            if let Some(id) = reused {
+                ids.push(id);
             } else {
                 let id = self.next_row_id;
                 ids.push(id);
@@ -411,8 +703,7 @@ impl ChatFeed {
             }
         }
         ids.extend_from_slice(&self.row_ids[old_end..]);
-        // Splicing a replacement would reset an offset inside a streaming row.
-        // Remeasure only when the number of rows is unchanged.
+
         let old_ids = &self.row_ids[prefix..old_end];
         let new_ids = &ids[prefix..new_end];
         if old_ids != new_ids {
@@ -420,38 +711,69 @@ impl ChatFeed {
                 prefix..old_end,
                 new_ids.iter().map(|id| Some(self.row_focus[id].clone())),
             );
-            for (offset, id) in old_ids.iter().enumerate() {
-                if new_ids.get(offset) != Some(id) {
+            let surviving: HashSet<u64> = new_ids.iter().copied().collect();
+            for id in old_ids {
+                if !surviving.contains(id) {
                     self.row_focus.remove(id);
                     self.expanded_rows.remove(id);
                     self.measured_heights.remove(id);
                 }
             }
         }
-        let new_turns = super::reading_anchor::count_logical_turns(&lines);
+        let new_turns = self
+            .global_reply_count_override
+            .unwrap_or_else(|| count_logical_turns(&lines));
         let restore_target = {
             let st =
                 self.reading_states.entry(self.session.clone()).or_default();
             let prev_turns = st.last_turn_count;
             st.last_turn_count = new_turns;
-            if st.follow_bottom {
+            if st.follow_bottom && !self.window_has_newer {
                 st.unread_turns = 0;
                 None
             } else {
-                if (prev_turns > 0 || old_len > 0) && new_turns > prev_turns {
+                if !suppress_unread
+                    && !changed_session
+                    && (prev_turns > 0 || old_len > 0)
+                    && new_turns > prev_turns
+                {
                     st.unread_turns =
                         st.unread_turns.saturating_add(new_turns - prev_turns);
                 }
-                super::reading_anchor::resolve_anchor_index(st, &lines, &ids)
-                    .map(|ix| (ix, px(st.anchor_offset_px)))
+                let resolved = resolve_anchor_index(st, &lines, &ids)
+                    .map(|ix| (ix, st.anchor_offset_px.max(0.0)))
                     .or_else(|| {
                         top_id
                             .and_then(|id| {
                                 ids.iter()
                                     .position(|candidate| *candidate == id)
                             })
-                            .map(|ix| (ix, old_top.offset_in_item))
+                            .map(|ix| {
+                                (ix, f32::from(old_top.offset_in_item).max(0.0))
+                            })
                     })
+                    .or_else(|| {
+                        // Deleted anchor fallback: snap to nearest surviving row.
+                        (!lines.is_empty()).then(|| {
+                            (
+                                old_top
+                                    .item_ix
+                                    .min(lines.len().saturating_sub(1)),
+                                0.0,
+                            )
+                        })
+                    });
+                resolved.map(|(ix, raw_px)| {
+                    let clamped_px = self
+                        .list
+                        .bounds_for_item(ix)
+                        .map(|b| f32::from(b.size.height))
+                        .filter(|&h| h > 0.0)
+                        .map_or(raw_px, |h| {
+                            raw_px.clamp(0.0, (h - 1.0).max(0.0))
+                        });
+                    (ix, px(clamped_px))
+                })
             }
         };
         if let Some((item_ix, offset_in_item)) = restore_target {

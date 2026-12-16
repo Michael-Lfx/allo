@@ -238,13 +238,7 @@ impl ArtifactLibraryCoordinator {
                 return Err("library.source.unavailable");
             }
             agent.select_session_if_active(&target, previous.as_deref())?;
-            let found = agent.chat_history().rows.iter().any(|row| {
-                matches!(
-                    row,
-                    flowy_agent::ChatLine::Artifact { artifact_id }
-                        if artifact_id == &anchor
-                )
-            });
+            let found = agent.session_contains_artifact(&target, &anchor);
             if !found {
                 if let Some(prev) = previous {
                     let _ =

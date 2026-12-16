@@ -1738,6 +1738,8 @@
   "card.collapse_action": "收起",
   "chat.unread_turns_pill": "{count} 条新回合 · 回最新",
   "chat.quote_return_pill": "返回引用原处",
+  "chat.load_older_history": "加载更早记录",
+  "chat.jump_to_latest": "回到最新",
   "notice.quote_target_missing": "被引用的原消息已删除或不可达。",
   "notice.work_cross_root_blocked": "该工单不属于当前主对话，已阻止跨根跳转。",
   "notice.work_action_blocked": "当前工单状态不允许执行此操作。",

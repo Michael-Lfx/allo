@@ -107,6 +107,15 @@ impl ChatFeed {
     ) -> Option<gpui::AnyElement> {
         let turn = self.user_turn_ordinals.get(&index)?;
         let qs = self.turn_question_statuses.get(turn)?;
+        if let Some(expected_id) = qs.origin_key.strip_prefix("msg:")
+            && let Some(flowy_agent::ChatLine::User {
+                message_id: Some(actual_id),
+                ..
+            }) = self.lines.get(index)
+            && actual_id != expected_id
+        {
+            return None;
+        }
         let status_label = if qs.phase == QuestionTurnPhase::Processing {
             self.t("chat.question_processing")
         } else {

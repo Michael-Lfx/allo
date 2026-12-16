@@ -74,6 +74,12 @@ impl ChatFeed {
             })
         });
         let Some(row) = row else {
+            if self.is_windowed() {
+                cx.emit(super::HistoryPageRequest::LocateVerification {
+                    report_id: report_id.to_owned(),
+                    artifact_path: artifact_path.to_owned(),
+                });
+            }
             return false;
         };
         let Some(&row_id) = self.row_ids.get(row) else {
@@ -103,79 +109,133 @@ impl ChatFeed {
     ) -> bool {
         let explicit_id =
             source_message_id.map(str::trim).filter(|id| !id.is_empty());
+        let return_anchor = self.build_quote_return_anchor(origin_row_id);
         let target_row = if let Some(target_id) = explicit_id {
-            self.lines.iter().rposition(|line| match line {
-                ChatLine::User {
-                    message_id: Some(id),
-                    ..
-                }
-                | ChatLine::Assistant {
-                    message_id: Some(id),
-                    ..
-                } => id == target_id,
-                _ => false,
-            })
+            self.find_message_row_by_id(target_id)
         } else {
             self.find_row_by_quote_excerpt(origin_row_id, excerpt_fallback)
         };
         let Some(row) = target_row else {
-            if explicit_id.is_some() {
-                cx.emit(super::FeedNotice("notice.quote_target_missing"));
+            if let Some(target_id) = explicit_id {
+                if self.is_windowed() {
+                    cx.emit(super::HistoryPageRequest::LocateQuote {
+                        source_message_id: target_id.to_owned(),
+                        return_anchor: Some(return_anchor),
+                    });
+                } else {
+                    cx.emit(super::FeedNotice("notice.quote_target_missing"));
+                }
             }
             return false;
         };
+        self.apply_quote_jump_to_row(row, Some(return_anchor), cx)
+    }
+
+    pub(crate) fn focus_loaded_quote_target(
+        &mut self,
+        target_id: &str,
+        return_anchor: Option<super::reading_anchor::QuoteReturnAnchor>,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let Some(row) = self.find_message_row_by_id(target_id.trim()) else {
+            cx.emit(super::FeedNotice("notice.quote_target_missing"));
+            return false;
+        };
+        self.apply_quote_jump_to_row(row, return_anchor, cx)
+    }
+
+    fn find_message_row_by_id(&self, target_id: &str) -> Option<usize> {
+        self.lines.iter().rposition(|line| match line {
+            ChatLine::User {
+                message_id: Some(id),
+                ..
+            }
+            | ChatLine::Assistant {
+                message_id: Some(id),
+                ..
+            } => id == target_id,
+            _ => false,
+        })
+    }
+
+    fn build_quote_return_anchor(
+        &self,
+        origin_row_id: Option<u64>,
+    ) -> super::reading_anchor::QuoteReturnAnchor {
+        let prev_top = self.list.logical_scroll_top();
+        let fallback_ix = origin_row_id
+            .and_then(|oid| {
+                self.row_ids.iter().position(|&candidate| candidate == oid)
+            })
+            .unwrap_or_else(|| {
+                prev_top.item_ix.min(self.lines.len().saturating_sub(1))
+            });
+        let anchor_ix = if prev_top.item_ix < self.lines.len() {
+            prev_top.item_ix
+        } else {
+            fallback_ix
+        };
+        let (row_kind, message_id, content_fingerprint) = match self
+            .lines
+            .get(anchor_ix)
+        {
+            Some(line) => {
+                if let Some((kind, id)) =
+                    super::reading_anchor::line_stable_key(line)
+                {
+                    (Some(kind), Some(id.to_owned()), None)
+                } else {
+                    (
+                        None,
+                        None,
+                        Some(super::reading_anchor::line_content_fingerprint(
+                            line,
+                        )),
+                    )
+                }
+            }
+            None => (None, None, None),
+        };
+        super::reading_anchor::QuoteReturnAnchor {
+            row_kind,
+            message_id,
+            row_id: self.row_ids.get(anchor_ix).copied(),
+            content_fingerprint,
+            offset_px: f32::from(prev_top.offset_in_item).max(0.0),
+        }
+    }
+
+    fn apply_quote_jump_to_row(
+        &mut self,
+        row: usize,
+        return_anchor: Option<super::reading_anchor::QuoteReturnAnchor>,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
         let Some(&row_id) = self.row_ids.get(row) else {
             return false;
         };
-        let prev_top = self.list.logical_scroll_top();
-        let return_anchor = {
-            let fallback_ix = origin_row_id
-                .and_then(|oid| {
-                    self.row_ids.iter().position(|&candidate| candidate == oid)
-                })
-                .unwrap_or_else(|| {
-                    prev_top.item_ix.min(self.lines.len().saturating_sub(1))
-                });
-            let anchor_ix = if prev_top.item_ix < self.lines.len() {
-                prev_top.item_ix
-            } else {
-                fallback_ix
-            };
-            let message_id = self
-                .lines
-                .get(anchor_ix)
-                .and_then(super::reading_anchor::line_stable_message_id)
-                .map(str::to_owned);
-            let line_snapshot = message_id
-                .is_none()
-                .then(|| self.lines.get(anchor_ix).cloned())
-                .flatten();
-            super::reading_anchor::QuoteReturnAnchor {
-                message_id,
-                row_id: self.row_ids.get(anchor_ix).copied(),
-                line_snapshot,
-                offset_px: f32::from(prev_top.offset_in_item),
-            }
-        };
-        self.list.scroll_to(gpui::ListOffset {
+        let target_offset = gpui::ListOffset {
             item_ix: row,
             offset_in_item: px(0.),
-        });
+        };
+        self.list.scroll_to(target_offset);
+        self.last_seen_scroll_top = Some(target_offset);
+        let anchor_turn = self.global_turn_for_row(row);
         {
             let lines_ref = &self.lines;
             let row_ids_ref = &self.row_ids;
             let st =
                 self.reading_states.entry(self.session.clone()).or_default();
-            st.quote_return = Some(return_anchor);
+            if let Some(anchor) = return_anchor {
+                st.quote_return = Some(anchor);
+            }
             st.follow_bottom = false;
             super::reading_anchor::capture_visible_anchor(
                 st,
-                gpui::ListOffset {
-                    item_ix: row,
-                    offset_in_item: px(0.),
-                },
+                target_offset,
                 lines_ref,
                 row_ids_ref,
+                anchor_turn,
             );
         }
         self.pending_row_focus = Some(row_id);

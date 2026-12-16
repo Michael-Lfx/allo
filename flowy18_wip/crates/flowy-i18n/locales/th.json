@@ -1738,6 +1738,8 @@
   "card.collapse_action": "Collapse",
   "chat.unread_turns_pill": "{count} new turn(s) · Latest",
   "chat.quote_return_pill": "Return to quoted origin",
+  "chat.load_older_history": "Load earlier messages",
+  "chat.jump_to_latest": "Jump to latest",
   "notice.quote_target_missing": "The quoted source message is no longer available.",
   "notice.work_cross_root_blocked": "This work does not belong to the active conversation.",
   "notice.work_action_blocked": "This action is not allowed in the current work state.",

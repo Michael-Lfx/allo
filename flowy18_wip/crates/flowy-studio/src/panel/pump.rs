@@ -219,7 +219,22 @@ impl StudioPanel {
                 )
             });
         let prev_status = self.status.clone();
-        self.refresh_chat_using_state(cx, structural_update, false);
+        let active_sid_for_skip = self.agent.active_session_id();
+        let only_unrelated_sessions = !structural_update
+            && !updates.is_empty()
+            && active_sid_for_skip.as_deref().is_some_and(|active| {
+                updates.iter().all(|u| {
+                    matches!(
+                        u,
+                        flowy_agent::AgentUpdate::Session { id }
+                            if id != active
+                                && self.agent.root_session_id(id) != active
+                    )
+                })
+            });
+        if !only_unrelated_sessions {
+            self.refresh_chat_using_state(cx, structural_update, false);
+        }
         let status_changed = self.status != prev_status;
         let telemetry_changed = self.agent.telemetry_revision()
             != self.diagnostics_cache.last_context_telemetry_revision;
@@ -324,7 +339,7 @@ impl StudioPanel {
         self.refresh_chat_using_state(cx, true, false);
     }
 
-    fn refresh_sent_prompt_history_cache(
+    pub(super) fn refresh_sent_prompt_history_cache(
         &mut self,
         session: Option<&str>,
         lines: &[flowy_agent::ChatLine],
@@ -391,20 +406,22 @@ impl StudioPanel {
             self.refresh_active_workspace_availability();
         }
         let session = self.agent.active_session_id();
-        let history = self.agent.chat_history();
-        self.refresh_sent_prompt_history_cache(
-            session.as_deref(),
-            &history.rows,
-        );
-        let queued_changed =
-            self.refresh_queued_followups_cache(session.as_deref());
-        let status = history.status.clone();
         let suppress_trailing_stopped = session
             .as_deref()
             .and_then(|sid| self.agent.session_stop_handoff(sid))
             .is_some_and(|manifest| {
                 crate::pending_card::stop_handoff_has_details(&manifest)
             });
+        self.feed.update(cx, |feed, _| {
+            feed.set_suppress_trailing_stopped(suppress_trailing_stopped);
+        });
+        let status = super::history_paging::fetch_active_history_window(
+            self,
+            session.as_deref(),
+            cx,
+        );
+        let queued_changed =
+            self.refresh_queued_followups_cache(session.as_deref());
         let turn_attentions = if refresh_attention
             || status != self.status
             || self
@@ -425,13 +442,11 @@ impl StudioPanel {
         };
         let schedule_verify_refresh =
             refresh_attention || status != self.status;
-        self.feed.update(cx, |feed, cx| {
-            feed.set_suppress_trailing_stopped(suppress_trailing_stopped);
-            if let Some(turn_attentions) = turn_attentions {
+        if let Some(turn_attentions) = turn_attentions {
+            self.feed.update(cx, |feed, cx| {
                 feed.set_turn_attentions(turn_attentions, cx);
-            }
-            feed.sync_history(session.clone(), history, cx);
-        });
+            });
+        }
         self.drawer.update(cx, |drawer, cx| {
             drawer
                 .clear_undo_targets_if_session_changed(session.as_deref(), cx);
@@ -641,6 +656,7 @@ impl StudioPanel {
             stop.store(true, std::sync::atomic::Ordering::Release);
         }
         self.invalidate_submission(cx);
+        self.history_window.invalidate_view();
         self.cloud_ready = false;
         self.catalog_loading = false;
         self.catalog = flowy_agent::ProviderCatalog::new();
