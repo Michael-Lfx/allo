@@ -19,6 +19,9 @@ use submission_dispatch::{
 
 impl StudioPanel {
     pub(super) fn sync_quote_session(&mut self) {
+        if self.work_stage.is_active() {
+            return;
+        }
         cq::sync_session_quote(
             self.agent.active_session_id(),
             &mut self.quote_session,
@@ -88,6 +91,8 @@ impl StudioPanel {
 
     /// Arms explicit composer revision targeting an owned child Worker from
     /// a background task row without relying on free-text target guessing.
+    /// Enforces the unified live [`crate::work_stage::WorkCapabilities`] gate
+    /// so `NeedsVerification`, cross-root, or non-revisable works fail closed.
     pub(crate) fn begin_work_revision(
         &mut self,
         root_session_id: &str,
@@ -96,10 +101,28 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         self.close_all_popovers();
-        if self.agent.active_session_id().as_deref() != Some(root_session_id)
-            || self.surface != StudioSurface::Chat
-        {
-            self.open_session(root_session_id, cx);
+        let caps = crate::work_stage::evaluate_work_capabilities(
+            &self.agent,
+            root_session_id,
+            work_id,
+            &self.visible_receipts,
+        );
+        if !caps.can_revise {
+            self.emit_notice(
+                Some(
+                    caps.blocked_reason.unwrap_or("notice.work_action_blocked"),
+                ),
+                cx,
+            );
+            return;
+        }
+        if !self.open_work_in_main_stage(
+            root_session_id,
+            work_id,
+            title.clone(),
+            cx,
+        ) {
+            return;
         }
         let fallback = self.t("chat.bg_task_fallback");
         self.revision_target = Some(cq::build_revision_target(
@@ -174,12 +197,42 @@ impl StudioPanel {
         if self.submission_pending {
             return;
         }
+        if matches!(
+            self.work_stage.active_view,
+            crate::work_stage::ActiveWorkView::ReadOnlyReceipt { .. }
+        ) {
+            self.emit_notice(Some("notice.work_action_blocked"), cx);
+            return;
+        }
         self.sync_dialogue_memory_context(false, cx);
         // Text or rich token content queued for the next render has not reached
         // the prompt state yet; it is still what the user asked to send.
-        let trimmed_draft = self.prompt_text(cx).trim().to_owned();
-        let submitted_quote = self.active_quote.clone();
+        let raw_draft = self.prompt_text(cx);
+        let trimmed_draft = raw_draft.trim().to_owned();
+        let submitted_quote = (!self.work_stage.is_active())
+            .then(|| self.active_quote.clone())
+            .flatten();
         let pending_override = self.pending_prompt_content();
+        let effective_revision_target =
+            self.revision_target.clone().or_else(|| {
+                if let crate::work_stage::ActiveWorkView::WorkSession {
+                    root_session_id,
+                    work_id,
+                    title,
+                } = &self.work_stage.active_view
+                {
+                    let fallback = self.t("chat.bg_task_fallback");
+                    Some(cq::build_revision_target(
+                        root_session_id,
+                        work_id,
+                        title,
+                        fallback,
+                    ))
+                } else {
+                    None
+                }
+            });
+        let is_work_revision = effective_revision_target.is_some();
         let model_id = self.catalog.selected_model().map(|m| m.id.clone());
         let plan = sd::plan_prompt_submission(
             &self.agent,
@@ -189,81 +242,25 @@ impl StudioPanel {
             (
                 pending_override.as_ref(),
                 submitted_quote.as_ref(),
-                self.revision_target.clone(),
+                effective_revision_target,
             ),
             cx,
         );
         match plan {
             PromptSubmissionPlan::Reject(notice) => {
-                self.emit_notice(Some(notice), cx);
+                let effective = if is_work_revision
+                    && notice == "notice.prompt_empty"
+                    && let Some(att_notice) =
+                        self.revision_attachment_block_notice(cx)
+                {
+                    att_notice
+                } else {
+                    notice
+                };
+                self.emit_notice(Some(effective), cx);
             }
-            PromptSubmissionPlan::ReviseWork {
-                target,
-                rev_brief,
-                req_id,
-            } => {
-                let submitted_memory_tokens =
-                    self.composer.read(cx).memory_preview_tokens();
-                let submitted_selection_seq =
-                    self.dialogue_memory.read(cx).selection_seq();
-                let target_root = target.root_session_id.clone();
-                self.revision_target = None;
-                self.set_prompt_text("", cx);
-                let expected_epoch = self.agent.service_epoch();
-                let expected_route_rev = self.agent.route_revision();
-                let job = sd::spawn_work_revision_job(
-                    self.agent.clone(),
-                    target,
-                    rev_brief,
-                    req_id,
-                    cx.background_executor(),
-                );
-                cx.spawn(async move |weak, cx| {
-                    let outcome = job.await;
-                    let _ = weak.update(cx, |panel, cx| {
-                        if panel.agent.service_epoch() != expected_epoch
-                            || panel.agent.route_revision()
-                                != expected_route_rev
-                        {
-                            return;
-                        }
-                        match outcome {
-                            Ok(_) => {
-                                if panel.agent.active_session_id().as_deref()
-                                    == Some(target_root.as_str())
-                                {
-                                    let mut stale_tokens =
-                                        submitted_memory_tokens;
-                                    stale_tokens
-                                        .extend(panel.dialogue_memory.update(
-                                        cx,
-                                        |dm, cx| {
-                                            dm.discard_pending_selections_up_to(
-                                                submitted_selection_seq,
-                                                cx,
-                                            )
-                                        },
-                                    ));
-                                    panel.composer.update(cx, |c, cx| {
-                                        let _ = c.retain_memory_preview_not_in(
-                                            &stale_tokens,
-                                            cx,
-                                        );
-                                    });
-                                }
-                                panel.sync_receipts();
-                                panel.refresh_board_snapshot(cx);
-                                panel.emit_notice(None, cx);
-                                cx.emit(StudioEvent::SessionsChanged);
-                            }
-                            Err(code) => panel.emit_notice(Some(code), cx),
-                        }
-                        panel.refresh_working(cx);
-                        cx.notify();
-                    });
-                })
-                .detach();
-                cx.notify();
+            PromptSubmissionPlan::ReviseWork { target, rev_brief } => {
+                self.dispatch_work_revision(target, raw_draft, rev_brief, cx);
             }
             PromptSubmissionPlan::Defer {
                 active_session,
@@ -349,9 +346,16 @@ impl StudioPanel {
                         }
                         panel.submission_pending = false;
                         panel.submission_stop = None;
-                        let active = panel.agent.active_session_id();
-                        let draft_matches =
-                            panel.prompt_text(cx).trim() == trimmed_draft;
+                        let active = panel.active_composer_draft_key();
+                        let draft_matches = !panel.work_stage.is_active()
+                            && panel.prompt_text(cx).trim() == trimmed_draft;
+                        if let Ok(ref committed_id) = result
+                            && (draft_matches
+                                || active.as_deref()
+                                    != Some(committed_id.as_str()))
+                        {
+                            panel.drafts.remove(committed_id);
+                        }
                         let effects = sd::settle_router_submission_outcome(
                             &panel.composer,
                             result,
@@ -377,6 +381,297 @@ impl StudioPanel {
                 .detach();
             }
         }
+    }
+
+    pub(crate) fn has_queued_attachment_inputs(&self) -> bool {
+        self.pending_composer_inputs
+            .iter()
+            .any(|input| match input {
+                PendingComposerInput::LocalFiles(paths) => !paths.is_empty(),
+                PendingComposerInput::StagedAttachment(_) => true,
+                PendingComposerInput::DeliverableRef { .. } => false,
+            })
+    }
+
+    pub(crate) fn revision_attachment_block_notice(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<&'static str> {
+        let pending_override = self.pending_prompt_content();
+        let sig = self
+            .live_composer_attachment_signature(pending_override.as_ref(), cx);
+        if sig.has_invalid {
+            Some("composer.attachment_invalid_notice")
+        } else if !sig.valid.is_empty() || self.has_queued_attachment_inputs() {
+            Some("notice.work_revision_attachments_unsupported")
+        } else {
+            None
+        }
+    }
+
+    /// Dispatches a capability-gated, idempotent Work revision while keeping
+    /// the user's draft & `revision_target` intact until the host settles.
+    pub(crate) fn dispatch_work_revision(
+        &mut self,
+        target: crate::composer::ActiveRevisionTarget,
+        raw_draft: String,
+        rev_brief: String,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if let Some(notice) = self
+            .agent
+            .session_route_status(&target.root_session_id)
+            .rejection_notice()
+        {
+            self.emit_notice(Some(notice), cx);
+            return false;
+        }
+        let caps = crate::work_stage::evaluate_work_capabilities(
+            &self.agent,
+            &target.root_session_id,
+            &target.work_id,
+            &self.visible_receipts,
+        );
+        if !caps.can_revise {
+            self.emit_notice(
+                Some(
+                    caps.blocked_reason.unwrap_or("notice.work_action_blocked"),
+                ),
+                cx,
+            );
+            return false;
+        }
+        if let Some(notice) = self.revision_attachment_block_notice(cx) {
+            self.emit_notice(Some(notice), cx);
+            return false;
+        }
+        let trimmed = rev_brief.trim().to_owned();
+        if trimmed.is_empty() {
+            self.emit_notice(Some("notice.prompt_empty"), cx);
+            return false;
+        }
+        let (req_id, generation) = match self
+            .work_stage
+            .revisions
+            .prepare_submit(
+                &target.root_session_id,
+                &target.work_id,
+                &raw_draft,
+                &trimmed,
+            )
+        {
+            crate::work_stage::RevisionSubmitGate::AlreadyInFlight { .. } => {
+                return false;
+            }
+            crate::work_stage::RevisionSubmitGate::BlockedUnknownPendingCheck {
+                reason_key,
+                ..
+            } => {
+                self.emit_notice(Some(reason_key), cx);
+                return false;
+            }
+            crate::work_stage::RevisionSubmitGate::Dispatch {
+                req_id,
+                generation,
+                ..
+            } => (req_id, generation),
+        };
+        let root_id = target.root_session_id.clone();
+        let work_id = target.work_id.clone();
+        let req_id_for_settle = req_id.clone();
+        #[cfg(test)]
+        let job = if let Some(observer) = &self.revision_dispatch_observer {
+            observer(&root_id, &work_id, &trimmed, &req_id)
+        } else {
+            sd::spawn_work_revision_job(
+                self.agent.clone(),
+                target,
+                trimmed,
+                req_id,
+                cx.background_executor(),
+            )
+        };
+        #[cfg(not(test))]
+        let job = sd::spawn_work_revision_job(
+            self.agent.clone(),
+            target,
+            trimmed,
+            req_id,
+            cx.background_executor(),
+        );
+        let expected_epoch = self.agent.service_epoch();
+        let expected_route_rev = self.agent.route_revision();
+        cx.spawn(async move |weak, cx| {
+            let outcome = job.await;
+            let _ = weak.update(cx, |panel, cx| {
+                if panel.agent.service_epoch() != expected_epoch
+                    || panel.agent.route_revision() != expected_route_rev
+                {
+                    let stale_outcome =
+                        outcome.and(Err("work_stage.revision_unknown"));
+                    let decision = panel.work_stage.revisions.settle_dispatch(
+                        &root_id,
+                        &work_id,
+                        generation,
+                        &req_id_for_settle,
+                        stale_outcome,
+                    );
+                    if !matches!(
+                        decision,
+                        crate::work_stage::RevisionSettleDecision::StaleIgnored
+                    ) {
+                        cx.notify();
+                    }
+                    return;
+                }
+                panel.settle_work_revision_outcome(
+                    &root_id,
+                    &work_id,
+                    generation,
+                    &req_id_for_settle,
+                    outcome,
+                    cx,
+                );
+            });
+        })
+        .detach();
+        cx.notify();
+        true
+    }
+
+    /// Applies a settled `revise_work` outcome strictly to its owning
+    /// `(root_session_id, work_id)` and generation fence without stealing focus,
+    /// clobbering newer drafts, or reviving stopped workers.
+    pub(crate) fn settle_work_revision_outcome(
+        &mut self,
+        root_session_id: &str,
+        work_id: &str,
+        generation: u64,
+        req_id: &str,
+        outcome: Result<flowy_agent::DispatchWorkResult, &'static str>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use crate::work_stage::RevisionSettleDecision as D;
+        let decision = self.work_stage.revisions.settle_dispatch(
+            root_session_id,
+            work_id,
+            generation,
+            req_id,
+            outcome,
+        );
+        let on_owner_root =
+            self.agent.active_session_id().as_deref() == Some(root_session_id);
+        let on_owner_work_stage = matches!(
+            &self.work_stage.active_view,
+            crate::work_stage::ActiveWorkView::WorkSession {
+                root_session_id: r,
+                work_id: w,
+                ..
+            } if r == root_session_id && w == work_id
+        );
+        let on_owner_router_target = self.work_stage.active_view.is_router()
+            && on_owner_root
+            && self.revision_target.as_ref().is_some_and(|t| {
+                t.root_session_id == root_session_id && t.work_id == work_id
+            });
+        let active_on_owner_work =
+            on_owner_work_stage || on_owner_router_target;
+        match decision {
+            D::StaleIgnored => return,
+            D::Accepted {
+                submitted_draft_rev,
+                ..
+            } => {
+                if active_on_owner_work {
+                    let current_raw = self.prompt_text(cx);
+                    let pending_override = self.pending_prompt_content();
+                    let current_attachments = self
+                        .live_composer_attachment_signature(
+                            pending_override.as_ref(),
+                            cx,
+                        );
+                    let _ = self.work_stage.revisions.note_draft_edited(
+                        root_session_id,
+                        work_id,
+                        &current_raw,
+                        &current_attachments,
+                    );
+                    if !self.has_queued_attachment_inputs()
+                        && self.work_stage.revisions.draft_matches_request(
+                            root_session_id,
+                            work_id,
+                            req_id,
+                            submitted_draft_rev,
+                            Some((&current_raw, &current_attachments)),
+                        )
+                    {
+                        if self.revision_target.as_ref().is_some_and(|t| {
+                            t.root_session_id == root_session_id
+                                && t.work_id == work_id
+                        }) {
+                            self.revision_target = None;
+                        }
+                        self.work_stage
+                            .revisions
+                            .clear_draft(root_session_id, work_id);
+                        if on_owner_work_stage {
+                            let key = crate::work_stage::work_draft_key(
+                                root_session_id,
+                                work_id,
+                            );
+                            let empty = InputContent::new("");
+                            self.composer.update(cx, |composer, cx| {
+                                composer.clear_transient_state();
+                                composer.stash_current_draft(
+                                    &key,
+                                    Some(&empty),
+                                    None,
+                                    cx,
+                                );
+                                composer.sync_draft_context(
+                                    crate::composer::ComposerSurfaceMode::ActiveChat,
+                                    Some(&key),
+                                );
+                            });
+                        }
+                        self.set_prompt_text("", cx);
+                    } else if on_owner_work_stage {
+                        self.stash_active_view_draft(cx);
+                    }
+                } else if self.work_stage.revisions.draft_matches_request(
+                    root_session_id,
+                    work_id,
+                    req_id,
+                    submitted_draft_rev,
+                    None,
+                ) {
+                    self.work_stage
+                        .revisions
+                        .clear_draft(root_session_id, work_id);
+                    let key = crate::work_stage::work_draft_key(
+                        root_session_id,
+                        work_id,
+                    );
+                    self.composer.update(cx, |composer, _| {
+                        let _ = composer.remove_inactive_draft(&key);
+                    });
+                }
+                self.sync_receipts();
+                self.refresh_board_snapshot(cx);
+                if on_owner_root {
+                    self.emit_notice(None, cx);
+                }
+                cx.emit(StudioEvent::SessionsChanged);
+            }
+            D::Failed { reason_key } | D::Unknown { reason_key } => {
+                // Draft, revision_target, and req_id stay strictly preserved.
+                if on_owner_root {
+                    self.emit_notice(Some(reason_key), cx);
+                }
+            }
+        }
+        self.refresh_working(cx);
+        cx.notify();
     }
 
     fn apply_router_commit_effects(
@@ -494,6 +789,9 @@ impl StudioPanel {
             return;
         };
         let expected_epoch = self.agent.service_epoch();
+        for work in self.agent.child_works(&sid) {
+            self.work_stage.revisions.mark_stopped(&sid, &work.work_id);
+        }
         let agent = self.agent.clone();
         let job = cx.background_executor().spawn(async move {
             (agent.stop_all_in_conversation(&sid), agent.drain_updates())
@@ -646,7 +944,8 @@ impl StudioPanel {
     /// or colliding with an armed revision target / in-flight submission.
     #[must_use]
     pub(super) fn can_accept_followup_pull_back(&self, cx: &gpui::App) -> bool {
-        self.active_quote.is_none()
+        !self.work_stage.is_active()
+            && self.active_quote.is_none()
             && self.revision_target.is_none()
             && !self.submission_pending
             && cq::is_pull_back_buffer_empty(

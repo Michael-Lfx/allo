@@ -395,7 +395,12 @@ fn round2_t02_studio_task_row_revise_entry_arms_and_clears_target(
                     "root_session_id": "r-rev",
                     "access_mode": "read_write",
                     "status": { "kind": "completed" },
-                    "messages": []
+                    "messages": [{
+                        "id": "w-rev-u1",
+                        "role": "user",
+                        "content": [{ "type": "text", "text": "撰写初稿报告" }],
+                        "source": { "kind": "user" }
+                    }]
                 }
             ]
         })
@@ -580,6 +585,7 @@ fn s0_repro_two_pending_cards_targets_second_card_and_scrolls_into_view(
             panel.process_agent_updates(updates, cx);
         }
         panel.open_session("r-cards", cx);
+        panel.set_pending_cards_expanded(true, cx);
         panel.refresh_popover_works();
         cx.notify();
     });

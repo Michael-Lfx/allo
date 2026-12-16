@@ -92,7 +92,11 @@ impl StudioPanel {
                         if !panel.submission_pending {
                             panel.submission = None;
                         }
-                        if panel.surface != StudioSurface::Chat {
+                        let revision_draft_changed =
+                            panel.sync_active_revision_draft(cx);
+                        if panel.surface != StudioSurface::Chat
+                            || revision_draft_changed
+                        {
                             cx.notify();
                         }
                     }
@@ -307,6 +311,11 @@ impl StudioPanel {
             view.share_thumbnail_cache(thumbnails.clone(), cx);
             view
         });
+        let composer_obs = cx.observe(&composer, |panel, _, cx| {
+            if panel.sync_active_revision_draft(cx) {
+                cx.notify();
+            }
+        });
         let composer_sub =
             cx.subscribe(&composer, |panel, _, event: &ComposerEvent, cx| {
                 match event {
@@ -492,6 +501,7 @@ impl StudioPanel {
         });
         let subscriptions = vec![
             composer_sub,
+            composer_obs,
             board_sub,
             work_actions_sub,
             work_actions_obs,
@@ -550,6 +560,8 @@ impl StudioPanel {
             pending_card_focus_handles: std::collections::HashMap::new(),
             pending_card_scroll_target: None,
             pending_card_focus_target: None,
+            pending_cards_expanded: false,
+            work_stage: crate::work_stage::WorkStageState::default(),
             active_attentions: Vec::new(),
             all_attentions_map: std::sync::Arc::new(
                 agent.session_attention_map(),
@@ -641,6 +653,8 @@ impl StudioPanel {
             prompt_pending: None,
             prompt_pending_content: None,
             pump: None,
+            #[cfg(test)]
+            revision_dispatch_observer: None,
         };
         panel.start_pump(cx);
         panel.refresh_chat(cx);

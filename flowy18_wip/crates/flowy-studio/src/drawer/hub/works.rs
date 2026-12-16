@@ -8,7 +8,6 @@ use gpui::{
     AnyElement, Context, FontWeight, SharedString, div, prelude::*, px,
 };
 
-use crate::drawer::InspectedWork;
 use crate::drawer::shell_view::{
     DrawerCollapsibleReveal, effective_motion_policy,
 };
@@ -391,6 +390,7 @@ impl WorkbenchDrawer {
             )
         });
         let wid = work.work_id.clone();
+        let root_id = work.root_session_id.clone();
         let inspect_title = title.clone();
 
         theme::interactive(
@@ -448,14 +448,12 @@ impl WorkbenchDrawer {
                 .tone(pill_tone)
                 .when_some(pill_dot, theme::StatusPill::leading),
         )
-        .on_click(cx.listener(move |drawer, _, _, cx| {
-            drawer.open_work_inspector(
-                InspectedWork::Session {
-                    id: wid.clone(),
-                    title: inspect_title.clone(),
-                },
-                cx,
-            );
+        .on_click(cx.listener(move |_drawer, _, _, cx| {
+            cx.emit(crate::drawer::DrawerEvent::OpenWorkInMainStage {
+                root_session_id: root_id.clone(),
+                work_id: wid.clone(),
+                title: inspect_title.clone(),
+            });
         }))
         .into_any_element()
     }

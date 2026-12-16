@@ -33,7 +33,7 @@ pub use shell_view::compute_drawer_width;
 pub use shell_view::{
     DRAWER_DEFAULT_W, DRAWER_MAX_W, DRAWER_MIN_W, DeliverablesFilterMode,
     DeliverablesSource, clamp_drawer_preferred, compute_drawer_width_expanded,
-    short_parent_path,
+    short_parent_path, should_drawer_overlay,
 };
 #[cfg(test)]
 pub use steps_view::{StepKind, collect_step_turns};

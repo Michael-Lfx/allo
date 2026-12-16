@@ -794,17 +794,7 @@ impl StudioPanel {
             self.open_attention_target(target, cx);
             return;
         }
-        if self.agent.active_session_id().as_deref() != Some(root_session_id)
-            || self.surface != StudioSurface::Chat
-        {
-            self.open_session(root_session_id, cx);
-        }
-        self.open_work_inspector(
-            crate::drawer::InspectedWork::Session {
-                id: worker_id.to_owned(),
-                title,
-            },
-            cx,
-        );
+        let _ =
+            self.open_work_in_main_stage(root_session_id, worker_id, title, cx);
     }
 }

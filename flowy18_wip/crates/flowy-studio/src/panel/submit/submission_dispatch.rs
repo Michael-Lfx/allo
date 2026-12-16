@@ -155,7 +155,6 @@ pub(super) enum PromptSubmissionPlan {
     ReviseWork {
         target: ActiveRevisionTarget,
         rev_brief: String,
-        req_id: String,
     },
     Defer {
         active_session: Option<String>,
@@ -244,13 +243,17 @@ pub(super) fn plan_prompt_submission(
         );
         return PromptSubmissionPlan::Reject("notice.prompt_empty");
     }
-    let active_session = match mentioned_opus(&submission) {
-        Ok(None) => agent.active_session_id(),
-        Ok(Some(opus_id)) => match agent.prepare_mentioned_opus(&opus_id) {
-            Ok(session_id) => Some(session_id),
+    let active_session = if revision_target.is_some() {
+        agent.active_session_id()
+    } else {
+        match mentioned_opus(&submission) {
+            Ok(None) => agent.active_session_id(),
+            Ok(Some(opus_id)) => match agent.prepare_mentioned_opus(&opus_id) {
+                Ok(session_id) => Some(session_id),
+                Err(key) => return PromptSubmissionPlan::Reject(key),
+            },
             Err(key) => return PromptSubmissionPlan::Reject(key),
-        },
-        Err(key) => return PromptSubmissionPlan::Reject(key),
+        }
     };
     let active_role =
         active_session.as_deref().map(|sid| agent.session_role(sid));
@@ -275,15 +278,16 @@ pub(super) fn plan_prompt_submission(
         return PromptSubmissionPlan::Reject(notice);
     }
     if let Some(target) = revision_target {
+        if !submission.attachments.is_empty() {
+            return PromptSubmissionPlan::Reject(
+                "notice.work_revision_attachments_unsupported",
+            );
+        }
         let rev_brief = text.trim().to_owned();
         if rev_brief.is_empty() {
             return PromptSubmissionPlan::Reject("notice.prompt_empty");
         }
-        return PromptSubmissionPlan::ReviseWork {
-            target,
-            rev_brief,
-            req_id: format!("ui-rev-{:032x}", new_submission_id()),
-        };
+        return PromptSubmissionPlan::ReviseWork { target, rev_brief };
     }
     let waiting_for_cloud = catalog_loading
         || ((!cloud_ready || model_id.is_none())

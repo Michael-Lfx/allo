@@ -343,7 +343,7 @@ impl WorkbenchDrawer {
                             .flex_wrap()
                             .items_center()
                             .gap(self.theme.space(8.))
-                            .when(is_running, |row| {
+                            .when(is_running && !active_nv, |row| {
                                 row.child(
                                     theme::Button::new(
                                         "work-inspector-stop",

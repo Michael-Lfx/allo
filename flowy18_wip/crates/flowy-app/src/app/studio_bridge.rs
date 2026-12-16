@@ -82,8 +82,9 @@ impl FlowyApp {
                     // Enter the currently selected session when returning from
                     // another section, but never on launch: an existing
                     // history must not pull the app back into the last thread.
-                    let surface = if panel.session_opened_by_user()
-                        && panel.agent.has_messages()
+                    let surface = if (panel.session_opened_by_user()
+                        && panel.agent.has_messages())
+                        || panel.is_work_stage_active()
                     {
                         StudioSurface::Chat
                     } else {
@@ -125,6 +126,14 @@ impl FlowyApp {
                 });
                 self.refresh_automation(cx);
                 self.mark_automation_notifications_read(cx);
+            }
+            Section::Updates => {
+                self.studio.update(cx, |panel, cx| {
+                    panel.close_all_popovers();
+                    panel.close_board_drawer(cx);
+                    panel.refresh_board_now(cx);
+                    panel.set_notice(notice, cx);
+                });
             }
             Section::Library | Section::Creation => {
                 self.studio.update(cx, |panel, cx| {

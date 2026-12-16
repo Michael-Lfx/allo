@@ -177,21 +177,68 @@ pub(super) fn render_primary_nav(
     props: &DockProps<'_>,
 ) -> impl IntoElement + use<> {
     let theme = props.theme;
-    let in_chat = props.section == Section::Studio
-        && props.studio_surface == StudioSurface::Chat;
-    let new_task_selected = props.section == Section::Studio && !in_chat;
-    let board_selected = props.section == Section::Board
-        && props.studio_surface == StudioSurface::Board;
-    let skills_selected =
-        matches!(props.section, Section::Skills | Section::MySkills);
+    let chat_selected = props.section == Section::Studio;
+    let updates_selected = props.section == Section::Updates;
+    let memory_selected = props.section == Section::More;
 
-    let on_board = Rc::clone(&props.on_action);
-    let board_row = item_row(
+    let on_chat = Rc::clone(&props.on_action);
+    let chat_item = item_row(
         theme,
-        "board",
-        props.i18n.t("dock.board"),
-        board_selected,
-        DockIcon::Board,
+        "chat",
+        props.i18n.t("dock.chat"),
+        chat_selected,
+        DockIcon::Chat,
+    )
+    .flex_1()
+    .min_w_0()
+    .debug_selector(|| "dock-nav-item".into())
+    .on_click(move |_event, window, cx| {
+        on_chat(
+            DockAction::SelectNavigation {
+                id: "chat",
+                section: Section::Studio,
+            },
+            window,
+            cx,
+        );
+    });
+
+    let on_new_draft = Rc::clone(&props.on_action);
+    let new_draft_btn = theme::IconButton::new(
+        "new-task",
+        props.i18n.t("dock.new_draft"),
+        DockIcon::NewTask
+            .render()
+            .size(px(14.))
+            .text_color(theme.toolbar_icon()),
+    )
+    .extent(px(28.))
+    .on_click(move |_event, window, cx| {
+        on_new_draft(
+            DockAction::SelectNavigation {
+                id: "new-task",
+                section: Section::Studio,
+            },
+            window,
+            cx,
+        );
+    });
+
+    let chat_row = h_flex()
+        .w_full()
+        .items_center()
+        .gap(px(2.))
+        .pr_2()
+        .child(chat_item)
+        .child(new_draft_btn);
+
+    let on_updates = Rc::clone(&props.on_action);
+    let updates_row = item_row(
+        theme,
+        "updates",
+        props.i18n.t("dock.updates"),
+        updates_selected,
+        DockIcon::Updates,
     )
     .when(props.board_blockers > 0, |row| {
         row.child(div().flex_1().min_w_0()).child(
@@ -210,50 +257,23 @@ pub(super) fn render_primary_nav(
         )
     })
     .on_click(move |_event, window, cx| {
-        on_board(
+        on_updates(
             DockAction::SelectNavigation {
-                id: "board",
-                section: Section::Board,
+                id: "updates",
+                section: Section::Updates,
             },
             window,
             cx,
         );
     });
 
-    let on_skills = Rc::clone(&props.on_action);
-    let skills_row = item_row(
-        theme,
-        "skills",
-        props.i18n.t("more.skills"),
-        skills_selected,
-        DockIcon::Skills,
-    )
-    .on_click(move |_event, window, cx| {
-        on_skills(
-            DockAction::SelectNavigation {
-                id: "skills",
-                section: Section::Skills,
-            },
-            window,
-            cx,
-        );
-    });
-
-    // Top core 4 entries: New Task, Visual Board, Library, Skills.
+    // V3 4 primary entries: Chat (+ New Draft), Updates, Library, Memory.
     div()
         .flex()
         .flex_col()
         .gap_1()
-        .child(nav_item(
-            theme,
-            "new-task",
-            props.i18n.t("dock.new_task"),
-            new_task_selected,
-            Section::Studio,
-            DockIcon::NewTask,
-            &props.on_action,
-        ))
-        .child(board_row)
+        .child(chat_row)
+        .child(updates_row)
         .child(nav_item(
             theme,
             "library",
@@ -261,6 +281,15 @@ pub(super) fn render_primary_nav(
             props.section == Section::Library,
             Section::Library,
             DockIcon::Library,
+            &props.on_action,
+        ))
+        .child(nav_item(
+            theme,
+            "memory",
+            props.i18n.t("dock.memory"),
+            memory_selected,
+            Section::More,
+            DockIcon::Memory,
             &props.on_action,
         ))
         .when(props.creation_enabled, |column| {
@@ -274,12 +303,15 @@ pub(super) fn render_primary_nav(
                 &props.on_action,
             ))
         })
-        .child(skills_row)
 }
 
 pub(super) fn render_secondary_nav(
     props: &DockProps<'_>,
 ) -> impl IntoElement + use<> {
+    let board_selected = props.section == Section::Board
+        && props.studio_surface == StudioSurface::Board;
+    let skills_selected =
+        matches!(props.section, Section::Skills | Section::MySkills);
     div()
         .mx_2()
         .flex()
@@ -288,9 +320,27 @@ pub(super) fn render_secondary_nav(
         .child(div().my_1().child(theme::h_divider()))
         .child(quiet_nav_item(
             props.theme,
+            "board",
+            props.i18n.t("dock.board"),
+            board_selected,
+            Section::Board,
+            DockIcon::Board,
+            &props.on_action,
+        ))
+        .child(quiet_nav_item(
+            props.theme,
+            "skills",
+            props.i18n.t("more.skills"),
+            skills_selected,
+            Section::Skills,
+            DockIcon::Skills,
+            &props.on_action,
+        ))
+        .child(quiet_nav_item(
+            props.theme,
             "personalization",
             props.i18n.t("more.personal"),
-            props.section == Section::More,
+            false,
             Section::More,
             DockIcon::Personalization,
             &props.on_action,
@@ -307,11 +357,6 @@ fn nav_item(
     on_action: &DockActionHandler,
 ) -> impl IntoElement + use<> {
     let row = item_row(theme, id, label, selected, icon);
-    let row = if id == "new-task" {
-        row.debug_selector(|| "dock-nav-item".into())
-    } else {
-        row
-    };
     let on_select = Rc::clone(on_action);
     row.on_click(move |_event, window, cx| {
         on_select(DockAction::SelectNavigation { id, section }, window, cx);

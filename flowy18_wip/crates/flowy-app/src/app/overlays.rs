@@ -607,7 +607,16 @@ impl FlowyApp {
                         if *in_studio {
                             panel.new_task(cx);
                         } else {
-                            let _ = panel.agent.clear_active();
+                            panel.stash_current_session_draft(cx);
+                            if panel.agent.clear_active().is_ok() {
+                                let was_board = panel.surface
+                                    == flowy_studio::StudioSurface::Board;
+                                panel.show_new_home(cx);
+                                if was_board {
+                                    panel.surface =
+                                        flowy_studio::StudioSurface::Board;
+                                }
+                            }
                         }
                     }
                     panel.refresh_board_now(cx);
@@ -693,6 +702,16 @@ impl FlowyApp {
             }
             _ => None,
         };
+        if matches!(
+            event,
+            flowy_library::LibraryEvent::LocateSourceRequested { .. }
+                | flowy_library::LibraryEvent::StartConversationRequested
+        ) && self.studio.read(cx).agent.active_session_id().is_some()
+        {
+            self.studio.update(cx, |panel, cx| {
+                panel.stash_current_session_draft(cx);
+            });
+        }
         let ctx = LibraryEventContext {
             section: self.section,
             active_dialog: self.active_dialog,
@@ -753,6 +772,11 @@ impl FlowyApp {
         &self,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.studio.read(cx).agent.active_session_id().is_some() {
+            self.studio.update(cx, |panel, cx| {
+                panel.stash_current_session_draft(cx);
+            });
+        }
         let section = self.section;
         self.artifact_library.update(cx, |coord, cx| {
             coord.start_library_conversation(section, cx);
@@ -764,6 +788,17 @@ impl FlowyApp {
         events: &[ArtifactLibraryEvent],
         cx: &mut Context<'_, Self>,
     ) {
+        if events.iter().any(|event| {
+            matches!(
+                event,
+                ArtifactLibraryEvent::PreviewLocateSourceRequested { .. }
+            )
+        }) && self.studio.read(cx).agent.active_session_id().is_some()
+        {
+            self.studio.update(cx, |panel, cx| {
+                panel.stash_current_session_draft(cx);
+            });
+        }
         let follow_ups = {
             let mut host = ArtifactHostContext {
                 coordinator: &self.artifact_library,

@@ -159,10 +159,13 @@ fn dock_scroll(
 
 #[derive(Clone, Copy)]
 enum DockIcon {
+    Chat,
     NewTask,
+    Updates,
     Board,
     Library,
     Creation,
+    Memory,
     Skills,
     Personalization,
     Task,
@@ -171,9 +174,12 @@ enum DockIcon {
 impl DockIcon {
     fn render(self) -> theme::icons::Icon {
         match self {
+            Self::Chat => theme::icons::message_square(),
             Self::NewTask => theme::icons::square_pen(),
+            Self::Updates => theme::icons::bell(),
             Self::Board => theme::icons::layout_grid(),
             Self::Library | Self::Creation => theme::icons::library(),
+            Self::Memory => theme::icons::book(),
             Self::Skills => theme::icons::sparkles(),
             Self::Personalization => theme::icons::sliders_horizontal(),
             Self::Task => theme::icons::list_check(),

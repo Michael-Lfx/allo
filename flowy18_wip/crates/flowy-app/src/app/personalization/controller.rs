@@ -228,6 +228,18 @@ impl PersonalizationController {
             .update(cx, LocalMemoryController::on_page_opened);
         cx.notify();
     }
+    pub(in crate::app) fn close_memory_management(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.memory_view_open {
+            return;
+        }
+        self.memory_view_open = false;
+        self.local_memory
+            .update(cx, LocalMemoryController::pause_background_reads);
+        cx.notify();
+    }
     pub(in crate::app) fn on_section_changed(
         &self,
         section: crate::app::Section,

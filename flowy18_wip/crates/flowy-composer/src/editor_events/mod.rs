@@ -512,6 +512,22 @@ impl ComposerView {
         self.host.restore_chat_draft(session_id)
     }
 
+    /// Stashes the current unbound Home draft without switching out of
+    /// `HomeDraft` mode or bumping `surface_flip_epoch`.
+    pub fn stash_home_draft(
+        &mut self,
+        override_content: Option<&theme::InputContent>,
+        active_quote: Option<ActiveQuote>,
+        cx: &gpui::App,
+    ) {
+        self.stash_current_draft(
+            crate::persistence::draft_store::HOME_DRAFT_KEY,
+            override_content,
+            active_quote,
+            cx,
+        );
+    }
+
     pub fn stash_current_draft(
         &mut self,
         draft_key: &str,
@@ -523,15 +539,40 @@ impl ComposerView {
             theme::RichTextarea::read_content(&self.prompt, cx)
         });
         let prev_mode = self.host.surface_mode();
-        self.host.sync_surface_mode(
-            ComposerSurfaceMode::ActiveChat,
-            Some(draft_key),
-        );
+        let (target_mode, target_session) =
+            if draft_key == crate::persistence::draft_store::HOME_DRAFT_KEY {
+                (ComposerSurfaceMode::HomeDraft, None)
+            } else {
+                (ComposerSurfaceMode::ActiveChat, Some(draft_key))
+            };
+        self.host.sync_surface_mode(target_mode, target_session);
         self.host.record_draft_edit(&content, active_quote);
         self.host.flush_drafts();
         self.host.sync_surface_mode(
             prev_mode,
             self.state.active_session_id.as_deref(),
         );
+    }
+
+    /// Appends a pre-verified staged attachment directly into the live
+    /// attachment tray without requiring a `Window` or recording a draft edit.
+    /// Returns `true` when the tray changed; callers must flush via
+    /// [`Self::stash_current_draft`].
+    pub fn stage_attachment_for_tray(
+        &mut self,
+        attachment: flowy_agent::AttachmentReference,
+    ) -> bool {
+        let added = self.host.attachment_tray_mut().add_verified(attachment);
+        if added {
+            self.history_recall_index = None;
+        }
+        added
+    }
+
+    /// Removes a persisted non-active draft by key and flushes immediately
+    /// without altering the active draft key, attachment tray, token catalog,
+    /// editor text, or any in-flight submit transaction.
+    pub fn remove_inactive_draft(&mut self, draft_key: &str) -> bool {
+        self.host.remove_inactive_draft(draft_key)
     }
 }

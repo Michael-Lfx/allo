@@ -90,8 +90,10 @@ impl ChatFeed {
         true
     }
 
-    /// Scrolls to and highlights a quoted message row by exact `message_id`,
-    /// falling back to normalized excerpt matching for legacy rows.
+    /// Scrolls to and highlights a quoted message row by exact `message_id`.
+    /// When an explicit non-empty `source_message_id` is provided and missing,
+    /// fails honestly without guessing by identical text. Legacy quotes without
+    /// a `source_message_id` still fall back to normalized excerpt matching.
     pub(crate) fn focus_quoted_message(
         &mut self,
         origin_row_id: Option<u64>,
@@ -99,35 +101,83 @@ impl ChatFeed {
         excerpt_fallback: &str,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        let target_row = source_message_id
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .and_then(|target_id| {
-                self.lines.iter().rposition(|line| match line {
-                    ChatLine::User {
-                        message_id: Some(id),
-                        ..
-                    }
-                    | ChatLine::Assistant {
-                        message_id: Some(id),
-                        ..
-                    } => id == target_id,
-                    _ => false,
-                })
+        let explicit_id =
+            source_message_id.map(str::trim).filter(|id| !id.is_empty());
+        let target_row = if let Some(target_id) = explicit_id {
+            self.lines.iter().rposition(|line| match line {
+                ChatLine::User {
+                    message_id: Some(id),
+                    ..
+                }
+                | ChatLine::Assistant {
+                    message_id: Some(id),
+                    ..
+                } => id == target_id,
+                _ => false,
             })
-            .or_else(|| {
-                self.find_row_by_quote_excerpt(origin_row_id, excerpt_fallback)
-            });
+        } else {
+            self.find_row_by_quote_excerpt(origin_row_id, excerpt_fallback)
+        };
         let Some(row) = target_row else {
+            if explicit_id.is_some() {
+                cx.emit(super::FeedNotice("notice.quote_target_missing"));
+            }
             return false;
         };
         let Some(&row_id) = self.row_ids.get(row) else {
             return false;
         };
+        let prev_top = self.list.logical_scroll_top();
+        let return_anchor = {
+            let fallback_ix = origin_row_id
+                .and_then(|oid| {
+                    self.row_ids.iter().position(|&candidate| candidate == oid)
+                })
+                .unwrap_or_else(|| {
+                    prev_top.item_ix.min(self.lines.len().saturating_sub(1))
+                });
+            let anchor_ix = if prev_top.item_ix < self.lines.len() {
+                prev_top.item_ix
+            } else {
+                fallback_ix
+            };
+            let message_id = self
+                .lines
+                .get(anchor_ix)
+                .and_then(super::reading_anchor::line_stable_message_id)
+                .map(str::to_owned);
+            let line_snapshot = message_id
+                .is_none()
+                .then(|| self.lines.get(anchor_ix).cloned())
+                .flatten();
+            super::reading_anchor::QuoteReturnAnchor {
+                message_id,
+                row_id: self.row_ids.get(anchor_ix).copied(),
+                line_snapshot,
+                offset_px: f32::from(prev_top.offset_in_item),
+            }
+        };
         self.list.scroll_to(gpui::ListOffset {
             item_ix: row,
             offset_in_item: px(0.),
         });
+        {
+            let lines_ref = &self.lines;
+            let row_ids_ref = &self.row_ids;
+            let st =
+                self.reading_states.entry(self.session.clone()).or_default();
+            st.quote_return = Some(return_anchor);
+            st.follow_bottom = false;
+            super::reading_anchor::capture_visible_anchor(
+                st,
+                gpui::ListOffset {
+                    item_ix: row,
+                    offset_in_item: px(0.),
+                },
+                lines_ref,
+                row_ids_ref,
+            );
+        }
         self.pending_row_focus = Some(row_id);
         self.quote_highlight_epoch = self.quote_highlight_epoch.wrapping_add(1);
         let epoch = self.quote_highlight_epoch;

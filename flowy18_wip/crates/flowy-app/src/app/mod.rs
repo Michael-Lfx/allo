@@ -13,6 +13,7 @@ mod shell;
 mod skills;
 mod state;
 mod studio_bridge;
+mod updates;
 
 use crate::i18n::{I18n, Locale};
 use crate::prefs::Preferences;
@@ -58,6 +59,7 @@ pub enum Screen {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Studio,
+    Updates,
     Board,
     // Computer,
     // Agent,
@@ -98,6 +100,7 @@ pub struct FlowyApp {
     personalization: Entity<personalization::PersonalizationController>,
     pub user_menu: bool,
     notifications: notifications::NotificationCenter,
+    updates: updates::UpdatesState,
     pub prefs: Preferences,
     pub(crate) dock_resize: Option<flowy_ui::PanelResizeDrag>,
     pub i18n: I18n,
@@ -197,6 +200,7 @@ impl FlowyApp {
         self.set_input_text(&self.quick_search.query, "", cx);
         self.dismiss_transient_popovers(cx);
         self.clear_notifications_for_sign_out();
+        self.updates.reset();
         self.notice = None;
         self.undo_verify_task = None;
         self.memory_return_context = None;
@@ -877,7 +881,10 @@ impl FlowyApp {
             };
             if exists_active && active_matches {
                 self.studio.update(cx, |panel, cx| {
-                    if ctx.was_chat && panel.agent.has_messages() {
+                    if ctx.was_chat
+                        && (panel.agent.has_messages()
+                            || panel.is_work_stage_active())
+                    {
                         panel
                             .set_surface(flowy_studio::StudioSurface::Chat, cx);
                     }
@@ -885,7 +892,9 @@ impl FlowyApp {
                         panel.clear_memory_preview(cx);
                     }
                     panel.revalidate_dialogue_memory(cx);
-                    panel.focus_composer_on_next_render(cx);
+                    if !panel.is_read_only_receipt_active() {
+                        panel.focus_composer_on_next_render(cx);
+                    }
                 });
             } else if exists_active {
                 self.studio.update(cx, |panel, cx| {
@@ -900,9 +909,15 @@ impl FlowyApp {
             }
         } else {
             self.studio.update(cx, |panel, cx| {
-                panel.set_surface(flowy_studio::StudioSurface::Home, cx);
+                if ctx.was_chat && panel.is_work_stage_active() {
+                    panel.set_surface(flowy_studio::StudioSurface::Chat, cx);
+                } else {
+                    panel.set_surface(flowy_studio::StudioSurface::Home, cx);
+                }
                 panel.revalidate_dialogue_memory(cx);
-                panel.focus_composer_on_next_render(cx);
+                if !panel.is_read_only_receipt_active() {
+                    panel.focus_composer_on_next_render(cx);
+                }
             });
         }
         self.sync_studio_shell_nav(cx);
@@ -1002,3 +1017,5 @@ mod dialogue_memory_tests;
 mod test_support;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod ui0c_nav_updates_tests;

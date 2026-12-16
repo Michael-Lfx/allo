@@ -283,6 +283,27 @@ impl ChatFeed {
         let session = session.unwrap_or_default();
         let changed_session = self.session != session;
         if changed_session {
+            if !self.session.is_empty() && !self.lines.is_empty() {
+                let outgoing_top = self.list.logical_scroll_top();
+                let outgoing_turns =
+                    super::reading_anchor::count_logical_turns(&self.lines);
+                let lines_ref = &self.lines;
+                let row_ids_ref = &self.row_ids;
+                let st = self
+                    .reading_states
+                    .entry(self.session.clone())
+                    .or_default();
+                if outgoing_top.item_ix < lines_ref.len() {
+                    st.follow_bottom = false;
+                    super::reading_anchor::capture_visible_anchor(
+                        st,
+                        outgoing_top,
+                        lines_ref,
+                        row_ids_ref,
+                    );
+                }
+                st.last_turn_count = outgoing_turns;
+            }
             self.states.insert(
                 self.session.clone(),
                 StoredFeed {
@@ -302,6 +323,7 @@ impl ChatFeed {
             self.row_ids = stored.row_ids;
             self.list = stored.list;
             self.session = session;
+            self.last_seen_scroll_top = None;
             self.highlighted_quote_row = None;
             self.quote_highlight_task = None;
             self.verify_summary = None;
@@ -319,11 +341,47 @@ impl ChatFeed {
             .count();
         if prefix == old_len && old_len == new_len {
             if changed_session {
+                let saved = self.current_reading_state();
+                if !saved.follow_bottom
+                    && let Some(target_ix) =
+                        super::reading_anchor::resolve_anchor_index(
+                            &saved,
+                            &self.lines,
+                            &self.row_ids,
+                        )
+                {
+                    self.list.scroll_to(gpui::ListOffset {
+                        item_ix: target_ix,
+                        offset_in_item: px(saved.anchor_offset_px),
+                    });
+                }
                 self.rebuild_user_turn_ordinals();
                 self.refresh_deliverables_cache();
                 cx.notify();
             }
             return;
+        }
+        let old_top = self.list.logical_scroll_top();
+        let top_id = self.row_ids.get(old_top.item_ix).copied();
+        let prev_turns_in_lines =
+            super::reading_anchor::count_logical_turns(&self.lines);
+        {
+            let lines_ref = &self.lines;
+            let row_ids_ref = &self.row_ids;
+            let st =
+                self.reading_states.entry(self.session.clone()).or_default();
+            if !changed_session && old_top.item_ix < old_len {
+                st.follow_bottom = false;
+                super::reading_anchor::capture_visible_anchor(
+                    st,
+                    old_top,
+                    lines_ref,
+                    row_ids_ref,
+                );
+            }
+            if st.last_turn_count == 0 && prev_turns_in_lines > 0 {
+                st.last_turn_count = prev_turns_in_lines;
+            }
         }
         let suffix = self.lines[prefix..]
             .iter()
@@ -340,8 +398,6 @@ impl ChatFeed {
             || lines[prefix..new_end]
                 .iter()
                 .any(line_affects_deliverables_cache);
-        let old_top = self.list.logical_scroll_top();
-        let top_id = self.row_ids.get(old_top.item_ix).copied();
         let mut ids = self.row_ids[..prefix].to_vec();
         for (offset, row) in lines[prefix..new_end].iter().enumerate() {
             let previous = prefix + offset;
@@ -372,13 +428,39 @@ impl ChatFeed {
                 }
             }
         }
-        if let Some(top) = top_id
-            .and_then(|id| ids.iter().position(|candidate| *candidate == id))
-        {
-            self.list.scroll_to(gpui::ListOffset {
-                item_ix: top,
-                offset_in_item: old_top.offset_in_item,
-            });
+        let new_turns = super::reading_anchor::count_logical_turns(&lines);
+        let restore_target = {
+            let st =
+                self.reading_states.entry(self.session.clone()).or_default();
+            let prev_turns = st.last_turn_count;
+            st.last_turn_count = new_turns;
+            if st.follow_bottom {
+                st.unread_turns = 0;
+                None
+            } else {
+                if (prev_turns > 0 || old_len > 0) && new_turns > prev_turns {
+                    st.unread_turns =
+                        st.unread_turns.saturating_add(new_turns - prev_turns);
+                }
+                super::reading_anchor::resolve_anchor_index(st, &lines, &ids)
+                    .map(|ix| (ix, px(st.anchor_offset_px)))
+                    .or_else(|| {
+                        top_id
+                            .and_then(|id| {
+                                ids.iter()
+                                    .position(|candidate| *candidate == id)
+                            })
+                            .map(|ix| (ix, old_top.offset_in_item))
+                    })
+            }
+        };
+        if let Some((item_ix, offset_in_item)) = restore_target {
+            let restored = gpui::ListOffset {
+                item_ix,
+                offset_in_item,
+            };
+            self.list.scroll_to(restored);
+            self.last_seen_scroll_top = Some(restored);
         }
         self.list.remeasure_items(prefix..new_end);
         self.row_ids = ids;

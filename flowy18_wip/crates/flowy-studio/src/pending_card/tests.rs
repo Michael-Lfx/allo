@@ -211,6 +211,7 @@ fn stopping_and_waiting_statuses_localize_and_cards_render(
                             .dismissing_attentions()
                             .clone(),
                         scroll_handle: panel.pending_cards_scroll.clone(),
+                        collapsed: false,
                         i18n: panel.i18n.clone(),
                     },
                     panel.theme,
@@ -483,6 +484,7 @@ fn pending_cards_stack_renders_scope_confirm_and_dispatches_approve_and_deny(
                 expanded_reason_keys: std::collections::HashSet::new(),
                 dismissing_attentions: std::collections::HashSet::new(),
                 scroll_handle: gpui::ScrollHandle::new(),
+                collapsed: false,
                 i18n: flowy_i18n::I18n::embedded("Flowy"),
             };
             div().w(px(640.)).child(super::render_pending_cards_stack(

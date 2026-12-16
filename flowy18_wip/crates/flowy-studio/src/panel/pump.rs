@@ -607,6 +607,11 @@ impl StudioPanel {
         self.visible_receipts =
             std::sync::Arc::new(self.agent.visible_acceptances());
         self.dismissed_receipt_ids = self.agent.dismissed_receipt_ids();
+        self.work_stage.revisions.reconcile_from_live(
+            &self.agent,
+            &self.store_root,
+            &self.visible_receipts,
+        );
         self.refresh_popover_works();
         if let Some(sid) = self.agent.active_session_id() {
             let root = self.agent.root_session_id(&sid);
@@ -651,14 +656,30 @@ impl StudioPanel {
         self.pending_card_focus = None;
         self.pending_card_scroll_target = None;
         self.pending_card_focus_target = None;
+        let was_work = self.work_stage.is_active();
+        self.stash_active_view_draft(cx);
+        self.work_stage.reset_to_router();
+        self.work_stage.revisions =
+            crate::work_stage::WorkRevisionLedger::default();
+        self.revision_target = None;
+        if was_work {
+            self.clear_pending_composer_inputs();
+            self.set_prompt_text("", cx);
+        }
         self.stale_attention_notice = None;
         self.verify_summary_refresh
             .clear(&self.feed, &self.drawer, cx);
         self.expanded_reason_keys.clear();
         self.overriding_reports.clear();
-        self.revision_target = None;
         self.close_all_popovers();
         self.composer.update(cx, |composer, cx| {
+            if was_work {
+                composer.clear_transient_state();
+                composer.sync_draft_context(
+                    crate::composer::ComposerSurfaceMode::HomeDraft,
+                    None,
+                );
+            }
             composer.flush_drafts();
             let _ = composer.clear_memory_preview(cx);
         });

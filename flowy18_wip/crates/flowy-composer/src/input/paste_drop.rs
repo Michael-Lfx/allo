@@ -35,6 +35,117 @@ pub struct SnippetPreviewState {
     pub line_count: usize,
 }
 
+enum LocalPathRoute {
+    Unsafe,
+    WorkspaceToken(String, Box<ComposerTokenMetadata>),
+    TrayAttachment(AttachmentReference),
+}
+
+fn resolve_workspace_key(
+    workspace_root: Option<&std::path::Path>,
+) -> (Option<PathBuf>, Option<String>) {
+    let resolved = workspace_root.map(|r| {
+        flowy_studio_ports::resolve_safe_local_dir(r)
+            .unwrap_or_else(|| r.to_path_buf())
+    });
+    let key = resolved
+        .as_ref()
+        .map(|r| flowy_studio_ports::canonical_path_key(&r.to_string_lossy()))
+        .filter(|k| !k.is_empty());
+    (resolved, key)
+}
+
+fn classify_local_path(
+    raw_path: &std::path::Path,
+    resolved_workspace_root: Option<&std::path::Path>,
+    workspace_key: Option<&str>,
+) -> LocalPathRoute {
+    let Some(safe_path) = flowy_studio_ports::resolve_safe_local_file(
+        &raw_path.to_string_lossy(),
+    ) else {
+        return LocalPathRoute::Unsafe;
+    };
+    let Ok(meta) = flowy_core::fs::symlink_metadata(&safe_path) else {
+        return LocalPathRoute::Unsafe;
+    };
+    if meta.file_type().is_symlink()
+        || flowy_studio_ports::is_link_or_unsafe_reparse(&safe_path, &meta)
+        || !meta.is_file()
+    {
+        return LocalPathRoute::Unsafe;
+    }
+    let display_name = safe_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map_or_else(|| safe_path.display().to_string(), str::to_owned);
+    let is_image = file_kind::from_path(&display_name) == Some(FileKind::Image);
+    let safe_key =
+        flowy_studio_ports::canonical_path_key(&safe_path.to_string_lossy());
+    let inside_workspace = workspace_key.is_some_and(|root| {
+        let prefix = if root.ends_with('/') {
+            root.to_owned()
+        } else {
+            format!("{root}/")
+        };
+        safe_key.starts_with(&prefix)
+    });
+
+    if !is_image && inside_workspace {
+        let rel_label = resolved_workspace_root
+            .and_then(|root| safe_path.strip_prefix(root).ok())
+            .map_or_else(
+                || display_name.clone(),
+                |p| p.to_string_lossy().replace('\\', "/"),
+            );
+        let token_id = format!("file:{safe_key}");
+        let token_meta = ComposerTokenMetadata {
+            kind: ContextChipKind::WorkspaceFile,
+            display_label: rel_label.clone(),
+            canonical_text: format!("@{rel_label}"),
+            skill: None,
+            reference: Some(ContextReference::WorkspaceFile {
+                path: safe_path,
+                display_label: Some(rel_label),
+                is_dir: false,
+            }),
+            attachment: None,
+        };
+        LocalPathRoute::WorkspaceToken(token_id, Box::new(token_meta))
+    } else {
+        LocalPathRoute::TrayAttachment(AttachmentReference {
+            mime: mime_from_path(&safe_path),
+            display_name,
+            byte_len: meta.len(),
+            staged: false,
+            path: safe_path,
+        })
+    }
+}
+
+fn append_token_to_content(
+    base: &theme::InputContent,
+    canonical_text: &str,
+    token: theme::InlineToken,
+) -> Option<theme::InputContent> {
+    let mut text = base.text().to_string();
+    if text
+        .chars()
+        .next_back()
+        .is_some_and(|ch| !ch.is_whitespace())
+    {
+        text.push(' ');
+    }
+    let start = text.len();
+    text.push_str(canonical_text);
+    let end = text.len();
+    text.push(' ');
+    let mut next = theme::InputContent::new(text);
+    for span in base.tokens() {
+        next = next.with_token(span.range(), span.token().clone()).ok()?;
+    }
+    next.with_token(start..end, token).ok()
+}
+
 impl ComposerView {
     /// Routes validated local files (from `+` menu, drag-drop `ExternalPaths`,
     /// or clipboard `ExternalPaths`): non-image files inside the active bound
@@ -47,108 +158,44 @@ impl ComposerView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let resolved_workspace_root =
-            self.state.mention_workspace_root.as_ref().map(|r| {
-                flowy_studio_ports::resolve_safe_local_dir(r)
-                    .unwrap_or_else(|| r.clone())
-            });
-        let workspace_key = resolved_workspace_root
-            .as_ref()
-            .map(|r| {
-                flowy_studio_ports::canonical_path_key(&r.to_string_lossy())
-            })
-            .filter(|k| !k.is_empty());
+        let (resolved_workspace_root, workspace_key) =
+            resolve_workspace_key(self.state.mention_workspace_root.as_deref());
         let mut changed = false;
         let mut rejected_unsafe = false;
 
         for raw_path in paths {
-            let Some(safe_path) = flowy_studio_ports::resolve_safe_local_file(
-                &raw_path.to_string_lossy(),
-            ) else {
-                rejected_unsafe = true;
-                continue;
-            };
-            let Ok(meta) = flowy_core::fs::symlink_metadata(&safe_path) else {
-                rejected_unsafe = true;
-                continue;
-            };
-            if meta.file_type().is_symlink()
-                || flowy_studio_ports::is_link_or_unsafe_reparse(
-                    &safe_path, &meta,
-                )
-                || !meta.is_file()
-            {
-                rejected_unsafe = true;
-                continue;
-            }
-            let display_name = safe_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map_or_else(|| safe_path.display().to_string(), str::to_owned);
-            let is_image =
-                file_kind::from_path(&display_name) == Some(FileKind::Image);
-            let safe_key = flowy_studio_ports::canonical_path_key(
-                &safe_path.to_string_lossy(),
-            );
-            let inside_workspace =
-                workspace_key.as_deref().is_some_and(|root| {
-                    let prefix = if root.ends_with('/') {
-                        root.to_owned()
-                    } else {
-                        format!("{root}/")
-                    };
-                    safe_key.starts_with(&prefix)
-                });
-
-            if !is_image && inside_workspace {
-                let rel_label = resolved_workspace_root
-                    .as_ref()
-                    .and_then(|root| safe_path.strip_prefix(root).ok())
-                    .map_or_else(
-                        || display_name.clone(),
-                        |p| p.to_string_lossy().replace('\\', "/"),
+            match classify_local_path(
+                &raw_path,
+                resolved_workspace_root.as_deref(),
+                workspace_key.as_deref(),
+            ) {
+                LocalPathRoute::Unsafe => rejected_unsafe = true,
+                LocalPathRoute::WorkspaceToken(token_id, token_meta) => {
+                    let token = ComposerTokenCatalog::build_inline_token(
+                        &token_id,
+                        &token_meta,
                     );
-                let token_id = format!("file:{safe_key}");
-                let token_meta = ComposerTokenMetadata {
-                    kind: ContextChipKind::WorkspaceFile,
-                    display_label: rel_label.clone(),
-                    canonical_text: format!("@{rel_label}"),
-                    skill: None,
-                    reference: Some(ContextReference::WorkspaceFile {
-                        path: safe_path,
-                        display_label: Some(rel_label),
-                        is_dir: false,
-                    }),
-                    attachment: None,
-                };
-                let token = ComposerTokenCatalog::build_inline_token(
-                    &token_id,
-                    &token_meta,
-                );
-                if matches!(
-                    theme::RichTextarea::insert_token(
-                        &self.prompt,
-                        None,
-                        token,
-                        window,
-                        cx,
-                    ),
-                    Ok(true)
-                ) {
-                    self.host
-                        .register_token_entries(vec![(token_id, token_meta)]);
-                    changed = true;
+                    if matches!(
+                        theme::RichTextarea::insert_token(
+                            &self.prompt,
+                            None,
+                            token,
+                            window,
+                            cx,
+                        ),
+                        Ok(true)
+                    ) {
+                        self.host.register_token_entries(vec![(
+                            token_id,
+                            *token_meta,
+                        )]);
+                        changed = true;
+                    }
                 }
-            } else {
-                let att = AttachmentReference {
-                    mime: mime_from_path(&safe_path),
-                    display_name,
-                    byte_len: meta.len(),
-                    staged: false,
-                    path: safe_path,
-                };
-                if self.host.attachment_tray_mut().add_verified(att) {
-                    changed = true;
+                LocalPathRoute::TrayAttachment(att) => {
+                    if self.host.attachment_tray_mut().add_verified(att) {
+                        changed = true;
+                    }
                 }
             }
         }
@@ -164,6 +211,75 @@ impl ComposerView {
             self.schedule_debounced_draft_save(cx);
             cx.notify();
         }
+    }
+
+    /// Materializes queued local file paths without a `Window` so a draft can
+    /// be stashed cleanly before switching views in the same GPUI update.
+    /// Images and outside-workspace files enter `attachment_tray`; non-image
+    /// files inside `workspace_root` are appended as inline `@file` tokens onto
+    /// `override_content` (or the live prompt when `None`). Unsafe paths fail
+    /// closed and emit `ComposerEvent::Notice("composer.attachment_invalid")`.
+    /// Does not write `draft_store`; callers must flush via
+    /// `stash_current_draft`.
+    pub fn stage_local_files_for_stash(
+        &mut self,
+        paths: &[PathBuf],
+        workspace_root: Option<&std::path::Path>,
+        override_content: Option<&theme::InputContent>,
+        cx: &mut Context<'_, Self>,
+    ) -> (bool, Option<theme::InputContent>) {
+        let (resolved_root, workspace_key) =
+            resolve_workspace_key(workspace_root);
+        let mut tray_changed = false;
+        let mut rejected_unsafe = false;
+        let mut content: Option<theme::InputContent> = None;
+        let mut content_changed = false;
+
+        for raw_path in paths {
+            match classify_local_path(
+                raw_path,
+                resolved_root.as_deref(),
+                workspace_key.as_deref(),
+            ) {
+                LocalPathRoute::Unsafe => rejected_unsafe = true,
+                LocalPathRoute::WorkspaceToken(token_id, token_meta) => {
+                    let base = content.get_or_insert_with(|| {
+                        override_content.cloned().unwrap_or_else(|| {
+                            theme::RichTextarea::read_content(&self.prompt, cx)
+                        })
+                    });
+                    let token = ComposerTokenCatalog::build_inline_token(
+                        &token_id,
+                        &token_meta,
+                    );
+                    if let Some(next) = append_token_to_content(
+                        base,
+                        &token_meta.canonical_text,
+                        token,
+                    ) {
+                        self.host.register_token_entries(vec![(
+                            token_id,
+                            *token_meta,
+                        )]);
+                        *base = next;
+                        content_changed = true;
+                    }
+                }
+                LocalPathRoute::TrayAttachment(att) => {
+                    if self.host.attachment_tray_mut().add_verified(att) {
+                        tray_changed = true;
+                    }
+                }
+            }
+        }
+
+        if rejected_unsafe {
+            cx.emit(ComposerEvent::Notice("composer.attachment_invalid"));
+        }
+        if tray_changed || content_changed {
+            self.history_recall_index = None;
+        }
+        (tray_changed, content_changed.then_some(content).flatten())
     }
 
     pub(crate) fn remove_attachment(

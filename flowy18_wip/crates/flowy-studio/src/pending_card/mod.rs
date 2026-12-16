@@ -77,6 +77,8 @@ pub enum PendingCardAction {
         session_id: String,
         submission_id: Option<String>,
     },
+    /// Expand or collapse the pending decision cards slot above the composer.
+    SetExpanded(bool),
 }
 
 /// Callback invoked when the user activates an interactive control inside
@@ -98,6 +100,7 @@ pub struct PendingCardsSlotProps {
     pub expanded_reason_keys: HashSet<String>,
     pub dismissing_attentions: HashSet<String>,
     pub scroll_handle: ScrollHandle,
+    pub collapsed: bool,
     pub i18n: I18n,
 }
 
@@ -153,11 +156,73 @@ impl RenderOnce for PendingCardsSlotView {
                 ));
         }
         if !self.props.routed_cards.is_empty() {
-            slot = slot.child(render_pending_cards_stack(
-                &self.props,
-                theme,
-                &self.on_action,
-            ));
+            if self.props.collapsed {
+                slot = slot.child(render_pending_cards_collapsed_capsule(
+                    &self.props,
+                    theme,
+                    &self.on_action,
+                ));
+            } else {
+                let on_collapse = Arc::clone(&self.on_action);
+                let collapse_label = self.props.i18n.t("card.collapse_action");
+                let count_str = self.props.routed_cards.len().to_string();
+                let header_label = self.props.i18n.tf(
+                    "card.collapsed_summary",
+                    &[("count", count_str.as_str())],
+                );
+                slot = slot
+                    .child(
+                        div().w_full().flex().justify_center().child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .max_w(px(crate::STAGE_MAX_W))
+                                .px(theme.space(32.))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.status_attention())
+                                        .child(header_label),
+                                )
+                                .child(
+                                    theme::interactive(
+                                        "pending-cards-collapse-btn",
+                                        collapse_label.clone(),
+                                        &theme,
+                                    )
+                                    .debug_selector(|| {
+                                        "pending-cards-collapse-btn".to_owned()
+                                    })
+                                    .px(px(8.))
+                                    .py(px(2.))
+                                    .rounded(theme.radius_control())
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(theme.soft()))
+                                    .text_xs()
+                                    .text_color(theme.muted())
+                                    .child(collapse_label)
+                                    .on_click(move |_, window, cx| {
+                                        on_collapse(
+                                            PendingCardAction::SetExpanded(
+                                                false,
+                                            ),
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        ),
+                    )
+                    .child(render_pending_cards_stack(
+                        &self.props,
+                        theme,
+                        &self.on_action,
+                    ));
+            }
         }
         if !cardless_attns.is_empty() {
             slot = slot.child(
@@ -339,6 +404,121 @@ fn pending_card_shell_with_header(
         .flex_col()
         .gap(theme.space(8.))
         .child(header)
+}
+
+fn render_pending_cards_collapsed_capsule(
+    props: &PendingCardsSlotProps,
+    theme: theme::ResolvedTheme,
+    on_action: &PendingCardActionHandler,
+) -> AnyElement {
+    let count_str = props.routed_cards.len().to_string();
+    let label = props
+        .i18n
+        .tf("card.collapsed_summary", &[("count", count_str.as_str())]);
+    let expand_label = props.i18n.t("card.expand_action");
+    let first_hint =
+        props.routed_cards.first().map(|routed| match &routed.card {
+            PendingCard::Disambiguation { prompt, .. } => {
+                clamp_chars(prompt, 48)
+            }
+            PendingCard::ToolApproval {
+                tool_name,
+                target_summary,
+                ..
+            } => {
+                if target_summary.trim().is_empty() {
+                    tool_name.clone()
+                } else {
+                    clamp_chars(target_summary, 48)
+                }
+            }
+            PendingCard::ScopeConfirm { summary, .. } => {
+                clamp_chars(summary, 48)
+            }
+        });
+    let on_expand = Arc::clone(on_action);
+    let a11y = format!("{label} · {expand_label}");
+    div()
+        .w_full()
+        .flex()
+        .justify_center()
+        .px(theme.space(32.))
+        .child(
+            theme::interactive("pending-cards-collapsed-capsule", a11y, &theme)
+                .debug_selector(|| "pending-cards-collapsed-capsule".to_owned())
+                .flex_1()
+                .min_w_0()
+                .max_w(px(crate::STAGE_MAX_W))
+                .px(theme.space(12.))
+                .py(px(7.))
+                .rounded(theme.radius_card())
+                .border_1()
+                .border_color(theme.status_attention().opacity(0.45))
+                .bg(theme.status_attention_bg())
+                .cursor_pointer()
+                .hover(move |s| {
+                    s.border_color(theme.status_attention().opacity(0.75))
+                })
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(theme.space(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(theme.space(8.))
+                        .child(
+                            theme::icons::circle_alert()
+                                .flex_none()
+                                .size(px(14.))
+                                .text_color(theme.status_attention()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.status_attention())
+                                .child(label),
+                        )
+                        .when_some(first_hint, |row, hint| {
+                            row.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(theme.ink())
+                                    .child(hint),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.status_attention())
+                        .child(expand_label)
+                        .child(
+                            theme::icons::chevron_down()
+                                .size(px(12.))
+                                .text_color(theme.status_attention()),
+                        ),
+                )
+                .on_click(move |_, window, cx| {
+                    on_expand(PendingCardAction::SetExpanded(true), window, cx);
+                }),
+        )
+        .into_any_element()
 }
 
 fn render_pending_cards_stack(
@@ -531,10 +711,10 @@ fn render_pending_cards_stack(
         .into_any_element()
 }
 
-/// Refreshes `CardSelection::ApproveTool`'s `args_hash` and validates
-/// `CardSelection::{ApproveScope, DenyScope}` tickets against the live kernel
-/// pending card right before dispatching, failing fast if the card vanished or
-/// the ticket does not match.
+/// Verifies every decision-card selection (`Disambiguate`, `ApproveTool`,
+/// `DenyTool`, `ApproveScope`, `DenyScope`) against live kernel card presence,
+/// owner/root identity, `NeedsVerification` lockout, and card payload before
+/// dispatching, failing fast if the card vanished, drifted, or is blocked.
 pub fn prepare_card_selection(
     agent: &AgentHandle,
     session_id: &str,
@@ -542,11 +722,70 @@ pub fn prepare_card_selection(
     card_id: &str,
     selection: CardSelection,
 ) -> Result<CardSelection, &'static str> {
+    let is_owner_nv = agent
+        .session_all_attention_items(root_session_id)
+        .into_iter()
+        .any(|(item, _dismissed)| {
+            item.owner_session_id == session_id
+                && item.kind == AttentionKind::NeedsVerification
+        })
+        || agent.child_works(root_session_id).into_iter().any(|work| {
+            work.work_id == session_id
+                && work.state == flowy_agent::ChildWorkState::NeedsVerification
+        });
+    if is_owner_nv {
+        return Err("notice.retry_needs_verification");
+    }
+    let live_card = agent
+        .root_pending_cards(root_session_id)
+        .into_iter()
+        .find(|routed| {
+            routed.owner_session_id == session_id
+                && routed.card.card_id() == card_id
+        })
+        .map(|routed| routed.card)
+        .or_else(|| {
+            agent
+                .session_pending_cards(session_id)
+                .into_iter()
+                .find(|card| card.card_id() == card_id)
+        });
+
     match selection {
+        CardSelection::Disambiguate { object_ids } => {
+            let Some(PendingCard::Disambiguation {
+                options,
+                allow_multi,
+                ..
+            }) = live_card
+            else {
+                return Err("notice.card_not_found");
+            };
+            if object_ids.is_empty() || (!allow_multi && object_ids.len() > 1) {
+                return Err("notice.card_selection_invalid");
+            }
+            if !object_ids
+                .iter()
+                .all(|id| options.iter().any(|opt| opt.object_id == *id))
+            {
+                return Err("notice.card_selection_invalid");
+            }
+            Ok(CardSelection::Disambiguate { object_ids })
+        }
         CardSelection::ApproveTool { args_hash } => {
-            let live_hash = tool_approval_args_hash(agent, session_id, card_id)
-                .unwrap_or(args_hash);
-            if live_hash.is_empty() {
+            let Some(live_hash) = live_card
+                .and_then(|card| match card {
+                    PendingCard::ToolApproval { args_hash, .. }
+                        if !args_hash.is_empty() =>
+                    {
+                        Some(args_hash)
+                    }
+                    _ => None,
+                })
+                .or_else(|| {
+                    tool_approval_args_hash(agent, session_id, card_id)
+                })
+            else {
                 tracing::warn!(
                     target: "flowy.studio.pending_card",
                     session_id = %session_id,
@@ -555,6 +794,16 @@ pub fn prepare_card_selection(
                     "tool_approval_approve: no pending approval card"
                 );
                 return Err("notice.card_not_found");
+            };
+            if !args_hash.is_empty() && args_hash != live_hash {
+                tracing::warn!(
+                    target: "flowy.studio.pending_card",
+                    session_id = %session_id,
+                    root_session_id = %root_session_id,
+                    card_id = %card_id,
+                    "tool_approval_approve: args_hash mismatch"
+                );
+                return Err("notice.card_selection_invalid");
             }
             tracing::info!(
                 target: "flowy.studio.pending_card",
@@ -566,6 +815,12 @@ pub fn prepare_card_selection(
             Ok(CardSelection::ApproveTool {
                 args_hash: live_hash,
             })
+        }
+        CardSelection::DenyTool { reason } => {
+            if !matches!(live_card, Some(PendingCard::ToolApproval { .. })) {
+                return Err("notice.card_not_found");
+            }
+            Ok(CardSelection::DenyTool { reason })
         }
         CardSelection::ApproveScope { ticket_id } => {
             let Some(live_ticket) =
@@ -631,7 +886,6 @@ pub fn prepare_card_selection(
             );
             Ok(CardSelection::DenyScope { ticket_id, reason })
         }
-        other => Ok(other),
     }
 }
 

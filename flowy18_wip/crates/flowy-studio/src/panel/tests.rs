@@ -11,6 +11,10 @@ mod dialogue_memory_selection_tests;
 mod drawer_and_diagnostics;
 mod pending_cards;
 mod submission_queue;
+mod ui0_ab_integration;
+mod ui0a_work_stage;
+mod ui0b_work_revision;
+mod ui0c_draft_and_memory_boundary;
 mod verification_and_attention;
 mod workspace_and_cold_start;
 

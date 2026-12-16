@@ -1,0 +1,441 @@
+//! Main-stage Swarm Work reading view state, strict `(root_session_id, work_id)`
+//! ownership validation, and unified live capability gating.
+
+pub mod member_bar;
+pub mod revision_controller;
+pub mod substeps;
+pub mod timeline;
+
+pub use revision_controller::{
+    DraftAttachmentSignature, RevisionSettleDecision, RevisionSubmitGate,
+    WorkRevisionLedger, WorkRevisionPhase,
+};
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use flowy_agent::{
+    AcceptedMessage, AgentHandle, AttentionKind, ChildWorkState, ReceiptState,
+};
+use gpui::{AnyElement, App, IntoElement, ScrollHandle, Window};
+
+/// Active main-stage view inside a Router conversation.
+///
+/// Switching between `Router` and `WorkSession` / `ReadOnlyReceipt` keeps the
+/// Router conversation pinned as `AgentHandle::active_session_id()` so the
+/// Router's `ChatFeed` scroll anchor, unread turn counter, quote return anchor,
+/// and unsent composer draft stay strictly intact.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ActiveWorkView {
+    #[default]
+    Router,
+    WorkSession {
+        root_session_id: String,
+        work_id: String,
+        title: String,
+    },
+    ReadOnlyReceipt {
+        root_session_id: Option<String>,
+        receipt: Box<AcceptedMessage>,
+    },
+}
+
+impl ActiveWorkView {
+    #[must_use]
+    pub const fn is_router(&self) -> bool {
+        matches!(self, Self::Router)
+    }
+
+    #[must_use]
+    pub const fn work_id(&self) -> Option<&str> {
+        match self {
+            Self::WorkSession { work_id, .. } => Some(work_id.as_str()),
+            Self::Router | Self::ReadOnlyReceipt { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub fn root_session_id(&self) -> Option<&str> {
+        match self {
+            Self::WorkSession {
+                root_session_id, ..
+            } => Some(root_session_id.as_str()),
+            Self::ReadOnlyReceipt {
+                root_session_id, ..
+            } => root_session_id.as_deref(),
+            Self::Router => None,
+        }
+    }
+}
+
+/// Unified live capability snapshot shared across buttons, Enter/shortcuts,
+/// confirmation callbacks, and final preflight checks for a Work view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorkCapabilities {
+    pub can_revise: bool,
+    pub can_stop: bool,
+    pub can_resolve_card: bool,
+    pub can_inspect_reason: bool,
+    pub can_retry_delivery: bool,
+    pub can_retry_receipt: bool,
+    pub is_needs_verification: bool,
+    pub is_readonly_receipt: bool,
+    pub is_running: bool,
+    pub is_stopped: bool,
+    pub blocked_reason: Option<&'static str>,
+}
+
+impl WorkCapabilities {
+    #[must_use]
+    pub const fn readonly_receipt() -> Self {
+        Self {
+            can_revise: false,
+            can_stop: false,
+            can_resolve_card: false,
+            can_inspect_reason: true,
+            can_retry_delivery: false,
+            can_retry_receipt: false,
+            is_needs_verification: false,
+            is_readonly_receipt: true,
+            is_running: false,
+            is_stopped: false,
+            blocked_reason: Some("notice.work_action_blocked"),
+        }
+    }
+}
+
+/// Evaluates live capabilities for `(root_session_id, work_id)` directly from
+/// `AgentHandle` and visible receipts, failing closed when ownership or state
+/// disallows revision/stop (including `NeedsVerification`).
+#[must_use]
+pub fn evaluate_work_capabilities(
+    agent: &AgentHandle,
+    root_session_id: &str,
+    work_id: &str,
+    visible_receipts: &[(AcceptedMessage, ReceiptState)],
+) -> WorkCapabilities {
+    let children = agent.child_works(root_session_id);
+    let Some(summary) = children.iter().find(|w| w.work_id == work_id) else {
+        return WorkCapabilities {
+            blocked_reason: Some("notice.work_cross_root_blocked"),
+            ..WorkCapabilities::default()
+        };
+    };
+
+    let all_attentions: Vec<_> = agent
+        .session_all_attention_items(root_session_id)
+        .into_iter()
+        .filter(|(item, _)| item.owner_session_id == work_id)
+        .collect();
+    let attentions: Vec<_> = all_attentions
+        .iter()
+        .filter(|(_, dismissed)| !*dismissed)
+        .map(|(item, _)| item.clone())
+        .collect();
+
+    let has_nv_receipt = visible_receipts.iter().any(|(receipt, _)| {
+        receipt.needs_verification
+            && !receipt.cancelled
+            && (receipt.target_session_id.as_deref() == Some(work_id)
+                || receipt.session_hint.as_deref() == Some(work_id))
+    });
+    let is_needs_verification = has_nv_receipt
+        || summary.state == ChildWorkState::NeedsVerification
+        || all_attentions
+            .iter()
+            .any(|(item, _)| item.kind == AttentionKind::NeedsVerification);
+
+    let is_running = matches!(
+        summary.state,
+        ChildWorkState::Running
+            | ChildWorkState::Verifying
+            | ChildWorkState::Queued
+            | ChildWorkState::Retrying
+    );
+    let is_stopped = summary.state == ChildWorkState::Stopped;
+    let has_pending_card = !summary.pending_cards.is_empty()
+        || summary.state == ChildWorkState::AwaitingApproval;
+
+    if is_needs_verification {
+        return WorkCapabilities {
+            can_revise: false,
+            can_stop: false,
+            can_resolve_card: false,
+            can_inspect_reason: true,
+            can_retry_delivery: false,
+            can_retry_receipt: false,
+            is_needs_verification: true,
+            is_readonly_receipt: false,
+            is_running: false,
+            is_stopped,
+            blocked_reason: Some("notice.retry_needs_verification"),
+        };
+    }
+
+    let can_retry_delivery = attentions
+        .iter()
+        .any(|item| item.capabilities.can_retry_delivery);
+    let can_retry_receipt = attentions
+        .iter()
+        .any(|item| item.capabilities.can_retry_receipt);
+    let deterministic_blocked = attentions.iter().any(|item| {
+        item.capabilities.retry_blocked_reason
+            == Some("notice.retry_deterministic_blocked")
+    });
+
+    let can_revise = if let Some(blocking) =
+        attentions.iter().find(|item| !item.capabilities.can_revise)
+    {
+        let _ = blocking;
+        false
+    } else {
+        work_id != root_session_id
+            && !deterministic_blocked
+            && !matches!(
+                summary.state,
+                ChildWorkState::Stopping
+                    | ChildWorkState::Stopped
+                    | ChildWorkState::NeedsVerification
+                    | ChildWorkState::AwaitingApproval
+            )
+    };
+
+    let can_stop = is_running
+        && !matches!(
+            summary.state,
+            ChildWorkState::Stopping | ChildWorkState::Stopped
+        );
+
+    let blocked_reason = if can_revise {
+        None
+    } else if deterministic_blocked {
+        Some("notice.retry_deterministic_blocked")
+    } else {
+        Some("notice.work_action_blocked")
+    };
+
+    WorkCapabilities {
+        can_revise,
+        can_stop,
+        can_resolve_card: has_pending_card,
+        can_inspect_reason: true,
+        can_retry_delivery,
+        can_retry_receipt,
+        is_needs_verification: false,
+        is_readonly_receipt: false,
+        is_running,
+        is_stopped,
+        blocked_reason,
+    }
+}
+
+/// Interactive actions emitted by the main-stage Work view and member bar.
+#[derive(Clone, Debug)]
+pub enum WorkStageAction {
+    ReturnToRouter,
+    SelectWork {
+        root_session_id: String,
+        work_id: String,
+        title: String,
+    },
+    ToggleSubstep(String),
+    BeginRevision {
+        root_session_id: String,
+        work_id: String,
+        title: String,
+    },
+    StopWork {
+        root_session_id: String,
+        work_id: String,
+    },
+    OpenTrace(String),
+    OpenAttentionTarget(crate::AttentionNavTarget),
+    RetryDeadReceipt(String),
+    RetryDelivery {
+        session_id: String,
+        submission_id: Option<String>,
+    },
+    RetryRevision {
+        root_session_id: String,
+        work_id: String,
+        req_id: String,
+        edit_rev: u64,
+    },
+    CheckRevisionReceipts {
+        root_session_id: String,
+        work_id: String,
+    },
+    OpenParentChat(String),
+}
+
+/// Callback dispatched by [`member_bar::WorkMemberBarView`] and
+/// [`timeline::WorkStageCanvasView`].
+pub type WorkStageActionHandler =
+    Arc<dyn Fn(WorkStageAction, &mut Window, &mut App) + 'static>;
+
+/// Isolated draft key used while viewing a read-only receipt so empty editor
+/// state never overwrites the Router conversation's or Home's persisted draft.
+pub const READONLY_RECEIPT_DRAFT_KEY: &str = "__readonly_receipt__";
+
+/// Collision-free composer draft key scoped to `(root_session_id, work_id)`.
+#[must_use]
+pub fn work_draft_key(root_session_id: &str, work_id: &str) -> String {
+    format!(
+        "__work__:{}:{root_session_id}:{work_id}",
+        root_session_id.len()
+    )
+}
+
+/// Owned main-stage Work reading state hosted on `StudioPanel`.
+#[derive(Default)]
+pub struct WorkStageState {
+    pub active_view: ActiveWorkView,
+    pub expanded_substeps: HashSet<String>,
+    pub scroll: ScrollHandle,
+    pub revisions: WorkRevisionLedger,
+}
+
+impl std::fmt::Debug for WorkStageState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkStageState")
+            .field("active_view", &self.active_view)
+            .field("expanded_substeps", &self.expanded_substeps.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl WorkStageState {
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        !self.active_view.is_router()
+    }
+
+    pub fn reset_to_router(&mut self) {
+        self.active_view = ActiveWorkView::Router;
+        self.expanded_substeps.clear();
+    }
+
+    pub fn toggle_substep(&mut self, key: String) {
+        if !self.expanded_substeps.remove(&key) {
+            self.expanded_substeps.insert(key);
+        }
+    }
+}
+
+/// Builds the main-stage Swarm member bar when viewing a Work or read-only
+/// receipt; returns `None` on Router so the Router header stays spotless.
+#[must_use]
+pub fn build_member_bar_element(
+    agent: &AgentHandle,
+    state: &WorkStageState,
+    i18n: &flowy_i18n::I18n,
+    on_action: WorkStageActionHandler,
+) -> Option<AnyElement> {
+    if state.active_view.is_router() {
+        return None;
+    }
+    let root_session_id = state
+        .active_view
+        .root_session_id()
+        .map(str::to_owned)
+        .or_else(|| agent.active_session_id())
+        .unwrap_or_default();
+    let sibling_works = if root_session_id.is_empty() {
+        Vec::new()
+    } else {
+        agent.child_works(&root_session_id)
+    };
+    Some(
+        member_bar::WorkMemberBarView {
+            active_view: state.active_view.clone(),
+            root_session_id,
+            sibling_works,
+            i18n: i18n.clone(),
+            on_action,
+        }
+        .into_any_element(),
+    )
+}
+
+/// Builds the main-stage Work/Receipt reading canvas; returns `None` on Router.
+#[must_use]
+pub fn build_stage_canvas_element(
+    agent: &AgentHandle,
+    state: &WorkStageState,
+    visible_receipts: &[(AcceptedMessage, ReceiptState)],
+    work_progress_index: &crate::board_projection::BoardWorkProgressIndex,
+    i18n: &flowy_i18n::I18n,
+    on_action: WorkStageActionHandler,
+) -> Option<AnyElement> {
+    if state.active_view.is_router() {
+        return None;
+    }
+    let capabilities = match &state.active_view {
+        ActiveWorkView::Router => return None,
+        ActiveWorkView::ReadOnlyReceipt { .. } => {
+            WorkCapabilities::readonly_receipt()
+        }
+        ActiveWorkView::WorkSession {
+            root_session_id,
+            work_id,
+            ..
+        } => evaluate_work_capabilities(
+            agent,
+            root_session_id,
+            work_id,
+            visible_receipts,
+        ),
+    };
+    let (snapshot, receipt_state, receipt_owner, work_progress) = match &state
+        .active_view
+    {
+        ActiveWorkView::Router => return None,
+        ActiveWorkView::WorkSession { work_id, .. } => {
+            let snap = agent.session_inspector_snapshot(work_id, false);
+            let progress = work_progress_index.by_session.get(work_id).cloned();
+            (Some(snap), None, String::new(), progress)
+        }
+        ActiveWorkView::ReadOnlyReceipt { receipt, .. } => {
+            let r_state = visible_receipts
+                .iter()
+                .find(|(r, _)| r.id == receipt.id)
+                .map(|(_, s)| *s);
+            let owner = crate::popover_layout::resolve_receipt_owner(
+                agent, receipt, i18n,
+            );
+            let progress =
+                work_progress_index.by_receipt.get(&receipt.id).cloned();
+            (None, r_state, owner, progress)
+        }
+    };
+    let (revision_phase, revision_retry_target) = match &state.active_view {
+        ActiveWorkView::WorkSession {
+            root_session_id,
+            work_id,
+            ..
+        } => (
+            state.revisions.phase(root_session_id, work_id),
+            state.revisions.retry_target(root_session_id, work_id),
+        ),
+        ActiveWorkView::Router | ActiveWorkView::ReadOnlyReceipt { .. } => {
+            (None, None)
+        }
+    };
+    Some(
+        timeline::WorkStageCanvasView {
+            active_view: state.active_view.clone(),
+            snapshot,
+            capabilities,
+            revision_phase,
+            revision_retry_target,
+            receipt_state,
+            receipt_owner,
+            work_progress,
+            expanded_substeps: state.expanded_substeps.clone(),
+            scroll: state.scroll.clone(),
+            i18n: i18n.clone(),
+            on_action,
+        }
+        .into_any_element(),
+    )
+}

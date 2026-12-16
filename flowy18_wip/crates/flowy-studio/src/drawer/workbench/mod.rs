@@ -46,6 +46,11 @@ pub enum DrawerEvent {
     OpenBoardForCurrentSession,
     OpenSession(String),
     OpenAttentionTarget(crate::AttentionNavTarget),
+    OpenWorkInMainStage {
+        root_session_id: String,
+        work_id: String,
+        title: String,
+    },
     BeginWorkRevision {
         root_session_id: String,
         work_id: String,

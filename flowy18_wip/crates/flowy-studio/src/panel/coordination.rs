@@ -159,7 +159,7 @@ impl StudioPanel {
         });
     }
 
-    fn handle_pending_card_action(
+    pub(super) fn handle_pending_card_action(
         &mut self,
         action: crate::pending_card::PendingCardAction,
         cx: &mut Context<'_, Self>,
@@ -260,16 +260,17 @@ impl StudioPanel {
             } => {
                 self.retry_delivery_for_session(&session_id, submission_id, cx);
             }
+            PendingCardAction::SetExpanded(expanded) => {
+                self.set_pending_cards_expanded(expanded, cx);
+            }
         }
     }
 
     pub(crate) fn pending_cards_slot(
         &self,
         cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let Some(session_id) = self.agent.active_session_id() else {
-            return div().into_any_element();
-        };
+    ) -> Option<AnyElement> {
+        let session_id = self.agent.active_session_id()?;
         let route_banner = self.route_confirmation_banner(&session_id, cx);
         let Some((
             routed_cards,
@@ -283,7 +284,7 @@ impl StudioPanel {
             &self.active_attentions,
         )
         else {
-            return route_banner.unwrap_or_else(|| div().into_any_element());
+            return route_banner;
         };
         let runner = self.work_actions.read(cx);
         let props = crate::pending_card::PendingCardsSlotProps {
@@ -298,6 +299,7 @@ impl StudioPanel {
             expanded_reason_keys: self.expanded_reason_keys.clone(),
             dismissing_attentions: runner.dismissing_attentions().clone(),
             scroll_handle: self.pending_cards_scroll.clone(),
+            collapsed: !self.pending_cards_expanded,
             i18n: self.i18n.clone(),
         };
         let weak = cx.entity().downgrade();
@@ -310,7 +312,7 @@ impl StudioPanel {
         let cards_el =
             crate::pending_card::PendingCardsSlotView::new(props, on_action)
                 .into_any_element();
-        if let Some(banner) = route_banner {
+        let slot = if let Some(banner) = route_banner {
             use gpui::{ParentElement as _, Styled as _};
             div()
                 .flex()
@@ -321,7 +323,8 @@ impl StudioPanel {
                 .into_any_element()
         } else {
             cards_el
-        }
+        };
+        Some(slot)
     }
 
     pub(crate) fn stop_handoff_slot(&self) -> AnyElement {
@@ -424,10 +427,7 @@ impl StudioPanel {
         use crate::router_works::RouterWorkAction;
         match action {
             RouterWorkAction::OpenReceiptInspector(receipt) => {
-                self.open_work_inspector(
-                    crate::drawer::InspectedWork::Receipt(receipt),
-                    cx,
-                );
+                self.open_receipt_in_main_stage(*receipt, cx);
             }
             RouterWorkAction::CancelReceipt { receipt_id } => {
                 self.cancel_receipt(&receipt_id, cx);
@@ -520,10 +520,17 @@ impl StudioPanel {
     // ── WorkActionRunner Forwarders & Attention Navigation ──────────────────
 
     pub(crate) fn stop_session_turn(
-        &self,
+        &mut self,
         session_id: &str,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.agent.session_role(session_id)
+            == flowy_agent::SessionRole::Worker
+        {
+            let root_id = self.agent.root_session_id(session_id);
+            self.cancel_child_work(&root_id, session_id, cx);
+            return;
+        }
         let agent = self.agent.clone();
         self.work_actions
             .update(cx, |r, cx| r.stop_session_turn(agent, session_id, cx));
@@ -541,11 +548,24 @@ impl StudioPanel {
     }
 
     pub(crate) fn cancel_child_work(
-        &self,
+        &mut self,
         root_session_id: &str,
         worker_id: &str,
         cx: &mut Context<'_, Self>,
     ) {
+        let caps = crate::work_stage::evaluate_work_capabilities(
+            &self.agent,
+            root_session_id,
+            worker_id,
+            &self.visible_receipts,
+        );
+        if caps.is_needs_verification {
+            self.emit_notice(Some("notice.retry_needs_verification"), cx);
+            return;
+        }
+        self.work_stage
+            .revisions
+            .mark_stopped(root_session_id, worker_id);
         let agent = self.agent.clone();
         self.work_actions.update(cx, |r, cx| {
             r.cancel_child_work(agent, root_session_id, worker_id, cx);
@@ -714,7 +734,13 @@ impl StudioPanel {
             } => {
                 let detail_key = notice.detail_key;
                 self.focus_root_session_for_attention(&root_session_id, cx);
+                if self.agent.active_session_id().as_deref()
+                    != Some(root_session_id.as_str())
+                {
+                    return;
+                }
                 self.surface = StudioSurface::Chat;
+                self.return_to_router_stage(cx);
                 self.clear_pending_card_focus();
                 self.stale_attention_notice = Some(notice);
                 self.emit_notice(Some(detail_key), cx);
@@ -724,7 +750,14 @@ impl StudioPanel {
                 card_id,
             } => {
                 self.focus_root_session_for_attention(&root_session_id, cx);
+                if self.agent.active_session_id().as_deref()
+                    != Some(root_session_id.as_str())
+                {
+                    return;
+                }
                 self.surface = StudioSurface::Chat;
+                self.return_to_router_stage(cx);
+                self.pending_cards_expanded = true;
                 self.pending_card_focus = Some(card_id.clone());
                 self.pending_card_scroll_target = Some(card_id.clone());
                 self.pending_card_focus_target = Some(card_id);
@@ -735,6 +768,12 @@ impl StudioPanel {
                 event_key,
             } => {
                 self.focus_root_session_for_attention(&root_session_id, cx);
+                if self.agent.active_session_id().as_deref()
+                    != Some(root_session_id.as_str())
+                {
+                    return;
+                }
+                self.return_to_router_stage(cx);
                 if self.agent.has_messages()
                     || !self
                         .agent
@@ -828,6 +867,861 @@ impl StudioPanel {
             self.prompt.read(cx).focus_handle(cx).focus(window, cx);
         } else {
             self.pending_composer_focus = true;
+        }
+    }
+
+    // ── Main-Stage Swarm Work View Coordination ─────────────────────────────
+
+    pub(crate) fn set_pending_cards_expanded(
+        &mut self,
+        expanded: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.pending_cards_expanded != expanded {
+            self.pending_cards_expanded = expanded;
+            cx.notify();
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn active_work_capabilities(
+        &self,
+    ) -> crate::work_stage::WorkCapabilities {
+        match &self.work_stage.active_view {
+            crate::work_stage::ActiveWorkView::Router => {
+                crate::work_stage::WorkCapabilities::default()
+            }
+            crate::work_stage::ActiveWorkView::ReadOnlyReceipt { .. } => {
+                crate::work_stage::WorkCapabilities::readonly_receipt()
+            }
+            crate::work_stage::ActiveWorkView::WorkSession {
+                root_session_id,
+                work_id,
+                ..
+            } => crate::work_stage::evaluate_work_capabilities(
+                &self.agent,
+                root_session_id,
+                work_id,
+                &self.visible_receipts,
+            ),
+        }
+    }
+
+    /// Draft key override while viewing a Work or read-only receipt so live
+    /// composer auto-saves never overwrite the owning Router conversation's draft.
+    pub(crate) fn work_stage_draft_key(&self) -> Option<String> {
+        match &self.work_stage.active_view {
+            crate::work_stage::ActiveWorkView::Router => None,
+            crate::work_stage::ActiveWorkView::WorkSession {
+                root_session_id,
+                work_id,
+                ..
+            } => Some(crate::work_stage::work_draft_key(
+                root_session_id,
+                work_id,
+            )),
+            crate::work_stage::ActiveWorkView::ReadOnlyReceipt { .. } => {
+                Some(crate::work_stage::READONLY_RECEIPT_DRAFT_KEY.to_owned())
+            }
+        }
+    }
+
+    /// Draft key owning the currently mounted composer editor (`Router` session
+    /// id, scoped `(root, work)` key, or `READONLY_RECEIPT_DRAFT_KEY`).
+    pub(crate) fn active_composer_draft_key(&self) -> Option<String> {
+        self.work_stage_draft_key()
+            .or_else(|| self.agent.active_session_id())
+    }
+
+    /// Returns `(root_session_id, work_id)` when the live composer currently
+    /// targets a Work revision draft.
+    pub(crate) fn active_revision_draft_owner(
+        &self,
+    ) -> Option<(String, String)> {
+        self.revision_target
+            .as_ref()
+            .map(|t| (t.root_session_id.clone(), t.work_id.clone()))
+            .or_else(|| {
+                if let crate::work_stage::ActiveWorkView::WorkSession {
+                    root_session_id,
+                    work_id,
+                    ..
+                } = &self.work_stage.active_view
+                {
+                    Some((root_session_id.clone(), work_id.clone()))
+                } else {
+                    None
+                }
+            })
+    }
+
+    /// Captures the live composer's attachment signature (valid tray or
+    /// inline-token attachments plus whether any invalid tray item exists)
+    /// using only `ComposerView`'s public surface.
+    pub(crate) fn live_composer_attachment_signature(
+        &self,
+        pending_override: Option<&flowy_ui::InputContent>,
+        cx: &gpui::App,
+    ) -> crate::work_stage::DraftAttachmentSignature {
+        let composer = self.composer.read(cx);
+        let has_invalid = composer.has_invalid_attachments();
+        let valid = composer
+            .compile_submission(pending_override, None, cx)
+            .attachments
+            .into_iter()
+            .map(|a| (a.path, a.byte_len, a.mime, a.staged))
+            .collect();
+        crate::work_stage::DraftAttachmentSignature { has_invalid, valid }
+    }
+
+    /// Synchronizes the live untrimmed editor text and attachment signature
+    /// into the revision ledger's draft state. Returns `true` when the draft
+    /// actually changed.
+    pub(crate) fn sync_active_revision_draft(
+        &mut self,
+        cx: &Context<'_, Self>,
+    ) -> bool {
+        let Some((root_id, work_id)) = self.active_revision_draft_owner()
+        else {
+            return false;
+        };
+        let pending_override = self.pending_prompt_content();
+        let next = pending_override.as_ref().map_or_else(
+            || self.prompt.read(cx).value().to_string(),
+            |pending| pending.text().to_string(),
+        );
+        let next_attachments = self
+            .live_composer_attachment_signature(pending_override.as_ref(), cx);
+        self.work_stage.revisions.note_draft_edited(
+            &root_id,
+            &work_id,
+            &next,
+            &next_attachments,
+        )
+    }
+
+    /// Drains queued attachment inputs (`LocalFiles` and `StagedAttachment`)
+    /// into the active composer's tray (or `pending_override` for workspace
+    /// `@file` chips) without requiring a `Window`, so an immediate view switch
+    /// in the same GPUI update persists them under the outgoing view's draft
+    /// instead of discarding or leaking them.
+    fn materialize_pending_attachments_for_stash(
+        &mut self,
+        pending_override: &mut Option<flowy_ui::InputContent>,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if !self.has_queued_attachment_inputs() {
+            return false;
+        }
+        let workspace_root = if self.surface == StudioSurface::Home {
+            self.draft_workspace.clone()
+        } else {
+            self.agent
+                .active_bound_workspace()
+                .or_else(|| self.draft_workspace.clone())
+        };
+        let queued = std::mem::take(&mut self.pending_composer_inputs);
+        let mut kept = Vec::new();
+        let mut tray_changed = false;
+        let mut content_changed = false;
+        for input in queued {
+            match input {
+                super::PendingComposerInput::StagedAttachment(att) => {
+                    let added = self.composer.update(cx, |composer, _| {
+                        composer.stage_attachment_for_tray(att)
+                    });
+                    tray_changed |= added;
+                }
+                super::PendingComposerInput::LocalFiles(paths) => {
+                    let (added, updated) =
+                        self.composer.update(cx, |composer, cx| {
+                            composer.stage_local_files_for_stash(
+                                &paths,
+                                workspace_root.as_deref(),
+                                pending_override.as_ref(),
+                                cx,
+                            )
+                        });
+                    tray_changed |= added;
+                    if let Some(next) = updated {
+                        *pending_override = Some(next);
+                        content_changed = true;
+                    }
+                }
+                other @ super::PendingComposerInput::DeliverableRef {
+                    ..
+                } => kept.push(other),
+            }
+        }
+        self.pending_composer_inputs = kept;
+        if content_changed && let Some(next) = pending_override.clone() {
+            self.set_prompt_content(next, cx);
+        }
+        if tray_changed {
+            self.composer.update(cx, |_, cx| cx.notify());
+        }
+        tray_changed || content_changed
+    }
+
+    /// Saves the currently mounted composer draft strictly under its owning
+    /// view key after materializing any queued attachment inputs into the
+    /// outgoing composer draft/tray (leaving active view selection intact if a
+    /// subsequent navigation fails).
+    pub(crate) fn stash_active_view_draft(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match self.work_stage.active_view.clone() {
+            crate::work_stage::ActiveWorkView::ReadOnlyReceipt { .. } => {}
+            crate::work_stage::ActiveWorkView::WorkSession {
+                root_session_id,
+                work_id,
+                ..
+            } => {
+                let key = crate::work_stage::work_draft_key(
+                    &root_session_id,
+                    &work_id,
+                );
+                let mut pending_override = self.pending_prompt_content();
+                let _ = self.materialize_pending_attachments_for_stash(
+                    &mut pending_override,
+                    cx,
+                );
+                let raw = pending_override.as_ref().map_or_else(
+                    || self.prompt_text(cx),
+                    |content| content.text().to_string(),
+                );
+                let attachments = self.live_composer_attachment_signature(
+                    pending_override.as_ref(),
+                    cx,
+                );
+                let _ = self.work_stage.revisions.note_draft_edited(
+                    &root_session_id,
+                    &work_id,
+                    &raw,
+                    &attachments,
+                );
+                self.composer.update(cx, |composer, cx| {
+                    composer.stash_current_draft(
+                        &key,
+                        pending_override.as_ref(),
+                        None,
+                        cx,
+                    );
+                    composer.sync_draft_context(
+                        crate::composer::ComposerSurfaceMode::ActiveChat,
+                        Some(&key),
+                    );
+                });
+            }
+            crate::work_stage::ActiveWorkView::Router => {
+                let Some(current) = self.agent.active_session_id() else {
+                    // Keep an empty Home Fresh Desk from overwriting an
+                    // existing `__home__` recovery draft, while preserving any
+                    // valid attachment queued in the same update before render.
+                    if self.has_queued_attachment_inputs() {
+                        let mut pending_override =
+                            self.pending_prompt_content();
+                        if self.materialize_pending_attachments_for_stash(
+                            &mut pending_override,
+                            cx,
+                        ) {
+                            let quote = self.active_quote.clone();
+                            self.composer.update(cx, |composer, cx| {
+                                composer.stash_home_draft(
+                                    pending_override.as_ref(),
+                                    quote,
+                                    cx,
+                                );
+                                composer.sync_draft_context(
+                                    crate::composer::ComposerSurfaceMode::HomeDraft,
+                                    None,
+                                );
+                            });
+                        }
+                    }
+                    return;
+                };
+                let mut pending_override = self.pending_prompt_content();
+                let _ = self.materialize_pending_attachments_for_stash(
+                    &mut pending_override,
+                    cx,
+                );
+                let draft = pending_override.as_ref().map_or_else(
+                    || self.prompt_text(cx),
+                    |content| content.text().to_string(),
+                );
+                self.drafts.insert(current.clone(), draft);
+                let quote = self.active_quote.clone();
+                if let Some(q) = &quote {
+                    self.draft_quotes.insert(current.clone(), q.clone());
+                } else {
+                    self.draft_quotes.remove(&current);
+                }
+                self.composer.update(cx, |composer, cx| {
+                    composer.stash_current_draft(
+                        &current,
+                        pending_override.as_ref(),
+                        quote,
+                        cx,
+                    );
+                    composer.sync_draft_context(
+                        crate::composer::ComposerSurfaceMode::ActiveChat,
+                        Some(&current),
+                    );
+                });
+            }
+        }
+    }
+
+    fn install_restored_draft_content(
+        &mut self,
+        content: flowy_ui::InputContent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if content.tokens().is_empty() {
+            self.set_prompt_text(content.text().to_string(), cx);
+        } else {
+            self.set_prompt_content(content, cx);
+        }
+    }
+
+    /// Restores a Router conversation's persisted text, inline tokens,
+    /// attachments, and quote into the composer without leaking another view's
+    /// transient tray state.
+    pub(crate) fn restore_router_draft_for(
+        &mut self,
+        session_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.clear_pending_composer_inputs();
+        self.composer.update(cx, |composer, _| {
+            composer.clear_transient_state();
+        });
+        let restored = self.composer.update(cx, |composer, _| {
+            composer.sync_draft_context(
+                crate::composer::ComposerSurfaceMode::ActiveChat,
+                Some(session_id),
+            );
+            composer.restore_chat_draft(session_id)
+        });
+        self.quote_session = Some(session_id.to_owned());
+        self.active_quote = self.draft_quotes.remove(session_id);
+        if let Some((content, persisted_quote)) = restored {
+            self.install_restored_draft_content(content, cx);
+            if self.active_quote.is_none()
+                && let Some(quote) = persisted_quote
+            {
+                self.active_quote = Some(quote);
+            }
+        } else {
+            let draft =
+                self.drafts.get(session_id).cloned().unwrap_or_default();
+            self.set_prompt_text(draft, cx);
+        }
+    }
+
+    fn restore_work_draft_for(
+        &mut self,
+        root_session_id: &str,
+        work_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let key = crate::work_stage::work_draft_key(root_session_id, work_id);
+        self.active_quote = None;
+        self.quote_session = None;
+        self.clear_pending_composer_inputs();
+        self.composer.update(cx, |composer, _| {
+            composer.clear_transient_state();
+        });
+        let restored = self.composer.update(cx, |composer, _| {
+            composer.sync_draft_context(
+                crate::composer::ComposerSurfaceMode::ActiveChat,
+                Some(&key),
+            );
+            composer.restore_chat_draft(&key)
+        });
+        if let Some((content, _)) = restored {
+            let raw = content.text().to_string();
+            let attachments =
+                self.live_composer_attachment_signature(Some(&content), cx);
+            self.work_stage.revisions.hydrate_draft_if_absent(
+                root_session_id,
+                work_id,
+                &raw,
+                &attachments,
+            );
+            self.install_restored_draft_content(content, cx);
+        } else {
+            let raw = self
+                .work_stage
+                .revisions
+                .draft_raw_text(root_session_id, work_id)
+                .unwrap_or_default()
+                .to_owned();
+            self.set_prompt_text(raw, cx);
+        }
+    }
+
+    pub fn open_work_in_main_stage(
+        &mut self,
+        root_session_id: &str,
+        work_id: &str,
+        title: String,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let owns_work = self.agent.root_session_id(work_id) == root_session_id
+            && self
+                .agent
+                .child_works(root_session_id)
+                .iter()
+                .any(|w| w.work_id == work_id);
+        if !owns_work {
+            self.emit_notice(Some("notice.work_cross_root_blocked"), cx);
+            return false;
+        }
+        self.close_all_popovers();
+        if self.agent.active_session_id().as_deref() != Some(root_session_id)
+            || self.surface != StudioSurface::Chat
+        {
+            self.open_session(root_session_id, cx);
+            if self.agent.active_session_id().as_deref()
+                != Some(root_session_id)
+            {
+                return false;
+            }
+        }
+        let same_work = matches!(
+            &self.work_stage.active_view,
+            crate::work_stage::ActiveWorkView::WorkSession {
+                root_session_id: r,
+                work_id: w,
+                ..
+            } if r == root_session_id && w == work_id
+        );
+        if !same_work {
+            self.stash_active_view_draft(cx);
+            self.work_stage.expanded_substeps.clear();
+            self.work_stage
+                .scroll
+                .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+            let keep_target = self.revision_target.as_ref().is_some_and(|t| {
+                t.root_session_id == root_session_id && t.work_id == work_id
+            });
+            if !keep_target {
+                self.revision_target = None;
+            }
+            let key =
+                crate::work_stage::work_draft_key(root_session_id, work_id);
+            self.composer.update(cx, |composer, _| {
+                composer.sync_draft_context(
+                    crate::composer::ComposerSurfaceMode::ActiveChat,
+                    Some(&key),
+                );
+            });
+            self.restore_work_draft_for(root_session_id, work_id, cx);
+        }
+        self.work_stage.active_view =
+            crate::work_stage::ActiveWorkView::WorkSession {
+                root_session_id: root_session_id.to_owned(),
+                work_id: work_id.to_owned(),
+                title,
+            };
+        if self.surface != StudioSurface::Chat {
+            self.surface = StudioSurface::Chat;
+        }
+        self.dialogue_memory.update(
+            cx,
+            crate::dialogue_memory::DialogueMemoryController::clear_pending_selections,
+        );
+        self.sync_dialogue_memory_popovers(cx);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn open_receipt_in_main_stage(
+        &mut self,
+        receipt: flowy_agent::AcceptedMessage,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.close_all_popovers();
+        self.stash_active_view_draft(cx);
+        self.revision_target = None;
+        self.active_quote = None;
+        self.quote_session = None;
+        self.clear_pending_composer_inputs();
+        self.composer.update(cx, |composer, _| {
+            composer.clear_transient_state();
+        });
+        self.composer.update(cx, |composer, _| {
+            composer.sync_draft_context(
+                crate::composer::ComposerSurfaceMode::ActiveChat,
+                Some(crate::work_stage::READONLY_RECEIPT_DRAFT_KEY),
+            );
+        });
+        self.set_prompt_text("", cx);
+        let root_session_id = receipt
+            .target_session_id
+            .as_deref()
+            .or(receipt.session_hint.as_deref())
+            .map(|sid| self.agent.root_session_id(sid));
+        self.work_stage.expanded_substeps.clear();
+        self.work_stage
+            .scroll
+            .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+        self.work_stage.active_view =
+            crate::work_stage::ActiveWorkView::ReadOnlyReceipt {
+                root_session_id,
+                receipt: Box::new(receipt),
+            };
+        if self.surface != StudioSurface::Chat {
+            self.surface = StudioSurface::Chat;
+        }
+        self.dialogue_memory.update(
+            cx,
+            crate::dialogue_memory::DialogueMemoryController::clear_pending_selections,
+        );
+        self.sync_dialogue_memory_popovers(cx);
+        cx.notify();
+    }
+
+    pub fn return_to_router_stage(&mut self, cx: &mut Context<'_, Self>) {
+        if self.work_stage.active_view.is_router() {
+            return;
+        }
+        self.stash_active_view_draft(cx);
+        self.work_stage.active_view = crate::work_stage::ActiveWorkView::Router;
+        self.work_stage.expanded_substeps.clear();
+        self.revision_target = None;
+        self.clear_pending_composer_inputs();
+        if let Some(active_root) = self.agent.active_session_id() {
+            let mode = if self.surface == StudioSurface::Chat {
+                crate::composer::ComposerSurfaceMode::ActiveChat
+            } else {
+                crate::composer::ComposerSurfaceMode::HomeDraft
+            };
+            self.composer.update(cx, |composer, _| {
+                composer.sync_draft_context(mode, Some(&active_root));
+            });
+            self.restore_router_draft_for(&active_root, cx);
+        } else {
+            self.surface = StudioSurface::Home;
+            self.composer.update(cx, |composer, _| {
+                composer.clear_transient_state();
+            });
+            self.composer.update(cx, |composer, _| {
+                composer.sync_draft_context(
+                    crate::composer::ComposerSurfaceMode::HomeDraft,
+                    None,
+                );
+            });
+            self.active_quote = None;
+            self.quote_session = None;
+            self.set_prompt_text("", cx);
+        }
+        self.sync_dialogue_memory_context(false, cx);
+        self.sync_dialogue_memory_popovers(cx);
+        cx.notify();
+    }
+
+    /// Stashes any active Work view draft and resets the composer back to a
+    /// clean unbound `HomeDraft` before a workspace-rebind transition moves to
+    /// `StudioSurface::Home`. Leaves plain `Router` drafts untouched.
+    pub(super) fn exit_work_stage_for_home(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if !self.work_stage.is_active() {
+            return false;
+        }
+        self.stash_active_view_draft(cx);
+        self.work_stage.reset_to_router();
+        self.revision_target = None;
+        self.active_quote = None;
+        self.quote_session = None;
+        self.clear_pending_composer_inputs();
+        self.composer.update(cx, |composer, _| {
+            composer.clear_transient_state();
+            composer.sync_draft_context(
+                crate::composer::ComposerSurfaceMode::HomeDraft,
+                None,
+            );
+        });
+        self.set_prompt_text("", cx);
+        true
+    }
+
+    #[must_use]
+    pub const fn is_work_stage_active(&self) -> bool {
+        self.work_stage.is_active()
+    }
+
+    #[must_use]
+    pub const fn is_read_only_receipt_active(&self) -> bool {
+        matches!(
+            self.work_stage.active_view,
+            crate::work_stage::ActiveWorkView::ReadOnlyReceipt { .. }
+        )
+    }
+
+    #[must_use]
+    pub const fn active_work_stage_ids(&self) -> Option<(&str, &str)> {
+        match &self.work_stage.active_view {
+            crate::work_stage::ActiveWorkView::WorkSession {
+                root_session_id,
+                work_id,
+                ..
+            } => Some((root_session_id.as_str(), work_id.as_str())),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn is_drawer_open(&self, cx: &gpui::App) -> bool {
+        self.drawer.read(cx).is_open()
+    }
+
+    pub fn open_workbench_drawer(&mut self, cx: &mut Context<'_, Self>) {
+        self.open_deliverables(Vec::new(), cx);
+    }
+
+    pub fn dismiss_top_studio_layer(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if self.is_composer_completion_open(cx) {
+            return false;
+        }
+        if self.popover != super::ActivePopover::None {
+            self.close_all_popovers();
+            cx.notify();
+            return true;
+        }
+        if self.drawer.read(cx).is_open() {
+            self.reset_drawer(cx);
+            cx.notify();
+            return true;
+        }
+        if self.work_stage.is_active() {
+            self.return_to_router_stage(cx);
+            return true;
+        }
+        false
+    }
+
+    fn work_stage_action_handler(
+        cx: &Context<'_, Self>,
+    ) -> crate::work_stage::WorkStageActionHandler {
+        let weak = cx.entity().downgrade();
+        Arc::new(move |action, _window, cx| {
+            let _ = weak.update(cx, |panel, cx| {
+                panel.handle_work_stage_action(action, cx);
+            });
+        })
+    }
+
+    pub(crate) fn work_member_bar_element(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        crate::work_stage::build_member_bar_element(
+            &self.agent,
+            &self.work_stage,
+            &self.i18n,
+            Self::work_stage_action_handler(cx),
+        )
+    }
+
+    pub(crate) fn work_stage_body_element(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        crate::work_stage::build_stage_canvas_element(
+            &self.agent,
+            &self.work_stage,
+            &self.visible_receipts,
+            &self.board_work_progress,
+            &self.i18n,
+            Self::work_stage_action_handler(cx),
+        )
+    }
+
+    pub(crate) fn handle_work_stage_action(
+        &mut self,
+        action: crate::work_stage::WorkStageAction,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use crate::work_stage::WorkStageAction as A;
+        match action {
+            A::ReturnToRouter => self.return_to_router_stage(cx),
+            A::SelectWork {
+                root_session_id,
+                work_id,
+                title,
+            } => {
+                let _ = self.open_work_in_main_stage(
+                    &root_session_id,
+                    &work_id,
+                    title,
+                    cx,
+                );
+            }
+            A::ToggleSubstep(key) => {
+                self.work_stage.toggle_substep(key);
+                cx.notify();
+            }
+            A::BeginRevision {
+                root_session_id,
+                work_id,
+                title,
+            } => {
+                let caps = crate::work_stage::evaluate_work_capabilities(
+                    &self.agent,
+                    &root_session_id,
+                    &work_id,
+                    &self.visible_receipts,
+                );
+                if !caps.can_revise {
+                    self.emit_notice(
+                        Some(
+                            caps.blocked_reason
+                                .unwrap_or("notice.work_action_blocked"),
+                        ),
+                        cx,
+                    );
+                    return;
+                }
+                self.begin_work_revision(&root_session_id, &work_id, title, cx);
+            }
+            A::StopWork {
+                root_session_id,
+                work_id,
+            } => {
+                let caps = crate::work_stage::evaluate_work_capabilities(
+                    &self.agent,
+                    &root_session_id,
+                    &work_id,
+                    &self.visible_receipts,
+                );
+                if !caps.can_stop {
+                    self.emit_notice(
+                        Some(
+                            caps.blocked_reason
+                                .unwrap_or("notice.work_action_blocked"),
+                        ),
+                        cx,
+                    );
+                    return;
+                }
+                self.cancel_child_work(&root_session_id, &work_id, cx);
+            }
+            A::OpenTrace(session_id) => {
+                self.open_session_trace_modal(session_id, cx);
+            }
+            A::OpenAttentionTarget(target) => {
+                self.open_attention_target(target, cx);
+            }
+            A::RetryDeadReceipt(receipt_id) => {
+                self.retry_dead_receipt(&receipt_id, cx);
+            }
+            A::RetryDelivery {
+                session_id,
+                submission_id,
+            } => {
+                self.retry_delivery_for_session(&session_id, submission_id, cx);
+            }
+            A::RetryRevision {
+                root_session_id,
+                work_id,
+                req_id,
+                edit_rev,
+            } => {
+                let on_owner_work = matches!(
+                    &self.work_stage.active_view,
+                    crate::work_stage::ActiveWorkView::WorkSession {
+                        root_session_id: r,
+                        work_id: w,
+                        ..
+                    } if r == &root_session_id && w == &work_id
+                );
+                if !on_owner_work {
+                    return;
+                }
+                let current_raw = self.prompt_text(cx);
+                let pending_override = self.pending_prompt_content();
+                let current_attachments = self
+                    .live_composer_attachment_signature(
+                        pending_override.as_ref(),
+                        cx,
+                    );
+                let _ = self.work_stage.revisions.note_draft_edited(
+                    &root_session_id,
+                    &work_id,
+                    &current_raw,
+                    &current_attachments,
+                );
+                if let Some(notice) = self.revision_attachment_block_notice(cx)
+                {
+                    self.emit_notice(Some(notice), cx);
+                    return;
+                }
+                let Some((raw_text, compiled_brief)) =
+                    self.work_stage.revisions.retryable_submission(
+                        &root_session_id,
+                        &work_id,
+                        &req_id,
+                        edit_rev,
+                    )
+                else {
+                    cx.notify();
+                    return;
+                };
+                let title = self
+                    .agent
+                    .child_works(&root_session_id)
+                    .into_iter()
+                    .find(|w| w.work_id == work_id)
+                    .map_or_else(
+                        || self.t("chat.bg_task_fallback"),
+                        |w| w.title,
+                    );
+                let target = crate::composer::ActiveRevisionTarget {
+                    root_session_id,
+                    work_id,
+                    label: title,
+                };
+                let _ = self.dispatch_work_revision(
+                    target,
+                    raw_text,
+                    compiled_brief,
+                    cx,
+                );
+            }
+            A::CheckRevisionReceipts {
+                root_session_id,
+                work_id,
+            } => {
+                self.sync_receipts();
+                let phase =
+                    self.work_stage.revisions.phase(&root_session_id, &work_id);
+                let notice = match phase {
+                    Some(crate::work_stage::WorkRevisionPhase::Accepted {
+                        ..
+                    }) => Some("work_stage.revision_accepted"),
+                    Some(crate::work_stage::WorkRevisionPhase::Running {
+                        ..
+                    }) => Some("work_stage.revision_running"),
+                    Some(crate::work_stage::WorkRevisionPhase::Unknown {
+                        ..
+                    }) => Some("work_stage.revision_unknown"),
+                    _ => None,
+                };
+                self.emit_notice(notice, cx);
+            }
+            A::OpenParentChat(session_id) => {
+                self.return_to_router_stage(cx);
+                self.open_session(&session_id, cx);
+            }
         }
     }
 }

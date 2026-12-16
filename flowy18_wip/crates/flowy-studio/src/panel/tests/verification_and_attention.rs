@@ -678,13 +678,13 @@ fn ux07_ux08_cardless_reason_legacy_recovery_themes_narrow_keyboard_and_a11y(
         );
         panel.agent.set_external_effect_verifier(None);
         panel.open_task_target("w-done-m", cx);
-        assert!(matches!(
-            panel.drawer.read(cx).inspected_work.as_ref(),
-            Some(crate::drawer::InspectedWork::Session { id, .. })
-                if id == "w-done-m"
-        ));
+        assert_eq!(
+            panel.work_stage.active_view.work_id(),
+            Some("w-done-m"),
+            "UI-0a opens cardless child Work on the main stage"
+        );
         assert!(panel.stale_attention_notice.is_none());
-        panel.close_drawer(cx);
+        panel.return_to_router_stage(cx);
         cx.notify();
     });
     draw(&mut vcx);

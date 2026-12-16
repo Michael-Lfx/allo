@@ -92,6 +92,11 @@ pub struct StudioPanel {
     pub(crate) pending_card_scroll_target: Option<String>,
     /// Card ID awaiting keyboard focus once scrolled into viewport.
     pub(crate) pending_card_focus_target: Option<String>,
+    /// Whether the pending decision-card stack above the composer is expanded
+    /// (defaults to collapsed capsule until expanded or attention-targeted).
+    pub(crate) pending_cards_expanded: bool,
+    /// Main-stage Swarm Work reading view state (Router vs child Work / Receipt).
+    pub(crate) work_stage: crate::work_stage::WorkStageState,
     /// Active (undismissed) unified attention items for the active conversation.
     pub(crate) active_attentions: Vec<flowy_agent::AttentionItem>,
     /// Snapshot of active unified attention items (`root_session_id` -> items).
@@ -211,7 +216,24 @@ pub struct StudioPanel {
     /// Rich prompt content (including inline tokens) waiting for the next render.
     prompt_pending_content: Option<flowy_ui::InputContent>,
     pump: Option<Task<()>>,
+    /// Test-only interceptor for `dispatch_work_revision` so native GPUI tests
+    /// can hold dispatches in flight and assert exact count, body, and `req_id`.
+    #[cfg(test)]
+    pub(crate) revision_dispatch_observer: Option<RevisionDispatchObserver>,
 }
+
+#[cfg(test)]
+pub type RevisionDispatchObserver = std::sync::Arc<
+    dyn Fn(
+            &str,
+            &str,
+            &str,
+            &str,
+        )
+            -> Task<Result<flowy_agent::DispatchWorkResult, &'static str>>
+        + Send
+        + Sync,
+>;
 
 impl std::fmt::Debug for StudioPanel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -371,12 +393,14 @@ impl StudioPanel {
     ) {
         if self.draft_workspace.is_none()
             && self.agent.active_session_id().is_none()
+            && !self.work_stage.is_active()
         {
             self.apply_draft_workspace(None);
             self.refresh_local_env();
             cx.notify();
             return;
         }
+        let _ = self.exit_work_stage_for_home(cx);
         let clear_error = if self.agent.active_session_id().is_some() {
             let err = self.agent.clear_active().err();
             self.composer.update(cx, |c, cx| {
@@ -396,6 +420,7 @@ impl StudioPanel {
             self.refresh_chat(cx);
         }
         self.sync_dialogue_memory_context(false, cx);
+        self.sync_dialogue_memory_popovers(cx);
         self.refresh_popover_works();
         self.refresh_local_env();
         self.emit_notice(clear_error, cx);
@@ -644,6 +669,9 @@ impl StudioPanel {
         preserve_on_home_promotion: bool,
         cx: &mut gpui::Context<'_, Self>,
     ) {
+        if self.work_stage.is_active() {
+            return;
+        }
         let active_sid = (self.surface != StudioSurface::Home)
             .then(|| self.agent.active_session_id())
             .flatten()
@@ -683,6 +711,15 @@ impl StudioPanel {
         event: crate::dialogue_memory::DialogueMemoryEvent,
         cx: &mut gpui::Context<'_, Self>,
     ) {
+        if self.work_stage.is_active()
+            && matches!(
+                event,
+                crate::dialogue_memory::DialogueMemoryEvent::AddPreviewItem { .. }
+                    | crate::dialogue_memory::DialogueMemoryEvent::ApplyRevalidation { .. }
+            )
+        {
+            return;
+        }
         use crate::dialogue_memory::DialogueMemoryHostAction as A;
         match crate::dialogue_memory::apply_dialogue_memory_event(
             event,
@@ -886,6 +923,18 @@ impl StudioPanel {
             }
             E::OpenSession(sid) => self.open_session(&sid, cx),
             E::OpenAttentionTarget(t) => self.open_attention_target(t, cx),
+            E::OpenWorkInMainStage {
+                root_session_id,
+                work_id,
+                title,
+            } => {
+                let _ = self.open_work_in_main_stage(
+                    &root_session_id,
+                    &work_id,
+                    title,
+                    cx,
+                );
+            }
             E::BeginWorkRevision {
                 root_session_id,
                 work_id,
