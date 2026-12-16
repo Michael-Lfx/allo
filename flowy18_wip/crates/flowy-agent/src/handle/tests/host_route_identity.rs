@@ -1152,8 +1152,17 @@ fn l2_epoch_change_drains_active_claims_heartbeats_and_fences_ui_observer_and_ti
             title_prompt: String::new(),
         },
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !hb_cancel.is_cancelled() && Instant::now() < deadline {
+    let deadline =
+        Instant::now() + flowy_core::test_wait_timeout(Duration::from_secs(5));
+    while Instant::now() < deadline {
+        let receipt_cancelled = queue
+            .get(&rcpt.id)
+            .ok()
+            .flatten()
+            .is_some_and(|r| r.cancelled);
+        if hb_cancel.is_cancelled() && receipt_cancelled {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(
