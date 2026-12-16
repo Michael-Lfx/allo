@@ -1,0 +1,2665 @@
+//! Black-box acceptance tests for PR-3 (`flowy-agent-store::memory`, DM-09..DM-14).
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+use flowy_agent_store::memory::{
+    CleanupState, CreateItemInput, CreateSubjectInput, DialogueCandidateQuery,
+    DialogueScope, ForgetItemInput, MEMORY_BUSY_TIMEOUT_MS, MEMORY_DB_FILENAME,
+    MEMORY_SCHEMA_VERSION, ManageItemQuery, ManageScope, MemoryCategory,
+    MemoryError, MemoryStatus, MemoryStore, PageRequest, PreviewItemStatus,
+    PreviewSelectionRef, SELF_SUBJECT_ID, SetItemStatusInput, SubjectKind,
+    UpdateItemInput, UpdateSubjectInput,
+};
+use flowy_core::fs;
+use flowy_core::persistence::windows_extended_path;
+use rusqlite::{Connection, OpenFlags, params};
+
+struct ScratchDir(PathBuf);
+
+#[expect(clippy::expect_used, reason = "integration test fixture")]
+impl ScratchDir {
+    fn new(tag: &str) -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "flowy-memory-store-it-{tag}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create scratch dir");
+        Self(dir)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn wal_path(db_path: &Path) -> PathBuf {
+    let mut os = OsString::from(db_path.as_os_str());
+    os.push("-wal");
+    PathBuf::from(os)
+}
+
+fn shm_path(db_path: &Path) -> PathBuf {
+    let mut os = OsString::from(db_path.as_os_str());
+    os.push("-shm");
+    PathBuf::from(os)
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test helper normalizes path via windows_extended_path for adversarial SQLite setup"
+)]
+#[expect(clippy::expect_used, reason = "integration test helper")]
+fn open_raw_sqlite(path: &Path, flags: OpenFlags) -> Connection {
+    Connection::open_with_flags(windows_extended_path(path), flags)
+        .expect("open raw sqlite connection")
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[expect(clippy::expect_used, reason = "integration test helper")]
+fn assert_no_canary_bytes(db_path: &Path, needles: &[&str]) {
+    let main_bytes = fs::read(db_path).expect("read main sqlite bytes");
+    let wal_file = wal_path(db_path);
+    let wal_bytes = if fs::exists(&wal_file).expect("probe wal exists") {
+        fs::read(&wal_file).expect("read wal bytes")
+    } else {
+        Vec::new()
+    };
+    for needle in needles {
+        assert!(
+            !contains_subslice(&main_bytes, needle.as_bytes()),
+            "main db still contains forbidden bytes for '{needle}'"
+        );
+        assert!(
+            !contains_subslice(&wal_bytes, needle.as_bytes()),
+            "wal file still contains forbidden bytes for '{needle}'"
+        );
+    }
+}
+
+#[expect(clippy::expect_used, reason = "integration test helper")]
+fn assert_reject_preserves_bytes_and_sidecars(
+    db_path: &Path,
+    expected_before: &[u8],
+    check_err: impl FnOnce(MemoryError),
+) {
+    let wal_before = fs::exists(wal_path(db_path)).expect("probe wal before");
+    let shm_before = fs::exists(shm_path(db_path)).expect("probe shm before");
+    let err = MemoryStore::open(db_path)
+        .expect_err("expected invalid/foreign database to be rejected");
+    check_err(err);
+
+    let after = fs::read(db_path).expect("read file bytes after rejection");
+    assert_eq!(
+        after, expected_before,
+        "rejected database file bytes MUST remain 100% unchanged"
+    );
+    assert_eq!(
+        fs::exists(wal_path(db_path)).expect("probe wal after"),
+        wal_before,
+        "rejection must not create or delete -wal sidecar"
+    );
+    assert_eq!(
+        fs::exists(shm_path(db_path)).expect("probe shm after"),
+        shm_before,
+        "rejection must not create or delete -shm sidecar"
+    );
+}
+
+#[test]
+fn dm09_lifecycle_create_reopen_edit_history_mute_resume_forget() {
+    let dir = ScratchDir::new("dm09");
+    let db_path = dir.path(MEMORY_DB_FILENAME);
+
+    let mut store = MemoryStore::open(&db_path).expect("open fresh store");
+    let pragmas = store.verify_pragmas().expect("verify pragmas");
+    assert_eq!(pragmas.journal_mode, "wal");
+    assert!(pragmas.foreign_keys);
+    assert!(pragmas.secure_delete);
+    assert_eq!(pragmas.busy_timeout_ms, i64::from(MEMORY_BUSY_TIMEOUT_MS));
+    assert_eq!(pragmas.synchronous, 2);
+
+    // Verify exact 3-table schema, 2 indexes, 0 triggers, user_version = 1, sub-self seed.
+    {
+        let raw = open_raw_sqlite(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        let user_version: u32 = raw
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .expect("user_version");
+        assert_eq!(user_version, MEMORY_SCHEMA_VERSION);
+
+        let mut table_stmt = raw
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            )
+            .expect("prepare table query");
+        let tables: Vec<String> = table_stmt
+            .query_map([], |r| r.get(0))
+            .expect("query tables")
+            .collect::<Result<_, _>>()
+            .expect("collect tables");
+        assert_eq!(
+            tables,
+            vec!["memory_history", "memory_item", "memory_subject"]
+        );
+
+        let mut idx_stmt = raw
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_autoindex_%' ORDER BY name",
+            )
+            .expect("prepare index query");
+        let indexes: Vec<String> = idx_stmt
+            .query_map([], |r| r.get(0))
+            .expect("query indexes")
+            .collect::<Result<_, _>>()
+            .expect("collect indexes");
+        assert_eq!(indexes, vec!["idx_memory_owner", "idx_memory_scope"]);
+
+        let trigger_count: i64 = raw
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("trigger count");
+        assert_eq!(trigger_count, 0);
+    }
+
+    // Seeded `sub-self` exists and cannot be mutated, archived, or duplicated.
+    let self_sub = store
+        .get_subject(SELF_SUBJECT_ID, false)
+        .expect("get sub-self")
+        .expect("sub-self seeded");
+    assert_eq!(self_sub.kind, SubjectKind::SelfSubject);
+    assert!(!self_sub.archived);
+
+    assert!(matches!(
+        store.create_subject(CreateSubjectInput {
+            kind: SubjectKind::SelfSubject,
+            name: "other self".to_owned(),
+            contact_org: None,
+        }),
+        Err(MemoryError::Validation { .. })
+    ));
+    assert!(matches!(
+        store.archive_subject(SELF_SUBJECT_ID, 1),
+        Err(MemoryError::Validation { .. })
+    ));
+    assert!(matches!(
+        store.update_subject(UpdateSubjectInput {
+            subject_id: SELF_SUBJECT_ID.to_owned(),
+            expected_rev: 1,
+            name: "hacked".to_owned(),
+            contact_org: None,
+        }),
+        Err(MemoryError::Validation { .. })
+    ));
+
+    // Create matter 青禾一期 and item 32万.
+    let matter = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: "青禾一期".to_owned(),
+            contact_org: None,
+        })
+        .expect("create matter 青禾一期");
+    assert_eq!(matter.kind, SubjectKind::Matter);
+    assert_eq!(matter.row_rev, 1);
+
+    // Duplicate subject names are allowed with distinct IDs.
+    let dup_matter = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: "青禾一期".to_owned(),
+            contact_org: None,
+        })
+        .expect("duplicate subject name allowed");
+    assert_ne!(matter.id, dup_matter.id);
+
+    // Input boundary validation: blank, embedded NUL, and >max chars rejected.
+    assert!(matches!(
+        store.create_item(CreateItemInput {
+            subject_id: matter.id.clone(),
+            matter_id: Some(matter.id.clone()),
+            category: MemoryCategory::Fact,
+            title: "   \t\n ".to_owned(),
+            body: "valid".to_owned(),
+        }),
+        Err(MemoryError::Validation { .. })
+    ));
+    assert!(matches!(
+        store.create_item(CreateItemInput {
+            subject_id: matter.id.clone(),
+            matter_id: Some(matter.id.clone()),
+            category: MemoryCategory::Fact,
+            title: "bad\0title".to_owned(),
+            body: "valid".to_owned(),
+        }),
+        Err(MemoryError::Validation { .. })
+    ));
+    assert!(matches!(
+        store.create_item(CreateItemInput {
+            subject_id: matter.id.clone(),
+            matter_id: Some(matter.id.clone()),
+            category: MemoryCategory::Fact,
+            title: "标".repeat(161),
+            body: "valid".to_owned(),
+        }),
+        Err(MemoryError::Validation { .. })
+    ));
+    assert!(matches!(
+        store.create_item(CreateItemInput {
+            subject_id: matter.id.clone(),
+            matter_id: Some(matter.id.clone()),
+            category: MemoryCategory::Fact,
+            title: "有效标题".to_owned(),
+            body: "正".repeat(4001),
+        }),
+        Err(MemoryError::Validation { .. })
+    ));
+
+    let item = store
+        .create_item(CreateItemInput {
+            subject_id: matter.id.clone(),
+            matter_id: Some(matter.id.clone()),
+            category: MemoryCategory::Fact,
+            title: "正式含税报价".to_owned(),
+            body: "32万".to_owned(),
+        })
+        .expect("create 32万 item");
+    assert_eq!(item.row_rev, 1);
+    assert_eq!(item.status, MemoryStatus::Active);
+
+    // Close and reopen.
+    drop(store);
+    let mut store = MemoryStore::open(&db_path).expect("reopen store");
+    let scope = ManageScope::Matter {
+        matter_id: matter.id.clone(),
+    };
+
+    // Edit 32万 -> 33万.
+    let edited = store
+        .update_item(UpdateItemInput {
+            scope: scope.clone(),
+            item_id: item.id.clone(),
+            expected_rev: 1,
+            category: MemoryCategory::Fact,
+            title: "正式含税报价".to_owned(),
+            body: "33万".to_owned(),
+        })
+        .expect("edit to 33万");
+    assert_eq!(edited.row_rev, 2);
+    assert_eq!(edited.body, "33万");
+
+    let detail = store
+        .get_item(&scope, &item.id, false)
+        .expect("get detail")
+        .expect("item present");
+    assert_eq!(detail.body, "33万");
+
+    // Inspect history shows 32万.
+    let history = store
+        .list_item_history(&scope, &item.id, false)
+        .expect("list history");
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].row_rev, 1);
+    assert_eq!(history[0].prev_title, "正式含税报价");
+    assert_eq!(history[0].prev_body, "32万");
+    assert_eq!(history[0].prev_category, MemoryCategory::Fact);
+
+    // Pause (muted): hidden from default search & dialogue, visible with include_muted.
+    let muted = store
+        .set_item_status(SetItemStatusInput {
+            scope: scope.clone(),
+            item_id: item.id.clone(),
+            expected_rev: 2,
+            status: MemoryStatus::Muted,
+        })
+        .expect("pause item");
+    assert_eq!(muted.status, MemoryStatus::Muted);
+    assert_eq!(muted.row_rev, 3);
+    assert_eq!(
+        store
+            .list_item_history(&scope, &item.id, false)
+            .expect("history after mute")
+            .len(),
+        1,
+        "status toggle must not duplicate body into memory_history"
+    );
+
+    let default_list = store
+        .list_items(&ManageItemQuery {
+            scope: scope.clone(),
+            search_query: "33万".to_owned(),
+            include_muted: false,
+            include_archived: false,
+            page: PageRequest::default(),
+        })
+        .expect("list default");
+    assert_eq!(default_list.items, Vec::new());
+
+    let dialogue_list = store
+        .list_dialogue_candidates(&DialogueCandidateQuery {
+            scope: DialogueScope::MatterAndGlobal {
+                matter_id: matter.id.clone(),
+            },
+            search_query: String::new(),
+            page: PageRequest::default(),
+        })
+        .expect("dialogue list while muted");
+    assert_eq!(dialogue_list.items, Vec::new());
+
+    let muted_list = store
+        .list_items(&ManageItemQuery {
+            scope: scope.clone(),
+            search_query: String::new(),
+            include_muted: true,
+            include_archived: false,
+            page: PageRequest::default(),
+        })
+        .expect("list with muted");
+    assert_eq!(muted_list.items.len(), 1);
+    assert_eq!(muted_list.items[0].status, MemoryStatus::Muted);
+
+    // Resume: visible again.
+    let resumed = store
+        .set_item_status(SetItemStatusInput {
+            scope: scope.clone(),
+            item_id: item.id.clone(),
+            expected_rev: 3,
+            status: MemoryStatus::Active,
+        })
+        .expect("resume item");
+    assert_eq!(resumed.status, MemoryStatus::Active);
+    assert_eq!(resumed.row_rev, 4);
+
+    let dialogue_after_resume = store
+        .list_dialogue_candidates(&DialogueCandidateQuery {
+            scope: DialogueScope::Matter {
+                matter_id: matter.id,
+            },
+            search_query: String::new(),
+            page: PageRequest::default(),
+        })
+        .expect("dialogue after resume");
+    assert_eq!(dialogue_after_resume.items.len(), 1);
+    assert_eq!(dialogue_after_resume.items[0].body_preview, "33万");
+
+    // Forget -> close & reopen -> item and history completely gone.
+    let forget = store
+        .forget_item(ForgetItemInput {
+            scope: scope.clone(),
+            item_id: item.id.clone(),
+            expected_rev: 4,
+            include_archived: false,
+        })
+        .expect("forget item");
+    assert_eq!(forget.cleanup.state, CleanupState::Completed);
+
+    drop(store);
+    let reopened = MemoryStore::open(&db_path).expect("reopen after forget");
+    assert!(
+        reopened
+            .get_item(&scope, &item.id, true)
+            .expect("get forgotten")
+            .is_none()
+    );
+    assert!(matches!(
+        reopened.list_item_history(&scope, &item.id, true),
+        Err(MemoryError::NotFound)
+    ));
+    let raw = open_raw_sqlite(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    );
+    let item_count: i64 = raw
+        .query_row("SELECT COUNT(*) FROM memory_item", [], |r| r.get(0))
+        .expect("item count");
+    let hist_count: i64 = raw
+        .query_row("SELECT COUNT(*) FROM memory_history", [], |r| r.get(0))
+        .expect("history count");
+    assert_eq!(item_count, 0);
+    assert_eq!(hist_count, 0);
+}
+
+#[test]
+fn dm10_isolation_restrict_fk_write_rejection_and_dirty_row_defense() {
+    let dir = ScratchDir::new("dm10");
+    let db_path = dir.path(MEMORY_DB_FILENAME);
+    let mut store = MemoryStore::open(&db_path).expect("open store");
+
+    let matter_a = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: "青禾一期".to_owned(),
+            contact_org: None,
+        })
+        .expect("matter A");
+    let matter_b = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: "星辰二期".to_owned(),
+            contact_org: None,
+        })
+        .expect("matter B");
+    let matter_arch = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: "旧归档事项".to_owned(),
+            contact_org: None,
+        })
+        .expect("matter archived");
+    let contact_c = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Contact,
+            name: "张三".to_owned(),
+            contact_org: Some("青禾客户".to_owned()),
+        })
+        .expect("contact C");
+    let contact_d = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Contact,
+            name: "李四".to_owned(),
+            contact_org: None,
+        })
+        .expect("contact D");
+
+    // Non-contact cannot carry contact_org.
+    assert!(matches!(
+        store.create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: "无效组织事项".to_owned(),
+            contact_org: Some("org".to_owned()),
+        }),
+        Err(MemoryError::Validation { .. })
+    ));
+
+    // Create valid items across scopes.
+    let self_item = store
+        .create_item(CreateItemInput {
+            subject_id: SELF_SUBJECT_ID.to_owned(),
+            matter_id: None,
+            category: MemoryCategory::Preference,
+            title: "默认语气".to_owned(),
+            body: "简洁直接".to_owned(),
+        })
+        .expect("self item");
+    let item_a = store
+        .create_item(CreateItemInput {
+            subject_id: matter_a.id.clone(),
+            matter_id: Some(matter_a.id.clone()),
+            category: MemoryCategory::Fact,
+            title: "青禾报价".to_owned(),
+            body: "32万".to_owned(),
+        })
+        .expect("matter A item");
+    let contact_c_in_a = store
+        .create_item(CreateItemInput {
+            subject_id: contact_c.id.clone(),
+            matter_id: Some(matter_a.id.clone()),
+            category: MemoryCategory::Note,
+            title: "联系人青禾偏好".to_owned(),
+            body: "周三发对账单".to_owned(),
+        })
+        .expect("contact C in matter A");
+    let contact_c_global = store
+        .create_item(CreateItemInput {
+            subject_id: contact_c.id.clone(),
+            matter_id: None,
+            category: MemoryCategory::Preference,
+            title: "联系人全局偏好".to_owned(),
+            body: "发邮件抄送财务".to_owned(),
+        })
+        .expect("contact C global");
+    let item_b = store
+        .create_item(CreateItemInput {
+            subject_id: matter_b.id.clone(),
+            matter_id: Some(matter_b.id.clone()),
+            category: MemoryCategory::Fact,
+            title: "星辰预算".to_owned(),
+            body: "80万".to_owned(),
+        })
+        .expect("matter B item");
+
+    // Record a history row on item_a so we can verify cross-scope history rejection.
+    let item_a = store
+        .update_item(UpdateItemInput {
+            scope: ManageScope::Matter {
+                matter_id: matter_a.id.clone(),
+            },
+            item_id: item_a.id,
+            expected_rev: 1,
+            category: MemoryCategory::Fact,
+            title: "青禾报价".to_owned(),
+            body: "33万".to_owned(),
+        })
+        .expect("edit item A");
+
+    // 1. Write-side invalid scope rejections.
+    assert!(matches!(
+        store.create_item(CreateItemInput {
+            subject_id: matter_a.id.clone(),
+            matter_id: None,
+            category: MemoryCategory::Fact,
+            title: "缺范围".to_owned(),
+            body: "bad".to_owned(),
+        }),
+        Err(MemoryError::InvalidScope { .. })
+    ));
+    assert!(matches!(
+        store.create_item(CreateItemInput {
+            subject_id: matter_a.id.clone(),
+            matter_id: Some(matter_b.id.clone()),
+            category: MemoryCategory::Fact,
+            title: "错绑B".to_owned(),
+            body: "bad".to_owned(),
+        }),
+        Err(MemoryError::InvalidScope { .. })
+    ));
+    assert!(matches!(
+        store.create_item(CreateItemInput {
+            subject_id: matter_a.id.clone(),
+            matter_id: Some(contact_c.id.clone()),
+            category: MemoryCategory::Fact,
+            title: "联系人作范围".to_owned(),
+            body: "bad".to_owned(),
+        }),
+        Err(MemoryError::InvalidScope { .. })
+    ));
+    assert!(matches!(
+        store.create_item(CreateItemInput {
+            subject_id: contact_c.id.clone(),
+            matter_id: Some(contact_d.id.clone()),
+            category: MemoryCategory::Note,
+            title: "联系人绑定联系人".to_owned(),
+            body: "bad".to_owned(),
+        }),
+        Err(MemoryError::InvalidScope { .. })
+    ));
+    assert!(matches!(
+        store.create_item(CreateItemInput {
+            subject_id: contact_c.id.clone(),
+            matter_id: Some(SELF_SUBJECT_ID.to_owned()),
+            category: MemoryCategory::Note,
+            title: "联系人绑定self".to_owned(),
+            body: "bad".to_owned(),
+        }),
+        Err(MemoryError::InvalidScope { .. })
+    ));
+    assert!(matches!(
+        store.create_item(CreateItemInput {
+            subject_id: SELF_SUBJECT_ID.to_owned(),
+            matter_id: Some(matter_a.id.clone()),
+            category: MemoryCategory::Preference,
+            title: "self绑定事项".to_owned(),
+            body: "bad".to_owned(),
+        }),
+        Err(MemoryError::InvalidScope { .. })
+    ));
+
+    // Archive matter_arch -> writing to archived matter must fail.
+    let matter_arch = store
+        .archive_subject(&matter_arch.id, 1)
+        .expect("archive matter_arch");
+    assert!(matter_arch.archived);
+    assert!(matches!(
+        store.create_item(CreateItemInput {
+            subject_id: matter_arch.id.clone(),
+            matter_id: Some(matter_arch.id.clone()),
+            category: MemoryCategory::Fact,
+            title: "归档事项写".to_owned(),
+            body: "bad".to_owned(),
+        }),
+        Err(MemoryError::InvalidScope { .. })
+    ));
+    assert!(matches!(
+        store.create_item(CreateItemInput {
+            subject_id: contact_c.id.clone(),
+            matter_id: Some(matter_arch.id.clone()),
+            category: MemoryCategory::Note,
+            title: "联系人写归档事项".to_owned(),
+            body: "bad".to_owned(),
+        }),
+        Err(MemoryError::InvalidScope { .. })
+    ));
+
+    // 2. ON DELETE RESTRICT enforcement on both subject_id and matter_id.
+    {
+        let raw = open_raw_sqlite(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        raw.execute_batch("PRAGMA foreign_keys = ON;")
+            .expect("enable FK");
+        assert!(
+            raw.execute(
+                "DELETE FROM memory_subject WHERE id = ?1",
+                params![matter_a.id],
+            )
+            .is_err(),
+            "deleting matter A referenced by contact C item must fail via ON DELETE RESTRICT"
+        );
+        assert!(
+            raw.execute(
+                "DELETE FROM memory_subject WHERE id = ?1",
+                params![contact_c.id],
+            )
+            .is_err(),
+            "deleting contact C referenced by item must fail via ON DELETE RESTRICT"
+        );
+
+        // 3. Inject ALL dirty-row classes directly via raw SQL bypassing Rust write guards!
+        let dirty_rows: [(&str, &str, Option<&str>, &str); 7] = [
+            (
+                "dirty-self-matter",
+                SELF_SUBJECT_ID,
+                Some(&matter_a.id),
+                "脏self带事项",
+            ),
+            ("dirty-matter-null", &matter_a.id, None, "脏事项缺范围"),
+            (
+                "dirty-matter-wrong",
+                &matter_a.id,
+                Some(&matter_b.id),
+                "脏事项错绑B",
+            ),
+            (
+                "dirty-matter-contact",
+                &matter_a.id,
+                Some(&contact_c.id),
+                "脏事项绑联系人",
+            ),
+            (
+                "dirty-contact-contact",
+                &contact_c.id,
+                Some(&contact_d.id),
+                "脏联系人绑联系人",
+            ),
+            (
+                "dirty-contact-self",
+                &contact_c.id,
+                Some(SELF_SUBJECT_ID),
+                "脏联系人绑self",
+            ),
+            (
+                "dirty-contact-arch",
+                &contact_c.id,
+                Some(&matter_arch.id),
+                "脏联系人绑归档事项",
+            ),
+        ];
+        for (id, subj, mat, title) in dirty_rows {
+            raw.execute(
+                "INSERT INTO memory_item(id, subject_id, matter_id, category, title, body, status, row_rev, created_at_ms, updated_at_ms)
+                 VALUES(?1, ?2, ?3, 'fact', ?4, 'DIRTY_LEAK_PAYLOAD', 'active', 1, 100, 100)",
+                params![id, subj, mat, title],
+            )
+            .expect("inject dirty row via raw SQL");
+        }
+    }
+
+    // 4. Verify reads REJECT/EXCLUDE every dirty row across management & dialogue APIs!
+    let manage_scopes = [
+        ManageScope::SelfGlobal,
+        ManageScope::Matter {
+            matter_id: matter_a.id.clone(),
+        },
+        ManageScope::Matter {
+            matter_id: matter_b.id.clone(),
+        },
+        ManageScope::Matter {
+            matter_id: contact_c.id.clone(),
+        },
+        ManageScope::ContactGlobal {
+            contact_id: contact_c.id.clone(),
+        },
+        ManageScope::ContactInMatter {
+            contact_id: contact_c.id.clone(),
+            matter_id: matter_a.id.clone(),
+        },
+        ManageScope::ContactInMatter {
+            contact_id: contact_c.id.clone(),
+            matter_id: matter_b.id.clone(),
+        },
+        ManageScope::ContactInMatter {
+            contact_id: contact_c.id.clone(),
+            matter_id: contact_d.id,
+        },
+        ManageScope::ContactInMatter {
+            contact_id: contact_c.id.clone(),
+            matter_id: matter_arch.id,
+        },
+    ];
+    for scope in &manage_scopes {
+        let page = store
+            .list_items(&ManageItemQuery {
+                scope: scope.clone(),
+                search_query: String::new(),
+                include_muted: true,
+                include_archived: false,
+                page: PageRequest::default(),
+            })
+            .expect("manage list");
+        for row in &page.items {
+            assert!(
+                !row.id.starts_with("dirty-"),
+                "dirty row '{}' leaked in manage scope {scope:?}",
+                row.id
+            );
+        }
+    }
+
+    // Even with include_archived = true, structurally dirty rows (1..6) MUST NEVER be readable!
+    for dirty_id in [
+        "dirty-self-matter",
+        "dirty-matter-null",
+        "dirty-matter-wrong",
+        "dirty-matter-contact",
+        "dirty-contact-contact",
+        "dirty-contact-self",
+    ] {
+        for scope in &manage_scopes {
+            assert!(
+                store
+                    .get_item(scope, dirty_id, true)
+                    .expect("get dirty")
+                    .is_none(),
+                "dirty row '{dirty_id}' leaked via get_item in {scope:?}"
+            );
+        }
+    }
+
+    // Dialogue queries MUST exclude all 7 dirty rows and strictly isolate Matter A vs Matter B vs Global.
+    let dlg_b = store
+        .list_dialogue_candidates(&DialogueCandidateQuery {
+            scope: DialogueScope::MatterAndGlobal {
+                matter_id: matter_b.id.clone(),
+            },
+            search_query: String::new(),
+            page: PageRequest::default(),
+        })
+        .expect("dialogue B+Global");
+    let dlg_b_ids: Vec<&str> =
+        dlg_b.items.iter().map(|i| i.id.as_str()).collect();
+    assert!(dlg_b_ids.contains(&item_b.id.as_str()));
+    assert!(dlg_b_ids.contains(&self_item.id.as_str()));
+    assert!(dlg_b_ids.contains(&contact_c_global.id.as_str()));
+    assert!(!dlg_b_ids.contains(&item_a.id.as_str()));
+    assert!(!dlg_b_ids.contains(&contact_c_in_a.id.as_str()));
+    assert!(dlg_b_ids.iter().all(|id| !id.starts_with("dirty-")));
+
+    let dlg_global = store
+        .list_dialogue_candidates(&DialogueCandidateQuery {
+            scope: DialogueScope::Global,
+            search_query: String::new(),
+            page: PageRequest::default(),
+        })
+        .expect("dialogue global");
+    let dlg_global_ids: Vec<&str> =
+        dlg_global.items.iter().map(|i| i.id.as_str()).collect();
+    assert!(dlg_global_ids.contains(&self_item.id.as_str()));
+    assert!(dlg_global_ids.contains(&contact_c_global.id.as_str()));
+    assert!(!dlg_global_ids.contains(&item_a.id.as_str()));
+    assert!(!dlg_global_ids.contains(&item_b.id.as_str()));
+    assert!(!dlg_global_ids.contains(&contact_c_in_a.id.as_str()));
+    assert!(dlg_global_ids.iter().all(|id| !id.starts_with("dirty-")));
+
+    // Forged / cross-scope ID lookups must NEVER leak item detail, history, or dialogue preview.
+    let scope_b = ManageScope::Matter {
+        matter_id: matter_b.id.clone(),
+    };
+    assert!(
+        store
+            .get_item(&scope_b, &item_a.id, true)
+            .expect("cross-scope get_item")
+            .is_none()
+    );
+    assert!(matches!(
+        store.list_item_history(&scope_b, &item_a.id, true),
+        Err(MemoryError::NotFound)
+    ));
+    assert!(
+        store
+            .get_dialogue_item(
+                &DialogueScope::Matter {
+                    matter_id: matter_b.id.clone()
+                },
+                &item_a.id
+            )
+            .expect("cross-scope dialogue get")
+            .is_none()
+    );
+    let preview = store
+        .resolve_dialogue_preview(
+            &DialogueScope::MatterAndGlobal {
+                matter_id: matter_b.id,
+            },
+            &[
+                PreviewSelectionRef {
+                    item_id: item_a.id.clone(),
+                    expected_rev: item_a.row_rev,
+                },
+                PreviewSelectionRef {
+                    item_id: "dirty-matter-wrong".to_owned(),
+                    expected_rev: 1,
+                },
+                PreviewSelectionRef {
+                    item_id: item_b.id.clone(),
+                    expected_rev: item_b.row_rev,
+                },
+            ],
+        )
+        .expect("resolve preview");
+    assert_eq!(preview.items.len(), 3);
+    assert_eq!(
+        preview.items[0],
+        PreviewItemStatus::Unavailable { item_id: item_a.id }
+    );
+    assert_eq!(
+        preview.items[1],
+        PreviewItemStatus::Unavailable {
+            item_id: "dirty-matter-wrong".to_owned(),
+        }
+    );
+    assert!(matches!(
+        &preview.items[2],
+        PreviewItemStatus::Valid(it) if it.id == item_b.id
+    ));
+
+    // Archiving Matter A hides Matter A's items and Contact C's Matter-A items from default & dialogue reads.
+    store
+        .archive_subject(&matter_a.id, 1)
+        .expect("archive matter A");
+    assert_eq!(
+        store
+            .list_items(&ManageItemQuery {
+                scope: ManageScope::Matter {
+                    matter_id: matter_a.id.clone(),
+                },
+                search_query: String::new(),
+                include_muted: true,
+                include_archived: false,
+                page: PageRequest::default(),
+            })
+            .expect("list archived matter default")
+            .items,
+        Vec::new()
+    );
+    assert_eq!(
+        store
+            .list_dialogue_candidates(&DialogueCandidateQuery {
+                scope: DialogueScope::Matter {
+                    matter_id: matter_a.id.clone(),
+                },
+                search_query: String::new(),
+                page: PageRequest::default(),
+            })
+            .expect("dialogue archived matter")
+            .items,
+        Vec::new()
+    );
+    assert!(
+        store
+            .get_item(
+                &ManageScope::ContactInMatter {
+                    contact_id: contact_c.id,
+                    matter_id: matter_a.id,
+                },
+                &contact_c_in_a.id,
+                false,
+            )
+            .expect("contact in archived matter default")
+            .is_none()
+    );
+}
+
+#[test]
+fn dm11_optimistic_concurrency_and_no_upsert_or_duplicate_history() {
+    let dir = ScratchDir::new("dm11");
+    let db_path = dir.path(MEMORY_DB_FILENAME);
+    let mut store = MemoryStore::open(&db_path).expect("open store");
+
+    let matter = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: "青禾一期".to_owned(),
+            contact_org: None,
+        })
+        .expect("create matter");
+    let scope = ManageScope::Matter {
+        matter_id: matter.id.clone(),
+    };
+
+    // Subject optimistic concurrency.
+    let renamed = store
+        .update_subject(UpdateSubjectInput {
+            subject_id: matter.id.clone(),
+            expected_rev: 1,
+            name: "青禾一期-已核".to_owned(),
+            contact_org: None,
+        })
+        .expect("rename matter");
+    assert_eq!(renamed.row_rev, 2);
+    assert!(matches!(
+        store.update_subject(UpdateSubjectInput {
+            subject_id: matter.id.clone(),
+            expected_rev: 1,
+            name: "过期覆盖".to_owned(),
+            contact_org: None,
+        }),
+        Err(MemoryError::Conflict {
+            expected_rev: 1,
+            current_rev: 2,
+        })
+    ));
+
+    // Two readers observe item at row_rev = 1.
+    let item = store
+        .create_item(CreateItemInput {
+            subject_id: matter.id.clone(),
+            matter_id: Some(matter.id),
+            category: MemoryCategory::Fact,
+            title: "正式报价".to_owned(),
+            body: "32万".to_owned(),
+        })
+        .expect("create item");
+    let reader_a = store
+        .get_item(&scope, &item.id, false)
+        .expect("reader A")
+        .expect("present");
+    let reader_b = store
+        .get_item(&scope, &item.id, false)
+        .expect("reader B")
+        .expect("present");
+    assert_eq!(reader_a.row_rev, 1);
+    assert_eq!(reader_b.row_rev, 1);
+
+    // Writer A updates rev 1 -> 2.
+    let after_a = store
+        .update_item(UpdateItemInput {
+            scope: scope.clone(),
+            item_id: reader_a.id.clone(),
+            expected_rev: reader_a.row_rev,
+            category: MemoryCategory::Fact,
+            title: "正式报价".to_owned(),
+            body: "33万".to_owned(),
+        })
+        .expect("writer A succeeds");
+    assert_eq!(after_a.row_rev, 2);
+
+    // Writer B with stale rev = 1 gets Conflict on edit, pause, and forget.
+    assert!(matches!(
+        store.update_item(UpdateItemInput {
+            scope: scope.clone(),
+            item_id: reader_b.id.clone(),
+            expected_rev: reader_b.row_rev,
+            category: MemoryCategory::Fact,
+            title: "正式报价".to_owned(),
+            body: "31万".to_owned(),
+        }),
+        Err(MemoryError::Conflict {
+            expected_rev: 1,
+            current_rev: 2,
+        })
+    ));
+    assert!(matches!(
+        store.set_item_status(SetItemStatusInput {
+            scope: scope.clone(),
+            item_id: reader_b.id.clone(),
+            expected_rev: reader_b.row_rev,
+            status: MemoryStatus::Muted,
+        }),
+        Err(MemoryError::Conflict {
+            expected_rev: 1,
+            current_rev: 2,
+        })
+    ));
+    assert!(matches!(
+        store.forget_item(ForgetItemInput {
+            scope: scope.clone(),
+            item_id: reader_b.id.clone(),
+            expected_rev: reader_b.row_rev,
+            include_archived: false,
+        }),
+        Err(MemoryError::Conflict {
+            expected_rev: 1,
+            current_rev: 2,
+        })
+    ));
+
+    // A's value and single history row are untouched.
+    let current = store
+        .get_item(&scope, &item.id, false)
+        .expect("get current")
+        .expect("still present");
+    assert_eq!(current.body, "33万");
+    assert_eq!(current.row_rev, 2);
+    assert_eq!(current.status, MemoryStatus::Active);
+    let hist = store
+        .list_item_history(&scope, &item.id, false)
+        .expect("history");
+    assert_eq!(hist.len(), 1);
+    assert_eq!(hist[0].prev_body, "32万");
+
+    // Status toggle bumps rev without duplicating body into memory_history.
+    let paused = store
+        .set_item_status(SetItemStatusInput {
+            scope: scope.clone(),
+            item_id: item.id.clone(),
+            expected_rev: 2,
+            status: MemoryStatus::Muted,
+        })
+        .expect("pause");
+    assert_eq!(paused.row_rev, 3);
+    let resumed = store
+        .set_item_status(SetItemStatusInput {
+            scope: scope.clone(),
+            item_id: item.id.clone(),
+            expected_rev: 3,
+            status: MemoryStatus::Active,
+        })
+        .expect("resume");
+    assert_eq!(resumed.row_rev, 4);
+    assert_eq!(
+        store
+            .list_item_history(&scope, &item.id, false)
+            .expect("history after toggles")
+            .len(),
+        1
+    );
+
+    // Forget and retry forgotten item ID -> NotFound, never upserted/recreated.
+    store
+        .forget_item(ForgetItemInput {
+            scope: scope.clone(),
+            item_id: item.id.clone(),
+            expected_rev: 4,
+            include_archived: false,
+        })
+        .expect("forget");
+
+    assert!(matches!(
+        store.update_item(UpdateItemInput {
+            scope: scope.clone(),
+            item_id: item.id.clone(),
+            expected_rev: 4,
+            category: MemoryCategory::Fact,
+            title: "复活尝试".to_owned(),
+            body: "禁止复活".to_owned(),
+        }),
+        Err(MemoryError::NotFound)
+    ));
+    assert!(matches!(
+        store.set_item_status(SetItemStatusInput {
+            scope: scope.clone(),
+            item_id: item.id.clone(),
+            expected_rev: 4,
+            status: MemoryStatus::Active,
+        }),
+        Err(MemoryError::NotFound)
+    ));
+    assert!(matches!(
+        store.forget_item(ForgetItemInput {
+            scope: scope.clone(),
+            item_id: item.id.clone(),
+            expected_rev: 4,
+            include_archived: false,
+        }),
+        Err(MemoryError::NotFound)
+    ));
+    assert!(
+        store
+            .get_item(&scope, &item.id, true)
+            .expect("still deleted")
+            .is_none()
+    );
+}
+
+#[test]
+fn dm12_parameterized_like_search_escaping_pagination_and_scope() {
+    let dir = ScratchDir::new("dm12-like");
+    let db_path = dir.path(MEMORY_DB_FILENAME);
+    let mut store = MemoryStore::open(&db_path).expect("open store");
+
+    let matter_a = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: "青禾一期".to_owned(),
+            contact_org: None,
+        })
+        .expect("matter A");
+    let matter_b = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: "星辰二期".to_owned(),
+            contact_org: None,
+        })
+        .expect("matter B");
+
+    let target = store
+        .create_item(CreateItemInput {
+            subject_id: matter_a.id.clone(),
+            matter_id: Some(matter_a.id.clone()),
+            category: MemoryCategory::Fact,
+            title: "青禾一期含税报价".to_owned(),
+            body: r"税率 6%，注意 !%_ 和反斜线 \ 符号".to_owned(),
+        })
+        .expect("target item");
+    let distractor_pct = store
+        .create_item(CreateItemInput {
+            subject_id: matter_a.id.clone(),
+            matter_id: Some(matter_a.id.clone()),
+            category: MemoryCategory::Note,
+            title: "青禾参考".to_owned(),
+            body: "税率 600 与 aXb 普通文本".to_owned(),
+        })
+        .expect("distractor");
+    let body_only = store
+        .create_item(CreateItemInput {
+            subject_id: matter_a.id.clone(),
+            matter_id: Some(matter_a.id.clone()),
+            category: MemoryCategory::Note,
+            title: "无关键词标题".to_owned(),
+            body: "正文唯一片段: a_b_exact".to_owned(),
+        })
+        .expect("body only A");
+    let muted_match = store
+        .create_item(CreateItemInput {
+            subject_id: matter_a.id.clone(),
+            matter_id: Some(matter_a.id.clone()),
+            category: MemoryCategory::Fact,
+            title: "青禾一期含税报价(旧暂停)".to_owned(),
+            body: "税率 6%".to_owned(),
+        })
+        .expect("muted item");
+    store
+        .set_item_status(SetItemStatusInput {
+            scope: ManageScope::Matter {
+                matter_id: matter_a.id.clone(),
+            },
+            item_id: muted_match.id,
+            expected_rev: 1,
+            status: MemoryStatus::Muted,
+        })
+        .expect("mute item");
+
+    // Identical content in Matter B MUST NOT leak into Matter A searches.
+    store
+        .create_item(CreateItemInput {
+            subject_id: matter_b.id.clone(),
+            matter_id: Some(matter_b.id),
+            category: MemoryCategory::Fact,
+            title: "青禾一期含税报价".to_owned(),
+            body: r"税率 6% !%_ \ a_b_exact".to_owned(),
+        })
+        .expect("matter B twin");
+
+    let scope_a = ManageScope::Matter {
+        matter_id: matter_a.id.clone(),
+    };
+    let search_ids = |store: &MemoryStore, q: &str| -> Vec<String> {
+        store
+            .list_items(&ManageItemQuery {
+                scope: scope_a.clone(),
+                search_query: q.to_owned(),
+                include_muted: false,
+                include_archived: false,
+                page: PageRequest::default(),
+            })
+            .expect("search")
+            .items
+            .into_iter()
+            .map(|i| i.id)
+            .collect()
+    };
+
+    // CJK substrings match literally within scope A (excluding muted & Matter B).
+    let q_qing = search_ids(&store, "青");
+    assert_eq!(q_qing.len(), 2);
+    assert!(q_qing.contains(&target.id));
+    assert!(q_qing.contains(&distractor_pct.id));
+
+    let q_qinghe = search_ids(&store, "青禾");
+    assert_eq!(q_qinghe.len(), 2);
+
+    assert_eq!(search_ids(&store, "含税报价"), vec![target.id.clone()]);
+
+    // Escaped special chars match literally (NOT as SQL LIKE wildcards!).
+    assert_eq!(search_ids(&store, "税率 6%"), vec![target.id.clone()]);
+    assert_eq!(search_ids(&store, "%"), vec![target.id.clone()]);
+    assert_eq!(search_ids(&store, "!"), vec![target.id.clone()]);
+    assert_eq!(search_ids(&store, r"\"), vec![target.id.clone()]);
+    assert_eq!(search_ids(&store, "a_b"), vec![body_only.id.clone()]);
+    assert_eq!(search_ids(&store, "!%_"), vec![target.id.clone()]);
+
+    // Verify `_` does not match `aXb`!
+    let q_underscore = search_ids(&store, "_");
+    assert!(q_underscore.contains(&target.id));
+    assert!(q_underscore.contains(&body_only.id));
+    assert!(!q_underscore.contains(&distractor_pct.id));
+
+    // Body-only match in Matter B never leaks into Matter A dialogue candidates either.
+    let dlg_a = store
+        .list_dialogue_candidates(&DialogueCandidateQuery {
+            scope: DialogueScope::Matter {
+                matter_id: matter_a.id,
+            },
+            search_query: "a_b_exact".to_owned(),
+            page: PageRequest::default(),
+        })
+        .expect("dialogue search A");
+    assert_eq!(dlg_a.items.len(), 1);
+    assert_eq!(dlg_a.items[0].id, body_only.id);
+
+    // Stable pagination on empty query: updated_at_ms DESC, id ASC, muted hidden by default.
+    let matter_page = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: "分页事项".to_owned(),
+            contact_org: None,
+        })
+        .expect("matter page");
+    {
+        let raw = open_raw_sqlite(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        for idx in 0..25_u32 {
+            // Deliberately create tied updated_at_ms groups to verify `id ASC` tie-breaking.
+            let ts = 1_700_000_000_000_i64 + i64::from(idx / 5);
+            let id = format!("mem-page-{idx:02}");
+            raw.execute(
+                "INSERT INTO memory_item(id, subject_id, matter_id, category, title, body, status, row_rev, created_at_ms, updated_at_ms)
+                 VALUES(?1, ?2, ?2, 'note', ?3, 'body', 'active', 1, ?4, ?4)",
+                params![id, matter_page.id, format!("条目 {idx:02}"), ts],
+            )
+            .expect("insert page row");
+        }
+        raw.execute(
+            "INSERT INTO memory_item(id, subject_id, matter_id, category, title, body, status, row_rev, created_at_ms, updated_at_ms)
+             VALUES('mem-page-muted', ?1, ?1, 'note', '暂停条目', 'body', 'muted', 1, 9999999999999, 9999999999999)",
+            params![matter_page.id],
+        )
+        .expect("insert muted row");
+    }
+
+    let mut collected = Vec::new();
+    let mut offset = 0;
+    let mut pages = 0;
+    loop {
+        let page = store
+            .list_items(&ManageItemQuery {
+                scope: ManageScope::Matter {
+                    matter_id: matter_page.id.clone(),
+                },
+                search_query: "   ".to_owned(),
+                include_muted: false,
+                include_archived: false,
+                page: PageRequest { limit: 7, offset },
+            })
+            .expect("fetch page");
+        pages += 1;
+        collected.extend(page.items);
+        if !page.has_more {
+            break;
+        }
+        offset += 7;
+    }
+    assert_eq!(pages, 4);
+    assert_eq!(collected.len(), 25);
+    assert!(collected.iter().all(|it| it.id != "mem-page-muted"));
+    for pair in collected.windows(2) {
+        let ord = pair[1]
+            .updated_at_ms
+            .cmp(&pair[0].updated_at_ms)
+            .then_with(|| pair[0].id.cmp(&pair[1].id));
+        assert!(
+            ord.is_lt(),
+            "unstable pagination order between {:?} and {:?}",
+            pair[0].id,
+            pair[1].id
+        );
+    }
+}
+
+#[expect(clippy::expect_used, reason = "timing benchmark helper")]
+fn run_dm12_timing_configs(configs: &[(&str, usize, usize)]) {
+    fn p95_ms(samples_us: &mut [u128]) -> f64 {
+        samples_us.sort_unstable();
+        let idx = (samples_us.len() * 95).div_ceil(100).saturating_sub(1);
+        samples_us[idx] as f64 / 1000.0
+    }
+
+    const ITERATIONS: usize = 30;
+    for &(label, total_rows, body_chars) in configs {
+        let dir = ScratchDir::new(label);
+        let db_path = dir.path(MEMORY_DB_FILENAME);
+        let mut store = MemoryStore::open(&db_path).expect("open timing db");
+        let matter_a = store
+            .create_subject(CreateSubjectInput {
+                kind: SubjectKind::Matter,
+                name: "青禾一期".to_owned(),
+                contact_org: None,
+            })
+            .expect("matter A");
+        let matter_b = store
+            .create_subject(CreateSubjectInput {
+                kind: SubjectKind::Matter,
+                name: "星辰二期".to_owned(),
+                contact_org: None,
+            })
+            .expect("matter B");
+
+        let filler_len = body_chars.saturating_sub(32);
+        let filler: String = "常".repeat(filler_len);
+        let hit_body = format!("{filler} 税率 6% 含税报价 核对通过");
+        let plain_body = format!("{filler} 普通记录 税率 600 无特殊项");
+
+        {
+            let mut raw = open_raw_sqlite(
+                &db_path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            );
+            raw.execute_batch("PRAGMA foreign_keys = ON;")
+                .expect("fk on");
+            let tx = raw.transaction().expect("begin bulk seed");
+            {
+                let mut stmt = tx
+                    .prepare(
+                        "INSERT INTO memory_item(id, subject_id, matter_id, category, title, body, status, row_rev, created_at_ms, updated_at_ms)
+                         VALUES(?1, ?2, ?2, 'fact', ?3, ?4, 'active', 1, ?5, ?5)",
+                    )
+                    .expect("prepare seed");
+                for i in 0..total_rows {
+                    // 80% in matter A, 20% in matter B; 5 exact hits in matter A and 5 in matter B.
+                    let in_a = i % 5 != 0;
+                    let mid = if in_a { &matter_a.id } else { &matter_b.id };
+                    let is_hit = i < 25 && (i % 5 == 0 || i % 5 == 1);
+                    let title = if is_hit {
+                        format!("青禾一期含税报价-{i:05}")
+                    } else {
+                        format!("日常会议记录-{i:05}")
+                    };
+                    let body = if is_hit { &hit_body } else { &plain_body };
+                    let ts = 1_700_000_000_000_i64
+                        + i64::try_from(i).expect("index fits i64");
+                    stmt.execute(params![
+                        format!("mem-bench-{i:05}"),
+                        mid,
+                        title,
+                        body,
+                        ts
+                    ])
+                    .expect("insert seed row");
+                }
+            }
+            tx.commit().expect("commit bulk seed");
+        }
+
+        let scope = ManageScope::Matter {
+            matter_id: matter_a.id.clone(),
+        };
+        let queries = [
+            ("empty_page", "", 20_usize),
+            ("cjk_like", "含税报价", 5_usize),
+            ("escaped_pct", "6%", 5_usize),
+        ];
+
+        let mut summary_parts = Vec::new();
+        for (q_name, q_text, expected_len) in queries {
+            let mut samples = Vec::with_capacity(ITERATIONS);
+            for _ in 0..ITERATIONS {
+                let start = Instant::now();
+                let page = store
+                    .list_items(&ManageItemQuery {
+                        scope: scope.clone(),
+                        search_query: q_text.to_owned(),
+                        include_muted: false,
+                        include_archived: false,
+                        page: PageRequest {
+                            limit: 20,
+                            offset: 0,
+                        },
+                    })
+                    .expect("timed query");
+                let elapsed_us = start.elapsed().as_micros();
+                assert_eq!(
+                    page.items.len(),
+                    expected_len,
+                    "unexpected hit count for {label}/{q_name}"
+                );
+                assert!(
+                    page.items.iter().all(|it| {
+                        it.matter_id.as_deref() == Some(matter_a.id.as_str())
+                    }),
+                    "cross-matter leak detected during {label}/{q_name}"
+                );
+                samples.push(elapsed_us);
+            }
+            let p95 = p95_ms(&mut samples);
+            summary_parts.push(format!("{q_name}_p95={p95:.2}ms"));
+        }
+        eprintln!(
+            "[DM-12 TIMING] {label} (rows={total_rows}, body_chars={body_chars}, iters={ITERATIONS}): {}",
+            summary_parts.join(", ")
+        );
+    }
+}
+
+#[test]
+fn dm12_search_p95_timing_1k_short_and_long() {
+    run_dm12_timing_configs(&[
+        ("1k_short_200c", 1_000, 200),
+        ("1k_long_4000c", 1_000, 4_000),
+    ]);
+}
+
+#[test]
+#[ignore = "heavy 10k-row SQLite timing benchmark; run explicitly with --ignored --nocapture"]
+fn dm12_search_p95_timing_10k_short_and_long() {
+    run_dm12_timing_configs(&[
+        ("10k_short_200c", 10_000, 200),
+        ("10k_long_4000c", 10_000, 4_000),
+    ]);
+}
+
+#[test]
+fn dm13_honest_forget_wal_busy_raw_bytes_and_crash_reopen() {
+    let dir = ScratchDir::new("dm13");
+    let db_path = dir.path(MEMORY_DB_FILENAME);
+    let mut store = MemoryStore::open(&db_path).expect("open store");
+
+    let matter = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: "遗忘隔离事项".to_owned(),
+            contact_org: None,
+        })
+        .expect("create matter");
+    let scope = ManageScope::Matter {
+        matter_id: matter.id.clone(),
+    };
+
+    // Create item with canary + rare 3-char snippet + two distinct historical values.
+    let item = store
+        .create_item(CreateItemInput {
+            subject_id: matter.id.clone(),
+            matter_id: Some(matter.id.clone()),
+            category: MemoryCategory::Fact,
+            title: "绝密金丝雀".to_owned(),
+            body: "HIST_ALPHA_7731 初始内容".to_owned(),
+        })
+        .expect("create v1");
+    let item = store
+        .update_item(UpdateItemInput {
+            scope: scope.clone(),
+            item_id: item.id,
+            expected_rev: 1,
+            category: MemoryCategory::Fact,
+            title: "绝密金丝雀".to_owned(),
+            body: "HIST_BETA_8842 中间内容".to_owned(),
+        })
+        .expect("edit v2");
+    let item = store
+        .update_item(UpdateItemInput {
+            scope: scope.clone(),
+            item_id: item.id,
+            expected_rev: 2,
+            category: MemoryCategory::Fact,
+            title: "绝密金丝雀".to_owned(),
+            body: "CANARY_FORGET_9917 翃飍靐 终版".to_owned(),
+        })
+        .expect("edit v3");
+
+    // 1. Pre-commit failure / rollback: wrong expected_rev leaves item & history intact.
+    assert!(matches!(
+        store.forget_item(ForgetItemInput {
+            scope: scope.clone(),
+            item_id: item.id.clone(),
+            expected_rev: 1,
+            include_archived: false,
+        }),
+        Err(MemoryError::Conflict {
+            expected_rev: 1,
+            current_rev: 3,
+        })
+    ));
+    assert!(
+        store
+            .get_item(&scope, &item.id, false)
+            .expect("item still exists")
+            .is_some()
+    );
+
+    // 2. Open a 2nd read connection holding an active WAL read snapshot!
+    let reader = open_raw_sqlite(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    );
+    reader
+        .execute_batch("BEGIN; SELECT COUNT(*) FROM memory_item;")
+        .expect("hold WAL read snapshot");
+
+    // Forget commits logically, but WAL truncate MUST detect busy and honestly report Pending!
+    let outcome = store
+        .forget_item(ForgetItemInput {
+            scope: scope.clone(),
+            item_id: item.id.clone(),
+            expected_rev: 3,
+            include_archived: false,
+        })
+        .expect("forget commits despite read snapshot");
+    assert_eq!(
+        outcome.cleanup.state,
+        CleanupState::Pending,
+        "must honestly report CleanupState::Pending while 2nd reader holds WAL snapshot: {:?}",
+        outcome.cleanup
+    );
+    assert!(
+        outcome.cleanup.busy != 0 || outcome.cleanup.wal_bytes > 0,
+        "expected busy != 0 or non-empty WAL: {:?}",
+        outcome.cleanup
+    );
+    assert_eq!(
+        store.cleanup_status().expect("status").state,
+        CleanupState::Pending
+    );
+    // Logically already gone!
+    assert!(
+        store
+            .get_item(&scope, &item.id, true)
+            .expect("get after forget")
+            .is_none()
+    );
+
+    // Reopening while reader STILL holds snapshot does not replay delete and still reports Pending.
+    drop(store);
+    let mut store =
+        MemoryStore::open(&db_path).expect("reopen while reader active");
+    assert!(
+        store
+            .get_item(&scope, &item.id, true)
+            .expect("still deleted on reopen")
+            .is_none()
+    );
+    assert_eq!(
+        store.cleanup_status().expect("status while busy").state,
+        CleanupState::Pending
+    );
+
+    // 3. Release 2nd reader -> retry_cleanup succeeds with (0, 0, 0) & empty/absent WAL!
+    drop(reader);
+    let cleaned = store.retry_cleanup().expect("retry cleanup after release");
+    assert_eq!(cleaned.state, CleanupState::Completed, "{cleaned:?}");
+    assert_eq!(cleaned.busy, 0);
+    assert_eq!(cleaned.log_frames, 0);
+    assert_eq!(cleaned.checkpointed_frames, 0);
+    assert_eq!(cleaned.wal_bytes, 0);
+
+    // Raw byte scan of BOTH memory.sqlite AND memory.sqlite-wal: ZERO canary or history bytes!
+    assert_no_canary_bytes(
+        &db_path,
+        &[
+            "CANARY_FORGET_9917",
+            "翃飍靐",
+            "HIST_ALPHA_7731",
+            "HIST_BETA_8842",
+        ],
+    );
+
+    // 4. Post-commit before checkpoint crash/reopen: delete commits while busy, store drops,
+    // reader releases, reopen completes cleanup automatically without replaying delete!
+    let item2 = store
+        .create_item(CreateItemInput {
+            subject_id: matter.id.clone(),
+            matter_id: Some(matter.id),
+            category: MemoryCategory::Fact,
+            title: "重启清理验证".to_owned(),
+            body: "HIST_REOPEN_4411".to_owned(),
+        })
+        .expect("create item2");
+    let item2 = store
+        .update_item(UpdateItemInput {
+            scope: scope.clone(),
+            item_id: item2.id,
+            expected_rev: 1,
+            category: MemoryCategory::Fact,
+            title: "重启清理验证".to_owned(),
+            body: "CANARY_REOPEN_5512".to_owned(),
+        })
+        .expect("edit item2");
+
+    let reader2 = open_raw_sqlite(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    );
+    reader2
+        .execute_batch("BEGIN; SELECT COUNT(*) FROM memory_item;")
+        .expect("hold snapshot 2");
+    let out2 = store
+        .forget_item(ForgetItemInput {
+            scope: scope.clone(),
+            item_id: item2.id.clone(),
+            expected_rev: 2,
+            include_archived: false,
+        })
+        .expect("forget item2");
+    assert_eq!(out2.cleanup.state, CleanupState::Pending);
+
+    // Simulate shutdown before cleanup, then reader releases, then reopen.
+    drop(store);
+    drop(reader2);
+    let reopened =
+        MemoryStore::open(&db_path).expect("reopen completes pending cleanup");
+    assert_eq!(
+        reopened.cleanup_status().expect("reopen status").state,
+        CleanupState::Completed
+    );
+    assert!(
+        reopened
+            .get_item(&scope, &item2.id, true)
+            .expect("item2 stays deleted")
+            .is_none()
+    );
+    assert_no_canary_bytes(
+        &db_path,
+        &["CANARY_REOPEN_5512", "HIST_REOPEN_4411"],
+    );
+
+    // 5. Post-cleanup reopen stays clean and deleted; also verify a 4000-char overflow-page canary.
+    drop(reopened);
+    let mut final_store =
+        MemoryStore::open(&db_path).expect("final reopen after cleanup");
+    assert!(
+        final_store
+            .get_item(&scope, &item2.id, true)
+            .expect("still deleted")
+            .is_none()
+    );
+    let long_body = format!(
+        "{}CANARY_OVERFLOW_4K_7788",
+        "长".repeat(4_000 - "CANARY_OVERFLOW_4K_7788".len())
+    );
+    let ManageScope::Matter { ref matter_id } = scope else {
+        panic!("expected Matter scope");
+    };
+    let overflow_item = final_store
+        .create_item(CreateItemInput {
+            subject_id: matter_id.clone(),
+            matter_id: Some(matter_id.clone()),
+            category: MemoryCategory::Note,
+            title: "溢出页金丝雀".to_owned(),
+            body: long_body,
+        })
+        .expect("create 4000-char overflow item");
+    let overflow_forget = final_store
+        .forget_item(ForgetItemInput {
+            scope: scope.clone(),
+            item_id: overflow_item.id,
+            expected_rev: 1,
+            include_archived: false,
+        })
+        .expect("forget overflow item");
+    assert_eq!(overflow_forget.cleanup.state, CleanupState::Completed);
+    assert_no_canary_bytes(&db_path, &["CANARY_OVERFLOW_4K_7788"]);
+}
+
+#[test]
+fn dm14_safe_file_and_schema_probe_zero_side_effects() {
+    let dir = ScratchDir::new("dm14");
+
+    // Place a sibling runtime.sqlite with sentinel bytes and prove it is NEVER touched.
+    let runtime_sentinel = dir.path("runtime.sqlite");
+    let runtime_bytes = b"RUNTIME_SQLITE_SENTINEL_DO_NOT_TOUCH".to_vec();
+    fs::write(&runtime_sentinel, &runtime_bytes)
+        .expect("seed runtime sentinel");
+
+    // 1a. Nonexistent file initializes cleanly.
+    let fresh_db = dir.path("fresh.sqlite");
+    let fresh_store =
+        MemoryStore::open(&fresh_db).expect("initialize nonexistent db");
+    assert_eq!(
+        fresh_store.verify_pragmas().expect("pragmas").journal_mode,
+        "wal"
+    );
+    drop(fresh_store);
+
+    // 1b. Zero-byte empty file initializes cleanly.
+    let zero_db = dir.path("zero.sqlite");
+    fs::write(&zero_db, b"").expect("create 0-byte file");
+    let zero_store =
+        MemoryStore::open(&zero_db).expect("initialize 0-byte empty file");
+    assert!(
+        zero_store
+            .get_subject(SELF_SUBJECT_ID, false)
+            .expect("get self")
+            .is_some()
+    );
+    drop(zero_store);
+
+    // 1c. Empty SQLite database (user_version = 0, zero objects) initializes cleanly.
+    let empty_sqlite_db = dir.path("empty_sqlite.sqlite");
+    {
+        let raw = open_raw_sqlite(
+            &empty_sqlite_db,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        raw.execute_batch("PRAGMA page_size = 4096; VACUUM;")
+            .expect("create empty sqlite header");
+    }
+    let empty_store = MemoryStore::open(&empty_sqlite_db)
+        .expect("initialize confirmed empty sqlite db");
+    assert!(
+        empty_store
+            .get_subject(SELF_SUBJECT_ID, false)
+            .expect("self seeded")
+            .is_some()
+    );
+    drop(empty_store);
+
+    // 2. user_version = 99 (rollback mode AND WAL mode) -> rejected, ZERO bytes modified, NO -wal/-shm!
+    let v99_db = dir.path("v99.sqlite");
+    {
+        let raw = open_raw_sqlite(
+            &v99_db,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        raw.execute_batch(
+            "CREATE TABLE future_tbl(id TEXT PRIMARY KEY); PRAGMA user_version = 99;",
+        )
+        .expect("seed v99");
+    }
+    let v99_bytes = fs::read(&v99_db).expect("read v99 bytes");
+    assert_reject_preserves_bytes_and_sidecars(&v99_db, &v99_bytes, |err| {
+        assert!(
+            matches!(
+                err,
+                MemoryError::UnsupportedSchemaVersion {
+                    found: 99,
+                    expected: 1
+                }
+            ),
+            "unexpected error for v99: {err:?}"
+        );
+    });
+
+    let v99_wal_db = dir.path("v99_wal.sqlite");
+    {
+        let raw = open_raw_sqlite(
+            &v99_wal_db,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        raw.execute_batch(
+            "PRAGMA journal_mode = WAL; CREATE TABLE future_tbl(id TEXT PRIMARY KEY); PRAGMA user_version = 99;",
+        )
+        .expect("seed v99 wal");
+    }
+    let v99_wal_bytes = fs::read(&v99_wal_db).expect("read v99 wal bytes");
+    assert_reject_preserves_bytes_and_sidecars(
+        &v99_wal_db,
+        &v99_wal_bytes,
+        |err| {
+            assert!(
+                matches!(
+                    err,
+                    MemoryError::UnsupportedSchemaVersion {
+                        found: 99,
+                        expected: 1
+                    }
+                ),
+                "unexpected error for v99 wal: {err:?}"
+            );
+        },
+    );
+
+    // 3. user_version = 0 non-empty DB -> rejected, ZERO bytes modified, NO -wal/-shm!
+    let v0_nonempty = dir.path("v0_nonempty.sqlite");
+    {
+        let raw = open_raw_sqlite(
+            &v0_nonempty,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        raw.execute_batch("CREATE TABLE foreign_app(id INTEGER PRIMARY KEY);")
+            .expect("seed v0 non-empty");
+    }
+    let v0_bytes = fs::read(&v0_nonempty).expect("read v0 bytes");
+    assert_reject_preserves_bytes_and_sidecars(
+        &v0_nonempty,
+        &v0_bytes,
+        |err| {
+            assert!(
+                matches!(err, MemoryError::InvalidSchema { .. }),
+                "unexpected error for v0 non-empty: {err:?}"
+            );
+        },
+    );
+
+    // 4. Fake user_version = 1 variants -> ALL rejected with ZERO side effects!
+    let fake_v1_cases: [(&str, &str); 9] = [
+        (
+            "fake_v1_missing_table.sqlite",
+            "CREATE TABLE memory_subject(id TEXT PRIMARY KEY NOT NULL); PRAGMA user_version = 1;",
+        ),
+        (
+            "fake_v1_missing_col.sqlite",
+            "CREATE TABLE memory_subject (
+                id TEXT PRIMARY KEY NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('self','matter','contact')),
+                name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 120),
+                archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)),
+                row_rev INTEGER NOT NULL DEFAULT 1 CHECK(row_rev>=1),
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE memory_item (
+                id TEXT PRIMARY KEY NOT NULL,
+                subject_id TEXT NOT NULL REFERENCES memory_subject(id) ON DELETE RESTRICT,
+                matter_id TEXT REFERENCES memory_subject(id) ON DELETE RESTRICT,
+                category TEXT NOT NULL CHECK(category IN ('redline','preference','fact','note')),
+                title TEXT NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 160),
+                body TEXT NOT NULL CHECK(length(trim(body)) BETWEEN 1 AND 4000),
+                status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','muted')),
+                row_rev INTEGER NOT NULL DEFAULT 1 CHECK(row_rev>=1),
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX idx_memory_scope ON memory_item(matter_id,status,updated_at_ms DESC,id);
+            CREATE INDEX idx_memory_owner ON memory_item(subject_id,status,updated_at_ms DESC,id);
+            CREATE TABLE memory_history (
+                item_id TEXT NOT NULL REFERENCES memory_item(id) ON DELETE CASCADE,
+                row_rev INTEGER NOT NULL CHECK(row_rev>=1),
+                prev_title TEXT NOT NULL,
+                prev_body TEXT NOT NULL,
+                prev_category TEXT NOT NULL CHECK(prev_category IN ('redline','preference','fact','note')),
+                changed_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(item_id,row_rev)
+            );
+            INSERT INTO memory_subject(id,kind,name,created_at_ms,updated_at_ms) VALUES('sub-self','self','self',0,0);
+            PRAGMA user_version = 1;",
+        ),
+        (
+            "fake_v1_missing_index.sqlite",
+            "CREATE TABLE memory_subject (
+                id TEXT PRIMARY KEY NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('self','matter','contact')),
+                name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 120),
+                contact_org TEXT CHECK(contact_org IS NULL OR (kind='contact' AND length(contact_org)<=120)),
+                archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)),
+                row_rev INTEGER NOT NULL DEFAULT 1 CHECK(row_rev>=1),
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                CHECK((kind='self' AND id='sub-self' AND archived=0) OR (kind<>'self' AND id<>'sub-self'))
+            );
+            CREATE TABLE memory_item (
+                id TEXT PRIMARY KEY NOT NULL,
+                subject_id TEXT NOT NULL REFERENCES memory_subject(id) ON DELETE RESTRICT,
+                matter_id TEXT REFERENCES memory_subject(id) ON DELETE RESTRICT,
+                category TEXT NOT NULL CHECK(category IN ('redline','preference','fact','note')),
+                title TEXT NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 160),
+                body TEXT NOT NULL CHECK(length(trim(body)) BETWEEN 1 AND 4000),
+                status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','muted')),
+                row_rev INTEGER NOT NULL DEFAULT 1 CHECK(row_rev>=1),
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX idx_memory_owner ON memory_item(subject_id,status,updated_at_ms DESC,id);
+            CREATE TABLE memory_history (
+                item_id TEXT NOT NULL REFERENCES memory_item(id) ON DELETE CASCADE,
+                row_rev INTEGER NOT NULL CHECK(row_rev>=1),
+                prev_title TEXT NOT NULL,
+                prev_body TEXT NOT NULL,
+                prev_category TEXT NOT NULL CHECK(prev_category IN ('redline','preference','fact','note')),
+                changed_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(item_id,row_rev)
+            );
+            INSERT INTO memory_subject(id,kind,name,created_at_ms,updated_at_ms) VALUES('sub-self','self','self',0,0);
+            PRAGMA user_version = 1;",
+        ),
+        (
+            "fake_v1_wrong_fk.sqlite",
+            "CREATE TABLE memory_subject (
+                id TEXT PRIMARY KEY NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('self','matter','contact')),
+                name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 120),
+                contact_org TEXT CHECK(contact_org IS NULL OR (kind='contact' AND length(contact_org)<=120)),
+                archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)),
+                row_rev INTEGER NOT NULL DEFAULT 1 CHECK(row_rev>=1),
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                CHECK((kind='self' AND id='sub-self' AND archived=0) OR (kind<>'self' AND id<>'sub-self'))
+            );
+            CREATE TABLE memory_item (
+                id TEXT PRIMARY KEY NOT NULL,
+                subject_id TEXT NOT NULL REFERENCES memory_subject(id) ON DELETE CASCADE,
+                matter_id TEXT REFERENCES memory_subject(id) ON DELETE RESTRICT,
+                category TEXT NOT NULL CHECK(category IN ('redline','preference','fact','note')),
+                title TEXT NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 160),
+                body TEXT NOT NULL CHECK(length(trim(body)) BETWEEN 1 AND 4000),
+                status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','muted')),
+                row_rev INTEGER NOT NULL DEFAULT 1 CHECK(row_rev>=1),
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX idx_memory_scope ON memory_item(matter_id,status,updated_at_ms DESC,id);
+            CREATE INDEX idx_memory_owner ON memory_item(subject_id,status,updated_at_ms DESC,id);
+            CREATE TABLE memory_history (
+                item_id TEXT NOT NULL REFERENCES memory_item(id) ON DELETE CASCADE,
+                row_rev INTEGER NOT NULL CHECK(row_rev>=1),
+                prev_title TEXT NOT NULL,
+                prev_body TEXT NOT NULL,
+                prev_category TEXT NOT NULL CHECK(prev_category IN ('redline','preference','fact','note')),
+                changed_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(item_id,row_rev)
+            );
+            INSERT INTO memory_subject(id,kind,name,created_at_ms,updated_at_ms) VALUES('sub-self','self','self',0,0);
+            PRAGMA user_version = 1;",
+        ),
+        (
+            "fake_v1_missing_check.sqlite",
+            "CREATE TABLE memory_subject (
+                id TEXT PRIMARY KEY NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('self','matter','contact')),
+                name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 120),
+                contact_org TEXT CHECK(contact_org IS NULL OR (kind='contact' AND length(contact_org)<=120)),
+                archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)),
+                row_rev INTEGER NOT NULL DEFAULT 1 CHECK(row_rev>=1),
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                CHECK((kind='self' AND id='sub-self' AND archived=0) OR (kind<>'self' AND id<>'sub-self'))
+            );
+            CREATE TABLE memory_item (
+                id TEXT PRIMARY KEY NOT NULL,
+                subject_id TEXT NOT NULL REFERENCES memory_subject(id) ON DELETE RESTRICT,
+                matter_id TEXT REFERENCES memory_subject(id) ON DELETE RESTRICT,
+                category TEXT NOT NULL,
+                title TEXT NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 160),
+                body TEXT NOT NULL CHECK(length(trim(body)) BETWEEN 1 AND 4000),
+                status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','muted')),
+                row_rev INTEGER NOT NULL DEFAULT 1 CHECK(row_rev>=1),
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX idx_memory_scope ON memory_item(matter_id,status,updated_at_ms DESC,id);
+            CREATE INDEX idx_memory_owner ON memory_item(subject_id,status,updated_at_ms DESC,id);
+            CREATE TABLE memory_history (
+                item_id TEXT NOT NULL REFERENCES memory_item(id) ON DELETE CASCADE,
+                row_rev INTEGER NOT NULL CHECK(row_rev>=1),
+                prev_title TEXT NOT NULL,
+                prev_body TEXT NOT NULL,
+                prev_category TEXT NOT NULL CHECK(prev_category IN ('redline','preference','fact','note')),
+                changed_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(item_id,row_rev)
+            );
+            INSERT INTO memory_subject(id,kind,name,created_at_ms,updated_at_ms) VALUES('sub-self','self','self',0,0);
+            PRAGMA user_version = 1;",
+        ),
+        (
+            "fake_v1_missing_self_seed.sqlite",
+            "CREATE TABLE memory_subject (
+                id TEXT PRIMARY KEY NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('self','matter','contact')),
+                name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 120),
+                contact_org TEXT CHECK(contact_org IS NULL OR (kind='contact' AND length(contact_org)<=120)),
+                archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)),
+                row_rev INTEGER NOT NULL DEFAULT 1 CHECK(row_rev>=1),
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                CHECK((kind='self' AND id='sub-self' AND archived=0) OR (kind<>'self' AND id<>'sub-self'))
+            );
+            CREATE TABLE memory_item (
+                id TEXT PRIMARY KEY NOT NULL,
+                subject_id TEXT NOT NULL REFERENCES memory_subject(id) ON DELETE RESTRICT,
+                matter_id TEXT REFERENCES memory_subject(id) ON DELETE RESTRICT,
+                category TEXT NOT NULL CHECK(category IN ('redline','preference','fact','note')),
+                title TEXT NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 160),
+                body TEXT NOT NULL CHECK(length(trim(body)) BETWEEN 1 AND 4000),
+                status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','muted')),
+                row_rev INTEGER NOT NULL DEFAULT 1 CHECK(row_rev>=1),
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX idx_memory_scope ON memory_item(matter_id,status,updated_at_ms DESC,id);
+            CREATE INDEX idx_memory_owner ON memory_item(subject_id,status,updated_at_ms DESC,id);
+            CREATE TABLE memory_history (
+                item_id TEXT NOT NULL REFERENCES memory_item(id) ON DELETE CASCADE,
+                row_rev INTEGER NOT NULL CHECK(row_rev>=1),
+                prev_title TEXT NOT NULL,
+                prev_body TEXT NOT NULL,
+                prev_category TEXT NOT NULL CHECK(prev_category IN ('redline','preference','fact','note')),
+                changed_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(item_id,row_rev)
+            );
+            PRAGMA user_version = 1;",
+        ),
+        (
+            "fake_v1_commented_out_check.sqlite",
+            "CREATE TABLE memory_subject (
+                id TEXT PRIMARY KEY NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('self','matter','contact')),
+                name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 120),
+                contact_org TEXT CHECK(contact_org IS NULL OR (kind='contact' AND length(contact_org)<=120)),
+                archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)),
+                row_rev INTEGER NOT NULL DEFAULT 1 CHECK(row_rev>=1),
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                CHECK((kind='self' AND id='sub-self' AND archived=0) OR (kind<>'self' AND id<>'sub-self'))
+            );
+            CREATE TABLE memory_item (
+                id TEXT PRIMARY KEY NOT NULL,
+                subject_id TEXT NOT NULL REFERENCES memory_subject(id) ON DELETE RESTRICT,
+                matter_id TEXT REFERENCES memory_subject(id) ON DELETE RESTRICT,
+                -- CHECK(category IN ('redline','preference','fact','note'))
+                category TEXT NOT NULL,
+                title TEXT NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 160),
+                body TEXT NOT NULL CHECK(length(trim(body)) BETWEEN 1 AND 4000),
+                /* CHECK(status IN ('active','muted')) */
+                status TEXT NOT NULL DEFAULT 'active',
+                row_rev INTEGER NOT NULL DEFAULT 1 CHECK(row_rev>=1),
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX idx_memory_scope ON memory_item(matter_id,status,updated_at_ms DESC,id);
+            CREATE INDEX idx_memory_owner ON memory_item(subject_id,status,updated_at_ms DESC,id);
+            CREATE TABLE memory_history (
+                item_id TEXT NOT NULL REFERENCES memory_item(id) ON DELETE CASCADE,
+                row_rev INTEGER NOT NULL CHECK(row_rev>=1),
+                prev_title TEXT NOT NULL,
+                prev_body TEXT NOT NULL,
+                prev_category TEXT NOT NULL CHECK(prev_category IN ('redline','preference','fact','note')),
+                changed_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(item_id,row_rev)
+            );
+            INSERT INTO memory_subject(id,kind,name,created_at_ms,updated_at_ms) VALUES('sub-self','self','self',0,0);
+            PRAGMA user_version = 1;",
+        ),
+        (
+            "fake_v1_partial_index.sqlite",
+            "CREATE TABLE memory_subject (
+                id TEXT PRIMARY KEY NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('self','matter','contact')),
+                name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 120),
+                contact_org TEXT CHECK(contact_org IS NULL OR (kind='contact' AND length(contact_org)<=120)),
+                archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)),
+                row_rev INTEGER NOT NULL DEFAULT 1 CHECK(row_rev>=1),
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                CHECK((kind='self' AND id='sub-self' AND archived=0) OR (kind<>'self' AND id<>'sub-self'))
+            );
+            CREATE TABLE memory_item (
+                id TEXT PRIMARY KEY NOT NULL,
+                subject_id TEXT NOT NULL REFERENCES memory_subject(id) ON DELETE RESTRICT,
+                matter_id TEXT REFERENCES memory_subject(id) ON DELETE RESTRICT,
+                category TEXT NOT NULL CHECK(category IN ('redline','preference','fact','note')),
+                title TEXT NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 160),
+                body TEXT NOT NULL CHECK(length(trim(body)) BETWEEN 1 AND 4000),
+                status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','muted')),
+                row_rev INTEGER NOT NULL DEFAULT 1 CHECK(row_rev>=1),
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX idx_memory_scope ON memory_item(matter_id,status,updated_at_ms DESC,id) WHERE 0;
+            CREATE INDEX idx_memory_owner ON memory_item(subject_id,status,updated_at_ms DESC,id);
+            CREATE TABLE memory_history (
+                item_id TEXT NOT NULL REFERENCES memory_item(id) ON DELETE CASCADE,
+                row_rev INTEGER NOT NULL CHECK(row_rev>=1),
+                prev_title TEXT NOT NULL,
+                prev_body TEXT NOT NULL,
+                prev_category TEXT NOT NULL CHECK(prev_category IN ('redline','preference','fact','note')),
+                changed_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(item_id,row_rev)
+            );
+            INSERT INTO memory_subject(id,kind,name,created_at_ms,updated_at_ms) VALUES('sub-self','self','self',0,0);
+            PRAGMA user_version = 1;",
+        ),
+        (
+            "fake_v1_altered_default.sqlite",
+            "CREATE TABLE memory_subject (
+                id TEXT PRIMARY KEY NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('self','matter','contact')),
+                name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 120),
+                contact_org TEXT CHECK(contact_org IS NULL OR (kind='contact' AND length(contact_org)<=120)),
+                archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)),
+                row_rev INTEGER NOT NULL DEFAULT 1 CHECK(row_rev>=1),
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                CHECK((kind='self' AND id='sub-self' AND archived=0) OR (kind<>'self' AND id<>'sub-self'))
+            );
+            CREATE TABLE memory_item (
+                id TEXT PRIMARY KEY NOT NULL,
+                subject_id TEXT NOT NULL REFERENCES memory_subject(id) ON DELETE RESTRICT,
+                matter_id TEXT REFERENCES memory_subject(id) ON DELETE RESTRICT,
+                category TEXT NOT NULL CHECK(category IN ('redline','preference','fact','note')),
+                title TEXT NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 160),
+                body TEXT NOT NULL CHECK(length(trim(body)) BETWEEN 1 AND 4000),
+                status TEXT NOT NULL DEFAULT 'muted' CHECK(status IN ('active','muted')),
+                row_rev INTEGER NOT NULL DEFAULT 1 CHECK(row_rev>=1),
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX idx_memory_scope ON memory_item(matter_id,status,updated_at_ms DESC,id);
+            CREATE INDEX idx_memory_owner ON memory_item(subject_id,status,updated_at_ms DESC,id);
+            CREATE TABLE memory_history (
+                item_id TEXT NOT NULL REFERENCES memory_item(id) ON DELETE CASCADE,
+                row_rev INTEGER NOT NULL CHECK(row_rev>=1),
+                prev_title TEXT NOT NULL,
+                prev_body TEXT NOT NULL,
+                prev_category TEXT NOT NULL CHECK(prev_category IN ('redline','preference','fact','note')),
+                changed_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(item_id,row_rev)
+            );
+            INSERT INTO memory_subject(id,kind,name,created_at_ms,updated_at_ms) VALUES('sub-self','self','self',0,0);
+            PRAGMA user_version = 1;",
+        ),
+    ];
+    for (filename, sql) in fake_v1_cases {
+        let path = dir.path(filename);
+        {
+            let raw = open_raw_sqlite(
+                &path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | OpenFlags::SQLITE_OPEN_CREATE
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            );
+            raw.execute_batch(sql).expect("seed fake v1");
+        }
+        let before = fs::read(&path).expect("read fake v1 bytes");
+        assert_reject_preserves_bytes_and_sidecars(&path, &before, |err| {
+            assert!(
+                matches!(err, MemoryError::InvalidSchema { .. }),
+                "expected InvalidSchema for {filename}, got {err:?}"
+            );
+        });
+    }
+
+    // 4b. WAL-mode fake v1 DB (closed cleanly) -> rejected via immutable probe, ZERO bytes modified, NO -wal/-shm!
+    let fake_v1_wal = dir.path("fake_v1_wal_missing_index.sqlite");
+    {
+        let raw = open_raw_sqlite(
+            &fake_v1_wal,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        raw.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE memory_subject (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 kind TEXT NOT NULL CHECK(kind IN ('self','matter','contact')),
+                 name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 120),
+                 contact_org TEXT CHECK(contact_org IS NULL OR (kind='contact' AND length(contact_org)<=120)),
+                 archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)),
+                 row_rev INTEGER NOT NULL DEFAULT 1 CHECK(row_rev>=1),
+                 created_at_ms INTEGER NOT NULL,
+                 updated_at_ms INTEGER NOT NULL,
+                 CHECK((kind='self' AND id='sub-self' AND archived=0) OR (kind<>'self' AND id<>'sub-self'))
+             );
+             CREATE TABLE memory_item (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 subject_id TEXT NOT NULL REFERENCES memory_subject(id) ON DELETE RESTRICT,
+                 matter_id TEXT REFERENCES memory_subject(id) ON DELETE RESTRICT,
+                 category TEXT NOT NULL CHECK(category IN ('redline','preference','fact','note')),
+                 title TEXT NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 160),
+                 body TEXT NOT NULL CHECK(length(trim(body)) BETWEEN 1 AND 4000),
+                 status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','muted')),
+                 row_rev INTEGER NOT NULL DEFAULT 1 CHECK(row_rev>=1),
+                 created_at_ms INTEGER NOT NULL,
+                 updated_at_ms INTEGER NOT NULL
+             );
+             CREATE TABLE memory_history (
+                 item_id TEXT NOT NULL REFERENCES memory_item(id) ON DELETE CASCADE,
+                 row_rev INTEGER NOT NULL CHECK(row_rev>=1),
+                 prev_title TEXT NOT NULL,
+                 prev_body TEXT NOT NULL,
+                 prev_category TEXT NOT NULL CHECK(prev_category IN ('redline','preference','fact','note')),
+                 changed_at_ms INTEGER NOT NULL,
+                 PRIMARY KEY(item_id,row_rev)
+             );
+             INSERT INTO memory_subject(id,kind,name,created_at_ms,updated_at_ms) VALUES('sub-self','self','self',0,0);
+             PRAGMA user_version = 1;",
+        )
+        .expect("seed fake v1 wal");
+    }
+    let fake_v1_wal_bytes = fs::read(&fake_v1_wal).expect("read fake v1 wal");
+    assert_reject_preserves_bytes_and_sidecars(
+        &fake_v1_wal,
+        &fake_v1_wal_bytes,
+        |err| {
+            assert!(
+                matches!(err, MemoryError::InvalidSchema { .. }),
+                "expected InvalidSchema for fake v1 wal, got {err:?}"
+            );
+        },
+    );
+
+    // 5. Random non-SQLite file & truncated file -> rejected, ZERO bytes modified, NO -wal/-shm!
+    let random_file = dir.path("random.bin");
+    let random_bytes =
+        b"NOT_A_SQLITE_DB_RANDOM_PAYLOAD_\x00\xff\xfe\x12\x34".to_vec();
+    fs::write(&random_file, &random_bytes).expect("write random file");
+    assert_reject_preserves_bytes_and_sidecars(
+        &random_file,
+        &random_bytes,
+        |err| {
+            assert!(
+                matches!(err, MemoryError::InvalidDatabaseFile { .. }),
+                "unexpected error for random file: {err:?}"
+            );
+        },
+    );
+
+    // 6. Sibling runtime.sqlite is 100% untouched.
+    assert_eq!(
+        fs::read(&runtime_sentinel).expect("read runtime sentinel"),
+        runtime_bytes
+    );
+}
+
+#[test]
+fn dm13_crash_recovery_with_deleted_and_zeroed_shm_preserves_wal_and_clears_canary()
+ {
+    let dir = ScratchDir::new("dm13-shm-crash");
+    let db_path = dir.path(MEMORY_DB_FILENAME);
+    let mut store = MemoryStore::open(&db_path).expect("open store");
+    let matter = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: "崩溃恢复事项".to_owned(),
+            contact_org: None,
+        })
+        .expect("create matter");
+    let scope = ManageScope::Matter {
+        matter_id: matter.id.clone(),
+    };
+
+    // Subcase A: delete memory.sqlite-shm while memory.sqlite-wal is non-empty after forget.
+    let item_a = store
+        .create_item(CreateItemInput {
+            subject_id: matter.id.clone(),
+            matter_id: Some(matter.id.clone()),
+            category: MemoryCategory::Fact,
+            title: "缺失SHM金丝雀".to_owned(),
+            body: "CANARY_DEL_SHM_1122".to_owned(),
+        })
+        .expect("create item A");
+    let reader_a = open_raw_sqlite(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    );
+    reader_a
+        .execute_batch("BEGIN; SELECT COUNT(*) FROM memory_item;")
+        .expect("hold snapshot A");
+    let out_a = store
+        .forget_item(ForgetItemInput {
+            scope: scope.clone(),
+            item_id: item_a.id.clone(),
+            expected_rev: 1,
+            include_archived: false,
+        })
+        .expect("forget item A");
+    assert_eq!(out_a.cleanup.state, CleanupState::Pending);
+
+    // Drop writer first, then read-only connection so -wal remains uncheckpointed on disk.
+    drop(store);
+    drop(reader_a);
+    assert!(
+        fs::metadata(wal_path(&db_path)).expect("wal exists").len() > 0,
+        "expected non-empty -wal before deleting -shm"
+    );
+    let _ = fs::remove_file(shm_path(&db_path));
+    assert!(!fs::exists(shm_path(&db_path)).expect("probe shm removed"));
+
+    let mut recovered_a =
+        MemoryStore::open(&db_path).expect("reopen recovers missing -shm");
+    assert_eq!(
+        recovered_a.cleanup_status().expect("status A").state,
+        CleanupState::Completed
+    );
+    assert!(
+        recovered_a
+            .get_item(&scope, &item_a.id, true)
+            .expect("item A stays deleted")
+            .is_none()
+    );
+    assert_no_canary_bytes(&db_path, &["CANARY_DEL_SHM_1122"]);
+
+    // Subcase B: overwrite memory.sqlite-shm with 0 bytes while memory.sqlite-wal is non-empty.
+    let item_b = recovered_a
+        .create_item(CreateItemInput {
+            subject_id: matter.id.clone(),
+            matter_id: Some(matter.id),
+            category: MemoryCategory::Fact,
+            title: "零字节SHM金丝雀".to_owned(),
+            body: "CANARY_ZERO_SHM_3344".to_owned(),
+        })
+        .expect("create item B");
+    let reader_b = open_raw_sqlite(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    );
+    reader_b
+        .execute_batch("BEGIN; SELECT COUNT(*) FROM memory_item;")
+        .expect("hold snapshot B");
+    let out_b = recovered_a
+        .forget_item(ForgetItemInput {
+            scope: scope.clone(),
+            item_id: item_b.id.clone(),
+            expected_rev: 1,
+            include_archived: false,
+        })
+        .expect("forget item B");
+    assert_eq!(out_b.cleanup.state, CleanupState::Pending);
+
+    drop(recovered_a);
+    drop(reader_b);
+    assert!(
+        fs::metadata(wal_path(&db_path))
+            .expect("wal exists B")
+            .len()
+            > 0
+    );
+    fs::write(shm_path(&db_path), b"").expect("truncate -shm to 0 bytes");
+
+    let recovered_b =
+        MemoryStore::open(&db_path).expect("reopen recovers 0-byte -shm");
+    assert_eq!(
+        recovered_b.cleanup_status().expect("status B").state,
+        CleanupState::Completed
+    );
+    assert!(
+        recovered_b
+            .get_item(&scope, &item_b.id, true)
+            .expect("item B stays deleted")
+            .is_none()
+    );
+    assert_no_canary_bytes(&db_path, &["CANARY_ZERO_SHM_3344"]);
+    drop(recovered_b);
+
+    // Subcase C: foreign live-WAL DB (user_version = 99 in -wal, no -shm) is rejected
+    // with ZERO mutation to original DB, ZERO mutation to -wal, and ZERO -shm created!
+    let foreign_wal_db = dir.path("foreign_live_wal.sqlite");
+    {
+        let writer = open_raw_sqlite(
+            &foreign_wal_db,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE other_app(id INTEGER PRIMARY KEY);
+                 PRAGMA user_version = 99;",
+            )
+            .expect("init foreign WAL");
+        let hold_ro = open_raw_sqlite(
+            &foreign_wal_db,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        hold_ro
+            .execute_batch("BEGIN; SELECT COUNT(*) FROM other_app;")
+            .expect("hold foreign snapshot");
+        writer
+            .execute("INSERT INTO other_app(id) VALUES(1)", [])
+            .expect("write WAL frame");
+        drop(writer);
+        drop(hold_ro);
+    }
+    let _ = fs::remove_file(shm_path(&foreign_wal_db));
+    let foreign_db_before = fs::read(&foreign_wal_db).expect("read foreign db");
+    let foreign_wal_before =
+        fs::read(wal_path(&foreign_wal_db)).expect("read foreign wal");
+    assert_ne!(foreign_wal_before.len(), 0);
+    assert!(!fs::exists(shm_path(&foreign_wal_db)).expect("shm absent"));
+
+    let err = MemoryStore::open(&foreign_wal_db)
+        .expect_err("foreign live-WAL DB must be rejected");
+    assert!(
+        matches!(
+            err,
+            MemoryError::UnsupportedSchemaVersion {
+                found: 99,
+                expected: 1
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(
+        fs::read(&foreign_wal_db).expect("foreign db unchanged"),
+        foreign_db_before
+    );
+    assert_eq!(
+        fs::read(wal_path(&foreign_wal_db)).expect("foreign wal unchanged"),
+        foreign_wal_before
+    );
+    assert!(
+        !fs::exists(shm_path(&foreign_wal_db)).expect("probe shm after reject"),
+        "rejected foreign live-WAL DB must NOT create -shm in original directory"
+    );
+}
+
+#[test]
+fn dm14_special_char_unc_and_windows_long_path_wal_probe() {
+    let dir = ScratchDir::new("dm14-paths");
+
+    // 1. UNC and device prefixes fail closed immediately.
+    assert!(matches!(
+        MemoryStore::open(Path::new(r"\\server\share\memory.sqlite")),
+        Err(MemoryError::InvalidDatabaseFile { .. })
+    ));
+    assert!(matches!(
+        MemoryStore::open(Path::new(r"\\.\CON")),
+        Err(MemoryError::InvalidDatabaseFile { .. })
+    ));
+
+    // 2. CJK + spaces + `#` + `%` directory: create -> close (closed WAL) -> reopen -> verify intact,
+    // plus reject foreign closed WAL in the same special-char dir with zero side effects.
+    let special_dir = dir.path("青禾 #1 50% space dir");
+    fs::create_dir_all(&special_dir).expect("create special dir");
+    let special_db = special_dir.join(MEMORY_DB_FILENAME);
+    let item_id = {
+        let mut store =
+            MemoryStore::open(&special_db).expect("open special-char db");
+        let item = store
+            .create_item(CreateItemInput {
+                subject_id: SELF_SUBJECT_ID.to_owned(),
+                matter_id: None,
+                category: MemoryCategory::Note,
+                title: "特殊路径验证".to_owned(),
+                body: "重开可见".to_owned(),
+            })
+            .expect("create item in special dir");
+        item.id
+    };
+    let reopened =
+        MemoryStore::open(&special_db).expect("reopen closed-WAL special dir");
+    let found = reopened
+        .get_item(&ManageScope::SelfGlobal, &item_id, false)
+        .expect("get item")
+        .expect("item persisted across closed-WAL reopen");
+    assert_eq!(found.body, "重开可见");
+    drop(reopened);
+
+    let foreign_special = special_dir.join("foreign #2 99%.sqlite");
+    {
+        let raw = open_raw_sqlite(
+            &foreign_special,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        raw.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE memory_subject(id TEXT PRIMARY KEY);
+             PRAGMA user_version = 1;",
+        )
+        .expect("seed foreign special wal");
+    }
+    let before = fs::read(&foreign_special).expect("read foreign special");
+    assert_reject_preserves_bytes_and_sidecars(
+        &foreign_special,
+        &before,
+        |err| {
+            assert!(matches!(err, MemoryError::InvalidSchema { .. }));
+        },
+    );
+
+    // 3. Windows >265-char long path: create -> close (closed WAL) -> reopen + foreign WAL reject!
+    #[cfg(windows)]
+    {
+        let mut deep_dir = dir.0.clone();
+        for idx in 0..6 {
+            deep_dir.push(format!(
+                "seg_{idx}_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ));
+        }
+        let long_db = deep_dir.join(MEMORY_DB_FILENAME);
+        assert!(
+            long_db.to_string_lossy().len() > 265,
+            "expected > 265 chars, got {}",
+            long_db.to_string_lossy().len()
+        );
+        let long_item_id = {
+            let mut store =
+                MemoryStore::open(&long_db).expect("create >265-char db");
+            store
+                .create_item(CreateItemInput {
+                    subject_id: SELF_SUBJECT_ID.to_owned(),
+                    matter_id: None,
+                    category: MemoryCategory::Fact,
+                    title: "长路径记忆".to_owned(),
+                    body: "Windows >265 chars".to_owned(),
+                })
+                .expect("create item in long path")
+                .id
+        };
+        let reopened_long = MemoryStore::open(&long_db)
+            .expect("reopen >265-char closed-WAL db");
+        assert_eq!(
+            reopened_long
+                .get_item(&ManageScope::SelfGlobal, &long_item_id, false)
+                .expect("get long item")
+                .expect("present")
+                .body,
+            "Windows >265 chars"
+        );
+        drop(reopened_long);
+
+        let long_foreign = deep_dir.join("foreign_long_wal.sqlite");
+        {
+            let raw = open_raw_sqlite(
+                &long_foreign,
+                OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | OpenFlags::SQLITE_OPEN_CREATE
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            );
+            raw.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE memory_subject(id TEXT PRIMARY KEY);
+                 PRAGMA user_version = 1;",
+            )
+            .expect("seed long foreign wal");
+        }
+        let long_before = fs::read(&long_foreign).expect("read long foreign");
+        assert_reject_preserves_bytes_and_sidecars(
+            &long_foreign,
+            &long_before,
+            |err| {
+                assert!(matches!(err, MemoryError::InvalidSchema { .. }));
+            },
+        );
+    }
+
+    // 4. Read-only foreign live-WAL DB (missing -shm): rejects without mutating original
+    // bytes or creating -shm, and scratch copy remains removable despite read-only source.
+    let ro_wal_db = dir.path("readonly_foreign_live_wal.sqlite");
+    {
+        let writer = open_raw_sqlite(
+            &ro_wal_db,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE other_ro(id INTEGER PRIMARY KEY);
+                 PRAGMA user_version = 99;",
+            )
+            .expect("init readonly foreign WAL");
+        let hold_ro = open_raw_sqlite(
+            &ro_wal_db,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        hold_ro
+            .execute_batch("BEGIN; SELECT COUNT(*) FROM other_ro;")
+            .expect("hold snapshot");
+        writer
+            .execute("INSERT INTO other_ro(id) VALUES(1)", [])
+            .expect("write wal frame");
+        drop(writer);
+        drop(hold_ro);
+    }
+    let ro_wal_file = wal_path(&ro_wal_db);
+    let _ = fs::remove_file(shm_path(&ro_wal_db));
+    let ro_db_before = fs::read(&ro_wal_db).expect("read ro db");
+    let ro_wal_before = fs::read(&ro_wal_file).expect("read ro wal");
+    for file in [&ro_wal_db, &ro_wal_file] {
+        let mut perms = fs::metadata(file).expect("meta").permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(file, perms).expect("set readonly");
+    }
+
+    let ro_err = MemoryStore::open(&ro_wal_db)
+        .expect_err("read-only foreign live-WAL DB must be rejected");
+    assert!(matches!(
+        ro_err,
+        MemoryError::UnsupportedSchemaVersion {
+            found: 99,
+            expected: 1
+        }
+    ));
+    assert_eq!(fs::read(&ro_wal_db).expect("ro db unchanged"), ro_db_before);
+    assert_eq!(
+        fs::read(&ro_wal_file).expect("ro wal unchanged"),
+        ro_wal_before
+    );
+    assert!(!fs::exists(shm_path(&ro_wal_db)).expect("no shm created"));
+
+    for file in [&ro_wal_db, &ro_wal_file] {
+        let mut perms = fs::metadata(file).expect("meta").permissions();
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "test fixture cleanup on Windows requires clearing read-only flag"
+        )]
+        perms.set_readonly(false);
+        fs::set_permissions(file, perms).expect("clear readonly");
+    }
+}
