@@ -30,6 +30,46 @@ struct CountingLlmServer {
     shutdown: CancelToken,
 }
 
+async fn drain_http_request(socket: &mut tokio::net::TcpStream) -> bool {
+    let mut bytes = Vec::new();
+    let header_end = loop {
+        if let Some(index) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            break index + 4;
+        }
+        if bytes.len() >= 2 * 1024 * 1024 {
+            return false;
+        }
+        let mut chunk = [0_u8; 4096];
+        match socket.read(&mut chunk).await {
+            Ok(0) | Err(_) => return false,
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+        }
+    };
+    let content_length = std::str::from_utf8(&bytes[..header_end])
+        .ok()
+        .and_then(|headers| {
+            headers.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+        })
+        .unwrap_or(0);
+    if content_length >= 2 * 1024 * 1024 {
+        return false;
+    }
+    let expected_total = header_end.saturating_add(content_length);
+    while bytes.len() < expected_total {
+        let mut chunk = [0_u8; 4096];
+        match socket.read(&mut chunk).await {
+            Ok(0) | Err(_) => return false,
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+        }
+    }
+    true
+}
+
 impl CountingLlmServer {
     fn start(rt: &tokio::runtime::Handle, reply_text: &'static str) -> Self {
         let requests = Arc::new(AtomicUsize::new(0));
@@ -49,34 +89,25 @@ impl CountingLlmServer {
                             let Ok((mut socket, _)) = accepted else {
                                 break;
                             };
-                            req_count.fetch_add(1, Ordering::SeqCst);
-                            let mut buf = [0_u8; 4096];
-                            let mut total = 0_usize;
-                            while total < buf.len() {
-                                match socket.read(&mut buf[total..]).await {
-                                    Ok(0) | Err(_) => break,
-                                    Ok(n) => {
-                                        total += n;
-                                        if buf[..total]
-                                            .windows(4)
-                                            .any(|w| w == b"\r\n\r\n")
-                                        {
-                                            break;
-                                        }
-                                    }
+                            let req_count = Arc::clone(&req_count);
+                            tokio::spawn(async move {
+                                if !drain_http_request(&mut socket).await {
+                                    return;
                                 }
-                            }
-                            let sse = format!(
-                                "data: {{\"id\":\"req-mock\",\"object\":\"chat.completion.chunk\",\"created\":1733500000,\"model\":\"mock-model\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"{reply_text}\"}},\"finish_reason\":null}}]}}\n\n\
-                                 data: {{\"id\":\"req-mock\",\"object\":\"chat.completion.chunk\",\"created\":1733500000,\"model\":\"mock-model\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":10,\"completion_tokens\":4,\"total_tokens\":14}}}}\n\n\
-                                 data: [DONE]\n\n"
-                            );
-                            let resp = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
-                                sse.len()
-                            );
-                            let _ = socket.write_all(resp.as_bytes()).await;
-                            let _ = socket.flush().await;
+                                req_count.fetch_add(1, Ordering::SeqCst);
+                                let sse = format!(
+                                    "data: {{\"id\":\"req-mock\",\"object\":\"chat.completion.chunk\",\"created\":1733500000,\"model\":\"mock-model\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"{reply_text}\"}},\"finish_reason\":null}}]}}\n\n\
+                                     data: {{\"id\":\"req-mock\",\"object\":\"chat.completion.chunk\",\"created\":1733500000,\"model\":\"mock-model\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":10,\"completion_tokens\":4,\"total_tokens\":14}}}}\n\n\
+                                     data: [DONE]\n\n"
+                                );
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                                    sse.len()
+                                );
+                                let _ = socket.write_all(resp.as_bytes()).await;
+                                let _ = socket.flush().await;
+                                let _ = socket.shutdown().await;
+                            });
                         }
                     }
                 }
@@ -306,13 +337,17 @@ fn dm08_route_mismatch_and_unverified_subject_block_all_outbound_requests_until_
         .expect("apply route A");
 
     let sid = handle.create_router_session().expect("create router");
+    {
+        let mut live = lock(&handle.inner.state.live);
+        if let Some(sess) = live.get_mut(&sid) {
+            sess.titled = true;
+            sess.auto_title_pending = false;
+        }
+    }
     handle
         .submit_router_message(&sid, 10, "Initial message on A")
         .expect("initial message succeeds");
     wait_until_session_idle(&handle, &sid);
-
-    // Wait briefly for any epoch-1 sidecar title request to finish, then reset counter.
-    std::thread::sleep(Duration::from_millis(120));
     server.requests.store(0, Ordering::SeqCst);
 
     // 1. Verify ALL change dimensions require explicit confirmation:
@@ -1586,6 +1621,13 @@ fn codex_r1_confirm_session_route_enforces_exact_snapshot_and_rejects_stale_tran
         )
         .expect("apply A");
     let sid = handle.create_router_session().expect("create router");
+    {
+        let mut live = lock(&handle.inner.state.live);
+        if let Some(sess) = live.get_mut(&sid) {
+            sess.titled = true;
+            sess.auto_title_pending = false;
+        }
+    }
     handle
         .submit_router_message(&sid, 301, "Establish route A")
         .expect("submit A");
