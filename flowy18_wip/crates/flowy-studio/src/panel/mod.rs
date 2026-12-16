@@ -666,6 +666,9 @@ impl StudioPanel {
         preserve_on_home_promotion: bool,
         cx: &mut gpui::Context<'_, Self>,
     ) {
+        if self.work_stage.is_active() {
+            return;
+        }
         let active_sid = (self.surface != StudioSurface::Home)
             .then(|| self.agent.active_session_id())
             .flatten()
@@ -705,6 +708,15 @@ impl StudioPanel {
         event: crate::dialogue_memory::DialogueMemoryEvent,
         cx: &mut gpui::Context<'_, Self>,
     ) {
+        if self.work_stage.is_active()
+            && matches!(
+                event,
+                crate::dialogue_memory::DialogueMemoryEvent::AddPreviewItem { .. }
+                    | crate::dialogue_memory::DialogueMemoryEvent::ApplyRevalidation { .. }
+            )
+        {
+            return;
+        }
         use crate::dialogue_memory::DialogueMemoryHostAction as A;
         match crate::dialogue_memory::apply_dialogue_memory_event(
             event,

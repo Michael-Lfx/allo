@@ -187,6 +187,7 @@ impl StudioPanel {
             self.surface == StudioSurface::Home && self.agent.has_messages();
         let deliverable_count = self.deliverable_count(cx);
         let matter_selector_trigger = (in_chat
+            && !self.work_stage.is_active()
             && self.dialogue_memory.read(cx).is_available_for_ui()
             && self.agent.active_session_id().as_deref().is_some_and(|sid| {
                 self.agent.session_role(sid) != flowy_agent::SessionRole::Worker

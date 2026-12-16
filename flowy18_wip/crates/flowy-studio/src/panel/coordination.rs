@@ -1009,9 +1009,9 @@ impl StudioPanel {
         &mut self,
         pending_override: &mut Option<flowy_ui::InputContent>,
         cx: &mut Context<'_, Self>,
-    ) {
+    ) -> bool {
         if !self.has_queued_attachment_inputs() {
-            return;
+            return false;
         }
         let workspace_root = if self.surface == StudioSurface::Home {
             self.draft_workspace.clone()
@@ -1060,6 +1060,7 @@ impl StudioPanel {
         if tray_changed {
             self.composer.update(cx, |_, cx| cx.notify());
         }
+        tray_changed || content_changed
     }
 
     /// Saves the currently mounted composer draft strictly under its owning
@@ -1082,7 +1083,7 @@ impl StudioPanel {
                     &work_id,
                 );
                 let mut pending_override = self.pending_prompt_content();
-                self.materialize_pending_attachments_for_stash(
+                let _ = self.materialize_pending_attachments_for_stash(
                     &mut pending_override,
                     cx,
                 );
@@ -1115,10 +1116,34 @@ impl StudioPanel {
             }
             crate::work_stage::ActiveWorkView::Router => {
                 let Some(current) = self.agent.active_session_id() else {
+                    // Keep an empty Home Fresh Desk from overwriting an
+                    // existing `__home__` recovery draft, while preserving any
+                    // valid attachment queued in the same update before render.
+                    if self.has_queued_attachment_inputs() {
+                        let mut pending_override =
+                            self.pending_prompt_content();
+                        if self.materialize_pending_attachments_for_stash(
+                            &mut pending_override,
+                            cx,
+                        ) {
+                            let quote = self.active_quote.clone();
+                            self.composer.update(cx, |composer, cx| {
+                                composer.stash_home_draft(
+                                    pending_override.as_ref(),
+                                    quote,
+                                    cx,
+                                );
+                                composer.sync_draft_context(
+                                    crate::composer::ComposerSurfaceMode::HomeDraft,
+                                    None,
+                                );
+                            });
+                        }
+                    }
                     return;
                 };
                 let mut pending_override = self.pending_prompt_content();
-                self.materialize_pending_attachments_for_stash(
+                let _ = self.materialize_pending_attachments_for_stash(
                     &mut pending_override,
                     cx,
                 );
@@ -1305,6 +1330,11 @@ impl StudioPanel {
         if self.surface != StudioSurface::Chat {
             self.surface = StudioSurface::Chat;
         }
+        self.dialogue_memory.update(
+            cx,
+            crate::dialogue_memory::DialogueMemoryController::clear_pending_selections,
+        );
+        self.sync_dialogue_memory_popovers(cx);
         cx.notify();
         true
     }
@@ -1347,6 +1377,11 @@ impl StudioPanel {
         if self.surface != StudioSurface::Chat {
             self.surface = StudioSurface::Chat;
         }
+        self.dialogue_memory.update(
+            cx,
+            crate::dialogue_memory::DialogueMemoryController::clear_pending_selections,
+        );
+        self.sync_dialogue_memory_popovers(cx);
         cx.notify();
     }
 
@@ -1384,6 +1419,8 @@ impl StudioPanel {
             self.quote_session = None;
             self.set_prompt_text("", cx);
         }
+        self.sync_dialogue_memory_context(false, cx);
+        self.sync_dialogue_memory_popovers(cx);
         cx.notify();
     }
 

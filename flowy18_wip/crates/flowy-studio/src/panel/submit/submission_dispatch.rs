@@ -243,13 +243,17 @@ pub(super) fn plan_prompt_submission(
         );
         return PromptSubmissionPlan::Reject("notice.prompt_empty");
     }
-    let active_session = match mentioned_opus(&submission) {
-        Ok(None) => agent.active_session_id(),
-        Ok(Some(opus_id)) => match agent.prepare_mentioned_opus(&opus_id) {
-            Ok(session_id) => Some(session_id),
+    let active_session = if revision_target.is_some() {
+        agent.active_session_id()
+    } else {
+        match mentioned_opus(&submission) {
+            Ok(None) => agent.active_session_id(),
+            Ok(Some(opus_id)) => match agent.prepare_mentioned_opus(&opus_id) {
+                Ok(session_id) => Some(session_id),
+                Err(key) => return PromptSubmissionPlan::Reject(key),
+            },
             Err(key) => return PromptSubmissionPlan::Reject(key),
-        },
-        Err(key) => return PromptSubmissionPlan::Reject(key),
+        }
     };
     let active_role =
         active_session.as_deref().map(|sid| agent.session_role(sid));

@@ -656,10 +656,18 @@ impl StudioPanel {
         self.pending_card_focus = None;
         self.pending_card_scroll_target = None;
         self.pending_card_focus_target = None;
+        let was_work = self.work_stage.is_active();
+        if was_work {
+            self.stash_active_view_draft(cx);
+        }
         self.work_stage.reset_to_router();
         self.work_stage.revisions =
             crate::work_stage::WorkRevisionLedger::default();
         self.revision_target = None;
+        if was_work {
+            self.clear_pending_composer_inputs();
+            self.set_prompt_text("", cx);
+        }
         self.stale_attention_notice = None;
         self.verify_summary_refresh
             .clear(&self.feed, &self.drawer, cx);
@@ -667,6 +675,13 @@ impl StudioPanel {
         self.overriding_reports.clear();
         self.close_all_popovers();
         self.composer.update(cx, |composer, cx| {
+            if was_work {
+                composer.clear_transient_state();
+                composer.sync_draft_context(
+                    crate::composer::ComposerSurfaceMode::HomeDraft,
+                    None,
+                );
+            }
             composer.flush_drafts();
             let _ = composer.clear_memory_preview(cx);
         });

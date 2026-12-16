@@ -43,6 +43,7 @@ impl StudioPanel {
         self.close_all_popovers();
         self.close_board_drawer_state(cx);
         self.reset_drawer(cx);
+        let was_work = self.work_stage.is_active();
         self.work_stage.reset_to_router();
         self.revision_target = None;
         self.clear_pending_composer_inputs();
@@ -52,14 +53,14 @@ impl StudioPanel {
         self.surface = StudioSurface::Home;
         self.composer.update(cx, |composer, _| {
             composer.clear_transient_state();
-        });
-        self.composer.update(cx, |composer, _| {
             composer.sync_draft_context(
                 crate::composer::ComposerSurfaceMode::HomeDraft,
                 None,
             );
         });
-        self.set_prompt_text("", cx);
+        if was_work {
+            self.set_prompt_text("", cx);
+        }
         self.sync_dialogue_memory_context(false, cx);
         self.sync_dialogue_memory_popovers(cx);
         self.refresh_chat(cx);

@@ -632,11 +632,11 @@ fn ui0b_late_revision_callback_after_switch_edit_or_stop_never_clobbers_or_reviv
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct RecordedRevisionCall {
-    root_id: String,
-    work_id: String,
-    body: String,
-    req_id: String,
+pub(super) struct RecordedRevisionCall {
+    pub(super) root_id: String,
+    pub(super) work_id: String,
+    pub(super) body: String,
+    pub(super) req_id: String,
 }
 
 type RevResult = Result<flowy_agent::DispatchWorkResult, &'static str>;
@@ -664,14 +664,14 @@ impl std::future::Future for TestDeferred {
     }
 }
 
-struct DeferredSender(
+pub(super) struct DeferredSender(
     std::sync::Arc<
         std::sync::Mutex<(Option<RevResult>, Option<std::task::Waker>)>,
     >,
 );
 
 impl DeferredSender {
-    fn resolve(self, value: RevResult) {
+    pub(super) fn resolve(self, value: RevResult) {
         let mut guard = self.0.lock().expect("deferred lock");
         guard.0 = Some(value);
         if let Some(waker) = guard.1.take() {
@@ -685,11 +685,12 @@ fn new_deferred() -> (TestDeferred, DeferredSender) {
     (TestDeferred(shared.clone()), DeferredSender(shared))
 }
 
-type RevisionCalls =
+pub(super) type RevisionCalls =
     std::sync::Arc<std::sync::Mutex<Vec<RecordedRevisionCall>>>;
-type RevisionSenders = std::sync::Arc<std::sync::Mutex<Vec<DeferredSender>>>;
+pub(super) type RevisionSenders =
+    std::sync::Arc<std::sync::Mutex<Vec<DeferredSender>>>;
 
-fn install_revision_recorder(
+pub(super) fn install_revision_recorder(
     panel: &gpui::Entity<StudioPanel>,
     vcx: &mut gpui::VisualTestContext,
 ) -> (RevisionCalls, RevisionSenders) {
@@ -737,14 +738,14 @@ fn type_in_prompt(
     vcx.run_until_parked();
 }
 
-fn draw_settled(vcx: &mut gpui::VisualTestContext) {
+pub(super) fn draw_settled(vcx: &mut gpui::VisualTestContext) {
     for _ in 0..3 {
         vcx.run_until_parked();
         vcx.update(|window, cx| window.draw(cx).clear(cx));
     }
 }
 
-fn wait_ready(
+pub(super) fn wait_ready(
     panel: &gpui::Entity<StudioPanel>,
     vcx: &mut gpui::VisualTestContext,
 ) {
@@ -775,7 +776,7 @@ fn visible_retry_button(
     })
 }
 
-fn ok_dispatch(
+pub(super) fn ok_dispatch(
     work_id: &str,
     receipt_id: &str,
 ) -> flowy_agent::DispatchWorkResult {
@@ -1269,11 +1270,11 @@ fn attach_local_file_in_test(
     });
 }
 
-fn tray_len(p: &StudioPanel, cx: &gpui::App) -> usize {
+pub(super) fn tray_len(p: &StudioPanel, cx: &gpui::App) -> usize {
     p.composer.read(cx).host().attachment_tray().items().len()
 }
 
-fn seed_two_revisable_works(root: &std::path::Path) {
+pub(super) fn seed_two_revisable_works(root: &std::path::Path) {
     let sessions = root.join("sessions");
     std::fs::create_dir_all(&sessions).expect("create sessions dir");
     std::fs::write(

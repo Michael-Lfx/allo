@@ -512,6 +512,22 @@ impl ComposerView {
         self.host.restore_chat_draft(session_id)
     }
 
+    /// Stashes the current unbound Home draft without switching out of
+    /// `HomeDraft` mode or bumping `surface_flip_epoch`.
+    pub fn stash_home_draft(
+        &mut self,
+        override_content: Option<&theme::InputContent>,
+        active_quote: Option<ActiveQuote>,
+        cx: &gpui::App,
+    ) {
+        self.stash_current_draft(
+            crate::persistence::draft_store::HOME_DRAFT_KEY,
+            override_content,
+            active_quote,
+            cx,
+        );
+    }
+
     pub fn stash_current_draft(
         &mut self,
         draft_key: &str,
@@ -523,10 +539,13 @@ impl ComposerView {
             theme::RichTextarea::read_content(&self.prompt, cx)
         });
         let prev_mode = self.host.surface_mode();
-        self.host.sync_surface_mode(
-            ComposerSurfaceMode::ActiveChat,
-            Some(draft_key),
-        );
+        let (target_mode, target_session) =
+            if draft_key == crate::persistence::draft_store::HOME_DRAFT_KEY {
+                (ComposerSurfaceMode::HomeDraft, None)
+            } else {
+                (ComposerSurfaceMode::ActiveChat, Some(draft_key))
+            };
+        self.host.sync_surface_mode(target_mode, target_session);
         self.host.record_draft_edit(&content, active_quote);
         self.host.flush_drafts();
         self.host.sync_surface_mode(

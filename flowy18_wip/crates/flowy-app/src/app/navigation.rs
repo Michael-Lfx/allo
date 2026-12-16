@@ -287,6 +287,7 @@ impl FlowyApp {
         event: &super::creation::CreationEvent,
         cx: &mut Context<'_, Self>,
     ) {
+        self.updates.return_snapshot = None;
         match event {
             super::creation::CreationEvent::Continue(opus_id) => {
                 self.opus_prompt = None;
@@ -392,6 +393,22 @@ impl FlowyApp {
         if id == "chat" {
             self.push_section(Section::Studio, cx);
             return;
+        }
+        if id == "memory" {
+            self.notice = None;
+            if self.section == Section::Studio {
+                self.open_memory_management_from_studio(cx);
+            } else {
+                self.open_memory_management(cx);
+            }
+            return;
+        }
+        if id == "personalization" {
+            self.memory_return_context = None;
+            self.personalization.update(
+                cx,
+                super::personalization::PersonalizationController::close_memory_management,
+            );
         }
         if matches!(section, Section::Skills | Section::More | Section::Updates)
         {

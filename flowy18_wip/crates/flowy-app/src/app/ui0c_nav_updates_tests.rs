@@ -518,3 +518,150 @@ fn ui0c_escape_key_dismisses_drawer_then_work_stage_in_studio(
     drop(app);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn ui0_ab_creation_updates_memory_return_and_personalization_roundtrip(
+    cx: &TestAppContext,
+) {
+    let root = test_root("ui0-ab-roundtrip");
+    let workspace_dir = root.join("bound-ws");
+    std::fs::create_dir_all(&workspace_dir).expect("create workspace");
+    seed_app_session_with_workspace(&root, &workspace_dir);
+
+    let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+    app.update(&mut vcx, |app, cx| {
+        app.screen = Screen::Main;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
+        app.studio.update(cx, |panel, cx| {
+            panel.open_session("r-app-1", cx);
+        });
+    });
+    settle_frames(&mut vcx);
+
+    let memory = app
+        .read_with(&vcx, |app, cx| {
+            app.personalization.read(cx).memory_service(cx).0
+        })
+        .expect("shared MemoryService opened");
+    fn block_future<F: std::future::Future>(future: F) -> F::Output {
+        let mut pinned = std::pin::pin!(future);
+        let waker = std::task::Waker::noop();
+        let deadline = std::time::Instant::now()
+            + flowy_core::test_wait_timeout(std::time::Duration::from_secs(6));
+        loop {
+            let mut poll_cx = std::task::Context::from_waker(waker);
+            if let std::task::Poll::Ready(out) =
+                pinned.as_mut().poll(&mut poll_cx)
+            {
+                return out;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "memory op timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+    }
+    let matter = block_future(memory.create_subject(
+        flowy_agent::memory::CreateSubjectInput {
+            kind: flowy_agent::memory::SubjectKind::Matter,
+            name: "Roundtrip Matter".into(),
+            contact_org: None,
+        },
+    ))
+    .expect("create matter");
+    app.update(&mut vcx, |app, cx| {
+        let agent = app.studio.read(cx).agent.clone();
+        block_future(agent.bind_session_matter(
+            &memory,
+            "r-app-1",
+            Some(matter.id.clone()),
+        ))
+        .expect("bind matter");
+        app.studio.update(cx, |panel, cx| {
+            panel.revalidate_dialogue_memory(cx);
+        });
+    });
+    settle_frames(&mut vcx);
+
+    // 1. CreationEvent::Start clears stale Updates return_snapshot and lands on Studio Home.
+    app.update(&mut vcx, |app, cx| {
+        app.updates.capture_return_snapshot("item-stale".into());
+        assert!(app.updates.return_snapshot.is_some());
+        app.on_creation_event(&creation::CreationEvent::Start, cx);
+        assert!(
+            app.updates.return_snapshot.is_none(),
+            "CreationEvent::Start must clear stale Updates return_snapshot"
+        );
+        app.studio.update(cx, |panel, cx| {
+            panel.open_session("r-app-1", cx);
+        });
+        app.section = Section::Studio;
+    });
+    settle_frames(&mut vcx);
+
+    // 2. Clicking Dock Memory from Studio opens native Memory Management and
+    // records exact root session & matter; return_from_memory_management restores both.
+    let (memory_label, personal_label) = app.read_with(&vcx, |app, _| {
+        (app.t("dock.memory"), app.t("more.personal"))
+    });
+    click_visible_button(&mut vcx, &memory_label);
+    app.read_with(&vcx, |app, cx| {
+        assert_eq!(app.section, Section::More);
+        assert!(app.personalization.read(cx).is_memory_management_open());
+        let ret = app
+            .memory_return_context
+            .as_ref()
+            .expect("memory_return_context must be captured from Studio");
+        assert_eq!(ret.root_session_id.as_deref(), Some("r-app-1"));
+        assert_eq!(ret.matter_id.as_deref(), Some(matter.id.as_str()));
+    });
+    app.update(&mut vcx, FlowyApp::return_from_memory_management);
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |app, cx| {
+        assert_eq!(app.section, Section::Studio);
+        let studio = app.studio.read(cx);
+        assert_eq!(
+            studio.agent.active_session_id().as_deref(),
+            Some("r-app-1")
+        );
+        assert_eq!(
+            studio.agent.session_matter_id("r-app-1").as_deref(),
+            Some(matter.id.as_str())
+        );
+    });
+
+    // 3. Clicking Dock Memory then Personalization exits Memory Management view cleanly.
+    click_visible_button(&mut vcx, &memory_label);
+    assert!(app.read_with(&vcx, |app, cx| {
+        app.personalization.read(cx).is_memory_management_open()
+    }));
+    click_visible_button(&mut vcx, &personal_label);
+    app.read_with(&vcx, |app, cx| {
+        assert_eq!(app.section, Section::More);
+        assert!(app.memory_return_context.is_none());
+        assert!(!app.personalization.read(cx).is_memory_management_open());
+    });
+
+    // 4. Switching to Creation section and back preserves r-app-1 and matter binding.
+    let creation_label = app.read_with(&vcx, |app, _| app.t("dock.creation"));
+    let chat_label = app.read_with(&vcx, |app, _| app.t("dock.chat"));
+    click_visible_button(&mut vcx, &creation_label);
+    assert_eq!(app.read_with(&vcx, |app, _| app.section), Section::Creation);
+    click_visible_button(&mut vcx, &chat_label);
+    app.read_with(&vcx, |app, cx| {
+        assert_eq!(app.section, Section::Studio);
+        let studio = app.studio.read(cx);
+        assert_eq!(
+            studio.agent.active_session_id().as_deref(),
+            Some("r-app-1")
+        );
+        assert_eq!(
+            studio.agent.session_matter_id("r-app-1").as_deref(),
+            Some(matter.id.as_str())
+        );
+    });
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}

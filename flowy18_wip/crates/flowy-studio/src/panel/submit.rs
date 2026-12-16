@@ -418,6 +418,14 @@ impl StudioPanel {
         rev_brief: String,
         cx: &mut Context<'_, Self>,
     ) -> bool {
+        if let Some(notice) = self
+            .agent
+            .session_route_status(&target.root_session_id)
+            .rejection_notice()
+        {
+            self.emit_notice(Some(notice), cx);
+            return false;
+        }
         let caps = crate::work_stage::evaluate_work_capabilities(
             &self.agent,
             &target.root_session_id,
