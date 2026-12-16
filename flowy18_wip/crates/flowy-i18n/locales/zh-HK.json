@@ -1563,7 +1563,6 @@
   "memory.scope_matter_named": "事項 · {name}",
   "memory.scope_contact_global": "全域 · {name}",
   "memory.scope_contact_in_matter": "事項 · {matter} · {contact}",
-  "memory.item_owner_contact": "聯絡人：{name}",
   "memory.matters_list": "事項列表",
   "memory.contacts_list": "聯絡人列表",
   "memory.back_to_matters": "事項列表",

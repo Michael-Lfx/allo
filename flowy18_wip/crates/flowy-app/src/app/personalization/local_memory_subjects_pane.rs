@@ -449,16 +449,10 @@ fn render_subject_content_pane(
                     theme,
                 ))
             } else {
-                let show_contact_owner = kind == SubjectKind::Matter;
                 let mut list = div().w_full().flex().flex_col().gap(px(8.));
                 for item in &ctrl.items {
-                    list = list.child(render_item_card(
-                        item,
-                        show_contact_owner,
-                        controller,
-                        i18n,
-                        theme,
-                    ));
+                    list = list
+                        .child(render_item_card(item, controller, i18n, theme));
                 }
                 if ctrl.has_more {
                     list = list.child(render_load_more_button(

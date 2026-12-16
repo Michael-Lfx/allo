@@ -509,7 +509,6 @@ fn render_self_view(
                         section_id,
                         i18n.t(heading_key),
                         &group_items,
-                        false,
                         controller,
                         i18n,
                         theme,
@@ -548,7 +547,6 @@ fn render_item_group(
     id: &'static str,
     heading: String,
     items: &[&MemoryItemSummary],
-    show_contact_owner: bool,
     controller: &Entity<LocalMemoryController>,
     i18n: &I18n,
     theme: ResolvedTheme,
@@ -566,13 +564,7 @@ fn render_item_group(
             .child(heading),
     );
     for item in items {
-        group = group.child(render_item_card(
-            item,
-            show_contact_owner,
-            controller,
-            i18n,
-            theme,
-        ));
+        group = group.child(render_item_card(item, controller, i18n, theme));
     }
     #[cfg(test)]
     let group = group.debug_selector(move || id.to_owned());
@@ -581,7 +573,6 @@ fn render_item_group(
 
 pub(super) fn render_item_card(
     item: &MemoryItemSummary,
-    show_contact_owner: bool,
     controller: &Entity<LocalMemoryController>,
     i18n: &I18n,
     theme: ResolvedTheme,
@@ -661,22 +652,6 @@ pub(super) fn render_item_card(
                         })
                         .child(cat_pill),
                 ),
-        )
-        .when(
-            show_contact_owner && item.subject_kind == SubjectKind::Contact,
-            |card| {
-                card.child(
-                    div()
-                        .font(ui::ui_font())
-                        .text_size(theme.helper_size())
-                        .line_height(theme.helper_size() * 1.4)
-                        .text_color(theme.muted())
-                        .child(i18n.tf(
-                            "memory.item_owner_contact",
-                            &[("name", &item.subject_name)],
-                        )),
-                )
-            },
         )
         .child(
             div()

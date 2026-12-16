@@ -998,6 +998,10 @@ fn dm15_contacts_duplicate_names_scope_filter_and_global_confirmation(
             c.editor.is_none() && c.load_state == MemoryLoadState::Ready
         })
     });
+    assert!(
+        ctrl.read_with(&vcx, |c, _| c.items.is_empty()),
+        "Matter management list must NOT display Contact notes bound to that Matter"
+    );
 
     // Switch back to Contacts -> Contact 1: Global shows 1 item; switching scope to Matter shows the Matter item.
     ctrl.update(&mut vcx, |c, cx| {
@@ -2001,6 +2005,352 @@ fn dm15_l2_section_fencing_popover_dismiss_and_uia_modal_height_contracts(
     });
     app.update(&mut vcx, |a, cx| a.apply_section(Section::More, cx));
     wait_for_ready(&ctrl, &mut vcx, "re-entering More reloads memory view");
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn dm15_matter_scope_excludes_contact_notes_and_contact_in_matter_lifecycle(
+    cx: &TestAppContext,
+) {
+    let root = test_root("dm15-matter-contact-scope");
+    let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+    let ctrl = open_memory_page(&app, &mut vcx, Locale::ZhCn);
+
+    // Seed Matter A and its own Matter-scoped item.
+    ctrl.update(&mut vcx, |c, cx| c.select_tab(MemoryTab::Matters, cx));
+    wait_for_ready(&ctrl, &mut vcx, "matters tab ready");
+    let matter_a = create_subject_via_editor(
+        &ctrl,
+        &mut vcx,
+        SubjectKind::Matter,
+        "合成事项A",
+        None,
+        "create matter A",
+    );
+    create_item_via_editor(
+        &ctrl,
+        &mut vcx,
+        MemoryCategory::Fact,
+        "事项A自有条款",
+        "MATTER_A_OWN_BODY_V1",
+        "create matter A own item",
+    );
+    let matter_a_item_id = ctrl.read_with(&vcx, |c, _| {
+        assert_eq!(c.items.len(), 1);
+        let item = &c.items[0];
+        assert_eq!(item.subject_kind, SubjectKind::Matter);
+        assert_eq!(item.subject_id, matter_a);
+        assert_eq!(item.matter_id.as_deref(), Some(matter_a.as_str()));
+        assert_eq!(item.row_rev, 1);
+        item.id.clone()
+    });
+
+    // Seed Contact C with one Global note and one note bound to Matter A.
+    ctrl.update(&mut vcx, |c, cx| c.select_tab(MemoryTab::Contacts, cx));
+    wait_for_ready(&ctrl, &mut vcx, "contacts tab ready");
+    let contact_c = create_subject_via_editor(
+        &ctrl,
+        &mut vcx,
+        SubjectKind::Contact,
+        "合成联系人C",
+        Some("合成机构C"),
+        "create contact C",
+    );
+    ctrl.update(&mut vcx, |c, cx| {
+        c.open_add_item_editor(cx);
+        c.set_editor_category(MemoryCategory::Note, cx);
+        c.set_editor_global_contact_confirmed(true, cx);
+    });
+    settle_frames(&mut vcx);
+    vcx.update(|window, cx| {
+        ctrl.update(cx, |c, cx| {
+            c.item_title.update(cx, |s, cx| {
+                s.set_value("联系人C全局笔记", window, cx);
+            });
+            c.item_body.update(cx, |s, cx| {
+                s.set_value("CONTACT_C_GLOBAL_BODY_V1", window, cx);
+            });
+            c.mark_item_editor_touched(cx);
+            c.submit_item_editor(cx);
+        });
+    });
+    wait_until(&mut vcx, "contact C global note saved", |vcx| {
+        ctrl.read_with(vcx, |c, _| {
+            c.editor.is_none()
+                && c.load_state == MemoryLoadState::Ready
+                && c.items.len() == 1
+        })
+    });
+    let contact_global_item_id = ctrl.read_with(&vcx, |c, _| {
+        let item = &c.items[0];
+        assert_eq!(item.subject_kind, SubjectKind::Contact);
+        assert_eq!(item.matter_id, None);
+        assert_eq!(item.row_rev, 1);
+        item.id.clone()
+    });
+
+    let expected_contact_in_a = ManageScope::ContactInMatter {
+        contact_id: contact_c.clone(),
+        matter_id: matter_a.clone(),
+    };
+    ctrl.update(&mut vcx, |c, cx| {
+        c.set_contact_scope_matter(Some(matter_a.clone()), cx);
+    });
+    wait_for_ready(&ctrl, &mut vcx, "contact C matter A scope empty");
+    assert_eq!(
+        ctrl.read_with(&vcx, |c, _| c.active_scope()),
+        Some(expected_contact_in_a.clone())
+    );
+    create_item_via_editor(
+        &ctrl,
+        &mut vcx,
+        MemoryCategory::Note,
+        "联系人C事项A备注",
+        "CONTACT_C_IN_A_CANARY_V1",
+        "create contact C matter A note",
+    );
+    let contact_in_a_item_id = ctrl.read_with(&vcx, |c, _| {
+        assert_eq!(c.items.len(), 1);
+        let item = &c.items[0];
+        assert_eq!(item.subject_kind, SubjectKind::Contact);
+        assert_eq!(item.subject_id, contact_c);
+        assert_eq!(item.matter_id.as_deref(), Some(matter_a.as_str()));
+        assert_eq!(item.row_rev, 1);
+        item.id.clone()
+    });
+
+    // (a) Matter A management view lists ONLY Matter A's own item — never Contact C's Matter-A note.
+    ctrl.update(&mut vcx, |c, cx| {
+        c.select_tab(MemoryTab::Matters, cx);
+        c.select_matter(matter_a.clone(), cx);
+    });
+    wait_for_ready(&ctrl, &mut vcx, "matter A management list");
+    settle_frames(&mut vcx);
+    ctrl.read_with(&vcx, |c, _| {
+        assert_eq!(
+            c.active_scope(),
+            Some(ManageScope::Matter {
+                matter_id: matter_a.clone(),
+            })
+        );
+        assert_eq!(c.items.len(), 1);
+        assert_eq!(c.items[0].id, matter_a_item_id);
+        assert_eq!(c.items[0].subject_kind, SubjectKind::Matter);
+        assert!(!c.items.iter().any(|i| {
+            i.id == contact_in_a_item_id || i.id == contact_global_item_id
+        }));
+    });
+    let _ = find_visible_button_bounds(&mut vcx, "事项A自有条款");
+    vcx.update(|window, _| {
+        assert!(
+            window.find_all_by_label("联系人C事项A备注").is_empty(),
+            "Contact C note bound to Matter A must NOT render in Matter A view"
+        );
+        assert!(window.find_all_by_label("联系人C全局笔记").is_empty());
+    });
+
+    // Searching Contact C's Matter-A token or toggling show_muted inside Matter A still returns 0 Contact rows.
+    vcx.update(|window, cx| {
+        ctrl.update(cx, |c, cx| {
+            c.search_query.update(cx, |s, cx| {
+                s.set_value("CONTACT_C_IN_A_CANARY_V1", window, cx);
+            });
+            c.on_search_changed(cx);
+        });
+    });
+    wait_for_ready(&ctrl, &mut vcx, "search contact note inside matter A");
+    assert!(
+        ctrl.read_with(&vcx, |c, _| c.items.is_empty()),
+        "Matter A search must NOT match Contact C's Matter-A note"
+    );
+    ctrl.update(&mut vcx, LocalMemoryController::clear_filters);
+    wait_for_ready(&ctrl, &mut vcx, "clear matter A search");
+    ctrl.update(&mut vcx, |c, cx| c.set_show_muted(true, cx));
+    wait_for_ready(&ctrl, &mut vcx, "matter A with show_muted");
+    assert_eq!(
+        ctrl.read_with(&vcx, |c, _| {
+            c.items.iter().map(|i| i.id.clone()).collect::<Vec<_>>()
+        }),
+        vec![matter_a_item_id.clone()]
+    );
+    ctrl.update(&mut vcx, |c, cx| c.set_show_muted(false, cx));
+    wait_for_ready(&ctrl, &mut vcx, "matter A hide muted");
+
+    // Hostile direct open_detail for Contact C's Matter-A note under ManageScope::Matter must fail closed.
+    ctrl.update(&mut vcx, |c, cx| {
+        c.open_detail(contact_in_a_item_id.clone(), cx);
+    });
+    wait_until(
+        &mut vcx,
+        "matter A rejects contact-in-matter detail",
+        |vcx| {
+            ctrl.read_with(vcx, |c, _| {
+                c.detail.as_ref().is_some_and(|d| !d.loading)
+            })
+        },
+    );
+    ctrl.read_with(&vcx, |c, _| {
+        let detail = c.detail.as_ref().expect("detail state present");
+        assert!(detail.not_found, "Matter A scope must report not_found");
+        assert!(detail.item.is_none());
+    });
+    ctrl.update(&mut vcx, LocalMemoryController::close_detail);
+    settle_frames(&mut vcx);
+
+    // (b) Contacts -> Contact C -> Matter A scope (`ContactInMatter`): list, open, edit, pause, forget.
+    ctrl.update(&mut vcx, |c, cx| {
+        c.select_tab(MemoryTab::Contacts, cx);
+        c.select_contact(contact_c.clone(), cx);
+    });
+    wait_for_ready(&ctrl, &mut vcx, "contact C global scope");
+    assert_eq!(
+        ctrl.read_with(&vcx, |c, _| {
+            c.items.iter().map(|i| i.id.clone()).collect::<Vec<_>>()
+        }),
+        vec![contact_global_item_id.clone()]
+    );
+
+    ctrl.update(&mut vcx, |c, cx| {
+        c.set_contact_scope_matter(Some(matter_a.clone()), cx);
+    });
+    wait_for_ready(&ctrl, &mut vcx, "contact C matter A scope list");
+    settle_frames(&mut vcx);
+    ctrl.read_with(&vcx, |c, _| {
+        assert_eq!(c.active_scope(), Some(expected_contact_in_a.clone()));
+        assert_eq!(c.items.len(), 1);
+        assert_eq!(c.items[0].id, contact_in_a_item_id);
+    });
+    let _ = find_visible_button_bounds(&mut vcx, "联系人C事项A备注");
+    vcx.update(|window, _| {
+        assert!(window.find_all_by_label("事项A自有条款").is_empty());
+        assert!(window.find_all_by_label("联系人C全局笔记").is_empty());
+    });
+
+    // Open detail under ContactInMatter.
+    ctrl.update(&mut vcx, |c, cx| {
+        c.open_detail(contact_in_a_item_id.clone(), cx);
+    });
+    wait_until(&mut vcx, "contact-in-matter detail rev 1", |vcx| {
+        ctrl.read_with(vcx, |c, _| {
+            c.detail_item_for_test().is_some_and(|i| i.row_rev == 1)
+        })
+    });
+    ctrl.read_with(&vcx, |c, _| {
+        let detail = c.detail.as_ref().expect("detail open");
+        assert_eq!(detail.scope, expected_contact_in_a);
+        let item = detail.item.as_ref().expect("detail item");
+        assert_eq!(item.body, "CONTACT_C_IN_A_CANARY_V1");
+    });
+
+    // Edit title & body under ContactInMatter (rev 1 -> 2) and confirm history keeps rev 1.
+    ctrl.update(&mut vcx, LocalMemoryController::open_edit_item_from_detail);
+    settle_frames(&mut vcx);
+    vcx.update(|window, cx| {
+        ctrl.update(cx, |c, cx| {
+            c.item_title.update(cx, |s, cx| {
+                s.set_value("联系人C事项A备注-已更新", window, cx);
+            });
+            c.item_body.update(cx, |s, cx| {
+                s.set_value("CONTACT_C_IN_A_CANARY_V2", window, cx);
+            });
+            c.mark_item_editor_touched(cx);
+            c.submit_item_editor(cx);
+        });
+    });
+    wait_until(&mut vcx, "contact-in-matter edited rev 2", |vcx| {
+        ctrl.read_with(vcx, |c, _| {
+            c.editor.is_none()
+                && c.load_state == MemoryLoadState::Ready
+                && c.detail_item_for_test().is_some_and(|i| i.row_rev == 2)
+        })
+    });
+    ctrl.read_with(&vcx, |c, _| {
+        let item = c.detail_item_for_test().expect("updated detail");
+        assert_eq!(item.title, "联系人C事项A备注-已更新");
+        assert_eq!(item.body, "CONTACT_C_IN_A_CANARY_V2");
+        assert_eq!(item.subject_id, contact_c);
+        assert_eq!(item.matter_id.as_deref(), Some(matter_a.as_str()));
+        assert_eq!(c.items.len(), 1);
+        assert_eq!(c.items[0].title, "联系人C事项A备注-已更新");
+        assert_eq!(c.items[0].body_preview, "CONTACT_C_IN_A_CANARY_V2");
+    });
+    ctrl.update(&mut vcx, LocalMemoryController::toggle_detail_history);
+    wait_until(&mut vcx, "contact-in-matter history loaded", |vcx| {
+        ctrl.read_with(vcx, |c, _| {
+            c.history_entries_for_test().is_some_and(|h| h.len() == 1)
+        })
+    });
+    ctrl.read_with(&vcx, |c, _| {
+        let hist = c.history_entries_for_test().expect("history present");
+        assert_eq!(hist[0].row_rev, 1);
+        assert_eq!(hist[0].prev_body, "CONTACT_C_IN_A_CANARY_V1");
+    });
+
+    // Pause under ContactInMatter (rev 2 -> 3): hidden by default, shown with show_muted.
+    ctrl.update(&mut vcx, LocalMemoryController::toggle_detail_item_status);
+    wait_until(&mut vcx, "contact-in-matter paused", |vcx| {
+        ctrl.read_with(vcx, |c, _| {
+            c.load_state == MemoryLoadState::Ready
+                && c.detail_item_for_test().is_some_and(|i| {
+                    i.status == MemoryStatus::Muted && i.row_rev == 3
+                })
+        })
+    });
+    assert!(ctrl.read_with(&vcx, |c, _| c.items.is_empty()));
+    ctrl.update(&mut vcx, |c, cx| c.set_show_muted(true, cx));
+    wait_for_ready(&ctrl, &mut vcx, "contact-in-matter show muted");
+    ctrl.read_with(&vcx, |c, _| {
+        assert_eq!(c.items.len(), 1);
+        assert_eq!(c.items[0].id, contact_in_a_item_id);
+        assert_eq!(c.items[0].status, MemoryStatus::Muted);
+    });
+
+    // Forget under ContactInMatter: closes dialogs and removes item from ContactInMatter list.
+    ctrl.update(&mut vcx, LocalMemoryController::open_forget_confirm);
+    settle_frames(&mut vcx);
+    ctrl.update(&mut vcx, LocalMemoryController::confirm_forget);
+    wait_until(&mut vcx, "contact-in-matter forgotten", |vcx| {
+        app.read_with(vcx, |a, _| a.active_dialog == ActiveDialog::None)
+            && ctrl.read_with(vcx, |c, _| {
+                c.detail.is_none()
+                    && c.forget.is_none()
+                    && c.load_state == MemoryLoadState::Ready
+            })
+    });
+    assert!(ctrl.read_with(&vcx, |c, _| c.items.is_empty()));
+    ctrl.update(&mut vcx, |c, cx| c.set_show_muted(false, cx));
+    wait_for_ready(&ctrl, &mut vcx, "contact-in-matter empty after forget");
+    assert!(ctrl.read_with(&vcx, |c, _| c.items.is_empty()));
+
+    // Verify Contact C's Global note and Matter A's own item remain completely untouched.
+    ctrl.update(&mut vcx, |c, cx| c.set_contact_scope_matter(None, cx));
+    wait_for_ready(&ctrl, &mut vcx, "contact C global intact");
+    ctrl.read_with(&vcx, |c, _| {
+        assert_eq!(c.items.len(), 1);
+        let item = &c.items[0];
+        assert_eq!(item.id, contact_global_item_id);
+        assert_eq!(item.title, "联系人C全局笔记");
+        assert_eq!(item.body_preview, "CONTACT_C_GLOBAL_BODY_V1");
+        assert_eq!(item.status, MemoryStatus::Active);
+        assert_eq!(item.row_rev, 1);
+    });
+
+    ctrl.update(&mut vcx, |c, cx| {
+        c.select_tab(MemoryTab::Matters, cx);
+        c.select_matter(matter_a.clone(), cx);
+    });
+    wait_for_ready(&ctrl, &mut vcx, "matter A own item intact");
+    ctrl.read_with(&vcx, |c, _| {
+        assert_eq!(c.items.len(), 1);
+        let item = &c.items[0];
+        assert_eq!(item.id, matter_a_item_id);
+        assert_eq!(item.title, "事项A自有条款");
+        assert_eq!(item.body_preview, "MATTER_A_OWN_BODY_V1");
+        assert_eq!(item.status, MemoryStatus::Active);
+        assert_eq!(item.row_rev, 1);
+    });
 
     drop(app);
     let _ = std::fs::remove_dir_all(root);

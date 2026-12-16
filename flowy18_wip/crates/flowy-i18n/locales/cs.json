@@ -1563,7 +1563,6 @@
   "memory.scope_matter_named": "Matter · {name}",
   "memory.scope_contact_global": "Global · {name}",
   "memory.scope_contact_in_matter": "Matter · {matter} · {contact}",
-  "memory.item_owner_contact": "Contact: {name}",
   "memory.matters_list": "Matters",
   "memory.contacts_list": "Contacts",
   "memory.back_to_matters": "Matters",

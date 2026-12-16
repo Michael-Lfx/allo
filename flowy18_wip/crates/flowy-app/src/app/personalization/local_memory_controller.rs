@@ -430,7 +430,8 @@ impl LocalMemoryController {
         contact_id: String,
         cx: &mut Context<'_, Self>,
     ) {
-        let changed = self.selected_contact_id.as_deref() != Some(&contact_id);
+        let changed = self.selected_contact_id.as_deref() != Some(&contact_id)
+            || self.contact_scope_matter_id.is_some();
         self.selected_contact_id = Some(contact_id);
         self.contact_scope_matter_id = None;
         self.narrow_pane_open = true;
