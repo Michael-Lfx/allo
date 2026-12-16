@@ -413,9 +413,13 @@ fn append_manage_scope_sql(
         }
         ManageScope::Matter { matter_id } => {
             validate_id("matter_id", matter_id)?;
-            let idx = bind.len() + 1;
-            let _ =
-                write!(sql, " AND i.matter_id = ?{idx} AND m.kind = 'matter'");
+            let s_idx = bind.len() + 1;
+            let m_idx = s_idx + 1;
+            let _ = write!(
+                sql,
+                " AND i.subject_id = ?{s_idx} AND s.kind = 'matter' AND i.matter_id = ?{m_idx} AND m.kind = 'matter'"
+            );
+            bind.push(Value::Text(matter_id.clone()));
             bind.push(Value::Text(matter_id.clone()));
         }
         ManageScope::ContactGlobal { contact_id } => {

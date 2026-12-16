@@ -253,9 +253,13 @@ pub(super) fn item_matches_manage_scope(
                 && subject.id == SELF_SUBJECT_ID
                 && matter.is_none()
         }
-        ManageScope::Matter { matter_id } => matter.is_some_and(|m| {
-            m.kind == SubjectKind::Matter && m.id == matter_id
-        }),
+        ManageScope::Matter { matter_id } => {
+            subject.kind == SubjectKind::Matter
+                && subject.id == matter_id
+                && matter.is_some_and(|m| {
+                    m.kind == SubjectKind::Matter && m.id == matter_id
+                })
+        }
         ManageScope::ContactGlobal { contact_id } => {
             subject.kind == SubjectKind::Contact
                 && subject.id == contact_id
@@ -341,5 +345,58 @@ mod tests {
             Some(r"%!!!%!_\%")
         );
         assert!(build_like_pattern("bad\0query").is_err());
+    }
+
+    #[test]
+    fn manage_scope_matter_requires_matter_subject_while_dialogue_aggregates_contact_in_matter()
+     {
+        let matter_a = SubjectRef {
+            id: "sub-matter-a",
+            kind: SubjectKind::Matter,
+            archived: false,
+        };
+        let contact_c = SubjectRef {
+            id: "sub-contact-c",
+            kind: SubjectKind::Contact,
+            archived: false,
+        };
+        let manage_matter_a = ManageScope::Matter {
+            matter_id: "sub-matter-a".to_owned(),
+        };
+        let manage_c_in_a = ManageScope::ContactInMatter {
+            contact_id: "sub-contact-c".to_owned(),
+            matter_id: "sub-matter-a".to_owned(),
+        };
+
+        assert!(item_matches_manage_scope(
+            &manage_matter_a,
+            matter_a,
+            Some(matter_a)
+        ));
+        assert!(
+            !item_matches_manage_scope(
+                &manage_matter_a,
+                contact_c,
+                Some(matter_a)
+            ),
+            "ManageScope::Matter must reject Contact-owned rows bound to that matter"
+        );
+        assert!(item_matches_manage_scope(
+            &manage_c_in_a,
+            contact_c,
+            Some(matter_a)
+        ));
+        assert!(item_matches_dialogue_scope(
+            &DialogueScope::Matter {
+                matter_id: "sub-matter-a".to_owned(),
+            },
+            Some(matter_a)
+        ));
+        assert!(item_matches_dialogue_scope(
+            &DialogueScope::MatterAndGlobal {
+                matter_id: "sub-matter-a".to_owned(),
+            },
+            Some(matter_a)
+        ));
     }
 }

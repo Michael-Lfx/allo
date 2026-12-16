@@ -2,8 +2,9 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use flowy_agent_store::memory::{
     CleanupState, CreateItemInput, CreateSubjectInput, DialogueCandidateQuery,
@@ -14,7 +15,7 @@ use flowy_agent_store::memory::{
     UpdateItemInput, UpdateSubjectInput,
 };
 use flowy_core::fs;
-use flowy_core::persistence::windows_extended_path;
+use flowy_core::persistence::{atomic_write_durable, windows_extended_path};
 use rusqlite::{Connection, OpenFlags, params};
 
 struct ScratchDir(PathBuf);
@@ -933,6 +934,469 @@ fn dm10_isolation_restrict_fk_write_rejection_and_dirty_row_defense() {
 }
 
 #[test]
+fn dm10_manage_scope_matter_excludes_contact_in_matter_while_dialogue_aggregates()
+ {
+    let dir = ScratchDir::new("dm10-matter-manage-boundary");
+    let db_path = dir.path(MEMORY_DB_FILENAME);
+    let mut store = MemoryStore::open(&db_path).expect("open store");
+
+    let matter_a = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: "青禾一期".to_owned(),
+            contact_org: None,
+        })
+        .expect("matter A");
+    let matter_b = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: "星辰二期".to_owned(),
+            contact_org: None,
+        })
+        .expect("matter B");
+    let contact_c = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Contact,
+            name: "张三".to_owned(),
+            contact_org: Some("青禾客户".to_owned()),
+        })
+        .expect("contact C");
+
+    let self_item = store
+        .create_item(CreateItemInput {
+            subject_id: SELF_SUBJECT_ID.to_owned(),
+            matter_id: None,
+            category: MemoryCategory::Preference,
+            title: "默认输出风格".to_owned(),
+            body: "先给结论".to_owned(),
+        })
+        .expect("self item");
+    let matter_a_own_1 = store
+        .create_item(CreateItemInput {
+            subject_id: matter_a.id.clone(),
+            matter_id: Some(matter_a.id.clone()),
+            category: MemoryCategory::Fact,
+            title: "青禾自身条款1".to_owned(),
+            body: "32万含税".to_owned(),
+        })
+        .expect("matter A own 1");
+    let matter_a_own_2 = store
+        .create_item(CreateItemInput {
+            subject_id: matter_a.id.clone(),
+            matter_id: Some(matter_a.id.clone()),
+            category: MemoryCategory::Fact,
+            title: "青禾自身条款2".to_owned(),
+            body: "分两期结算".to_owned(),
+        })
+        .expect("matter A own 2");
+    let matter_a_own_3 = store
+        .create_item(CreateItemInput {
+            subject_id: matter_a.id.clone(),
+            matter_id: Some(matter_a.id.clone()),
+            category: MemoryCategory::Redline,
+            title: "青禾自身红线3".to_owned(),
+            body: "禁止口头变更".to_owned(),
+        })
+        .expect("matter A own 3");
+
+    let contact_c_in_a_1 = store
+        .create_item(CreateItemInput {
+            subject_id: contact_c.id.clone(),
+            matter_id: Some(matter_a.id.clone()),
+            category: MemoryCategory::Note,
+            title: "联系人青禾对账备注".to_owned(),
+            body: "周三发对账单 v1".to_owned(),
+        })
+        .expect("contact C in A 1");
+    let scope_c_in_a = ManageScope::ContactInMatter {
+        contact_id: contact_c.id.clone(),
+        matter_id: matter_a.id.clone(),
+    };
+    // Edit once so C-in-A has rev=2 and real history that Matter(A) must neither read nor mutate.
+    let contact_c_in_a_1 = store
+        .update_item(UpdateItemInput {
+            scope: scope_c_in_a.clone(),
+            item_id: contact_c_in_a_1.id,
+            expected_rev: 1,
+            category: MemoryCategory::Note,
+            title: "联系人青禾对账备注".to_owned(),
+            body: "周三发对账单 v2".to_owned(),
+        })
+        .expect("edit contact C in A 1");
+    assert_eq!(contact_c_in_a_1.row_rev, 2);
+
+    let contact_c_in_a_2 = store
+        .create_item(CreateItemInput {
+            subject_id: contact_c.id.clone(),
+            matter_id: Some(matter_a.id.clone()),
+            category: MemoryCategory::Preference,
+            title: "联系人青禾沟通节奏".to_owned(),
+            body: "周五下午同步".to_owned(),
+        })
+        .expect("contact C in A 2");
+    let contact_c_global = store
+        .create_item(CreateItemInput {
+            subject_id: contact_c.id.clone(),
+            matter_id: None,
+            category: MemoryCategory::Preference,
+            title: "联系人全局偏好".to_owned(),
+            body: "邮件抄送财务".to_owned(),
+        })
+        .expect("contact C global");
+    let matter_b_own = store
+        .create_item(CreateItemInput {
+            subject_id: matter_b.id.clone(),
+            matter_id: Some(matter_b.id),
+            category: MemoryCategory::Fact,
+            title: "星辰预算".to_owned(),
+            body: "80万".to_owned(),
+        })
+        .expect("matter B own");
+
+    // Place C-in-A rows strictly ahead of Matter-A-owned rows in updated_at_ms DESC order
+    // so pagination proves SQL filters C-in-A BEFORE LIMIT/OFFSET (never stealing page slots).
+    {
+        let raw = open_raw_sqlite(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        for (id, ts) in [
+            (matter_a_own_1.id.as_str(), 1_700_000_001_000_i64),
+            (matter_a_own_2.id.as_str(), 1_700_000_002_000_i64),
+            (matter_a_own_3.id.as_str(), 1_700_000_003_000_i64),
+            (contact_c_in_a_1.id.as_str(), 1_700_000_010_000_i64),
+            (contact_c_in_a_2.id.as_str(), 1_700_000_020_000_i64),
+        ] {
+            raw.execute(
+                "UPDATE memory_item SET updated_at_ms = ?1 WHERE id = ?2",
+                params![ts, id],
+            )
+            .expect("set deterministic updated_at_ms");
+        }
+    }
+
+    let scope_matter_a = ManageScope::Matter {
+        matter_id: matter_a.id.clone(),
+    };
+
+    // 1. ManageScope::Matter(A) list & search return ONLY Matter-A-owned rows.
+    let list_a = store
+        .list_items(&ManageItemQuery {
+            scope: scope_matter_a.clone(),
+            search_query: String::new(),
+            include_muted: true,
+            include_archived: true,
+            page: PageRequest::default(),
+        })
+        .expect("list ManageScope::Matter(A)");
+    let list_a_ids: Vec<&str> =
+        list_a.items.iter().map(|it| it.id.as_str()).collect();
+    assert_eq!(
+        list_a_ids,
+        vec![
+            matter_a_own_3.id.as_str(),
+            matter_a_own_2.id.as_str(),
+            matter_a_own_1.id.as_str(),
+        ],
+        "ManageScope::Matter(A) must return only Matter A's own items, never Contact C in A"
+    );
+    assert!(list_a.items.iter().all(|it| {
+        it.subject_id == matter_a.id && it.subject_kind == SubjectKind::Matter
+    }));
+
+    let search_c_in_a_via_matter = store
+        .list_items(&ManageItemQuery {
+            scope: scope_matter_a.clone(),
+            search_query: "周三发对账单".to_owned(),
+            include_muted: true,
+            include_archived: true,
+            page: PageRequest::default(),
+        })
+        .expect("search C-in-A under Matter(A)");
+    assert_eq!(search_c_in_a_via_matter.items, Vec::new());
+
+    // 2. ManageScope::Matter(A) pagination filters C-in-A in SQL BEFORE LIMIT/OFFSET.
+    let page1 = store
+        .list_items(&ManageItemQuery {
+            scope: scope_matter_a.clone(),
+            search_query: String::new(),
+            include_muted: false,
+            include_archived: false,
+            page: PageRequest {
+                limit: 2,
+                offset: 0,
+            },
+        })
+        .expect("page 1 Matter(A)");
+    assert_eq!(
+        page1
+            .items
+            .iter()
+            .map(|it| it.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![matter_a_own_3.id.as_str(), matter_a_own_2.id.as_str()],
+        "newer C-in-A rows must not consume LIMIT slots or appear in page 1"
+    );
+    assert!(page1.has_more);
+
+    let page2 = store
+        .list_items(&ManageItemQuery {
+            scope: scope_matter_a.clone(),
+            search_query: String::new(),
+            include_muted: false,
+            include_archived: false,
+            page: PageRequest {
+                limit: 2,
+                offset: 2,
+            },
+        })
+        .expect("page 2 Matter(A)");
+    assert_eq!(
+        page2
+            .items
+            .iter()
+            .map(|it| it.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![matter_a_own_1.id.as_str()]
+    );
+    assert!(!page2.has_more);
+
+    // 3. ManageScope::Matter(A) rejects C-in-A (plus C-global & Matter B) on detail & history.
+    for forbidden_id in [
+        contact_c_in_a_1.id.as_str(),
+        contact_c_in_a_2.id.as_str(),
+        contact_c_global.id.as_str(),
+        matter_b_own.id.as_str(),
+        self_item.id.as_str(),
+    ] {
+        for include_archived in [false, true] {
+            assert!(
+                store
+                    .get_item(&scope_matter_a, forbidden_id, include_archived)
+                    .expect("get forbidden under Matter(A)")
+                    .is_none(),
+                "ManageScope::Matter(A) leaked detail for '{forbidden_id}' (include_archived={include_archived})"
+            );
+            assert!(
+                matches!(
+                    store.list_item_history(
+                        &scope_matter_a,
+                        forbidden_id,
+                        include_archived
+                    ),
+                    Err(MemoryError::NotFound)
+                ),
+                "ManageScope::Matter(A) leaked history for '{forbidden_id}' (include_archived={include_archived})"
+            );
+        }
+    }
+
+    // 4. ManageScope::Matter(A) rejects edit, pause/resume, and forget on C-in-A.
+    assert!(matches!(
+        store.update_item(UpdateItemInput {
+            scope: scope_matter_a.clone(),
+            item_id: contact_c_in_a_1.id.clone(),
+            expected_rev: contact_c_in_a_1.row_rev,
+            category: MemoryCategory::Fact,
+            title: "越权篡改".to_owned(),
+            body: "不得写入".to_owned(),
+        }),
+        Err(MemoryError::NotFound)
+    ));
+    assert!(matches!(
+        store.set_item_status(SetItemStatusInput {
+            scope: scope_matter_a.clone(),
+            item_id: contact_c_in_a_1.id.clone(),
+            expected_rev: contact_c_in_a_1.row_rev,
+            status: MemoryStatus::Muted,
+        }),
+        Err(MemoryError::NotFound)
+    ));
+    assert!(matches!(
+        store.set_item_status(SetItemStatusInput {
+            scope: scope_matter_a.clone(),
+            item_id: contact_c_in_a_1.id.clone(),
+            expected_rev: contact_c_in_a_1.row_rev,
+            status: MemoryStatus::Active,
+        }),
+        Err(MemoryError::NotFound)
+    ));
+    assert!(matches!(
+        store.forget_item(ForgetItemInput {
+            scope: scope_matter_a.clone(),
+            item_id: contact_c_in_a_1.id.clone(),
+            expected_rev: contact_c_in_a_1.row_rev,
+            include_archived: false,
+        }),
+        Err(MemoryError::NotFound)
+    ));
+    assert!(matches!(
+        store.forget_item(ForgetItemInput {
+            scope: scope_matter_a,
+            item_id: contact_c_in_a_1.id.clone(),
+            expected_rev: contact_c_in_a_1.row_rev,
+            include_archived: true,
+        }),
+        Err(MemoryError::NotFound)
+    ));
+
+    // 5. After all rejections, C-in-A text, rev, status, and history remain 100% intact
+    //    via ManageScope::ContactInMatter (and ContactGlobal remains isolated).
+    let intact = store
+        .get_item(&scope_c_in_a, &contact_c_in_a_1.id, false)
+        .expect("get C-in-A via ContactInMatter")
+        .expect("C-in-A item must remain intact");
+    assert_eq!(intact.title, "联系人青禾对账备注");
+    assert_eq!(intact.body, "周三发对账单 v2");
+    assert_eq!(intact.row_rev, 2);
+    assert_eq!(intact.status, MemoryStatus::Active);
+
+    let intact_hist = store
+        .list_item_history(&scope_c_in_a, &contact_c_in_a_1.id, false)
+        .expect("history C-in-A via ContactInMatter");
+    assert_eq!(intact_hist.len(), 1);
+    assert_eq!(intact_hist[0].row_rev, 1);
+    assert_eq!(intact_hist[0].prev_body, "周三发对账单 v1");
+
+    let list_c_in_a = store
+        .list_items(&ManageItemQuery {
+            scope: scope_c_in_a.clone(),
+            search_query: String::new(),
+            include_muted: true,
+            include_archived: false,
+            page: PageRequest::default(),
+        })
+        .expect("list ContactInMatter");
+    assert_eq!(
+        list_c_in_a
+            .items
+            .iter()
+            .map(|it| it.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![contact_c_in_a_2.id.as_str(), contact_c_in_a_1.id.as_str()]
+    );
+    assert!(
+        store
+            .get_item(&scope_c_in_a, &matter_a_own_1.id, true)
+            .expect("ContactInMatter rejects Matter-owned item")
+            .is_none()
+    );
+
+    let list_c_global = store
+        .list_items(&ManageItemQuery {
+            scope: ManageScope::ContactGlobal {
+                contact_id: contact_c.id,
+            },
+            search_query: String::new(),
+            include_muted: true,
+            include_archived: false,
+            page: PageRequest::default(),
+        })
+        .expect("list ContactGlobal");
+    assert_eq!(
+        list_c_global
+            .items
+            .iter()
+            .map(|it| it.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![contact_c_global.id.as_str()]
+    );
+
+    // 6. DialogueScope::Matter(A) and MatterAndGlobal(A) STILL aggregate C-in-A!
+    let dlg_matter_a = store
+        .list_dialogue_candidates(&DialogueCandidateQuery {
+            scope: DialogueScope::Matter {
+                matter_id: matter_a.id.clone(),
+            },
+            search_query: String::new(),
+            page: PageRequest::default(),
+        })
+        .expect("dialogue Matter(A)");
+    let dlg_matter_a_ids: Vec<&str> =
+        dlg_matter_a.items.iter().map(|it| it.id.as_str()).collect();
+    assert_eq!(dlg_matter_a_ids.len(), 5);
+    assert!(dlg_matter_a_ids.contains(&matter_a_own_1.id.as_str()));
+    assert!(dlg_matter_a_ids.contains(&matter_a_own_2.id.as_str()));
+    assert!(dlg_matter_a_ids.contains(&matter_a_own_3.id.as_str()));
+    assert!(dlg_matter_a_ids.contains(&contact_c_in_a_1.id.as_str()));
+    assert!(dlg_matter_a_ids.contains(&contact_c_in_a_2.id.as_str()));
+    assert!(!dlg_matter_a_ids.contains(&contact_c_global.id.as_str()));
+    assert!(!dlg_matter_a_ids.contains(&self_item.id.as_str()));
+    assert!(!dlg_matter_a_ids.contains(&matter_b_own.id.as_str()));
+
+    let dlg_matter_a_and_global = store
+        .list_dialogue_candidates(&DialogueCandidateQuery {
+            scope: DialogueScope::MatterAndGlobal {
+                matter_id: matter_a.id.clone(),
+            },
+            search_query: String::new(),
+            page: PageRequest::default(),
+        })
+        .expect("dialogue MatterAndGlobal(A)");
+    let dlg_ag_ids: Vec<&str> = dlg_matter_a_and_global
+        .items
+        .iter()
+        .map(|it| it.id.as_str())
+        .collect();
+    assert_eq!(dlg_ag_ids.len(), 7);
+    assert!(dlg_ag_ids.contains(&matter_a_own_1.id.as_str()));
+    assert!(dlg_ag_ids.contains(&contact_c_in_a_1.id.as_str()));
+    assert!(dlg_ag_ids.contains(&contact_c_in_a_2.id.as_str()));
+    assert!(dlg_ag_ids.contains(&contact_c_global.id.as_str()));
+    assert!(dlg_ag_ids.contains(&self_item.id.as_str()));
+    assert!(!dlg_ag_ids.contains(&matter_b_own.id.as_str()));
+
+    assert!(
+        store
+            .get_dialogue_item(
+                &DialogueScope::Matter {
+                    matter_id: matter_a.id.clone(),
+                },
+                &contact_c_in_a_1.id,
+            )
+            .expect("dialogue get C-in-A under Matter(A)")
+            .is_some()
+    );
+    assert!(
+        store
+            .get_dialogue_item(
+                &DialogueScope::MatterAndGlobal {
+                    matter_id: matter_a.id.clone(),
+                },
+                &contact_c_in_a_1.id,
+            )
+            .expect("dialogue get C-in-A under MatterAndGlobal(A)")
+            .is_some()
+    );
+    let preview_a = store
+        .resolve_dialogue_preview(
+            &DialogueScope::Matter {
+                matter_id: matter_a.id,
+            },
+            &[
+                PreviewSelectionRef {
+                    item_id: matter_a_own_1.id.clone(),
+                    expected_rev: matter_a_own_1.row_rev,
+                },
+                PreviewSelectionRef {
+                    item_id: contact_c_in_a_1.id.clone(),
+                    expected_rev: contact_c_in_a_1.row_rev,
+                },
+            ],
+        )
+        .expect("preview Matter(A)");
+    assert_eq!(preview_a.items.len(), 2);
+    assert!(matches!(
+        &preview_a.items[0],
+        PreviewItemStatus::Valid(it) if it.id == matter_a_own_1.id
+    ));
+    assert!(matches!(
+        &preview_a.items[1],
+        PreviewItemStatus::Valid(it) if it.id == contact_c_in_a_1.id
+    ));
+}
+
+#[test]
 fn dm11_optimistic_concurrency_and_no_upsert_or_duplicate_history() {
     let dir = ScratchDir::new("dm11");
     let db_path = dir.path(MEMORY_DB_FILENAME);
@@ -1460,7 +1924,7 @@ fn run_dm12_timing_configs(configs: &[(&str, usize, usize)]) {
             summary_parts.push(format!("{q_name}_p95={p95:.2}ms"));
         }
         eprintln!(
-            "[DM-12 TIMING] {label} (rows={total_rows}, body_chars={body_chars}, iters={ITERATIONS}): {}",
+            "[DM-12 TIMING] storage_layer_p95 (MemoryStore::list_items) | {label} (rows={total_rows}, body_chars={body_chars}, iters={ITERATIONS}): {}",
             summary_parts.join(", ")
         );
     }
@@ -2662,4 +3126,547 @@ fn dm14_special_char_unc_and_windows_long_path_wal_probe() {
         perms.set_readonly(false);
         fs::set_permissions(file, perms).expect("clear readonly");
     }
+}
+
+// ---------------------------------------------------------------------------
+// DM-13 real subprocess hard-kill recovery across all 3 stages:
+//   (a) pre-commit kill -> original item + history intact
+//   (b) post-commit, pre-checkpoint kill -> no resurrection + cleanup completes
+//   (c) post-cleanup kill -> zero managed canary bytes in memory.sqlite & -wal
+// ---------------------------------------------------------------------------
+
+const ENV_DM13_ROOT: &str = "FLOWY_DM13_TEST_ROOT";
+const ENV_DM13_MATTER_ID: &str = "FLOWY_DM13_MATTER_ID";
+const ENV_DM13_ITEM_ID: &str = "FLOWY_DM13_ITEM_ID";
+
+struct ChildReapGuard(Option<Child>);
+
+impl Drop for ChildReapGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[expect(clippy::expect_used, reason = "integration test barrier helper")]
+fn wait_for_barrier(path: &Path, label: &str) {
+    let deadline =
+        Instant::now() + flowy_core::test_wait_timeout(Duration::from_secs(15));
+    while !fs::exists(path).expect("poll barrier file") {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for DM-13 barrier '{label}' at {}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[expect(clippy::expect_used, reason = "integration test child spawner")]
+fn spawn_dm13_child(
+    test_name: &str,
+    root: &Path,
+    matter_id: &str,
+    item_id: &str,
+) -> ChildReapGuard {
+    let child = Command::new(std::env::current_exe().expect("current_exe"))
+        .args(["--exact", test_name, "--ignored", "--nocapture"])
+        .env(ENV_DM13_ROOT, root)
+        .env(ENV_DM13_MATTER_ID, matter_id)
+        .env(ENV_DM13_ITEM_ID, item_id)
+        .spawn()
+        .expect("spawn DM-13 child test binary");
+    assert_ne!(child.id(), std::process::id());
+    ChildReapGuard(Some(child))
+}
+
+#[expect(clippy::expect_used, reason = "integration test child killer")]
+fn kill_and_reap_child(guard: &mut ChildReapGuard) {
+    let mut proc = guard.0.take().expect("active DM-13 child process");
+    assert_ne!(proc.id(), std::process::id());
+    proc.kill().expect("hard-kill own DM-13 child process");
+    let status = proc.wait().expect("reap hard-killed DM-13 child process");
+    assert!(
+        !status.success(),
+        "hard-killed child must terminate abnormally, got {status:?}"
+    );
+}
+
+#[expect(clippy::expect_used, reason = "integration test SQLite audit helper")]
+fn assert_sqlite_healthy(db_path: &Path) {
+    let raw = open_raw_sqlite(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    );
+    let integrity: String = raw
+        .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+        .expect("integrity_check");
+    assert_eq!(integrity, "ok", "SQLite integrity_check failed");
+    let fk_errors: i64 = raw
+        .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check;", [], |r| {
+            r.get(0)
+        })
+        .expect("foreign_key_check");
+    assert_eq!(fk_errors, 0, "SQLite foreign_key_check found violations");
+}
+
+#[expect(clippy::expect_used, reason = "integration test DM-13 seed helper")]
+fn seed_dm13_canary_item(db_path: &Path, stage_tag: &str) -> (String, String) {
+    let mut store = MemoryStore::open(db_path).expect("open store for seed");
+    let matter = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: format!("硬杀恢复事项-{stage_tag}"),
+            contact_org: None,
+        })
+        .expect("create matter");
+    let scope = ManageScope::Matter {
+        matter_id: matter.id.clone(),
+    };
+    let item = store
+        .create_item(CreateItemInput {
+            subject_id: matter.id.clone(),
+            matter_id: Some(matter.id.clone()),
+            category: MemoryCategory::Fact,
+            title: "绝密硬杀金丝雀".to_owned(),
+            body: format!("HIST_ALPHA_7731_{stage_tag}"),
+        })
+        .expect("create v1");
+    let item = store
+        .update_item(UpdateItemInput {
+            scope: scope.clone(),
+            item_id: item.id,
+            expected_rev: 1,
+            category: MemoryCategory::Fact,
+            title: "绝密硬杀金丝雀".to_owned(),
+            body: format!("HIST_BETA_8842_{stage_tag}"),
+        })
+        .expect("edit v2");
+    let item = store
+        .update_item(UpdateItemInput {
+            scope,
+            item_id: item.id,
+            expected_rev: 2,
+            category: MemoryCategory::Fact,
+            title: "绝密硬杀金丝雀".to_owned(),
+            body: format!("CANARY_FORGET_9917 翃飍靐 {stage_tag}"),
+        })
+        .expect("edit v3");
+    assert_eq!(item.row_rev, 3);
+    drop(store);
+    (matter.id, item.id)
+}
+
+#[test]
+#[ignore = "child entrypoint for DM-13 stage (a1) pre-commit MemoryStore::forget_item hard-kill"]
+fn dm13_child_pre_commit_memory_store_forget_blocked() {
+    let root = PathBuf::from(std::env::var_os(ENV_DM13_ROOT).expect("root"));
+    let matter_id = std::env::var(ENV_DM13_MATTER_ID).expect("matter_id");
+    let item_id = std::env::var(ENV_DM13_ITEM_ID).expect("item_id");
+    let db_path = root.join(MEMORY_DB_FILENAME);
+
+    let mut store = MemoryStore::open(&db_path).expect("child open store");
+    atomic_write_durable(&root.join("a1.store_opened"), b"1")
+        .expect("signal store_opened");
+    wait_for_barrier(&root.join("a1.parent_locked"), "a1.parent_locked");
+
+    atomic_write_durable(&root.join("a1.entering_forget"), b"1")
+        .expect("signal entering_forget");
+    let res = store.forget_item(ForgetItemInput {
+        scope: ManageScope::Matter { matter_id },
+        item_id,
+        expected_rev: 3,
+        include_archived: false,
+    });
+    // Parent holds BEGIN IMMEDIATE across child.kill(); even under extreme CI scheduling delay
+    // where busy_timeout elapses first, forget MUST NOT commit and child parks for hard-kill.
+    assert!(
+        res.is_err(),
+        "forget_item must not commit while parent holds BEGIN IMMEDIATE: {res:?}"
+    );
+    wait_for_barrier(&root.join("never.created"), "killed-by-parent");
+}
+
+#[test]
+#[ignore = "child entrypoint for DM-13 stage (a2) pre-commit uncommitted DELETE+CASCADE hard-kill"]
+fn dm13_child_pre_commit_uncommitted_delete_cascade() {
+    let root = PathBuf::from(std::env::var_os(ENV_DM13_ROOT).expect("root"));
+    let item_id = std::env::var(ENV_DM13_ITEM_ID).expect("item_id");
+    let db_path = root.join(MEMORY_DB_FILENAME);
+
+    let raw = open_raw_sqlite(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    );
+    raw.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         PRAGMA secure_delete = ON;
+         PRAGMA synchronous = FULL;
+         PRAGMA cache_size = 1;
+         BEGIN IMMEDIATE;",
+    )
+    .expect("begin uncommitted delete tx");
+    let deleted = raw
+        .execute(
+            "DELETE FROM memory_item WHERE id = ?1 AND row_rev = 3",
+            params![item_id],
+        )
+        .expect("execute uncommitted delete");
+    assert_eq!(deleted, 1);
+    let in_tx_items: i64 = raw
+        .query_row("SELECT COUNT(*) FROM memory_item", [], |r| r.get(0))
+        .expect("count items in tx");
+    let in_tx_hist: i64 = raw
+        .query_row("SELECT COUNT(*) FROM memory_history", [], |r| r.get(0))
+        .expect("count history in tx");
+    assert_eq!(in_tx_items, 0);
+    assert_eq!(in_tx_hist, 0);
+
+    atomic_write_durable(&root.join("a2.uncommitted_deleted"), b"1")
+        .expect("signal uncommitted_deleted");
+    // Stay parked inside uncommitted BEGIN IMMEDIATE until parent hard-kills this PID.
+    wait_for_barrier(&root.join("never.created"), "killed-before-commit");
+}
+
+#[test]
+fn dm13_real_child_hard_kill_stage_a_pre_commit() {
+    // Sub-window (a1): real MemoryStore::forget_item blocked on BEGIN IMMEDIATE pre-commit.
+    {
+        let dir = ScratchDir::new("dm13-kill-a1");
+        let db_path = dir.path(MEMORY_DB_FILENAME);
+        let (matter_id, item_id) = seed_dm13_canary_item(&db_path, "STAGE_A1");
+        let scope = ManageScope::Matter {
+            matter_id: matter_id.clone(),
+        };
+
+        let mut child = spawn_dm13_child(
+            "dm13_child_pre_commit_memory_store_forget_blocked",
+            &dir.0,
+            &matter_id,
+            &item_id,
+        );
+        wait_for_barrier(&dir.path("a1.store_opened"), "a1.store_opened");
+
+        let locker = open_raw_sqlite(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        locker
+            .execute_batch("BEGIN IMMEDIATE;")
+            .expect("parent acquire write lock");
+        atomic_write_durable(&dir.path("a1.parent_locked"), b"1")
+            .expect("signal parent_locked");
+        wait_for_barrier(&dir.path("a1.entering_forget"), "a1.entering_forget");
+        std::thread::sleep(Duration::from_millis(50));
+
+        kill_and_reap_child(&mut child);
+        locker.execute_batch("ROLLBACK;").expect("rollback locker");
+        drop(locker);
+
+        let reopened =
+            MemoryStore::open(&db_path).expect("reopen after stage a1 kill");
+        let item = reopened
+            .get_item(&scope, &item_id, false)
+            .expect("get intact item")
+            .expect("pre-commit kill must keep original item intact");
+        assert_eq!(item.row_rev, 3);
+        assert_eq!(item.status, MemoryStatus::Active);
+        assert_eq!(item.body, "CANARY_FORGET_9917 翃飍靐 STAGE_A1");
+        let hist = reopened
+            .list_item_history(&scope, &item_id, false)
+            .expect("get intact history");
+        assert_eq!(hist.len(), 2);
+        assert_eq!(hist[0].prev_body, "HIST_BETA_8842_STAGE_A1");
+        assert_eq!(hist[1].prev_body, "HIST_ALPHA_7731_STAGE_A1");
+        drop(reopened);
+        assert_sqlite_healthy(&db_path);
+    }
+
+    // Sub-window (a2): uncommitted DELETE + CASCADE in WAL tx hard-killed before COMMIT.
+    {
+        let dir = ScratchDir::new("dm13-kill-a2");
+        let db_path = dir.path(MEMORY_DB_FILENAME);
+        let (matter_id, item_id) = seed_dm13_canary_item(&db_path, "STAGE_A2");
+        let scope = ManageScope::Matter {
+            matter_id: matter_id.clone(),
+        };
+
+        let mut child = spawn_dm13_child(
+            "dm13_child_pre_commit_uncommitted_delete_cascade",
+            &dir.0,
+            &matter_id,
+            &item_id,
+        );
+        wait_for_barrier(
+            &dir.path("a2.uncommitted_deleted"),
+            "a2.uncommitted_deleted",
+        );
+        kill_and_reap_child(&mut child);
+
+        let reopened =
+            MemoryStore::open(&db_path).expect("reopen after stage a2 kill");
+        let item = reopened
+            .get_item(&scope, &item_id, false)
+            .expect("get intact item a2")
+            .expect("uncommitted delete kill must roll back cleanly");
+        assert_eq!(item.row_rev, 3);
+        assert_eq!(item.status, MemoryStatus::Active);
+        assert_eq!(item.body, "CANARY_FORGET_9917 翃飍靐 STAGE_A2");
+        let hist = reopened
+            .list_item_history(&scope, &item_id, false)
+            .expect("get intact history a2");
+        assert_eq!(hist.len(), 2);
+        assert_eq!(hist[0].prev_body, "HIST_BETA_8842_STAGE_A2");
+        assert_eq!(hist[1].prev_body, "HIST_ALPHA_7731_STAGE_A2");
+        drop(reopened);
+        assert_sqlite_healthy(&db_path);
+    }
+}
+
+#[test]
+#[ignore = "child entrypoint for DM-13 stage (b) post-commit pre-checkpoint hard-kill"]
+fn dm13_child_post_commit_pre_checkpoint() {
+    let root = PathBuf::from(std::env::var_os(ENV_DM13_ROOT).expect("root"));
+    let matter_id = std::env::var(ENV_DM13_MATTER_ID).expect("matter_id");
+    let item_id = std::env::var(ENV_DM13_ITEM_ID).expect("item_id");
+    let db_path = root.join(MEMORY_DB_FILENAME);
+
+    let mut store = MemoryStore::open(&db_path).expect("child open store");
+    let scope = ManageScope::Matter { matter_id };
+    let outcome = store
+        .forget_item(ForgetItemInput {
+            scope: scope.clone(),
+            item_id: item_id.clone(),
+            expected_rev: 3,
+            include_archived: false,
+        })
+        .expect("forget commits while parent reader holds snapshot");
+    assert_eq!(
+        outcome.cleanup.state,
+        CleanupState::Pending,
+        "checkpoint must be blocked by parent snapshot: {:?}",
+        outcome.cleanup
+    );
+    assert!(
+        store
+            .get_item(&scope, &item_id, true)
+            .expect("get after forget")
+            .is_none()
+    );
+
+    atomic_write_durable(&root.join("b.committed_pending"), b"1")
+        .expect("signal committed_pending");
+    // Stay parked with uncheckpointed WAL frames until parent hard-kills this PID.
+    wait_for_barrier(
+        &root.join("never.created"),
+        "killed-post-commit-pre-checkpoint",
+    );
+}
+
+#[test]
+fn dm13_real_child_hard_kill_stage_b_post_commit_pre_checkpoint() {
+    let dir = ScratchDir::new("dm13-kill-b");
+    let db_path = dir.path(MEMORY_DB_FILENAME);
+    let (matter_id, item_id) = seed_dm13_canary_item(&db_path, "STAGE_B");
+    let scope = ManageScope::Matter {
+        matter_id: matter_id.clone(),
+    };
+
+    // 2nd read-only connection holds an active WAL snapshot so child's forget commits
+    // into -wal while PRAGMA wal_checkpoint(TRUNCATE) stays blocked (Pending).
+    let reader = open_raw_sqlite(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    );
+    reader
+        .execute_batch("BEGIN; SELECT COUNT(*) FROM memory_item;")
+        .expect("hold WAL read snapshot");
+
+    let mut child = spawn_dm13_child(
+        "dm13_child_post_commit_pre_checkpoint",
+        &dir.0,
+        &matter_id,
+        &item_id,
+    );
+    wait_for_barrier(&dir.path("b.committed_pending"), "b.committed_pending");
+    kill_and_reap_child(&mut child);
+
+    assert!(
+        fs::metadata(wal_path(&db_path))
+            .expect("wal exists after kill")
+            .len()
+            > 0,
+        "expected uncheckpointed non-empty -wal after post-commit pre-checkpoint hard-kill"
+    );
+
+    // Even while reader still holds snapshot, reopen does NOT resurrect item and honestly reports Pending.
+    {
+        let while_busy = MemoryStore::open(&db_path)
+            .expect("reopen while reader still holds snapshot");
+        assert!(
+            while_busy
+                .get_item(&scope, &item_id, true)
+                .expect("item must not resurrect")
+                .is_none()
+        );
+        assert!(matches!(
+            while_busy.list_item_history(&scope, &item_id, true),
+            Err(MemoryError::NotFound)
+        ));
+        assert_eq!(
+            while_busy.cleanup_status().expect("status").state,
+            CleanupState::Pending
+        );
+    }
+
+    // Release 2nd reader; read-only close leaves -wal uncheckpointed until MemoryStore::open recovers it.
+    drop(reader);
+    assert!(
+        fs::metadata(wal_path(&db_path))
+            .expect("wal remains non-empty after ro drop")
+            .len()
+            > 0,
+        "expected non-empty -wal right before recovery reopen"
+    );
+
+    let reopened =
+        MemoryStore::open(&db_path).expect("reopen completes pending cleanup");
+    let cleanup = reopened.cleanup_status().expect("cleanup status");
+    assert_eq!(cleanup.state, CleanupState::Completed, "{cleanup:?}");
+    assert_eq!(cleanup.busy, 0);
+    assert_eq!(cleanup.log_frames, 0);
+    assert_eq!(cleanup.checkpointed_frames, 0);
+    assert_eq!(cleanup.wal_bytes, 0);
+    assert!(
+        reopened
+            .get_item(&scope, &item_id, true)
+            .expect("item stays deleted")
+            .is_none()
+    );
+    assert!(matches!(
+        reopened.list_item_history(&scope, &item_id, true),
+        Err(MemoryError::NotFound)
+    ));
+    drop(reopened);
+
+    {
+        let raw = open_raw_sqlite(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        let items: i64 = raw
+            .query_row("SELECT COUNT(*) FROM memory_item", [], |r| r.get(0))
+            .expect("item count");
+        let hist: i64 = raw
+            .query_row("SELECT COUNT(*) FROM memory_history", [], |r| r.get(0))
+            .expect("history count");
+        assert_eq!(items, 0);
+        assert_eq!(hist, 0);
+    }
+    assert_no_canary_bytes(
+        &db_path,
+        &[
+            "CANARY_FORGET_9917",
+            "翃飍靐",
+            "HIST_ALPHA_7731_STAGE_B",
+            "HIST_BETA_8842_STAGE_B",
+        ],
+    );
+    assert_sqlite_healthy(&db_path);
+}
+
+#[test]
+#[ignore = "child entrypoint for DM-13 stage (c) post-cleanup hard-kill"]
+fn dm13_child_post_cleanup_hard_kill() {
+    let root = PathBuf::from(std::env::var_os(ENV_DM13_ROOT).expect("root"));
+    let matter_id = std::env::var(ENV_DM13_MATTER_ID).expect("matter_id");
+    let item_id = std::env::var(ENV_DM13_ITEM_ID).expect("item_id");
+    let db_path = root.join(MEMORY_DB_FILENAME);
+
+    let mut store = MemoryStore::open(&db_path).expect("child open store");
+    let outcome = store
+        .forget_item(ForgetItemInput {
+            scope: ManageScope::Matter { matter_id },
+            item_id,
+            expected_rev: 3,
+            include_archived: false,
+        })
+        .expect("forget + truncate cleanup");
+    assert_eq!(
+        outcome.cleanup.state,
+        CleanupState::Completed,
+        "{:?}",
+        outcome.cleanup
+    );
+    assert_eq!(outcome.cleanup.wal_bytes, 0);
+
+    atomic_write_durable(&root.join("c.cleaned"), b"1")
+        .expect("signal cleaned");
+    // Stay parked with open connection (never closing cleanly) until parent hard-kills this PID.
+    wait_for_barrier(&root.join("never.created"), "killed-post-cleanup");
+}
+
+#[test]
+fn dm13_real_child_hard_kill_stage_c_post_cleanup() {
+    let dir = ScratchDir::new("dm13-kill-c");
+    let db_path = dir.path(MEMORY_DB_FILENAME);
+    let (matter_id, item_id) = seed_dm13_canary_item(&db_path, "STAGE_C");
+    let scope = ManageScope::Matter {
+        matter_id: matter_id.clone(),
+    };
+
+    let mut child = spawn_dm13_child(
+        "dm13_child_post_cleanup_hard_kill",
+        &dir.0,
+        &matter_id,
+        &item_id,
+    );
+    wait_for_barrier(&dir.path("c.cleaned"), "c.cleaned");
+    kill_and_reap_child(&mut child);
+
+    let needles = [
+        "CANARY_FORGET_9917",
+        "翃飍靐",
+        "HIST_ALPHA_7731_STAGE_C",
+        "HIST_BETA_8842_STAGE_C",
+    ];
+    // Zero managed canary bytes in BOTH memory.sqlite and -wal immediately after hard-kill...
+    assert_no_canary_bytes(&db_path, &needles);
+
+    // ...and after reopening in a fresh MemoryStore handle.
+    let reopened =
+        MemoryStore::open(&db_path).expect("reopen after post-cleanup kill");
+    let cleanup = reopened.cleanup_status().expect("cleanup status");
+    assert_eq!(cleanup.state, CleanupState::Completed, "{cleanup:?}");
+    assert_eq!(cleanup.wal_bytes, 0);
+    assert!(
+        reopened
+            .get_item(&scope, &item_id, true)
+            .expect("item remains deleted")
+            .is_none()
+    );
+    assert!(matches!(
+        reopened.list_item_history(&scope, &item_id, true),
+        Err(MemoryError::NotFound)
+    ));
+    drop(reopened);
+
+    {
+        let raw = open_raw_sqlite(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        let items: i64 = raw
+            .query_row("SELECT COUNT(*) FROM memory_item", [], |r| r.get(0))
+            .expect("item count");
+        let hist: i64 = raw
+            .query_row("SELECT COUNT(*) FROM memory_history", [], |r| r.get(0))
+            .expect("history count");
+        assert_eq!(items, 0);
+        assert_eq!(hist, 0);
+    }
+    assert_no_canary_bytes(&db_path, &needles);
+    assert_sqlite_healthy(&db_path);
 }
