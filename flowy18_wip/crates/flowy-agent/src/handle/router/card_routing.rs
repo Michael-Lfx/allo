@@ -177,12 +177,18 @@ pub(in crate::handle) fn build_router_pre_tool_hook(
 pub(super) fn ask_user_choice_tool() -> Arc<ToolDefinition> {
     Arc::new(ToolDefinition::new(
         "ask_user_choice",
-        "Pause and present a durable disambiguation/choice card to the user before executing an ambiguous modification.",
+        "Pause and present a compact disambiguation/choice card before executing an ambiguous modification. Keep `prompt` to 1 short sentence, option `label` <= 12 words, omit `anchor_summary` unless disambiguating paths/files, and do not repeat the card options in prose.",
         json!({
             "type": "object",
             "properties": {
-                "prompt": { "type": "string" },
-                "impact_boundary": { "type": "string" },
+                "prompt": {
+                    "type": "string",
+                    "description": "Short 1-sentence question shown on the card."
+                },
+                "impact_boundary": {
+                    "type": "string",
+                    "description": "Optional brief scope note (<= 30 words)."
+                },
                 "allow_multi": { "type": "boolean" },
                 "options": {
                     "type": "array",
@@ -190,8 +196,14 @@ pub(super) fn ask_user_choice_tool() -> Arc<ToolDefinition> {
                         "type": "object",
                         "properties": {
                             "object_id": { "type": "string" },
-                            "label": { "type": "string" },
-                            "anchor_summary": { "type": "string" },
+                            "label": {
+                                "type": "string",
+                                "description": "Concise option label (<= 12 words)."
+                            },
+                            "anchor_summary": {
+                                "type": "string",
+                                "description": "Optional short path or disambiguator only when needed."
+                            },
                             "extension": { "type": "string" }
                         },
                         "required": ["object_id", "label"]

@@ -78,11 +78,13 @@ impl StudioPanel {
             |panel, _, event: &gpui_kit::base::input::InputEvent, cx| {
                 match event {
                     gpui_kit::base::input::InputEvent::Focus => {
+                        panel.agent.prewarm_connection();
                         if panel.surface == StudioSurface::Home {
                             panel.bump_home_sparkle(cx);
                         }
                     }
                     gpui_kit::base::input::InputEvent::Change => {
+                        panel.agent.prewarm_connection();
                         panel.starter_confirm = None;
                         if panel.surface == StudioSurface::Home {
                             panel.home_recovery_available = false;

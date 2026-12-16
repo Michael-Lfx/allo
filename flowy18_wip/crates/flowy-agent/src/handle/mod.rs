@@ -365,21 +365,29 @@ impl AgentHandle {
         self.inner.skill_catalog()
     }
 
+    /// Trigger a best-effort, cooldown-throttled TLS prewarm for the active
+    /// live LLM gateway origin on the background Tokio runtime.
+    pub fn prewarm_connection(&self) {
+        let base_url = {
+            let config = lock(&self.inner.config);
+            config
+                .uses_live()
+                .then(|| config.base_url.clone())
+                .filter(|url| !url.trim().is_empty())
+        };
+        if let Some(base_url) = base_url {
+            self.inner.runtime.spawn(async move {
+                let _ = flowy_agent_core::prewarm_llm_origin(&base_url).await;
+            });
+        }
+    }
+
     pub fn apply_config(&self, config: LlmConfig) -> Result<(), &'static str> {
-        let prewarm_base_url = config
-            .uses_live()
-            .then(|| config.base_url.clone())
-            .filter(|url| !url.trim().is_empty());
         {
             let initializing = lock(&self.inner.state.initializing);
             if *initializing {
                 *lock(&self.inner.config) = config;
-                if let Some(base_url) = prewarm_base_url {
-                    self.inner.runtime.spawn(async move {
-                        let _ = flowy_agent_core::prewarm_llm_origin(&base_url)
-                            .await;
-                    });
-                }
+                self.prewarm_connection();
                 return Ok(());
             }
         }
@@ -393,11 +401,7 @@ impl AgentHandle {
         engine.set_config(engine_config(&config, &cwd, &self.inner.state.root));
         let runnable = config.can_run_turns();
         *lock(&self.inner.config) = config;
-        if let Some(base_url) = prewarm_base_url {
-            self.inner.runtime.spawn(async move {
-                let _ = flowy_agent_core::prewarm_llm_origin(&base_url).await;
-            });
-        }
+        self.prewarm_connection();
         if runnable && self.inner.state.autonomous_drain.load(Ordering::Acquire)
         {
             self.inner.kick_autonomous_drain();

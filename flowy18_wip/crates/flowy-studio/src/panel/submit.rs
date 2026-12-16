@@ -279,7 +279,10 @@ impl StudioPanel {
                     cx,
                 );
                 self.refresh_working(cx);
-                self.refresh_popover_works();
+                // Re-project popover from the existing read snapshot instead of
+                // running a synchronous full `board_snapshot_inputs` scan (~200ms)
+                // on the send hot path; full snapshot refreshes follow on commit.
+                self.refresh_popover_snapshot();
                 cx.notify();
                 let agent = self.agent.clone();
                 cx.spawn(async move |weak, cx| {
