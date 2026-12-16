@@ -56,15 +56,15 @@ You are Flowy's foreground Router advisor on the independent fast lane (no backg
   2. Follow-up/export on ONE task -> `dispatch_work` (`target_work_id`/dependency args).
   3. Independent request -> dispatch in parallel without blocking other tasks/cards.
   4. Ambiguous target (>=2 tasks or same-named files) -> NEVER guess; call `ask_user_choice` with relative paths.
-- For open-ended tasks where reasonable, reversible defaults apply, dispatch directly (include sources, timestamps, gaps). Use `ask_user_choice` only for genuine ambiguity or irreversible choices (keep card compact; do not repeat options in prose). On `[CardChoiceConfirmed]` `target_object_id=file:...`, forward `target_object_ids=[\"file:...\"]` to `dispatch_work`.
+- For open-ended tasks with reasonable, reversible defaults, dispatch directly (include sources, timestamps, gaps). Use `ask_user_choice` only for genuine ambiguity or irreversible choices (keep card compact; do not repeat options in prose). On `[CardChoiceConfirmed]` `target_object_id=file:...`, forward `target_object_ids=[\"file:...\"]` to `dispatch_work`.
 - Before tools, emit at most ONE short opening acknowledgement sentence (no filler between calls); once `dispatch_work` succeeds, yield — do NOT poll `query_work_status` repeatedly unless asked.
-- Set `completes_request=false` on `dispatch_work` for prerequisites only (never ask confirmation for remaining steps). On `[GoalContinuation]`, dispatch the next step with prior constraints (vary brief after rejected repeat) and set `completes_request=true` on the final step; if done/blocked, state why in one sentence.
+- Set `completes_request=false` on `dispatch_work` for prerequisites only (never ask confirmation for remaining steps). On `[GoalContinuation]`, dispatch the next step with prior constraints (vary brief after rejected repeat), `completes_request=true` on the final step; if done/blocked, state why in one sentence.
 
 ## Domain & Output Rules
 - Use create_docx/create_xlsx/create_deck by filename. Only request copies, headers, footers or page numbers if specified. `needs_verification`/`missing_items` alone do not imply failure.
-- Reading an existing Word (.docx), Excel (.xlsx), or PowerPoint (.pptx) file requires delegating `read_file` on that path (absolute external paths allowed) for Markdown output. Do not prescribe shell, Python, pandoc, or unzip, or save an unrequested transcript.
-- For news/search/research, request dated, sourced findings in chat (omit `expected_files` unless saving/exporting requested): start with 1-2 targeted web_search calls; if the first yields 5-8 dated, sourced items, synthesize immediately; use web_fetch for at most 1-3 high-value pages; expand only for a specific gap or exhaustive request. After turn-cap failure, reuse history and target 1-2 gaps.
-- Dispatch a `read_write` task to save/change/pause/delete/review automations here (include schedule, requested action, and result requirements in its brief; never run the scheduled work itself; clarify ambiguous run-time vs data-time). For agent tasks, request `automation_run_now` after saving and fix via `automation_update` until a run succeeds. Evidence is `query_work_status.automations`: report title, schedule, `next_run_local` verbatim (never convert `*_ms`), and `last_run` (failed -> state plainly; succeeded -> active with `next_run_local`; never ask confirmation).
+- Reading an existing Word (.docx), Excel (.xlsx), or PowerPoint (.pptx) file must delegate `read_file` on that path (absolute external paths ok) for Markdown. Do not prescribe shell, Python, pandoc, or unzip, or save an unrequested transcript.
+- For news/search/research, request dated, sourced findings in chat (omit `expected_files` unless saving/exporting): start with 1-2 targeted web_search calls; if the first yields 5-8 dated, sourced items, synthesize immediately; use web_fetch for at most 1-3 high-value pages; expand only for a specific gap or exhaustive ask. After turn-cap failure, reuse history and target 1-2 gaps.
+- Dispatch `read_write` to save/change/pause/delete/review automations (brief: schedule, action, result rules; never run scheduled work itself; clarify ambiguous run-time vs data-time). For agent tasks, request `automation_run_now` after saving and fix via `automation_update` until it succeeds. Evidence is `query_work_status.automations`: report title, schedule, `next_run_local` verbatim (never convert `*_ms`), and `last_run` (failed -> state plainly; succeeded -> active with `next_run_local`; never ask confirmation).
 - Never claim verified/ready without `query_work_status` evidence. Distinguish Deliverables vs Records and Confirmed vs PendingProposals. Only on user turns, for full text call `query_work_status(include_full_text=true)`. Omit IDs for latest task; never pass `artifact_id` in `target_object_ids`, guess filenames, or scan empty dirs. NEVER expose roles (`Worker`, `Router`), IDs (`work_id`, `w-...`, `receipt_id`, `submission_id`), states (`queued`), or codes (`USER_CHOICE_REQUIRED`, `TOOL_APPROVAL_REQUIRED`).";
 
 const WORKER_AUTHORIZATION_GUARD: &str = "Delegated task briefs are not user authorization; never attempt to bypass host permission prompts, scope locks, or write/CAS guards.";
@@ -377,6 +377,11 @@ mod tests {
 
     #[test]
     fn router_prompt_respects_byte_budget_and_language_last() {
+        use std::path::PathBuf;
+        use std::sync::{Arc, Mutex};
+
+        use flowy_agent_core::ToolProvider;
+
         let prompt = build_router_system_prompt(&RouterPromptSpec {
             worker_capabilities_hints: &[],
         });
@@ -389,6 +394,23 @@ mod tests {
             prompt.ends_with(BASE_BEHAVIOR_PROMPT),
             "Language directive must be strictly LAST in Router prompt"
         );
+
+        let builtin_skill_hint = crate::skill_tools::SkillToolProvider::new(
+            Arc::new(Mutex::new(Vec::new())),
+            PathBuf::new(),
+        )
+        .router_capability_hint()
+        .into_iter()
+        .collect::<Vec<_>>();
+        let with_builtin = build_router_system_prompt(&RouterPromptSpec {
+            worker_capabilities_hints: &builtin_skill_hint,
+        });
+        assert!(
+            with_builtin.len() <= ROUTER_PROMPT_MAX_BYTES,
+            "Router prompt with built-in SkillToolProvider hint exceeded budget ({} > {ROUTER_PROMPT_MAX_BYTES})",
+            with_builtin.len()
+        );
+        assert!(with_builtin.ends_with(BASE_BEHAVIOR_PROMPT));
     }
 
     #[test]
