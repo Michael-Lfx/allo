@@ -152,6 +152,19 @@ impl ServiceRouteDescriptor {
     }
 }
 
+/// Snapshot binding a displayed route-confirmation prompt to the exact
+/// `(session_id, current_route_key, service_epoch)` shown to the user.
+///
+/// Prevents stale confirmation clicks across session switches, `B -> C`
+/// route transitions, or `B -> C -> B` round-trips from authorizing a
+/// different session, destination, or runtime service epoch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RouteConfirmationToken {
+    pub session_id: String,
+    pub current_route_key: String,
+    pub service_epoch: u64,
+}
+
 /// Evaluation of whether a session may send outbound requests under the active
 /// service route.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,7 +185,7 @@ pub enum SessionRouteStatus {
     /// block all outbound requests until explicitly confirmed (DM-08).
     ConfirmationRequired {
         saved_route_key: Option<String>,
-        current_route_key: String,
+        confirmation: RouteConfirmationToken,
     },
     /// Active service destination is disconnected, missing, or has an empty /
     /// unverified subject or invalid endpoint (DM-08).

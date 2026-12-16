@@ -1334,8 +1334,15 @@ fn send_prompt_rejects_deleted_knowledge_and_unconfirmed_route_until_confirmed(
         assert!(!panel.submission_pending);
 
         // Explicit confirmation clears the gate, banner, and notice.
+        let flowy_agent::SessionRouteStatus::ConfirmationRequired {
+            confirmation: confirm_token,
+            ..
+        } = panel.agent.session_route_status(&sid)
+        else {
+            panic!("expected ConfirmationRequired before confirm");
+        };
         let confirmed_key = panel
-            .confirm_active_session_route(cx)
+            .confirm_session_route(&confirm_token, cx)
             .expect("route confirmation succeeds");
         assert_eq!(confirmed_key, route_b.canonical_route_key().unwrap());
         assert_eq!(panel.notice, None);
@@ -1346,14 +1353,14 @@ fn send_prompt_rejects_deleted_knowledge_and_unconfirmed_route_until_confirmed(
         ));
 
         // 3. DestinationUnverified renders a warning Notice and rejects
-        //    both `confirm_active_session_route` and `send_prompt`.
+        //    both `confirm_session_route` and `send_prompt`.
         panel.agent.set_service_route(None);
         assert!(
             panel.route_confirmation_banner(&sid, cx).is_some(),
             "DestinationUnverified must render warning Notice"
         );
         assert_eq!(
-            panel.confirm_active_session_route(cx),
+            panel.confirm_session_route(&confirm_token, cx),
             Err("notice.route_identity_unverified")
         );
         panel.fill_prompt("blocked while unverified", cx);
@@ -1361,6 +1368,270 @@ fn send_prompt_rejects_deleted_knowledge_and_unconfirmed_route_until_confirmed(
         assert_eq!(panel.notice, Some("notice.route_identity_unverified"));
         assert!(!panel.submission_pending);
     });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn stale_route_confirm_banner_clicks_reject_session_switch_b_to_c_and_b_c_b_and_preserve_draft(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::test::TestQueryExt as _;
+
+    let root =
+        crate::test_support::temp_test_path("flowy-studio-stale-route-confirm");
+    let (panel, vcx) = cx.add_window_view(|window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            crate::test_support::test_studio_config(root.clone()),
+            ui,
+            window,
+            cx,
+        )
+    });
+    vcx.run_until_parked();
+
+    let route_a = flowy_agent::ServiceRouteDescriptor {
+        channel: "flowy_cloud".into(),
+        issuer: "https://auth.example.com".into(),
+        service: "flowy".into(),
+        endpoint: "https://api.example.com".into(),
+        verified_subject: Some("uid:101".into()),
+        billing_identity: "flowy_cloud_jwt".into(),
+        credential_ref_version: None,
+    };
+    let route_b = flowy_agent::ServiceRouteDescriptor {
+        verified_subject: Some("uid:202".into()),
+        ..route_a.clone()
+    };
+    let route_c = flowy_agent::ServiceRouteDescriptor {
+        verified_subject: Some("uid:303".into()),
+        ..route_a.clone()
+    };
+    let key_b = route_b.canonical_route_key().expect("key B");
+
+    let (sid_1, sid_2, confirm_label) = panel.update(vcx, |panel, cx| {
+        panel.catalog.replace(vec![flowy_agent::CatalogModel {
+            id: "test-model".into(),
+            name: "Test model".into(),
+            ..Default::default()
+        }]);
+        panel.cloud_ready = true;
+        panel.agent.set_service_route(Some(route_a));
+        let sid_1 = panel.agent.create_router_session().expect("sid_1");
+        let sid_2 = panel.agent.create_router_session().expect("sid_2");
+        panel.open_session(&sid_1, cx);
+        panel.set_surface(StudioSurface::Chat, cx);
+        panel.agent.set_service_route(Some(route_b.clone()));
+        panel.fill_prompt("preserve my unsent draft", cx);
+        let label = panel.t("chat.route_confirm_action");
+        cx.notify();
+        (sid_1, sid_2, label)
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Helper: find the currently rendered confirmation CTA button center.
+    let find_confirm_center = |vcx: &mut gpui::VisualTestContext| {
+        vcx.update(|window, _| {
+            window
+                .find_all_by_label(&confirm_label)
+                .into_iter()
+                .find(gpui_kit::test::ElementSnapshot::visible)
+                .expect("route confirmation button must be visible")
+                .bounds()
+                .center()
+        })
+    };
+
+    // 1. Session switch stale click: banner rendered for `sid_1` under route B,
+    //    then active session switches to `sid_2` BEFORE repainting; BOTH a real
+    //    mouse click on the stale rendered button AND direct stale-token click
+    //    MUST NOT confirm `sid_1` or `sid_2`, and MUST preserve the draft.
+    let stale_token_s1_b = panel.read_with(vcx, |panel, _| {
+        let flowy_agent::SessionRouteStatus::ConfirmationRequired {
+            confirmation,
+            ..
+        } = panel.agent.session_route_status(&sid_1)
+        else {
+            panic!("expected ConfirmationRequired on sid_1 under route B");
+        };
+        confirmation
+    });
+    let stale_btn_s1 = find_confirm_center(vcx);
+    panel.update(vcx, |panel, _| {
+        panel.agent.select_session(&sid_2).expect("switch to sid_2");
+    });
+    vcx.simulate_click(stale_btn_s1, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    panel.update(vcx, |panel, cx| {
+        assert_eq!(
+            panel.confirm_session_route(&stale_token_s1_b, cx),
+            Err("notice.route_confirmation_required"),
+            "direct stale sid_1 token click after session switch must fail closed"
+        );
+        assert!(
+            matches!(
+                panel.agent.session_route_status(&sid_1),
+                flowy_agent::SessionRouteStatus::ConfirmationRequired { .. }
+            ),
+            "stale sid_1 click after session switch must NOT confirm sid_1"
+        );
+        assert!(
+            matches!(
+                panel.agent.session_route_status(&sid_2),
+                flowy_agent::SessionRouteStatus::ConfirmationRequired { .. }
+            ),
+            "stale sid_1 click after session switch must NOT confirm sid_2"
+        );
+        assert_eq!(panel.notice, Some("notice.route_confirmation_required"));
+        assert_eq!(super::visible_prompt(panel, cx), "preserve my unsent draft");
+        assert!(!panel.submission_pending);
+    });
+
+    // 2. `B -> C` stale click: render banner for `sid_1` under route B, switch
+    //    active route to C WITHOUT repainting, then exercise BOTH real stale
+    //    button click AND direct stale-token invocation.
+    panel.update(vcx, |panel, cx| {
+        panel.open_session(&sid_1, cx);
+        panel.set_surface(StudioSurface::Chat, cx);
+        panel.fill_prompt("draft across B->C", cx);
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let stale_token_b = panel.read_with(vcx, |panel, _| {
+        let flowy_agent::SessionRouteStatus::ConfirmationRequired {
+            confirmation,
+            ..
+        } = panel.agent.session_route_status(&sid_1)
+        else {
+            panic!("expected ConfirmationRequired on route B");
+        };
+        confirmation
+    });
+    let stale_btn_b = find_confirm_center(vcx);
+    panel.update(vcx, |panel, _| {
+        panel.agent.set_service_route(Some(route_c.clone()));
+    });
+    vcx.simulate_click(stale_btn_b, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    panel.update(vcx, |panel, cx| {
+        assert_eq!(
+            panel.confirm_session_route(&stale_token_b, cx),
+            Err("notice.route_confirmation_required"),
+            "direct stale B token click after B -> C must fail closed"
+        );
+        assert!(
+            matches!(
+                panel.agent.session_route_status(&sid_1),
+                flowy_agent::SessionRouteStatus::ConfirmationRequired { .. }
+            ),
+            "stale route B click after B -> C switch must NOT confirm route C"
+        );
+        assert_eq!(panel.notice, Some("notice.route_confirmation_required"));
+        assert!(panel.route_confirmation_banner(&sid_1, cx).is_some());
+        assert_eq!(super::visible_prompt(panel, cx), "draft across B->C");
+        assert!(!panel.submission_pending);
+    });
+
+    // 3. `B -> C -> B` stale epoch click: render banner for `sid_1` under route B
+    //    (epoch E), switch B -> C -> B (epoch E+2) WITHOUT repainting, then
+    //    exercise BOTH real stale button click AND direct stale-epoch token.
+    panel.update(vcx, |panel, cx| {
+        panel.agent.set_service_route(Some(route_b.clone()));
+        panel.fill_prompt("draft across B->C->B", cx);
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let stale_token_b_old_epoch = panel.read_with(vcx, |panel, _| {
+        let flowy_agent::SessionRouteStatus::ConfirmationRequired {
+            confirmation,
+            ..
+        } = panel.agent.session_route_status(&sid_1)
+        else {
+            panic!("expected ConfirmationRequired on route B before B->C->B");
+        };
+        confirmation
+    });
+    let stale_btn_b_old_epoch = find_confirm_center(vcx);
+    panel.update(vcx, |panel, _| {
+        panel.agent.set_service_route(Some(route_c));
+        panel.agent.set_service_route(Some(route_b.clone()));
+    });
+    vcx.simulate_click(stale_btn_b_old_epoch, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    panel.update(vcx, |panel, cx| {
+        assert_eq!(
+            panel.confirm_session_route(&stale_token_b_old_epoch, cx),
+            Err("notice.route_confirmation_required"),
+            "direct stale-epoch B token click after B -> C -> B must fail closed"
+        );
+        assert!(
+            matches!(
+                panel.agent.session_route_status(&sid_1),
+                flowy_agent::SessionRouteStatus::ConfirmationRequired {
+                    ref confirmation,
+                    ..
+                } if confirmation.current_route_key == key_b
+                    && confirmation.service_epoch
+                        > stale_token_b_old_epoch.service_epoch
+            ),
+            "stale epoch click after B -> C -> B must NOT confirm route B in newer epoch"
+        );
+        assert_eq!(panel.notice, Some("notice.route_confirmation_required"));
+        assert!(panel.route_confirmation_banner(&sid_1, cx).is_some());
+        assert_eq!(super::visible_prompt(panel, cx), "draft across B->C->B");
+        assert!(!panel.submission_pending);
+    });
+
+    // 4. Valid normal confirm: repaint banner so it captures the fresh epoch
+    //    snapshot, click Confirm -> unlocks session, preserves draft, and MUST
+    //    NOT auto-send until the user explicitly sends.
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let fresh_btn = find_confirm_center(vcx);
+    vcx.simulate_click(fresh_btn, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    panel.read_with(vcx, |panel, cx| {
+        assert_eq!(
+            panel.agent.session_route_status(&sid_1),
+            flowy_agent::SessionRouteStatus::Confirmed {
+                route_key: key_b.clone(),
+            }
+        );
+        assert_eq!(panel.notice, None);
+        assert_eq!(super::visible_prompt(panel, cx), "draft across B->C->B");
+        assert!(
+            !panel.submission_pending,
+            "confirming route must NOT auto-send the draft"
+        );
+        assert!(
+            !panel
+                .agent
+                .session_lines(&sid_1)
+                .iter()
+                .any(|row| matches!(row, flowy_agent::ChatLine::User { .. })),
+            "confirming route must wait for explicit user send"
+        );
+    });
+
+    // Explicit user send now succeeds.
+    panel.update(vcx, |panel, cx| {
+        panel.send_prompt(cx);
+    });
+    vcx.run_until_parked();
+    panel.read_with(vcx, |panel, cx| {
+        assert!(!panel.submission_pending);
+        assert_eq!(super::visible_prompt(panel, cx), "");
+        assert_eq!(
+            panel
+                .agent
+                .session_lines(&sid_1)
+                .iter()
+                .filter(|row| matches!(row, flowy_agent::ChatLine::User { .. }))
+                .count(),
+            1
+        );
+    });
+
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }

@@ -112,9 +112,10 @@ pub use projection::{
     QuestionTurnPhase, QuestionTurnStatus, TurnStatus, VerificationIssue,
 };
 pub use route_identity::{
-    CredentialRefVersion, ROUTE_KEY_VERSION_PREFIX, RouteKeyError,
-    ServiceRouteDescriptor, SessionRouteStatus, canonicalize_route_endpoint,
-    is_valid_canonical_route_key, route_keys_match,
+    CredentialRefVersion, ROUTE_KEY_VERSION_PREFIX, RouteConfirmationToken,
+    RouteKeyError, ServiceRouteDescriptor, SessionRouteStatus,
+    canonicalize_route_endpoint, is_valid_canonical_route_key,
+    route_keys_match,
 };
 pub use session_attachments::is_under_managed_attachment_dir;
 pub use title::{

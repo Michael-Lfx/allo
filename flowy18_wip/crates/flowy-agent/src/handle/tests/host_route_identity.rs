@@ -20,7 +20,8 @@ use crate::handle::observer::{
 };
 use crate::handle::router::DispatchWorkRequest;
 use crate::route_identity::{
-    CredentialRefVersion, ServiceRouteDescriptor, SessionRouteStatus,
+    CredentialRefVersion, RouteConfirmationToken, ServiceRouteDescriptor,
+    SessionRouteStatus,
 };
 
 struct CountingLlmServer {
@@ -376,11 +377,16 @@ fn dm08_route_mismatch_and_unverified_subject_block_all_outbound_requests_until_
         handle
             .apply_config_with_route(live_config(ep, key), Some(next_route))
             .expect("apply variant config");
+        let expected_epoch = handle.service_epoch();
         assert_eq!(
             handle.session_route_status(&sid),
             SessionRouteStatus::ConfirmationRequired {
                 saved_route_key: Some(key_a.clone()),
-                current_route_key: next_key,
+                confirmation: RouteConfirmationToken {
+                    session_id: sid.clone(),
+                    current_route_key: next_key,
+                    service_epoch: expected_epoch,
+                },
             },
             "{label} must require confirmation"
         );
@@ -594,8 +600,13 @@ fn dm08_route_mismatch_and_unverified_subject_block_all_outbound_requests_until_
         handle.submit_router_message(&legacy_id, 13, "none==none attack"),
         Err("notice.route_identity_unverified")
     );
+    let stale_legacy_token = RouteConfirmationToken {
+        session_id: legacy_id,
+        current_route_key: key_a,
+        service_epoch: handle.service_epoch(),
+    };
     assert_eq!(
-        handle.confirm_session_route(&legacy_id),
+        handle.confirm_session_route(&stale_legacy_token),
         Err("notice.route_identity_unverified"),
         "confirming an unverified destination must fail closed"
     );
@@ -617,7 +628,17 @@ fn dm08_route_mismatch_and_unverified_subject_block_all_outbound_requests_until_
             Some(route_b),
         )
         .expect("apply route B");
-    assert_eq!(handle.confirm_session_route(&sid), Ok(key_b.clone()));
+    let SessionRouteStatus::ConfirmationRequired {
+        confirmation: confirm_b_token,
+        ..
+    } = handle.session_route_status(&sid)
+    else {
+        panic!("expected ConfirmationRequired on route B");
+    };
+    assert_eq!(
+        handle.confirm_session_route(&confirm_b_token),
+        Ok(key_b.clone())
+    );
     assert_eq!(
         server.request_count(),
         0,
@@ -890,7 +911,16 @@ fn l2_service_switch_clears_durable_followups_and_staged_cards_and_gates_retry_d
 
     // 3. Re-stage under B after explicit confirm, then verify `prepare_for_service_switch`
     //    clears durable queues AND unbound `RetryDeadReceipt` blocks when unverified.
-    handle.confirm_session_route(&sid).expect("confirm B");
+    let SessionRouteStatus::ConfirmationRequired {
+        confirmation: confirm_b_token,
+        ..
+    } = handle.session_route_status(&sid)
+    else {
+        panic!("expected ConfirmationRequired before confirming B");
+    };
+    handle
+        .confirm_session_route(&confirm_b_token)
+        .expect("confirm B");
     engine
         .enqueue_router_followup(
             &sid,
@@ -1205,7 +1235,16 @@ fn l2_failed_start_preserves_last_route_key_and_bounded_queue_releases_without_b
     );
     assert!(queue.cancel(&gated_rcpt.id, 21).expect("cancel gated"));
 
-    handle.confirm_session_route(&sid).expect("confirm B");
+    let SessionRouteStatus::ConfirmationRequired {
+        confirmation: confirm_b_token,
+        ..
+    } = handle.session_route_status(&sid)
+    else {
+        panic!("expected ConfirmationRequired on B");
+    };
+    handle
+        .confirm_session_route(&confirm_b_token)
+        .expect("confirm B");
     let engine = lock(&handle.inner.engine).clone().expect("engine");
     // Holding the unpolled `BoxFuture` from `engine.start_with_config` keeps
     // the `RunFence` ticket active, forcing a subsequent submit to fail with
@@ -1307,6 +1346,375 @@ fn l2_automation_deliver_drops_confirm_and_delivery_after_epoch_switch() {
         handle.session_lines(&sid).len(),
         lines_before,
         "dropped stale-epoch delivery must not append to conversation lines"
+    );
+
+    drop(handle);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn codex_r2_failed_apply_config_with_route_preserves_old_config_and_route_and_retry_drains_once()
+ {
+    let root = route_test_dir("codex-r2-atomic-config-route");
+    let handle = AgentHandle::with_config(root.clone(), LlmConfig::default());
+    handle.set_autonomous_drain(true);
+    let server = CountingLlmServer::start(&handle.runtime_handle(), "Ack");
+    let ep_v1 = server.base_url("/v1");
+    let ep_v2 = server.base_url("/v2");
+
+    let route_a = cloud_route(
+        "https://issuer-a.example.com",
+        &ep_v1,
+        Some("uid:101"),
+        "flowy_cloud_jwt",
+        None,
+    );
+    let route_b = cloud_route(
+        "https://issuer-a.example.com",
+        &ep_v2,
+        Some("uid:202"),
+        "flowy_cloud_jwt",
+        None,
+    );
+    let key_a = route_a.canonical_route_key().expect("key A");
+    let key_b = route_b.canonical_route_key().expect("key B");
+
+    handle
+        .apply_config_with_route(
+            live_config(ep_v1.clone(), "jwt-a"),
+            Some(route_a.clone()),
+        )
+        .expect("initial apply route A");
+    let sid = handle.create_router_session().expect("create router");
+    {
+        let mut live = lock(&handle.inner.state.live);
+        if let Some(sess) = live.get_mut(&sid) {
+            sess.titled = true;
+            sess.auto_title_pending = false;
+        }
+    }
+    handle
+        .submit_router_message(&sid, 201, "Establish route A")
+        .expect("submit on A");
+    wait_until_session_idle(&handle, &sid);
+    assert_eq!(
+        handle.session_route_status(&sid),
+        SessionRouteStatus::Matched {
+            route_key: key_a.clone(),
+        }
+    );
+
+    // Plant an approval grant and record baseline epoch/requests.
+    handle.inner.state.approvals.grant_tool_call(
+        &sid,
+        ApprovedToolGrant::host("bash".into(), "grant-a".into()),
+    );
+    server.requests.store(0, Ordering::SeqCst);
+    let epoch_before = handle.service_epoch();
+
+    // 1. Storage load failure (`load_failed == true`) MUST fail BEFORE publishing
+    //    route B, leaving old config A, old route A, service_epoch, and grants intact.
+    *lock(&handle.inner.state.load_failed) = true;
+    let err = handle.apply_config_with_route(
+        live_config(ep_v2.clone(), "jwt-b"),
+        Some(route_b.clone()),
+    );
+    assert_eq!(err, Err("notice.session_storage_failed"));
+    assert_eq!(handle.current_config().base_url, ep_v1);
+    assert_eq!(handle.current_config().api_key.as_deref(), Some("jwt-a"));
+    assert_eq!(
+        handle.session_route_status(&sid),
+        SessionRouteStatus::Matched {
+            route_key: key_a.clone(),
+        },
+        "failed apply_config_with_route must NOT leave new route B with old config A"
+    );
+    assert_eq!(
+        handle.service_epoch(),
+        epoch_before,
+        "failed apply_config_with_route must NOT advance service_epoch"
+    );
+    assert!(
+        handle.inner.state.approvals.has_grants(&sid),
+        "failed apply_config_with_route must NOT wipe active route state"
+    );
+    assert_eq!(server.request_count(), 0);
+    *lock(&handle.inner.state.load_failed) = false;
+
+    // 2. Missing engine (`engine == None`) MUST also fail BEFORE publish and
+    //    MUST NOT schedule background drain; subsequent retry after engine
+    //    restoration drains the queued receipt EXACTLY ONCE.
+    let saved_engine = lock(&handle.inner.engine).take();
+    assert!(saved_engine.is_some());
+    let queue = AcceptanceQueue::new(root.clone());
+    let queued = queue
+        .accept(Some(&sid), "Queued work on route A", now_ms())
+        .expect("accept queued prompt");
+
+    assert_eq!(
+        handle.apply_config_with_route(
+            live_config(ep_v2.clone(), "jwt-b"),
+            Some(route_b.clone()),
+        ),
+        Err("notice.agent_failed")
+    );
+    assert_eq!(handle.current_config().base_url, ep_v1);
+    assert_eq!(handle.current_config().api_key.as_deref(), Some("jwt-a"));
+    assert_eq!(
+        handle.session_route_status(&sid),
+        SessionRouteStatus::Matched {
+            route_key: key_a.clone(),
+        }
+    );
+    assert_eq!(handle.service_epoch(), epoch_before);
+    assert_eq!(server.request_count(), 0);
+
+    // Retry on route A while still missing engine also fails without scheduling.
+    assert_eq!(
+        handle.apply_config_with_route(
+            live_config(ep_v1.clone(), "jwt-a"),
+            Some(route_a.clone()),
+        ),
+        Err("notice.agent_failed")
+    );
+    let receipt_before_retry = queue.get(&queued.id).unwrap().unwrap();
+    assert!(receipt_before_retry.taken_at_ms.is_none());
+    assert_eq!(receipt_before_retry.attempts, 0);
+    assert_eq!(server.request_count(), 0);
+
+    // Restore engine and retry route A -> succeeds and drains queued work ONCE.
+    *lock(&handle.inner.engine) = saved_engine;
+    handle
+        .apply_config_with_route(live_config(ep_v1, "jwt-a"), Some(route_a))
+        .expect("retry apply route A succeeds");
+    let deadline =
+        Instant::now() + flowy_core::test_wait_timeout(Duration::from_secs(10));
+    while Instant::now() < deadline {
+        if queue
+            .get(&queued.id)
+            .ok()
+            .flatten()
+            .is_some_and(|r| r.completed_at_ms.is_some())
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    wait_until_session_idle(&handle, &sid);
+    // Allow brief settle window to verify no duplicate background execution fires.
+    std::thread::sleep(Duration::from_millis(120));
+    assert!(
+        queue
+            .get(&queued.id)
+            .unwrap()
+            .unwrap()
+            .completed_at_ms
+            .is_some(),
+        "retry must drain queued receipt to completion"
+    );
+    assert_eq!(
+        server.request_count(),
+        1,
+        "failed install + successful retry must execute queued background work exactly once"
+    );
+
+    // Subsequent switch to route B atomically publishes BOTH config B and route B.
+    handle
+        .apply_config_with_route(
+            live_config(ep_v2.clone(), "jwt-b"),
+            Some(route_b),
+        )
+        .expect("switch to route B succeeds");
+    assert_eq!(handle.current_config().base_url, ep_v2);
+    assert_eq!(handle.current_config().api_key.as_deref(), Some("jwt-b"));
+    let epoch_after_b = handle.service_epoch();
+    assert!(epoch_after_b > epoch_before);
+    assert_eq!(
+        handle.session_route_status(&sid),
+        SessionRouteStatus::ConfirmationRequired {
+            saved_route_key: Some(key_a),
+            confirmation: RouteConfirmationToken {
+                session_id: sid,
+                current_route_key: key_b,
+                service_epoch: epoch_after_b,
+            },
+        }
+    );
+
+    drop(handle);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn codex_r1_confirm_session_route_enforces_exact_snapshot_and_rejects_stale_transitions()
+ {
+    let root = route_test_dir("codex-r1-snapshot-confirm");
+    let handle = AgentHandle::with_config(root.clone(), LlmConfig::default());
+    let server = CountingLlmServer::start(&handle.runtime_handle(), "Ack");
+    let endpoint = server.base_url("/v1");
+
+    let route_a = cloud_route(
+        "https://issuer-a.example.com",
+        &endpoint,
+        Some("uid:101"),
+        "flowy_cloud_jwt",
+        None,
+    );
+    let route_b = cloud_route(
+        "https://issuer-a.example.com",
+        &endpoint,
+        Some("uid:202"),
+        "flowy_cloud_jwt",
+        None,
+    );
+    let route_c = cloud_route(
+        "https://issuer-a.example.com",
+        &endpoint,
+        Some("uid:303"),
+        "flowy_cloud_jwt",
+        None,
+    );
+    let key_b = route_b.canonical_route_key().expect("key B");
+    let key_c = route_c.canonical_route_key().expect("key C");
+
+    handle
+        .apply_config_with_route(
+            live_config(endpoint.clone(), "jwt-a"),
+            Some(route_a.clone()),
+        )
+        .expect("apply A");
+    let sid = handle.create_router_session().expect("create router");
+    handle
+        .submit_router_message(&sid, 301, "Establish route A")
+        .expect("submit A");
+    wait_until_session_idle(&handle, &sid);
+    server.requests.store(0, Ordering::SeqCst);
+
+    // Switch A -> B and capture snapshot token for B in epoch E.
+    handle
+        .apply_config_with_route(
+            live_config(endpoint.clone(), "jwt-b"),
+            Some(route_b.clone()),
+        )
+        .expect("apply B");
+    let SessionRouteStatus::ConfirmationRequired {
+        confirmation: token_b_old,
+        ..
+    } = handle.session_route_status(&sid)
+    else {
+        panic!("expected ConfirmationRequired on route B");
+    };
+    assert_eq!(token_b_old.session_id, sid);
+    assert_eq!(token_b_old.current_route_key, key_b);
+    let epoch_b_old = token_b_old.service_epoch;
+
+    // 1. B -> C: stale token for B MUST be rejected and NOT confirm C.
+    handle
+        .apply_config_with_route(
+            live_config(endpoint.clone(), "jwt-c"),
+            Some(route_c),
+        )
+        .expect("apply C");
+    assert_eq!(
+        handle.confirm_session_route(&token_b_old),
+        Err("notice.route_confirmation_required")
+    );
+    assert!(matches!(
+        handle.session_route_status(&sid),
+        SessionRouteStatus::ConfirmationRequired {
+            confirmation: RouteConfirmationToken {
+                ref current_route_key,
+                ..
+            },
+            ..
+        } if current_route_key == &key_c
+    ));
+    assert_eq!(
+        handle.submit_router_message(&sid, 302, "blocked on C"),
+        Err("notice.route_confirmation_required")
+    );
+
+    // 2. B -> C -> B: same route key B in a newer epoch MUST reject stale epoch token.
+    handle
+        .apply_config_with_route(
+            live_config(endpoint.clone(), "jwt-b-2"),
+            Some(route_b.clone()),
+        )
+        .expect("apply B again");
+    let SessionRouteStatus::ConfirmationRequired {
+        confirmation: token_b_new,
+        ..
+    } = handle.session_route_status(&sid)
+    else {
+        panic!("expected ConfirmationRequired on B in new epoch");
+    };
+    assert_eq!(token_b_new.current_route_key, key_b);
+    assert!(
+        token_b_new.service_epoch > epoch_b_old,
+        "B -> C -> B must strictly advance service_epoch"
+    );
+    assert_eq!(
+        handle.confirm_session_route(&token_b_old),
+        Err("notice.route_confirmation_required")
+    );
+    assert!(matches!(
+        handle.session_route_status(&sid),
+        SessionRouteStatus::ConfirmationRequired { .. }
+    ));
+
+    // 3. B -> A (Matched, no longer needs confirmation): stale token rejected
+    //    without writing any confirmation entry.
+    handle
+        .apply_config_with_route(
+            live_config(endpoint.clone(), "jwt-a-2"),
+            Some(route_a),
+        )
+        .expect("return to A");
+    assert!(matches!(
+        handle.session_route_status(&sid),
+        SessionRouteStatus::Matched { .. }
+    ));
+    assert_eq!(
+        handle.confirm_session_route(&token_b_new),
+        Err("notice.route_confirmation_required")
+    );
+    assert!(
+        lock(&handle.inner.state.confirmed_session_routes).is_empty(),
+        "stale confirm on Matched session must NOT insert confirmation"
+    );
+
+    // 4. Nonexistent session token rejected cleanly.
+    handle
+        .apply_config_with_route(
+            live_config(endpoint, "jwt-b-3"),
+            Some(route_b),
+        )
+        .expect("switch to B third time");
+    let SessionRouteStatus::ConfirmationRequired {
+        confirmation: token_b_final,
+        ..
+    } = handle.session_route_status(&sid)
+    else {
+        panic!("expected ConfirmationRequired on B third time");
+    };
+    let bogus_session_token = RouteConfirmationToken {
+        session_id: "nonexistent-session".into(),
+        ..token_b_final.clone()
+    };
+    assert_eq!(
+        handle.confirm_session_route(&bogus_session_token),
+        Err("notice.agent_failed")
+    );
+
+    // 5. Valid fresh snapshot succeeds without auto-sending, and re-confirming
+    //    an already-Confirmed session is rejected (still-needs-confirmation check).
+    assert_eq!(handle.confirm_session_route(&token_b_final), Ok(key_b));
+    assert_eq!(server.request_count(), 0);
+    assert_eq!(
+        handle.confirm_session_route(&token_b_final),
+        Err("notice.route_confirmation_required")
     );
 
     drop(handle);

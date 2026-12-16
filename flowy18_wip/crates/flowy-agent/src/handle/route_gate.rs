@@ -1,17 +1,22 @@
 //! Host service route identity gate, monotonic runtime service epoch, and
 //! service-switch cancellation / state invalidation for [`AgentHandle`].
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use flowy_agent_core::{Engine, ReceiptState, types::CancelToken};
+use flowy_agent_core::{
+    Engine, EngineConfig, ReceiptState, types::CancelToken,
+};
 
 use crate::config::LlmConfig;
 use crate::route_identity::{
-    ServiceRouteDescriptor, SessionRouteStatus, route_keys_match,
+    RouteConfirmationToken, ServiceRouteDescriptor, SessionRouteStatus,
+    route_keys_match,
 };
 
+use super::guards::ensure_tool_cwd;
 use super::observer::persist_index;
-use super::{AgentHandle, AgentRuntime, TaskTarget, lock};
+use super::{AgentHandle, AgentRuntime, TaskTarget, engine_config, lock};
 
 /// Active host service destination state stored on [`super::HostState`].
 #[derive(Clone, Debug, Default)]
@@ -21,7 +26,22 @@ pub(super) enum ActiveServiceRoute {
     Unconfigured,
     /// Host explicitly configured (or disconnected) the active service route.
     /// `canonical_key == None` means disconnected / unverified and blocks ALL outbound calls.
-    Configured { canonical_key: Option<String> },
+    Configured {
+        canonical_key: Option<String>,
+        service_epoch: u64,
+    },
+}
+
+/// Whether a config install preserves the current host route or atomically
+/// publishes a new (or cleared) route descriptor alongside the config.
+pub(super) enum RouteConfigUpdate {
+    KeepCurrent,
+    Set(Option<ServiceRouteDescriptor>),
+}
+
+enum RouteKeyUpdate {
+    KeepCurrent,
+    Set(Option<String>),
 }
 
 /// Explicit per-session confirmation bound to one canonical destination and
@@ -62,20 +82,24 @@ impl AgentRuntime {
         &self,
         session_id: &str,
     ) -> SessionRouteStatus {
-        let current_key = match &*lock(&self.state.active_route) {
-            ActiveServiceRoute::Unconfigured => {
-                return SessionRouteStatus::Unconfigured;
-            }
-            ActiveServiceRoute::Configured { canonical_key, .. } => {
-                match canonical_key.clone() {
-                    Some(key) => key,
-                    None => return SessionRouteStatus::DestinationUnverified,
+        // Read `canonical_key` and `service_epoch` from the same
+        // `ActiveServiceRoute` snapshot so callers never observe a torn
+        // `(new_key, old_epoch)` or `(old_key, new_epoch)` pair.
+        let (current_key, current_epoch) =
+            match &*lock(&self.state.active_route) {
+                ActiveServiceRoute::Unconfigured => {
+                    return SessionRouteStatus::Unconfigured;
                 }
-            }
-        };
+                ActiveServiceRoute::Configured {
+                    canonical_key,
+                    service_epoch,
+                } => match canonical_key.clone() {
+                    Some(key) => (key, *service_epoch),
+                    None => return SessionRouteStatus::DestinationUnverified,
+                },
+            };
 
         let root_id = self.root_session_id_for(session_id);
-        let current_epoch = self.service_epoch();
         let (live_route_key, created_in_epoch, has_live_lines) = lock(
             &self.state.live,
         )
@@ -128,7 +152,11 @@ impl AgentRuntime {
         }
         SessionRouteStatus::ConfirmationRequired {
             saved_route_key,
-            current_route_key: current_key,
+            confirmation: RouteConfirmationToken {
+                session_id: session_id.to_owned(),
+                current_route_key: current_key,
+                service_epoch: current_epoch,
+            },
         }
     }
 
@@ -271,55 +299,141 @@ impl AgentHandle {
         }
     }
 
-    fn set_service_route_inner(
+    /// Publishes `next_key` into `active_route` while caller holds
+    /// `state.dispatch`.
+    ///
+    /// Returns `true` when switching away from a verified route bumped
+    /// `service_epoch` and requires `clear_session_runtime_state_locked()`
+    /// before releasing `state.dispatch` plus post-unlock cancellation.
+    fn publish_active_route_locked(
         &self,
-        route: Option<ServiceRouteDescriptor>,
+        next_key: Option<String>,
         bump_on_switch: bool,
-    ) -> Option<String> {
-        let next_key = route
-            .as_ref()
-            .and_then(|desc| desc.canonical_route_key().ok());
-        let switched_from_verified = {
-            // Serialize route transitions against `submit_message_targeted` so
-            // no in-flight submit can read the previous route/epoch and start
-            // a turn after we finish enumerating busy sessions.
-            let dispatch = lock(&self.inner.state.dispatch);
-            let (key_changed, switched_from_verified) = {
-                let mut active = lock(&self.inner.state.active_route);
-                let prev_key = match &*active {
-                    ActiveServiceRoute::Unconfigured => None,
-                    ActiveServiceRoute::Configured {
-                        canonical_key, ..
-                    } => canonical_key.clone(),
-                };
-                let switched = prev_key.is_some() && prev_key != next_key;
-                let changed = prev_key != next_key
-                    || matches!(&*active, ActiveServiceRoute::Unconfigured);
-                *active = ActiveServiceRoute::Configured {
-                    canonical_key: next_key.clone(),
-                };
-                drop(active);
-                (changed, switched)
-            };
-            if key_changed {
-                if bump_on_switch && switched_from_verified {
-                    let _ = self.inner.bump_service_epoch();
-                    self.clear_session_runtime_state_locked();
-                } else {
-                    lock(&self.inner.state.confirmed_session_routes).clear();
-                    let mut live = lock(&self.inner.state.live);
-                    for session in live.values_mut() {
-                        session.created_in_service_epoch = None;
-                    }
-                }
+    ) -> bool {
+        let prev_state = lock(&self.inner.state.active_route).clone();
+        let prev_key = match &prev_state {
+            ActiveServiceRoute::Unconfigured => None,
+            ActiveServiceRoute::Configured { canonical_key, .. } => {
+                canonical_key.clone()
             }
-            drop(dispatch);
-            bump_on_switch && switched_from_verified
         };
-        if switched_from_verified {
+        let switched = prev_key.is_some() && prev_key != next_key;
+        let changed = prev_key != next_key
+            || matches!(prev_state, ActiveServiceRoute::Unconfigured);
+        if changed && !(bump_on_switch && switched) {
+            // Invalidate pre-existing confirmations and new-session exemptions
+            // BEFORE publishing the new key so concurrent readers outside
+            // `dispatch` never observe a fail-open window.
+            lock(&self.inner.state.confirmed_session_routes).clear();
+            let mut live = lock(&self.inner.state.live);
+            for session in live.values_mut() {
+                session.created_in_service_epoch = None;
+            }
+        }
+        {
+            let mut active = lock(&self.inner.state.active_route);
+            let service_epoch = if changed && bump_on_switch && switched {
+                self.inner.bump_service_epoch()
+            } else {
+                self.inner.service_epoch()
+            };
+            *active = ActiveServiceRoute::Configured {
+                canonical_key: next_key,
+                service_epoch,
+            };
+        }
+        changed && bump_on_switch && switched
+    }
+
+    /// Infallibly commits an optional route transition together with `config`
+    /// (and optional `EngineConfig`) while caller holds `state.dispatch`.
+    fn commit_route_and_config_locked(
+        &self,
+        config: LlmConfig,
+        engine_update: Option<(Arc<Engine>, EngineConfig)>,
+        route_update: RouteKeyUpdate,
+    ) -> bool {
+        let switched = match route_update {
+            RouteKeyUpdate::KeepCurrent => false,
+            RouteKeyUpdate::Set(next_key) => {
+                self.publish_active_route_locked(next_key, true)
+            }
+        };
+        if let Some((engine, next_engine_cfg)) = engine_update {
+            engine.set_config(next_engine_cfg);
+        }
+        *lock(&self.inner.config) = config;
+        if switched {
+            self.clear_session_runtime_state_locked();
+        }
+        switched
+    }
+
+    /// Three-phase atomic config + optional route install:
+    /// 1. Pure preparation outside locks (no state mutation).
+    /// 2. Validation + atomic consistent publish of BOTH route and config
+    ///    inside the single `state.dispatch` boundary (any failure returns
+    ///    early leaving old config, old route, epoch, and runtime state intact).
+    /// 3. Post-publish cancellations, prewarm, and background drain/schedulers
+    ///    strictly after releasing `state.dispatch`.
+    pub(super) fn apply_config_and_route(
+        &self,
+        config: LlmConfig,
+        route_update: RouteConfigUpdate,
+    ) -> Result<(), &'static str> {
+        let runnable = config.can_run_turns();
+        let next_route_key = match route_update {
+            RouteConfigUpdate::KeepCurrent => RouteKeyUpdate::KeepCurrent,
+            RouteConfigUpdate::Set(opt) => RouteKeyUpdate::Set(
+                opt.as_ref()
+                    .and_then(|desc| desc.canonical_route_key().ok()),
+            ),
+        };
+
+        let (schedule_background, cancel_in_flight) = {
+            let _dispatch = lock(&self.inner.state.dispatch);
+
+            let initializing = lock(&self.inner.state.initializing);
+            if *lock(&self.inner.state.load_failed) {
+                return Err("notice.session_storage_failed");
+            }
+            if *initializing {
+                let switched = self.commit_route_and_config_locked(
+                    config,
+                    None,
+                    next_route_key,
+                );
+                drop(initializing);
+                (false, switched)
+            } else {
+                drop(initializing);
+                let Some(engine) = lock(&self.inner.engine).clone() else {
+                    return Err("notice.agent_failed");
+                };
+                let cwd = ensure_tool_cwd(&self.inner.state.root);
+                let next_engine_cfg =
+                    engine_config(&config, &cwd, &self.inner.state.root);
+                let switched = self.commit_route_and_config_locked(
+                    config,
+                    Some((engine, next_engine_cfg)),
+                    next_route_key,
+                );
+                (runnable, switched)
+            }
+        };
+
+        if cancel_in_flight {
             self.cancel_active_sessions_and_receipts();
         }
-        next_key
+        self.prewarm_connection();
+        if schedule_background {
+            if self.inner.state.autonomous_drain.load(Ordering::Acquire) {
+                self.inner.kick_autonomous_drain();
+            }
+            self.inner.schedule_pending_card_resolutions();
+            self.inner.schedule_pending_router_followups();
+        }
+        Ok(())
     }
 
     /// Installs or clears the active host [`ServiceRouteDescriptor`], returning
@@ -333,19 +447,34 @@ impl AgentHandle {
         &self,
         route: Option<ServiceRouteDescriptor>,
     ) -> Option<String> {
-        self.set_service_route_inner(route, true)
+        let next_key = route
+            .as_ref()
+            .and_then(|desc| desc.canonical_route_key().ok());
+        let cancel_in_flight = {
+            let _dispatch = lock(&self.inner.state.dispatch);
+            let switched =
+                self.publish_active_route_locked(next_key.clone(), true);
+            if switched {
+                self.clear_session_runtime_state_locked();
+            }
+            switched
+        };
+        if cancel_in_flight {
+            self.cancel_active_sessions_and_receipts();
+        }
+        next_key
     }
 
-    /// Atomically updates the host service route identity BEFORE applying
-    /// `config`, so any post-config drain/resume schedulers evaluate against
-    /// the new route and never auto-dispatch unconfirmed sessions.
+    /// Atomically validates and publishes both `config` and `route` inside one
+    /// `state.dispatch` boundary before triggering any post-publish drain or
+    /// resume schedulers. Any validation failure preserves the previous config
+    /// and route intact.
     pub fn apply_config_with_route(
         &self,
         config: LlmConfig,
         route: Option<ServiceRouteDescriptor>,
     ) -> Result<(), &'static str> {
-        let _ = self.set_service_route(route);
-        self.apply_config(config)
+        self.apply_config_and_route(config, RouteConfigUpdate::Set(route))
     }
 
     /// Advances the runtime service epoch, invalidates the active route and
@@ -357,15 +486,27 @@ impl AgentHandle {
     /// Local session history on disk is preserved intact.
     pub fn prepare_for_service_switch(&self, disconnected: LlmConfig) -> u64 {
         let next_epoch = {
-            let dispatch = lock(&self.inner.state.dispatch);
-            let epoch = self.inner.bump_service_epoch();
-            *lock(&self.inner.state.active_route) =
-                ActiveServiceRoute::Configured {
+            let _dispatch = lock(&self.inner.state.dispatch);
+            let epoch = {
+                let mut active = lock(&self.inner.state.active_route);
+                let epoch = self.inner.bump_service_epoch();
+                *active = ActiveServiceRoute::Configured {
                     canonical_key: None,
+                    service_epoch: epoch,
                 };
+                epoch
+            };
+            let engine = lock(&self.inner.engine).clone();
+            if let Some(engine) = engine {
+                let cwd = ensure_tool_cwd(&self.inner.state.root);
+                engine.set_config(engine_config(
+                    &disconnected,
+                    &cwd,
+                    &self.inner.state.root,
+                ));
+            }
+            *lock(&self.inner.config) = disconnected;
             self.clear_session_runtime_state_locked();
-            let _ = self.apply_config(disconnected);
-            drop(dispatch);
             epoch
         };
         self.cancel_active_sessions_and_receipts();
@@ -391,34 +532,70 @@ impl AgentHandle {
         self.inner.session_last_route_key(session_id)
     }
 
-    /// Explicitly confirms continuing `session_id` on the currently active
-    /// verified destination for the current service epoch.
+    /// Explicitly confirms continuing the session bound to `token` under the
+    /// exact `(session_id, current_route_key, service_epoch)` snapshot shown to
+    /// the user, re-verified under the same `state.dispatch` boundary used for
+    /// route switching.
+    ///
+    /// Rejects stale or mismatched snapshots (session switch, `B -> C`,
+    /// `B -> C -> B`, destination unverified, or session no longer requiring
+    /// confirmation) without recording confirmation.
     ///
     /// Confirmation NEVER auto-revives prior automations, queued receipts,
     /// cleared approvals, or pending follow-ups.
     pub fn confirm_session_route(
         &self,
-        session_id: &str,
+        token: &RouteConfirmationToken,
     ) -> Result<String, &'static str> {
-        let current_key = match &*lock(&self.inner.state.active_route) {
-            ActiveServiceRoute::Unconfigured => {
-                return Err("notice.route_identity_unverified");
+        let _dispatch = lock(&self.inner.state.dispatch);
+        let session_exists = lock(&self.inner.state.live)
+            .contains_key(&token.session_id)
+            || lock(&self.inner.engine)
+                .clone()
+                .is_some_and(|eng| eng.session(&token.session_id).is_some());
+        if !session_exists {
+            return Err("notice.agent_failed");
+        }
+        match self.inner.session_route_status(&token.session_id) {
+            SessionRouteStatus::ConfirmationRequired {
+                confirmation: live,
+                ..
+            } => {
+                if live.session_id != token.session_id
+                    || live.service_epoch != token.service_epoch
+                    || !route_keys_match(
+                        Some(&live.current_route_key),
+                        Some(&token.current_route_key),
+                    )
+                {
+                    return Err("notice.route_confirmation_required");
+                }
+                let root_id = self.inner.root_session_id_for(&token.session_id);
+                lock(&self.inner.state.confirmed_session_routes).insert(
+                    root_id,
+                    ConfirmedSessionRoute {
+                        route_key: live.current_route_key.clone(),
+                        service_epoch: live.service_epoch,
+                    },
+                );
+                Ok(live.current_route_key)
             }
-            ActiveServiceRoute::Configured { canonical_key, .. } => {
-                canonical_key
-                    .clone()
-                    .ok_or("notice.route_identity_unverified")?
+            SessionRouteStatus::Unconfigured
+            | SessionRouteStatus::DestinationUnverified => {
+                Err("notice.route_identity_unverified")
             }
-        };
-        let root_id = self.inner.root_session_id_for(session_id);
-        let service_epoch = self.inner.service_epoch();
-        lock(&self.inner.state.confirmed_session_routes).insert(
-            root_id,
-            ConfirmedSessionRoute {
-                route_key: current_key.clone(),
-                service_epoch,
-            },
-        );
-        Ok(current_key)
+            SessionRouteStatus::Matched { .. }
+            | SessionRouteStatus::NewSession { .. }
+            | SessionRouteStatus::Confirmed { .. } => {
+                Err("notice.route_confirmation_required")
+            }
+        }
+    }
+
+    /// Simulates a persistent storage load failure in cross-crate integration
+    /// tests so host/UI config-install failure handling can be verified cleanly.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_load_failed_for_test(&self, failed: bool) {
+        *lock(&self.inner.state.load_failed) = failed;
     }
 }

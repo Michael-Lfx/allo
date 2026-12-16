@@ -406,7 +406,16 @@ fn l2_cold_boot_flowy_app_starts_destination_unverified_and_local_engine_key_rot
             Some("local-secret-v1")
         );
         // Confirm `sid` under v1 so `sid` is allowed on v1.
-        let _ = agent.confirm_session_route(&sid).expect("confirm v1");
+        let flowy_agent::SessionRouteStatus::ConfirmationRequired {
+            confirmation: confirm_v1,
+            ..
+        } = agent.session_route_status(&sid)
+        else {
+            panic!("expected ConfirmationRequired under local engine v1");
+        };
+        let _ = agent
+            .confirm_session_route(&confirm_v1)
+            .expect("confirm v1");
         assert!(matches!(
             agent.session_route_status(&sid),
             flowy_agent::SessionRouteStatus::Confirmed { .. }
@@ -429,6 +438,137 @@ fn l2_cold_boot_flowy_app_starts_destination_unverified_and_local_engine_key_rot
             ),
             "same-endpoint local-engine api_key rotation must trigger DM-08 ConfirmationRequired"
         );
+    });
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn codex_r2_select_tier_install_failure_preserves_route_config_and_ui_consistency_until_retry(
+    cx: &TestAppContext,
+) {
+    let root = test_root("codex-r2-tier-apply-atomic");
+    let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+
+    app.update(&mut vcx, |app, cx| {
+        // Inject session after construction so startup never launches an
+        // async catalog fetch that keeps `catalog_loading == true`.
+        app.auth.update(cx, |auth, _| {
+            auth.set_session_for_test(Some(crate::session::Session {
+                access_token: "jwt-account-a".into(),
+                email: "a@example.com".into(),
+                display_name: "Alice".into(),
+                user_id: Some(101),
+            }));
+        });
+        app.cloud_sync.update(cx, |rt, _| rt.set_effective_tier(1));
+        app.studio.update(cx, |panel, _| {
+            panel.catalog.replace(vec![
+                flowy_agent::CatalogModel {
+                    id: "AIPC-qwen3.8-flash".into(),
+                    name: "Lite".into(),
+                    endpoint: "https://server.flowyaipc.com/claw/v1-lite"
+                        .into(),
+                    ..flowy_agent::CatalogModel::default()
+                },
+                flowy_agent::CatalogModel {
+                    id: "AIPC-deepseek-v4.1-flash".into(),
+                    name: "Standard".into(),
+                    endpoint: "https://server.flowyaipc.com/claw/v1-std".into(),
+                    ..flowy_agent::CatalogModel::default()
+                },
+            ]);
+        });
+
+        // 1. Apply Lite tier cleanly -> establish baseline config + route.
+        app.select_tier(flowy_agent::Model::Lite, cx);
+        let agent = app.studio.read(cx).agent.clone();
+        assert_eq!(agent.current_config().model, "AIPC-qwen3.8-flash");
+        assert_eq!(
+            agent.current_config().base_url,
+            "https://server.flowyaipc.com/claw/v1-lite"
+        );
+        assert_eq!(app.prefs.model, flowy_agent::Model::Lite);
+        assert!(app.studio.read(cx).cloud_ready);
+        assert_eq!(app.studio.read(cx).model, flowy_agent::Model::Lite);
+
+        let sid = agent.create_router_session().expect("create router");
+        let lite_status = agent.session_route_status(&sid);
+        let flowy_agent::SessionRouteStatus::NewSession {
+            route_key: lite_route_key,
+        } = lite_status.clone()
+        else {
+            panic!("expected NewSession on Lite route, got {lite_status:?}");
+        };
+        let epoch_before_fail = agent.service_epoch();
+
+        // 2. Simulate config-install failure during switch Lite -> Standard
+        //    (distinct endpoint -> distinct canonical route key).
+        agent.set_load_failed_for_test(true);
+        app.select_tier(flowy_agent::Model::Standard, cx);
+
+        // Agent config, route status, and service_epoch MUST remain strictly
+        // consistent on Lite (NEVER new Standard route + old Lite config!).
+        assert_eq!(agent.current_config().model, "AIPC-qwen3.8-flash");
+        assert_eq!(
+            agent.current_config().base_url,
+            "https://server.flowyaipc.com/claw/v1-lite"
+        );
+        assert_eq!(
+            agent.session_route_status(&sid),
+            flowy_agent::SessionRouteStatus::NewSession {
+                route_key: lite_route_key.clone(),
+            },
+            "failed tier apply must keep old route matching old config"
+        );
+        assert_eq!(agent.service_epoch(), epoch_before_fail);
+        assert_eq!(app.prefs.model, flowy_agent::Model::Lite);
+        let panel = app.studio.read(cx);
+        assert_eq!(panel.model, flowy_agent::Model::Lite);
+        assert!(!panel.cloud_ready);
+        assert_eq!(panel.notice, Some("notice.session_storage_failed"));
+        assert!(
+            panel
+                .tiers
+                .iter()
+                .any(|t| t.tier == flowy_agent::Model::Lite && t.selected),
+            "tier chips must keep previous Lite selection on failure"
+        );
+        assert!(
+            panel
+                .tiers
+                .iter()
+                .all(|t| t.tier != flowy_agent::Model::Standard || !t.selected),
+            "failed Standard tier must NOT appear selected"
+        );
+
+        // 3. Clear failure and retry Standard -> BOTH config + route switch
+        //    atomically and UI recovers cleanly.
+        agent.set_load_failed_for_test(false);
+        app.select_tier(flowy_agent::Model::Standard, cx);
+        assert_eq!(agent.current_config().model, "AIPC-deepseek-v4.1-flash");
+        assert_eq!(
+            agent.current_config().base_url,
+            "https://server.flowyaipc.com/claw/v1-std"
+        );
+        assert!(agent.service_epoch() > epoch_before_fail);
+        let std_status = agent.session_route_status(&sid);
+        assert!(
+            matches!(
+                std_status,
+                flowy_agent::SessionRouteStatus::ConfirmationRequired {
+                    ref confirmation,
+                    ..
+                } if confirmation.current_route_key != lite_route_key
+            ),
+            "successful retry must publish new Standard route alongside Standard config: {std_status:?}"
+        );
+        assert_eq!(app.prefs.model, flowy_agent::Model::Standard);
+        let panel = app.studio.read(cx);
+        assert_eq!(panel.model, flowy_agent::Model::Standard);
+        assert!(panel.cloud_ready);
+        assert_eq!(panel.notice, None);
     });
 
     drop(app);

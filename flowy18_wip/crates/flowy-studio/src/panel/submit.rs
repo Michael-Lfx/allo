@@ -757,21 +757,67 @@ impl StudioPanel {
         self.composer.read(cx).is_completion_open()
     }
 
-    /// Explicitly confirms continuing the active conversation under the
-    /// currently verified service route (DM-08).
-    pub fn confirm_active_session_route(
+    /// Explicitly confirms continuing the conversation bound to `token` under
+    /// the exact `(session_id, current_route_key, service_epoch)` snapshot
+    /// displayed to the user (DM-08).
+    ///
+    /// Stale or mismatched clicks (after a session switch, `B -> C`, or
+    /// `B -> C -> B`) are rejected without writing confirmation, refresh the
+    /// inline route banner, preserve the composer draft, and never auto-send.
+    pub(super) fn confirm_session_route(
         &mut self,
+        token: &flowy_agent::RouteConfirmationToken,
         cx: &mut Context<'_, Self>,
     ) -> Result<String, &'static str> {
-        let Some(session_id) = self.agent.active_session_id() else {
-            return Err("notice.agent_failed");
-        };
-        let route_key = self.agent.confirm_session_route(&session_id)?;
-        if self.notice == Some("notice.route_confirmation_required") {
-            self.emit_notice(None, cx);
+        let active_session = self.agent.active_session_id();
+        if active_session.as_deref() != Some(token.session_id.as_str()) {
+            let refreshed_notice = active_session.as_deref().and_then(|sid| {
+                self.agent.session_route_status(sid).rejection_notice()
+            });
+            if refreshed_notice.is_some()
+                || self.notice == Some("notice.route_confirmation_required")
+                || self.notice == Some("notice.route_identity_unverified")
+            {
+                self.emit_notice(refreshed_notice, cx);
+            }
+            cx.notify();
+            return Err(refreshed_notice
+                .unwrap_or("notice.route_confirmation_required"));
         }
-        cx.notify();
-        Ok(route_key)
+        match self.agent.confirm_session_route(token) {
+            Ok(route_key) => {
+                if matches!(
+                    self.notice,
+                    Some(
+                        "notice.route_confirmation_required"
+                            | "notice.route_identity_unverified"
+                    )
+                ) {
+                    self.emit_notice(None, cx);
+                }
+                cx.notify();
+                Ok(route_key)
+            }
+            Err(err) => {
+                let refreshed_notice = self
+                    .agent
+                    .session_route_status(&token.session_id)
+                    .rejection_notice();
+                if refreshed_notice.is_some()
+                    || matches!(
+                        self.notice,
+                        Some(
+                            "notice.route_confirmation_required"
+                                | "notice.route_identity_unverified"
+                        )
+                    )
+                {
+                    self.emit_notice(refreshed_notice, cx);
+                }
+                cx.notify();
+                Err(err)
+            }
+        }
     }
 
     /// Inline route status banner shown above the composer when an opened
@@ -787,25 +833,38 @@ impl StudioPanel {
 
         let notice = match self.agent.session_route_status(session_id) {
             flowy_agent::SessionRouteStatus::ConfirmationRequired {
+                confirmation,
                 ..
             } => {
+                // Bind element identities to the exact `(session_id,
+                // current_route_key, service_epoch)` snapshot so an in-flight
+                // MouseDown->repaint->MouseUp gesture can NEVER carry press
+                // state onto a replacement session/route/epoch button.
+                let snapshot_id = format!(
+                    "{}:{}:{}",
+                    confirmation.session_id,
+                    confirmation.current_route_key,
+                    confirmation.service_epoch,
+                );
+                let button_id = gpui::SharedString::from(format!(
+                    "confirm-session-route:{snapshot_id}"
+                ));
+                let banner_id = gpui::SharedString::from(format!(
+                    "route-confirm-banner:{snapshot_id}"
+                ));
                 let weak = cx.entity().downgrade();
-                let action = Button::new(
-                    "confirm-session-route",
-                    self.t("chat.route_confirm_action"),
-                )
-                .primary()
-                .size(ControlSize::Small)
-                .on_click(move |_event, _window, cx| {
-                    let _ = weak.update(cx, |panel, cx| {
-                        if let Err(err) = panel.confirm_active_session_route(cx)
-                        {
-                            panel.emit_notice(Some(err), cx);
-                        }
-                    });
-                });
+                let action =
+                    Button::new(button_id, self.t("chat.route_confirm_action"))
+                        .primary()
+                        .size(ControlSize::Small)
+                        .on_click(move |_event, _window, cx| {
+                            let _ = weak.update(cx, |panel, cx| {
+                                let _ = panel
+                                    .confirm_session_route(&confirmation, cx);
+                            });
+                        });
                 Notice::new(
-                    "route-confirm-banner",
+                    banner_id,
                     self.t("notice.route_confirmation_required"),
                 )
                 .bordered()
