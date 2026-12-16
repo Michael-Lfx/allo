@@ -16,6 +16,10 @@ use crate::context_chips::ContextChipKind;
 use crate::input::inline_tokens::{
     ComposerTokenCatalog, ComposerTokenMetadata, SkillInsertOutcome,
 };
+use crate::memory_preview::{
+    MemoryPreviewAddOutcome, MemoryPreviewDraft, MemoryPreviewEntry,
+    MemoryPreviewRevalidationReport, MemoryPreviewToken,
+};
 use crate::quote::{ActiveQuote, truncate_quote_excerpt};
 use crate::state::{
     ComposerEvent, ComposerSurfaceMode, PendingSubmitTransaction,
@@ -296,9 +300,94 @@ impl ComposerView {
     /// preview, and hovered token tooltip) across session/home transitions.
     pub fn clear_transient_state(&mut self) {
         self.host.attachment_tray_mut().clear();
+        self.host.memory_preview_mut().clear();
         self.active_snippet_preview = None;
         self.hovered_token_tip = None;
         self.history_recall_index = None;
+    }
+
+    pub fn add_memory_preview(
+        &mut self,
+        draft: MemoryPreviewDraft,
+        cx: &mut Context<'_, Self>,
+    ) -> MemoryPreviewAddOutcome {
+        let outcome = self.host.memory_preview_mut().add(draft);
+        if matches!(outcome, MemoryPreviewAddOutcome::Added { .. }) {
+            cx.notify();
+        }
+        outcome
+    }
+
+    pub fn remove_memory_preview(
+        &mut self,
+        item_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let changed = self.host.memory_preview_mut().remove(item_id);
+        if changed {
+            cx.notify();
+        }
+        changed
+    }
+
+    pub fn clear_memory_preview(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        let changed = self.host.memory_preview_mut().clear();
+        if changed {
+            cx.notify();
+        }
+        changed
+    }
+
+    pub fn flush_drafts(&mut self) {
+        self.host.flush_drafts();
+    }
+
+    #[must_use]
+    pub fn memory_preview_entries(&self) -> &[MemoryPreviewEntry] {
+        self.host.memory_preview().entries()
+    }
+
+    #[must_use]
+    pub fn memory_preview_tokens(&self) -> Vec<MemoryPreviewToken> {
+        self.host.memory_preview().snapshot_tokens()
+    }
+
+    #[must_use]
+    pub fn memory_preview_selection_refs(
+        &self,
+    ) -> Vec<flowy_agent::memory::PreviewSelectionRef> {
+        self.host.memory_preview().selection_refs()
+    }
+
+    pub fn retain_memory_preview_not_in(
+        &mut self,
+        snapshotted: &[MemoryPreviewToken],
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let changed = self
+            .host
+            .memory_preview_mut()
+            .retain_not_in_tokens(snapshotted);
+        if changed {
+            cx.notify();
+        }
+        changed
+    }
+
+    pub fn apply_memory_preview_revalidation(
+        &mut self,
+        checked: &[MemoryPreviewToken],
+        resolutions: &[flowy_agent::memory::PreviewItemStatus],
+        cx: &mut Context<'_, Self>,
+    ) -> MemoryPreviewRevalidationReport {
+        let report = self
+            .host
+            .memory_preview_mut()
+            .apply_revalidation(checked, resolutions);
+        if report.changed {
+            cx.notify();
+        }
+        report
     }
 
     #[must_use]

@@ -284,7 +284,10 @@ impl FlowyApp {
                     app.on_skills_event(event, cx);
                 },
             ),
-            cx.observe(&personalization_entity, |_, _, cx| cx.notify()),
+            cx.observe(&personalization_entity, |app, _, cx| {
+                app.sync_studio_memory_service(cx);
+                cx.notify();
+            }),
             cx.subscribe(
                 &personalization_entity,
                 |app, _, event: &personalization::PersonalizationEvent, cx| {
@@ -491,6 +494,7 @@ impl FlowyApp {
             custom_caption_bar,
             appearance_dirty: false,
             pending_inputs,
+            memory_return_context: None,
         };
         tracing::debug!(
             target: "flowy.boot",
@@ -499,6 +503,7 @@ impl FlowyApp {
         );
         app.sync_studio_shell_nav(cx);
         app.sync_studio_knowledge_catalog(cx);
+        app.sync_studio_memory_service(cx);
         app.sync_billing_mode(cx);
         app.refresh_models(cx);
         app.refresh_credits(cx);

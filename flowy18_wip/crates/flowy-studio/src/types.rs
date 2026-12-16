@@ -122,6 +122,8 @@ pub enum StudioEvent {
         task_id: String,
         target_wal_seq: u64,
     },
+    /// Requests the host shell to open the shared local Memory Management page.
+    OpenMemoryManagement,
 }
 
 /// Domain inputs used when constructing a workspace. Window UI services are supplied separately.
@@ -171,6 +173,10 @@ pub enum ActivePopover {
     DrawerAddTab,
     /// Diagnostics tab top-bar copy popover (`复制当前筛选 JSONL` / `复制诊断摘要`).
     DrawerDiagCopy,
+    /// Chat header root-session local memory matter selector popover.
+    MatterSelector,
+    /// Composer searchable local dialogue memory picker popover (`选择记忆`).
+    MemoryPicker,
 }
 
 impl ActivePopover {
@@ -191,6 +197,12 @@ impl ActivePopover {
             Self::BoardScope => Some("board-scope-menu"),
             Self::DrawerAddTab => Some("drawer-add-tab-menu"),
             Self::DrawerDiagCopy => Some("drawer-diag-copy-menu"),
+            Self::MatterSelector => {
+                Some(crate::dialogue_memory::MATTER_SELECTOR_POPOVER_ID)
+            }
+            Self::MemoryPicker => {
+                Some(crate::dialogue_memory::MEMORY_PICKER_POPOVER_ID)
+            }
         }
     }
 }

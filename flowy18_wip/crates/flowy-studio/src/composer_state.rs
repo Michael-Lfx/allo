@@ -20,6 +20,9 @@ pub struct ComposerStateInputs<'a> {
     pub draft_workspace: Option<&'a PathBuf>,
     pub workspace_menu_open: bool,
     pub add_menu_open: bool,
+    pub show_memory_picker_button: bool,
+    pub memory_picker_open: bool,
+    pub memory_preview_notice: Option<&'static str>,
     pub installed_skills: &'a [crate::ports::SkillChip],
     pub deliverables: &'a [crate::composer::DeliverableMentionSeed],
     pub threads: &'a [crate::composer::ThreadMentionSeed],
@@ -126,6 +129,9 @@ pub fn build_composer_view_state(
         queued_followups: Arc::clone(inputs.queued_followups),
         submission_pending: inputs.submission_pending,
         add_menu_open: inputs.add_menu_open,
+        show_memory_picker_button: inputs.show_memory_picker_button,
+        memory_picker_open: inputs.memory_picker_open,
+        memory_preview_notice: inputs.memory_preview_notice,
     }
 }
 

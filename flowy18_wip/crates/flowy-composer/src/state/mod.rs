@@ -31,6 +31,7 @@ use crate::input::inline_tokens::{
     ComposerTokenCatalog, ComposerTokenMetadata,
     remove_byte_range_preserving_tokens,
 };
+use crate::memory_preview::{MemoryPreviewState, MemoryPreviewToken};
 use crate::persistence::draft_staging::gc_orphan_staged_files;
 use crate::persistence::draft_store::{
     ComposerDraftStore, DraftAttachmentRecord, DraftLoadStatus, HOME_DRAFT_KEY,
@@ -81,6 +82,12 @@ pub enum ComposerEvent {
     /// User clicked Edit / Pull-back on a queued Router follow-up to restore it
     /// into an empty composer for editing.
     PullBackQueuedFollowup(String),
+    /// User toggled the local dialogue memory picker popover (`选择记忆`).
+    MemoryPicker,
+    /// User removed one selected memory item from the local preview strip.
+    RemoveMemoryPreview(String),
+    /// User dismissed the inline local memory preview notice.
+    DismissMemoryPreviewNotice,
 }
 
 /// Compact read-only context utilization snapshot rendered as a 16px circular
@@ -164,6 +171,9 @@ pub struct ComposerViewState {
     pub queued_followups: Arc<[QueuedFollowupBannerItem]>,
     pub submission_pending: bool,
     pub add_menu_open: bool,
+    pub show_memory_picker_button: bool,
+    pub memory_picker_open: bool,
+    pub memory_preview_notice: Option<&'static str>,
 }
 
 impl ComposerViewState {
@@ -199,6 +209,9 @@ impl ComposerViewState {
             queued_followups: Arc::from([]),
             submission_pending: false,
             add_menu_open: false,
+            show_memory_picker_button: false,
+            memory_picker_open: false,
+            memory_preview_notice: None,
         }
     }
 }
@@ -210,6 +223,7 @@ pub struct PendingSubmitTransaction {
     pub content: InputContent,
     pub active_quote: Option<ActiveQuote>,
     pub attachments: Vec<DraftAttachmentRecord>,
+    pub memory_tokens: Vec<MemoryPreviewToken>,
     pub draft_key: String,
 }
 
@@ -252,6 +266,7 @@ pub struct ComposerHost {
     mention_search: MentionSearchMachine,
     draft_store: ComposerDraftStore,
     attachment_tray: AttachmentTrayState,
+    memory_preview: MemoryPreviewState,
     active_draft_key: String,
     edited_under_active_key: bool,
     active_trigger: Option<TriggerMatch>,
@@ -288,6 +303,7 @@ impl ComposerHost {
             mention_search: MentionSearchMachine::new(),
             draft_store,
             attachment_tray: AttachmentTrayState::default(),
+            memory_preview: MemoryPreviewState::default(),
             active_draft_key: HOME_DRAFT_KEY.to_owned(),
             edited_under_active_key: false,
             active_trigger: None,
@@ -311,6 +327,15 @@ impl ComposerHost {
 
     pub const fn attachment_tray_mut(&mut self) -> &mut AttachmentTrayState {
         &mut self.attachment_tray
+    }
+
+    #[must_use]
+    pub const fn memory_preview(&self) -> &MemoryPreviewState {
+        &self.memory_preview
+    }
+
+    pub const fn memory_preview_mut(&mut self) -> &mut MemoryPreviewState {
+        &mut self.memory_preview
     }
 
     #[must_use]

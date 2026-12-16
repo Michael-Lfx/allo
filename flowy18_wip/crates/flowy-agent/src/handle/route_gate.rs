@@ -66,6 +66,18 @@ impl AgentRuntime {
     }
 
     #[must_use]
+    pub(in crate::handle) fn route_revision(&self) -> u64 {
+        self.state.route_revision.load(Ordering::Acquire)
+    }
+
+    pub(in crate::handle) fn bump_route_revision(&self) -> u64 {
+        self.state
+            .route_revision
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
+    }
+
+    #[must_use]
     pub(in crate::handle) fn can_send_new_session_route(&self) -> bool {
         match &*lock(&self.state.active_route) {
             ActiveServiceRoute::Unconfigured => true,
@@ -255,6 +267,13 @@ impl AgentHandle {
         self.inner.service_epoch()
     }
 
+    /// Monotonic route revision incremented on every service route transition
+    /// (including initial verification, disconnect, account switch, or sign-out).
+    #[must_use]
+    pub fn route_revision(&self) -> u64 {
+        self.inner.route_revision()
+    }
+
     fn clear_session_runtime_state_locked(&self) {
         lock(&self.inner.state.confirmed_session_routes).clear();
         self.inner.state.approvals.clear_all();
@@ -337,6 +356,9 @@ impl AgentHandle {
             } else {
                 self.inner.service_epoch()
             };
+            if changed {
+                let _ = self.inner.bump_route_revision();
+            }
             *active = ActiveServiceRoute::Configured {
                 canonical_key: next_key,
                 service_epoch,
@@ -490,6 +512,7 @@ impl AgentHandle {
             let epoch = {
                 let mut active = lock(&self.inner.state.active_route);
                 let epoch = self.inner.bump_service_epoch();
+                let _ = self.inner.bump_route_revision();
                 *active = ActiveServiceRoute::Configured {
                     canonical_key: None,
                     service_epoch: epoch,

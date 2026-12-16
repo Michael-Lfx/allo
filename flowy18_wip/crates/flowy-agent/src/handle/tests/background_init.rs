@@ -368,6 +368,7 @@ fn review_attention_retry_delivery_recovers_only_the_selected_submission() {
             card_receipts: std::collections::BTreeMap::new(),
             active_dispatch_receipt_id: None,
             last_route_key: None,
+            matter_id: None,
             created_in_service_epoch: None,
         },
     );

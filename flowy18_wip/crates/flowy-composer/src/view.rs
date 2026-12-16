@@ -29,6 +29,7 @@ use crate::completion::popover::{
 use crate::input::auto_link_detector::LinkConversionTrigger;
 use crate::input::paste_drop::SnippetPreviewState;
 use crate::media::ImageThumbnailCache;
+use crate::memory_preview::memory_preview_strip;
 use crate::state::{
     ComposerEvent, ComposerHost, ComposerSurfaceMode, ComposerViewState,
 };
@@ -310,6 +311,9 @@ impl ComposerView {
         let workspace_el = self.state.show_workspace_picker.then(|| {
             self.workspace_picker_trigger(window, cx).into_any_element()
         });
+        let memory_el = (self.state.show_memory_picker_button
+            && !self.state.legacy_standard_session)
+            .then(|| self.memory_picker_trigger(cx).into_any_element());
         let popup_open = self.host.is_popup_open();
 
         let token_handlers = self.build_token_handlers(cx);
@@ -342,6 +346,29 @@ impl ComposerView {
         let drag_ring = self.theme.focus_ring();
         let drag_bg = self.theme.status_active_bg();
         let tray_el = self.attachment_tray_strip(window, cx);
+        let memory_preview_el = memory_preview_strip(
+            self.host.memory_preview().entries(),
+            self.state.memory_preview_notice,
+            self.theme,
+            &self.i18n,
+            {
+                let view = cx.entity().downgrade();
+                std::rc::Rc::new(move |item_id, _, cx| {
+                    let id = item_id.to_owned();
+                    let _ = view.update(cx, |_, cx| {
+                        cx.emit(ComposerEvent::RemoveMemoryPreview(id));
+                    });
+                })
+            },
+            {
+                let view = cx.entity().downgrade();
+                std::rc::Rc::new(move |_, cx| {
+                    let _ = view.update(cx, |_, cx| {
+                        cx.emit(ComposerEvent::DismissMemoryPreviewNotice);
+                    });
+                })
+            },
+        );
         let quote_preview_thumb = self
             .state
             .active_quote
@@ -466,6 +493,7 @@ impl ComposerView {
                 },
             )
             .children(tray_el)
+            .children(memory_preview_el)
             .child(editor_shell)
             .child(
                 div()
@@ -484,7 +512,8 @@ impl ComposerView {
                             .items_center()
                             .gap(px(6.))
                             .child(self.add_menu_trigger(cx))
-                            .children(workspace_el),
+                            .children(workspace_el)
+                            .children(memory_el),
                     )
                     .child(
                         div()
@@ -654,6 +683,12 @@ impl ComposerView {
                 move |this, _: &SubmitComposer, window, cx| {
                     if this.host.is_popup_open() {
                         this.confirm_popup_selection(None, window, cx);
+                        return;
+                    }
+                    let has_ime = this.prompt.update(cx, |editor, cx| {
+                        editor.marked_text_range(window, cx).is_some()
+                    });
+                    if has_ime {
                         return;
                     }
                     let editor = this.prompt.read(cx);

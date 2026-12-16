@@ -1412,6 +1412,7 @@ fn pr4_r14_restored_project_unknown_bound_root_and_hydrate_engine_fail_closed()
             card_receipts: BTreeMap::new(),
             active_dispatch_receipt_id: None,
             last_route_key: None,
+            matter_id: None,
         }],
         ..crate::index::SessionIndex::default()
     }

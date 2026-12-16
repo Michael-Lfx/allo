@@ -55,6 +55,7 @@ pub(in crate::app) enum PersonalizationEvent {
         bodies: Arc<HashMap<String, String>>,
     },
     OpenMemoryManagement,
+    CloseMemoryManagement,
     Notice(&'static str),
 }
 
@@ -169,6 +170,7 @@ impl PersonalizationController {
                     }
                     LocalMemoryEvent::CloseManagementPage => {
                         ctrl.memory_view_open = false;
+                        cx.emit(PersonalizationEvent::CloseMemoryManagement);
                         cx.notify();
                     }
                 },
@@ -206,6 +208,13 @@ impl PersonalizationController {
         &self,
     ) -> &Entity<LocalMemoryController> {
         &self.local_memory
+    }
+    pub(in crate::app) fn memory_service(
+        &self,
+        cx: &App,
+    ) -> (Option<MemoryService>, bool) {
+        let local = self.local_memory.read(cx);
+        (local.service.clone(), local.open_error.is_some())
     }
     pub(super) fn request_open_memory_management(cx: &mut Context<'_, Self>) {
         cx.emit(PersonalizationEvent::OpenMemoryManagement);

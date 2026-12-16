@@ -155,6 +155,8 @@ impl StudioPanel {
         self.session_opened_by_user = true;
         self.surface = StudioSurface::Chat;
         sd::sync_composer_for_handoff(&self.composer, &new_router_id, cx);
+        self.sync_dialogue_memory_context(false, cx);
+        self.sync_dialogue_memory_popovers(cx);
         self.set_prompt_text(draft_text, cx);
         self.sync_receipts();
         self.refresh_active_workspace_availability();
@@ -172,6 +174,7 @@ impl StudioPanel {
         if self.submission_pending {
             return;
         }
+        self.sync_dialogue_memory_context(false, cx);
         // Text or rich token content queued for the next render has not reached
         // the prompt state yet; it is still what the user asked to send.
         let trimmed_draft = self.prompt_text(cx).trim().to_owned();
@@ -199,9 +202,15 @@ impl StudioPanel {
                 rev_brief,
                 req_id,
             } => {
+                let submitted_memory_tokens =
+                    self.composer.read(cx).memory_preview_tokens();
+                let submitted_selection_seq =
+                    self.dialogue_memory.read(cx).selection_seq();
+                let target_root = target.root_session_id.clone();
                 self.revision_target = None;
                 self.set_prompt_text("", cx);
                 let expected_epoch = self.agent.service_epoch();
+                let expected_route_rev = self.agent.route_revision();
                 let job = sd::spawn_work_revision_job(
                     self.agent.clone(),
                     target,
@@ -212,11 +221,36 @@ impl StudioPanel {
                 cx.spawn(async move |weak, cx| {
                     let outcome = job.await;
                     let _ = weak.update(cx, |panel, cx| {
-                        if panel.agent.service_epoch() != expected_epoch {
+                        if panel.agent.service_epoch() != expected_epoch
+                            || panel.agent.route_revision()
+                                != expected_route_rev
+                        {
                             return;
                         }
                         match outcome {
                             Ok(_) => {
+                                if panel.agent.active_session_id().as_deref()
+                                    == Some(target_root.as_str())
+                                {
+                                    let mut stale_tokens =
+                                        submitted_memory_tokens;
+                                    stale_tokens
+                                        .extend(panel.dialogue_memory.update(
+                                        cx,
+                                        |dm, cx| {
+                                            dm.discard_pending_selections_up_to(
+                                                submitted_selection_seq,
+                                                cx,
+                                            )
+                                        },
+                                    ));
+                                    panel.composer.update(cx, |c, cx| {
+                                        let _ = c.retain_memory_preview_not_in(
+                                            &stale_tokens,
+                                            cx,
+                                        );
+                                    });
+                                }
                                 panel.sync_receipts();
                                 panel.refresh_board_snapshot(cx);
                                 panel.emit_notice(None, cx);
@@ -251,6 +285,10 @@ impl StudioPanel {
                     cx,
                 ) {
                     Ok(()) => {
+                        self.dialogue_memory.update(
+                            cx,
+                            crate::dialogue_memory::DialogueMemoryController::clear_pending_selections,
+                        );
                         self.set_prompt_text("", cx);
                         self.active_quote = None;
                         if self.agent.autonomous_drain() {
@@ -269,6 +307,8 @@ impl StudioPanel {
                 submission,
             } => {
                 let draft_ws = self.draft_workspace();
+                let submitted_selection_seq =
+                    self.dialogue_memory.read(cx).selection_seq();
                 let executor = cx.background_executor().clone();
                 let launched = sd::launch_router_dispatch(
                     (
@@ -327,7 +367,11 @@ impl StudioPanel {
                             ),
                             cx,
                         );
-                        panel.apply_router_commit_effects(effects, cx);
+                        panel.apply_router_commit_effects(
+                            effects,
+                            submitted_selection_seq,
+                            cx,
+                        );
                     });
                 })
                 .detach();
@@ -338,6 +382,7 @@ impl StudioPanel {
     fn apply_router_commit_effects(
         &mut self,
         effects: RouterCommitEffects,
+        submitted_selection_seq: u64,
         cx: &mut Context<'_, Self>,
     ) {
         match effects {
@@ -351,6 +396,19 @@ impl StudioPanel {
                 self.session_opened_by_user = true;
                 self.draft_workspace = None;
                 self.surface = StudioSurface::Chat;
+                let stale_tokens = self.dialogue_memory.update(cx, |dm, cx| {
+                    dm.discard_pending_selections_up_to(
+                        submitted_selection_seq,
+                        cx,
+                    )
+                });
+                if !stale_tokens.is_empty() {
+                    self.composer.update(cx, |c, cx| {
+                        let _ =
+                            c.retain_memory_preview_not_in(&stale_tokens, cx);
+                    });
+                }
+                self.sync_dialogue_memory_context(true, cx);
                 self.refresh_chat(cx);
                 self.refresh_board_snapshot(cx);
                 self.refresh_mention_threads();
@@ -376,6 +434,20 @@ impl StudioPanel {
         }
         self.refresh_working(cx);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_commit_active_submission(
+        &mut self,
+        submitted_selection_seq: u64,
+        clear_prompt_text: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.apply_router_commit_effects(
+            RouterCommitEffects::ActiveSessionCommitted { clear_prompt_text },
+            submitted_selection_seq,
+            cx,
+        );
     }
 
     pub(super) fn retry_delivery(&self, cx: &mut Context<'_, Self>) {

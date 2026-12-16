@@ -162,6 +162,32 @@ impl StudioPanel {
         let can_return_to_chat =
             self.surface == StudioSurface::Home && self.agent.has_messages();
         let deliverable_count = self.deliverable_count(cx);
+        let matter_selector_trigger = (in_chat
+            && self.dialogue_memory.read(cx).is_available_for_ui()
+            && self.agent.active_session_id().as_deref().is_some_and(|sid| {
+                self.agent.session_role(sid) != flowy_agent::SessionRole::Worker
+            }))
+        .then(|| {
+            crate::dialogue_memory::DialogueMemoryController::render_selector_trigger(
+                &self.dialogue_memory,
+                self.popover == ActivePopover::MatterSelector,
+                &self.i18n,
+                self.theme,
+                &self.ui,
+                cx,
+                {
+                    let weak = cx.entity().downgrade();
+                    move |_, cx| {
+                        let _ = weak.update(cx, |panel, cx| {
+                            panel.sync_dialogue_memory_context(false, cx);
+                            panel.toggle_popover(ActivePopover::MatterSelector);
+                            panel.sync_dialogue_memory_popovers(cx);
+                            cx.notify();
+                        });
+                    }
+                },
+            )
+        });
         let automations_trigger = (self.surface == StudioSurface::Chat
             && !self.conversation_automations.is_empty())
         .then(|| self.conversation_automations_trigger(cx));
@@ -175,6 +201,7 @@ impl StudioPanel {
             shell_nav: self.shell_nav,
             env_needs_attention: self.env_needs_attention(),
             credits_label: self.credits_label(),
+            matter_selector_trigger,
             automations_trigger,
             ui: self.ui.clone(),
             i18n: self.i18n.clone(),
@@ -572,7 +599,6 @@ impl StudioPanel {
         let drawer_active = surface_supports_drawer(self.surface)
             && self.drawer.read(cx).is_open();
         let (id, anchor, above, body) = match self.popover {
-            ActivePopover::None => return None,
             ActivePopover::ModelMenu => {
                 return Some(self.composer_popover_box(
                     "model-list",
@@ -658,6 +684,51 @@ impl StudioPanel {
             ),
             ActivePopover::DrawerAddTab | ActivePopover::DrawerDiagCopy => {
                 return None;
+            }
+            ActivePopover::MatterSelector
+                if self.surface == StudioSurface::Chat =>
+            {
+                let selected_count =
+                    self.composer.read(cx).memory_preview_entries().len();
+                (
+                    crate::dialogue_memory::MATTER_SELECTOR_POPOVER_ID,
+                    crate::dialogue_memory::MATTER_SELECTOR_ANCHOR_ID,
+                    false,
+                    crate::dialogue_memory::DialogueMemoryController::render_selector_popover(
+                        &self.dialogue_memory,
+                        selected_count,
+                        &self.i18n,
+                        self.theme,
+                        cx,
+                    ),
+                )
+            }
+            ActivePopover::None | ActivePopover::MatterSelector => return None,
+            ActivePopover::MemoryPicker => {
+                let selected_ids: std::collections::HashSet<String> = self
+                    .composer
+                    .read(cx)
+                    .memory_preview_entries()
+                    .iter()
+                    .map(|e| e.item_id.clone())
+                    .collect();
+                return Some(self.composer_popover_box(
+                    crate::dialogue_memory::MEMORY_PICKER_POPOVER_ID,
+                    crate::dialogue_memory::MEMORY_PICKER_ANCHOR_ID,
+                    false,
+                    380.0,
+                    cx,
+                    |h| {
+                        crate::dialogue_memory::DialogueMemoryController::render_picker_popover(
+                            &self.dialogue_memory,
+                            &selected_ids,
+                            h,
+                            &self.i18n,
+                            self.theme,
+                            cx,
+                        )
+                    },
+                ));
             }
         };
         let wrapped = if above {
@@ -758,6 +829,15 @@ impl Render for StudioPanel {
             draft_workspace: self.draft_workspace.as_ref(),
             workspace_menu_open: self.is_workspace_menu_open(),
             add_menu_open: self.is_add_menu_open(),
+            show_memory_picker_button: self
+                .dialogue_memory
+                .read(cx)
+                .is_available_for_ui(),
+            memory_picker_open: self.popover == ActivePopover::MemoryPicker,
+            memory_preview_notice: self
+                .dialogue_memory
+                .read(cx)
+                .preview_notice(),
             installed_skills: &self.installed_skills,
             deliverables: &self.cached_mention_deliverables,
             threads: &self.cached_mention_threads,
@@ -786,6 +866,17 @@ impl Render for StudioPanel {
         }
         self.drawer
             .update(cx, |d, cx| d.apply_drawer_search_pending(window, cx));
+        let selector_open = self.popover == ActivePopover::MatterSelector;
+        let picker_open = self.popover == ActivePopover::MemoryPicker;
+        if !self
+            .dialogue_memory
+            .read(cx)
+            .popover_visibility_matches(selector_open, picker_open)
+        {
+            self.sync_dialogue_memory_popovers(cx);
+        }
+        self.dialogue_memory
+            .update(cx, |dm, cx| dm.apply_pending_inputs(window, cx));
         self.apply_pending_composer_inputs(window, cx);
         self.apply_pending_card_scroll_and_focus(window, cx);
         self.studio_shell(window, cx)

@@ -62,6 +62,16 @@ impl PendingInputQueue {
     }
 }
 
+/// Exact conversation snapshot captured when opening 「管理记忆」 from Studio
+/// so `← 返回` verifies exact `(root_session_id, matter_id)` identity and never
+/// guesses a deleted or archived session by title.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct MemoryReturnContext {
+    pub(super) root_session_id: Option<String>,
+    pub(super) matter_id: Option<String>,
+    pub(super) was_chat: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginStep {
     Email,

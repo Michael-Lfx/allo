@@ -10,8 +10,8 @@ use flowy_studio_ports::context_report::{
 };
 use flowy_ui as theme;
 use gpui::{
-    AnimationExt, AnyElement, Context, SharedString, SpringAnimation,
-    Transformation, Window, div, prelude::*, px, radians,
+    AnimationExt, AnyElement, Context, FontWeight, SharedString,
+    SpringAnimation, Transformation, Window, div, prelude::*, px, radians,
 };
 
 use crate::state::{ComposerEvent, ComposerSurfaceMode, ContextRingSnapshot};
@@ -284,6 +284,71 @@ impl ComposerView {
         .into_any_element()
     }
 
+    pub(crate) fn memory_picker_trigger(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        let open = self.state.memory_picker_open;
+        let selected_count = self.host.memory_preview().len();
+        let base_label = self.t("memory.pick_button");
+        let label = if selected_count > 0 {
+            format!(
+                "{base_label} ({selected_count}/{})",
+                flowy_agent::memory::MAX_DIALOGUE_PREVIEW_ITEMS
+            )
+        } else {
+            base_label
+        };
+        let (border, bg, fg) = if open || selected_count > 0 {
+            (
+                self.theme.control_border_hover(),
+                self.theme.soft(),
+                self.theme.ink(),
+            )
+        } else {
+            (
+                self.theme.control_border(),
+                self.theme.card(),
+                self.theme.muted(),
+            )
+        };
+        let hover_border = self.theme.control_border_hover();
+        theme::anchor_trigger(
+            theme::interactive(
+                "composer-memory-trigger-btn",
+                label.clone(),
+                &self.theme,
+            )
+            .debug_selector(|| "composer-memory-trigger".to_owned())
+            .min_h(self.theme.control_height(theme::ControlSize::Small))
+            .px(self.theme.space(8.))
+            .rounded(self.theme.radius_control())
+            .border_1()
+            .border_color(border)
+            .bg(bg)
+            .text_xs()
+            .text_color(fg)
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(move |style| {
+                style
+                    .bg(self.theme.soft())
+                    .border_color(hover_border)
+                    .text_color(self.theme.ink())
+            })
+            .child(theme::icons::file_text().size(px(12.)))
+            .child(label)
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(ComposerEvent::MemoryPicker);
+            })),
+            "composer-memory-trigger",
+            &self.ui,
+        )
+    }
+
     pub(crate) fn model_selector(
         &self,
         cx: &Context<'_, Self>,
@@ -520,34 +585,52 @@ impl ComposerView {
         } else {
             theme::icons::arrow_up().size(px(14.)).into_any_element()
         };
-        row.child(
-            theme::button(
-                "chat-send",
-                self.t("studio.send"),
-                !has_draft,
-                &self.theme,
-                cx.listener(|this, _, _, cx| {
-                    if !this.state.cloud_ready {
-                        cx.emit(ComposerEvent::CloudNotReady);
-                        return;
-                    }
-                    cx.emit(ComposerEvent::Send);
-                }),
-            )
-            .debug_selector(|| "chat-send".to_owned())
-            .w(send_size)
-            .h(send_size)
-            .rounded(self.theme.radius_pill())
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(btn_bg)
-            .text_color(btn_fg)
-            .when(!has_draft, |el| el.opacity(0.4))
-            .when(has_draft, move |el| {
-                el.hover(move |style| style.bg(btn_hover))
-            })
-            .child(arrow),
+        let has_memory_preview = !self.host.memory_preview().is_empty();
+        let send_label = if has_memory_preview {
+            self.t("memory.send_message_only")
+        } else {
+            self.t("studio.send")
+        };
+        let mut send_btn = theme::button(
+            "chat-send",
+            send_label.clone(),
+            !has_draft,
+            &self.theme,
+            cx.listener(|this, _, _, cx| {
+                if !this.state.cloud_ready {
+                    cx.emit(ComposerEvent::CloudNotReady);
+                    return;
+                }
+                cx.emit(ComposerEvent::Send);
+            }),
         )
+        .debug_selector(|| "chat-send".to_owned())
+        .h(send_size)
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(btn_bg)
+        .text_color(btn_fg)
+        .when(!has_draft, |el| el.opacity(0.4))
+        .when(has_draft, move |el| {
+            el.hover(move |style| style.bg(btn_hover))
+        });
+        send_btn = if has_memory_preview {
+            send_btn
+                .px(self.theme.space(10.))
+                .rounded(self.theme.radius_control())
+                .gap(px(5.))
+                .whitespace_nowrap()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .child(send_label)
+                .child(arrow)
+        } else {
+            send_btn
+                .w(send_size)
+                .rounded(self.theme.radius_pill())
+                .child(arrow)
+        };
+        row.child(send_btn)
     }
 }

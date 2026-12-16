@@ -11,6 +11,7 @@ mod chat;
 mod composer_state;
 mod conversation_automations_popover;
 mod diagnostics_cache;
+mod dialogue_memory;
 mod drawer;
 mod feed;
 mod global_status;

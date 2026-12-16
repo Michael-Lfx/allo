@@ -394,6 +394,7 @@ impl AgentRuntime {
                             card_receipts: BTreeMap::new(),
                             active_dispatch_receipt_id: None,
                             last_route_key: parent.last_route_key.clone(),
+                            matter_id: None,
                             created_in_service_epoch: Some(
                                 self.service_epoch(),
                             ),

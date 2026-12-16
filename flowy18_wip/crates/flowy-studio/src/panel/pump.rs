@@ -47,6 +47,7 @@ impl StudioPanel {
                     if !updates.is_empty() {
                         panel.process_agent_updates(updates, cx);
                     }
+                    panel.sync_dialogue_memory_context(false, cx);
                     let elapsed = panel.agent.working_elapsed_secs();
                     if panel.last_elapsed != elapsed {
                         panel.last_elapsed = elapsed;
@@ -657,6 +658,10 @@ impl StudioPanel {
         self.overriding_reports.clear();
         self.revision_target = None;
         self.close_all_popovers();
+        self.composer.update(cx, |composer, cx| {
+            composer.flush_drafts();
+            let _ = composer.clear_memory_preview(cx);
+        });
         self.update_board_state(
             cx,
             flowy_board::BoardState::reset_for_sign_out,
@@ -668,6 +673,10 @@ impl StudioPanel {
         // in-memory approvals/inboxes/titles, apply disconnected config, and
         // synchronously cancel running sessions & non-terminal receipts.
         let _ = self.agent.prepare_for_service_switch(disconnected);
+        self.dialogue_memory.update(
+            cx,
+            crate::dialogue_memory::DialogueMemoryController::reset_for_sign_out,
+        );
         self.sync_receipts();
         self.refresh_local_env();
         self.refresh_board_snapshot(cx);

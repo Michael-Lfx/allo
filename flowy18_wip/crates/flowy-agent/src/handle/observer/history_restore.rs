@@ -18,6 +18,10 @@ use super::verification_cards::{
     sync_verification_overrides_with_index,
 };
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "imports all engine sessions atomically under one state.live lock"
+)]
 pub(in crate::handle) fn import_engine_sessions(
     engine: &Engine,
     state: &HostState,
@@ -74,6 +78,12 @@ pub(in crate::handle) fn import_engine_sessions(
             existing.role = record.role;
             existing.root_session_id.clone_from(&record.root_session_id);
             existing.access_mode = record.access_mode;
+            existing.matter_id =
+                if record.role == flowy_agent_core::SessionRole::Worker {
+                    None
+                } else {
+                    record.matter_id.clone()
+                };
             let existing_ids = existing
                 .projection
                 .lines
@@ -328,6 +338,13 @@ pub(in crate::handle) fn import_engine_sessions(
                 active_dispatch_receipt_id: projected
                     .active_dispatch_receipt_id,
                 last_route_key: record.last_route_key,
+                matter_id: if record.role
+                    == flowy_agent_core::SessionRole::Worker
+                {
+                    None
+                } else {
+                    record.matter_id
+                },
                 created_in_service_epoch: None,
             },
         );

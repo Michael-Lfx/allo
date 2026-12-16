@@ -9,6 +9,9 @@ pub mod context_chips;
 mod editor_events;
 mod input;
 pub mod media;
+mod memory_preview;
+#[cfg(test)]
+mod memory_preview_tests;
 mod persistence;
 pub mod quote;
 mod state;
@@ -28,6 +31,10 @@ pub use banners::{
 pub use completion::{
     DeliverableMentionSeed, KnowledgeMentionSeed, OpusMentionSeed,
     ThreadMentionSeed,
+};
+pub use memory_preview::{
+    MemoryPreviewAddOutcome, MemoryPreviewDraft, MemoryPreviewEntry,
+    MemoryPreviewRevalidationReport, MemoryPreviewState, MemoryPreviewToken,
 };
 pub use persistence::draft_staging::stage_composer_image_bytes;
 pub use persistence::submission_compiler::find_missing_knowledge_references;

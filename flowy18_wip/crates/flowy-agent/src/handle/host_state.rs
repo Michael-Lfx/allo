@@ -61,6 +61,8 @@ pub(super) struct LiveSessionState {
     pub(super) active_dispatch_receipt_id: Option<String>,
     /// Persisted/projected canonical service route key (`v1:<sha256>`) for this session.
     pub(super) last_route_key: Option<String>,
+    /// Persisted/projected root-session local memory `matter` subject ID.
+    pub(super) matter_id: Option<String>,
     /// Runtime service epoch in which this session was freshly created live
     /// (`None` for sessions restored from disk).
     pub(super) created_in_service_epoch: Option<u64>,
@@ -309,6 +311,9 @@ pub(super) struct HostState {
     pub(super) context_generation: AtomicU64,
     /// Monotonic service boundary epoch bumped on sign-out / account switch.
     pub(super) service_epoch: AtomicU64,
+    /// Monotonic route transition revision bumped on ANY service route change
+    /// (including `None -> A`, `A -> None`, `A -> B`, or sign-out).
+    pub(super) route_revision: AtomicU64,
     /// Active verified host service route identity (leaf lock).
     pub(super) active_route: Mutex<ActiveServiceRoute>,
     /// Explicitly confirmed session routes keyed by `root_session_id` (leaf lock).
@@ -475,6 +480,7 @@ impl HostState {
             initializing: Mutex::new(true),
             context_generation: AtomicU64::new(0),
             service_epoch: AtomicU64::new(1),
+            route_revision: AtomicU64::new(1),
             active_route: Mutex::new(ActiveServiceRoute::Unconfigured),
             confirmed_session_routes: Mutex::new(HashMap::new()),
             active_turn_service_epochs: Mutex::new(HashMap::new()),

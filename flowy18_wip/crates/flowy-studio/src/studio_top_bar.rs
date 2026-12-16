@@ -97,6 +97,7 @@ pub struct StudioTopBarView {
     pub shell_nav: theme::ShellNavState,
     pub env_needs_attention: bool,
     pub credits_label: String,
+    pub matter_selector_trigger: Option<AnyElement>,
     pub automations_trigger: Option<AnyElement>,
     pub ui: flowy_ui::UiContext,
     pub i18n: I18n,
@@ -106,6 +107,7 @@ pub struct StudioTopBarView {
 impl StudioTopBarView {
     fn space_breadcrumb(
         &self,
+        matter_selector_trigger: Option<AnyElement>,
         theme: theme::ResolvedTheme,
         window: &mut Window,
         cx: &mut App,
@@ -235,14 +237,15 @@ impl StudioTopBarView {
                             .flex_shrink(1.0),
                         )
                     },
-                );
+                )
+                .children(matter_selector_trigger);
         }
         div().id("studio-space-breadcrumb")
     }
 }
 
 impl RenderOnce for StudioTopBarView {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let in_chat = self.surface == StudioSurface::Chat;
         let is_blank_home = self.surface == StudioSurface::Home;
@@ -257,8 +260,10 @@ impl RenderOnce for StudioTopBarView {
         let control_h = theme::top_bar_control_height(&theme);
         let rtl = self.i18n.locale().is_rtl();
 
-        let breadcrumb =
-            (!is_blank_home).then(|| self.space_breadcrumb(theme, window, cx));
+        let matter_selector_trigger = self.matter_selector_trigger.take();
+        let breadcrumb = (!is_blank_home).then(|| {
+            self.space_breadcrumb(matter_selector_trigger, theme, window, cx)
+        });
 
         let deliverables_trigger = (surface_supports_drawer(self.surface)
             && (in_chat || deliverable_count > 0)

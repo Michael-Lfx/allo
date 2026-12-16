@@ -68,6 +68,10 @@ pub struct SessionRecord {
     /// verified outbound destination used by this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_route_key: Option<String>,
+    /// Projected root-session local memory `matter` subject ID used strictly
+    /// to filter dialogue memory candidates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matter_id: Option<String>,
 }
 
 /// Current on-disk schema version written to `sessions/index.json`.
