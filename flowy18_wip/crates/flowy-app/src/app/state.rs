@@ -118,6 +118,11 @@ pub(super) enum ActiveDialog {
     QuickSearch,
     Import,
     Knowledge,
+    MemoryEditor,
+    MemoryDetail,
+    MemoryForgetConfirm,
+    MemorySubjectEditor,
+    MemoryDiscardConfirm,
     Legal(LegalDoc),
 }
 
@@ -138,6 +143,11 @@ impl ActiveDialog {
             Self::QuickSearch => Some("quick-search"),
             Self::Import => Some("import"),
             Self::Knowledge => Some("knowledge"),
+            Self::MemoryEditor => Some("memory-editor"),
+            Self::MemoryDetail => Some("memory-detail"),
+            Self::MemoryForgetConfirm => Some("memory-forget-confirm"),
+            Self::MemorySubjectEditor => Some("memory-subject-editor"),
+            Self::MemoryDiscardConfirm => Some("memory-discard-confirm"),
             Self::Legal(_) => Some("legal"),
         }
     }

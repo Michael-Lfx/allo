@@ -258,6 +258,28 @@ impl Render for FlowyApp {
             matches!(self.section, Section::Studio | Section::Board)
                 && !self.studio.read(cx).has_board_drawer();
         let settings_picker = self.settings.read(cx).picker();
+        let raw_memory_picker = self
+            .personalization
+            .read(cx)
+            .local_memory()
+            .read(cx)
+            .picker();
+        let memory_picker = match raw_memory_picker {
+            personalization::MemoryPicker::ContactScope
+                if self.screen == Screen::Main
+                    && self.section == Section::More
+                    && !modal_open =>
+            {
+                raw_memory_picker
+            }
+            personalization::MemoryPicker::EditorSubject
+            | personalization::MemoryPicker::EditorScope
+                if self.active_dialog == state::ActiveDialog::MemoryEditor =>
+            {
+                raw_memory_picker
+            }
+            _ => personalization::MemoryPicker::None,
+        };
         let notification_popover = self.notifications.popover_open();
         let session_menu =
             self.conversation_actions.read(cx).session_menu().cloned();
@@ -266,6 +288,9 @@ impl Render for FlowyApp {
             settings::Picker::Language => Some("language-menu"),
             settings::Picker::Accent => Some("accent-menu"),
             settings::Picker::Density => Some("density-menu"),
+            settings::Picker::None if memory_picker.scope().is_some() => {
+                memory_picker.scope()
+            }
             settings::Picker::None if !modal_open && self.user_menu => {
                 Some("user-menu")
             }
@@ -302,7 +327,16 @@ impl Render for FlowyApp {
         let modal_restore = (preview_open
             || (modal.is_none() && self.artifact_library.read(cx).has_view()))
         .then(|| self.artifact_library.read(cx).return_focus())
-        .flatten();
+        .flatten()
+        .or_else(|| {
+            modal
+                .is_none()
+                .then(|| {
+                    self.personalization.read(cx).memory_modal_restore_focus(cx)
+                })
+                .flatten()
+        });
+        let clear_memory_restore = modal.is_none() && modal_restore.is_some();
         self.ui.overlays.update(cx, |host, cx| {
             host.begin_frame(window);
             host.set_modal_with_options(
@@ -314,6 +348,12 @@ impl Render for FlowyApp {
             );
             host.set_popup(popup, window, cx);
         });
+        if clear_memory_restore {
+            self.personalization.update(
+                cx,
+                personalization::PersonalizationController::clear_memory_restore_focus,
+            );
+        }
         self.artifact_library.update(cx, |coord, cx| {
             coord.reconcile_preview(preview_open, window, cx);
         });
@@ -477,8 +517,14 @@ impl Render for FlowyApp {
                     cx,
                 ))
             }
-            state::ActiveDialog::Import | state::ActiveDialog::Knowledge => {
-                root.child(personalization::render_modal_layer(
+            state::ActiveDialog::Import
+            | state::ActiveDialog::Knowledge
+            | state::ActiveDialog::MemoryEditor
+            | state::ActiveDialog::MemoryDetail
+            | state::ActiveDialog::MemoryForgetConfirm
+            | state::ActiveDialog::MemorySubjectEditor
+            | state::ActiveDialog::MemoryDiscardConfirm => {
+                root.children(personalization::render_modal_layers(
                     self.active_dialog,
                     &self.personalization,
                     &self.i18n,
@@ -543,6 +589,18 @@ impl Render for FlowyApp {
             &self.ui,
             cx,
         )
+        .or_else(|| {
+            let local_memory =
+                self.personalization.read(cx).local_memory().clone();
+            personalization::render_memory_picker_menu(
+                memory_picker,
+                &local_memory,
+                &self.i18n,
+                self.theme,
+                &self.ui,
+                cx,
+            )
+        })
         .or_else(|| {
             if modal_open {
                 None

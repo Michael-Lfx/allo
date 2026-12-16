@@ -179,12 +179,20 @@ impl FlowyApp {
                 )
             })
         };
+        let memory_db_path =
+            flowy_agent::MemoryService::default_db_path(&store_root);
+        let memory_service_result =
+            flowy_agent::MemoryService::open(&memory_db_path);
         let personalization_entity = {
             let root = store_root.clone();
             let pending = pending_inputs.clone();
             cx.new(|cx| {
                 personalization::PersonalizationController::new(
-                    root, pending, window, cx,
+                    root,
+                    memory_service_result,
+                    pending,
+                    window,
+                    cx,
                 )
             })
         };

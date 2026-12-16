@@ -321,6 +321,9 @@ impl FlowyApp {
         self.sync_studio_shell_nav(cx);
         self.skills
             .update(cx, |skills, cx| skills.on_section_changed(section, cx));
+        self.personalization.update(cx, |personalization, cx| {
+            personalization.on_section_changed(section, cx);
+        });
         cx.notify();
     }
 

@@ -8,28 +8,103 @@ use gpui::{AnyElement, App, Entity, FontWeight, div, prelude::*, px};
 use super::controller::{
     ImportLabels, PersonalizationController, insert_line_break,
 };
+use super::local_memory_detail_modal::{
+    render_memory_detail_modal, render_memory_discard_confirm_modal,
+    render_memory_forget_confirm_modal,
+};
+use super::local_memory_editor_modal::render_memory_editor_modal;
+use super::local_memory_state::DiscardReturnTarget;
+use super::local_memory_subject_modal::render_memory_subject_editor_modal;
 use super::profile_view::field_label;
 use crate::app::state::ActiveDialog;
 use crate::i18n::I18n;
 use crate::persona::KNOWLEDGE_MAX;
 
-/// Renders the active personalization modal (`Import` or `Knowledge`).
-pub(in crate::app) fn render_modal_layer(
+/// Renders all active personalization & local memory modal layers (supporting stacked confirmations).
+pub(in crate::app) fn render_modal_layers(
     dialog: ActiveDialog,
     controller: &Entity<PersonalizationController>,
     i18n: &I18n,
     theme: ResolvedTheme,
     ui: &UiContext,
     cx: &App,
-) -> AnyElement {
+) -> Vec<AnyElement> {
+    let local_memory = controller.read(cx).local_memory().clone();
     match dialog {
         ActiveDialog::Import => {
-            render_import_dialog(controller, i18n, theme, ui, cx)
+            vec![render_import_dialog(controller, i18n, theme, ui, cx)]
         }
         ActiveDialog::Knowledge => {
-            render_knowledge_dialog(controller, i18n, theme, ui, cx)
+            vec![render_knowledge_dialog(controller, i18n, theme, ui, cx)]
         }
-        _ => div().into_any_element(),
+        ActiveDialog::MemoryEditor => {
+            vec![render_memory_editor_modal(
+                &local_memory,
+                i18n,
+                theme,
+                ui,
+                cx,
+            )]
+        }
+        ActiveDialog::MemoryDetail => {
+            vec![render_memory_detail_modal(
+                &local_memory,
+                i18n,
+                theme,
+                ui,
+                cx,
+            )]
+        }
+        ActiveDialog::MemoryForgetConfirm => vec![
+            render_memory_detail_modal(&local_memory, i18n, theme, ui, cx),
+            render_memory_forget_confirm_modal(
+                &local_memory,
+                i18n,
+                theme,
+                ui,
+                cx,
+            ),
+        ],
+        ActiveDialog::MemorySubjectEditor => {
+            vec![render_memory_subject_editor_modal(
+                &local_memory,
+                i18n,
+                theme,
+                ui,
+                cx,
+            )]
+        }
+        ActiveDialog::MemoryDiscardConfirm => {
+            let under = match local_memory.read(cx).discard_target {
+                Some(DiscardReturnTarget::SubjectEditor) => {
+                    render_memory_subject_editor_modal(
+                        &local_memory,
+                        i18n,
+                        theme,
+                        ui,
+                        cx,
+                    )
+                }
+                _ => render_memory_editor_modal(
+                    &local_memory,
+                    i18n,
+                    theme,
+                    ui,
+                    cx,
+                ),
+            };
+            vec![
+                under,
+                render_memory_discard_confirm_modal(
+                    &local_memory,
+                    i18n,
+                    theme,
+                    ui,
+                    cx,
+                ),
+            ]
+        }
+        _ => Vec::new(),
     }
 }
 
