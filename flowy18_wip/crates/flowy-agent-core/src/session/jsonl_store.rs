@@ -541,4 +541,76 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn matter_id_persists_across_snapshot_metadata_patch_and_reload() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "flowy-core-matter-id-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let mut index = SessionIndex::default();
+        let mut rec = SessionRecord {
+            id: "sess-matter-1".to_owned(),
+            title: "Matter Check".to_owned(),
+            updated_at: 100,
+            matter_id: Some("sub-matter-a".to_owned()),
+            ..SessionRecord::default()
+        };
+        index.upsert(rec.clone());
+        index.save(&root).expect("save snapshot");
+
+        let loaded = SessionIndex::load(&root).expect("load snapshot");
+        assert_eq!(
+            loaded
+                .get("sess-matter-1")
+                .and_then(|r| r.matter_id.as_deref()),
+            Some("sub-matter-a")
+        );
+
+        rec.matter_id = Some("sub-matter-b".to_owned());
+        SessionIndex::append_session_delta(
+            &root,
+            Some("sess-matter-1"),
+            false,
+            "sess-matter-1",
+            &[],
+            &[],
+            &rec,
+        )
+        .expect("append update metadata patch");
+        let reloaded = SessionIndex::load(&root).expect("reload updated");
+        assert_eq!(
+            reloaded
+                .get("sess-matter-1")
+                .and_then(|r| r.matter_id.as_deref()),
+            Some("sub-matter-b")
+        );
+
+        rec.matter_id = None;
+        SessionIndex::append_session_delta(
+            &root,
+            Some("sess-matter-1"),
+            false,
+            "sess-matter-1",
+            &[],
+            &[],
+            &rec,
+        )
+        .expect("append clear metadata patch");
+        let cleared = SessionIndex::load(&root).expect("reload cleared");
+        assert_eq!(
+            cleared
+                .get("sess-matter-1")
+                .and_then(|r| r.matter_id.as_deref()),
+            None,
+            "clearing matter_id via MetadataPatch must survive replay"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

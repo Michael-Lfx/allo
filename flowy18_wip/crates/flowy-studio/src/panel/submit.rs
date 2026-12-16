@@ -155,6 +155,8 @@ impl StudioPanel {
         self.session_opened_by_user = true;
         self.surface = StudioSurface::Chat;
         sd::sync_composer_for_handoff(&self.composer, &new_router_id, cx);
+        self.sync_dialogue_memory_context(false, cx);
+        self.sync_dialogue_memory_popovers(cx);
         self.set_prompt_text(draft_text, cx);
         self.sync_receipts();
         self.refresh_active_workspace_availability();
@@ -172,6 +174,7 @@ impl StudioPanel {
         if self.submission_pending {
             return;
         }
+        self.sync_dialogue_memory_context(false, cx);
         // Text or rich token content queued for the next render has not reached
         // the prompt state yet; it is still what the user asked to send.
         let trimmed_draft = self.prompt_text(cx).trim().to_owned();
@@ -199,9 +202,13 @@ impl StudioPanel {
                 rev_brief,
                 req_id,
             } => {
+                let submitted_memory_tokens =
+                    self.composer.read(cx).memory_preview_tokens();
+                let target_root = target.root_session_id.clone();
                 self.revision_target = None;
                 self.set_prompt_text("", cx);
                 let expected_epoch = self.agent.service_epoch();
+                let expected_route_rev = self.agent.route_revision();
                 let job = sd::spawn_work_revision_job(
                     self.agent.clone(),
                     target,
@@ -212,11 +219,24 @@ impl StudioPanel {
                 cx.spawn(async move |weak, cx| {
                     let outcome = job.await;
                     let _ = weak.update(cx, |panel, cx| {
-                        if panel.agent.service_epoch() != expected_epoch {
+                        if panel.agent.service_epoch() != expected_epoch
+                            || panel.agent.route_revision()
+                                != expected_route_rev
+                        {
                             return;
                         }
                         match outcome {
                             Ok(_) => {
+                                if panel.agent.active_session_id().as_deref()
+                                    == Some(target_root.as_str())
+                                {
+                                    panel.composer.update(cx, |c, cx| {
+                                        let _ = c.retain_memory_preview_not_in(
+                                            &submitted_memory_tokens,
+                                            cx,
+                                        );
+                                    });
+                                }
                                 panel.sync_receipts();
                                 panel.refresh_board_snapshot(cx);
                                 panel.emit_notice(None, cx);
@@ -351,6 +371,7 @@ impl StudioPanel {
                 self.session_opened_by_user = true;
                 self.draft_workspace = None;
                 self.surface = StudioSurface::Chat;
+                self.sync_dialogue_memory_context(true, cx);
                 self.refresh_chat(cx);
                 self.refresh_board_snapshot(cx);
                 self.refresh_mention_threads();

@@ -325,6 +325,9 @@ impl FlowyApp {
                     cx,
                 );
             }
+            StudioEvent::OpenMemoryManagement => {
+                self.open_memory_management_from_studio(cx);
+            }
         }
         if section_synced {
             cx.notify();

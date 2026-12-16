@@ -359,6 +359,10 @@ pub struct SessionRecord {
     /// the last verified outbound destination used by this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_route_key: Option<String>,
+    /// Verified non-archived local memory `matter` subject ID bound to this
+    /// root session strictly for filtering dialogue memory candidates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matter_id: Option<String>,
 }
 
 impl SessionRecord {
@@ -408,6 +412,7 @@ impl SessionRecord {
             open_goals: self.open_goals.clone(),
             telemetry: Vec::new(),
             last_route_key: self.last_route_key.clone(),
+            matter_id: self.matter_id.clone(),
         }
     }
 }
@@ -447,6 +452,31 @@ mod tests {
             serialized.get("last_route_key").and_then(|v| v.as_str()),
             Some(key),
             "SessionRecord and metadata_only_clone must preserve last_route_key"
+        );
+    }
+
+    #[test]
+    fn matter_id_roundtrips_json_and_metadata_patch() {
+        let empty: SessionRecord =
+            serde_json::from_str(r#"{"id":"s-unbound"}"#).unwrap();
+        assert_eq!(empty.matter_id, None);
+        assert!(
+            serde_json::to_value(&empty)
+                .unwrap()
+                .get("matter_id")
+                .is_none(),
+            "unbound matter_id must be omitted from JSON"
+        );
+
+        let raw = r#"{"id":"s-matter","matter_id":"sub-matter-01"}"#;
+        let record: SessionRecord = serde_json::from_str(raw).unwrap();
+        assert_eq!(record.matter_id.as_deref(), Some("sub-matter-01"));
+        let serialized =
+            serde_json::to_value(record.metadata_only_clone()).unwrap();
+        assert_eq!(
+            serialized.get("matter_id").and_then(|v| v.as_str()),
+            Some("sub-matter-01"),
+            "SessionRecord and metadata_only_clone must preserve matter_id"
         );
     }
 }

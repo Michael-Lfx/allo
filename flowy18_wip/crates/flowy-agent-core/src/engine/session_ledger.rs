@@ -512,6 +512,57 @@ impl Engine {
         Ok(())
     }
 
+    /// Persist the optional root-session `matter_id` binding for dialogue
+    /// memory filtering without altering `updated_at`, rolling back in-memory
+    /// state if disk persistence fails. Hidden `SessionRole::Worker` sessions
+    /// are rejected.
+    pub fn set_session_matter_id(
+        &self,
+        id: &str,
+        matter_id: Option<String>,
+    ) -> std::io::Result<()> {
+        if let Some(ref mid) = matter_id
+            && (mid.trim().is_empty()
+                || mid.trim() != mid
+                || mid.contains('\0'))
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid matter_id",
+            ));
+        }
+        let mut inner = self.lock_inner();
+        let prev = {
+            let record = inner.index.get_mut(id).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("session {id} not found"),
+                )
+            })?;
+            if record.role == SessionRole::Worker {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "cannot bind matter_id on worker session",
+                ));
+            }
+            if record.matter_id == matter_id {
+                return Ok(());
+            }
+            let prev = record.matter_id.clone();
+            record.matter_id = matter_id;
+            prev
+        };
+        let saved = self.persist_session_locked(&inner, id);
+        if let Err(error) = saved {
+            if let Some(record) = inner.index.get_mut(id) {
+                record.matter_id = prev;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(())
+    }
+
     /// Persist the user-pinned flag for one session without altering its
     /// activity timestamp (`updated_at`), rolling back in-memory state if disk
     /// persistence fails.

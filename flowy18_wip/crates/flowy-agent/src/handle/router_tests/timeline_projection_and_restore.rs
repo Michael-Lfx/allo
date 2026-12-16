@@ -1220,6 +1220,7 @@ fn restore_existing_history_replaces_and_clears_active_dispatch_receipt_id() {
             card_receipts: BTreeMap::new(),
             active_dispatch_receipt_id: receipt.map(str::to_owned),
             last_route_key: None,
+            matter_id: None,
             created_in_service_epoch: None,
         };
 

@@ -116,6 +116,7 @@ pub struct FlowyApp {
     custom_caption_bar: bool,
     appearance_dirty: bool,
     pending_inputs: state::PendingInputQueue,
+    memory_return_context: Option<state::MemoryReturnContext>,
 }
 
 impl std::fmt::Debug for FlowyApp {
@@ -198,6 +199,7 @@ impl FlowyApp {
         self.clear_notifications_for_sign_out();
         self.notice = None;
         self.undo_verify_task = None;
+        self.memory_return_context = None;
         self.studio.update(cx, StudioPanel::reset_session);
         self.skills
             .update(cx, skills::SkillsController::reset_for_sign_out);
@@ -808,6 +810,108 @@ impl FlowyApp {
         cx.notify();
     }
 
+    pub(in crate::app) fn sync_studio_memory_service(
+        &self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let (service, open_failed) =
+            self.personalization.read(cx).memory_service(cx);
+        self.studio.update(cx, |panel, cx| {
+            panel.set_memory_service(service, open_failed, cx);
+        });
+    }
+
+    pub(in crate::app) fn open_memory_management_from_studio(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.screen != Screen::Main {
+            return;
+        }
+        let ctx = {
+            let panel = self.studio.read(cx);
+            let (root_session_id, matter_id) =
+                panel.active_root_session_matter_id();
+            state::MemoryReturnContext {
+                root_session_id,
+                matter_id,
+                was_chat: panel.surface == flowy_studio::StudioSurface::Chat,
+            }
+        };
+        self.open_memory_management(cx);
+        self.memory_return_context = Some(ctx);
+    }
+
+    pub(in crate::app) fn return_from_memory_management(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ctx) = self.memory_return_context.take() else {
+            return;
+        };
+        if self.screen != Screen::Main {
+            return;
+        }
+        self.section = Section::Studio;
+        self.personalization.update(cx, |personalization, cx| {
+            personalization.on_section_changed(Section::Studio, cx);
+        });
+        self.dismiss_transient_popovers(cx);
+        self.sync_studio_memory_service(cx);
+        if let Some(expected_root) = ctx.root_session_id {
+            let (exists_active, active_matches, current_matter) = {
+                let panel = self.studio.read(cx);
+                let exists = panel
+                    .agent
+                    .list_sessions()
+                    .iter()
+                    .any(|s| s.id == expected_root && !s.archived);
+                let current_active = panel.agent.active_session_id();
+                let current_matter =
+                    panel.agent.session_matter_id(&expected_root);
+                (
+                    exists,
+                    current_active.as_deref() == Some(expected_root.as_str()),
+                    current_matter,
+                )
+            };
+            if exists_active && active_matches {
+                self.studio.update(cx, |panel, cx| {
+                    if ctx.was_chat && panel.agent.has_messages() {
+                        panel
+                            .set_surface(flowy_studio::StudioSurface::Chat, cx);
+                    }
+                    if current_matter != ctx.matter_id {
+                        panel.clear_memory_preview(cx);
+                    }
+                    panel.revalidate_dialogue_memory(cx);
+                    panel.focus_composer_on_next_render(cx);
+                });
+            } else if exists_active {
+                self.studio.update(cx, |panel, cx| {
+                    panel.open_session(&expected_root, cx);
+                    panel.revalidate_dialogue_memory(cx);
+                    panel.focus_composer_on_next_render(cx);
+                });
+            } else {
+                // Original session disappeared or was archived — never guess by title.
+                self.studio.update(cx, StudioPanel::reset_session);
+                self.dock_visible = true;
+            }
+        } else {
+            self.studio.update(cx, |panel, cx| {
+                panel.set_surface(flowy_studio::StudioSurface::Home, cx);
+                panel.revalidate_dialogue_memory(cx);
+                panel.focus_composer_on_next_render(cx);
+            });
+        }
+        self.sync_studio_shell_nav(cx);
+        self.personalization.update(cx, |p, cx| {
+            p.on_section_changed(Section::Studio, cx);
+        });
+        cx.notify();
+    }
+
     pub(in crate::app) fn on_personalization_event(
         &mut self,
         event: &personalization::PersonalizationEvent,
@@ -845,6 +949,7 @@ impl FlowyApp {
                 });
             }
             E::OpenMemoryManagement => self.open_memory_management(cx),
+            E::CloseMemoryManagement => self.return_from_memory_management(cx),
             E::Notice(key) => self.note(key, cx),
         }
     }
@@ -891,6 +996,8 @@ use std::time::Duration;
 
 #[cfg(test)]
 mod artifact_tests;
+#[cfg(test)]
+mod dialogue_memory_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

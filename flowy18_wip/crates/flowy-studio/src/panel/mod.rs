@@ -78,6 +78,9 @@ pub struct StudioPanel {
         Entity<crate::work_action_runner::WorkActionRunner>,
     /// Standalone right-hand workbench drawer entity (Hub / Preview / Steps / Diagnostics / Inspector).
     pub(crate) drawer: Entity<WorkbenchDrawer>,
+    /// Local dialogue memory matter selector & preview picker controller.
+    pub(crate) dialogue_memory:
+        Entity<crate::dialogue_memory::DialogueMemoryController>,
     /// Card ID focused from a status pill, board, or background-task click.
     pub(crate) pending_card_focus: Option<String>,
     /// Persisted scroll handle for `pending-cards-stack` so overflowing target cards scroll into view.
@@ -375,7 +378,11 @@ impl StudioPanel {
             return;
         }
         let clear_error = if self.agent.active_session_id().is_some() {
-            self.agent.clear_active().err()
+            let err = self.agent.clear_active().err();
+            self.composer.update(cx, |c, cx| {
+                let _ = c.clear_memory_preview(cx);
+            });
+            err
         } else {
             None
         };
@@ -388,6 +395,7 @@ impl StudioPanel {
             self.surface = StudioSurface::Home;
             self.refresh_chat(cx);
         }
+        self.sync_dialogue_memory_context(false, cx);
         self.refresh_popover_works();
         self.refresh_local_env();
         self.emit_notice(clear_error, cx);
@@ -480,6 +488,12 @@ impl StudioPanel {
         scope: &str,
         cx: &mut gpui::Context<'_, Self>,
     ) -> bool {
+        if scope == crate::dialogue_memory::MATTER_SWITCH_CONFIRM_SCOPE {
+            return self.dialogue_memory.update(
+                cx,
+                crate::dialogue_memory::DialogueMemoryController::cancel_switch_confirm,
+            );
+        }
         if matches!(scope, "board-agent-trace" | "board-context-detail") {
             if self.active_board_modal_scope(cx) == Some(scope) {
                 self.close_board_modal(cx);
@@ -498,6 +512,7 @@ impl StudioPanel {
             || self.popover.scope() == Some(scope)
         {
             self.close_all_popovers();
+            self.sync_dialogue_memory_popovers(cx);
             cx.notify();
             return true;
         }
@@ -552,6 +567,142 @@ impl StudioPanel {
     #[must_use]
     pub(crate) const fn is_workspace_menu_open(&self) -> bool {
         matches!(self.popover, ActivePopover::WorkspacePicker)
+    }
+
+    /// Installs or clears the shared local `MemoryService` handle provided by
+    /// the host application without creating a duplicate SQLite worker thread.
+    pub fn set_memory_service(
+        &mut self,
+        service: Option<flowy_agent::MemoryService>,
+        open_failed: bool,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.dialogue_memory.update(cx, |dm, cx| {
+            dm.set_service(service, open_failed, cx);
+        });
+        cx.notify();
+    }
+
+    /// Returns `(root_session_id, matter_id)` for the active root conversation
+    /// when returning from or entering the shared Memory Management page.
+    #[must_use]
+    pub fn active_root_session_matter_id(
+        &self,
+    ) -> (Option<String>, Option<String>) {
+        let root_id = self
+            .agent
+            .active_session_id()
+            .map(|id| self.agent.root_session_id(&id))
+            .filter(|id| {
+                self.agent.session_role(id) != flowy_agent::SessionRole::Worker
+            });
+        let matter_id = root_id
+            .as_deref()
+            .and_then(|id| self.agent.session_matter_id(id));
+        (root_id, matter_id)
+    }
+
+    /// Queues keyboard focus on the composer prompt on the next render pass.
+    pub fn focus_composer_on_next_render(
+        &mut self,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.pending_composer_focus = true;
+        cx.notify();
+    }
+
+    /// Clears all in-memory dialogue memory preview selections while keeping
+    /// the plain composer draft intact.
+    pub fn clear_memory_preview(&mut self, cx: &mut gpui::Context<'_, Self>) {
+        self.composer.update(cx, |c, cx| {
+            let _ = c.clear_memory_preview(cx);
+        });
+        self.dialogue_memory.update(cx, |dm, cx| {
+            dm.set_preview_notice(None, cx);
+        });
+        cx.notify();
+    }
+
+    /// Synchronizes dialogue memory scope and unconditionally triggers revision
+    /// revalidation for any currently selected preview entries (used when
+    /// returning from 「管理记忆」 or `Section::Studio`).
+    pub fn revalidate_dialogue_memory(
+        &mut self,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.sync_dialogue_memory_context(false, cx);
+        crate::dialogue_memory::trigger_composer_revalidation(
+            &self.composer,
+            &self.dialogue_memory,
+            cx,
+        );
+    }
+
+    pub(crate) fn sync_dialogue_memory_context(
+        &self,
+        preserve_on_home_promotion: bool,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        let active_sid = (self.surface != StudioSurface::Home)
+            .then(|| self.agent.active_session_id())
+            .flatten()
+            .filter(|id| {
+                self.agent.session_role(id) != flowy_agent::SessionRole::Worker
+            });
+        let (should_clear, should_revalidate) =
+            self.dialogue_memory.update(cx, |dm, cx| {
+                dm.sync_context(active_sid, preserve_on_home_promotion, cx)
+            });
+        if should_clear {
+            self.composer.update(cx, |c, cx| {
+                let _ = c.clear_memory_preview(cx);
+            });
+        } else if should_revalidate {
+            crate::dialogue_memory::trigger_composer_revalidation(
+                &self.composer,
+                &self.dialogue_memory,
+                cx,
+            );
+        }
+    }
+
+    pub(crate) fn sync_dialogue_memory_popovers(
+        &self,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        let selector_open = self.popover == ActivePopover::MatterSelector;
+        let picker_open = self.popover == ActivePopover::MemoryPicker;
+        self.dialogue_memory.update(cx, |dm, cx| {
+            dm.set_popover_visibility(selector_open, picker_open, cx);
+        });
+    }
+
+    pub(crate) fn handle_dialogue_memory_event(
+        &mut self,
+        event: crate::dialogue_memory::DialogueMemoryEvent,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        use crate::dialogue_memory::DialogueMemoryHostAction as A;
+        match crate::dialogue_memory::apply_dialogue_memory_event(
+            event,
+            &self.composer,
+            &self.dialogue_memory,
+            cx,
+        ) {
+            A::None => {}
+            A::NewChat => self.new_task(cx),
+            A::OpenMemoryManagement => {
+                self.close_all_popovers();
+                self.sync_dialogue_memory_popovers(cx);
+                cx.emit(StudioEvent::OpenMemoryManagement);
+            }
+            A::ClosePopovers => {
+                self.close_all_popovers();
+                self.sync_dialogue_memory_popovers(cx);
+            }
+            A::SessionsChanged => cx.emit(StudioEvent::SessionsChanged),
+        }
+        cx.notify();
     }
 
     pub(crate) fn build_drawer_host_snapshot(

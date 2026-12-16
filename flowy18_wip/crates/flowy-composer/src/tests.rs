@@ -75,6 +75,9 @@ fn test_state(mode: ComposerSurfaceMode, legacy: bool) -> ComposerViewState {
         queued_followups: std::sync::Arc::from([]),
         submission_pending: false,
         add_menu_open: false,
+        show_memory_picker_button: false,
+        memory_picker_open: false,
+        memory_preview_notice: None,
     }
 }
 

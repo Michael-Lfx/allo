@@ -320,6 +320,13 @@ impl AgentHandle {
                         })
                         .flatten()
                 });
+                let matter_id = if record.role == SessionRole::Worker {
+                    None
+                } else {
+                    engine
+                        .with_session(&record.id, |rec| rec.matter_id.clone())
+                        .unwrap_or(record.matter_id)
+                };
                 live.insert(
                     record.id,
                     LiveSessionState {
@@ -348,6 +355,7 @@ impl AgentHandle {
                         active_dispatch_receipt_id: record
                             .active_dispatch_receipt_id,
                         last_route_key,
+                        matter_id,
                         created_in_service_epoch: None,
                     },
                 );

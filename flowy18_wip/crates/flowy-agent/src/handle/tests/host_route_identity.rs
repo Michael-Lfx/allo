@@ -597,6 +597,7 @@ fn dm08_route_mismatch_and_unverified_subject_block_all_outbound_requests_until_
             card_receipts: BTreeMap::new(),
             active_dispatch_receipt_id: None,
             last_route_key: None,
+            matter_id: None,
             created_in_service_epoch: None,
         },
     );

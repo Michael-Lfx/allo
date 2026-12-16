@@ -391,6 +391,9 @@ impl StudioPanel {
         &self,
         cx: &gpui::App,
     ) -> Option<&'static str> {
+        if self.dialogue_memory.read(cx).has_switch_confirm() {
+            return Some(crate::dialogue_memory::MATTER_SWITCH_CONFIRM_SCOPE);
+        }
         let allowed =
             matches!(self.surface, StudioSurface::Board | StudioSurface::Chat);
         allowed
@@ -405,6 +408,15 @@ impl StudioPanel {
         &self,
         cx: &mut Context<'_, Self>,
     ) -> Option<gpui::AnyElement> {
+        if self.dialogue_memory.read(cx).has_switch_confirm() {
+            return crate::dialogue_memory::DialogueMemoryController::render_switch_confirm_modal(
+                &self.dialogue_memory,
+                &self.i18n,
+                self.theme,
+                &self.ui,
+                cx,
+            );
+        }
         if !matches!(self.surface, StudioSurface::Board | StudioSurface::Chat) {
             return None;
         }

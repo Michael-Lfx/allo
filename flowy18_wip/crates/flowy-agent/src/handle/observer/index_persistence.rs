@@ -2,8 +2,8 @@
 
 use crate::handle::{
     ChatLine, ContentBlock, Engine, HostState, IndexRecord, LlmConfig, Message,
-    MessageSource, Role, SessionIndex, SessionRecord, TurnState, TurnStatus,
-    lock,
+    MessageSource, Role, SessionIndex, SessionRecord, SessionRole, TurnState,
+    TurnStatus, lock,
 };
 
 use super::artifact_capture::sync_artifact_title;
@@ -50,6 +50,11 @@ pub(super) fn persist_index_with_status(
                 .active_dispatch_receipt_id
                 .clone(),
             last_route_key: session.last_route_key.clone(),
+            matter_id: if session.role == SessionRole::Worker {
+                None
+            } else {
+                session.matter_id.clone()
+            },
         })
         .collect();
     sessions.sort_by_key(|row| std::cmp::Reverse(row.updated_at));
@@ -166,6 +171,11 @@ pub(in crate::handle) fn hydrate_engine(
                 root_session_id: session.root_session_id.clone(),
                 access_mode: session.access_mode,
                 last_route_key: session.last_route_key.clone(),
+                matter_id: if session.role == SessionRole::Worker {
+                    None
+                } else {
+                    session.matter_id.clone()
+                },
                 ..SessionRecord::default()
             })
             .is_err()

@@ -104,6 +104,7 @@ impl ComposerHost {
     pub fn clear_active_draft(&mut self) {
         self.draft_store.remove(&self.active_draft_key);
         self.attachment_tray.clear();
+        self.memory_preview.clear();
         self.draft_dirty = true;
         self.trigger_machine.reset();
         self.close_popup();
@@ -122,6 +123,7 @@ impl ComposerHost {
             content,
             active_quote,
             attachments: self.attachment_tray.to_draft_records(),
+            memory_tokens: self.memory_preview.snapshot_tokens(),
             draft_key: self.active_draft_key.clone(),
         });
     }
@@ -151,6 +153,7 @@ impl ComposerHost {
                 for key in &submitted_keys {
                     self.attachment_tray.remove(key);
                 }
+                self.memory_preview.retain_not_in_tokens(&tx.memory_tokens);
                 if !self.attachment_tray.is_empty() {
                     let snapshot = ComposerDraftSnapshot::from_parts(
                         &InputContent::new(""),
@@ -169,6 +172,7 @@ impl ComposerHost {
                 for key in &submitted_keys {
                     self.attachment_tray.remove(key);
                 }
+                self.memory_preview.retain_not_in_tokens(&tx.memory_tokens);
                 if tx.draft_key == HOME_DRAFT_KEY
                     && self.active_draft_key != HOME_DRAFT_KEY
                     && let Some(home_snap) =

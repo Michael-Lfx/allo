@@ -1075,4 +1075,86 @@ mod tests {
             "已归档，同时暂停 3 个定时任务"
         );
     }
+
+    #[test]
+    fn dialogue_memory_preview_copy_is_honest_and_symmetric_across_all_locales()
+    {
+        let mut i18n = I18n::embedded("Flowy");
+        let keys = [
+            "a11y.scroll_composer_memory_picker",
+            "a11y.scroll_composer_memory_preview",
+            "a11y.scroll_matter_selector",
+            "memory.bind_save_failed",
+            "memory.group_current_matter",
+            "memory.group_global",
+            "memory.load_failed",
+            "memory.matter_bound_label",
+            "memory.matter_invalid",
+            "memory.matter_list_empty",
+            "memory.matter_loading_label",
+            "memory.matter_option_global",
+            "memory.matter_scope_hint",
+            "memory.matter_unbound_label",
+            "memory.new_chat_isolate",
+            "memory.pick_button",
+            "memory.picker_empty",
+            "memory.picker_empty_global_only",
+            "memory.picker_group_empty",
+            "memory.picker_no_matches",
+            "memory.picker_selected_badge",
+            "memory.picker_unbound_hint",
+            "memory.preview_count",
+            "memory.preview_item_unavailable",
+            "memory.preview_item_updated",
+            "memory.preview_limit_reached",
+            "memory.preview_local_only",
+            "memory.preview_remove_item",
+            "memory.send_message_only",
+            "memory.service_unavailable",
+            "memory.switch_confirm_action",
+            "memory.switch_confirm_body",
+            "memory.switch_confirm_title",
+            "memory.untitled_item",
+        ];
+        for locale in Locale::ALL {
+            i18n.set_locale(locale);
+            for key in keys {
+                let raw = i18n.t(key);
+                assert!(!raw.trim().is_empty(), "{}: {key}", locale.code());
+                assert_ne!(raw, key, "{}: {key}", locale.code());
+                assert!(!raw.contains("已生效"), "{}: {key}", locale.code());
+                assert!(!raw.contains("AI 已记住"), "{}: {key}", locale.code());
+                assert!(!raw.contains("AI 已記住"), "{}: {key}", locale.code());
+            }
+            let count = i18n
+                .tf("memory.preview_count", &[("count", "2"), ("max", "5")]);
+            assert!(
+                count.contains('2')
+                    && count.contains('5')
+                    && !count.contains('{')
+            );
+            let bound =
+                i18n.tf("memory.matter_bound_label", &[("name", "Alpha")]);
+            assert!(bound.contains("Alpha") && !bound.contains('{'));
+            let body = i18n.tf(
+                "memory.switch_confirm_body",
+                &[("count", "3"), ("target", "Beta")],
+            );
+            assert!(
+                body.contains('3')
+                    && body.contains("Beta")
+                    && !body.contains('{')
+            );
+        }
+        i18n.set_locale(Locale::ZhCn);
+        assert_eq!(
+            i18n.t("memory.preview_local_only"),
+            "仅本机预览，模型看不到"
+        );
+        assert_eq!(i18n.t("memory.send_message_only"), "仅发送消息");
+        assert_eq!(
+            i18n.t("memory.preview_item_updated"),
+            "内容已更新，请重新选择"
+        );
+    }
 }

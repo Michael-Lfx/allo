@@ -401,6 +401,27 @@ impl StudioPanel {
                     ComposerEvent::PullBackQueuedFollowup(submission_id) => {
                         panel.pull_back_queued_followup(submission_id, cx);
                     }
+                    ComposerEvent::MemoryPicker => {
+                        panel.sync_dialogue_memory_context(false, cx);
+                        panel.toggle_popover(ActivePopover::MemoryPicker);
+                        panel.sync_dialogue_memory_popovers(cx);
+                        cx.notify();
+                    }
+                    ComposerEvent::RemoveMemoryPreview(item_id) => {
+                        panel.composer.update(cx, |c, cx| {
+                            let _ = c.remove_memory_preview(item_id, cx);
+                        });
+                        panel.dialogue_memory.update(cx, |dm, cx| {
+                            dm.set_preview_notice(None, cx);
+                        });
+                        cx.notify();
+                    }
+                    ComposerEvent::DismissMemoryPreviewNotice => {
+                        panel.dialogue_memory.update(cx, |dm, cx| {
+                            dm.set_preview_notice(None, cx);
+                        });
+                        cx.notify();
+                    }
                 }
             });
         let board = cx.new(|cx| {
@@ -445,6 +466,25 @@ impl StudioPanel {
         let drawer_obs = cx.observe(&drawer, |_panel, _drawer, cx| {
             cx.notify();
         });
+        let dialogue_memory = cx.new(|cx| {
+            crate::dialogue_memory::DialogueMemoryController::new(
+                agent.clone(),
+                window,
+                cx,
+            )
+        });
+        let dialogue_memory_sub = cx.subscribe(
+            &dialogue_memory,
+            |panel,
+             _,
+             event: &crate::dialogue_memory::DialogueMemoryEvent,
+             cx| {
+                panel.handle_dialogue_memory_event(event.clone(), cx);
+            },
+        );
+        let dialogue_memory_obs = cx.observe(&dialogue_memory, |_, _, cx| {
+            cx.notify();
+        });
         let subscriptions = vec![
             composer_sub,
             board_sub,
@@ -452,6 +492,8 @@ impl StudioPanel {
             work_actions_obs,
             drawer_sub,
             drawer_obs,
+            dialogue_memory_sub,
+            dialogue_memory_obs,
             feed_sub,
             open_attention_sub,
             reveal_sub,
@@ -497,6 +539,7 @@ impl StudioPanel {
             pending_card_selected: std::collections::HashMap::new(),
             work_actions,
             drawer,
+            dialogue_memory,
             pending_card_focus: None,
             pending_cards_scroll: gpui::ScrollHandle::new(),
             pending_card_focus_handles: std::collections::HashMap::new(),

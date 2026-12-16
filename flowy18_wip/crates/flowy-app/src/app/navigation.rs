@@ -3,7 +3,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use flowy_studio::StudioSurface;
+use flowy_studio::{StudioPanel, StudioSurface};
 use flowy_ui as theme;
 use gpui::{
     AnyElement, Context, Focusable, SharedString, Window, div, prelude::*,
@@ -313,9 +313,14 @@ impl FlowyApp {
         if matches!(section, Section::Library | Section::Creation) {
             self.watch_opus_shelf(self.opus_watch, cx);
         }
+        if section != Section::More {
+            self.memory_return_context = None;
+        }
         self.dismiss_transient_popovers(cx);
         if section == Section::Studio {
             self.notice = None;
+            self.studio
+                .update(cx, StudioPanel::revalidate_dialogue_memory);
         }
         self.sync_studio_surface(cx);
         self.sync_studio_shell_nav(cx);

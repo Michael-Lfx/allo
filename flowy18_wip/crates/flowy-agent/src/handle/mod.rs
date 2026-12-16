@@ -84,6 +84,7 @@ mod router_submission;
 #[cfg(test)]
 pub mod router_tests;
 mod runtime_ops;
+mod session_matter;
 mod session_queries;
 mod sessions;
 mod settled_results;

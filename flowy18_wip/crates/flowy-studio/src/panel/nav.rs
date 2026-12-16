@@ -53,6 +53,8 @@ impl StudioPanel {
                 None,
             );
         });
+        self.sync_dialogue_memory_context(false, cx);
+        self.sync_dialogue_memory_popovers(cx);
         self.refresh_chat(cx);
         self.refresh_board_snapshot(cx);
         self.refresh_mention_threads();
@@ -100,6 +102,8 @@ impl StudioPanel {
                         None,
                     );
                 });
+                self.sync_dialogue_memory_context(false, cx);
+                self.sync_dialogue_memory_popovers(cx);
                 self.refresh_chat(cx);
                 self.refresh_board_snapshot(cx);
                 self.refresh_mention_threads();
@@ -152,10 +156,14 @@ impl StudioPanel {
             self.cached_queued_followups = std::sync::Arc::from([]);
             self.close_board_modal_state(cx);
             self.reset_drawer(cx);
+            self.composer.update(cx, |c, cx| {
+                let _ = c.clear_memory_preview(cx);
+            });
         }
         self.apply_draft_workspace(Some(entry.root.clone()));
         self.close_board_modal_state(cx);
         self.surface = StudioSurface::Home;
+        self.sync_dialogue_memory_context(false, cx);
         self.refresh_local_env();
         self.emit_notice(None, cx);
         cx.notify();
@@ -245,6 +253,8 @@ impl StudioPanel {
                 None,
             );
         });
+        self.sync_dialogue_memory_context(false, cx);
+        self.sync_dialogue_memory_popovers(cx);
         self.set_prompt_text("", cx);
         self.refresh_chat(cx);
         self.refresh_board_snapshot(cx);
@@ -351,6 +361,8 @@ impl StudioPanel {
                 self.close_board_modal_state(cx);
             }
             self.surface = StudioSurface::Chat;
+            self.sync_dialogue_memory_context(false, cx);
+            self.sync_dialogue_memory_popovers(cx);
             self.refresh_chat(cx);
             self.refresh_trace_cache(cx);
             self.refresh_popover_works();
@@ -571,6 +583,8 @@ impl StudioPanel {
                 self.composer.update(cx, |composer, _| {
                     composer.sync_draft_context(draft_mode, Some(id));
                 });
+                self.sync_dialogue_memory_context(false, cx);
+                self.sync_dialogue_memory_popovers(cx);
                 self.refresh_active_workspace_availability();
                 self.refresh_chat(cx);
                 self.refresh_active_context_reports();
@@ -785,6 +799,8 @@ impl StudioPanel {
         self.close_all_popovers();
         self.session_opened_by_user = true;
         self.surface = StudioSurface::Chat;
+        self.sync_dialogue_memory_context(false, cx);
+        self.sync_dialogue_memory_popovers(cx);
         self.refresh_active_workspace_availability();
         self.close_board_drawer_state(cx);
         self.reset_drawer(cx);
@@ -813,6 +829,8 @@ impl StudioPanel {
         self.close_all_popovers();
         self.session_opened_by_user = true;
         self.surface = StudioSurface::Chat;
+        self.sync_dialogue_memory_context(false, cx);
+        self.sync_dialogue_memory_popovers(cx);
         self.refresh_active_workspace_availability();
         self.close_board_drawer_state(cx);
         self.reset_drawer(cx);

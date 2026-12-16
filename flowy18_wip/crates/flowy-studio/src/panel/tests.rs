@@ -6,6 +6,7 @@ mod board_integration;
 mod board_surfaces_and_i18n;
 mod composer_and_quote;
 mod composer_integration;
+mod dialogue_memory_preview;
 mod drawer_and_diagnostics;
 mod pending_cards;
 mod submission_queue;
