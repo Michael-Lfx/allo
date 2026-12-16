@@ -282,6 +282,171 @@ pub fn open_with(
     options.open(windows_extended_path(path.as_ref()))
 }
 
+/// Returns `true` when `raw` starts with an unsafe UNC or Windows device namespace prefix.
+#[must_use]
+pub fn has_unsafe_unc_or_device_prefix(raw: &[u8]) -> bool {
+    raw.starts_with(br"\??\")
+        || raw.starts_with(b"/??/")
+        || raw.starts_with(br"\\.\")
+        || raw.starts_with(b"//./")
+        || raw.strip_prefix(br"\\?\").map_or_else(
+            || raw.starts_with(br"\\") || raw.starts_with(b"//"),
+            |rest| {
+                !matches!(
+                    rest,
+                    [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic()
+                )
+            },
+        )
+}
+
+/// Non-following metadata probe that returns `Ok(None)` ONLY for `NotFound`,
+/// propagating `PermissionDenied` and other I/O errors fail-closed.
+///
+/// # Errors
+///
+/// Returns any [`io::Error`] other than [`io::ErrorKind::NotFound`].
+pub fn probe_symlink_metadata(path: &Path) -> io::Result<Option<Metadata>> {
+    match symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Returns `true` when `meta` describes a symlink or a Windows link reparse point.
+#[must_use]
+pub fn is_unsafe_link_metadata(path: &Path, meta: &Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    if is_windows_reparse_point(meta) {
+        return read_link(path).map_or_else(
+            |err| {
+                matches!(
+                    err.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
+                )
+            },
+            |_| true,
+        );
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    false
+}
+
+#[cfg(unix)]
+const fn unix_nofollow_nonblock_flags() -> i32 {
+    #[cfg(target_os = "macos")]
+    {
+        // macOS Darwin ABI: O_NONBLOCK (0x0004) | O_NOFOLLOW (0x0100)
+        0x0004 | 0x0100
+    }
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "x86")
+    ))]
+    {
+        // Linux x86/x86_64 ABI: O_NONBLOCK (0x0800) | O_NOFOLLOW (0x20000)
+        0x0800 | 0x2_0000
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        // Linux aarch64 ABI: O_NONBLOCK (0o4000 = 0x0800) | O_NOFOLLOW (0o100000 = 0x8000)
+        0x0800 | 0x8000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "aarch64"
+            )
+        )
+    )))]
+    {
+        0
+    }
+}
+
+/// Opens an existing regular file for reading without following symlinks or
+/// unsafe reparse points, verifying identity did not change during open.
+///
+/// # Errors
+///
+/// Returns [`io::ErrorKind::InvalidInput`] for symlinks, unsafe reparse points,
+/// non-regular files, or detected replacement during open, plus underlying OS I/O errors.
+pub fn open_regular_reader(path: &Path) -> io::Result<File> {
+    let lmeta = symlink_metadata(path)?;
+    if is_unsafe_link_metadata(path, &lmeta) || !lmeta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "non-regular or symlink",
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_nofollow_nonblock_flags());
+    }
+    let file = open_with(path, &opts)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not regular file",
+        ));
+    }
+    #[cfg(windows)]
+    if is_windows_reparse_point(&meta) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "reparse point replaced file during open",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (lmeta.dev(), lmeta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "file replaced during open",
+            ));
+        }
+    }
+    Ok(file)
+}
+
+/// Atomically creates a new write-only temporary file without following symlinks
+/// (mode `0o600` on Unix).
+///
+/// # Errors
+///
+/// Returns [`io::ErrorKind::AlreadyExists`] if `path` exists, or the underlying OS I/O error.
+pub fn create_private_tmp_file(path: &Path) -> io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(unix_nofollow_nonblock_flags());
+    }
+    open_with(path, &opts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -599,5 +764,149 @@ mod tests {
 
         let _ = remove_dir(&junc);
         remove_dir_all(&root).expect("remove_dir_all >265 chars");
+    }
+
+    #[test]
+    fn unsafe_unc_and_device_prefix_classification() {
+        for bad in [
+            br"\??\C:\Windows".as_slice(),
+            b"/??/C:/Windows",
+            br"\\.\PhysicalDrive0",
+            b"//./PhysicalDrive0",
+            br"\\server\share\db",
+            b"//server/share/db",
+            br"\\?\UNC\server\share\db",
+            br"\\?\Volume{00000000-0000-0000-0000-000000000000}\db",
+            br"\\?\1:\bad",
+        ] {
+            assert!(
+                has_unsafe_unc_or_device_prefix(bad),
+                "expected unsafe prefix for {:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        for good in [
+            br"C:\Users\demo\memory.sqlite".as_slice(),
+            br"\\?\C:\Users\demo\memory.sqlite",
+            br"\\?\d:/Users/demo/memory.sqlite",
+            b"/tmp/flowy/memory.sqlite",
+            b"relative/memory.sqlite",
+        ] {
+            assert!(
+                !has_unsafe_unc_or_device_prefix(good),
+                "expected safe prefix for {:?}",
+                String::from_utf8_lossy(good)
+            );
+        }
+    }
+
+    #[test]
+    fn safe_probe_private_tmp_and_regular_reader_contracts() {
+        let root = unique_scratch_dir("safe-io");
+        create_dir_all(&root).expect("create root");
+
+        let missing = root.join("absent.bin");
+        assert!(
+            probe_symlink_metadata(&missing)
+                .expect("probe missing")
+                .is_none()
+        );
+        assert_eq!(
+            open_regular_reader(&missing).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+
+        let file = root.join("probe.tmp");
+        let mut created =
+            create_private_tmp_file(&file).expect("create private tmp");
+        created.write_all(b"secret").expect("write tmp");
+        drop(created);
+        assert_eq!(
+            create_private_tmp_file(&file).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+
+        let meta = probe_symlink_metadata(&file)
+            .expect("probe file")
+            .expect("file exists");
+        assert!(!is_unsafe_link_metadata(&file, &meta));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
+
+        let mut reader = open_regular_reader(&file).expect("open regular");
+        let mut buf = Vec::new();
+        reader.read_to_end(&mut buf).expect("read regular");
+        drop(reader);
+        assert_eq!(buf, b"secret");
+
+        // Directories must be rejected as non-regular.
+        assert_eq!(
+            open_regular_reader(&root).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        #[cfg(unix)]
+        {
+            let link = root.join("link.tmp");
+            std::os::unix::fs::symlink(&file, &link).expect("symlink");
+            let lmeta = probe_symlink_metadata(&link)
+                .expect("probe link")
+                .expect("link exists");
+            assert!(is_unsafe_link_metadata(&link, &lmeta));
+            assert_eq!(
+                open_regular_reader(&link).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let real_dir = root.join("real");
+            create_dir_all(&real_dir).expect("create real");
+            let junc = root.join("junc");
+            let out = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&junc)
+                .arg(&real_dir)
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .expect("mklink /J");
+            assert!(out.status.success());
+            let jmeta = probe_symlink_metadata(&junc)
+                .expect("probe junc")
+                .expect("junc exists");
+            assert!(is_unsafe_link_metadata(&junc, &jmeta));
+            assert_eq!(
+                open_regular_reader(&junc).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            let _ = remove_dir(&junc);
+
+            // Long path >265 chars works through open_regular_reader & create_private_tmp_file.
+            let mut deep = root.clone();
+            for idx in 0..6 {
+                deep.push(format!(
+                    "seg_{idx}_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                ));
+            }
+            create_dir_all(&deep).expect("create deep");
+            let long_file = deep.join("long_probe.tmp");
+            assert!(long_file.to_string_lossy().len() > 265);
+            let mut lf =
+                create_private_tmp_file(&long_file).expect("create long tmp");
+            lf.write_all(b"ok-long").expect("write long tmp");
+            drop(lf);
+            let mut lr = open_regular_reader(&long_file).expect("open long");
+            let mut lbuf = Vec::new();
+            lr.read_to_end(&mut lbuf).expect("read long");
+            assert_eq!(lbuf, b"ok-long");
+        }
+
+        remove_dir_all(&root).expect("cleanup root");
     }
 }

@@ -1,12 +1,22 @@
 //! Atomic file persistence, long-path-safe filesystem operations, lexical file
-//! classification, and monotonic clock for Flowy.
+//! classification, and wall/monotonic clocks for Flowy.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod file_kind;
 pub mod fs;
 pub mod monotonic_clock;
 pub mod persistence;
+
+/// Returns the current wall-clock time in milliseconds since [`UNIX_EPOCH`].
+///
+/// Clamps pre-epoch system clocks to `0` and overflowing durations to [`i64::MAX`].
+#[must_use]
+pub fn current_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
 
 const MIN_WINDOWS_OR_CI_TEST_WAIT: Duration = Duration::from_secs(20);
 
@@ -64,6 +74,21 @@ mod tests {
         assert_eq!(
             test_wait_timeout(Duration::from_secs(30)),
             Duration::from_secs(30)
+        );
+    }
+
+    #[test]
+    fn current_epoch_ms_matches_wall_clock_millis() {
+        let before = current_epoch_ms();
+        let expected = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let after = current_epoch_ms();
+        assert!(before >= 0 && after >= 0);
+        assert!(
+            before.abs_diff(expected) <= 5_000
+                && after.abs_diff(expected) <= 5_000,
+            "current_epoch_ms drifted too far from SystemTime: before={before} expected={expected} after={after}"
         );
     }
 }

@@ -3,10 +3,9 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use flowy_core::current_epoch_ms;
 use rusqlite::{Connection, TransactionBehavior, params};
 use uuid::Uuid;
-
-use crate::local_file_io::current_epoch_ms;
 
 use super::error::{MemoryError, MemoryResult};
 use super::open_probe::{
