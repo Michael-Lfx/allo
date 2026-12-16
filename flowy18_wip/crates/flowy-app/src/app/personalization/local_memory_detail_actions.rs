@@ -1,13 +1,13 @@
 //! Detail loading, read-only revision history, pause/resume status toggling,
 //! honest forget confirmation, and WAL cleanup retry actions for [`LocalMemoryController`].
 
-use flowy_agent::memory::{
+use flowy_memory::{
     CleanupState, ForgetItemInput, ForgetOutcome, ManageScope, MemoryError,
     MemoryResult, MemoryService, MemoryStatus, ScopedReadOutcome,
     SetItemStatusInput,
 };
 #[cfg(test)]
-use flowy_agent::memory::{MemoryHistoryEntry, MemoryItem};
+use flowy_memory::{MemoryHistoryEntry, MemoryItem};
 use gpui::{AsyncApp, Context};
 
 use super::local_memory_controller::{LocalMemoryController, LocalMemoryEvent};

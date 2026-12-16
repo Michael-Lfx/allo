@@ -1,8 +1,8 @@
 //! Stateless native GPUI renderers for the Chat header matter selector
 //! trigger, matter selector popover, and matter-switch confirmation modal.
 
-use flowy_agent::memory::MemorySubject;
 use flowy_i18n::I18n;
+use flowy_memory::MemorySubject;
 use flowy_ui as ui;
 use flowy_ui::prelude::*;
 use flowy_ui::{ResolvedTheme, UiContext};

@@ -2,11 +2,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flowy_agent::Model;
-use flowy_agent::memory::{
+use flowy_i18n::I18n;
+use flowy_memory::{
     MAX_DIALOGUE_PREVIEW_ITEMS, MemoryCategory, MemoryItem, MemoryStatus,
     PreviewItemStatus, SubjectKind,
 };
-use flowy_i18n::I18n;
 use flowy_ui as theme;
 use gpui::{
     AppContext as _, EntityInputHandler as _, Focusable as _, VisualTestContext,

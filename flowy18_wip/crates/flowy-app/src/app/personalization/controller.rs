@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use flowy_agent::memory::{MemoryResult, MemoryService};
+use flowy_memory::{MemoryResult, MemoryService};
 use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     Subscription, Window, prelude::*,

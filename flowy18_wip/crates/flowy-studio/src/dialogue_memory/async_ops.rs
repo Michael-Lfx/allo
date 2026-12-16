@@ -3,12 +3,12 @@
 
 use std::time::Duration;
 
-use flowy_agent::memory::{
-    DEFAULT_PAGE_LIMIT, DialogueCandidateQuery, DialogueScope, MemorySubject,
-    PageRequest, PreviewSelectionRef, ScopedReadOutcome,
-};
 use flowy_composer::{
     ComposerView, MemoryPreviewAddOutcome, MemoryPreviewToken,
+};
+use flowy_memory::{
+    DEFAULT_PAGE_LIMIT, DialogueCandidateQuery, DialogueScope, MemorySubject,
+    PageRequest, PreviewSelectionRef, ScopedReadOutcome,
 };
 use gpui::{AsyncApp, Context, Entity};
 

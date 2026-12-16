@@ -1,7 +1,7 @@
 //! Pure UI state types, validation rules, and formatting helpers for local memory management.
 
 use chrono::{Local, TimeZone as _};
-use flowy_agent::memory::{
+use flowy_memory::{
     MAX_CONTACT_ORG_CHARS, MAX_ITEM_BODY_CHARS, MAX_ITEM_TITLE_CHARS,
     MAX_SUBJECT_NAME_CHARS, ManageScope, MemoryCategory, MemoryError,
     MemoryHistoryEntry, MemoryItem, MemorySubject, SubjectKind,

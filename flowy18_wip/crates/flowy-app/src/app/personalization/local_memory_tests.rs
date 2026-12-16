@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use flowy_agent::memory::{
+use flowy_memory::{
     CleanupReport, CleanupState, CreateItemInput, DEFAULT_PAGE_LIMIT,
     ForgetItemInput, ForgetOutcome, ManageScope, MemoryCategory, MemoryService,
     MemoryStatus, SELF_SUBJECT_ID, SubjectKind, UpdateItemInput,

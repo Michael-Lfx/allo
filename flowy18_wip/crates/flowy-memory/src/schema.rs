@@ -56,9 +56,7 @@ struct ExpectedColumn {
     pk: i64,
 }
 
-pub(super) fn initialize_v1_if_empty(
-    conn: &mut Connection,
-) -> MemoryResult<()> {
+pub fn initialize_v1_if_empty(conn: &mut Connection) -> MemoryResult<()> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(MemoryError::from_sqlite)?;
@@ -90,7 +88,7 @@ pub(super) fn initialize_v1_if_empty(
 }
 
 /// Strictly validates the v1 3-table schema, columns, defaults, FKs, indexes, CHECKs, and `sub-self` seed.
-pub(super) fn verify_v1_schema(conn: &Connection) -> MemoryResult<()> {
+pub fn verify_v1_schema(conn: &Connection) -> MemoryResult<()> {
     let bad_obj_count: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('trigger', 'view')",

@@ -1,7 +1,7 @@
 //! Subject (Matter / Contact) create, rename, archive/restore, and unsaved-draft
 //! discard confirmation actions for [`LocalMemoryController`].
 
-use flowy_agent::memory::{
+use flowy_memory::{
     CreateSubjectInput, MemoryError, MemorySubject, SubjectKind,
     UpdateSubjectInput,
 };

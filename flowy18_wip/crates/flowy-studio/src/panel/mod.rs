@@ -605,7 +605,7 @@ impl StudioPanel {
     /// the host application without creating a duplicate SQLite worker thread.
     pub fn set_memory_service(
         &mut self,
-        service: Option<flowy_agent::MemoryService>,
+        service: Option<flowy_memory::MemoryService>,
         open_failed: bool,
         cx: &mut gpui::Context<'_, Self>,
     ) {

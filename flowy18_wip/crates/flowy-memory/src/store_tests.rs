@@ -1,4 +1,4 @@
-//! Black-box acceptance tests for PR-3 (`flowy-agent-store::memory`, DM-09..DM-14).
+//! Internal store acceptance tests for `flowy-memory` (DM-09..DM-14).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -6,13 +6,14 @@ use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use flowy_agent_store::memory::{
+use crate::store::MemoryStore;
+use crate::types::MEMORY_BUSY_TIMEOUT_MS;
+use crate::{
     CleanupState, CreateItemInput, CreateSubjectInput, DialogueCandidateQuery,
-    DialogueScope, ForgetItemInput, MEMORY_BUSY_TIMEOUT_MS, MEMORY_DB_FILENAME,
-    MEMORY_SCHEMA_VERSION, ManageItemQuery, ManageScope, MemoryCategory,
-    MemoryError, MemoryStatus, MemoryStore, PageRequest, PreviewItemStatus,
-    PreviewSelectionRef, SELF_SUBJECT_ID, SetItemStatusInput, SubjectKind,
-    UpdateItemInput, UpdateSubjectInput,
+    DialogueScope, ForgetItemInput, MEMORY_DB_FILENAME, MEMORY_SCHEMA_VERSION,
+    ManageItemQuery, ManageScope, MemoryCategory, MemoryError, MemoryStatus,
+    PageRequest, PreviewItemStatus, PreviewSelectionRef, SELF_SUBJECT_ID,
+    SetItemStatusInput, SubjectKind, UpdateItemInput, UpdateSubjectInput,
 };
 use flowy_core::fs;
 use flowy_core::persistence::{atomic_write_durable, windows_extended_path};
@@ -20,7 +21,6 @@ use rusqlite::{Connection, OpenFlags, params};
 
 struct ScratchDir(PathBuf);
 
-#[expect(clippy::expect_used, reason = "integration test fixture")]
 impl ScratchDir {
     fn new(tag: &str) -> Self {
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -61,7 +61,6 @@ fn shm_path(db_path: &Path) -> PathBuf {
     clippy::disallowed_methods,
     reason = "test helper normalizes path via windows_extended_path for adversarial SQLite setup"
 )]
-#[expect(clippy::expect_used, reason = "integration test helper")]
 fn open_raw_sqlite(path: &Path, flags: OpenFlags) -> Connection {
     Connection::open_with_flags(windows_extended_path(path), flags)
         .expect("open raw sqlite connection")
@@ -74,7 +73,6 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-#[expect(clippy::expect_used, reason = "integration test helper")]
 fn assert_no_canary_bytes(db_path: &Path, needles: &[&str]) {
     let main_bytes = fs::read(db_path).expect("read main sqlite bytes");
     let wal_file = wal_path(db_path);
@@ -95,7 +93,6 @@ fn assert_no_canary_bytes(db_path: &Path, needles: &[&str]) {
     }
 }
 
-#[expect(clippy::expect_used, reason = "integration test helper")]
 fn assert_reject_preserves_bytes_and_sidecars(
     db_path: &Path,
     expected_before: &[u8],
@@ -1805,7 +1802,6 @@ fn dm12_parameterized_like_search_escaping_pagination_and_scope() {
     }
 }
 
-#[expect(clippy::expect_used, reason = "timing benchmark helper")]
 fn run_dm12_timing_configs(configs: &[(&str, usize, usize)]) {
     fn p95_ms(samples_us: &mut [u128]) -> f64 {
         samples_us.sort_unstable();
@@ -3150,7 +3146,6 @@ impl Drop for ChildReapGuard {
     }
 }
 
-#[expect(clippy::expect_used, reason = "integration test barrier helper")]
 fn wait_for_barrier(path: &Path, label: &str) {
     let deadline =
         Instant::now() + flowy_core::test_wait_timeout(Duration::from_secs(15));
@@ -3164,7 +3159,6 @@ fn wait_for_barrier(path: &Path, label: &str) {
     }
 }
 
-#[expect(clippy::expect_used, reason = "integration test child spawner")]
 fn spawn_dm13_child(
     test_name: &str,
     root: &Path,
@@ -3182,7 +3176,6 @@ fn spawn_dm13_child(
     ChildReapGuard(Some(child))
 }
 
-#[expect(clippy::expect_used, reason = "integration test child killer")]
 fn kill_and_reap_child(guard: &mut ChildReapGuard) {
     let mut proc = guard.0.take().expect("active DM-13 child process");
     assert_ne!(proc.id(), std::process::id());
@@ -3194,7 +3187,6 @@ fn kill_and_reap_child(guard: &mut ChildReapGuard) {
     );
 }
 
-#[expect(clippy::expect_used, reason = "integration test SQLite audit helper")]
 fn assert_sqlite_healthy(db_path: &Path) {
     let raw = open_raw_sqlite(
         db_path,
@@ -3212,7 +3204,6 @@ fn assert_sqlite_healthy(db_path: &Path) {
     assert_eq!(fk_errors, 0, "SQLite foreign_key_check found violations");
 }
 
-#[expect(clippy::expect_used, reason = "integration test DM-13 seed helper")]
 fn seed_dm13_canary_item(db_path: &Path, stage_tag: &str) -> (String, String) {
     let mut store = MemoryStore::open(db_path).expect("open store for seed");
     let matter = store
@@ -3342,7 +3333,7 @@ fn dm13_real_child_hard_kill_stage_a_pre_commit() {
         };
 
         let mut child = spawn_dm13_child(
-            "dm13_child_pre_commit_memory_store_forget_blocked",
+            "store_tests::dm13_child_pre_commit_memory_store_forget_blocked",
             &dir.0,
             &matter_id,
             &item_id,
@@ -3394,7 +3385,7 @@ fn dm13_real_child_hard_kill_stage_a_pre_commit() {
         };
 
         let mut child = spawn_dm13_child(
-            "dm13_child_pre_commit_uncommitted_delete_cascade",
+            "store_tests::dm13_child_pre_commit_uncommitted_delete_cascade",
             &dir.0,
             &matter_id,
             &item_id,
@@ -3485,7 +3476,7 @@ fn dm13_real_child_hard_kill_stage_b_post_commit_pre_checkpoint() {
         .expect("hold WAL read snapshot");
 
     let mut child = spawn_dm13_child(
-        "dm13_child_post_commit_pre_checkpoint",
+        "store_tests::dm13_child_post_commit_pre_checkpoint",
         &dir.0,
         &matter_id,
         &item_id,
@@ -3618,7 +3609,7 @@ fn dm13_real_child_hard_kill_stage_c_post_cleanup() {
     };
 
     let mut child = spawn_dm13_child(
-        "dm13_child_post_cleanup_hard_kill",
+        "store_tests::dm13_child_post_cleanup_hard_kill",
         &dir.0,
         &matter_id,
         &item_id,

@@ -5,12 +5,12 @@
 use std::collections::{HashSet, VecDeque};
 
 use flowy_agent::AgentHandle;
-use flowy_agent::memory::{
+use flowy_composer::MemoryPreviewToken;
+use flowy_i18n::I18n;
+use flowy_memory::{
     DialogueScope, MemoryItemSummary, MemoryService, MemorySubject,
     PreviewSelectionRef,
 };
-use flowy_composer::MemoryPreviewToken;
-use flowy_i18n::I18n;
 use flowy_ui::{ResolvedTheme, UiContext};
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Subscription,

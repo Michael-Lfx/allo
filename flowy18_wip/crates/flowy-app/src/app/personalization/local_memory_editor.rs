@@ -1,7 +1,7 @@
 //! Item editor, subject editor, conflict resolution, and unsaved-draft discard
 //! transitions for [`LocalMemoryController`].
 
-use flowy_agent::memory::{
+use flowy_memory::{
     CreateItemInput, ManageScope, MemoryCategory, MemoryError, MemoryItem,
     SELF_SUBJECT_ID, ScopedReadOutcome, SubjectKind, UpdateItemInput,
 };

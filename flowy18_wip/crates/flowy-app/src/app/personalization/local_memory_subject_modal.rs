@@ -1,7 +1,7 @@
 //! Stateless native `ModalShell` renderer for creating and renaming
 //! Matters and Contacts (`ActiveDialog::MemorySubjectEditor`).
 
-use flowy_agent::memory::{
+use flowy_memory::{
     MAX_CONTACT_ORG_CHARS, MAX_SUBJECT_NAME_CHARS, SubjectKind,
 };
 use flowy_ui as ui;

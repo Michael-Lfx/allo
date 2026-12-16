@@ -18,6 +18,7 @@ flowy-automation = { workspace = true }
 flowy-core = { workspace = true }
 flowy-creation-tools = { workspace = true }
 flowy-mcp = { workspace = true }
+flowy-memory = { workspace = true }
 flowy-net = { workspace = true }
 flowy-skills = { workspace = true }
 serde = { workspace = true }

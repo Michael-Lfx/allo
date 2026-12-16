@@ -1,10 +1,10 @@
 use std::time::Duration;
 
-use flowy_agent::memory::{
+use flowy_agent::{LlmConfig, ServiceRouteDescriptor};
+use flowy_memory::{
     CreateItemInput, CreateSubjectInput, ManageScope, MemoryCategory,
     MemoryItem, MemoryService, SELF_SUBJECT_ID, SubjectKind, UpdateItemInput,
 };
-use flowy_agent::{LlmConfig, ServiceRouteDescriptor};
 use gpui::{Entity, VisualTestContext};
 
 use super::dialogue_memory_preview::{

@@ -2,13 +2,13 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use flowy_agent::memory::{
-    CreateItemInput, CreateSubjectInput, MemoryCategory, MemoryService,
-    SubjectKind,
-};
 use flowy_agent::{ChatLine, ServiceRouteDescriptor};
 use flowy_composer::{
     ComposerDraftStore, ComposerSurfaceMode, MemoryPreviewDraft,
+};
+use flowy_memory::{
+    CreateItemInput, CreateSubjectInput, MemoryCategory, MemoryService,
+    SubjectKind,
 };
 use gpui::{
     AppContext as _, Bounds, Entity, TestAppContext, VisualTestContext,

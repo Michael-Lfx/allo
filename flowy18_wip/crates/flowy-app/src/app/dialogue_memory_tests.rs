@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use flowy_agent::memory::{
+use flowy_memory::{
     CreateItemInput, CreateSubjectInput, ForgetItemInput, ManageScope,
     MemoryCategory, SELF_SUBJECT_ID, SubjectKind, UpdateItemInput,
 };
@@ -131,7 +131,7 @@ fn dm06_sign_out_clears_preview_and_preserves_draft_and_memory_db(
     .unwrap();
     assert!(matches!(
         still_there,
-        flowy_agent::ScopedReadOutcome::Fresh { value: Some(_), .. }
+        flowy_memory::ScopedReadOutcome::Fresh { value: Some(_), .. }
     ));
 
     let _ = std::fs::remove_dir_all(&root);

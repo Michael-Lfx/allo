@@ -24,7 +24,7 @@ use super::validation::{
     validate_item_title, validate_page, validate_subject_identity,
 };
 
-pub(super) fn list_subjects(
+pub fn list_subjects(
     conn: &Connection,
     kind: SubjectKind,
     include_archived: bool,
@@ -56,7 +56,7 @@ pub(super) fn list_subjects(
     Ok(out)
 }
 
-pub(super) fn get_subject(
+pub fn get_subject(
     conn: &Connection,
     subject_id: &str,
     include_archived: bool,
@@ -79,7 +79,7 @@ pub(super) fn get_subject(
     Ok(raw.flatten())
 }
 
-pub(super) fn list_items(
+pub fn list_items(
     conn: &Connection,
     query: &ManageItemQuery,
 ) -> MemoryResult<MemoryItemPage> {
@@ -157,7 +157,7 @@ pub(super) fn list_items(
     })
 }
 
-pub(super) fn get_item(
+pub fn get_item(
     conn: &Connection,
     scope: &ManageScope,
     item_id: &str,
@@ -202,7 +202,7 @@ pub(super) fn get_item(
     Ok(raw.flatten())
 }
 
-pub(super) fn list_item_history(
+pub fn list_item_history(
     conn: &Connection,
     scope: &ManageScope,
     item_id: &str,
@@ -244,7 +244,7 @@ pub(super) fn list_item_history(
     Ok(out)
 }
 
-pub(super) fn list_dialogue_candidates(
+pub fn list_dialogue_candidates(
     conn: &Connection,
     query: &DialogueCandidateQuery,
 ) -> MemoryResult<MemoryItemPage> {
@@ -312,7 +312,7 @@ pub(super) fn list_dialogue_candidates(
     })
 }
 
-pub(super) fn get_dialogue_item(
+pub fn get_dialogue_item(
     conn: &Connection,
     scope: &DialogueScope,
     item_id: &str,
@@ -349,7 +349,7 @@ pub(super) fn get_dialogue_item(
     Ok(raw.flatten())
 }
 
-pub(super) fn resolve_dialogue_preview(
+pub fn resolve_dialogue_preview(
     conn: &Connection,
     scope: &DialogueScope,
     selections: &[PreviewSelectionRef],

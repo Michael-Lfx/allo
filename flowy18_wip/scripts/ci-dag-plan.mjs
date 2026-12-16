@@ -6,7 +6,7 @@
  * `cargo metadata --no-deps` (normal + build + dev dependency edges) plus
  * verified non-Cargo cross-crate file couplings. Any unknown event, empty diff,
  * git failure, manifest/lockfile/workflow/config/self edit, or unmapped path
- * fails closed to `full_matrix=true` (all 28 workspace crates).
+ * fails closed to `full_matrix=true` (all 29 workspace crates).
  *
  * Usage:
  *   bun flowy18_wip/scripts/ci-dag-plan.mjs              # plan & write $GITHUB_OUTPUT
@@ -25,6 +25,7 @@ export const JOB_PARTITIONS = Object.freeze({
   linuxCoreNonAuto: [
     "flowy-core",
     "flowy-agent-store",
+    "flowy-memory",
     "flowy-net",
     "flowy-auth",
     "flowy-obs",
@@ -57,6 +58,7 @@ export const JOB_PARTITIONS = Object.freeze({
   windowsCoreNonAgent: [
     "flowy-core",
     "flowy-agent-store",
+    "flowy-memory",
     "flowy-net",
     "flowy-auth",
     "flowy-obs",
@@ -75,6 +77,7 @@ export const JOB_PARTITIONS = Object.freeze({
   windowsCore: [
     "flowy-core",
     "flowy-agent-store",
+    "flowy-memory",
     "flowy-net",
     "flowy-auth",
     "flowy-obs",
@@ -431,7 +434,7 @@ export function decide({ eventName, event, headSha, run, dag }) {
   if (eventName !== "pull_request") {
     return buildPlanOutputs(dag.crateSet, {
       fullMatrix: true,
-      reason: `event \`${eventName || "unknown"}\` always runs full 28-crate matrix`,
+      reason: `event \`${eventName || "unknown"}\` always runs full 29-crate matrix`,
     });
   }
   const paths = changedPathsForPullRequest({ event, headSha, run });
@@ -481,9 +484,9 @@ export function selfTest(manifestPath) {
     throw new Error("git failed");
   };
 
-  // 1. Live workspace sanity: 28 crates & partitions aligned
-  check(() => assert.equal(dag.crates.length, 28, "expected 28 workspace crates"));
-  check(() => assert.equal(dag.manifestPaths.size, 28, "expected 28 member manifest paths"));
+  // 1. Live workspace sanity: 29 crates & partitions aligned
+  check(() => assert.equal(dag.crates.length, 29, "expected 29 workspace crates"));
+  check(() => assert.equal(dag.manifestPaths.size, 29, "expected 29 member manifest paths"));
   check(() => assert.ok(dag.workspaceRoot && dag.manifestPaths.get("flowy-core")?.endsWith("Cargo.toml")));
   check(() => assert.equal(partitionsMatchWorkspace(dag.crateSet), true, "JOB_PARTITIONS must match workspace"));
 
@@ -492,7 +495,7 @@ export function selfTest(manifestPath) {
     check(() => {
       const r = decide({ eventName, event: {}, headSha: HEAD, run: fakeGit(["flowy18_wip/DESIGN.md"]), dag });
       assert.equal(r.fullMatrix, true, `${eventName} must force full_matrix`);
-      assert.equal(r.affectedCrates.length, 28);
+      assert.equal(r.affectedCrates.length, 29);
       assert.equal(r.outputs.run_sandbox, "true");
     });
   }
@@ -523,7 +526,7 @@ export function selfTest(manifestPath) {
     check(() => {
       const r = planFromPaths([badPath], dag);
       assert.equal(r.fullMatrix, true, `${badPath} must fail closed`);
-      assert.equal(r.affectedCrates.length, 28);
+      assert.equal(r.affectedCrates.length, 29);
     });
   }
 
@@ -592,6 +595,21 @@ export function selfTest(manifestPath) {
     assert.equal(rAgent.affectedCrates.includes("flowy-library"), false);
     assert.equal(rAgent.outputs.run_sandbox, "false");
     assert.equal(rAgent.outputs.windows_core_has_agent, "true");
+
+    const rMemory = planFromPaths(["flowy18_wip/crates/flowy-memory/src/lib.rs"], dag);
+    assert.equal(rMemory.fullMatrix, false);
+    assert.equal(rMemory.affectedCrates.length, 8);
+    for (const pkg of ["flowy-memory", "flowy-agent", "flowy-composer", "flowy-studio", "flowy-app", "flowy-desktop"]) {
+      assert.ok(rMemory.affectedCrates.includes(pkg), `flowy-memory edit must select ${pkg}`);
+    }
+    assert.equal(rMemory.affectedCrates.includes("flowy-agent-store"), false);
+    assert.equal(rMemory.affectedCrates.includes("flowy-agent-core"), false);
+    assert.equal(rMemory.outputs.run_sandbox, "false");
+    assert.equal(rMemory.outputs.run_linux_core, "true");
+    assert.equal(rMemory.outputs.run_windows_core, "true");
+    assert.ok(rMemory.outputs.linux_core_non_auto_crates.split(" ").includes("flowy-memory"));
+    assert.ok(rMemory.outputs.windows_core_non_agent_crates.split(" ").includes("flowy-memory"));
+    assert.ok(rMemory.outputs.windows_core_clippy_crates.split(" ").includes("flowy-memory"));
 
     const rCore = planFromPaths(["flowy18_wip/crates/flowy-agent-core/src/lib.rs"], dag);
     assert.equal(rCore.fullMatrix, false);

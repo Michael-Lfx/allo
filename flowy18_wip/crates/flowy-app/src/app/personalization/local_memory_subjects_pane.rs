@@ -1,6 +1,6 @@
 //! Stateless Matters & Contacts responsive split/step-in pane for Memory Management.
 
-use flowy_agent::memory::{MemorySubject, SubjectKind};
+use flowy_memory::{MemorySubject, SubjectKind};
 use flowy_ui as ui;
 use flowy_ui::prelude::*;
 use flowy_ui::{ResolvedTheme, UiContext};

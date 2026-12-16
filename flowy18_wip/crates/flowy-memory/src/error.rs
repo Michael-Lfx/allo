@@ -1,4 +1,4 @@
-//! Structured error types for `flowy-agent-store::memory`.
+//! Structured error types for `flowy-memory`.
 
 use std::io;
 
@@ -8,7 +8,7 @@ use thiserror::Error;
 /// Unified result alias for local memory store operations.
 pub type MemoryResult<T> = Result<T, MemoryError>;
 
-/// Structured failures returned by [`super::MemoryStore`] and its scoped service facade.
+/// Structured failures returned by `MemoryStore` and its scoped service facade.
 #[derive(Debug, Error)]
 pub enum MemoryError {
     /// `SQLite` remained busy beyond `busy_timeout`.
