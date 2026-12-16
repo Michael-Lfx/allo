@@ -13,6 +13,7 @@ use super::dispatch_planner::{
     dispatch_fingerprint_for_request, gate_open_goal_dispatch,
     gate_same_production_goal, record_goal_step,
     resolve_dispatch_expected_deliverables,
+    resolve_dispatch_expected_deliverables_with_fallback,
 };
 use super::managed_plan::guard_dispatch_directory_hijack;
 use super::ownership_guard::{
@@ -149,7 +150,29 @@ impl AgentRuntime {
             };
             let expected_deliverables = match intent {
                 DispatchIntent::Standard => {
-                    resolve_dispatch_expected_deliverables(&req)
+                    if self.is_creation_desk_context(
+                        &parent,
+                        req.goal_capability.as_deref(),
+                    ) {
+                        resolve_dispatch_expected_deliverables(&req)
+                    } else {
+                        let live_assistant_texts: Vec<String> =
+                            lock(&self.state.live)
+                                .get(router_id)
+                                .map_or_default(|entry| {
+                                    entry
+                                        .projection
+                                        .active_turn_assistant_texts()
+                                        .into_iter()
+                                        .map(str::to_owned)
+                                        .collect()
+                                });
+                        resolve_dispatch_expected_deliverables_with_fallback(
+                            &parent,
+                            &live_assistant_texts,
+                            &req,
+                        )
+                    }
                 }
                 DispatchIntent::ProjectXlsxPreflight => {
                     // Never erase a claim, inherit obligations or downgrade an

@@ -1916,8 +1916,23 @@ fn personalization_remains_editable_with_local_notice_and_create_is_hidden(
     });
     assert_eq!(crate::persona::load(&root).nickname, "Ada");
     assert!(
-        window_has_no_button(cx, "Create") && window_has_no_button(cx, "创作"),
+        window_has_no_button(cx, "Create"),
         "retired Create placeholder dock entry must not render"
+    );
+    let creation = cx.read_entity(&app, |app, _| app.t("dock.creation"));
+    assert!(
+        !window_has_no_button(cx, &creation),
+        "shipped Creation Desk dock entry must render while creation_enabled is true"
+    );
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.toggle_pref(settings::PrefToggle::Creation, cx);
+        });
+    });
+    draw(cx);
+    assert!(
+        window_has_no_button(cx, &creation),
+        "Creation Desk dock entry must hide when disabled in preferences"
     );
 
     drop(app);

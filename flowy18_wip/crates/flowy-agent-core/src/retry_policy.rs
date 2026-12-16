@@ -263,15 +263,25 @@ pub fn evaluate_retry_safety(
     }
     // A known stop is the attempt's result. Listings, book writes, and files
     // that already returned must not reclassify it as an unknown side effect.
-    if let Some(err) = error_text
-        && classify_failure(err) == FailureClass::Deterministic
+    // A `needs_verification` stop from the retry boundary is the opposite: it
+    // asks the host to verify unobserved effects before settling or blocking.
+    let deterministic_stop = error_text
+        .filter(|err| classify_failure(err) == FailureClass::Deterministic);
+    if let Some(err) = deterministic_stop
+        && !err.to_ascii_lowercase().contains("needs_verification")
     {
         return RetrySafetyDecision::DeterministicBlocked {
             reason: err.to_owned(),
         };
     }
-    // Older snapshots inferred "not applied" from tool error text.
-    for effect in effects.iter().filter(|effect| effect.outcome_unobserved()) {
+    // Older snapshots inferred "not applied" from tool error text. When the
+    // host explicitly supplies an external effect verifier, also consult it for
+    // already-observed `Applied` effects so verified single-action writes can
+    // settle via `AlreadyAppliedSettled` instead of dead-blocking the receipt.
+    for effect in effects.iter().filter(|effect| {
+        effect.outcome_unobserved()
+            || (verifier.is_some() && effect.outcome == EffectOutcome::Applied)
+    }) {
         let reason = match verifier.map(|check| check(effect)) {
             Some(EffectVerification::ConfirmedApplied { summary })
                 if effects.len() == 1 =>
@@ -282,7 +292,15 @@ pub fn evaluate_retry_safety(
                 "an action already took effect in a multi-action attempt"
                     .to_owned()
             }
-            Some(EffectVerification::NotApplied) => continue,
+            Some(EffectVerification::NotApplied)
+                if effect.outcome != EffectOutcome::Applied =>
+            {
+                continue;
+            }
+            Some(EffectVerification::NotApplied) => {
+                "verification conflicts with an observed successful action"
+                    .to_owned()
+            }
             Some(EffectVerification::Unknown { reason }) => reason,
             None => error_text
                 .map(str::trim)
@@ -302,6 +320,11 @@ pub fn evaluate_retry_safety(
     }) {
         return RetrySafetyDecision::DeterministicBlocked {
             reason: blocked_reason(error_text),
+        };
+    }
+    if let Some(err) = deterministic_stop {
+        return RetrySafetyDecision::DeterministicBlocked {
+            reason: err.to_owned(),
         };
     }
     RetrySafetyDecision::SafeRetry
@@ -414,6 +437,75 @@ mod tests {
         assert!(matches!(
             evaluate_retry_safety(Some("HTTP 503"), None, &[draft], None),
             RetrySafetyDecision::SafeRetry
+        ));
+    }
+
+    #[test]
+    fn an_observed_write_with_confirming_verifier_settles_without_replay() {
+        let verifier: super::ExternalEffectVerifier =
+            std::sync::Arc::new(|_| {
+                super::EffectVerification::ConfirmedApplied {
+                    summary: Some("remote ok".to_owned()),
+                }
+            });
+        let decision = evaluate_retry_safety(
+            Some("HTTP 504"),
+            None,
+            &[effect("write", EffectOutcome::Applied)],
+            Some(&verifier),
+        );
+        assert_eq!(
+            decision,
+            RetrySafetyDecision::AlreadyAppliedSettled {
+                summary: Some("remote ok".to_owned()),
+            }
+        );
+    }
+
+    #[test]
+    fn an_observed_write_with_conflicting_verifier_needs_verification() {
+        let verifier: super::ExternalEffectVerifier =
+            std::sync::Arc::new(|_| super::EffectVerification::NotApplied);
+        let decision = evaluate_retry_safety(
+            Some("HTTP 504"),
+            None,
+            &[effect("write", EffectOutcome::Applied)],
+            Some(&verifier),
+        );
+        assert!(matches!(
+            decision,
+            RetrySafetyDecision::NeedsVerification { reason, .. }
+                if reason.contains("conflicts with an observed successful action")
+        ));
+    }
+
+    #[test]
+    fn needs_verification_stop_checks_unobserved_effects_and_blocks_when_empty()
+    {
+        let err = Some(
+            "needs_verification: operation timed out (http error 504); 0 auto-retries permitted",
+        );
+        let unknown = [effect("ext", EffectOutcome::Unknown)];
+        let verifier: super::ExternalEffectVerifier =
+            std::sync::Arc::new(|_| {
+                super::EffectVerification::ConfirmedApplied {
+                    summary: Some("confirmed".to_owned()),
+                }
+            });
+        assert_eq!(
+            evaluate_retry_safety(err, None, &unknown, Some(&verifier)),
+            RetrySafetyDecision::AlreadyAppliedSettled {
+                summary: Some("confirmed".to_owned()),
+            }
+        );
+        assert!(matches!(
+            evaluate_retry_safety(err, None, &unknown, None),
+            RetrySafetyDecision::NeedsVerification { effect, .. }
+                if effect.call_id == "ext"
+        ));
+        assert!(matches!(
+            evaluate_retry_safety(err, None, &[], None),
+            RetrySafetyDecision::DeterministicBlocked { .. }
         ));
     }
 }
