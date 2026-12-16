@@ -324,18 +324,22 @@ impl StudioPanel {
                     }
                     ComposerEvent::ModelMenu => {
                         panel.toggle_popover(ActivePopover::ModelMenu);
+                        panel.sync_dialogue_memory_popovers(cx);
                         cx.notify();
                     }
                     ComposerEvent::AddMenu => {
                         panel.toggle_popover(ActivePopover::AddMenu);
+                        panel.sync_dialogue_memory_popovers(cx);
                         cx.notify();
                     }
                     ComposerEvent::WorkspaceMenu => {
                         panel.toggle_popover(ActivePopover::WorkspacePicker);
+                        panel.sync_dialogue_memory_popovers(cx);
                         cx.notify();
                     }
                     ComposerEvent::ClearWorkspace => {
                         panel.close_all_popovers();
+                        panel.sync_dialogue_memory_popovers(cx);
                         panel.bind_default_workspace(cx);
                     }
                     ComposerEvent::SkillLimitReached => {

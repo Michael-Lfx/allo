@@ -199,7 +199,7 @@ pub(super) fn render_memory_picker_popover(
                 &theme,
             ))
             .into_any_element(),
-        LoadPhase::Error(key) if !has_any => {
+        LoadPhase::Error(key) => {
             ui::Notice::new("memory-picker-load-err", i18n.t(key))
                 .error()
                 .bordered()

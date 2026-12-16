@@ -209,19 +209,16 @@ impl DialogueMemoryController {
         &mut self,
         session_id: String,
         target_matter_id: Option<String>,
-        clear_preview_on_success: bool,
         cx: &mut Context<'_, Self>,
     ) {
         self.bind_error = None;
+        self.resolve_task = None;
+        self.revalidate_task = None;
+        self.bump_query_gen();
         let expected_fence = self.fence.clone();
         if target_matter_id.is_none() && self.service.is_none() {
             match self.agent.clear_session_matter_id(&session_id) {
-                Ok(()) => self.finish_bind_success(
-                    expected_fence,
-                    None,
-                    clear_preview_on_success,
-                    cx,
-                ),
+                Ok(()) => self.finish_bind_success(expected_fence, None, cx),
                 Err(err) => {
                     self.bind_error = Some(err);
                     cx.notify();
@@ -253,12 +250,9 @@ impl DialogueMemoryController {
                     return;
                 }
                 match res {
-                    Ok(verified) => ctrl.finish_bind_success(
-                        expected_fence,
-                        verified,
-                        clear_preview_on_success,
-                        cx,
-                    ),
+                    Ok(verified) => {
+                        ctrl.finish_bind_success(expected_fence, verified, cx);
+                    }
                     Err(err_key) => {
                         ctrl.bind_error = Some(err_key);
                         cx.notify();
@@ -272,7 +266,6 @@ impl DialogueMemoryController {
         &mut self,
         expected_fence: ContextFence,
         verified: Option<MemorySubject>,
-        clear_preview: bool,
         cx: &mut Context<'_, Self>,
     ) {
         if self.fence != expected_fence {
@@ -280,17 +273,25 @@ impl DialogueMemoryController {
         }
         self.fence.matter_id = verified.as_ref().map(|s| s.id.clone());
         self.verified_matter = verified;
+        self.verify_task = None;
+        self.verify_pending = false;
+        self.resolve_task = None;
+        self.revalidate_task = None;
+        self.picker_matter_items.clear();
         self.switch_confirm = None;
         self.bind_error = None;
+        self.preview_notice = None;
         self.bump_query_gen();
-        if clear_preview {
-            self.preview_notice = None;
-            cx.emit(DialogueMemoryEvent::ClearPreview);
-        }
+        cx.emit(DialogueMemoryEvent::ClearPreview);
         cx.emit(DialogueMemoryEvent::ClosePopovers);
         cx.emit(DialogueMemoryEvent::SessionMatterChanged);
         if self.picker_open {
             self.refresh_picker_candidates(0, cx);
+        } else {
+            self.picker_task = None;
+            if matches!(self.picker_phase, LoadPhase::Loading) {
+                self.picker_phase = LoadPhase::Idle;
+            }
         }
         cx.notify();
     }
@@ -309,6 +310,9 @@ impl DialogueMemoryController {
         selected_count: usize,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.binding_busy {
+            return;
+        }
         if already_selected {
             self.preview_notice = None;
             cx.emit(DialogueMemoryEvent::RemovePreviewItem(item_id));
@@ -401,12 +405,15 @@ impl DialogueMemoryController {
     pub(super) fn verify_bound_matter(&mut self, cx: &Context<'_, Self>) {
         let Some(matter_id) = self.fence.matter_id.clone() else {
             self.verified_matter = None;
+            self.verify_pending = false;
             return;
         };
         let Some(service) = self.service.clone() else {
+            self.verify_pending = false;
             return;
         };
         let expected_fence = self.fence.clone();
+        self.verify_pending = true;
         self.verify_task = Some(cx.spawn(async move |weak, cx| {
             let res =
                 await_memory_op(cx, service.verify_active_matter(matter_id))
@@ -415,14 +422,21 @@ impl DialogueMemoryController {
                 if ctrl.fence != expected_fence {
                     return;
                 }
+                ctrl.verify_pending = false;
                 let prev_id =
                     ctrl.verified_matter.as_ref().map(|m| m.id.clone());
                 ctrl.verified_matter = res.ok().flatten();
                 let next_id =
                     ctrl.verified_matter.as_ref().map(|m| m.id.clone());
                 if prev_id != next_id {
+                    ctrl.picker_matter_items.clear();
                     if ctrl.picker_open {
                         ctrl.refresh_picker_candidates(0, cx);
+                    } else {
+                        ctrl.picker_task = None;
+                        if matches!(ctrl.picker_phase, LoadPhase::Loading) {
+                            ctrl.picker_phase = LoadPhase::Idle;
+                        }
                     }
                     if next_id.is_none() {
                         cx.emit(DialogueMemoryEvent::RequestRevalidate);

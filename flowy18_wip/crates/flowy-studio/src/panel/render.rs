@@ -866,6 +866,15 @@ impl Render for StudioPanel {
         }
         self.drawer
             .update(cx, |d, cx| d.apply_drawer_search_pending(window, cx));
+        let selector_open = self.popover == ActivePopover::MatterSelector;
+        let picker_open = self.popover == ActivePopover::MemoryPicker;
+        if !self
+            .dialogue_memory
+            .read(cx)
+            .popover_visibility_matches(selector_open, picker_open)
+        {
+            self.sync_dialogue_memory_popovers(cx);
+        }
         self.dialogue_memory
             .update(cx, |dm, cx| dm.apply_pending_inputs(window, cx));
         self.apply_pending_composer_inputs(window, cx);

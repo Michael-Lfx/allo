@@ -34,7 +34,7 @@ pub(super) fn render_matter_selector_trigger(
             ),
             true,
         )
-    } else if ctrl.raw_matter_id().is_some() {
+    } else if ctrl.is_verifying_matter() {
         (i18n.t("memory.matter_loading_label"), false)
     } else {
         (i18n.t("memory.matter_unbound_label"), false)
@@ -194,7 +194,7 @@ pub(super) fn render_matter_selector_popover(
                     .child(i18n.t("memory.loading")),
             );
         }
-        LoadPhase::Error(key) if matters.is_empty() => {
+        LoadPhase::Error(key) => {
             panel = panel.child(
                 ui::Notice::new("matter-selector-load-err", i18n.t(key))
                     .error()

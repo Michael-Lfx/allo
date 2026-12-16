@@ -34,6 +34,7 @@ pub struct DialogueMemoryController {
     pub(super) matters: Vec<MemorySubject>,
     pub(super) matters_phase: LoadPhase,
     pub(super) verified_matter: Option<MemorySubject>,
+    pub(super) verify_pending: bool,
     pub(super) binding_busy: bool,
     pub(super) bind_error: Option<&'static str>,
     search_query: Entity<InputState>,
@@ -108,6 +109,7 @@ impl DialogueMemoryController {
             matters: Vec::new(),
             matters_phase: LoadPhase::Idle,
             verified_matter: None,
+            verify_pending: false,
             binding_busy: false,
             bind_error: None,
             search_query,
@@ -156,6 +158,10 @@ impl DialogueMemoryController {
                 if self.picker_open {
                     self.refresh_picker_candidates(0, cx);
                 }
+            } else {
+                self.verify_task = None;
+                self.verify_pending = false;
+                self.verified_matter = None;
             }
             cx.notify();
         }
@@ -212,6 +218,15 @@ impl DialogueMemoryController {
         }
     }
 
+    #[must_use]
+    pub(crate) const fn popover_visibility_matches(
+        &self,
+        selector_open: bool,
+        picker_open: bool,
+    ) -> bool {
+        self.selector_open == selector_open && self.picker_open == picker_open
+    }
+
     pub(crate) fn set_popover_visibility(
         &mut self,
         selector_open: bool,
@@ -225,6 +240,11 @@ impl DialogueMemoryController {
         if selector_opened {
             self.bind_error = None;
             self.load_active_matters(cx);
+        } else if !selector_open {
+            self.matters_task = None;
+            if matches!(self.matters_phase, LoadPhase::Loading) {
+                self.matters_phase = LoadPhase::Idle;
+            }
         }
         if picker_opened {
             self.refresh_picker_candidates(0, cx);
@@ -272,12 +292,23 @@ impl DialogueMemoryController {
             };
             self.bump_query_gen();
             self.verify_task = None;
+            self.verify_pending = false;
             self.bind_task = None;
             self.picker_task = None;
             self.resolve_task = None;
             self.revalidate_task = None;
-            self.matters_phase = LoadPhase::Idle;
             self.picker_phase = LoadPhase::Idle;
+            self.picker_matter_items.clear();
+            self.picker_global_items.clear();
+            if epoch_or_route_changed {
+                self.matters_task = None;
+                self.matters.clear();
+                self.matters_phase = LoadPhase::Idle;
+            }
+            if epoch_or_route_changed || session_changed {
+                self.search_text.clear();
+                self.pending_search_clear = true;
+            }
             self.binding_busy = false;
             self.bind_error = None;
             self.switch_confirm = None;
@@ -331,6 +362,7 @@ impl DialogueMemoryController {
         self.bump_query_gen();
         self.matters_task = None;
         self.verify_task = None;
+        self.verify_pending = false;
         self.bind_task = None;
         self.picker_task = None;
         self.resolve_task = None;
@@ -444,6 +476,10 @@ impl DialogueMemoryController {
         self.verified_matter.as_ref()
     }
 
+    pub(super) const fn is_verifying_matter(&self) -> bool {
+        self.verify_pending
+    }
+
     pub(super) fn active_matters(&self) -> &[MemorySubject] {
         &self.matters
     }
@@ -555,7 +591,7 @@ impl DialogueMemoryController {
             cx.emit(DialogueMemoryEvent::ClosePopovers);
             cx.notify();
         } else {
-            self.commit_bind_matter(session_id, target_matter_id, false, cx);
+            self.commit_bind_matter(session_id, target_matter_id, cx);
         }
     }
 
@@ -569,7 +605,6 @@ impl DialogueMemoryController {
         self.commit_bind_matter(
             confirm.session_id,
             confirm.target_matter_id,
-            true,
             cx,
         );
     }
@@ -651,5 +686,31 @@ impl DialogueMemoryController {
 
     pub(crate) fn test_verified_matter_id(&self) -> Option<&str> {
         self.verified_matter.as_ref().map(|m| m.id.as_str())
+    }
+
+    pub(crate) const fn test_is_verifying_matter(&self) -> bool {
+        self.verify_pending
+    }
+
+    pub(crate) const fn test_bind_error(&self) -> Option<&'static str> {
+        self.bind_error
+    }
+
+    pub(crate) fn test_search_text(&self) -> &str {
+        &self.search_text
+    }
+
+    pub(crate) const fn test_popover_flags(&self) -> (bool, bool) {
+        (self.selector_open, self.picker_open)
+    }
+
+    pub(crate) fn test_set_load_error(
+        &mut self,
+        key: &'static str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.picker_phase = LoadPhase::Error(key);
+        self.matters_phase = LoadPhase::Error(key);
+        cx.notify();
     }
 }

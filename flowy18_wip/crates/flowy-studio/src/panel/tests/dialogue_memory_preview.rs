@@ -3,8 +3,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use flowy_agent::memory::{
-    CreateItemInput, CreateSubjectInput, ForgetItemInput, ManageScope,
-    MemoryCategory, MemoryService, MemoryStatus, SELF_SUBJECT_ID,
+    CreateItemInput, CreateSubjectInput, DialogueScope, ForgetItemInput,
+    ManageScope, MemoryCategory, MemoryService, MemoryStatus, SELF_SUBJECT_ID,
     SetItemStatusInput, SubjectKind, UpdateItemInput,
 };
 use flowy_agent::{LlmConfig, ServiceRouteDescriptor};
@@ -502,6 +502,295 @@ fn dm17_unbound_global_only_bind_switch_confirm_and_revalidation(
     assert!(
         flowy_core::fs::exists(root.join("memory.sqlite")).unwrap_or(false)
     );
+
+    drop(memory);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui::test]
+fn l2_review_guards_cache_verify_bind_race_and_popover_sync(
+    cx: &TestAppContext,
+) {
+    use gpui_kit::test::TestQueryExt as _;
+
+    let (panel, mut vcx, root, memory) = open_memory_panel(cx, "l2-guards");
+    let mk_matter = |name: &str| {
+        block_on_memory(memory.create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: name.into(),
+            contact_org: None,
+        }))
+        .unwrap()
+    };
+    let mk_fact = |mid: Option<&str>, title: &str, body: &str| {
+        block_on_memory(memory.create_item(CreateItemInput {
+            subject_id: mid.unwrap_or(SELF_SUBJECT_ID).into(),
+            matter_id: mid.map(str::to_owned),
+            category: MemoryCategory::Fact,
+            title: title.into(),
+            body: body.into(),
+        }))
+        .unwrap()
+    };
+    let matter_a = mk_matter("Matter Alpha");
+    let matter_b = mk_matter("Matter Beta");
+    let item_g1 = mk_fact(None, "Global one", "First global fact");
+    let item_a = mk_fact(
+        Some(&matter_a.id),
+        "Alpha secret row",
+        "Must never leak to Beta",
+    );
+
+    let has_label = |vcx: &mut VisualTestContext, text: &str| {
+        vcx.update(|w, _| !w.find_all_by_label(text).is_empty())
+    };
+    let (err_label, unbound_label, loading_label) =
+        panel.read_with(&vcx, |p, _| {
+            (
+                p.i18n.t("memory.load_failed"),
+                p.i18n.t("memory.matter_unbound_label"),
+                p.i18n.t("memory.matter_loading_label"),
+            )
+        });
+
+    let (sid1, sid2) = panel.update(&mut vcx, |panel, cx| {
+        let s1 = panel.agent.create_router_session().unwrap();
+        let s2 = panel.agent.create_router_session().unwrap();
+        block_on_memory(panel.agent.bind_session_matter(
+            &memory,
+            &s2,
+            Some(matter_b.id.clone()),
+        ))
+        .unwrap();
+        panel.open_session(&s1, cx);
+        panel.surface = StudioSurface::Chat;
+        panel.sync_dialogue_memory_context(false, cx);
+        panel.dialogue_memory.update(cx, |dm, cx| {
+            dm.test_trigger_select_matter(Some(matter_a.id.clone()), 0, cx);
+        });
+        (s1, s2)
+    });
+    wait_until(&mut vcx, "sid1 bound to matter A", |vcx| {
+        panel.read_with(vcx, |p, cx| {
+            p.dialogue_memory.read(cx).test_verified_matter_id()
+                == Some(matter_a.id.as_str())
+        })
+    });
+
+    // 1. Finding #4: close_all_popovers() and sibling toggle_popover() reconcile
+    //    visibility from `self.popover` so reopening reloads newly inserted rows.
+    panel.update(&mut vcx, |p, _| p.open_popover(ActivePopover::MemoryPicker));
+    wait_until(&mut vcx, "picker initial load", |vcx| {
+        panel.read_with(vcx, |p, cx| {
+            let dm = p.dialogue_memory.read(cx);
+            dm.test_popover_flags() == (false, true) && dm.test_picker_ready()
+        })
+    });
+    panel.update(&mut vcx, |p, cx| {
+        p.close_all_popovers();
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        panel.read_with(&vcx, |p, cx| p
+            .dialogue_memory
+            .read(cx)
+            .test_popover_flags()),
+        (false, false)
+    );
+    let item_g2 = mk_fact(None, "Global two", "Added while closed");
+    panel.update(&mut vcx, |p, _| p.open_popover(ActivePopover::MemoryPicker));
+    wait_until(
+        &mut vcx,
+        "picker reloaded after close_all_popovers",
+        |vcx| {
+            panel.read_with(vcx, |p, cx| {
+                let dm = p.dialogue_memory.read(cx);
+                dm.test_picker_ready()
+                    && dm.test_picker_ids().1.contains(&item_g2.id)
+            })
+        },
+    );
+
+    panel.update(&mut vcx, |p, _| {
+        p.open_popover(ActivePopover::MatterSelector);
+    });
+    wait_until(&mut vcx, "selector opened", |vcx| {
+        panel.read_with(vcx, |p, cx| {
+            p.dialogue_memory.read(cx).test_popover_flags() == (true, false)
+        })
+    });
+    panel.update(&mut vcx, |p, _| p.toggle_popover(ActivePopover::ModelMenu));
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        panel.read_with(&vcx, |p, cx| p
+            .dialogue_memory
+            .read(cx)
+            .test_popover_flags()),
+        (false, false)
+    );
+    let _matter_c = mk_matter("Matter Gamma");
+    panel.update(&mut vcx, |p, _| {
+        p.open_popover(ActivePopover::MatterSelector);
+    });
+    wait_until(&mut vcx, "selector reloaded Matter Gamma", |vcx| {
+        has_label(vcx, "Matter Gamma")
+    });
+
+    // 2. Finding #1: LoadPhase::Error is never masked by cached items/matters,
+    //    and switching sessions immediately clears picker cache + search text.
+    panel.update(&mut vcx, |p, cx| {
+        p.dialogue_memory.update(cx, |dm, cx| {
+            dm.test_set_load_error("memory.load_failed", cx);
+        });
+    });
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    assert!(has_label(&mut vcx, &err_label), "selector error must show");
+    panel.update(&mut vcx, |p, cx| {
+        p.open_popover(ActivePopover::MemoryPicker);
+        p.sync_dialogue_memory_popovers(cx);
+    });
+    wait_until(&mut vcx, "picker has Matter A row", |vcx| {
+        panel.read_with(vcx, |p, cx| {
+            let dm = p.dialogue_memory.read(cx);
+            dm.test_picker_ready()
+                && dm.test_picker_ids().0.as_slice() == [item_a.id.as_str()]
+        })
+    });
+    panel.update(&mut vcx, |p, cx| {
+        p.dialogue_memory.update(cx, |dm, cx| {
+            dm.test_set_search("alpha", cx);
+            dm.test_set_load_error("memory.load_failed", cx);
+        });
+    });
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    assert!(has_label(&mut vcx, &err_label), "picker error must show");
+
+    panel.update(&mut vcx, |p, cx| {
+        p.close_all_popovers();
+        p.open_session(&sid2, cx);
+        p.surface = StudioSurface::Chat;
+        p.sync_dialogue_memory_context(false, cx);
+        let dm = p.dialogue_memory.read(cx);
+        assert_eq!(dm.test_picker_ids(), (Vec::new(), Vec::new()));
+        assert_eq!(dm.test_search_text(), "");
+    });
+
+    // 3. Finding #3: in-flight Matter-A resolve_task cancelled when bind A -> B
+    //    starts with selected_preview_count == 0; failed bind keeps preview.
+    panel.update(&mut vcx, |p, cx| {
+        p.open_session(&sid1, cx);
+        p.surface = StudioSurface::Chat;
+        p.sync_dialogue_memory_context(false, cx);
+    });
+    wait_until(&mut vcx, "sid1 matter A re-verified", |vcx| {
+        panel.read_with(vcx, |p, cx| {
+            p.dialogue_memory.read(cx).test_verified_matter_id()
+                == Some(matter_a.id.as_str())
+        })
+    });
+    panel.update(&mut vcx, |p, cx| {
+        p.dialogue_memory.update(cx, |dm, cx| {
+            dm.test_select_candidate(
+                &item_a.id,
+                item_a.row_rev,
+                true,
+                false,
+                0,
+                cx,
+            );
+            dm.test_trigger_select_matter(Some(matter_b.id.clone()), 0, cx);
+        });
+    });
+    wait_until(&mut vcx, "mid-bind switch to B", |vcx| {
+        panel.read_with(vcx, |p, cx| {
+            p.dialogue_memory.read(cx).test_verified_matter_id()
+                == Some(matter_b.id.as_str())
+        })
+    });
+    for _ in 0..4 {
+        vcx.executor().advance_clock(Duration::from_millis(16));
+        vcx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    panel.read_with(&vcx, |p, cx| {
+        assert_eq!(p.composer.read(cx).memory_preview_entries(), []);
+    });
+
+    panel.update(&mut vcx, |p, cx| {
+        p.dialogue_memory.update(cx, |dm, cx| {
+            dm.test_select_candidate(
+                &item_g1.id,
+                item_g1.row_rev,
+                false,
+                false,
+                0,
+                cx,
+            );
+        });
+    });
+    wait_until(&mut vcx, "global item selected on B", |vcx| {
+        panel.read_with(vcx, |p, cx| {
+            p.composer.read(cx).memory_preview_entries().len() == 1
+        })
+    });
+    panel.update(&mut vcx, |p, cx| {
+        p.dialogue_memory.update(cx, |dm, cx| {
+            dm.test_trigger_select_matter(
+                Some("sub-missing-matter".into()),
+                1,
+                cx,
+            );
+            dm.test_confirm_switch(cx);
+        });
+    });
+    wait_until(&mut vcx, "invalid bind error recorded", |vcx| {
+        panel.read_with(vcx, |p, cx| {
+            p.dialogue_memory.read(cx).test_bind_error().is_some()
+        })
+    });
+    panel.read_with(&vcx, |p, cx| {
+        assert_eq!(
+            p.dialogue_memory.read(cx).test_verified_matter_id(),
+            Some(matter_b.id.as_str())
+        );
+        assert_eq!(p.composer.read(cx).memory_preview_entries().len(), 1);
+    });
+
+    // 4. Finding #2: archiving bound matter exits verify_pending and renders
+    //    unbound label instead of staying stuck on `事项 · 校验中…`.
+    block_on_memory(memory.archive_subject(matter_b.id, matter_b.row_rev))
+        .unwrap();
+    panel.update(&mut vcx, StudioPanel::revalidate_dialogue_memory);
+    wait_until(&mut vcx, "archived matter verification settled", |vcx| {
+        panel.read_with(vcx, |p, cx| {
+            let dm = p.dialogue_memory.read(cx);
+            !dm.test_is_verifying_matter()
+                && dm.test_verified_matter_id().is_none()
+        })
+    });
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    panel.read_with(&vcx, |p, cx| {
+        assert_eq!(
+            p.dialogue_memory.read(cx).effective_dialogue_scope(),
+            DialogueScope::Global
+        );
+    });
+    assert!(
+        has_label(&mut vcx, &unbound_label),
+        "must show unbound label"
+    );
+    assert!(
+        !has_label(&mut vcx, &loading_label),
+        "must not stay verifying"
+    );
+
+    panel.update(&mut vcx, |p, cx| p.set_memory_service(None, true, cx));
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    assert!(!panel.read_with(&vcx, |p, cx| {
+        p.dialogue_memory.read(cx).test_is_verifying_matter()
+    }));
+    assert!(!has_label(&mut vcx, &loading_label));
 
     drop(memory);
     let _ = std::fs::remove_dir_all(&root);
