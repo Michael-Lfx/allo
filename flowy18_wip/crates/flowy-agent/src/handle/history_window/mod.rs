@@ -292,6 +292,7 @@ struct ChildLineSnapshot {
     child_id: String,
     card_receipts: BTreeMap<String, String>,
     card_lines: Vec<ChatLine>,
+    content_fp: Option<u64>,
 }
 
 struct LiveReadResult {
@@ -451,8 +452,7 @@ impl AgentHandle {
         let mut pending_user_rows = 0_usize;
         let mut extra_summary_cards = Vec::new();
         let mut appended_followups_for_summary = Vec::new();
-        let need_summary =
-            req.known_summary_revision != Some(live_read.summary_revision);
+        let need_summary = live_read.sparse_base_deliverables.is_some();
 
         if live_read.role == SessionRole::Router
             && let Some(ref meta) = cached.router_meta
@@ -766,10 +766,8 @@ fn hash_child_engine_record(
 }
 
 fn is_safe_artifact_segment(aid: &str) -> bool {
-    !aid.is_empty()
-        && aid != "."
-        && aid != ".."
-        && !aid.bytes().any(|b| matches!(b, b'/' | b'\\' | 0))
+    crate::artifact_store::validate_identifier(aid).is_ok()
+        && !crate::handle::has_reserved_device_component(Path::new(aid))
 }
 
 fn hash_file_stat(h: &mut impl Hasher, path: &Path) {
@@ -777,7 +775,9 @@ fn hash_file_stat(h: &mut impl Hasher, path: &Path) {
         Ok(meta) => {
             true.hash(h);
             meta.len().hash(h);
+            meta.is_file().hash(h);
             meta.file_type().is_symlink().hash(h);
+            flowy_agent_core::tools::is_windows_reparse_point(&meta).hash(h);
             if let Ok(modified) = meta.modified()
                 && let Ok(dur) = modified.duration_since(UNIX_EPOCH)
             {
@@ -824,12 +824,10 @@ fn earliest_child_lease_expiry_ms(
     root: &Path,
     child_ids: &[String],
     now_before: u64,
-) -> Option<u64> {
-    let all_receipts = AcceptanceQueue::new(root.to_path_buf())
-        .all()
-        .unwrap_or_default();
+) -> io::Result<Option<u64>> {
+    let all_receipts = AcceptanceQueue::new(root.to_path_buf()).all()?;
     let by_owner = crate::handle::index_receipts_by_owner(&all_receipts);
-    child_ids
+    Ok(child_ids
         .iter()
         .filter_map(|cid| by_owner.get(cid.as_str()))
         .flat_map(|list| list.iter())
@@ -841,7 +839,7 @@ fn earliest_child_lease_expiry_ms(
         })
         .filter_map(|r| r.lease.as_ref().map(|lease| lease.expires_at_ms))
         .filter(|&exp| exp > now_before)
-        .min()
+        .min())
 }
 
 fn refresh_cached_child_works(
@@ -934,10 +932,14 @@ fn refresh_cached_child_works(
             .router_meta
             .as_ref()
             .map_or(&[][..], |m| m.child_ids.as_slice());
-        cached.child_works_next_expiry_ms =
-            earliest_child_lease_expiry_ms(root, child_ids, now_before);
+        let (next_expiry, next_fp) =
+            match earliest_child_lease_expiry_ms(root, child_ids, now_before) {
+                Ok(exp) => (exp, fp),
+                Err(_) => (None, None),
+            };
+        cached.child_works_next_expiry_ms = next_expiry;
         cached.child_works = works;
-        cached.child_works_fp = fp;
+        cached.child_works_fp = next_fp;
     }
 }
 
@@ -1141,7 +1143,7 @@ fn read_live_window(
                 .iter()
                 .filter_map(|cid| {
                     let child = live.get(cid)?;
-                    let card_lines = child
+                    let card_lines: Vec<ChatLine> = child
                         .projection
                         .lines
                         .iter()
@@ -1154,10 +1156,15 @@ fn read_live_window(
                         })
                         .cloned()
                         .collect();
+                    let mut ch =
+                        std::collections::hash_map::DefaultHasher::new();
+                    let content_ok = hash_json(&mut ch, &child.card_receipts)
+                        && hash_json(&mut ch, &card_lines);
                     Some(ChildLineSnapshot {
                         child_id: cid.clone(),
                         card_receipts: child.card_receipts.clone(),
                         card_lines,
+                        content_fp: content_ok.then(|| ch.finish()),
                     })
                 })
                 .collect();
@@ -1210,8 +1217,9 @@ fn read_live_window(
         router_meta,
         child_lines,
     );
-    let meta_cacheable =
-        router_meta.is_none_or(|m| m.meta_fingerprint.is_some());
+    let meta_cacheable = router_meta
+        .is_none_or(|m| m.meta_fingerprint.is_some())
+        && child_lines.iter().all(|c| c.content_fp.is_some());
 
     if early_outcome.is_none()
         && meta_cacheable
@@ -1284,26 +1292,28 @@ fn read_live_window(
             })
     });
 
-    let (sparse_base_deliverables, recent_sent_prompts) =
-        if req.known_summary_revision == Some(summary_revision) {
-            (None, None)
-        } else {
-            let sparse =
-                boundary
-                    .deliverable_rows
-                    .iter()
-                    .filter_map(|&ix| {
-                        session.projection.lines.get(ix).map(|line| {
-                            (boundary.line_to_turn(ix), line.clone())
-                        })
-                    })
-                    .collect();
-            let recent = boundary.recent_user_lines(
-                &session.projection.lines,
-                MAX_RECENT_SENT_PROMPTS,
-            );
-            (Some(sparse), Some(recent))
-        };
+    let (sparse_base_deliverables, recent_sent_prompts) = if meta_cacheable
+        && req.known_summary_revision == Some(summary_revision)
+    {
+        (None, None)
+    } else {
+        let sparse = boundary
+            .deliverable_rows
+            .iter()
+            .filter_map(|&ix| {
+                session
+                    .projection
+                    .lines
+                    .get(ix)
+                    .map(|line| (boundary.line_to_turn(ix), line.clone()))
+            })
+            .collect();
+        let recent = boundary.recent_user_lines(
+            &session.projection.lines,
+            MAX_RECENT_SENT_PROMPTS,
+        );
+        (Some(sparse), Some(recent))
+    };
     drop(live);
 
     Some(LiveReadResult {
@@ -1353,12 +1363,20 @@ fn compute_window_revision(input: &RevisionStampInput<'_>) -> u64 {
         w.work_id.hash(&mut h);
         std::mem::discriminant(&w.state).hash(&mut h);
         w.title.hash(&mut h);
+        w.heartbeat
+            .as_ref()
+            .map(|hb| hb.current_action.as_str())
+            .hash(&mut h);
         w.pending_cards.len().hash(&mut h);
+        for card in &w.pending_cards {
+            card.card_id().hash(&mut h);
+            attention::pending_card_summary_title(card).hash(&mut h);
+        }
     }
     input.child_lines.len().hash(&mut h);
     for c in input.child_lines {
         c.child_id.hash(&mut h);
-        c.card_lines.len().hash(&mut h);
+        c.content_fp.hash(&mut h);
     }
     h.finish()
 }
@@ -1373,33 +1391,19 @@ fn compute_summary_revision(
     if let Some(meta) = router_meta {
         for qr in &meta.question_results {
             if !qr.is_error && !qr.legacy_fallback && qr.delivered_to_chat {
+                qr.origin_message_id.hash(&mut h);
                 qr.artifact_ids.hash(&mut h);
             }
         }
         for fu in &meta.pending_router_followups {
             fu.submission_id.hash(&mut h);
+            fu.text.hash(&mut h);
         }
     }
+    child_lines.len().hash(&mut h);
     for c in child_lines {
         c.child_id.hash(&mut h);
-        for l in &c.card_lines {
-            match l {
-                ChatLine::Artifact { artifact_id } => artifact_id.hash(&mut h),
-                ChatLine::Verification {
-                    report_id,
-                    artifact_path,
-                    ok,
-                    override_used,
-                    ..
-                } => {
-                    report_id.hash(&mut h);
-                    artifact_path.hash(&mut h);
-                    ok.hash(&mut h);
-                    override_used.hash(&mut h);
-                }
-                _ => {}
-            }
-        }
+        c.content_fp.hash(&mut h);
     }
     h.finish()
 }

@@ -1294,7 +1294,7 @@ fn r3_r8_r9_r10_path_lookup_qsum_window_bounds_and_cache() {
 
 #[test]
 fn r9_r10_round2_in_place_summary_paste_dedup_and_cache_invalidation() {
-    use flowy_agent_core::DeliveryCommit;
+    use flowy_agent_core::{BranchHeartbeat, DeliveryCommit};
 
     use super::project::SummaryCardOp;
     use crate::artifact_store::{ArtifactStore, PrepareArtifact};
@@ -1326,6 +1326,7 @@ fn r9_r10_round2_in_place_summary_paste_dedup_and_cache_invalidation() {
         },
     ];
     let merged = build_sparse_summary_lines(base, ops);
+    assert_eq!(merged.len(), 5);
     assert!(matches!(
         &merged[0],
         ChatLine::Verification { report_id, ok: false, .. } if report_id == "rep-pre"
@@ -1458,7 +1459,14 @@ fn r9_r10_round2_in_place_summary_paste_dedup_and_cache_invalidation() {
         },
         5,
     ));
-    let sum_rev = first.summary.as_ref().unwrap().revision;
+    let first_summary = first.summary.as_ref().unwrap();
+    assert!(
+        first_summary.lines.iter().any(
+            |l| matches!(l, ChatLine::Artifact { artifact_id } if artifact_id == &aid)
+        ),
+        "first.summary should contain the committed off-window artifact"
+    );
+    let sum_rev = first_summary.revision;
     let mut no_sum = req(
         "r-c",
         ChatHistoryDirection::Range {
@@ -1469,6 +1477,8 @@ fn r9_r10_round2_in_place_summary_paste_dedup_and_cache_invalidation() {
     );
     no_sum.known_summary_revision = Some(sum_rev);
     let second = handle.chat_history_window(&no_sum);
+    assert_eq!(second.outcome, ChatHistoryWindowOutcome::Loaded);
+    assert!(second.summary.is_none());
     let count_with = first
         .history
         .rows
@@ -1532,32 +1542,129 @@ fn r9_r10_round2_in_place_summary_paste_dedup_and_cache_invalidation() {
         .entries
         .get("r-c")
         .and_then(|e| e.child_works_fp);
+    assert!(fp_after_trash.is_some());
     assert_ne!(fp_before_trash, fp_after_trash);
 
-    // R10-4b: replacing child projection via `from_lines` with same length invalidates both caches.
+    // R10-4b/c: polling with `known_revision` + `known_summary_revision` must
+    // return `Loaded` when child verification `semantic_hint` (same `ok`),
+    // `card_receipts`, `heartbeat.current_action`, or same-len `pending_cards` change.
+    let mut rev_poll = req("r-c", ChatHistoryDirection::Latest, 5);
+    let snap0 = handle.chat_history_window(&rev_poll);
+    let mut cur_rev = snap0.revision;
+    let mut cur_sum = snap0.summary.as_ref().map(|s| s.revision);
+    let mut updated_verif = make_verif("rep-w", "out/w.md", true);
+    if let ChatLine::Verification { semantic_hint, .. } = &mut updated_verif {
+        *semantic_hint = Some("updated hint".into());
+    }
     lock(&handle.inner.state.live)
         .get_mut("w-c")
         .unwrap()
-        .projection = ChatProjection::from_lines(vec![make_verif(
-        "rep-w", "out/w.md", false,
-    )]);
-    let _ = handle.chat_history_window(&req(
-        "r-c",
-        ChatHistoryDirection::Latest,
-        5,
-    ));
+        .projection = ChatProjection::from_lines(vec![updated_verif]);
+    rev_poll.known_revision = Some(cur_rev);
+    rev_poll.known_summary_revision = cur_sum;
+    let snap_hint = handle.chat_history_window(&rev_poll);
+    assert_eq!(snap_hint.outcome, ChatHistoryWindowOutcome::Loaded);
+    assert!(snap_hint.summary.is_some());
+    cur_rev = snap_hint.revision;
+    cur_sum = snap_hint.summary.as_ref().map(|s| s.revision);
     let (fp_after_replace, lines_fp_after) =
         lock(&handle.inner.state.window_cache)
             .entries
             .get("r-c")
             .map(|e| (e.child_works_fp, e.child_lines_fp))
             .unwrap();
+    assert!(fp_after_replace.is_some());
+    assert!(lines_fp_after.is_some());
     assert_ne!(fp_after_trash, fp_after_replace);
     assert_ne!(lines_fp_before, lines_fp_after);
 
-    // R10-3: active lease records `child_works_next_expiry_ms`; expired/unleased stays `None`.
+    lock(&handle.inner.state.live)
+        .get_mut("w-c")
+        .unwrap()
+        .card_receipts
+        .insert("rep:rep-w".into(), "u-000018".into());
+    rev_poll.known_revision = Some(cur_rev);
+    rev_poll.known_summary_revision = cur_sum;
+    let snap_rcpt = handle.chat_history_window(&rev_poll);
+    assert_eq!(snap_rcpt.outcome, ChatHistoryWindowOutcome::Loaded);
+    cur_rev = snap_rcpt.revision;
+    if let Some(s) = &snap_rcpt.summary {
+        cur_sum = Some(s.revision);
+    }
+
+    lock(&handle.inner.state.live)
+        .get_mut("w-c")
+        .unwrap()
+        .heartbeat = Some(BranchHeartbeat {
+        current_action: "Writing report".into(),
+        ..BranchHeartbeat::default()
+    });
+    rev_poll.known_revision = Some(cur_rev);
+    rev_poll.known_summary_revision = cur_sum;
+    let snap_hb = handle.chat_history_window(&rev_poll);
+    assert_eq!(snap_hb.outcome, ChatHistoryWindowOutcome::Loaded);
+    cur_rev = snap_hb.revision;
+
+    let make_approval = |id: &str| PendingCard::ToolApproval {
+        card_id: id.into(),
+        created_at_ms: 1_000,
+        tool_name: "write_file".into(),
+        target_summary: format!("{id}.md"),
+        args_hash: "h1".into(),
+        risk_reason: "write".into(),
+        command_preview: String::new(),
+    };
+    let mut w_card = engine.session("w-c").unwrap();
+    w_card.pending_cards = vec![make_approval("card-a")];
+    engine.insert_session(w_card).unwrap();
+    rev_poll.known_revision = Some(cur_rev);
+    rev_poll.known_summary_revision = cur_sum;
+    let snap_ca = handle.chat_history_window(&rev_poll);
+    assert_eq!(snap_ca.outcome, ChatHistoryWindowOutcome::Loaded);
+    cur_rev = snap_ca.revision;
+
+    let mut w_card_b = engine.session("w-c").unwrap();
+    w_card_b.pending_cards = vec![make_approval("card-b")];
+    engine.insert_session(w_card_b).unwrap();
+    rev_poll.known_revision = Some(cur_rev);
+    rev_poll.known_summary_revision = cur_sum;
+    let snap_cb = handle.chat_history_window(&rev_poll);
+    assert_eq!(snap_cb.outcome, ChatHistoryWindowOutcome::Loaded);
+
+    // R10-3: unleased/expired stays `None`; active lease records expiry; I/O error fails closed.
+    let next_exp_before = lock(&handle.inner.state.window_cache)
+        .entries
+        .get("r-c")
+        .and_then(|e| e.child_works_next_expiry_ms);
+    assert_eq!(next_exp_before, None);
     let q = AcceptanceQueue::new(root.clone());
     let now = now_ms();
+    let expired_acc = q
+        .accept_with_target(
+            Some("w-c"),
+            "work",
+            true,
+            None,
+            None,
+            now.saturating_sub(60_000),
+        )
+        .unwrap();
+    let _ = q
+        .take(&expired_acc.id, "att-exp", now.saturating_sub(60_000), 1)
+        .unwrap();
+    let _ = handle.chat_history_window(&req(
+        "r-c",
+        ChatHistoryDirection::Latest,
+        5,
+    ));
+    assert_eq!(
+        lock(&handle.inner.state.window_cache)
+            .entries
+            .get("r-c")
+            .and_then(|e| e.child_works_next_expiry_ms),
+        None
+    );
+
     let acc = q
         .accept_with_target(Some("w-c"), "work", true, None, None, now)
         .unwrap();
@@ -1568,11 +1675,87 @@ fn r9_r10_round2_in_place_summary_paste_dedup_and_cache_invalidation() {
         ChatHistoryDirection::Latest,
         5,
     ));
-    let next_exp = lock(&handle.inner.state.window_cache)
+    let (fp_leased, next_exp) = lock(&handle.inner.state.window_cache)
         .entries
         .get("r-c")
-        .and_then(|e| e.child_works_next_expiry_ms);
+        .map(|e| (e.child_works_fp, e.child_works_next_expiry_ms))
+        .unwrap();
+    assert!(fp_leased.is_some());
     assert_eq!(next_exp, Some(expected_exp));
+    assert_eq!(
+        earliest_child_lease_expiry_ms(
+            &root,
+            &["w-c".to_owned()],
+            expected_exp
+        )
+        .unwrap(),
+        None
+    );
+
+    // R10-1 negative validator: drive prefix, NTFS ADS, reserved device names, traversal.
+    for bad in ["C:secret", "a:stream", "CON", "NUL", ".."] {
+        assert!(!is_safe_artifact_segment(bad), "should reject {bad}");
+    }
+    let mut w_bad = engine.session("w-c").unwrap();
+    w_bad.delivery_commits.push(DeliveryCommit {
+        session_id: "w-c".into(),
+        submission_id: "sub-bad".into(),
+        artifact_ids: vec!["C:secret".into()],
+        completed_successfully: true,
+        committed_at_ms: 2_000,
+        origin: SessionOrigin::Home,
+        origin_title_snapshot: String::new(),
+        dependency: None,
+    });
+    engine.insert_session(w_bad).unwrap();
+    let _ = handle.chat_history_window(&req(
+        "r-c",
+        ChatHistoryDirection::Latest,
+        5,
+    ));
+    assert_eq!(
+        lock(&handle.inner.state.window_cache)
+            .entries
+            .get("r-c")
+            .and_then(|e| e.child_works_fp),
+        None
+    );
+    let mut w_clean = engine.session("w-c").unwrap();
+    w_clean.delivery_commits.pop();
+    engine.insert_session(w_clean).unwrap();
+    let _ = handle.chat_history_window(&req(
+        "r-c",
+        ChatHistoryDirection::Latest,
+        5,
+    ));
+    assert!(
+        lock(&handle.inner.state.window_cache)
+            .entries
+            .get("r-c")
+            .and_then(|e| e.child_works_fp)
+            .is_some()
+    );
+
+    // R10-3 fail-closed: I/O error reading AcceptanceQueue clears `child_works_fp` and expiry.
+    let jpath = AcceptanceQueue::path(&root);
+    let _ = std::fs::remove_file(&jpath);
+    std::fs::create_dir_all(&jpath).unwrap();
+    assert!(
+        earliest_child_lease_expiry_ms(&root, &["w-c".to_owned()], now)
+            .is_err()
+    );
+    let _ = handle.chat_history_window(&req(
+        "r-c",
+        ChatHistoryDirection::Latest,
+        5,
+    ));
+    let (fp_err, exp_err) = lock(&handle.inner.state.window_cache)
+        .entries
+        .get("r-c")
+        .map(|e| (e.child_works_fp, e.child_works_next_expiry_ms))
+        .unwrap();
+    assert_eq!(fp_err, None);
+    assert_eq!(exp_err, None);
 
     drop(handle);
     let _ = std::fs::remove_dir_all(root);

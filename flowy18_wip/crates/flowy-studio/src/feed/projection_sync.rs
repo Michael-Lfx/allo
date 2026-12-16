@@ -220,7 +220,7 @@ impl ChatFeed {
     }
 
     /// Updates `last_turn_count` and `unread_turns` from an authoritative reply
-    /// count. Returns `true` when `unread_turns` increased.
+    /// count. Returns `true` when `unread_turns` changed.
     fn reconcile_window_reply_counters(
         st: &mut super::reading_anchor::ReadingAnchorState,
         new_turns: usize,
@@ -229,6 +229,7 @@ impl ChatFeed {
         allow_unread: bool,
     ) -> bool {
         let prev_turns = st.last_turn_count;
+        let prev_unread = st.unread_turns;
         // Keep `last_turn_count` non-decreasing within the same turn count so
         // mid-turn `apply_text -> push_tool_call -> final reply` is counted once.
         st.last_turn_count = if reset_floor {
@@ -238,14 +239,11 @@ impl ChatFeed {
         };
         if st.follow_bottom && !window_has_newer {
             st.unread_turns = 0;
-            false
         } else if allow_unread && new_turns > prev_turns {
             st.unread_turns =
                 st.unread_turns.saturating_add(new_turns - prev_turns);
-            true
-        } else {
-            false
         }
+        st.unread_turns != prev_unread
     }
 
     /// Synchronizes an authoritative windowed snapshot from
@@ -320,14 +318,14 @@ impl ChatFeed {
         let reset_floor = window.total_turns != prev_total
             || (st.follow_bottom && !has_newer);
         let allow_unread = st.last_turn_count > 0 || has_lines;
-        let unread_grew = Self::reconcile_window_reply_counters(
+        let unread_changed = Self::reconcile_window_reply_counters(
             st,
             window.global_reply_count,
             has_newer,
             reset_floor,
             allow_unread,
         );
-        if unread_grew || edges_changed {
+        if unread_changed || edges_changed {
             cx.notify();
         }
     }
@@ -615,7 +613,7 @@ impl ChatFeed {
             .take_while(|(old, new)| old == new)
             .count();
         if prefix == old_len && old_len == new_len {
-            let unread_grew = if !changed_session
+            let unread_changed = if !changed_session
                 && let Some(new_turns) = self.global_reply_count_override
             {
                 let has_newer = self.window_has_newer;
@@ -638,7 +636,8 @@ impl ChatFeed {
             } else {
                 false
             };
-            if changed_session || force_deliv || edges_changed || unread_grew {
+            if changed_session || force_deliv || edges_changed || unread_changed
+            {
                 if changed_session {
                     let saved = self.current_reading_state();
                     if !saved.follow_bottom
