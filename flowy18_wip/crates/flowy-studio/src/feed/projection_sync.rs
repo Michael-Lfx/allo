@@ -219,6 +219,35 @@ impl ChatFeed {
         self.outgoing_anchor_captured = true;
     }
 
+    /// Updates `last_turn_count` and `unread_turns` from an authoritative reply
+    /// count. Returns `true` when `unread_turns` increased.
+    fn reconcile_window_reply_counters(
+        st: &mut super::reading_anchor::ReadingAnchorState,
+        new_turns: usize,
+        window_has_newer: bool,
+        reset_floor: bool,
+        allow_unread: bool,
+    ) -> bool {
+        let prev_turns = st.last_turn_count;
+        // Keep `last_turn_count` non-decreasing within the same turn count so
+        // mid-turn `apply_text -> push_tool_call -> final reply` is counted once.
+        st.last_turn_count = if reset_floor {
+            new_turns
+        } else {
+            prev_turns.max(new_turns)
+        };
+        if st.follow_bottom && !window_has_newer {
+            st.unread_turns = 0;
+            false
+        } else if allow_unread && new_turns > prev_turns {
+            st.unread_turns =
+                st.unread_turns.saturating_add(new_turns - prev_turns);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Synchronizes an authoritative windowed snapshot from
     /// [`flowy_agent::AgentHandle::chat_history_window`].
     pub(crate) fn sync_window(
@@ -236,6 +265,9 @@ impl ChatFeed {
         }
         self.window_total_turns_changed =
             !session_changed && window.total_turns != self.window_total_turns;
+        self.window_edges_changed = !session_changed
+            && (self.window_has_older != window.has_older
+                || self.window_has_newer != window.has_newer);
         self.window_first_turn = window.first_turn_index;
         self.window_end_turn = window.end_turn_index;
         self.window_total_turns = window.total_turns;
@@ -282,27 +314,20 @@ impl ChatFeed {
         self.global_running_tools = Some(window.global_running_tools);
         self.global_verifications = Some(window.global_verifications);
         self.window_total_source_lines = Some(window.total_source_lines);
+        let has_lines = !self.lines.is_empty();
+        let has_newer = window.has_newer;
         let st = self.reading_states.entry(self.session.clone()).or_default();
-        let prev = st.last_turn_count;
-        let notify = if (!st.follow_bottom || self.window_has_newer)
-            && window.global_reply_count > prev
-            && (prev > 0 || !self.lines.is_empty())
-        {
-            st.unread_turns = st
-                .unread_turns
-                .saturating_add(window.global_reply_count - prev);
-            true
-        } else {
-            edges_changed
-        };
-        // Keep `last_turn_count` non-decreasing within the same turn count so
-        // mid-turn `apply_text -> push_tool_call -> final reply` is counted once.
-        st.last_turn_count = if window.total_turns == prev_total {
-            prev.max(window.global_reply_count)
-        } else {
-            window.global_reply_count
-        };
-        if notify {
+        let reset_floor = window.total_turns != prev_total
+            || (st.follow_bottom && !has_newer);
+        let allow_unread = st.last_turn_count > 0 || has_lines;
+        let unread_grew = Self::reconcile_window_reply_counters(
+            st,
+            window.global_reply_count,
+            has_newer,
+            reset_floor,
+            allow_unread,
+        );
+        if unread_grew || edges_changed {
             cx.notify();
         }
     }
@@ -320,6 +345,7 @@ impl ChatFeed {
         self.window_end_turn = 0;
         self.window_total_turns = 0;
         self.window_total_turns_changed = false;
+        self.window_edges_changed = false;
         self.window_has_older = false;
         self.window_has_newer = false;
         self.window_oldest_anchor = None;
@@ -578,6 +604,7 @@ impl ChatFeed {
             std::mem::take(&mut self.suppress_unread_delta_once);
         let total_turns_changed =
             std::mem::take(&mut self.window_total_turns_changed);
+        let edges_changed = std::mem::take(&mut self.window_edges_changed);
         let force_deliv = std::mem::take(&mut self.deliverables_force_dirty);
         let old_len = self.lines.len();
         let new_len = lines.len();
@@ -588,7 +615,30 @@ impl ChatFeed {
             .take_while(|(old, new)| old == new)
             .count();
         if prefix == old_len && old_len == new_len {
-            if changed_session || force_deliv {
+            let unread_grew = if !changed_session
+                && let Some(new_turns) = self.global_reply_count_override
+            {
+                let has_newer = self.window_has_newer;
+                let has_lines = !self.lines.is_empty();
+                let st = self
+                    .reading_states
+                    .entry(self.session.clone())
+                    .or_default();
+                let reset_floor =
+                    (st.follow_bottom && !has_newer) || total_turns_changed;
+                let allow_unread =
+                    !suppress_unread && (st.last_turn_count > 0 || has_lines);
+                Self::reconcile_window_reply_counters(
+                    st,
+                    new_turns,
+                    has_newer,
+                    reset_floor,
+                    allow_unread,
+                )
+            } else {
+                false
+            };
+            if changed_session || force_deliv || edges_changed || unread_grew {
                 if changed_session {
                     let saved = self.current_reading_state();
                     if !saved.follow_bottom
@@ -607,7 +657,9 @@ impl ChatFeed {
                     }
                     self.rebuild_user_turn_ordinals();
                 }
-                self.refresh_deliverables_cache();
+                if changed_session || force_deliv {
+                    self.refresh_deliverables_cache();
+                }
                 cx.notify();
             }
             return;
@@ -731,32 +783,29 @@ impl ChatFeed {
             .global_reply_count_override
             .unwrap_or_else(|| count_logical_turns(&lines));
         let restore_target = {
+            let has_newer = self.window_has_newer;
+            let unwindowed_shrink = self.global_reply_count_override.is_none()
+                && new_len < old_len
+                && !suppress_unread;
             let st =
                 self.reading_states.entry(self.session.clone()).or_default();
-            let prev_turns = st.last_turn_count;
             let reset_floor = changed_session
-                || (st.follow_bottom && !self.window_has_newer)
+                || (st.follow_bottom && !has_newer)
                 || total_turns_changed
-                || (self.global_reply_count_override.is_none()
-                    && new_len < old_len
-                    && !suppress_unread);
-            st.last_turn_count = if reset_floor {
-                new_turns
-            } else {
-                prev_turns.max(new_turns)
-            };
-            if st.follow_bottom && !self.window_has_newer {
-                st.unread_turns = 0;
+                || unwindowed_shrink;
+            let allow_unread = !suppress_unread
+                && !changed_session
+                && (st.last_turn_count > 0 || old_len > 0);
+            let _ = Self::reconcile_window_reply_counters(
+                st,
+                new_turns,
+                has_newer,
+                reset_floor,
+                allow_unread,
+            );
+            if st.follow_bottom && !has_newer {
                 None
             } else {
-                if !suppress_unread
-                    && !changed_session
-                    && (prev_turns > 0 || old_len > 0)
-                    && new_turns > prev_turns
-                {
-                    st.unread_turns =
-                        st.unread_turns.saturating_add(new_turns - prev_turns);
-                }
                 let resolved = resolve_anchor_index(st, &lines, &ids)
                     .map(|ix| (ix, st.anchor_offset_px.max(0.0)))
                     .or_else(|| {

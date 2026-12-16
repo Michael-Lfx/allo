@@ -376,7 +376,7 @@ fn resolve_anchor_turn(
         } => {
             let trimmed_id = report_id.trim();
             let trimmed_path = artifact_path.trim();
-            if !trimmed_id.is_empty() || !trimmed_path.is_empty() {
+            if !trimmed_id.is_empty() {
                 let key = verification_dedup_key(trimmed_id, trimmed_path);
                 if let Some(&ix) = boundary.report_last_line.get(&key) {
                     return boundary.line_to_turn(ix);
@@ -385,10 +385,7 @@ fn resolve_anchor_turn(
             let path_key = (!trimmed_path.is_empty())
                 .then(|| verification_dedup_key("", trimmed_path));
             if let Some(ref pk) = path_key
-                && let Some(&ix) = boundary
-                    .report_last_line
-                    .get(pk)
-                    .or_else(|| boundary.report_last_line_by_path.get(pk))
+                && let Some(&ix) = boundary.report_last_line_by_path.get(pk)
             {
                 return boundary.line_to_turn(ix);
             }
@@ -449,11 +446,23 @@ pub(super) fn is_valid_committed_artifact(
     })
 }
 
+pub(super) enum SummaryCardOp {
+    /// Insert a newly surfaced card at `turn` (`None` = unanchored tail paste).
+    Insert { turn: Option<usize>, line: ChatLine },
+    /// Replace the last matching base `ChatLine::Verification` in place so
+    /// prefix and same-turn chronological order match `chat_history`.
+    ReplaceBaseVerification {
+        dedup_key: String,
+        turn: Option<usize>,
+        line: ChatLine,
+    },
+}
+
 pub(super) fn project_child_and_qr_cards(
     input: &CardProjectInput<'_>,
     rows: &mut Vec<ChatLine>,
     tracked_result_rows: &mut BTreeSet<usize>,
-) -> Vec<(Option<usize>, ChatLine)> {
+) -> Vec<SummaryCardOp> {
     let has_qr_artifacts = input.meta.question_results.iter().any(|qr| {
         !qr.is_error
             && !qr.legacy_fallback
@@ -473,9 +482,10 @@ pub(super) fn project_child_and_qr_cards(
     let mut added_artifacts: BTreeSet<String> = BTreeSet::new();
     #[derive(Clone, Copy)]
     enum Slot {
-        InWindowRow(usize, Option<usize>),
-        OffWindow(Option<usize>),
-        Turn(usize, usize),
+        BaseInWindow(usize, Option<usize>),
+        BaseOffWindow(Option<usize>),
+        ChildTurn(usize, usize, Option<usize>),
+        ChildOffWindow(Option<usize>),
     }
     let mut seen_reports: HashMap<String, Slot> = HashMap::new();
     for (key, &src_ix) in &input.boundary.report_last_line {
@@ -494,15 +504,15 @@ pub(super) fn project_child_and_qr_cards(
             )
         {
             seen_reports
-                .insert(key.clone(), Slot::InWindowRow(local_ix, base_turn));
+                .insert(key.clone(), Slot::BaseInWindow(local_ix, base_turn));
         } else {
-            seen_reports.insert(key.clone(), Slot::OffWindow(base_turn));
+            seen_reports.insert(key.clone(), Slot::BaseOffWindow(base_turn));
         }
     }
     let mut turn_inserts: Vec<Vec<(ChatLine, bool)>> =
         vec![Vec::new(); user_positions.len()];
     let mut tail_inserts: Vec<(ChatLine, bool)> = Vec::new();
-    let mut summary_cards: Vec<(Option<usize>, ChatLine)> = Vec::new();
+    let mut summary_cards: Vec<SummaryCardOp> = Vec::new();
 
     for child in input.child_lines {
         for line in &child.card_lines {
@@ -547,35 +557,73 @@ pub(super) fn project_child_and_qr_cards(
                         provenance_warnings: provenance_warnings.clone(),
                         source_session_id: Some(child.child_id.clone()),
                     };
-                    let summary_turn = match seen_reports.get(&key).copied() {
-                        Some(Slot::InWindowRow(ix, existing_turn)) => {
+                    match seen_reports.get(&key).copied() {
+                        Some(Slot::BaseInWindow(ix, existing_turn)) => {
                             rows[ix] = card.clone();
-                            existing_turn
+                            if input.need_summary {
+                                summary_cards.push(
+                                    SummaryCardOp::ReplaceBaseVerification {
+                                        dedup_key: key,
+                                        turn: existing_turn,
+                                        line: card,
+                                    },
+                                );
+                            }
                         }
-                        Some(Slot::Turn(lt, p)) => {
+                        Some(Slot::BaseOffWindow(existing_turn)) => {
+                            if input.need_summary {
+                                summary_cards.push(
+                                    SummaryCardOp::ReplaceBaseVerification {
+                                        dedup_key: key,
+                                        turn: existing_turn,
+                                        line: card,
+                                    },
+                                );
+                            }
+                        }
+                        Some(Slot::ChildTurn(lt, p, sum_ix)) => {
                             turn_inserts[lt][p] = (card.clone(), false);
-                            Some(input.first_turn + lt)
+                            if let Some(si) = sum_ix {
+                                summary_cards[si] = SummaryCardOp::Insert {
+                                    turn: Some(input.first_turn + lt),
+                                    line: card,
+                                };
+                            }
                         }
-                        Some(Slot::OffWindow(existing_turn)) => existing_turn,
+                        Some(Slot::ChildOffWindow(sum_ix)) => {
+                            if let Some(si) = sum_ix
+                                && let SummaryCardOp::Insert {
+                                    line: ref mut dst,
+                                    ..
+                                } = summary_cards[si]
+                            {
+                                *dst = card;
+                            }
+                        }
                         None => {
+                            let sum_ix = input.need_summary.then(|| {
+                                let si = summary_cards.len();
+                                summary_cards.push(SummaryCardOp::Insert {
+                                    turn: Some(target_turn),
+                                    line: card.clone(),
+                                });
+                                si
+                            });
                             if target_turn >= input.first_turn
                                 && target_turn < input.end_turn
                             {
                                 let lt = target_turn - input.first_turn;
                                 let p = turn_inserts[lt].len();
-                                turn_inserts[lt].push((card.clone(), false));
-                                seen_reports.insert(key, Slot::Turn(lt, p));
-                            } else {
+                                turn_inserts[lt].push((card, false));
                                 seen_reports.insert(
                                     key,
-                                    Slot::OffWindow(Some(target_turn)),
+                                    Slot::ChildTurn(lt, p, sum_ix),
                                 );
+                            } else {
+                                seen_reports
+                                    .insert(key, Slot::ChildOffWindow(sum_ix));
                             }
-                            Some(target_turn)
                         }
-                    };
-                    if input.need_summary {
-                        summary_cards.push((summary_turn, card));
                     }
                 }
                 ChatLine::Artifact { artifact_id } => {
@@ -602,7 +650,10 @@ pub(super) fn project_child_and_qr_cards(
                         artifact_id: artifact_id.clone(),
                     };
                     if input.need_summary {
-                        summary_cards.push((Some(target_turn), card.clone()));
+                        summary_cards.push(SummaryCardOp::Insert {
+                            turn: Some(target_turn),
+                            line: card.clone(),
+                        });
                     }
                     if target_turn >= input.first_turn
                         && target_turn < input.end_turn
@@ -679,16 +730,17 @@ pub(super) fn project_child_and_qr_cards(
                     continue;
                 }
                 if !in_window && !input.need_summary {
-                    // An earlier off-window non-paste QR always suppresses a
-                    // later in-window duplicate: either `aid` is valid (claimed
-                    // off-window) or invalid (rejected everywhere).
+                    // Always record `aid` in `added_artifacts` (matching
+                    // `chat_projection.rs`, where `paste:` QRs also insert into
+                    // `seen_artifacts` and suppress later non-paste QRs):
+                    // either `aid` is valid (claimed off-window) or invalid
+                    // (rejected everywhere).
+                    added_artifacts.insert(aid.clone());
                     if is_paste {
                         paste_seen_off_window
                             .entry(target_turn)
                             .or_default()
                             .insert(aid.clone());
-                    } else {
-                        added_artifacts.insert(aid.clone());
                     }
                     continue;
                 }
@@ -698,7 +750,10 @@ pub(super) fn project_child_and_qr_cards(
                         artifact_id: aid.clone(),
                     };
                     if input.need_summary {
-                        summary_cards.push((target_turn, card.clone()));
+                        summary_cards.push(SummaryCardOp::Insert {
+                            turn: target_turn,
+                            line: card.clone(),
+                        });
                     }
                     match target_turn {
                         Some(t)
@@ -736,17 +791,39 @@ pub(super) fn project_child_and_qr_cards(
 /// turn order, inserting one minimal `ChatLine::User` separator per distinct
 /// turn so `settlement::collect_settled_entries` matches full-history semantics.
 pub(super) fn build_sparse_summary_lines(
-    base: Vec<(Option<usize>, ChatLine)>,
-    extra: Vec<(Option<usize>, ChatLine)>,
+    mut base: Vec<(Option<usize>, ChatLine)>,
+    extra: Vec<SummaryCardOp>,
 ) -> Vec<ChatLine> {
+    let mut inserts: Vec<(Option<usize>, ChatLine)> = Vec::new();
+    for op in extra {
+        match op {
+            SummaryCardOp::Insert { turn, line } => inserts.push((turn, line)),
+            SummaryCardOp::ReplaceBaseVerification {
+                dedup_key,
+                turn,
+                line,
+            } => {
+                if let Some(slot) = base.iter_mut().rev().find(|(t, l)| {
+                    *t == turn
+                        && matches!(
+                            l,
+                            ChatLine::Verification { report_id, artifact_path, .. }
+                                if verification_dedup_key(report_id, artifact_path) == dedup_key
+                        )
+                }) {
+                    slot.1 = line;
+                }
+            }
+        }
+    }
     let mut tagged: Vec<(usize, Option<usize>, ChatLine)> =
-        Vec::with_capacity(base.len() + extra.len());
+        Vec::with_capacity(base.len() + inserts.len());
     for (t, line) in base {
         let key = t.map_or(0, |turn| turn.saturating_add(1));
         tagged.push((key, t, line));
     }
-    if !extra.is_empty() {
-        for (t, line) in extra {
+    if !inserts.is_empty() {
+        for (t, line) in inserts {
             let key = t.map_or(usize::MAX, |turn| turn.saturating_add(1));
             tagged.push((key, t, line));
         }

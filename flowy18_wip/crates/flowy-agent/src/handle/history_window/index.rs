@@ -319,8 +319,9 @@ impl HistoryBoundaryIndex {
             } => {
                 let key = verification_dedup_key(report_id, artifact_path);
                 self.report_last_line.insert(key.clone(), ix);
-                if !artifact_path.trim().is_empty() {
-                    let path_key = verification_dedup_key("", artifact_path);
+                let trimmed_path = artifact_path.trim();
+                if !trimmed_path.is_empty() {
+                    let path_key = verification_dedup_key("", trimmed_path);
                     self.report_last_line_by_path.insert(path_key, ix);
                 }
                 self.deliverable_rows.push(ix);

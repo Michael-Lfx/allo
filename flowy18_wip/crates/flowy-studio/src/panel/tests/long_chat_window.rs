@@ -1028,6 +1028,63 @@ fn r3_r4_r5_r6_r7_l2_regressions(cx: &TestAppContext) {
             feed.sync_window_unchanged(&upd, cx);
             assert_eq!(feed.test_unread_and_last_turn().0, 2);
         });
+
+        // R5-1: `Loaded` windows with identical historical slice rows must still
+        // advance `unread_turns` and reset `last_turn_count` when `total_turns` changes.
+        let mut hist_w =
+            p.agent.chat_history_window(&ChatHistoryWindowRequest {
+                session_id: "s-v".into(),
+                view_instance: 12,
+                request_seq: 1,
+                direction: ChatHistoryDirection::Range {
+                    first_turn: 0,
+                    end_turn: 20,
+                },
+                max_turns: 20,
+                max_bytes: usize::MAX,
+                known_revision: None,
+                known_summary_revision: None,
+            });
+        hist_w.session_id = "s-r5-loaded".into();
+        hist_w.total_turns = 25;
+        hist_w.has_newer = true;
+        hist_w.global_reply_count = 25;
+        let same_rows = hist_w.clone();
+        p.feed.update(cx, |feed, cx| {
+            feed.sync_window(hist_w, true, cx);
+            feed.set_historical_scroll_anchor(0, 0.0, cx);
+            let mut start_26 = same_rows.clone();
+            start_26.total_turns = 26;
+            start_26.global_reply_count = 25;
+            feed.sync_window(start_26, false, cx);
+            assert_eq!(feed.test_unread_and_last_turn(), (0, 25));
+
+            let mut reply_26 = same_rows.clone();
+            reply_26.total_turns = 26;
+            reply_26.global_reply_count = 26;
+            feed.sync_window(reply_26, false, cx);
+            assert_eq!(
+                feed.test_unread_and_last_turn(),
+                (1, 26),
+                "Loaded unchanged slice dropped unread count"
+            );
+
+            let mut del_26 = same_rows.clone();
+            del_26.total_turns = 25;
+            del_26.global_reply_count = 25;
+            feed.sync_window(del_26, false, cx);
+            assert_eq!(
+                feed.test_unread_and_last_turn(),
+                (1, 25),
+                "Loaded unchanged slice kept stale last_turn_count after shrink"
+            );
+
+            let mut reply_26b = same_rows;
+            reply_26b.total_turns = 26;
+            reply_26b.global_reply_count = 26;
+            feed.sync_window(reply_26b, false, cx);
+            assert_eq!(feed.test_unread_and_last_turn(), (2, 26));
+        });
     });
 
     // R6: `sync_history(None)` captures global `anchor_turn` and `last_turn_count` before zeroing.

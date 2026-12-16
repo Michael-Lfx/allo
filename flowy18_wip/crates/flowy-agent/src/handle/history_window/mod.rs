@@ -14,12 +14,13 @@ mod project;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::io;
 use std::path::Path;
 use std::time::{Instant, UNIX_EPOCH};
 
 use flowy_agent_core::{
-    DispatchRecord, Engine, PendingCard, PendingRouterFollowup,
-    QuestionResultRecord, SessionRecord, SessionRole,
+    AcceptanceQueue, DispatchRecord, Engine, PendingCard,
+    PendingRouterFollowup, QuestionResultRecord, SessionRecord, SessionRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -37,8 +38,8 @@ use crate::handle::chat_projection::{
     append_projected_question_results_for_range, artifact_receipt_key,
 };
 use crate::handle::{
-    AgentHandle, AttentionItem, ChatHistory, ChatLine, ChildWorkState,
-    ChildWorkSummary, TurnStatus, attention, lock, observer,
+    AgentHandle, AttentionItem, ChatHistory, ChatLine, ChildWorkSummary,
+    TurnStatus, attention, lock, now_ms, observer,
 };
 use crate::projection::estimate_line_bytes;
 
@@ -209,9 +210,11 @@ struct CachedSessionWindowIndex {
     boundary: HistoryBoundaryIndex,
     origin: CachedOriginIndex,
     router_meta: Option<RouterMetaSnapshot>,
+    child_engine_fp: Option<u64>,
+    child_artifact_ids: Vec<String>,
     child_works_fp: Option<u64>,
     child_works: Vec<ChildWorkSummary>,
-    child_works_has_timed_state: bool,
+    child_works_next_expiry_ms: Option<u64>,
     child_lines_fp: Option<u64>,
     child_lines: Vec<ChildLineSnapshot>,
 }
@@ -266,20 +269,21 @@ struct ChildMetaSnapshot {
 #[derive(Debug)]
 struct RouterMetaSnapshot {
     child_ids: Vec<String>,
-    child_artifact_ids: Vec<String>,
     question_results: Vec<QuestionResultRecord>,
     pending_cards: Vec<PendingCard>,
     card_origins: BTreeMap<String, String>,
     dispatch_requests: BTreeMap<String, DispatchRecord>,
     pending_router_followups: Vec<PendingRouterFollowup>,
     child_meta: HashMap<String, ChildMetaSnapshot>,
-    meta_fingerprint: u64,
+    meta_fingerprint: Option<u64>,
 }
 
 struct RouterMetaRead {
     origin_delta: OriginDelta,
+    has_legacy_unversioned: bool,
     pending_legacy_key: Option<(usize, usize, Vec<String>)>,
-    child_engine_fp: u64,
+    child_engine_fp: Option<u64>,
+    updated_child_artifact_ids: Option<Vec<String>>,
     updated_meta: Option<RouterMetaSnapshot>,
 }
 
@@ -351,9 +355,12 @@ impl AgentHandle {
         let (meta_read, engine_lock_ns) = if let Some(ref eng) = engine {
             let t0 = Instant::now();
             let cursor = cached.origin.cursor();
-            let prev_fp =
-                cached.router_meta.as_ref().map(|m| m.meta_fingerprint);
-            let read = read_router_meta(eng, &req.session_id, &cursor, prev_fp);
+            let prev_fps = (
+                cached.router_meta.as_ref().and_then(|m| m.meta_fingerprint),
+                cached.child_engine_fp,
+            );
+            let read =
+                read_router_meta(eng, &req.session_id, &cursor, prev_fps);
             (
                 read,
                 u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX),
@@ -361,44 +368,27 @@ impl AgentHandle {
         } else {
             (None, 0)
         };
-        let mut child_engine_fp = 0_u64;
-        if let Some(read) = meta_read {
-            child_engine_fp = read.child_engine_fp;
-            cached.origin.apply_delta(read.origin_delta);
-            if let Some(updated) = read.updated_meta {
-                cached.router_meta = Some(updated);
+        let pending_legacy_key = apply_router_meta_read(&mut cached, meta_read);
+        if let Some(key) = pending_legacy_key
+            && let Some(ref eng) = engine
+        {
+            // Run outside `with_sessions` because `persisted_legacy_work_event_projection`
+            // calls `engine.child_sessions`. Only triggers for pre-S2 unversioned workers.
+            if let Some(rec) = eng.session(&req.session_id) {
+                full_session_clones += 1;
+                cached.origin.legacy_work_event_turns =
+                    observer::persisted_legacy_work_event_projection(
+                        Some(eng),
+                        &rec,
+                    )
+                    .turns;
+                cached.origin.legacy_key = Some(key);
             }
-            let has_children = cached
-                .router_meta
-                .as_ref()
-                .is_some_and(|m| !m.child_ids.is_empty());
-            if !has_children {
-                cached.origin.legacy_key = None;
-                cached.origin.legacy_work_event_turns.clear();
-            } else if let Some(key) = read.pending_legacy_key
-                && let Some(ref eng) = engine
-            {
-                // Run outside `with_sessions` because `persisted_legacy_work_event_projection`
-                // calls `engine.child_sessions`. Only triggers for pre-S2 unversioned workers.
-                if let Some(rec) = eng.session(&req.session_id) {
-                    full_session_clones += 1;
-                    cached.origin.legacy_work_event_turns =
-                        observer::persisted_legacy_work_event_projection(
-                            Some(eng),
-                            &rec,
-                        )
-                        .turns;
-                    cached.origin.legacy_key = Some(key);
-                }
-            }
-        } else {
-            cached.router_meta = None;
         }
         refresh_cached_child_works(
             self,
             &req.session_id,
             engine.as_deref(),
-            child_engine_fp,
             &mut cached,
         );
 
@@ -632,17 +622,12 @@ impl AgentHandle {
             return false;
         };
         let cursor = cached.origin.cursor();
-        let prev_fp = cached.router_meta.as_ref().map(|m| m.meta_fingerprint);
-        if let Some(read) =
-            read_router_meta(&engine, session_id, &cursor, prev_fp)
-        {
-            cached.origin.apply_delta(read.origin_delta);
-            if let Some(updated) = read.updated_meta {
-                cached.router_meta = Some(updated);
-            }
-        } else {
-            cached.router_meta = None;
-        }
+        let prev_fps = (
+            cached.router_meta.as_ref().and_then(|m| m.meta_fingerprint),
+            cached.child_engine_fp,
+        );
+        let read = read_router_meta(&engine, session_id, &cursor, prev_fps);
+        let _ = apply_router_meta_read(&mut cached, read);
         let Some(meta) = cached.router_meta.as_ref() else {
             lock(&self.inner.state.window_cache).put(session_id, cached);
             return false;
@@ -733,77 +718,142 @@ impl AgentHandle {
     }
 }
 
-fn hash_child_engine_record(h: &mut impl Hasher, child: &SessionRecord) {
+struct HashWriter<'a, H>(&'a mut H);
+
+impl<H: Hasher> io::Write for HashWriter<'_, H> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Zero-allocation deterministic fingerprint over `Serialize` metadata fields
+/// (all `SessionRecord` maps are `BTreeMap`/`BTreeSet`). Returns `false` if
+/// serialization ever fails so callers fail closed and bypass the cache.
+fn hash_json<T: Serialize + ?Sized>(h: &mut impl Hasher, val: &T) -> bool {
+    h.write_u8(0xff);
+    serde_json::to_writer(HashWriter(h), val).is_ok()
+}
+
+fn hash_child_engine_record(
+    h: &mut impl Hasher,
+    child: &SessionRecord,
+) -> bool {
     child.id.hash(h);
     child.title.hash(h);
     child.updated_at.hash(h);
-    std::mem::discriminant(&child.status).hash(h);
     child.messages.len().hash(h);
     child.messages.last().map(|m| m.id.as_str()).hash(h);
     child.active_task_version.hash(h);
-    child.revision_ledger.len().hash(h);
-    for entry in &child.revision_ledger {
-        std::mem::discriminant(&entry.status).hash(h);
-    }
-    if let Some(ref wc) = child.work_contract {
-        true.hash(h);
-        wc.revision.hash(h);
-        wc.objects.len().hash(h);
-        for obj in &wc.objects {
-            std::mem::discriminant(&obj.verify_state).hash(h);
-        }
-    } else {
-        false.hash(h);
-    }
-    child.submission_outcomes.len().hash(h);
-    for (k, v) in &child.submission_outcomes {
-        k.hash(h);
-        std::mem::discriminant(v).hash(h);
-    }
-    child.submission_revisions.len().hash(h);
-    for (k, v) in &child.submission_revisions {
-        k.hash(h);
-        v.hash(h);
-    }
-    child.pending_cards.len().hash(h);
-    for card in &child.pending_cards {
-        card.card_id().hash(h);
-    }
-    child.delivery_commits.len().hash(h);
-    for commit in &child.delivery_commits {
-        commit.submission_id.hash(h);
-        commit.artifact_ids.hash(h);
-    }
     child.question_results.len().hash(h);
+    child.pinned.hash(h);
+    child.archived.hash(h);
+    hash_json(h, &child.status)
+        && hash_json(h, &child.origin)
+        && hash_json(h, &child.workspace)
+        && hash_json(h, &child.access_mode)
+        && hash_json(h, &child.revision_ledger)
+        && hash_json(h, &child.work_contract)
+        && hash_json(h, &child.submission_outcomes)
+        && hash_json(h, &child.submission_revisions)
+        && hash_json(h, &child.pending_cards)
+        && hash_json(h, &child.delivery_commits)
+        && hash_json(h, &child.last_stop_handoff)
+}
+
+fn is_safe_artifact_segment(aid: &str) -> bool {
+    !aid.is_empty()
+        && aid != "."
+        && aid != ".."
+        && !aid.bytes().any(|b| matches!(b, b'/' | b'\\' | 0))
 }
 
 fn hash_file_stat(h: &mut impl Hasher, path: &Path) {
-    match flowy_core::fs::metadata(path) {
+    match flowy_core::fs::symlink_metadata(path) {
         Ok(meta) => {
             true.hash(h);
             meta.len().hash(h);
+            meta.file_type().is_symlink().hash(h);
             if let Ok(modified) = meta.modified()
                 && let Ok(dur) = modified.duration_since(UNIX_EPOCH)
             {
+                true.hash(h);
                 dur.as_secs().hash(h);
                 dur.subsec_nanos().hash(h);
+            } else {
+                false.hash(h);
             }
         }
         Err(_) => false.hash(h),
     }
 }
 
+fn apply_router_meta_read(
+    cached: &mut CachedSessionWindowIndex,
+    meta_read: Option<RouterMetaRead>,
+) -> Option<(usize, usize, Vec<String>)> {
+    let Some(read) = meta_read else {
+        cached.router_meta = None;
+        cached.child_engine_fp = None;
+        cached.child_artifact_ids.clear();
+        cached.origin.legacy_key = None;
+        cached.origin.legacy_work_event_turns.clear();
+        return None;
+    };
+    cached.origin.apply_delta(read.origin_delta);
+    cached.child_engine_fp = read.child_engine_fp;
+    if let Some(updated_artifacts) = read.updated_child_artifact_ids {
+        cached.child_artifact_ids = updated_artifacts;
+    }
+    if let Some(updated) = read.updated_meta {
+        cached.router_meta = Some(updated);
+    }
+    if !read.has_legacy_unversioned {
+        cached.origin.legacy_key = None;
+        cached.origin.legacy_work_event_turns.clear();
+        return None;
+    }
+    read.pending_legacy_key
+}
+
+fn earliest_child_lease_expiry_ms(
+    root: &Path,
+    child_ids: &[String],
+    now_before: u64,
+) -> Option<u64> {
+    let all_receipts = AcceptanceQueue::new(root.to_path_buf())
+        .all()
+        .unwrap_or_default();
+    let by_owner = crate::handle::index_receipts_by_owner(&all_receipts);
+    child_ids
+        .iter()
+        .filter_map(|cid| by_owner.get(cid.as_str()))
+        .flat_map(|list| list.iter())
+        .filter(|r| {
+            !r.dead
+                && !r.cancelled
+                && !r.quarantined
+                && r.completed_at_ms.is_none()
+        })
+        .filter_map(|r| r.lease.as_ref().map(|lease| lease.expires_at_ms))
+        .filter(|&exp| exp > now_before)
+        .min()
+}
+
 fn refresh_cached_child_works(
     handle: &AgentHandle,
     session_id: &str,
     engine: Option<&Engine>,
-    child_engine_fp: u64,
     cached: &mut CachedSessionWindowIndex,
 ) {
     let Some(meta) = cached.router_meta.as_ref() else {
         cached.child_works.clear();
         cached.child_works_fp = None;
-        cached.child_works_has_timed_state = false;
+        cached.child_works_next_expiry_ms = None;
         cached.child_lines.clear();
         cached.child_lines_fp = None;
         return;
@@ -811,73 +861,83 @@ fn refresh_cached_child_works(
     if meta.child_ids.is_empty() {
         cached.child_works.clear();
         cached.child_works_fp = None;
-        cached.child_works_has_timed_state = false;
+        cached.child_works_next_expiry_ms = None;
         cached.child_lines.clear();
         cached.child_lines_fp = None;
         return;
     }
-    let active_ids: HashSet<String> = engine
-        .map_or_default(|eng| eng.active_session_ids().into_iter().collect());
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    child_engine_fp.hash(&mut h);
+    let root = &handle.inner.state.root;
+    let fp = if let Some(child_engine_fp) = cached.child_engine_fp
+        && cached
+            .child_artifact_ids
+            .iter()
+            .all(|aid| is_safe_artifact_segment(aid))
     {
-        let live = lock(&handle.inner.state.live);
-        for cid in &meta.child_ids {
-            cid.hash(&mut h);
-            active_ids.contains(cid).hash(&mut h);
-            if let Some(child) = live.get(cid) {
-                true.hash(&mut h);
-                child.status.key().hash(&mut h);
-                if let TurnStatus::Error { message } = &child.status {
-                    message.hash(&mut h);
-                }
-                child.title.hash(&mut h);
-                child.updated_at.hash(&mut h);
-                child.projection.version().hash(&mut h);
-                child.projection.structural_epoch().hash(&mut h);
-                child.projection.lines.len().hash(&mut h);
-                if let Some(ref hb) = child.heartbeat {
+        let active_ids: HashSet<String> = engine.map_or_default(|eng| {
+            eng.active_session_ids().into_iter().collect()
+        });
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut ok = true;
+        child_engine_fp.hash(&mut h);
+        {
+            let live = lock(&handle.inner.state.live);
+            for cid in &meta.child_ids {
+                cid.hash(&mut h);
+                active_ids.contains(cid).hash(&mut h);
+                if let Some(child) = live.get(cid) {
                     true.hash(&mut h);
-                    hb.last_completed.hash(&mut h);
-                    hb.last_completed_at_ms.hash(&mut h);
-                    hb.current_action.hash(&mut h);
-                    hb.next_check_hint.hash(&mut h);
-                    hb.awaiting_evidence.hash(&mut h);
+                    child.status.key().hash(&mut h);
+                    if let TurnStatus::Error { message } = &child.status {
+                        message.hash(&mut h);
+                    }
+                    child.title.hash(&mut h);
+                    child.updated_at.hash(&mut h);
+                    child.projection.instance_id().hash(&mut h);
+                    child.projection.version().hash(&mut h);
+                    child.projection.structural_epoch().hash(&mut h);
+                    child.projection.lines.len().hash(&mut h);
+                    ok &= hash_json(&mut h, &child.heartbeat);
                 } else {
                     false.hash(&mut h);
                 }
-            } else {
-                false.hash(&mut h);
             }
         }
-    }
-    let root = &handle.inner.state.root;
-    hash_file_stat(&mut h, &root.join("acceptance").join("journal.jsonl"));
-    hash_file_stat(&mut h, &root.join("delivery").join("events.jsonl"));
-    hash_file_stat(&mut h, &root.join("delivery").join("reports.jsonl"));
-    handle
-        .inner
-        .state
-        .artifact_store
-        .get()
-        .is_some()
-        .hash(&mut h);
-    let items_root = root.join("artifacts").join("items");
-    for aid in &meta.child_artifact_ids {
-        let dir = items_root.join(aid);
-        hash_file_stat(&mut h, &dir);
-        hash_file_stat(&mut h, &dir.join("manifest.json"));
-        hash_file_stat(&mut h, &dir.join("preference.json"));
-        hash_file_stat(&mut h, &dir.join("payload"));
-    }
-    let fp = h.finish();
-    if cached.child_works_has_timed_state || cached.child_works_fp != Some(fp) {
+        hash_file_stat(&mut h, &AcceptanceQueue::path(root));
+        hash_file_stat(&mut h, &root.join("delivery").join("events.jsonl"));
+        hash_file_stat(&mut h, &root.join("delivery").join("reports.jsonl"));
+        let store = handle.inner.state.artifact_store.get();
+        store.is_some().hash(&mut h);
+        let fallback_artifacts = root.join("artifacts");
+        let artifacts_root = store.map_or(
+            fallback_artifacts.as_path(),
+            crate::artifact_store::ArtifactStore::root,
+        );
+        hash_file_stat(&mut h, &artifacts_root.join("preferences.json"));
+        let items_root = artifacts_root.join("items");
+        for aid in &cached.child_artifact_ids {
+            let dir = items_root.join(aid);
+            hash_file_stat(&mut h, &dir);
+            hash_file_stat(&mut h, &dir.join("manifest.json"));
+            hash_file_stat(&mut h, &dir.join("payload"));
+        }
+        ok.then(|| h.finish())
+    } else {
+        None
+    };
+    let now_before = now_ms();
+    let expired = cached
+        .child_works_next_expiry_ms
+        .is_some_and(|exp| now_before >= exp);
+    if fp.is_none() || expired || cached.child_works_fp != fp {
         let works = handle.child_works(session_id);
-        cached.child_works_has_timed_state = works.iter().any(|w| {
-            matches!(w.state, ChildWorkState::Retrying | ChildWorkState::Queued)
-        });
+        let child_ids = &cached
+            .router_meta
+            .as_ref()
+            .map_or(&[][..], |m| m.child_ids.as_slice());
+        cached.child_works_next_expiry_ms =
+            earliest_child_lease_expiry_ms(root, child_ids, now_before);
         cached.child_works = works;
-        cached.child_works_fp = Some(fp);
+        cached.child_works_fp = fp;
     }
 }
 
@@ -885,8 +945,9 @@ fn read_router_meta(
     engine: &Engine,
     session_id: &str,
     cursor: &OriginCursor,
-    prev_meta_fp: Option<u64>,
+    prev_fps: (Option<u64>, Option<u64>),
 ) -> Option<RouterMetaRead> {
+    let (prev_meta_fp, prev_child_engine_fp) = prev_fps;
     engine.with_sessions(|records| {
         let rec = records.iter().find(|r| r.id == session_id)?;
         let origin_delta = CachedOriginIndex::compute_delta(cursor, rec);
@@ -895,41 +956,12 @@ fn read_router_meta(
         rec.messages.len().hash(&mut h);
         rec.updated_at.hash(&mut h);
         std::mem::discriminant(&rec.role).hash(&mut h);
-        rec.question_results.len().hash(&mut h);
-        for qr in &rec.question_results {
-            qr.result_key.hash(&mut h);
-            qr.contract_revision.hash(&mut h);
-            qr.delivered_to_chat.hash(&mut h);
-            qr.delivered_via_router_message.hash(&mut h);
-            qr.delivered_router_message_id.hash(&mut h);
-            qr.is_error.hash(&mut h);
-            qr.legacy_fallback.hash(&mut h);
-            qr.worker_id.hash(&mut h);
-            qr.origin_message_id.hash(&mut h);
-            qr.artifact_ids.hash(&mut h);
-            qr.body.hash(&mut h);
-        }
-        rec.pending_cards.len().hash(&mut h);
-        for c in &rec.pending_cards {
-            c.card_id().hash(&mut h);
-        }
-        rec.card_origins.len().hash(&mut h);
-        for (k, v) in &rec.card_origins {
-            k.hash(&mut h);
-            v.hash(&mut h);
-        }
-        rec.dispatch_requests.len().hash(&mut h);
-        for (k, d) in &rec.dispatch_requests {
-            k.hash(&mut h);
-            d.worker_id.hash(&mut h);
-            d.receipt_id.hash(&mut h);
-            d.origin_message_id.hash(&mut h);
-        }
-        rec.pending_router_followups.len().hash(&mut h);
-        for fu in &rec.pending_router_followups {
-            fu.submission_id.hash(&mut h);
-            fu.text.hash(&mut h);
-        }
+        let meta_ok = hash_json(&mut h, &rec.question_results)
+            && hash_json(&mut h, &rec.pending_cards)
+            && hash_json(&mut h, &rec.card_origins)
+            && hash_json(&mut h, &rec.dispatch_requests)
+            && hash_json(&mut h, &rec.pending_router_followups);
+        let mut child_ok = true;
         let mut child_records: Vec<&SessionRecord> = Vec::new();
         let mut has_legacy_unversioned = false;
         if rec.role == SessionRole::Router {
@@ -941,17 +973,20 @@ fn read_router_meta(
                     child.id.hash(&mut h);
                     is_legacy.hash(&mut h);
                     attention::default_origin_message_id(child).hash(&mut h);
-                    hash_child_engine_record(&mut ch, child);
+                    child_ok &= hash_child_engine_record(&mut ch, child);
                     child_records.push(child);
                 }
             }
         }
         child_records.len().hash(&mut h);
         child_records.len().hash(&mut ch);
-        let meta_fingerprint = h.finish();
-        let child_engine_fp = ch.finish();
+        let meta_fingerprint = meta_ok.then(|| h.finish());
+        let child_engine_fp = child_ok.then(|| ch.finish());
 
-        let meta_unchanged = prev_meta_fp == Some(meta_fingerprint);
+        let meta_unchanged =
+            prev_meta_fp.is_some() && prev_meta_fp == meta_fingerprint;
+        let artifacts_unchanged = prev_child_engine_fp.is_some()
+            && prev_child_engine_fp == child_engine_fp;
         let legacy_matches =
             cursor.legacy_key.as_ref().is_some_and(|(ml, ql, cids)| {
                 *ml == rec.messages.len()
@@ -962,27 +997,44 @@ fn read_router_meta(
                         .zip(&child_records)
                         .all(|(id, c)| id == &c.id)
             });
-        if meta_unchanged && (!has_legacy_unversioned || legacy_matches) {
+        let legacy_unchanged = !has_legacy_unversioned || legacy_matches;
+        if meta_unchanged && artifacts_unchanged && legacy_unchanged {
             return Some(RouterMetaRead {
                 origin_delta,
+                has_legacy_unversioned,
                 pending_legacy_key: None,
                 child_engine_fp,
+                updated_child_artifact_ids: None,
                 updated_meta: None,
             });
         }
-        let child_ids: Vec<String> =
-            child_records.iter().map(|c| c.id.clone()).collect();
-        let pending_legacy_key = pending_legacy_work_event_key(
-            rec,
-            &child_ids,
-            has_legacy_unversioned,
-            cursor.legacy_key.as_ref(),
-        );
-        let updated_meta = if meta_unchanged {
-            None
-        } else {
-            let mut child_meta = HashMap::with_capacity(child_records.len());
+        let updated_child_artifact_ids = (!artifacts_unchanged).then(|| {
             let mut artifact_set = BTreeSet::new();
+            for child in &child_records {
+                for commit in &child.delivery_commits {
+                    for aid in &commit.artifact_ids {
+                        artifact_set.insert(aid.clone());
+                    }
+                }
+            }
+            artifact_set.into_iter().collect()
+        });
+        let (child_ids, pending_legacy_key) =
+            if !meta_unchanged || !legacy_unchanged {
+                let ids: Vec<String> =
+                    child_records.iter().map(|c| c.id.clone()).collect();
+                let key = pending_legacy_work_event_key(
+                    rec,
+                    &ids,
+                    has_legacy_unversioned,
+                    cursor.legacy_key.as_ref(),
+                );
+                (Some(ids), key)
+            } else {
+                (None, None)
+            };
+        let updated_meta = (!meta_unchanged).then(|| {
+            let mut child_meta = HashMap::with_capacity(child_records.len());
             for child in &child_records {
                 let is_legacy = child.active_task_version.is_none()
                     && child.revision_ledger.is_empty();
@@ -995,15 +1047,9 @@ fn read_router_meta(
                         is_legacy_unversioned: is_legacy,
                     },
                 );
-                for commit in &child.delivery_commits {
-                    for aid in &commit.artifact_ids {
-                        artifact_set.insert(aid.clone());
-                    }
-                }
             }
-            Some(RouterMetaSnapshot {
-                child_ids,
-                child_artifact_ids: artifact_set.into_iter().collect(),
+            RouterMetaSnapshot {
+                child_ids: child_ids.unwrap_or_default(),
                 question_results: rec.question_results.clone(),
                 pending_cards: rec.pending_cards.clone(),
                 card_origins: rec.card_origins.clone(),
@@ -1011,12 +1057,14 @@ fn read_router_meta(
                 pending_router_followups: rec.pending_router_followups.clone(),
                 child_meta,
                 meta_fingerprint,
-            })
-        };
+            }
+        });
         Some(RouterMetaRead {
             origin_delta,
+            has_legacy_unversioned,
             pending_legacy_key,
             child_engine_fp,
+            updated_child_artifact_ids,
             updated_meta,
         })
     })
@@ -1074,6 +1122,7 @@ fn read_live_window(
             cid.hash(&mut lh);
             if let Some(child) = live.get(cid) {
                 true.hash(&mut lh);
+                child.projection.instance_id().hash(&mut lh);
                 child.projection.version().hash(&mut lh);
                 child.projection.structural_epoch().hash(&mut lh);
                 child.projection.lines.len().hash(&mut lh);
@@ -1152,7 +1201,7 @@ fn read_live_window(
         running_tool_count: boundary.running_tool_count,
         status: &status,
         summary_rev: boundary.summary_revision,
-        meta_fp: router_meta.map_or(0, |m| m.meta_fingerprint),
+        meta_fp: router_meta.and_then(|m| m.meta_fingerprint).unwrap_or(0),
         child_works,
         child_lines,
     });
@@ -1161,8 +1210,11 @@ fn read_live_window(
         router_meta,
         child_lines,
     );
+    let meta_cacheable =
+        router_meta.is_none_or(|m| m.meta_fingerprint.is_some());
 
     if early_outcome.is_none()
+        && meta_cacheable
         && req.known_revision == Some(revision)
         && req.known_summary_revision == Some(summary_revision)
     {

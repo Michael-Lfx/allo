@@ -1253,16 +1253,17 @@ fn r3_r8_r9_r10_path_lookup_qsum_window_bounds_and_cache() {
 
     // R9b: summary keeps overwritten `rep-1` before turn-10 `rep-2`.
     let sum_lines = &early.summary.as_ref().unwrap().lines;
-    let last_rep1 = sum_lines.iter().rposition(|l| {
-        matches!(l, ChatLine::Verification { report_id, .. } if report_id == "rep-1")
-    });
-    let last_rep2 = sum_lines.iter().rposition(|l| {
-        matches!(l, ChatLine::Verification { report_id, .. } if report_id == "rep-2")
-    });
-    assert!(
-        last_rep1 < last_rep2,
-        "overwritten rep-1 ({last_rep1:?}) moved after rep-2 ({last_rep2:?})"
-    );
+    let (Some(p1), Some(p2)) = (
+        sum_lines.iter().rposition(|l| {
+            matches!(l, ChatLine::Verification { report_id, .. } if report_id == "rep-1")
+        }),
+        sum_lines.iter().rposition(|l| {
+            matches!(l, ChatLine::Verification { report_id, .. } if report_id == "rep-2")
+        }),
+    ) else {
+        panic!("expected both rep-1 and rep-2 in sparse summary: {sum_lines:?}");
+    };
+    assert!(p1 < p2, "overwritten rep-1 ({p1}) moved after rep-2 ({p2})");
 
     // R9c: `session_contains_artifact` rejects uncommitted QR and unanchored child artifacts.
     assert!(handle.session_contains_artifact("r-x", "art-child-20"));
@@ -1286,6 +1287,292 @@ fn r3_r8_r9_r10_path_lookup_qsum_window_bounds_and_cache() {
         })
         .expect("cached entry");
     assert!(has_meta && has_cw);
+
+    drop(handle);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn r9_r10_round2_in_place_summary_paste_dedup_and_cache_invalidation() {
+    use flowy_agent_core::DeliveryCommit;
+
+    use super::project::SummaryCardOp;
+    use crate::artifact_store::{ArtifactStore, PrepareArtifact};
+    use crate::handle::chat_projection::verification_dedup_key;
+
+    // R9-2: prefix & same-turn verification overwrites stay strictly in place;
+    // unanchored tail inserts remain at the end.
+    let base = vec![
+        (None, make_verif("rep-pre", "out/p.md", true)),
+        (Some(0), make_verif("rep-1", "out/a.md", true)),
+        (Some(0), make_verif("rep-2", "out/a.md", true)),
+    ];
+    let ops = vec![
+        SummaryCardOp::ReplaceBaseVerification {
+            dedup_key: verification_dedup_key("rep-pre", "out/p.md"),
+            turn: None,
+            line: make_verif("rep-pre", "out/p.md", false),
+        },
+        SummaryCardOp::ReplaceBaseVerification {
+            dedup_key: verification_dedup_key("rep-1", "out/a.md"),
+            turn: Some(0),
+            line: make_verif("rep-1", "out/a.md", false),
+        },
+        SummaryCardOp::Insert {
+            turn: None,
+            line: ChatLine::Artifact {
+                artifact_id: "tail-paste".into(),
+            },
+        },
+    ];
+    let merged = build_sparse_summary_lines(base, ops);
+    assert!(matches!(
+        &merged[0],
+        ChatLine::Verification { report_id, ok: false, .. } if report_id == "rep-pre"
+    ));
+    assert!(matches!(&merged[1], ChatLine::User { .. }));
+    assert!(matches!(
+        &merged[2],
+        ChatLine::Verification { report_id, ok: false, .. } if report_id == "rep-1"
+    ));
+    assert!(matches!(
+        &merged[3],
+        ChatLine::Verification { report_id, ok: true, .. } if report_id == "rep-2"
+    ));
+    assert!(matches!(
+        &merged[4],
+        ChatLine::Artifact { artifact_id } if artifact_id == "tail-paste"
+    ));
+
+    // Seed router + real ArtifactStore + child worker for R3-advisory, R9-1, R10-1..4.
+    let (handle, root) =
+        seed_router_handle("r910r2", "r-c", 20, false, None, None);
+    let store = handle
+        .inner
+        .state
+        .artifact_store
+        .get_or_init(|| ArtifactStore::open(root.join("artifacts")).unwrap())
+        .clone();
+    let out_dir = root.join("outputs");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    std::fs::write(out_dir.join("doc.txt"), b"hello artifact").unwrap();
+    let receipt = store
+        .prepare(PrepareArtifact {
+            source_root: out_dir,
+            relative_path: "doc.txt".into(),
+            source_relative_path: "outputs/doc.txt".into(),
+            conversation_import: false,
+            session_id: "r-c".into(),
+            submission_id: "sub-1".into(),
+            tool_call_id: "tc-1".into(),
+            delivery_key: "doc".into(),
+            display_name: Some("doc.txt".into()),
+            origin: SessionOrigin::Home,
+        })
+        .unwrap();
+    let aid = receipt.artifact_id;
+    let commit = DeliveryCommit {
+        session_id: "r-c".into(),
+        submission_id: "sub-1".into(),
+        artifact_ids: vec![aid.clone()],
+        completed_successfully: true,
+        committed_at_ms: 1_000,
+        origin: SessionOrigin::Home,
+        origin_title_snapshot: String::new(),
+        dependency: None,
+    };
+    store
+        .recover_commits(std::slice::from_ref(&commit))
+        .unwrap();
+
+    // R3 advisory: older unkeyed + newer keyed verification on same path resolves to newer turn.
+    let mut rebuilt = Vec::new();
+    for t in 0..20_usize {
+        rebuilt.extend(make_turn_lines(t, false, false, None));
+        if t == 1 {
+            rebuilt.push(make_verif("", "out/same.md", true));
+        } else if t == 14 {
+            rebuilt.push(make_verif("rep-14", "out/same.md", true));
+        }
+    }
+    lock(&handle.inner.state.live)
+        .get_mut("r-c")
+        .unwrap()
+        .projection = ChatProjection::from_lines(rebuilt);
+    let path_hit = handle.chat_history_window(&req(
+        "r-c",
+        ChatHistoryDirection::Around(ChatHistoryAnchor::Verification {
+            report_id: String::new(),
+            artifact_path: "out/same.md".into(),
+        }),
+        2,
+    ));
+    assert_eq!(path_hit.outcome, ChatHistoryWindowOutcome::Loaded);
+    assert!(path_hit.first_turn_index <= 14 && 14 < path_hit.end_turn_index);
+
+    // R9-1: off-window `paste:` QR suppresses later in-window non-paste QR even when `need_summary == false`.
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+    let mut rec = engine.session("r-c").unwrap();
+    rec.question_results.push(QuestionResultRecord {
+        result_key: "paste:early".into(),
+        origin_message_id: Some("u-000002".into()),
+        worker_id: "paste:early".into(),
+        body: "pasted".into(),
+        delivered_to_chat: true,
+        artifact_ids: vec![aid.clone()],
+        ..QuestionResultRecord::default()
+    });
+    rec.question_results.push(QuestionResultRecord {
+        result_key: "rk-late".into(),
+        origin_message_id: Some("u-000018".into()),
+        worker_id: "w-c".into(),
+        body: "late".into(),
+        delivered_to_chat: true,
+        artifact_ids: vec![aid.clone()],
+        ..QuestionResultRecord::default()
+    });
+    engine.insert_session(rec).unwrap();
+    engine
+        .insert_session(SessionRecord {
+            id: "w-c".into(),
+            role: SessionRole::Worker,
+            root_session_id: Some("r-c".into()),
+            active_task_version: Some(1),
+            ..SessionRecord::default()
+        })
+        .unwrap();
+    lock(&handle.inner.state.live).insert(
+        "w-c".into(),
+        make_worker_live(
+            "r-c",
+            vec![make_verif("rep-w", "out/w.md", true)],
+            BTreeMap::new(),
+        ),
+    );
+
+    let first = handle.chat_history_window(&req(
+        "r-c",
+        ChatHistoryDirection::Range {
+            first_turn: 15,
+            end_turn: 20,
+        },
+        5,
+    ));
+    let sum_rev = first.summary.as_ref().unwrap().revision;
+    let mut no_sum = req(
+        "r-c",
+        ChatHistoryDirection::Range {
+            first_turn: 15,
+            end_turn: 20,
+        },
+        5,
+    );
+    no_sum.known_summary_revision = Some(sum_rev);
+    let second = handle.chat_history_window(&no_sum);
+    let count_with = first
+        .history
+        .rows
+        .iter()
+        .filter(|l| matches!(l, ChatLine::Artifact { artifact_id } if artifact_id == &aid))
+        .count();
+    let count_without = second
+        .history
+        .rows
+        .iter()
+        .filter(|l| matches!(l, ChatLine::Artifact { artifact_id } if artifact_id == &aid))
+        .count();
+    assert_eq!(count_with, 0);
+    assert_eq!(
+        count_without, 0,
+        "off-window paste QR failed to suppress in-window duplicate"
+    );
+
+    // R10-4a: updating `summary_body` without touching `router.updated_at` must invalidate cache.
+    let mut poll = req("r-c", ChatHistoryDirection::Latest, 5);
+    let base_w = handle.chat_history_window(&poll);
+    poll.known_revision = Some(base_w.revision);
+    poll.known_summary_revision = base_w.summary.as_ref().map(|s| s.revision);
+    let mut r_mut = engine.session("r-c").unwrap();
+    r_mut.question_results[1].summary_body = Some("Grouped conclusion".into());
+    engine.insert_session(r_mut).unwrap();
+    let after_sum = handle.chat_history_window(&poll);
+    assert_eq!(after_sum.outcome, ChatHistoryWindowOutcome::Loaded);
+
+    // R10-2: adding a new child `delivery_commit` refreshes `child_artifact_ids` without router edit.
+    let mut w_rec = engine.session("w-c").unwrap();
+    w_rec.delivery_commits.push(commit);
+    engine.insert_session(w_rec).unwrap();
+    let _ = handle.chat_history_window(&req(
+        "r-c",
+        ChatHistoryDirection::Latest,
+        5,
+    ));
+    let (cached_aids, fp_before_trash, lines_fp_before) =
+        lock(&handle.inner.state.window_cache)
+            .entries
+            .get("r-c")
+            .map(|e| {
+                (
+                    e.child_artifact_ids.clone(),
+                    e.child_works_fp,
+                    e.child_lines_fp,
+                )
+            })
+            .unwrap();
+    assert!(cached_aids.contains(&aid));
+
+    // R10-1: trashing artifact updates `artifacts/preferences.json` and invalidates `child_works_fp`.
+    store.trash(&aid).unwrap();
+    let _ = handle.chat_history_window(&req(
+        "r-c",
+        ChatHistoryDirection::Latest,
+        5,
+    ));
+    let fp_after_trash = lock(&handle.inner.state.window_cache)
+        .entries
+        .get("r-c")
+        .and_then(|e| e.child_works_fp);
+    assert_ne!(fp_before_trash, fp_after_trash);
+
+    // R10-4b: replacing child projection via `from_lines` with same length invalidates both caches.
+    lock(&handle.inner.state.live)
+        .get_mut("w-c")
+        .unwrap()
+        .projection = ChatProjection::from_lines(vec![make_verif(
+        "rep-w", "out/w.md", false,
+    )]);
+    let _ = handle.chat_history_window(&req(
+        "r-c",
+        ChatHistoryDirection::Latest,
+        5,
+    ));
+    let (fp_after_replace, lines_fp_after) =
+        lock(&handle.inner.state.window_cache)
+            .entries
+            .get("r-c")
+            .map(|e| (e.child_works_fp, e.child_lines_fp))
+            .unwrap();
+    assert_ne!(fp_after_trash, fp_after_replace);
+    assert_ne!(lines_fp_before, lines_fp_after);
+
+    // R10-3: active lease records `child_works_next_expiry_ms`; expired/unleased stays `None`.
+    let q = AcceptanceQueue::new(root.clone());
+    let now = now_ms();
+    let acc = q
+        .accept_with_target(Some("w-c"), "work", true, None, None, now)
+        .unwrap();
+    let leased = q.take(&acc.id, "att-1", now, 60_000).unwrap().unwrap();
+    let expected_exp = leased.lease.unwrap().expires_at_ms;
+    let _ = handle.chat_history_window(&req(
+        "r-c",
+        ChatHistoryDirection::Latest,
+        5,
+    ));
+    let next_exp = lock(&handle.inner.state.window_cache)
+        .entries
+        .get("r-c")
+        .and_then(|e| e.child_works_next_expiry_ms);
+    assert_eq!(next_exp, Some(expected_exp));
 
     drop(handle);
     let _ = std::fs::remove_dir_all(root);
