@@ -13,7 +13,7 @@ use gpui::{Bounds, VisualTestContext, WindowBounds, WindowOptions, px, size};
 use super::*;
 use crate::dialogue_memory::MATTER_SWITCH_CONFIRM_SCOPE;
 
-fn block_on_memory<F: std::future::Future>(future: F) -> F::Output {
+pub(super) fn block_on_memory<F: std::future::Future>(future: F) -> F::Output {
     let mut pinned = std::pin::pin!(future);
     let waker = std::task::Waker::noop();
     let deadline =
@@ -30,7 +30,7 @@ fn block_on_memory<F: std::future::Future>(future: F) -> F::Output {
     }
 }
 
-fn wait_until(
+pub(super) fn wait_until(
     vcx: &mut VisualTestContext,
     label: &str,
     mut predicate: impl FnMut(&mut VisualTestContext) -> bool,
@@ -50,7 +50,7 @@ fn wait_until(
     }
 }
 
-fn open_memory_panel(
+pub(super) fn open_memory_panel(
     cx: &TestAppContext,
     tag: &str,
 ) -> (

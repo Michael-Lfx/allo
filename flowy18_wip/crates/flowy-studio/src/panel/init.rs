@@ -416,6 +416,7 @@ impl StudioPanel {
                             let _ = c.remove_memory_preview(item_id, cx);
                         });
                         panel.dialogue_memory.update(cx, |dm, cx| {
+                            let _ = dm.cancel_pending_selection(item_id, cx);
                             dm.set_preview_notice(None, cx);
                         });
                         cx.notify();

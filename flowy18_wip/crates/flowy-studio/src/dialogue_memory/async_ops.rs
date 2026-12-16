@@ -4,20 +4,18 @@
 use std::time::Duration;
 
 use flowy_agent::memory::{
-    DEFAULT_PAGE_LIMIT, DialogueCandidateQuery, DialogueScope,
-    MAX_DIALOGUE_PREVIEW_ITEMS, MemorySubject, PageRequest, PreviewItemStatus,
-    PreviewSelectionRef, ScopedReadOutcome,
+    DEFAULT_PAGE_LIMIT, DialogueCandidateQuery, DialogueScope, MemorySubject,
+    PageRequest, PreviewSelectionRef, ScopedReadOutcome,
 };
 use flowy_composer::{
-    ComposerView, MemoryPreviewAddOutcome, MemoryPreviewDraft,
-    MemoryPreviewToken,
+    ComposerView, MemoryPreviewAddOutcome, MemoryPreviewToken,
 };
 use gpui::{AsyncApp, Context, Entity};
 
 use super::controller::DialogueMemoryController;
 use super::state::{ContextFence, DialogueMemoryEvent, LoadPhase};
 
-const MAX_STALE_RETRIES: u8 = 2;
+pub(super) const MAX_STALE_RETRIES: u8 = 2;
 
 /// Host-level action emitted back to `StudioPanel` after applying composer-local
 /// preview updates inside [`apply_dialogue_memory_event`].
@@ -39,16 +37,31 @@ pub fn apply_dialogue_memory_event(
     cx: &mut gpui::App,
 ) -> DialogueMemoryHostAction {
     match event {
-        DialogueMemoryEvent::AddPreviewItem(draft) => {
+        DialogueMemoryEvent::AddPreviewItem { seq, draft } => {
+            let item_id = draft.item_id.clone();
             let outcome =
                 composer.update(cx, |c, cx| c.add_memory_preview(draft, cx));
-            if matches!(outcome, MemoryPreviewAddOutcome::LimitReached) {
-                controller.update(cx, |dm, cx| {
-                    dm.set_preview_notice(
-                        Some("memory.preview_limit_reached"),
-                        cx,
-                    );
-                });
+            match outcome {
+                MemoryPreviewAddOutcome::Added { instance_token } => {
+                    controller.update(cx, |dm, _| {
+                        dm.record_resolved_token(
+                            seq,
+                            MemoryPreviewToken {
+                                item_id,
+                                instance_token,
+                            },
+                        );
+                    });
+                }
+                MemoryPreviewAddOutcome::LimitReached => {
+                    controller.update(cx, |dm, cx| {
+                        dm.set_preview_notice(
+                            Some("memory.preview_limit_reached"),
+                            cx,
+                        );
+                    });
+                }
+                MemoryPreviewAddOutcome::Duplicate => {}
             }
             DialogueMemoryHostAction::None
         }
@@ -62,6 +75,8 @@ pub fn apply_dialogue_memory_event(
             composer.update(cx, |c, cx| {
                 let _ = c.clear_memory_preview(cx);
             });
+            controller
+                .update(cx, DialogueMemoryController::clear_pending_selections);
             DialogueMemoryHostAction::None
         }
         DialogueMemoryEvent::ApplyRevalidation {
@@ -129,7 +144,7 @@ pub fn trigger_composer_revalidation(
     clippy::future_not_send,
     reason = "runs exclusively on GPUI foreground cx.spawn tasks"
 )]
-async fn await_memory_op<F>(cx: &AsyncApp, future: F) -> F::Output
+pub(super) async fn await_memory_op<F>(cx: &AsyncApp, future: F) -> F::Output
 where
     F: std::future::Future,
 {
@@ -212,7 +227,7 @@ impl DialogueMemoryController {
         cx: &mut Context<'_, Self>,
     ) {
         self.bind_error = None;
-        self.resolve_task = None;
+        self.drop_all_pending_selections();
         self.revalidate_task = None;
         self.bump_query_gen();
         let expected_fence = self.fence.clone();
@@ -275,7 +290,7 @@ impl DialogueMemoryController {
         self.verified_matter = verified;
         self.verify_task = None;
         self.verify_pending = false;
-        self.resolve_task = None;
+        self.drop_all_pending_selections();
         self.revalidate_task = None;
         self.picker_matter_items.clear();
         self.switch_confirm = None;
@@ -294,112 +309,6 @@ impl DialogueMemoryController {
             }
         }
         cx.notify();
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "candidate click carries explicit item key, revision, scope label, and selection count"
-    )]
-    pub(super) fn select_candidate(
-        &mut self,
-        item_id: String,
-        row_rev: i64,
-        scope_label: String,
-        is_matter_scoped: bool,
-        already_selected: bool,
-        selected_count: usize,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.binding_busy {
-            return;
-        }
-        if already_selected {
-            self.preview_notice = None;
-            cx.emit(DialogueMemoryEvent::RemovePreviewItem(item_id));
-            cx.notify();
-            return;
-        }
-        if selected_count >= MAX_DIALOGUE_PREVIEW_ITEMS {
-            self.preview_notice = Some("memory.preview_limit_reached");
-            cx.notify();
-            return;
-        }
-        let Some(service) = self.service.clone() else {
-            self.preview_notice = Some("memory.service_unavailable");
-            cx.notify();
-            return;
-        };
-        let expected_fence = self.fence.clone();
-        let expected_query_gen = self.query_gen;
-        let scope = self.effective_dialogue_scope();
-        let service_gen = service.current_query_generation();
-        self.resolve_task = Some(cx.spawn(async move |weak, cx| {
-            let res = await_memory_op(
-                cx,
-                service.resolve_dialogue_preview(
-                    scope,
-                    vec![PreviewSelectionRef {
-                        item_id: item_id.clone(),
-                        expected_rev: row_rev,
-                    }],
-                    service_gen,
-                ),
-            )
-            .await;
-            let _ = weak.update(cx, |ctrl, cx| {
-                if ctrl.fence != expected_fence
-                    || ctrl.query_gen != expected_query_gen
-                {
-                    return;
-                }
-                match res {
-                    Ok(ScopedReadOutcome::Fresh { value, .. }) => {
-                        match value.items.into_iter().next() {
-                            Some(PreviewItemStatus::Valid(item))
-                                if item.row_rev == row_rev =>
-                            {
-                                ctrl.preview_notice = None;
-                                cx.emit(DialogueMemoryEvent::AddPreviewItem(
-                                    MemoryPreviewDraft {
-                                        item_id: item.id,
-                                        row_rev: item.row_rev,
-                                        scope_label,
-                                        is_matter_scoped,
-                                        title: item.title,
-                                        body: item.body,
-                                    },
-                                ));
-                            }
-                            Some(
-                                PreviewItemStatus::Valid(_)
-                                | PreviewItemStatus::Updated { .. },
-                            ) => {
-                                ctrl.preview_notice =
-                                    Some("memory.preview_item_updated");
-                                if ctrl.picker_open {
-                                    ctrl.refresh_picker_candidates(0, cx);
-                                }
-                            }
-                            Some(PreviewItemStatus::Unavailable { .. })
-                            | None => {
-                                ctrl.preview_notice =
-                                    Some("memory.preview_item_unavailable");
-                                if ctrl.picker_open {
-                                    ctrl.refresh_picker_candidates(0, cx);
-                                }
-                            }
-                        }
-                    }
-                    Ok(ScopedReadOutcome::Stale { .. }) => {
-                        if ctrl.picker_open {
-                            ctrl.refresh_picker_candidates(0, cx);
-                        }
-                    }
-                    Err(_) => ctrl.preview_notice = Some("memory.load_failed"),
-                }
-                cx.notify();
-            });
-        }));
     }
 
     pub(super) fn verify_bound_matter(&mut self, cx: &Context<'_, Self>) {

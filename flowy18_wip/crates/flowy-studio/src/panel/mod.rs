@@ -618,6 +618,7 @@ impl StudioPanel {
             let _ = c.clear_memory_preview(cx);
         });
         self.dialogue_memory.update(cx, |dm, cx| {
+            dm.clear_pending_selections(cx);
             dm.set_preview_notice(None, cx);
         });
         cx.notify();

@@ -10,6 +10,7 @@ mod async_ops;
 mod controller;
 mod matter_selector_view;
 mod memory_picker_view;
+mod selection_queue;
 mod state;
 
 pub use async_ops::{

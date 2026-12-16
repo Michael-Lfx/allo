@@ -36,6 +36,8 @@ pub(super) fn render_memory_picker_popover(
         ctrl.picker_global_items().to_vec();
     let notice_key = ctrl.preview_notice();
     let selected_count = selected_ids.len();
+    let mut effective_selected = ctrl.pending_selection_ids();
+    effective_selected.extend(selected_ids.iter().cloned());
 
     let count_str = selected_count.to_string();
     let max_str = MAX_DIALOGUE_PREVIEW_ITEMS.to_string();
@@ -269,7 +271,7 @@ pub(super) fn render_memory_picker_popover(
                     heading,
                     &matter_items,
                     true,
-                    selected_ids,
+                    &effective_selected,
                     selected_count,
                     i18n,
                     theme,
@@ -291,7 +293,7 @@ pub(super) fn render_memory_picker_popover(
                     i18n.t("memory.group_global"),
                     &global_items,
                     false,
-                    selected_ids,
+                    &effective_selected,
                     selected_count,
                     i18n,
                     theme,

@@ -39,11 +39,26 @@ pub(super) struct MatterSwitchConfirm {
     pub(super) selected_count: usize,
 }
 
+/// Queued or in-flight local memory preview selection awaiting full-body
+/// verification from `MemoryService`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PendingSelection {
+    pub(super) seq: u64,
+    pub(super) item_id: String,
+    pub(super) row_rev: i64,
+    pub(super) scope_label: String,
+    pub(super) is_matter_scoped: bool,
+    pub(super) retry: u8,
+}
+
 /// Outward side effects emitted by [`super::DialogueMemoryController`] to
 /// `StudioPanel`.
 #[derive(Clone, Debug)]
 pub enum DialogueMemoryEvent {
-    AddPreviewItem(MemoryPreviewDraft),
+    AddPreviewItem {
+        seq: u64,
+        draft: MemoryPreviewDraft,
+    },
     RemovePreviewItem(String),
     ClearPreview,
     ApplyRevalidation {

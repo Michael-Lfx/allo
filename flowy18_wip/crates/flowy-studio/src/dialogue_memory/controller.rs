@@ -2,7 +2,7 @@
 //! session matter-binding queries, searchable `DialogueScope` candidate loading,
 //! full-body preview resolution, and revision revalidation for `StudioPanel`.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use flowy_agent::AgentHandle;
 use flowy_agent::memory::{
@@ -22,6 +22,7 @@ use super::matter_selector_view;
 use super::memory_picker_view;
 use super::state::{
     ContextFence, DialogueMemoryEvent, LoadPhase, MatterSwitchConfirm,
+    PendingSelection,
 };
 
 pub struct DialogueMemoryController {
@@ -53,6 +54,10 @@ pub struct DialogueMemoryController {
     pub(super) bind_task: Option<Task<()>>,
     pub(super) picker_task: Option<Task<()>>,
     pub(super) resolve_task: Option<Task<()>>,
+    pub(super) in_flight_selection: Option<PendingSelection>,
+    pub(super) pending_selections: VecDeque<PendingSelection>,
+    pub(super) recent_resolved_tokens: VecDeque<(u64, MemoryPreviewToken)>,
+    pub(super) last_selection_seq: u64,
     pub(super) revalidate_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -128,6 +133,10 @@ impl DialogueMemoryController {
             bind_task: None,
             picker_task: None,
             resolve_task: None,
+            in_flight_selection: None,
+            pending_selections: VecDeque::new(),
+            recent_resolved_tokens: VecDeque::new(),
+            last_selection_seq: 0,
             revalidate_task: None,
             _subscriptions: vec![search_sub],
         }
@@ -162,6 +171,7 @@ impl DialogueMemoryController {
                 self.verify_task = None;
                 self.verify_pending = false;
                 self.verified_matter = None;
+                self.drop_all_pending_selections();
             }
             cx.notify();
         }
@@ -295,7 +305,6 @@ impl DialogueMemoryController {
             self.verify_pending = false;
             self.bind_task = None;
             self.picker_task = None;
-            self.resolve_task = None;
             self.revalidate_task = None;
             self.picker_phase = LoadPhase::Idle;
             self.picker_matter_items.clear();
@@ -330,7 +339,10 @@ impl DialogueMemoryController {
                 || (session_changed && !promoted_from_draft)
                 || matter_changed;
             if should_clear {
+                self.drop_all_pending_selections();
                 self.preview_notice = None;
+            } else if promoted_from_draft {
+                self.restart_pending_selections_for_new_fence(cx);
             }
             cx.notify();
         } else if let Some(service) = &self.service {
@@ -365,7 +377,7 @@ impl DialogueMemoryController {
         self.verify_pending = false;
         self.bind_task = None;
         self.picker_task = None;
-        self.resolve_task = None;
+        self.drop_all_pending_selections();
         self.revalidate_task = None;
         self.matters_phase = LoadPhase::Idle;
         self.picker_phase = LoadPhase::Idle;
