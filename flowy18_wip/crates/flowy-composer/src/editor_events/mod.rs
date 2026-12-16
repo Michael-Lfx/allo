@@ -534,4 +534,26 @@ impl ComposerView {
             self.state.active_session_id.as_deref(),
         );
     }
+
+    /// Appends a pre-verified staged attachment directly into the live
+    /// attachment tray without requiring a `Window` or recording a draft edit.
+    /// Returns `true` when the tray changed; callers must flush via
+    /// [`Self::stash_current_draft`].
+    pub fn stage_attachment_for_tray(
+        &mut self,
+        attachment: flowy_agent::AttachmentReference,
+    ) -> bool {
+        let added = self.host.attachment_tray_mut().add_verified(attachment);
+        if added {
+            self.history_recall_index = None;
+        }
+        added
+    }
+
+    /// Removes a persisted non-active draft by key and flushes immediately
+    /// without altering the active draft key, attachment tray, token catalog,
+    /// editor text, or any in-flight submit transaction.
+    pub fn remove_inactive_draft(&mut self, draft_key: &str) -> bool {
+        self.host.remove_inactive_draft(draft_key)
+    }
 }

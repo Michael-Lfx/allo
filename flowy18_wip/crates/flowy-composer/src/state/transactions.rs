@@ -66,6 +66,25 @@ impl ComposerHost {
         }
     }
 
+    /// Removes a persisted non-active draft by key and flushes immediately
+    /// without altering `active_draft_key`, the live attachment tray, inline
+    /// token catalog, editor input, or any in-flight submit transaction.
+    ///
+    /// Marks `draft_dirty = true` before calling [`Self::flush_drafts`] so a
+    /// failed save leaves the deletion pending for the next flush. Returns
+    /// `true` when an existing entry was removed from the store.
+    pub fn remove_inactive_draft(&mut self, draft_key: &str) -> bool {
+        if draft_key.is_empty() || draft_key == self.active_draft_key {
+            return false;
+        }
+        if self.draft_store.take(draft_key).is_none() {
+            return false;
+        }
+        self.draft_dirty = true;
+        self.flush_drafts();
+        true
+    }
+
     /// Returns the persisted Chat draft for `session_id` (if non-empty) and
     /// restores its token metadata and attachments into the host.
     #[must_use]
@@ -253,5 +272,154 @@ impl ComposerHost {
         self.last_sent_at.is_some_and(|sent| {
             sent.elapsed() < flowy_ui::motion::STOP_AFTER_SEND_GUARD
         })
+    }
+}
+
+#[cfg(test)]
+mod remove_draft_tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use crate::context_chips::ContextChipKind;
+    use crate::input::inline_tokens::ComposerTokenMetadata;
+    use crate::persistence::draft_store::ComposerDraftStore;
+    use crate::state::ComposerSurfaceMode;
+    use flowy_agent::AttachmentReference;
+
+    fn unique_dir(label: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir()
+            .join(format!("flowy-composer-{label}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn seed_attachment(
+        dir: &std::path::Path,
+        name: &str,
+    ) -> AttachmentReference {
+        let path = dir.join(name);
+        std::fs::write(&path, "payload").expect("write attachment");
+        AttachmentReference {
+            path,
+            mime: "text/plain".to_owned(),
+            display_name: name.to_owned(),
+            byte_len: 7,
+            staged: false,
+        }
+    }
+
+    #[test]
+    fn remove_inactive_draft_flushes_clean_store_without_touching_active_state()
+    {
+        let root = unique_dir("rm-clean");
+        let w1 = "__work__:5:r-rev:w-1";
+        let w2 = "__work__:5:r-rev:w-2";
+        let att = seed_attachment(&root, "keep.txt");
+
+        let mut host = ComposerHost::new(Some(&root));
+        host.sync_surface_mode(ComposerSurfaceMode::ActiveChat, Some(w1));
+        host.record_draft_edit(&InputContent::new("A"), None);
+        host.sync_surface_mode(ComposerSurfaceMode::ActiveChat, Some(w2));
+        assert!(host.attachment_tray_mut().add_verified(att));
+        host.register_token_entries(vec![(
+            "tok:1".to_owned(),
+            ComposerTokenMetadata {
+                kind: ContextChipKind::WorkspaceFile,
+                display_label: "spec.md".to_owned(),
+                canonical_text: "@spec.md".to_owned(),
+                skill: None,
+                reference: None,
+                attachment: None,
+            },
+        )]);
+        host.record_draft_edit(&InputContent::new("B"), None);
+        host.flush_drafts();
+        assert!(!host.draft_dirty, "store must start clean before removal");
+
+        host.begin_submit_transaction(InputContent::new("B"), None);
+        assert!(host.has_pending_transaction());
+
+        // Removing inactive w1 marks dirty, flushes to disk, and leaves w2 intact.
+        assert!(host.remove_inactive_draft(w1));
+        assert!(!host.draft_dirty);
+        assert_eq!(host.active_draft_key, w2);
+        assert_eq!(host.attachment_tray().items().len(), 1);
+        assert!(host.token_catalog().get("tok:1").is_some());
+        assert!(host.has_pending_transaction());
+
+        let (reloaded, _) = ComposerDraftStore::load(&root);
+        assert!(reloaded.chat_draft_for(w1).is_none());
+        let w2_snap = reloaded.chat_draft_for(w2).expect("w2 must persist");
+        assert_eq!(w2_snap.text, "B");
+        assert_eq!(w2_snap.attachments.len(), 1);
+
+        // Duplicate removal, active key removal, and empty key removal are no-ops.
+        assert!(!host.remove_inactive_draft(w1));
+        assert!(!host.draft_dirty);
+        assert!(!host.remove_inactive_draft(w2));
+        assert!(!host.draft_dirty);
+        assert!(!host.remove_inactive_draft(""));
+        assert!(!host.draft_dirty);
+        assert!(host.draft_store.chat_draft_for(w2).is_some());
+
+        // Later edit of the removed key saves cleanly again.
+        host.sync_surface_mode(ComposerSurfaceMode::ActiveChat, Some(w1));
+        host.record_draft_edit(&InputContent::new("A2"), None);
+        host.flush_drafts();
+        let (reloaded2, _) = ComposerDraftStore::load(&root);
+        assert_eq!(
+            reloaded2.chat_draft_for(w1).map(|s| s.text.as_str()),
+            Some("A2")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remove_inactive_draft_preserves_dirty_on_save_failure_until_next_flush()
+    {
+        let root = unique_dir("rm-fail-save");
+        let w1 = "__work__:5:r-rev:w-1";
+        let w2 = "__work__:5:r-rev:w-2";
+
+        let mut host = ComposerHost::new(Some(&root));
+        host.sync_surface_mode(ComposerSurfaceMode::ActiveChat, Some(w1));
+        host.record_draft_edit(&InputContent::new("A"), None);
+        host.sync_surface_mode(ComposerSurfaceMode::ActiveChat, Some(w2));
+        host.record_draft_edit(&InputContent::new("B"), None);
+        host.flush_drafts();
+        assert!(!host.draft_dirty);
+
+        // Block atomic_write by replacing composer_drafts.json with a directory.
+        let drafts_file = root.join("composer_drafts.json");
+        std::fs::remove_file(&drafts_file).expect("remove drafts file");
+        std::fs::create_dir(&drafts_file).expect("create blocking dir");
+        std::fs::write(drafts_file.join("lock"), "x").expect("seed child");
+
+        assert!(host.remove_inactive_draft(w1));
+        assert!(
+            host.draft_dirty,
+            "failed flush must keep draft_dirty = true for retry"
+        );
+        assert!(host.draft_store.chat_draft_for(w1).is_none());
+        assert!(!host.remove_inactive_draft(w1));
+        assert!(host.draft_dirty);
+
+        std::fs::remove_dir_all(&drafts_file).expect("remove blocking dir");
+        host.flush_drafts();
+        assert!(!host.draft_dirty);
+
+        let (reloaded, _) = ComposerDraftStore::load(&root);
+        assert!(reloaded.chat_draft_for(w1).is_none());
+        assert_eq!(
+            reloaded.chat_draft_for(w2).map(|s| s.text.as_str()),
+            Some("B")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
