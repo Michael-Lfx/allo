@@ -1421,6 +1421,12 @@ fn is_tool_result_message(message: &Message) -> bool {
             .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
 }
 
+fn is_synthetic_turn_boundary_id(id: &str) -> bool {
+    id.strip_prefix("turn:").is_some_and(|rest| {
+        !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
 /// Drops the entire user turn identified by `folded_through_user_message_id`
 /// (including its assistant replies and `ToolCall`/`ToolResult` pairs) from
 /// the outbound history slice without mutating `SessionRecord::messages`.
@@ -1428,24 +1434,26 @@ fn is_tool_result_message(message: &Message) -> bool {
 /// Always starts the returned slice at a subsequent non-tool-result
 /// `Role::User` (`MessageSource::User`) turn, or returns an empty `Vec` if no
 /// newer user turn exists yet, so an orphaned `ToolResult` can never leak into
-/// the model context. Returns `messages.to_vec()` unchanged when the boundary
-/// is absent or unknown.
+/// the model context. Returns `messages.to_vec()` ONLY when the boundary is
+/// `None`; any `Some(...)` boundary that is blank, synthetic (`turn:N`), or
+/// missing from `messages` fails closed by returning `Vec::new()`.
 fn slice_history_after_fold_boundary(
     messages: &[Message],
     folded_through_user_message_id: Option<&str>,
 ) -> Vec<Message> {
-    let Some(boundary_id) = folded_through_user_message_id
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-    else {
+    let Some(raw_boundary) = folded_through_user_message_id else {
         return messages.to_vec();
     };
+    let boundary_id = raw_boundary.trim();
+    if boundary_id.is_empty() || is_synthetic_turn_boundary_id(boundary_id) {
+        return Vec::new();
+    }
     let Some(boundary_idx) = messages.iter().position(|msg| {
         msg.id == boundary_id
             && msg.role == Role::User
             && !is_tool_result_message(msg)
     }) else {
-        return messages.to_vec();
+        return Vec::new();
     };
     let Some(next_rel) = messages[boundary_idx + 1..].iter().position(|msg| {
         msg.role == Role::User
@@ -1553,10 +1561,30 @@ mod fold_slice_tests {
         let empty = slice_history_after_fold_boundary(&messages, Some("u2"));
         assert!(empty.is_empty());
 
-        // Unknown boundary fails safe without dropping history.
-        assert_eq!(
-            slice_history_after_fold_boundary(&messages, Some("missing")).len(),
-            6
+        // Unknown, blank, synthetic, or cropped boundaries fail closed (empty).
+        assert!(
+            slice_history_after_fold_boundary(&messages, Some("missing"))
+                .is_empty()
+        );
+        assert!(
+            slice_history_after_fold_boundary(&messages, Some("")).is_empty()
+        );
+        assert!(
+            slice_history_after_fold_boundary(&messages, Some("   "))
+                .is_empty()
+        );
+        assert!(
+            slice_history_after_fold_boundary(&messages, Some("turn:0"))
+                .is_empty()
+        );
+        // History cropped so u1 is gone leaving only [u2, a3]: still fails closed.
+        let cropped = messages[4..].to_vec();
+        assert!(
+            slice_history_after_fold_boundary(&cropped, Some("u1")).is_empty()
+        );
+        // Boundary pointing at a ToolResult message (Role::User) is rejected.
+        assert!(
+            slice_history_after_fold_boundary(&messages, Some("t1")).is_empty()
         );
     }
 }

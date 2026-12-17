@@ -143,8 +143,6 @@ pub(in crate::handle) struct RouterFoldDoc {
 
 impl RouterFoldDoc {
     fn normalize(&mut self) {
-        self.boundaries
-            .retain(|item| !item.end_turn_id.trim().is_empty());
         self.boundaries.sort_by(|a, b| {
             a.end_turn_index
                 .cmp(&b.end_turn_index)
@@ -423,6 +421,28 @@ pub(in crate::handle) fn load_space_doc(
             ),
         ));
     }
+    for (router_id, entry) in &doc.folds {
+        if entry
+            .boundaries
+            .iter()
+            .any(|item| item.end_turn_id.trim().is_empty())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("fold boundary missing end_turn_id for {router_id}"),
+            ));
+        }
+        if entry
+            .pending
+            .as_ref()
+            .is_some_and(|item| item.target_turn_id.trim().is_empty())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("pending fold missing target_turn_id for {router_id}"),
+            ));
+        }
+    }
     doc.normalize_in_memory();
     Ok(doc)
 }
@@ -561,27 +581,32 @@ pub(in crate::handle) fn fold_boundary_for_turn<'a>(
         .map(|b| b.end_turn_id.as_str())
 }
 
+/// Returns the latest durable fold boundary's `end_turn_id` for `router_id`.
+///
+/// Fails closed on any storage, symlink/reparse, corruption, blank
+/// `end_turn_id`, or unsupported `min_reader_version` error so callers never
+/// silently send full history past a broken fold boundary.
 pub(in crate::handle) fn latest_folded_turn_id(
     root: &Path,
     router_id: &str,
-) -> Option<String> {
-    let doc = load_space_doc(root).ok()?;
-    doc.folds
-        .get(router_id)?
-        .boundaries
-        .last()
-        .map(|b| b.end_turn_id.clone())
+) -> io::Result<Option<String>> {
+    let doc = load_space_doc(root)?;
+    Ok(doc
+        .folds
+        .get(router_id)
+        .and_then(|entry| entry.boundaries.last())
+        .map(|b| b.end_turn_id.clone()))
 }
 
 pub(in crate::handle) fn folded_section_count(
     root: &Path,
     router_id: &str,
-) -> usize {
-    load_space_doc(root).ok().map_or(0, |doc| {
-        doc.folds
-            .get(router_id)
-            .map_or(0, |entry| entry.boundaries.len())
-    })
+) -> io::Result<usize> {
+    let doc = load_space_doc(root)?;
+    Ok(doc
+        .folds
+        .get(router_id)
+        .map_or(0, |entry| entry.boundaries.len()))
 }
 
 pub(in crate::handle) fn session_exists_on_disk(

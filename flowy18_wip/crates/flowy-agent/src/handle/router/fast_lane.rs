@@ -280,19 +280,29 @@ pub(in crate::handle) fn build_router_dynamic_context_tail(
         }
         append_router_turn_submission_guidance(&mut out, turn_ctx);
     }
-    let folded_sections = super::space_state::folded_section_count(
+    match super::space_state::folded_section_count(
         &harness.state.root,
         router_id,
-    );
-    if folded_sections > 0 {
-        use std::fmt::Write as _;
-        if !out.is_empty() {
-            out.push_str("\n\n");
+    ) {
+        Ok(0) => {}
+        Ok(folded_sections) => {
+            use std::fmt::Write as _;
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            let _ = write!(
+                out,
+                "[FoldedHistoryBoundary: {folded_sections} section(s) folded; raw text omitted]"
+            );
         }
-        let _ = write!(
-            out,
-            "[FoldedHistoryBoundary: {folded_sections} section(s) folded; raw text omitted]"
-        );
+        Err(_) => {
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str(
+                "[FoldedHistoryBoundary: unavailable; raw text omitted]",
+            );
+        }
     }
     let trimmed = out.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
