@@ -476,6 +476,8 @@ impl FlowyApp {
                 app.on_studio_event(event, cx);
             }),
         ];
+        let setup = runtime::setup::Setup::new(store.root())
+            .map(|state| cx.new(|_| state));
         let mut app = Self {
             active_dialog: state::ActiveDialog::None,
             ui,
@@ -500,6 +502,7 @@ impl FlowyApp {
             ),
             skills: skills_entity,
             ota,
+            setup,
             settings: settings_entity,
             tasks_drawer_open: false,
             tasks_drawer_show_all: false,
@@ -552,6 +555,11 @@ impl FlowyApp {
         app.refresh_credits(cx);
         app.trigger_daily_checkin(false, cx);
         app.start_credits_poll(cx);
+        if let Some(setup) = &app.setup {
+            app.subscriptions
+                .push(cx.observe(setup, |_, _, cx| cx.notify()));
+            setup.update(cx, |state, cx| state.start_environment(None, cx));
+        }
         app.start_automation(cx);
         app.load_account_notifications(cx);
         app.load_library(cx);

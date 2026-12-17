@@ -1,0 +1,32 @@
+[package]
+name = "flowy-runtime"
+description = "Managed desktop scripting and document runtimes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+flowy-core.workspace = true
+flowy-net.workspace = true
+fs2.workspace = true
+ring.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+zip.workspace = true
+flate2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+getrandom.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

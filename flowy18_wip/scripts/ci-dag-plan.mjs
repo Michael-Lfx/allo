@@ -6,7 +6,7 @@
  * `cargo metadata --no-deps` (normal + build + dev dependency edges) plus
  * verified non-Cargo cross-crate file couplings. Any unknown event, empty diff,
  * git failure, manifest/lockfile/workflow/config/self edit, or unmapped path
- * fails closed to `full_matrix=true` (all 31 workspace crates).
+ * fails closed to `full_matrix=true` (all 32 workspace crates).
  *
  * Usage:
  *   bun flowy18_wip/scripts/ci-dag-plan.mjs              # plan & write $GITHUB_OUTPUT
@@ -30,6 +30,7 @@ export const JOB_PARTITIONS = Object.freeze({
     "flowy-auth",
     "flowy-obs",
     "flowy-ota",
+    "flowy-runtime",
     "flowy-skills",
     "flowy-creation",
     "flowy-creation-tools",
@@ -65,6 +66,7 @@ export const JOB_PARTITIONS = Object.freeze({
     "flowy-auth",
     "flowy-obs",
     "flowy-ota",
+    "flowy-runtime",
     "flowy-skills",
     "flowy-creation",
     "flowy-creation-tools",
@@ -85,6 +87,7 @@ export const JOB_PARTITIONS = Object.freeze({
     "flowy-auth",
     "flowy-obs",
     "flowy-ota",
+    "flowy-runtime",
     "flowy-skills",
     "flowy-creation",
     "flowy-creation-tools",
@@ -440,7 +443,7 @@ export function decide({ eventName, event, headSha, run, dag }) {
   if (eventName !== "pull_request") {
     return buildPlanOutputs(dag.crateSet, {
       fullMatrix: true,
-      reason: `event \`${eventName || "unknown"}\` always runs full 31-crate matrix`,
+      reason: `event \`${eventName || "unknown"}\` always runs full 32-crate matrix`,
     });
   }
   const paths = changedPathsForPullRequest({ event, headSha, run });
@@ -490,9 +493,9 @@ export function selfTest(manifestPath) {
     throw new Error("git failed");
   };
 
-  // 1. Live workspace sanity: 31 crates & partitions aligned
-  check(() => assert.equal(dag.crates.length, 31, "expected 31 workspace crates"));
-  check(() => assert.equal(dag.manifestPaths.size, 31, "expected 31 member manifest paths"));
+  // 1. Live workspace sanity: 32 crates & partitions aligned
+  check(() => assert.equal(dag.crates.length, 32, "expected 32 workspace crates"));
+  check(() => assert.equal(dag.manifestPaths.size, 32, "expected 32 member manifest paths"));
   check(() => assert.ok(dag.workspaceRoot && dag.manifestPaths.get("flowy-core")?.endsWith("Cargo.toml")));
   check(() => assert.equal(partitionsMatchWorkspace(dag.crateSet), true, "JOB_PARTITIONS must match workspace"));
 
@@ -501,7 +504,7 @@ export function selfTest(manifestPath) {
     check(() => {
       const r = decide({ eventName, event: {}, headSha: HEAD, run: fakeGit(["flowy18_wip/DESIGN.md"]), dag });
       assert.equal(r.fullMatrix, true, `${eventName} must force full_matrix`);
-      assert.equal(r.affectedCrates.length, 31);
+      assert.equal(r.affectedCrates.length, 32);
       assert.equal(r.outputs.run_sandbox, "true");
     });
   }
@@ -532,7 +535,7 @@ export function selfTest(manifestPath) {
     check(() => {
       const r = planFromPaths([badPath], dag);
       assert.equal(r.fullMatrix, true, `${badPath} must fail closed`);
-      assert.equal(r.affectedCrates.length, 31);
+      assert.equal(r.affectedCrates.length, 32);
     });
   }
 

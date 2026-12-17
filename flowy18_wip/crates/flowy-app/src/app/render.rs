@@ -291,6 +291,23 @@ impl Render for FlowyApp {
             self.custom_caption_bar = custom_caption_bar;
             self.sync_studio_shell_nav(cx);
         }
+        if let Some(setup) = &self.setup
+            && setup.read(cx).blocking()
+        {
+            let mut root = div()
+                .id("flowy")
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(self.theme.canvas())
+                .font(flowy_ui::ui_font_for_locale(self.i18n.locale().code()));
+            if self.custom_caption_bar {
+                root = root.child(self.window_caption_bar(cx));
+            }
+            return root.child(runtime::setup::view(
+                setup, self.theme, &self.i18n, true, cx,
+            ));
+        }
         self.apply_pending_input_text(window, cx);
         let board_modal_scope = (self.screen == Screen::Main
             && matches!(self.section, Section::Board | Section::Studio))
@@ -948,6 +965,11 @@ impl FlowyApp {
                 ui: &self.ui,
                 theme: self.theme,
                 about_body,
+                environment: self.setup.as_ref().map(|setup| {
+                    runtime::setup::view(
+                        setup, self.theme, &self.i18n, false, cx,
+                    )
+                }),
             },
             cx,
         )

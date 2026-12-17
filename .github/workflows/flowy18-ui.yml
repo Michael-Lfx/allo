@@ -129,7 +129,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${FULL_MATRIX}" != "false" ]]; then
-            non_auto=(flowy-core flowy-agent-store flowy-memory flowy-net flowy-auth flowy-obs flowy-ota flowy-skills flowy-creation flowy-creation-tools flowy-media-gateway flowy-production flowy-media-jobs flowy-media-compose flowy-mcp flowy-local-engine flowy-agent-core flowy-agent flowy-studio-ports)
+            non_auto=(flowy-core flowy-agent-store flowy-memory flowy-net flowy-auth flowy-obs flowy-ota flowy-runtime flowy-skills flowy-creation flowy-creation-tools flowy-media-gateway flowy-production flowy-media-jobs flowy-media-compose flowy-mcp flowy-local-engine flowy-agent-core flowy-agent flowy-studio-ports)
             has_auto="true"
             lib_clippy=(flowy-agent flowy-studio-ports)
           else
@@ -402,13 +402,13 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Core, storage, OTA, auth, skills, MCP, studio-ports, and agent-core tests (full matrix)
         if: ${{ needs.dag-plan.outputs.full_matrix != 'false' }}
-        run: cargo test -p flowy-core -p flowy-agent-store -p flowy-memory -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-creation -p flowy-creation-tools -p flowy-media-gateway -p flowy-production -p flowy-media-jobs -p flowy-media-compose -p flowy-studio-ports -p flowy-agent-core -p flowy-mcp -p flowy-local-engine --locked
+        run: cargo test -p flowy-core -p flowy-agent-store -p flowy-memory -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-runtime -p flowy-skills -p flowy-creation -p flowy-creation-tools -p flowy-media-gateway -p flowy-production -p flowy-media-jobs -p flowy-media-compose -p flowy-studio-ports -p flowy-agent-core -p flowy-mcp -p flowy-local-engine --locked
       - name: Agent orchestration tests (targeted serialization via .config/nextest.toml, full matrix)
         if: ${{ needs.dag-plan.outputs.full_matrix != 'false' }}
         run: cargo nextest run -p flowy-agent --locked
       - name: Core, MCP, studio-ports, and agent clippy (full matrix)
         if: ${{ needs.dag-plan.outputs.full_matrix != 'false' }}
-        run: cargo clippy -p flowy-core -p flowy-agent-store -p flowy-memory -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-creation -p flowy-creation-tools -p flowy-media-gateway -p flowy-production -p flowy-media-jobs -p flowy-media-compose -p flowy-studio-ports -p flowy-agent-core -p flowy-mcp -p flowy-local-engine -p flowy-agent --all-targets --locked -- -D warnings
+        run: cargo clippy -p flowy-core -p flowy-agent-store -p flowy-memory -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-runtime -p flowy-skills -p flowy-creation -p flowy-creation-tools -p flowy-media-gateway -p flowy-production -p flowy-media-jobs -p flowy-media-compose -p flowy-studio-ports -p flowy-agent-core -p flowy-mcp -p flowy-local-engine -p flowy-agent --all-targets --locked -- -D warnings
       - name: PR DAG-scoped Windows core/platform tests and all-targets clippy
         if: ${{ needs.dag-plan.outputs.full_matrix == 'false' }}
         env:

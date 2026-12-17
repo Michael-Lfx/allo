@@ -28,6 +28,7 @@ members = [
     "crates/flowy-i18n",
     "crates/flowy-net",
     "crates/flowy-ota",
+    "crates/flowy-runtime",
     "crates/flowy-obs",
     "crates/flowy-skills",
     "crates/flowy-mcp",
@@ -61,6 +62,7 @@ default-members = [
     "crates/flowy-i18n",
     "crates/flowy-net",
     "crates/flowy-ota",
+    "crates/flowy-runtime",
     "crates/flowy-obs",
     "crates/flowy-skills",
     "crates/flowy-mcp",
@@ -78,6 +80,9 @@ license = "MIT"
 repository = "https://github.com/flowy-app/flowy"
 
 [workspace.dependencies]
+flowy-runtime = { path = "crates/flowy-runtime" }
+fs2 = "0.4"
+ring = "0.17"
 hayro = "0.9"
 oxml-opc = "0.15"
 roxmltree = "0.21"

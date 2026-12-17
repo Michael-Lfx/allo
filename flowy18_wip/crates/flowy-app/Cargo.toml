@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+flowy-runtime.workspace = true
 chrono = { workspace = true }
 directories = { workspace = true }
 flowy-agent = { workspace = true }

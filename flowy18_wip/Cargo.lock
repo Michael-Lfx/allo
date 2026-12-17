@@ -2691,6 +2691,7 @@ dependencies = [
  "flowy-obs",
  "flowy-ota",
  "flowy-production",
+ "flowy-runtime",
  "flowy-shell",
  "flowy-skills",
  "flowy-studio",
@@ -3036,6 +3037,28 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "uuid",
+]
+
+[[package]]
+name = "flowy-runtime"
+version = "1.8.0"
+dependencies = [
+ "flate2",
+ "flowy-core",
+ "flowy-net",
+ "fs2",
+ "getrandom 0.3.4",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "zip 2.6.1",
 ]
 
 [[package]]
