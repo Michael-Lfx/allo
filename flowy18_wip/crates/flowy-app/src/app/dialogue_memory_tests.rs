@@ -913,3 +913,426 @@ fn nav05_studio_to_board_dismisses_idle_chat_source_editor(
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+fn seed_s6_router_and_works(
+    root: &std::path::Path,
+    file_a: &std::path::Path,
+    file_b: &std::path::Path,
+) {
+    let sessions = root.join("sessions");
+    std::fs::create_dir_all(&sessions).expect("create sessions dir");
+    let _ = std::fs::create_dir_all(file_a.parent().expect("file_a parent"));
+    let _ = std::fs::create_dir_all(file_b.parent().expect("file_b parent"));
+    std::fs::write(file_a, "# Quote Work 1").expect("write quote 1");
+    std::fs::write(file_b, "# Quote Work 2").expect("write quote 2");
+    std::fs::write(
+        sessions.join("history.json"),
+        serde_json::json!({
+            "active": "r-s6",
+            "sessions": [
+                {
+                    "id": "r-s6",
+                    "title": "S6 主对话",
+                    "titled": true,
+                    "updated_at": 200,
+                    "role": "router",
+                    "status": {"kind": "idle"},
+                    "messages": [
+                        {
+                            "id": "s6-u1",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "青禾一期先核对报价"}],
+                            "source": {"kind": "user"}
+                        },
+                        {
+                            "id": "s6-a1",
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": "已拆分两个核对工单。"}],
+                            "source": {"kind": "model", "provider": "mock", "model": "mock"}
+                        }
+                    ]
+                },
+                {
+                    "id": "w-s6-1",
+                    "title": "报价核算 A",
+                    "titled": true,
+                    "updated_at": 210,
+                    "role": "worker",
+                    "root_session_id": "r-s6",
+                    "access_mode": "read_write",
+                    "status": {"kind": "completed"},
+                    "messages": [
+                        {
+                            "id": "ws1-u1",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "核对报价 A"}],
+                            "source": {"kind": "user"}
+                        }
+                    ]
+                },
+                {
+                    "id": "w-s6-2",
+                    "title": "报价核算 B",
+                    "titled": true,
+                    "updated_at": 220,
+                    "role": "worker",
+                    "root_session_id": "r-s6",
+                    "access_mode": "read_write",
+                    "status": {"kind": "completed"},
+                    "messages": [
+                        {
+                            "id": "ws2-u1",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "核对报价 B"}],
+                            "source": {"kind": "user"}
+                        }
+                    ]
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write history.json");
+}
+
+#[gpui::test]
+fn s6_memory_roundtrip_via_top_bar_closes_tasks_drawer_and_preserves_fold_scroll_and_draft(
+    cx: &TestAppContext,
+) {
+    let root = test_root("s6-mem-roundtrip-top-bar");
+    let file_a = root.join("ws-a").join("quote.xlsx");
+    let file_b = root.join("ws-b").join("quote.xlsx");
+    seed_s6_router_and_works(&root, &file_a, &file_b);
+    let att_path = root.join("s6-attach.txt");
+    std::fs::write(&att_path, "s6-body").unwrap();
+
+    let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+    let memory = app
+        .read_with(&vcx, |a, cx| {
+            a.personalization.read(cx).memory_service(cx).0
+        })
+        .expect("MemoryService");
+
+    app.update(&mut vcx, |app, cx| {
+        app.screen = Screen::Main;
+        app.section = Section::Studio;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
+        let agent = app.studio.read(cx).agent.clone();
+        while agent.is_initializing() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.studio.update(cx, |panel, cx| {
+            panel.open_session("r-s6", cx);
+            let outcome = panel
+                .fold_current_section(cx)
+                .expect("fold section succeeds");
+            assert!(matches!(
+                outcome,
+                flowy_agent::FoldSectionOutcome::Folded { .. }
+            ));
+            panel.fill_prompt("S6 折叠后草稿必须保留", cx);
+            panel.attach_staged_file(
+                AttachmentReference {
+                    path: att_path.clone(),
+                    display_name: "s6-attach.txt".into(),
+                    mime: "text/plain".into(),
+                    byte_len: 7,
+                    staged: false,
+                },
+                cx,
+            );
+        });
+        app.toggle_tasks_drawer(cx);
+        assert!(app.tasks_drawer_open);
+    });
+    settle_frames(&mut vcx);
+
+    // 1. Entering Memory via A2 top-bar tab closes the floating task drawer cleanly.
+    app.update(&mut vcx, |app, cx| {
+        app.select_navigation("memory", Section::More, cx);
+    });
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |a, cx| {
+        assert_eq!(a.section, Section::More);
+        assert!(!a.tasks_drawer_open);
+        assert!(a.personalization.read(cx).is_memory_management_open());
+        assert_eq!(
+            a.memory_return_context
+                .as_ref()
+                .and_then(|c| c.root_session_id.as_deref()),
+            Some("r-s6")
+        );
+    });
+
+    // 2. Re-open task drawer while on Memory, then navigate_back (#755 D1):
+    //    closes task drawer, deduplicates nav_back, increments query gen once,
+    //    and preserves fold boundary, draft text, and attachment with 0 auto-submit.
+    app.update(&mut vcx, |app, cx| {
+        app.toggle_tasks_drawer(cx);
+        assert!(app.tasks_drawer_open);
+    });
+    let gen_before = memory.current_query_generation();
+    app.update(&mut vcx, super::FlowyApp::navigate_back);
+    assert_eq!(
+        memory.current_query_generation(),
+        gen_before + 1,
+        "navigate_back must refresh personalization section exactly once"
+    );
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |a, cx| {
+        assert_eq!(a.section, Section::Studio);
+        assert!(!a.tasks_drawer_open);
+        assert!(a.memory_return_context.is_none());
+        let panel = a.studio.read(cx);
+        assert_eq!(panel.agent.active_session_id().as_deref(), Some("r-s6"));
+        assert_eq!(panel.agent.fold_state("r-s6").boundaries.len(), 1);
+        let compiled = panel.compiled_draft_submission(cx);
+        assert_eq!(compiled.text, "S6 折叠后草稿必须保留");
+        assert_eq!(compiled.attachments.len(), 1);
+        assert_eq!(compiled.attachments[0].display_name, "s6-attach.txt");
+        assert!(!panel.agent.session_status("r-s6").is_busy());
+    });
+
+    // 3. Hostile: Memory -> Personalization clears memory_return_context so
+    //    navigate_back never emits a bogus updates.source_missing.
+    app.update(&mut vcx, |app, cx| {
+        app.select_navigation("memory", Section::More, cx);
+        app.select_navigation("personalization", Section::More, cx);
+        assert!(app.memory_return_context.is_none());
+    });
+    settle_frames(&mut vcx);
+    app.update(&mut vcx, super::FlowyApp::navigate_back);
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |a, _| {
+        assert_eq!(a.section, Section::Studio);
+        assert_eq!(a.notice, None);
+    });
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui::test]
+fn s6_drawer_go_library_and_top_bar_switch_dismiss_idle_chat_source_memory_editor_only(
+    cx: &TestAppContext,
+) {
+    let root = test_root("s6-nav05-drawer-topbar");
+    let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+    let verified = app.update(&mut vcx, |app, cx| {
+        app.screen = Screen::Main;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
+        app.apply_section(Section::Studio, cx);
+        let agent = app.studio.read(cx).agent.clone();
+        while agent.is_initializing() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let sid = agent.create_router_session().unwrap();
+        let raw = "S6_NAV05_CHAT_SOURCE_8801";
+        VerifiedDirectUserMessage {
+            session_id: sid,
+            message_id: "submission-00000000000000000000000000008801"
+                .to_owned(),
+            raw_text: raw.to_owned(),
+            sha256: sha256_bytes(raw.as_bytes()),
+            service_epoch: agent.service_epoch(),
+            bound_matter_id: None,
+        }
+    });
+    settle_frames(&mut vcx);
+
+    // (a) Drawer "Go to library" (`push_section(Library)`), (b) Top-bar Library,
+    // and (c) Avatar-menu Board all dismiss an idle chat-source memory editor.
+    for (label, target) in [
+        ("drawer-go-library", Section::Library),
+        ("top-bar-library", Section::Library),
+        ("avatar-open-board", Section::Board),
+    ] {
+        app.update(&mut vcx, |app, cx| {
+            app.apply_section(Section::Studio, cx);
+            let agent = app.studio.read(cx).agent.clone();
+            app.personalization.update(cx, |p, cx| {
+                p.open_memory_editor_from_chat(
+                    agent,
+                    Some(verified.clone()),
+                    cx,
+                );
+            });
+        });
+        settle_frames(&mut vcx);
+        assert_eq!(
+            app.read_with(&vcx, |a, _| a.active_dialog),
+            ActiveDialog::MemoryEditor,
+            "{label}: editor must open"
+        );
+        app.update(&mut vcx, |app, cx| match label {
+            "drawer-go-library" => app.push_section(target, cx),
+            "top-bar-library" => {
+                app.select_navigation("library", Section::Library, cx);
+            }
+            _ => app.select_navigation("board", Section::Board, cx),
+        });
+        settle_frames(&mut vcx);
+        app.read_with(&vcx, |a, _| {
+            assert_eq!(a.section, target, "{label}: navigated to {target:?}");
+            assert_eq!(
+                a.active_dialog,
+                ActiveDialog::None,
+                "{label}: idle chat-source memory editor must dismiss"
+            );
+        });
+    }
+
+    // Leaving Studio must NOT dismiss a non-chat-source memory editor (when
+    // `chat_source` is None, e.g. opened via `open_memory_editor_from_chat(..., None)`).
+    app.update(&mut vcx, |app, cx| {
+        app.apply_section(Section::Studio, cx);
+        let agent = app.studio.read(cx).agent.clone();
+        app.personalization.update(cx, |p, cx| {
+            p.open_memory_editor_from_chat(agent, None, cx);
+        });
+    });
+    settle_frames(&mut vcx);
+    assert_eq!(
+        app.read_with(&vcx, |a, _| a.active_dialog),
+        ActiveDialog::MemoryEditor
+    );
+    app.update(&mut vcx, |app, cx| {
+        app.push_section(Section::Library, cx);
+    });
+    settle_frames(&mut vcx);
+    assert_eq!(
+        app.read_with(&vcx, |a, _| a.active_dialog),
+        ActiveDialog::MemoryEditor,
+        "non-chat-source memory editor must not be silently dismissed on leaving Studio"
+    );
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui::test]
+fn s6_work_switch_and_memory_roundtrip_preserve_cross_work_artifact_isolation_and_missing_primary_router(
+    cx: &TestAppContext,
+) {
+    let root = test_root("s6-work-artifact-and-missing-root");
+    let file_a = root.join("ws-a").join("quote.txt");
+    let file_b = root.join("ws-b").join("quote.txt");
+    seed_s6_router_and_works(&root, &file_a, &file_b);
+    let file_a_str = file_a.to_string_lossy().into_owned();
+
+    let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+    app.update(&mut vcx, |app, cx| {
+        app.screen = Screen::Main;
+        app.section = Section::Studio;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
+        let agent = app.studio.read(cx).agent.clone();
+        while agent.is_initializing() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            agent.ensure_primary_router_session().as_deref(),
+            Ok("r-s6")
+        );
+        app.studio.update(cx, |panel, cx| {
+            panel.open_session("r-s6", cx);
+            assert!(panel.open_work_in_main_stage(
+                "r-s6",
+                "w-s6-1",
+                "报价核算 A".into(),
+                cx,
+            ));
+            panel.fill_prompt("Work 1 专属草稿", cx);
+            panel.open_drawer_work_file_preview(
+                file_a_str.clone(),
+                Some("art-w1".into()),
+                Some("r-s6".into()),
+                Some("w-s6-1".into()),
+                Some("报价核算 A".into()),
+                cx,
+            );
+            assert!(panel.is_drawer_open(cx));
+        });
+    });
+    settle_frames(&mut vcx);
+
+    // Roundtrip to Memory and back, then switch to sibling Work 2:
+    // Work 1's quote.md preview and Work 1's draft must not leak into Work 2.
+    wait_until(&mut vcx, "Work 1 markdown preview painted", |v| {
+        v.debug_bounds("drawer-source-scroll").is_some()
+    });
+    app.update(&mut vcx, |app, cx| {
+        app.select_navigation("memory", Section::More, cx);
+    });
+    settle_frames(&mut vcx);
+    app.update(&mut vcx, super::FlowyApp::navigate_back);
+    settle_frames(&mut vcx);
+    app.update(&mut vcx, |app, cx| {
+        app.studio.update(cx, |panel, cx| {
+            assert!(panel.open_work_in_main_stage(
+                "r-s6",
+                "w-s6-2",
+                "报价核算 B".into(),
+                cx,
+            ));
+        });
+    });
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |a, cx| {
+        let compiled = a.studio.read(cx).compiled_draft_submission(cx);
+        assert!(
+            compiled.text.is_empty(),
+            "Work 1 draft must not leak into Work 2, got {:?}",
+            compiled.text
+        );
+    });
+    assert!(
+        vcx.debug_bounds("drawer-source-scroll").is_none(),
+        "Work 1 quote.txt preview must clear on switching to Work 2"
+    );
+    assert!(
+        vcx.debug_bounds("drawer-work-empty").is_some(),
+        "Work 2 drawer must display its own empty deliverables scope, not Work 1"
+    );
+    app.update(&mut vcx, |app, cx| {
+        app.studio.update(cx, |panel, cx| {
+            assert!(panel.open_work_in_main_stage(
+                "r-s6",
+                "w-s6-1",
+                "报价核算 A".into(),
+                cx,
+            ));
+        });
+    });
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |a, cx| {
+        assert_eq!(
+            a.studio.read(cx).compiled_draft_submission(cx).text,
+            "Work 1 专属草稿",
+            "returning to Work 1 must restore its stashed draft"
+        );
+    });
+
+    // Archive the sole bound primary Router while in Memory, then navigate_back:
+    // must surface updates.source_missing cleanly without guessing a twin.
+    app.update(&mut vcx, |app, cx| {
+        app.select_navigation("memory", Section::More, cx);
+        app.studio
+            .read(cx)
+            .agent
+            .set_session_archived("r-s6", true)
+            .unwrap();
+    });
+    settle_frames(&mut vcx);
+    app.update(&mut vcx, super::FlowyApp::navigate_back);
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |a, cx| {
+        assert_eq!(a.section, Section::Studio);
+        let studio = a.studio.read(cx);
+        assert_eq!(studio.agent.active_session_id(), None);
+        assert_eq!(a.notice, Some("updates.source_missing"));
+        assert_eq!(studio.notice, Some("updates.source_missing"));
+    });
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(&root);
+}
