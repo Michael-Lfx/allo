@@ -20,11 +20,35 @@ fn dock_paints_main_nav_rows_cleanly(cx: &mut TestAppContext) {
     });
     vcx.run_until_parked();
 
-    let nav = vcx
-        .debug_bounds("dock-nav-item")
-        .expect("dock-nav-item must be painted");
-    assert!(nav.size.width > px(0.));
-    assert!(nav.size.height > px(0.));
+    assert!(
+        vcx.debug_bounds("dock-nav-item").is_none(),
+        "A2 shell must not paint legacy dock-nav-item"
+    );
+    for selector in [
+        "a2-shell-top-bar",
+        "a2-tasks-trigger",
+        "a2-search-trigger",
+        "user-avatar-trigger",
+    ] {
+        let bounds = vcx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} must be painted"));
+        assert!(bounds.size.width > px(0.), "{selector} width must be > 0");
+        assert!(bounds.size.height > px(0.), "{selector} height must be > 0");
+    }
+    let tasks_trigger = vcx
+        .debug_bounds("a2-tasks-trigger")
+        .expect("a2-tasks-trigger bounds");
+    vcx.simulate_click(tasks_trigger.center(), gpui::Modifiers::none());
+    vcx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
+    vcx.run_until_parked();
+    let drawer = vcx
+        .debug_bounds("task-drawer-popover")
+        .expect("clicking a2-tasks-trigger must paint task-drawer-popover");
+    assert!(drawer.size.width > px(0.) && drawer.size.height > px(0.));
 
     drop(app);
     let _ = std::fs::remove_dir_all(root);

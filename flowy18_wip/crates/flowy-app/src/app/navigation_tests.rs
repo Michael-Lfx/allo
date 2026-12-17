@@ -231,6 +231,9 @@ fn p1_1_more_section_credit_pill_mounts_root_credit_card_and_dismisses(
     );
     let custom_caption_bar =
         app.read_with(&vcx, |app, _| app.custom_caption_bar);
+    let shell_bar = vcx
+        .debug_bounds("a2-shell-top-bar")
+        .expect("a2-shell-top-bar must render on Section::More");
     let more_bar = vcx
         .debug_bounds("more-top-bar")
         .expect("more-top-bar must render on Section::More");
@@ -238,94 +241,104 @@ fn p1_1_more_section_credit_pill_mounts_root_credit_card_and_dismisses(
         (f32::from(more_bar.size.height) - theme::TOP_BAR_HEIGHT).abs() < 1.0,
         "more-top-bar must be 44px tall: {more_bar:?}"
     );
+    assert!(
+        vcx.debug_bounds("dock-top-bar").is_none(),
+        "dock-top-bar must be omitted under A2 unified shell top bar"
+    );
     if custom_caption_bar {
-        assert!(
-            vcx.debug_bounds("dock-top-bar").is_none(),
-            "dock-top-bar must be omitted when custom caption bar hosts shell nav"
-        );
         let caption = vcx
             .debug_bounds("window-caption-bar")
             .expect("window-caption-bar must render on Section::More");
         assert_eq!(caption.size.height, px(theme::WINDOW_CAPTION_HEIGHT));
         assert!(
-            caption.bottom() <= more_bar.top() + px(0.5),
-            "caption bar {caption:?} must sit above more-top-bar {more_bar:?}"
-        );
-    } else {
-        let dock_bar = vcx
-            .debug_bounds("dock-top-bar")
-            .expect("dock-top-bar must render on Section::More");
-        assert!(
-            (f32::from(dock_bar.size.height) - theme::TOP_BAR_HEIGHT).abs()
-                < 1.0,
-            "dock-top-bar must be 44px tall: {dock_bar:?}"
-        );
-        assert!(
-            (dock_bar.top() - more_bar.top()).abs() <= px(0.5)
-                && (dock_bar.bottom() - more_bar.bottom()).abs() <= px(0.5),
-            "dock-top-bar and more-top-bar must be co-planar: {dock_bar:?} vs {more_bar:?}"
+            caption.bottom() <= shell_bar.top() + px(0.5),
+            "caption bar {caption:?} must sit above a2-shell-top-bar {shell_bar:?}"
         );
     }
+    assert!(
+        shell_bar.bottom() <= more_bar.top() + px(0.5),
+        "a2-shell-top-bar {shell_bar:?} must sit above more-top-bar {more_bar:?}"
+    );
 
-    let trigger = app
-        .read_with(&vcx, |app, cx| {
-            app.ui
-                .overlays
-                .read(cx)
-                .anchor_bounds("credit-pill-trigger")
-        })
-        .expect("credit-pill-trigger anchor must be measured on Section::More");
-    assert!(vcx.debug_bounds("credit-card").is_none());
+    assert!(
+        vcx.debug_bounds("credit-pill-trigger").is_none(),
+        "legacy credit-pill-trigger is retired into user avatar menu"
+    );
+    let trigger = vcx
+        .debug_bounds("user-avatar-trigger")
+        .expect("user-avatar-trigger must render on Section::More");
+    let env_label = app.read_with(&vcx, |app, _| app.t("env.popover_title"));
+    assert!(vcx.debug_bounds("account-menu-bounds").is_none());
 
-    // Click credit-pill-trigger -> root mounts credit-card even though StudioPanel is unmounted.
+    // Click user-avatar-trigger -> root mounts account-menu-bounds even though StudioPanel is unmounted.
     vcx.simulate_click(trigger.center(), Modifiers::none());
     settle_frames(&mut vcx);
-    let card = vcx
-        .debug_bounds("credit-card")
-        .expect("clicking credit-pill-trigger on Section::More must mount credit-card at window root");
-    assert!(card.size.width > px(100.) && card.size.height > px(40.));
+    let menu = vcx
+        .debug_bounds("account-menu-bounds")
+        .expect("clicking user-avatar-trigger on Section::More must mount account-menu-bounds");
+    assert!(menu.size.width > px(100.) && menu.size.height > px(40.));
 
-    // Clicking outside credit-card dismisses it cleanly via CloseRequested -> close_overlay.
+    // Clicking outside dismisses account-menu-bounds cleanly.
     vcx.simulate_click(point(px(40.), px(260.)), Modifiers::none());
     settle_frames(&mut vcx);
     assert!(
-        vcx.debug_bounds("credit-card").is_none(),
-        "clicking outside credit-card must dismiss it"
+        vcx.debug_bounds("account-menu-bounds").is_none(),
+        "clicking outside account-menu-bounds must dismiss it"
     );
 
-    // Re-open, then opening a dock popover (prepare_dock_popover_toggle) must dismiss credit-card.
+    // Re-open, then opening the A2 task drawer must dismiss account-menu-bounds.
     vcx.simulate_click(trigger.center(), Modifiers::none());
     settle_frames(&mut vcx);
-    assert!(vcx.debug_bounds("credit-card").is_some());
+    assert!(vcx.debug_bounds("account-menu-bounds").is_some());
     app.update(&mut vcx, |app, cx| {
-        app.toggle_user_menu(cx);
+        app.toggle_tasks_drawer(cx);
     });
     settle_frames(&mut vcx);
     assert!(
-        vcx.debug_bounds("credit-card").is_none(),
-        "prepare_dock_popover_toggle must dismiss credit-card"
+        vcx.debug_bounds("account-menu-bounds").is_none(),
+        "toggle_tasks_drawer must dismiss account-menu-bounds"
     );
 
-    // Close user menu, re-open credit-card, then verify OverlayHost -> StudioPanel::dismiss_overlay dismisses it cleanly.
+    // Close task drawer, re-open account menu, then verify OverlayEvent::CloseRequested("user-menu") dismisses it.
     app.update(&mut vcx, |app, cx| {
-        app.close_user_menu(cx);
+        app.close_tasks_drawer(cx);
     });
     settle_frames(&mut vcx);
     vcx.simulate_click(trigger.center(), Modifiers::none());
     settle_frames(&mut vcx);
-    assert!(vcx.debug_bounds("credit-card").is_some());
+    assert!(vcx.debug_bounds("account-menu-bounds").is_some());
     app.update(&mut vcx, |app, cx| {
         app.ui.overlays.update(cx, |_, cx| {
             cx.emit(theme::OverlayEvent::CloseRequested {
-                scope: "credit-card".into(),
+                scope: "user-menu".into(),
                 reason: theme::CloseReason::Outside,
             });
         });
     });
     settle_frames(&mut vcx);
     assert!(
-        vcx.debug_bounds("credit-card").is_none(),
-        "OverlayEvent::CloseRequested(credit-card) must dismiss credit-card via StudioPanel::dismiss_overlay"
+        vcx.debug_bounds("account-menu-bounds").is_none(),
+        "OverlayEvent::CloseRequested(user-menu) must dismiss account-menu-bounds"
+    );
+
+    // Triggering EnvStatus from the avatar menu on Section::More mounts the root global status popover.
+    vcx.simulate_click(trigger.center(), Modifiers::none());
+    settle_frames(&mut vcx);
+    let env_btn = vcx.update(|window, _| {
+        window
+            .find_all_by_label(&env_label)
+            .into_iter()
+            .find(gpui_kit::test::ElementSnapshot::visible)
+            .expect("env status entry in account menu")
+            .bounds()
+    });
+    vcx.simulate_click(env_btn.center(), Modifiers::none());
+    settle_frames(&mut vcx);
+    assert!(
+        app.read_with(&vcx, |app, cx| {
+            app.studio.read(cx).has_global_status_popover()
+        }),
+        "clicking EnvStatus on Section::More must open the root global status popover"
     );
 
     drop(app);
@@ -368,7 +381,7 @@ fn p1_3_collapsed_dock_studio_controls_work_with_focus_cleared(
     .unwrap();
 
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
-    let (back_label, toggle_label) = app.update(&mut vcx, |app, cx| {
+    app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         app.push_section(Section::More, cx);
@@ -376,13 +389,11 @@ fn p1_3_collapsed_dock_studio_controls_work_with_focus_cleared(
         app.studio.update(cx, |panel, cx| {
             panel.open_session("s-p1-3", cx);
         });
-        app.toggle_dock(cx);
-        (app.t("titlebar.back"), app.t("titlebar.toggle_dock"))
     });
     settle_frames(&mut vcx);
 
     app.read_with(&vcx, |app, cx| {
-        assert!(!app.dock_visible);
+        assert!(!app.tasks_drawer_open);
         assert_eq!(app.section, Section::Studio);
         assert_eq!(app.studio.read(cx).surface, StudioSurface::Chat);
         assert_eq!(app.nav_back, vec![Section::Studio, Section::More]);
@@ -390,68 +401,56 @@ fn p1_3_collapsed_dock_studio_controls_work_with_focus_cleared(
     assert!(vcx.debug_bounds("dock-top-bar").is_none());
     assert!(vcx.debug_bounds("studio-top-bar").is_some());
 
-    // Explicitly clear window focus before clicking titlebar-back.
+    // Explicitly clear window focus before clicking A2 tasks trigger.
     vcx.update(gpui::Window::blur);
-    let back_bounds = vcx.update(|window, _| {
-        window
-            .find_all_by_label(&back_label)
-            .into_iter()
-            .find(gpui_kit::test::ElementSnapshot::visible)
-            .expect("visible titlebar-back button")
-            .bounds()
-    });
-    vcx.simulate_click(back_bounds.center(), Modifiers::none());
+    let tasks_bounds = vcx
+        .debug_bounds("a2-tasks-trigger")
+        .expect("visible a2-tasks-trigger button");
+    vcx.simulate_click(tasks_bounds.center(), Modifiers::none());
     settle_frames(&mut vcx);
+    app.read_with(&vcx, |app, _| {
+        assert!(
+            app.tasks_drawer_open,
+            "clicking a2-tasks-trigger without focus must open task drawer"
+        );
+    });
+    assert!(vcx.debug_bounds("task-drawer-popover").is_some());
 
+    // Clear focus again and click A2 search trigger -> opens QuickSearch.
+    app.update(&mut vcx, |app, cx| app.close_tasks_drawer(cx));
+    settle_frames(&mut vcx);
+    vcx.update(gpui::Window::blur);
+    let search_bounds = vcx
+        .debug_bounds("a2-search-trigger")
+        .expect("visible a2-search-trigger button");
+    vcx.simulate_click(search_bounds.center(), Modifiers::none());
+    settle_frames(&mut vcx);
     app.read_with(&vcx, |app, _| {
         assert_eq!(
-            app.section,
-            Section::More,
-            "clicking titlebar-back without focus must pop nav_back"
+            app.active_dialog,
+            crate::app::state::ActiveDialog::QuickSearch,
+            "clicking a2-search-trigger without focus must open QuickSearch"
         );
-        assert_eq!(app.nav_back, vec![Section::Studio]);
-        assert!(!app.dock_visible);
     });
-
-    // Return to Studio Chat (still collapsed), clear focus again, and click titlebar-toggle-dock.
     app.update(&mut vcx, |app, cx| {
-        app.navigate_forward(cx);
+        app.active_dialog = crate::app::state::ActiveDialog::None;
+        cx.notify();
     });
+    settle_frames(&mut vcx);
+
+    // Back / forward history roundtrip remains intact under A2.
+    app.update(&mut vcx, |app, cx| app.navigate_back(cx));
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |app, _| {
+        assert_eq!(app.section, Section::More);
+        assert_eq!(app.nav_back, vec![Section::Studio]);
+    });
+    app.update(&mut vcx, |app, cx| app.navigate_forward(cx));
     settle_frames(&mut vcx);
     app.read_with(&vcx, |app, cx| {
         assert_eq!(app.section, Section::Studio);
         assert_eq!(app.studio.read(cx).surface, StudioSurface::Chat);
-        assert!(!app.dock_visible);
     });
-    vcx.update(gpui::Window::blur);
-    let toggle_bounds = vcx.update(|window, _| {
-        window
-            .find_all_by_label(&toggle_label)
-            .into_iter()
-            .find(gpui_kit::test::ElementSnapshot::visible)
-            .expect("visible titlebar-toggle-dock button")
-            .bounds()
-    });
-    vcx.simulate_click(toggle_bounds.center(), Modifiers::none());
-    settle_frames(&mut vcx);
-
-    let (custom_caption_bar, dock_visible) = app
-        .read_with(&vcx, |app, _| (app.custom_caption_bar, app.dock_visible));
-    assert!(
-        dock_visible,
-        "clicking titlebar-toggle-dock without focus must re-open dock"
-    );
-    if custom_caption_bar {
-        assert!(
-            vcx.debug_bounds("dock-top-bar").is_none(),
-            "dock-top-bar stays omitted when custom caption bar hosts nav"
-        );
-    } else {
-        assert!(
-            vcx.debug_bounds("dock-top-bar").is_some(),
-            "dock-top-bar must reappear once dock re-opens"
-        );
-    }
 
     drop(app);
     let _ = std::fs::remove_dir_all(root);
@@ -470,20 +469,26 @@ fn login_screen_omits_dock_and_studio_top_bars(cx: &TestAppContext) {
             app.t("titlebar.search"),
             app.t("titlebar.back"),
             app.t("titlebar.forward"),
+            app.t("dock.tasks"),
+            app.t("dock.chat"),
+            app.t("dock.memory"),
+            app.t("dock.library"),
         ]
     });
-    assert!(
-        vcx.debug_bounds("dock-top-bar").is_none(),
-        "Screen::Login must not render dock-top-bar"
-    );
-    assert!(
-        vcx.debug_bounds("studio-top-bar").is_none(),
-        "Screen::Login must not render studio-top-bar"
-    );
-    assert!(
-        vcx.debug_bounds("more-top-bar").is_none(),
-        "Screen::Login must not render more-top-bar"
-    );
+    for selector in [
+        "dock-top-bar",
+        "studio-top-bar",
+        "more-top-bar",
+        "a2-shell-top-bar",
+        "a2-tasks-trigger",
+        "a2-search-trigger",
+        "user-avatar-trigger",
+    ] {
+        assert!(
+            vcx.debug_bounds(selector).is_none(),
+            "Screen::Login must not render {selector}"
+        );
+    }
     for label in &nav_labels {
         let has_visible = vcx.update(|window, _| {
             window
@@ -514,50 +519,40 @@ fn dock_top_bar_nav_is_symmetrical_at_248px_and_sits_below_caption_bar(
 ) {
     let root = test_root("dock-nav-symmetry");
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
-    let (toggle_label, search_label, back_label, forward_label) =
-        app.update(&mut vcx, |app, cx| {
-            app.screen = Screen::Main;
-            app.ota.update(cx, |ota, _| ota.set_checked(true));
-            app.dock_visible = true;
-            (
-                app.t("titlebar.toggle_dock"),
-                app.t("titlebar.search"),
-                app.t("titlebar.back"),
-                app.t("titlebar.forward"),
-            )
-        });
+    let (tasks_label, search_label) = app.update(&mut vcx, |app, cx| {
+        app.screen = Screen::Main;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
+        (app.t("dock.tasks"), app.t("titlebar.search"))
+    });
     settle_frames(&mut vcx);
 
     let custom_caption_bar =
         app.read_with(&vcx, |app, _| app.custom_caption_bar);
-    let (toggle, search, back, forward) = vcx.update(|window, _| {
-        let find = |label: &str| {
-            let matches: Vec<_> = window
-                .find_all_by_label(label)
-                .into_iter()
-                .filter(|n| n.visible() && n.role() == Some(gpui::Role::Button))
-                .collect();
-            assert_eq!(
-                matches.len(),
-                1,
-                "expected exactly one visible button for {label}, found {}",
-                matches.len()
-            );
-            matches[0].bounds()
-        };
-        (
-            find(&toggle_label),
-            find(&search_label),
-            find(&back_label),
-            find(&forward_label),
-        )
-    });
-
+    assert!(
+        vcx.debug_bounds("dock-top-bar").is_none(),
+        "dock-top-bar must be omitted under A2 unified shell top bar"
+    );
+    let shell_bar = vcx
+        .debug_bounds("a2-shell-top-bar")
+        .expect("a2-shell-top-bar must render on Screen::Main");
+    let tasks = vcx
+        .debug_bounds("a2-tasks-trigger")
+        .expect("a2-tasks-trigger must render");
+    let search = vcx
+        .debug_bounds("a2-search-trigger")
+        .expect("a2-search-trigger must render");
+    let avatar = vcx
+        .debug_bounds("user-avatar-trigger")
+        .expect("user-avatar-trigger must render");
+    assert!(
+        tasks.right() <= search.left() && search.right() < avatar.left(),
+        "A2 top-bar controls must stay ordered left-to-right: tasks={tasks:?}, search={search:?}, avatar={avatar:?}"
+    );
+    assert!(
+        shell_bar.right() - avatar.right() <= px(24.0),
+        "user-avatar-trigger {avatar:?} must sit near right edge of a2-shell-top-bar {shell_bar:?}"
+    );
     if custom_caption_bar {
-        assert!(
-            vcx.debug_bounds("dock-top-bar").is_none(),
-            "dock-top-bar must be omitted when custom caption bar hosts nav"
-        );
         for removed_menu in [
             "caption-menu-file",
             "caption-menu-edit",
@@ -572,94 +567,63 @@ fn dock_top_bar_nav_is_symmetrical_at_248px_and_sits_below_caption_bar(
             .debug_bounds("window-caption-bar")
             .expect("window-caption-bar must render on Screen::Main");
         assert_eq!(caption.size.height, px(theme::WINDOW_CAPTION_HEIGHT));
-        for (name, btn) in [
-            ("toggle", toggle),
-            ("search", search),
-            ("back", back),
-            ("forward", forward),
-        ] {
-            assert!(
-                btn.top() >= caption.top() - px(0.5)
-                    && btn.bottom() <= caption.bottom() + px(0.5),
-                "{name} {btn:?} must sit inside caption bar {caption:?}"
-            );
-        }
         assert!(
-            toggle.left() - caption.left() <= px(16.0),
-            "titlebar-toggle-dock {toggle:?} must start near left edge of caption bar {caption:?}"
+            caption.bottom() <= shell_bar.top() + px(0.5),
+            "a2-shell-top-bar {shell_bar:?} must sit below caption bar {caption:?}"
         );
+    } else {
+        #[cfg(target_os = "macos")]
         assert!(
-            toggle.right() <= search.left()
-                && search.right() < back.left()
-                && back.right() <= forward.left(),
-            "nav controls must stay ordered left-to-right: toggle={toggle:?}, search={search:?}, back={back:?}, forward={forward:?}"
+            tasks.left() - shell_bar.left() >= px(75.5),
+            "a2-tasks-trigger {tasks:?} must clear macOS 76px inset on {shell_bar:?}"
         );
+    }
 
-        // Clicking titlebar-search inside window-caption-bar opens Quick Search.
-        vcx.simulate_click(search.center(), Modifiers::none());
-        settle_frames(&mut vcx);
-        app.read_with(&vcx, |app, _| {
-            assert_eq!(
-                app.active_dialog,
-                crate::app::state::ActiveDialog::QuickSearch,
-                "clicking titlebar-search in window-caption-bar must open QuickSearch"
-            );
-        });
-        app.update(&mut vcx, |app, cx| {
-            app.active_dialog = crate::app::state::ActiveDialog::None;
-            cx.notify();
-        });
-        settle_frames(&mut vcx);
+    // Clicking a2-search-trigger opens Quick Search.
+    vcx.simulate_click(search.center(), Modifiers::none());
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |app, _| {
+        assert_eq!(
+            app.active_dialog,
+            crate::app::state::ActiveDialog::QuickSearch,
+            "clicking a2-search-trigger must open QuickSearch"
+        );
+    });
+    app.update(&mut vcx, |app, cx| {
+        app.active_dialog = crate::app::state::ActiveDialog::None;
+        cx.notify();
+    });
+    settle_frames(&mut vcx);
 
-        // Collapsing dock must not create duplicate shell nav controls across
-        // Studio, Automation, or More top bars.
+    // Switching across Studio, Automation, and More must keep exactly one tasks & search button.
+    for (name, section) in [
+        ("Studio", Section::Studio),
+        ("Automation", Section::Automation),
+        ("More", Section::More),
+    ] {
         app.update(&mut vcx, |app, cx| {
-            app.toggle_dock(cx);
+            app.push_section(section, cx);
         });
-        for (name, section) in [
-            ("Studio", Section::Studio),
-            ("Automation", Section::Automation),
-            ("More", Section::More),
-        ] {
-            app.update(&mut vcx, |app, cx| {
-                app.push_section(section, cx);
-            });
-            settle_frames(&mut vcx);
-            let visible_toggle_count = vcx.update(|window, _| {
+        settle_frames(&mut vcx);
+        let (tasks_count, search_count) = vcx.update(|window, _| {
+            let count = |label: &str| {
                 window
-                    .find_all_by_label(&toggle_label)
+                    .find_all_by_label(label)
                     .into_iter()
                     .filter(|n| {
                         n.visible() && n.role() == Some(gpui::Role::Button)
                     })
                     .count()
-            });
-            assert_eq!(
-                visible_toggle_count, 1,
-                "collapsing dock on {name} (Windows/Linux CSD) must keep exactly one toggle button in caption bar"
-            );
-        }
-    } else {
-        let dock_bar = vcx
-            .debug_bounds("dock-top-bar")
-            .expect("dock-top-bar must render on Screen::Main");
-        assert!(
-            dock_bar.right() - forward.right() <= px(16.0),
-            "titlebar-forward {forward:?} must sit flush near right edge of dock-top-bar {dock_bar:?}"
+            };
+            (count(&tasks_label), count(&search_label))
+        });
+        assert_eq!(
+            tasks_count, 1,
+            "{name} must keep exactly one visible tasks trigger"
         );
-        #[cfg(not(target_os = "macos"))]
-        assert!(
-            toggle.left() - dock_bar.left() <= px(16.0),
-            "titlebar-toggle-dock {toggle:?} must sit flush near left edge of dock-top-bar {dock_bar:?}"
-        );
-        #[cfg(target_os = "macos")]
-        assert!(
-            toggle.left() - dock_bar.left() >= px(75.5),
-            "titlebar-toggle-dock {toggle:?} must clear macOS 76px inset on {dock_bar:?}"
-        );
-        assert!(
-            back.left() - search.right() >= px(40.0),
-            "left nav {search:?} and right nav {back:?} must split symmetrically across 248px dock"
+        assert_eq!(
+            search_count, 1,
+            "{name} must keep exactly one visible search trigger"
         );
     }
 
@@ -768,21 +732,15 @@ fn all_main_sections_converge_onto_44px_top_bar_and_reach_credit_pill(
 
             let custom_caption_bar =
                 app.read_with(&vcx, |app, _| app.custom_caption_bar);
-            let section_bar =
-                vcx.debug_bounds(bar_selector).unwrap_or_else(|| {
-                    panic!("{width}x{height} {name}: missing {bar_selector}")
+            let shell_bar =
+                vcx.debug_bounds("a2-shell-top-bar").unwrap_or_else(|| {
+                    panic!("{width}x{height} {name}: missing a2-shell-top-bar")
                 });
             assert!(
-                (f32::from(section_bar.size.height) - theme::TOP_BAR_HEIGHT)
-                    .abs()
-                    < 1.0,
-                "{width}x{height} {name}: {bar_selector} not 44px: {section_bar:?}"
+                vcx.debug_bounds("dock-top-bar").is_none(),
+                "{width}x{height} {name}: dock-top-bar must be omitted under A2"
             );
             if custom_caption_bar {
-                assert!(
-                    vcx.debug_bounds("dock-top-bar").is_none(),
-                    "{width}x{height} {name}: dock-top-bar must be omitted when custom caption bar hosts nav"
-                );
                 let caption = vcx
                     .debug_bounds("window-caption-bar")
                     .unwrap_or_else(|| {
@@ -793,46 +751,42 @@ fn all_main_sections_converge_onto_44px_top_bar_and_reach_credit_pill(
                     px(theme::WINDOW_CAPTION_HEIGHT)
                 );
                 assert!(
-                    caption.bottom() <= section_bar.top() + px(0.5),
-                    "{width}x{height} {name}: caption bar {caption:?} must sit above {bar_selector} {section_bar:?}"
-                );
-            } else {
-                let dock_bar =
-                    vcx.debug_bounds("dock-top-bar").unwrap_or_else(|| {
-                        panic!("{width}x{height} {name}: missing dock-top-bar")
-                    });
-                assert!(
-                    (f32::from(dock_bar.size.height) - theme::TOP_BAR_HEIGHT)
-                        .abs()
-                        < 1.0,
-                    "{width}x{height} {name}: dock-top-bar not 44px: {dock_bar:?}"
-                );
-                assert!(
-                    (dock_bar.top() - section_bar.top()).abs() <= px(0.5)
-                        && (dock_bar.bottom() - section_bar.bottom()).abs()
-                            <= px(0.5),
-                    "{width}x{height} {name}: {bar_selector} not co-planar with dock-top-bar: {dock_bar:?} vs {section_bar:?}"
+                    caption.bottom() <= shell_bar.top() + px(0.5),
+                    "{width}x{height} {name}: caption bar {caption:?} must sit above a2-shell-top-bar {shell_bar:?}"
                 );
             }
-
-            let credit_trigger = app
-                .read_with(&vcx, |app, cx| {
-                    app.ui
-                        .overlays
-                        .read(cx)
-                        .anchor_bounds("credit-pill-trigger")
-                })
-                .unwrap_or_else(|| {
+            let avatar =
+                vcx.debug_bounds("user-avatar-trigger").unwrap_or_else(|| {
                     panic!(
-                        "{width}x{height} {name}: missing credit-pill-trigger"
+                        "{width}x{height} {name}: missing user-avatar-trigger"
                     )
                 });
             assert!(
-                credit_trigger.top() >= section_bar.top() - px(0.5)
-                    && credit_trigger.bottom()
-                        <= section_bar.bottom() + px(0.5)
-                    && credit_trigger.right() <= section_bar.right() + px(0.5),
-                "{width}x{height} {name}: credit-pill-trigger {credit_trigger:?} outside {section_bar:?}"
+                avatar.top() >= shell_bar.top() - px(0.5)
+                    && avatar.bottom() <= shell_bar.bottom() + px(0.5)
+                    && avatar.right() <= shell_bar.right() + px(0.5),
+                "{width}x{height} {name}: user-avatar-trigger {avatar:?} outside {shell_bar:?}"
+            );
+            if studio_surface == Some(StudioSurface::Home) {
+                assert!(
+                    vcx.debug_bounds(bar_selector).is_none(),
+                    "{width}x{height} Home: studio-top-bar must stay hidden under A2"
+                );
+                continue;
+            }
+            let section_bar =
+                vcx.debug_bounds(bar_selector).unwrap_or_else(|| {
+                    panic!("{width}x{height} {name}: missing {bar_selector}")
+                });
+            assert!(
+                (f32::from(section_bar.size.height) - theme::TOP_BAR_HEIGHT)
+                    .abs()
+                    < 1.0,
+                "{width}x{height} {name}: {bar_selector} not 44px: {section_bar:?}"
+            );
+            assert!(
+                shell_bar.bottom() <= section_bar.top() + px(0.5),
+                "{width}x{height} {name}: a2-shell-top-bar {shell_bar:?} must sit above {bar_selector} {section_bar:?}"
             );
 
             if section == Section::Library {
@@ -920,7 +874,7 @@ fn all_main_sections_converge_onto_44px_top_bar_and_reach_credit_pill(
         }
     }
 
-    // Verify credit-pill-trigger mounts root `credit-card` on both `Library`
+    // Verify user-avatar-trigger mounts `account-menu-bounds` on both `Library`
     // and `Skills`, and hosted Library/Skills top-bar popovers still open.
     for section in [Section::Library, Section::Skills] {
         app.update(&mut vcx, |app, cx| {
@@ -928,25 +882,20 @@ fn all_main_sections_converge_onto_44px_top_bar_and_reach_credit_pill(
         });
         settle_frames(&mut vcx);
 
-        let trigger = app
-            .read_with(&vcx, |app, cx| {
-                app.ui
-                    .overlays
-                    .read(cx)
-                    .anchor_bounds("credit-pill-trigger")
-            })
-            .expect("credit-pill-trigger measured");
+        let trigger = vcx
+            .debug_bounds("user-avatar-trigger")
+            .expect("user-avatar-trigger measured");
         vcx.simulate_click(trigger.center(), Modifiers::none());
         settle_frames(&mut vcx);
         assert!(
-            vcx.debug_bounds("credit-card").is_some(),
-            "{section:?}: clicking credit-pill-trigger must mount credit-card"
+            vcx.debug_bounds("account-menu-bounds").is_some(),
+            "{section:?}: clicking user-avatar-trigger must mount account-menu-bounds"
         );
         vcx.simulate_click(point(px(40.), px(260.)), Modifiers::none());
         settle_frames(&mut vcx);
         assert!(
-            vcx.debug_bounds("credit-card").is_none(),
-            "{section:?}: clicking outside must dismiss credit-card"
+            vcx.debug_bounds("account-menu-bounds").is_none(),
+            "{section:?}: clicking outside must dismiss account-menu-bounds"
         );
     }
 
@@ -1006,16 +955,16 @@ fn popover_mutual_exclusion_library_skills_credits_and_section_switch(
 ) {
     let root = test_root("popover-mutual-exclusion");
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
-    let create_label = app.update(&mut vcx, |app, cx| {
+    let (create_label, env_label) = app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         app.push_section(Section::Library, cx);
-        app.t("skills.create")
+        (app.t("skills.create"), app.t("env.popover_title"))
     });
     settle_frames(&mut vcx);
 
-    // 1. On Library, open library-sort-menu and hover credit-pill:
-    //    hover MUST NOT open Credits while library-sort-menu owns active_scope.
+    // 1. On Library, open library-sort-menu and hover a2-tasks-trigger / user-avatar-trigger:
+    //    hover MUST NOT open either floating popover while library-sort-menu is open.
     let sort_bounds = vcx
         .debug_bounds("library-sort")
         .expect("library-sort in library-top-bar");
@@ -1023,29 +972,22 @@ fn popover_mutual_exclusion_library_skills_credits_and_section_switch(
     settle_frames(&mut vcx);
     assert!(vcx.debug_bounds("library-sort-newest").is_some());
 
-    let credit_trigger = app
-        .read_with(&vcx, |app, cx| {
-            app.ui
-                .overlays
-                .read(cx)
-                .anchor_bounds("credit-pill-trigger")
-        })
-        .expect("credit-pill-trigger anchor on Library");
-    vcx.simulate_mouse_move(credit_trigger.center(), None, Modifiers::none());
+    let tasks_trigger = vcx
+        .debug_bounds("a2-tasks-trigger")
+        .expect("a2-tasks-trigger on Library");
+    vcx.simulate_mouse_move(tasks_trigger.center(), None, Modifiers::none());
     settle_frames(&mut vcx);
-    assert!(
-        vcx.debug_bounds("credit-card").is_none(),
-        "hovering credit-pill while library-sort-menu is open must not mount credit-card"
-    );
-    assert!(
-        app.read_with(&vcx, |app, cx| {
-            !app.studio.read(cx).has_global_status_popover()
-        }),
-        "hovering credit-pill while library-sort-menu is open must not arm Credits"
-    );
+    app.read_with(&vcx, |app, cx| {
+        assert!(
+            !app.tasks_drawer_open,
+            "hovering a2-tasks-trigger must not open task drawer"
+        );
+        assert!(
+            !app.studio.read(cx).has_global_status_popover(),
+            "hovering a2-tasks-trigger while library-sort-menu is open must not arm status popover"
+        );
+    });
 
-    // Move cursor off credit-pill before switching sections so hover does
-    // not auto-open Credits on Skills before the explicit click below.
     vcx.simulate_mouse_move(point(px(40.), px(260.)), None, Modifiers::none());
     settle_frames(&mut vcx);
 
@@ -1061,19 +1003,14 @@ fn popover_mutual_exclusion_library_skills_credits_and_section_switch(
         "apply_section must clear stale Library popup"
     );
 
-    // 3. On Skills, open credit-card, then open skills-create-menu -> credit-card closes;
-    //    hovering credit-pill while skills-create-menu is open must NOT leave zombie Credits.
-    let skills_credit = app
-        .read_with(&vcx, |app, cx| {
-            app.ui
-                .overlays
-                .read(cx)
-                .anchor_bounds("credit-pill-trigger")
-        })
-        .expect("credit-pill-trigger anchor on Skills");
-    vcx.simulate_click(skills_credit.center(), Modifiers::none());
+    // 3. On Skills, open user-menu, then click skills-create -> user-menu closes;
+    //    opening skills-create and hovering avatar/tasks must not arm zombie popovers.
+    let avatar_trigger = vcx
+        .debug_bounds("user-avatar-trigger")
+        .expect("user-avatar-trigger on Skills");
+    vcx.simulate_click(avatar_trigger.center(), Modifiers::none());
     settle_frames(&mut vcx);
-    assert!(vcx.debug_bounds("credit-card").is_some());
+    assert!(vcx.debug_bounds("account-menu-bounds").is_some());
 
     let create_bounds = vcx.update(|window, _| {
         window
@@ -1086,21 +1023,19 @@ fn popover_mutual_exclusion_library_skills_credits_and_section_switch(
     vcx.simulate_click(create_bounds.center(), Modifiers::none());
     settle_frames(&mut vcx);
     assert!(
-        vcx.debug_bounds("credit-card").is_none(),
-        "clicking skills-create while credit-card is open must dismiss credit-card"
+        vcx.debug_bounds("account-menu-bounds").is_none(),
+        "clicking skills-create while account-menu is open must dismiss account-menu"
     );
     vcx.simulate_click(create_bounds.center(), Modifiers::none());
     settle_frames(&mut vcx);
     assert!(app.read_with(&vcx, |app, cx| app.skills.read(cx).create_menu()));
 
-    vcx.simulate_mouse_move(skills_credit.center(), None, Modifiers::none());
+    vcx.simulate_mouse_move(avatar_trigger.center(), None, Modifiers::none());
     settle_frames(&mut vcx);
-    assert!(
-        app.read_with(&vcx, |app, cx| {
-            !app.studio.read(cx).has_global_status_popover()
-        }),
-        "hovering credit-pill while skills-create-menu is open must not arm zombie Credits"
-    );
+    app.read_with(&vcx, |app, cx| {
+        assert!(!app.user_menu);
+        assert!(!app.studio.read(cx).has_global_status_popover());
+    });
     vcx.simulate_mouse_move(point(px(40.), px(260.)), None, Modifiers::none());
     settle_frames(&mut vcx);
 
@@ -1113,24 +1048,27 @@ fn popover_mutual_exclusion_library_skills_credits_and_section_switch(
         !app.read_with(&vcx, |app, cx| app.skills.read(cx).create_menu()),
         "apply_section must clear skills.create_menu"
     );
-    assert!(
-        vcx.debug_bounds("credit-card").is_none(),
-        "no zombie credit-card may appear after closing skills-create-menu"
-    );
+    assert!(vcx.debug_bounds("account-menu-bounds").is_none());
 
-    // 5. Open credit-card on More, then switch to Board -> must clear studio popover.
-    let more_credit = app
-        .read_with(&vcx, |app, cx| {
-            app.ui
-                .overlays
-                .read(cx)
-                .anchor_bounds("credit-pill-trigger")
-        })
-        .expect("credit-pill-trigger anchor on More");
-    vcx.simulate_click(more_credit.center(), Modifiers::none());
+    // 5. Open EnvStatus from avatar menu on More, then switch to Board -> must clear studio popover.
+    let more_avatar = vcx
+        .debug_bounds("user-avatar-trigger")
+        .expect("user-avatar-trigger on More");
+    vcx.simulate_click(more_avatar.center(), Modifiers::none());
     settle_frames(&mut vcx);
-    assert!(vcx.debug_bounds("credit-card").is_some());
-    vcx.simulate_mouse_move(point(px(40.), px(260.)), None, Modifiers::none());
+    let env_btn = vcx.update(|window, _| {
+        window
+            .find_all_by_label(&env_label)
+            .into_iter()
+            .find(gpui_kit::test::ElementSnapshot::visible)
+            .expect("env status entry in account menu")
+            .bounds()
+    });
+    vcx.simulate_click(env_btn.center(), Modifiers::none());
+    settle_frames(&mut vcx);
+    assert!(app.read_with(&vcx, |app, cx| {
+        app.studio.read(cx).has_global_status_popover()
+    }));
     app.update(&mut vcx, |app, cx| {
         app.push_section(Section::Board, cx);
         assert!(
@@ -1139,10 +1077,9 @@ fn popover_mutual_exclusion_library_skills_credits_and_section_switch(
         );
     });
     settle_frames(&mut vcx);
-    assert!(
-        vcx.debug_bounds("credit-card").is_none(),
-        "apply_section(Board) must clear stale global status popover"
-    );
+    assert!(app.read_with(&vcx, |app, cx| {
+        !app.studio.read(cx).has_global_status_popover()
+    }));
 
     drop(app);
     let _ = std::fs::remove_dir_all(root);

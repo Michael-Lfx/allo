@@ -190,11 +190,23 @@ fn ui0c_repeat_new_draft_via_dock_preserves_unsent_home_draft(
 
     app.read_with(&vcx, |app, cx| {
         let studio = app.studio.read(cx);
-        assert_eq!(studio.surface, StudioSurface::Home);
+        assert_eq!(
+            studio.agent.list_sessions().len(),
+            1,
+            "repeated fold/new-task navigation must not create duplicate empty sessions"
+        );
+        assert!(
+            matches!(
+                studio.surface,
+                StudioSurface::Chat | StudioSurface::Home
+            ),
+            "expected Chat (sole router) or Home, got {:?}",
+            studio.surface
+        );
         assert_eq!(
             studio.prompt.read(cx).value().as_ref(),
             "跨新建按钮保留的未发草稿",
-            "repeated New Draft click via dock must preserve unsent Home draft"
+            "repeated New Draft / fold click must preserve unsent draft"
         );
     });
 

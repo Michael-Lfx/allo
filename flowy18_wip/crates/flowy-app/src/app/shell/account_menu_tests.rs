@@ -10,7 +10,7 @@ use gpui_kit::test::TestQueryExt as _;
 fn account_menu_renders_refined_width_and_omits_about_row(cx: &TestAppContext) {
     let root = test_root("account-menu");
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
-    let (about_label, home_label, docs_label) =
+    let (about_label, home_label, docs_label, moved_labels) =
         app.update(&mut vcx, |app, cx| {
             app.screen = Screen::Main;
             app.ota.update(cx, |ota, _| ota.set_checked(true));
@@ -20,6 +20,13 @@ fn account_menu_renders_refined_width_and_omits_about_row(cx: &TestAppContext) {
                 app.t("settings.about"),
                 app.t("dock.home"),
                 app.t("dock.docs"),
+                [
+                    app.t("more.personal"),
+                    app.t("notifications.title"),
+                    app.t("dock.updates"),
+                    app.t("dock.board"),
+                    app.t("env.popover_title"),
+                ],
             )
         });
     settle_frames(&mut vcx);
@@ -28,6 +35,13 @@ fn account_menu_renders_refined_width_and_omits_about_row(cx: &TestAppContext) {
         .debug_bounds("account-menu-bounds")
         .expect("account menu must paint when open");
     assert_eq!(bounds.size.width, px(ACCOUNT_MENU_WIDTH));
+    let avatar = vcx
+        .debug_bounds("user-avatar-trigger")
+        .expect("user-avatar-trigger must paint in A2 top bar");
+    assert!(
+        bounds.top() >= avatar.bottom() - px(1.) && bounds.right() <= px(1280.),
+        "account menu {bounds:?} must anchor downward from avatar {avatar:?} inside 1280px viewport"
+    );
 
     vcx.update(|window, _| {
         assert!(
@@ -42,6 +56,12 @@ fn account_menu_renders_refined_width_and_omits_about_row(cx: &TestAppContext) {
             !window.find_all_by_label(&docs_label).is_empty(),
             "Docs link must remain in account menu"
         );
+        for label in &moved_labels {
+            assert!(
+                !window.find_all_by_label(label).is_empty(),
+                "A2 moved entry {label:?} must be present in account menu"
+            );
+        }
     });
 
     drop(app);

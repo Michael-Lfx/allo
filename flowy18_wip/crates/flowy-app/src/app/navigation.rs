@@ -612,10 +612,15 @@ impl FlowyApp {
         if id == "new-task" {
             self.updates.return_snapshot = None;
             self.push_section(Section::Studio, cx);
-            self.studio.update(cx, |panel, cx| {
+            let folded_ok = self.studio.update(cx, |panel, cx| {
                 panel.open_primary_router(cx);
-                let _ = panel.fold_current_section(cx);
+                panel.fold_current_section(cx).is_ok()
             });
+            if folded_ok {
+                self.notice = None;
+                self.studio
+                    .update(cx, |panel, cx| panel.set_notice(None, cx));
+            }
             return;
         }
         if id == "chat" {
