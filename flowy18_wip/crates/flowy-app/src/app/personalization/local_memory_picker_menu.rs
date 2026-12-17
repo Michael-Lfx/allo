@@ -72,6 +72,11 @@ pub(in crate::app) fn render_memory_picker_menu(
         }
         MemoryPicker::EditorSubject => {
             let editor = ctrl.editor.as_ref()?;
+            if editor.target_kind == MemoryEditorTargetKind::Matter
+                && editor.chat_source.is_some()
+            {
+                return None;
+            }
             let current = editor.subject_id.as_deref();
             let subjects = match editor.target_kind {
                 MemoryEditorTargetKind::Matter => ctrl.active_matters(),
@@ -98,6 +103,9 @@ pub(in crate::app) fn render_memory_picker_menu(
         }
         MemoryPicker::EditorScope => {
             let editor = ctrl.editor.as_ref()?;
+            if editor.chat_source.is_some() {
+                return None;
+            }
             let current = editor.matter_id.as_deref();
             let t_global = controller.clone();
             list = list.child(picker_menu_row(

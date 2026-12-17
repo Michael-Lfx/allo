@@ -12,7 +12,7 @@ use super::runtime::cloud_sync::{
     disconnected_config,
 };
 use super::runtime::local_engine::{self, LocalEngineEvent};
-use super::{FlowyApp, Section};
+use super::{FlowyApp, Screen, Section};
 
 impl FlowyApp {
     /// Queue programmatic text for an input field.
@@ -336,6 +336,15 @@ impl FlowyApp {
             }
             StudioEvent::OpenMemoryManagement => {
                 self.open_memory_management_from_studio(cx);
+            }
+            StudioEvent::SaveMessageAsMemory(source) => {
+                if self.screen == Screen::Main {
+                    let agent = self.studio.read(cx).agent.clone();
+                    let source = source.clone();
+                    self.personalization.update(cx, |p, cx| {
+                        p.open_memory_editor_from_chat(agent, source, cx);
+                    });
+                }
             }
         }
         if section_synced {

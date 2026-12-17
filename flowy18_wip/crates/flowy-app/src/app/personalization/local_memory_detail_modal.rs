@@ -17,6 +17,7 @@ use super::local_memory_controller::LocalMemoryController;
 use super::local_memory_state::{
     HistoryLoadState, category_label, format_timestamp_ms, scope_label_for_item,
 };
+use super::profile_view::field_label;
 use crate::i18n::I18n;
 
 /// Renders the Memory Detail modal (`ActiveDialog::MemoryDetail`).
@@ -65,6 +66,7 @@ pub(super) fn render_memory_detail_modal(
         body = body.child(render_detail_item_content(
             controller,
             item,
+            detail.source_excerpt.as_deref(),
             detail.subject_archived,
             &detail.history,
             &ctrl.matters,
@@ -154,9 +156,14 @@ pub(super) fn render_memory_detail_modal(
     shell.render(&theme, ui_ctx, cx)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "stateless detail content builder renders item body, optional read-only source excerpt, and history"
+)]
 fn render_detail_item_content(
     controller: &Entity<LocalMemoryController>,
     item: &MemoryItem,
+    source_excerpt: Option<&str>,
     subject_archived: bool,
     history: &HistoryLoadState,
     matters: &[flowy_memory::MemorySubject],
@@ -193,7 +200,11 @@ fn render_detail_item_content(
         .text_size(theme.helper_size())
         .line_height(theme.helper_size() * 1.4)
         .text_color(theme.muted())
-        .child(i18n.t("memory.source_manual"))
+        .child(i18n.t(if source_excerpt.is_some() {
+            "memory.source_chat_excerpt"
+        } else {
+            "memory.source_manual"
+        }))
         .child(i18n.tf("memory.detail_version", &[("rev", &rev)]));
     if !updated.is_empty() {
         meta =
@@ -264,6 +275,38 @@ fn render_detail_item_content(
             )
         })
         .child(body_box)
+        .when_some(source_excerpt, |col, excerpt| {
+            col.child(
+                div()
+                    .id("memory-detail-source-excerpt")
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(field_label(
+                        theme,
+                        i18n.t("memory.detail_source_excerpt_heading"),
+                    ))
+                    .child(
+                        div()
+                            .w_full()
+                            .p(px(10.))
+                            .rounded(theme.radius_card())
+                            .border_1()
+                            .border_color(theme.hairline())
+                            .bg(theme.card())
+                            .font(ui::ui_font())
+                            .text_size(theme.helper_size())
+                            .line_height(theme.multiline_line_height())
+                            .text_color(theme.muted())
+                            .whitespace_normal()
+                            .child(ui::selectable::text(
+                                "memory-detail-source-excerpt-text",
+                                excerpt.to_owned(),
+                            )),
+                    ),
+            )
+        })
         .child(meta)
         .child(ui::h_divider())
         .child(history_section)
@@ -471,7 +514,11 @@ pub(super) fn render_memory_forget_confirm_modal(
                 .line_height(theme.multiline_line_height())
                 .text_color(theme.muted())
                 .whitespace_normal()
-                .child(i18n.t("memory.forget_confirm_body")),
+                .child(i18n.t(if forget.has_source_excerpt {
+                    "memory.forget_confirm_body_with_excerpt"
+                } else {
+                    "memory.forget_confirm_body"
+                })),
         );
     if let Some(err_key) = forget.error {
         body = body.child(

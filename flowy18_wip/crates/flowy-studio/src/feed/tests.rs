@@ -5567,3 +5567,152 @@ fn verify_card_localizes_advisory_provenance_warnings_without_raw_tags(
         });
     }
 }
+
+#[gpui::test]
+fn dm22_save_as_memory_h1_row_reuse_eviction_and_session_switch(
+    cx: &mut TestAppContext,
+) {
+    use std::{cell::RefCell, rc::Rc};
+
+    cx.update(gpui_kit::base::init);
+    let make_history = |rows: Vec<ChatLine>| ChatHistory {
+        roles: rows
+            .iter()
+            .map(|r| match r {
+                ChatLine::User { .. } => flowy_agent::ChatLineRole::User,
+                _ => flowy_agent::ChatLineRole::PublicReply,
+            })
+            .collect(),
+        rows,
+        status: TurnStatus::Completed,
+        ..ChatHistory::default()
+    };
+    let user = |text: &str, id: Option<&str>| ChatLine::User {
+        text: text.to_owned(),
+        message_id: id.map(str::to_owned),
+        submission: None,
+    };
+
+    let (feed, vcx, _) = mount_test_feed(
+        cx,
+        "s-a",
+        I18n::embedded("Flowy"),
+        false,
+        vec![user("继续", Some("u-1"))],
+    );
+    let saves: Rc<RefCell<Vec<Option<String>>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let saves_sub = Rc::clone(&saves);
+    vcx.update(|_, cx| {
+        cx.subscribe(&feed, move |_, ev: &SaveMessageAsMemory, _| {
+            saves_sub.borrow_mut().push(ev.0.clone());
+        })
+        .detach();
+    });
+
+    // 1. Initial user row emits u-1.
+    draw_feed(vcx);
+    let rid_u1 = feed.read_with(vcx, |f, _| f.test_row_ids()[0]);
+    click_sel(vcx, "chat-save-memory");
+    assert_eq!(
+        saves.borrow_mut().drain(..).collect::<Vec<_>>(),
+        vec![Some("u-1".to_owned())]
+    );
+
+    // 2. Identical text with different message_id u-2 gets a fresh row_id and emits u-2.
+    feed.update(vcx, |f, cx| {
+        f.sync_history(
+            Some("s-a".to_owned()),
+            make_history(vec![user("继续", Some("u-2"))]),
+            cx,
+        );
+    });
+    draw_feed(vcx);
+    let rid_u2 = feed.read_with(vcx, |f, _| f.test_row_ids()[0]);
+    assert_ne!(
+        rid_u2, rid_u1,
+        "same text different ID must not share row_id"
+    );
+    click_sel(vcx, "chat-save-memory");
+    assert_eq!(
+        saves.borrow_mut().drain(..).collect::<Vec<_>>(),
+        vec![Some("u-2".to_owned())]
+    );
+
+    // 3. In-place row_id reuse: None -> Some("u-3") must emit u-3 (never stale None).
+    feed.update(vcx, |f, cx| {
+        f.sync_history(
+            Some("s-a".to_owned()),
+            make_history(vec![user("继续", None)]),
+            cx,
+        );
+    });
+    draw_feed(vcx);
+    let rid_none = feed.read_with(vcx, |f, _| f.test_row_ids()[0]);
+    click_sel(vcx, "chat-save-memory");
+    assert_eq!(saves.borrow_mut().drain(..).collect::<Vec<_>>(), vec![None]);
+
+    feed.update(vcx, |f, cx| {
+        f.sync_history(
+            Some("s-a".to_owned()),
+            make_history(vec![user("继续", Some("u-3"))]),
+            cx,
+        );
+    });
+    draw_feed(vcx);
+    assert_eq!(
+        feed.read_with(vcx, |f, _| f.test_row_ids()[0]),
+        rid_none,
+        "None -> Some(u-3) should reuse row_id in place"
+    );
+    click_sel(vcx, "chat-save-memory");
+    assert_eq!(
+        saves.borrow_mut().drain(..).collect::<Vec<_>>(),
+        vec![Some("u-3".to_owned())]
+    );
+
+    // 4. Off-page eviction removes the button; revisiting u-1 restores exact u-1 emission.
+    feed.update(vcx, |f, cx| {
+        f.sync_history(
+            Some("s-a".to_owned()),
+            make_history(vec![ChatLine::Assistant {
+                text: "reply-only".to_owned(),
+                message_id: Some("a-9".to_owned()),
+            }]),
+            cx,
+        );
+    });
+    draw_feed(vcx);
+    assert!(vcx.debug_bounds("chat-save-memory").is_none());
+
+    feed.update(vcx, |f, cx| {
+        f.sync_history(
+            Some("s-a".to_owned()),
+            make_history(vec![user("继续", Some("u-1"))]),
+            cx,
+        );
+    });
+    draw_feed(vcx);
+    let rid_revisit = feed.read_with(vcx, |f, _| f.test_row_ids()[0]);
+    click_sel(vcx, "chat-save-memory");
+    assert_eq!(
+        saves.borrow_mut().drain(..).collect::<Vec<_>>(),
+        vec![Some("u-1".to_owned())]
+    );
+
+    // 5. Session switch s-a -> s-b with identical text allocates fresh row_id and emits u-b.
+    feed.update(vcx, |f, cx| {
+        f.sync_history(
+            Some("s-b".to_owned()),
+            make_history(vec![user("继续", Some("u-b"))]),
+            cx,
+        );
+    });
+    draw_feed(vcx);
+    assert_ne!(feed.read_with(vcx, |f, _| f.test_row_ids()[0]), rid_revisit);
+    click_sel(vcx, "chat-save-memory");
+    assert_eq!(
+        saves.borrow_mut().drain(..).collect::<Vec<_>>(),
+        vec![Some("u-b".to_owned())]
+    );
+}

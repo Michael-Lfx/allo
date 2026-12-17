@@ -90,6 +90,7 @@ impl LocalMemoryController {
             subject_archived,
             loading: true,
             item: None,
+            source_excerpt: None,
             not_found: false,
             error: None,
             status_busy: false,
@@ -126,7 +127,7 @@ impl LocalMemoryController {
         self.detail_task = Some(cx.spawn(async move |weak, cx| {
             let result = await_memory_op(
                 cx,
-                svc.get_manage_item(
+                svc.get_manage_item_detail(
                     scope,
                     item_id,
                     include_archived,
@@ -145,10 +146,12 @@ impl LocalMemoryController {
                 };
                 match result {
                     Ok(ScopedReadOutcome::Fresh {
-                        value: Some(item), ..
+                        value: Some(loaded),
+                        ..
                     }) => {
                         detail.loading = false;
-                        detail.item = Some(item);
+                        detail.item = Some(loaded.item);
+                        detail.source_excerpt = loaded.source_excerpt;
                         detail.not_found = false;
                         if !req.preserve_error {
                             detail.error = None;
@@ -158,6 +161,7 @@ impl LocalMemoryController {
                     Ok(ScopedReadOutcome::Fresh { value: None, .. }) => {
                         detail.loading = false;
                         detail.item = None;
+                        detail.source_excerpt = None;
                         detail.not_found = true;
                         if !req.preserve_error {
                             detail.error = None;
@@ -338,6 +342,7 @@ impl LocalMemoryController {
                         }
                         Err(MemoryError::NotFound) => {
                             detail.item = None;
+                            detail.source_excerpt = None;
                             detail.not_found = true;
                         }
                         Err(_) => {
@@ -399,6 +404,7 @@ impl LocalMemoryController {
             title: item.title.clone(),
             expected_rev: item.row_rev,
             include_archived: detail.include_archived,
+            has_source_excerpt: detail.source_excerpt.is_some(),
             busy: false,
             error: None,
         });
@@ -500,6 +506,7 @@ impl LocalMemoryController {
                     && let Some(detail) = self.detail.as_mut()
                 {
                     detail.item = None;
+                    detail.source_excerpt = None;
                     detail.not_found = true;
                     detail.loading = false;
                     detail.error = None;

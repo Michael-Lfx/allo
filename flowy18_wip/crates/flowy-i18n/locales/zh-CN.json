@@ -1759,5 +1759,15 @@
   "updates.open_board": "详细看板",
   "updates.open_target": "前往查看",
   "updates.source_missing": "目标对象已删除或不可达，未做同名替代。",
-  "a11y.scroll_updates": "动态列表滚动区"
+  "a11y.scroll_updates": "动态列表滚动区",
+  "chat.save_as_memory": "记为记忆",
+  "memory.detail_source_excerpt_heading": "保存时的原话",
+  "memory.excerpt_too_long": "原话超过 {max} 字上限，无法同时保留，可先精简后保存正文。",
+  "memory.excerpt_too_long_hint": "此句原话超过 {max} 字上限，仅可保存编辑后的记忆正文。",
+  "memory.field_source_excerpt_readonly": "原始用户消息（只读）",
+  "memory.forget_confirm_body_with_excerpt": "将删除这条记忆、修改历史及已保存的原话摘录，无法撤销。不会删除原聊天、已交付文件或备份。",
+  "memory.keep_source_excerpt_label": "同时保留这句原话",
+  "memory.source_chat_excerpt": "来自对话（含保存原话）",
+  "memory.source_context_changed": "当前会话、事项、账号或原消息已变化，本次未保存，请确认后重试。",
+  "memory.source_matter_unavailable": "该对话绑定的事项已不可用，无法保存到该事项范围。"
 }

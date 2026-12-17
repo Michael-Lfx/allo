@@ -1759,5 +1759,15 @@
   "updates.open_board": "詳細看板",
   "updates.open_target": "前往檢視",
   "updates.source_missing": "目標物件已刪除或不可達，未做同名替代。",
-  "a11y.scroll_updates": "動態列表滾動區"
+  "a11y.scroll_updates": "動態列表滾動區",
+  "chat.save_as_memory": "記為記憶",
+  "memory.detail_source_excerpt_heading": "保存時的原話",
+  "memory.excerpt_too_long": "原話超過 {max} 字上限，無法同時保留，可先精簡後保存正文。",
+  "memory.excerpt_too_long_hint": "此句原話超過 {max} 字上限，僅可保存編輯後的記憶正文。",
+  "memory.field_source_excerpt_readonly": "原始使用者訊息（唯讀）",
+  "memory.forget_confirm_body_with_excerpt": "將刪除此條記憶、修改歷史及已保存的原話摘錄，無法復原。不會刪除原對話、已交付檔案或備份。",
+  "memory.keep_source_excerpt_label": "同時保留這句原話",
+  "memory.source_chat_excerpt": "來自對話（含保存原話）",
+  "memory.source_context_changed": "目前對話、事項、帳號或原訊息已變更，本次未保存，請確認後重試。",
+  "memory.source_matter_unavailable": "該對話綁定的事項已無法使用，無法保存到該事項範圍。"
 }

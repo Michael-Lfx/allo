@@ -1,4 +1,4 @@
-//! Exact v1 3-table DDL initializer and strict read-only schema verifier.
+//! Exact v1/v2 DDL initializer, incremental upgrader, and strict schema verifier.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,7 +8,7 @@ use super::error::{MemoryError, MemoryResult};
 use super::types::{MEMORY_SCHEMA_VERSION, SELF_SUBJECT_ID};
 
 /// Exact v1 DDL from `SCHEMA-AND-CONTRACTS.md` §2 (3 tables, 2 indexes, `sub-self` seed, `user_version = 1`).
-const INIT_V1_DDL: &str = "
+pub const INIT_V1_DDL: &str = "
 CREATE TABLE memory_subject (
     id TEXT PRIMARY KEY NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ('self','matter','contact')),
@@ -48,6 +48,15 @@ INSERT INTO memory_subject(id,kind,name,created_at_ms,updated_at_ms)
 PRAGMA user_version = 1;
 ";
 
+/// Incremental v1 -> v2 DDL adding `memory_source_excerpt` (PR-7).
+/// `PRAGMA user_version = 2` is executed only after `verify_v2_schema` succeeds in the same transaction.
+const UPGRADE_V1_TO_V2_DDL: &str = "
+CREATE TABLE memory_source_excerpt (
+    item_id TEXT PRIMARY KEY NOT NULL REFERENCES memory_item(id) ON DELETE CASCADE,
+    excerpt TEXT NOT NULL CHECK(length(trim(excerpt)) BETWEEN 1 AND 4000)
+);
+";
+
 struct ExpectedColumn {
     name: &'static str,
     col_type: &'static str,
@@ -56,7 +65,22 @@ struct ExpectedColumn {
     pk: i64,
 }
 
-pub fn initialize_v1_if_empty(conn: &mut Connection) -> MemoryResult<()> {
+pub fn initialize_or_upgrade_schema(conn: &mut Connection) -> MemoryResult<()> {
+    initialize_or_upgrade_schema_inner(conn, None)
+}
+
+#[cfg(test)]
+pub fn initialize_or_upgrade_schema_with_fault(
+    conn: &mut Connection,
+    fault_before_commit: fn(&Connection) -> MemoryResult<()>,
+) -> MemoryResult<()> {
+    initialize_or_upgrade_schema_inner(conn, Some(fault_before_commit))
+}
+
+fn initialize_or_upgrade_schema_inner(
+    conn: &mut Connection,
+    fault_before_commit: Option<fn(&Connection) -> MemoryResult<()>>,
+) -> MemoryResult<()> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(MemoryError::from_sqlite)?;
@@ -71,13 +95,45 @@ pub fn initialize_v1_if_empty(conn: &mut Connection) -> MemoryResult<()> {
     if user_version == 0 && obj_count == 0 {
         tx.execute_batch(INIT_V1_DDL)
             .map_err(MemoryError::from_sqlite)?;
+        tx.execute_batch(UPGRADE_V1_TO_V2_DDL)
+            .map_err(MemoryError::from_sqlite)?;
+        if let Some(fault) = fault_before_commit {
+            fault(&tx)?;
+        }
+        verify_v2_schema(&tx)?;
+        tx.execute_batch("PRAGMA user_version = 2;")
+            .map_err(MemoryError::from_sqlite)?;
+        tx.commit().map_err(MemoryError::from_sqlite)?;
+        return Ok(());
+    }
+
+    if user_version == 1 {
+        verify_v1_schema(&tx)?;
+        tx.execute_batch(UPGRADE_V1_TO_V2_DDL)
+            .map_err(MemoryError::from_sqlite)?;
+        if let Some(fault) = fault_before_commit {
+            fault(&tx)?;
+        }
+        verify_v2_schema(&tx)?;
+        tx.execute_batch("PRAGMA user_version = 2;")
+            .map_err(MemoryError::from_sqlite)?;
         tx.commit().map_err(MemoryError::from_sqlite)?;
         return Ok(());
     }
 
     if user_version == i64::from(MEMORY_SCHEMA_VERSION) {
+        verify_v2_schema(&tx)?;
         tx.commit().map_err(MemoryError::from_sqlite)?;
         return Ok(());
+    }
+
+    if let Ok(found) = u32::try_from(user_version)
+        && found != 0
+    {
+        return Err(MemoryError::UnsupportedSchemaVersion {
+            found,
+            expected: MEMORY_SCHEMA_VERSION,
+        });
     }
 
     Err(MemoryError::InvalidSchema {
@@ -89,6 +145,63 @@ pub fn initialize_v1_if_empty(conn: &mut Connection) -> MemoryResult<()> {
 
 /// Strictly validates the v1 3-table schema, columns, defaults, FKs, indexes, CHECKs, and `sub-self` seed.
 pub fn verify_v1_schema(conn: &Connection) -> MemoryResult<()> {
+    let _ = verify_base_tables(
+        conn,
+        &["memory_subject", "memory_item", "memory_history"],
+    )?;
+    Ok(())
+}
+
+/// Strictly validates the v2 4-table schema (v1 base + `memory_source_excerpt`).
+pub fn verify_v2_schema(conn: &Connection) -> MemoryResult<()> {
+    let tables = verify_base_tables(
+        conn,
+        &[
+            "memory_subject",
+            "memory_item",
+            "memory_history",
+            "memory_source_excerpt",
+        ],
+    )?;
+    verify_table_columns(
+        conn,
+        "memory_source_excerpt",
+        &[
+            ExpectedColumn {
+                name: "item_id",
+                col_type: "TEXT",
+                notnull: true,
+                default_sql: None,
+                pk: 1,
+            },
+            ExpectedColumn {
+                name: "excerpt",
+                col_type: "TEXT",
+                notnull: true,
+                default_sql: None,
+                pk: 0,
+            },
+        ],
+    )?;
+    verify_table_fks(
+        conn,
+        "memory_source_excerpt",
+        &[("item_id", "memory_item", "id", "CASCADE")],
+    )?;
+    verify_table_checks(
+        "memory_source_excerpt",
+        tables
+            .get("memory_source_excerpt")
+            .map_or("", String::as_str),
+        &["CHECK(length(trim(excerpt)) BETWEEN 1 AND 4000)"],
+    )?;
+    Ok(())
+}
+
+fn verify_base_tables(
+    conn: &Connection,
+    expected_table_names: &[&str],
+) -> MemoryResult<BTreeMap<String, String>> {
     let bad_obj_count: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('trigger', 'view')",
@@ -122,9 +235,7 @@ pub fn verify_v1_schema(conn: &Connection) -> MemoryResult<()> {
     drop(table_stmt);
 
     let expected_tables: BTreeSet<&str> =
-        ["memory_subject", "memory_item", "memory_history"]
-            .into_iter()
-            .collect();
+        expected_table_names.iter().copied().collect();
     let actual_tables: BTreeSet<&str> =
         tables.keys().map(String::as_str).collect();
     if actual_tables != expected_tables {
@@ -371,7 +482,7 @@ pub fn verify_v1_schema(conn: &Connection) -> MemoryResult<()> {
 
     verify_memory_indexes(conn)?;
     verify_self_subject_seed(conn)?;
-    Ok(())
+    Ok(tables)
 }
 
 fn verify_table_columns(

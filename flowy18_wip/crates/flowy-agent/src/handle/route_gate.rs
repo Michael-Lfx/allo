@@ -279,6 +279,7 @@ impl AgentHandle {
         self.inner.state.approvals.clear_all();
         lock(&self.inner.state.router_inboxes).clear();
         lock(&self.inner.state.router_turn_submissions).clear();
+        lock(&self.inner.state.direct_user_provenance).clear_all();
         {
             let mut live = lock(&self.inner.state.live);
             for session in live.values_mut() {
@@ -344,6 +345,7 @@ impl AgentHandle {
             // BEFORE publishing the new key so concurrent readers outside
             // `dispatch` never observe a fail-open window.
             lock(&self.inner.state.confirmed_session_routes).clear();
+            lock(&self.inner.state.direct_user_provenance).clear_all();
             let mut live = lock(&self.inner.state.live);
             for session in live.values_mut() {
                 session.created_in_service_epoch = None;

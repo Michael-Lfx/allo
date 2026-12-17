@@ -535,6 +535,45 @@ impl LocalMemoryController {
         }
     }
 
+    pub(super) fn reload_subjects_in_background(
+        &mut self,
+        cx: &Context<'_, Self>,
+    ) {
+        let Some(svc) = self.service.clone() else {
+            return;
+        };
+        let include_archived = self.show_archived;
+        self.subjects_epoch = self.subjects_epoch.wrapping_add(1);
+        let req_subjects_epoch = self.subjects_epoch;
+        let sign_out_epoch = self.sign_out_epoch;
+        self.subjects_task = Some(cx.spawn(async move |weak, cx| {
+            let matters_res = await_memory_op(
+                cx,
+                svc.list_subjects(SubjectKind::Matter, include_archived),
+            )
+            .await;
+            let contacts_res = await_memory_op(
+                cx,
+                svc.list_subjects(SubjectKind::Contact, include_archived),
+            )
+            .await;
+            let _ = weak.update(cx, |ctrl, cx| {
+                if ctrl.sign_out_epoch != sign_out_epoch
+                    || ctrl.subjects_epoch != req_subjects_epoch
+                {
+                    return;
+                }
+                if let (Ok(matters), Ok(contacts)) = (matters_res, contacts_res)
+                {
+                    ctrl.matters = matters;
+                    ctrl.contacts = contacts;
+                    ctrl.reconcile_subject_selections();
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     pub(super) fn reload_subjects_and_items(
         &mut self,
         cx: &mut Context<'_, Self>,

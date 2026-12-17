@@ -92,9 +92,11 @@ pub use handle::{
     RoutedPendingCard, SessionDeliverablesSummary, SessionInspectorSnapshot,
     SessionInvocationRecord, SessionSearchHit, SessionSummary,
     SettledSessionResult, StopTarget, StopWorkResult, TaskTarget,
-    VerifiedSummaryContext, VerifiedUndoTarget, WindowReadStats, WorkStatus,
-    guard_dispatch_directory_hijack, issue_router_managed_plan_write,
-    pending_card_summary_title, sanitize_user_facing_text, write_managed_plan,
+    VerifiedDirectUserMessage, VerifiedSummaryContext, VerifiedUndoTarget,
+    WindowReadStats, WorkStatus, guard_dispatch_directory_hijack,
+    is_plain_text_submission, issue_router_managed_plan_write,
+    pending_card_summary_title, sanitize_user_facing_text, sha256_bytes,
+    write_managed_plan,
 };
 pub use index::{CURRENT_INDEX_SCHEMA_VERSION, validate_session_index};
 pub use local_path::{

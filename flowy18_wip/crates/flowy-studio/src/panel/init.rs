@@ -8,8 +8,8 @@ use crate::composer::{ComposerEvent, ComposerView};
 use crate::drawer::{DrawerEvent, WorkbenchDrawer};
 use crate::feed::{
     ArtifactAction, ChatFeed, OpenAttention, OpenDeliverables, OpenTask,
-    QuoteMessage, RevealFile, VerifySummaryRefreshSlot, WorkingIndicator,
-    WorkingIndicatorEvent,
+    QuoteMessage, RevealFile, SaveMessageAsMemory, VerifySummaryRefreshSlot,
+    WorkingIndicator, WorkingIndicatorEvent,
 };
 use flowy_agent::{AgentHandle, Model, Plan, ProviderCatalog, SessionOrigin};
 use flowy_i18n::I18n;
@@ -209,6 +209,10 @@ impl StudioPanel {
         let quote_sub =
             cx.subscribe(&feed, |panel, _, event: &QuoteMessage, cx| {
                 panel.set_active_quote_from_message(event, cx);
+            });
+        let save_memory_sub =
+            cx.subscribe(&feed, |panel, _, event: &SaveMessageAsMemory, cx| {
+                panel.request_save_message_as_memory(event.0.as_deref(), cx);
             });
         let reveal_sub =
             cx.subscribe(&feed, |panel, _, event: &RevealFile, cx| {
@@ -534,6 +538,7 @@ impl StudioPanel {
             theme_sub,
             overlay_sub,
             quote_sub,
+            save_memory_sub,
             prompt_sub,
         ];
         let home_recovery_available =

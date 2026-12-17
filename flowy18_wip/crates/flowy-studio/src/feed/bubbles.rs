@@ -9,7 +9,7 @@ use gpui::{Context, SharedString, div, prelude::*, px};
 
 use super::process_blocks::tool_result_display_label;
 use super::{
-    ChatFeed, OpenTask, QuoteMessage, is_known_i18n_key,
+    ChatFeed, OpenTask, QuoteMessage, SaveMessageAsMemory, is_known_i18n_key,
     sanitize_user_facing_bubble,
 };
 use crate::markdown;
@@ -65,6 +65,13 @@ impl ChatFeed {
         let quote_label =
             Self::contextual_action_label(self.t("chat.quote_reply"), preview);
         let hover_fg = if is_copied { verified } else { ink };
+        let is_user_bubble =
+            quote_payload.role == crate::quote::QuoteRole::User;
+        let save_mid = quote_payload.source_message_id.clone();
+        let save_label = Self::contextual_action_label(
+            self.t("chat.save_as_memory"),
+            preview,
+        );
         let (bar_sel, copy_sel, quote_sel) = match quote_payload.role {
             crate::quote::QuoteRole::User => {
                 ("chat-user-action-bar", "chat-user-copy", "chat-user-quote")
@@ -132,6 +139,23 @@ impl ChatFeed {
                     cx.emit(quote_payload.clone());
                 })),
             )
+            .when(is_user_bubble, |bar| {
+                bar.child(
+                    make_btn(
+                        ("chat-save-memory", row_id),
+                        "chat-save-memory",
+                        save_label,
+                        muted,
+                        ink,
+                    )
+                    .child(theme::icons::layout_grid().size(px(13.)))
+                    .on_click(cx.listener(
+                        move |_, _, _, cx| {
+                            cx.emit(SaveMessageAsMemory(save_mid.clone()));
+                        },
+                    )),
+                )
+            })
     }
 
     pub(super) fn history_line(

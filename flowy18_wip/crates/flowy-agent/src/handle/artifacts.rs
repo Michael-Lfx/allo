@@ -225,6 +225,8 @@ impl AgentHandle {
             lock(&self.inner.state.latest_verify_refs).remove(session_id);
             self.inner.state.clear_live_telemetry(session_id);
             self.inner.state.approvals.clear_session(session_id);
+            lock(&self.inner.state.direct_user_provenance)
+                .remove_session(session_id);
         } else {
             super::observer::cancel_receipts_for_sessions(
                 &self.inner.state,
@@ -300,6 +302,8 @@ impl AgentHandle {
                 .state
                 .approvals
                 .clear_sessions(session_id, &child_ids);
+            lock(&self.inner.state.direct_user_provenance)
+                .remove_session(session_id);
             let previous_active = lock(&self.inner.state.active).clone();
             if previous_active.as_deref() == Some(session_id)
                 || previous_active

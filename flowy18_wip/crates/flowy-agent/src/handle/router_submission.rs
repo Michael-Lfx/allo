@@ -172,6 +172,7 @@ impl AgentHandle {
             submission,
             text,
             None,
+            None,
             expected_active,
             expected_generation,
             expected_workspace,
@@ -189,22 +190,50 @@ impl AgentHandle {
         expected_generation: u64,
         expected_workspace: Option<AgentWorkspace>,
     ) -> Result<String, &'static str> {
-        let text = prompt.text.clone();
-        self.submit_router_chat_inner(
+        self.submit_router_direct_submission_if_active(
             submission,
-            &text,
-            Some(prompt),
+            prompt,
+            None,
             expected_active,
             expected_generation,
             expected_workspace,
         )
     }
 
+    /// Same as [`Self::submit_router_submission_if_active`], optionally carrying a
+    /// pre-compile SHA-256 digest so a plain-text direct Composer submission can be
+    /// attested in memory after the persisted `Message` is verified byte-identical.
+    pub fn submit_router_direct_submission_if_active(
+        &self,
+        submission: u128,
+        prompt: PromptSubmission,
+        direct_user_raw_digest: Option<[u8; 32]>,
+        expected_active: Option<&str>,
+        expected_generation: u64,
+        expected_workspace: Option<AgentWorkspace>,
+    ) -> Result<String, &'static str> {
+        let text = prompt.text.clone();
+        self.submit_router_chat_inner(
+            submission,
+            &text,
+            Some(prompt),
+            direct_user_raw_digest,
+            expected_active,
+            expected_generation,
+            expected_workspace,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal router submit funnel adds optional pre-compile plain-text digest"
+    )]
     fn submit_router_chat_inner(
         &self,
         submission: u128,
         text: &str,
         structured: Option<PromptSubmission>,
+        direct_user_raw_digest: Option<[u8; 32]>,
         expected_active: Option<&str>,
         expected_generation: u64,
         mut expected_workspace: Option<AgentWorkspace>,
@@ -255,6 +284,7 @@ impl AgentHandle {
                     explicit_session_id: Some(router_id),
                     text,
                     structured_submission: structured,
+                    direct_user_raw_digest,
                     submission: Some(submission),
                     ..Default::default()
                 },
@@ -292,6 +322,7 @@ impl AgentHandle {
                 explicit_session_id: Some(&router_id),
                 text,
                 structured_submission: structured,
+                direct_user_raw_digest,
                 submission: Some(submission),
                 ..Default::default()
             }) {
@@ -305,6 +336,7 @@ impl AgentHandle {
             }
             Err(err) => {
                 let _ = engine.remove_session(&router_id);
+                lock(&state.direct_user_provenance).remove_session(&router_id);
                 let _ = crate::session_attachments::cleanup_session_attachments(
                     &state.root,
                     [router_id.as_str()],

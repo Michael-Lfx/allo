@@ -73,6 +73,7 @@ pub(super) struct TargetedSubmitRequest<'a> {
     pub(super) explicit_session_id: Option<&'a str>,
     pub(super) text: &'a str,
     pub(super) structured_submission: Option<PromptSubmission>,
+    pub(super) direct_user_raw_digest: Option<[u8; 32]>,
     pub(super) submission: Option<u128>,
     #[cfg(any(test, feature = "test-support"))]
     pub(super) selection: Option<SubmissionSelection<'a>>,
@@ -163,6 +164,7 @@ impl AgentRuntime {
             explicit_session_id,
             text,
             structured_submission,
+            direct_user_raw_digest,
             submission,
             #[cfg(any(test, feature = "test-support"))]
             selection,
@@ -643,6 +645,9 @@ impl AgentRuntime {
         if let Some(lease) = work_slot_lease.as_mut() {
             lease.mark_started();
         }
+        let turn_dispatch_receipt_absent = turn_dispatch_receipt_id.is_none();
+        let is_user_prompt_source =
+            matches!(prompt.source, MessageSource::User);
         let user_message_id = if skip_push_user_line {
             None
         } else if let Some(sub_val) = submission {
@@ -766,6 +771,41 @@ impl AgentRuntime {
             drop(live);
             title
         };
+        if let (Some(expected_digest), Some(sub_val)) =
+            (direct_user_raw_digest, submission)
+            && !skip_push_user_line
+            && resumed.is_none()
+            && pending_claim.is_none()
+            && !is_router_announcement
+            && core_session.role == SessionRole::Router
+            && is_user_prompt_source
+            && turn_dispatch_receipt_absent
+            && self.service_epoch() == submit_service_epoch
+        {
+            let expected_msg_id = format!("submission-{sub_val:032x}");
+            let bytes_match = engine
+                .with_session(&id, |rec| {
+                    rec.role == SessionRole::Router
+                        && rec.messages.iter().any(|msg| {
+                            msg.id == expected_msg_id
+                                && super::direct_user_provenance::message_plain_text_for_attestation(msg)
+                                    .is_some_and(|raw| {
+                                        super::direct_user_provenance::sha256_bytes(
+                                            raw.as_bytes(),
+                                        ) == expected_digest
+                                    })
+                        })
+                })
+                .unwrap_or(false);
+            if bytes_match {
+                lock(&state.direct_user_provenance).record(
+                    id.clone(),
+                    expected_msg_id,
+                    expected_digest,
+                    submit_service_epoch,
+                );
+            }
+        }
         if let Some(title) = fallback_title
             && engine.set_session_title(&id, title, true).is_err()
         {

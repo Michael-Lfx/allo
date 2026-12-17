@@ -536,6 +536,19 @@ impl PersonalizationController {
         project_knowledge_catalog(&self.knowledge)
     }
 
+    /// Opens the reused Add Memory modal from a chat bubble (blank manual form when unverified).
+    pub(in crate::app) fn open_memory_editor_from_chat(
+        &self,
+        agent: flowy_agent::AgentHandle,
+        source: Option<flowy_agent::VerifiedDirectUserMessage>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.local_memory.update(cx, |ctrl, cx| {
+            ctrl.open_from_chat_message(agent, source, cx);
+        });
+        cx.notify();
+    }
+
     /// Clears transient status and memory management UI state on sign-out
     /// while preserving `profile.json` and `memory.sqlite` on disk.
     pub(in crate::app) fn reset_for_sign_out(
