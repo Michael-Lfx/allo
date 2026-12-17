@@ -2,12 +2,16 @@
 //! validation, and `SQLite` parameter helpers shared by [`crate::cas_store`]
 //! and [`crate::rollback_executor`].
 
-use std::fs::{File, Metadata, OpenOptions};
+use std::fs::{File, Metadata};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, Prefix};
-use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use flowy_core::current_epoch_ms;
 use flowy_core::fs;
+pub use flowy_core::fs::{
+    create_private_tmp_file, has_unsafe_unc_or_device_prefix,
+    is_unsafe_link_metadata, open_regular_reader, probe_symlink_metadata,
+};
 use rusqlite::{Connection, Params};
 use sha2::{Digest, Sha256};
 
@@ -35,29 +39,6 @@ pub fn to_db_u64(v: u64) -> i64 {
 
 pub const fn from_db_u64(v: i64) -> u64 {
     if v < 0 { 0 } else { v as u64 }
-}
-
-pub fn current_epoch_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
-
-/// Returns `true` when `raw` starts with an unsafe UNC or Windows device namespace prefix.
-pub fn has_unsafe_unc_or_device_prefix(raw: &[u8]) -> bool {
-    raw.starts_with(br"\??\")
-        || raw.starts_with(b"/??/")
-        || raw.starts_with(br"\\.\")
-        || raw.starts_with(b"//./")
-        || raw.strip_prefix(br"\\?\").map_or_else(
-            || raw.starts_with(br"\\") || raw.starts_with(b"//"),
-            |rest| {
-                !matches!(
-                    rest,
-                    [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic()
-                )
-            },
-        )
 }
 
 /// Pure lexical validation run BEFORE any filesystem syscall so UNC, device,
@@ -165,122 +146,6 @@ pub fn ensure_no_reparse_ancestors(path: &Path) -> io::Result<()> {
         }
     }
     Ok(())
-}
-
-/// Non-following metadata probe that returns `Ok(None)` ONLY for `NotFound`,
-/// propagating `PermissionDenied` and other I/O errors fail-closed.
-pub fn probe_symlink_metadata(path: &Path) -> io::Result<Option<Metadata>> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => Ok(Some(meta)),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err),
-    }
-}
-
-pub fn is_unsafe_link_metadata(p: &Path, meta: &Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    if fs::is_windows_reparse_point(meta) {
-        return fs::read_link(p).map_or_else(
-            |e| {
-                matches!(
-                    e.kind(),
-                    io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
-                )
-            },
-            |_| true,
-        );
-    }
-    #[cfg(not(windows))]
-    let _ = p;
-    false
-}
-
-#[cfg(unix)]
-const fn unix_nofollow_nonblock_flags() -> i32 {
-    #[cfg(target_os = "macos")]
-    {
-        // macOS Darwin ABI: O_NONBLOCK (0x0004) | O_NOFOLLOW (0x0100)
-        0x0004 | 0x0100
-    }
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "x86")
-    ))]
-    {
-        // Linux x86/x86_64 ABI: O_NONBLOCK (0x0800) | O_NOFOLLOW (0x20000)
-        0x0800 | 0x2_0000
-    }
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    {
-        // Linux aarch64 ABI: O_NONBLOCK (0o4000 = 0x0800) | O_NOFOLLOW (0o100000 = 0x8000)
-        0x0800 | 0x8000
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        all(
-            target_os = "linux",
-            any(
-                target_arch = "x86_64",
-                target_arch = "x86",
-                target_arch = "aarch64"
-            )
-        )
-    )))]
-    {
-        0
-    }
-}
-
-pub fn open_regular_reader(path: &Path) -> io::Result<File> {
-    let lmeta = fs::symlink_metadata(path)?;
-    if is_unsafe_link_metadata(path, &lmeta) || !lmeta.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "non-regular or symlink",
-        ));
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(unix_nofollow_nonblock_flags());
-    }
-    let file = fs::open_with(path, &opts)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.file_type().is_symlink() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "not regular file",
-        ));
-    }
-    #[cfg(windows)]
-    if fs::is_windows_reparse_point(&meta) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "reparse point replaced file during open",
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if (lmeta.dev(), lmeta.ino()) != (meta.dev(), meta.ino()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "file replaced during open",
-            ));
-        }
-    }
-    Ok(file)
 }
 
 pub fn copy_stream_with_sha256(
@@ -436,18 +301,6 @@ fn query_windows_volume_file_id(file: &File) -> io::Result<VolumeFileId> {
         u64::from(info.dw_volume_serial_number),
         file_id,
     ))
-}
-
-pub fn create_private_tmp_file(path: &Path) -> io::Result<File> {
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600)
-            .custom_flags(unix_nofollow_nonblock_flags());
-    }
-    fs::open_with(path, &opts)
 }
 
 #[cfg(unix)]

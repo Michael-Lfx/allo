@@ -6,17 +6,15 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use flowy_core::fs;
+use flowy_core::fs::{
+    self, create_private_tmp_file, has_unsafe_unc_or_device_prefix,
+    is_unsafe_link_metadata, open_regular_reader, probe_symlink_metadata,
+};
 use flowy_core::persistence::{
     ensure_no_symlink_components, windows_extended_path,
 };
 use rusqlite::{Connection, OpenFlags};
 use uuid::Uuid;
-
-use crate::local_file_io::{
-    create_private_tmp_file, has_unsafe_unc_or_device_prefix,
-    is_unsafe_link_metadata, open_regular_reader, probe_symlink_metadata,
-};
 
 use super::error::{MemoryError, MemoryResult};
 use super::requests::{CleanupReport, CleanupState};
