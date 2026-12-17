@@ -1,0 +1,1187 @@
+//! Permanent native GPUI regression suite for H1 long-chat pagination,
+//! reading anchor stability, global turn badge isolation, async cancellation
+//! barriers, heavy-resource recycling, and outbound request equivalence
+//! (`H-02`, `H-03`, `H-04`, `H-05`, `H-06`, `H-07`).
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::io::{Read as _, Write as _};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll, Waker};
+use std::time::{Duration, Instant};
+
+use flowy_agent::{
+    ChatHistory, ChatHistoryDirection, ChatHistoryWindow,
+    ChatHistoryWindowOutcome, ChatHistoryWindowRequest, ChatLine, LlmConfig,
+    ServiceRouteDescriptor, SessionRouteStatus, TurnStatus,
+};
+use gpui::{AppContext as _, Entity, TestAppContext, px, size};
+use serde_json::{Value, json};
+
+use super::super::*;
+use crate::feed::{HistoryPageKind, HistoryPageRequest};
+
+struct GateState<T> {
+    value: Option<T>,
+    waker: Option<Waker>,
+}
+
+#[derive(Clone)]
+struct AsyncGate<T>(Arc<Mutex<GateState<T>>>);
+
+impl<T> AsyncGate<T> {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(GateState {
+            value: None,
+            waker: None,
+        })))
+    }
+
+    fn resolve(&self, val: T) {
+        let mut st = self.0.lock().unwrap();
+        st.value = Some(val);
+        if let Some(w) = st.waker.take() {
+            w.wake();
+        }
+    }
+}
+
+impl<T> Future for AsyncGate<T> {
+    type Output = T;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<T> {
+        let mut st = self.0.lock().unwrap();
+        if let Some(v) = st.value.take() {
+            Poll::Ready(v)
+        } else {
+            st.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+fn seed_sessions(
+    root: &Path,
+    specs: &[(&str, usize, bool)],
+    active: Option<&str>,
+) {
+    let sess_dir = root.join("sessions");
+    std::fs::create_dir_all(&sess_dir).unwrap();
+    std::fs::write(
+        sess_dir.join("manifest.json"),
+        json!({
+            "schema_version": 1,
+            "min_reader_version": 1,
+            "active": active,
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let mut ui_sessions = Vec::new();
+    for (idx, &(sid, turns, with_early_extras)) in specs.iter().enumerate() {
+        let mut messages = Vec::new();
+        let mut lines = Vec::new();
+        let mut pending_cards = Vec::new();
+        let mut card_origins = BTreeMap::new();
+        for t in 0..turns {
+            let uid = format!("{sid}-u-{t:06}");
+            let aid = format!("{sid}-a-{t:06}");
+            let cid = format!("{sid}-c-{t:06}");
+            messages.push(json!({
+                "id": uid,
+                "role": "user",
+                "content": [{"type": "text", "text": format!("Prompt {sid} turn {t}")}],
+                "source": {"kind": "user"},
+            }));
+            messages.push(json!({
+                "id": aid,
+                "role": "assistant",
+                "content": [{"type": "text", "text": format!("Reply {sid} turn {t}")}],
+                "source": {"kind": "model", "provider": "mock", "model": "mock"},
+            }));
+            lines.push(json!({
+                "kind": "user",
+                "text": format!("Prompt {sid} turn {t}"),
+                "message_id": uid,
+            }));
+            lines.push(json!({
+                "kind": "tool_call",
+                "name": "read_file",
+                "target": format!("f-{t}.md"),
+                "call_id": cid,
+                "running": false,
+            }));
+            lines.push(json!({
+                "kind": "tool_result",
+                "text": format!("ok-{t}"),
+                "is_error": false,
+            }));
+            lines.push(json!({
+                "kind": "assistant",
+                "text": format!("Reply {sid} turn {t}"),
+                "message_id": aid,
+            }));
+            if with_early_extras && t == 5 {
+                lines.push(json!({
+                    "kind": "file_changes",
+                    "files": [{
+                        "path": "early-deliverable.md",
+                        "change": "add",
+                        "added": 10,
+                        "removed": 0,
+                        "binary": false,
+                    }],
+                }));
+                lines.push(json!({
+                    "kind": "verification",
+                    "report_id": "rep-early-05",
+                    "artifact_path": "early-fail.md",
+                    "artifact_hash": "hash-early-05",
+                    "ok": false,
+                    "issues": [{"code": "formula_mismatch", "field": "A1"}],
+                    "override_used": false,
+                }));
+            }
+            if with_early_extras && t < 20 {
+                let card_id = format!("card-early-{t:02}");
+                card_origins.insert(card_id.clone(), uid);
+                pending_cards.push(json!({
+                    "kind": "disambiguation",
+                    "card_id": card_id,
+                    "created_at_ms": 100 + t as u64,
+                    "prompt": format!("Choose {t}"),
+                    "impact_boundary": "local",
+                    "options": [{
+                        "object_id": "opt-1",
+                        "label": "A",
+                        "kind": "record",
+                        "extension": "md",
+                        "anchor_summary": "A",
+                    }],
+                    "allow_multi": false,
+                }));
+            }
+        }
+        let rec = json!({
+            "id": sid,
+            "title": format!("Session {sid}"),
+            "titled": true,
+            "updated_at": 1_000 + idx as u64,
+            "role": "router",
+            "status": {"kind": "completed"},
+            "messages": messages,
+            "pending_cards": pending_cards,
+            "card_origins": card_origins,
+        });
+        let entry = json!({
+            "op": "snapshot",
+            "schema_version": 1,
+            "min_reader_version": 1,
+            "record": rec,
+        });
+        std::fs::write(
+            sess_dir.join(format!("{sid}.jsonl")),
+            format!("{entry}\n"),
+        )
+        .unwrap();
+        ui_sessions.push(json!({
+            "id": sid,
+            "title": format!("Session {sid}"),
+            "titled": true,
+            "updated_at": 1_000 + idx as u64,
+            "role": "router",
+            "status": {"kind": "completed"},
+            "lines": lines,
+        }));
+    }
+    std::fs::write(
+        sess_dir.join("index.json"),
+        json!({
+            "schema_version": 1,
+            "min_reader_version": 1,
+            "active": active,
+            "sessions": ui_sessions,
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+fn open_test_panel(
+    cx: &TestAppContext,
+    root: PathBuf,
+    llm: LlmConfig,
+) -> (Entity<StudioPanel>, gpui::VisualTestContext) {
+    let (panel, mut vcx) = crate::test_support::open_sized_window(
+        cx,
+        1240.,
+        820.,
+        move |w, cx| {
+            let ui =
+                UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+            let mut cfg = crate::test_support::test_studio_config(root);
+            cfg.llm = llm;
+            let mut p = StudioPanel::new(cfg, ui, w, cx);
+            p.cloud_ready = true;
+            p
+        },
+    );
+    vcx.simulate_resize(size(px(1240.), px(820.)));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while panel.read_with(&vcx, |p, _| p.agent.is_initializing()) {
+        assert!(Instant::now() < deadline, "agent init timeout");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panel.update(&mut vcx, |p, cx| {
+        let updates = p.agent.drain_updates();
+        if !updates.is_empty() {
+            p.process_agent_updates(updates, cx);
+        }
+    });
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    (panel, vcx)
+}
+
+#[gpui::test]
+fn h02_prepend_fold_resize_eviction_and_unread_preserve_anchor(
+    cx: &TestAppContext,
+) {
+    let root = crate::test_support::temp_test_path("h02-anchor");
+    seed_sessions(&root, &[("s-a", 80, false)], Some("s-a"));
+    let (panel, mut vcx) =
+        open_test_panel(cx, root.clone(), LlmConfig::default());
+
+    panel.update(&mut vcx, |p, cx| p.open_session("s-a", cx));
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+
+    panel.read_with(&vcx, |p, cx| {
+        assert_eq!(p.history_window.first_turn, 60);
+        assert_eq!(p.history_window.end_turn, 80);
+        assert!(p.history_window.has_older);
+        assert!(!p.history_window.has_newer);
+        assert!(p.feed.read(cx).test_lines().len() <= 80);
+    });
+
+    // Expand fold on turn 70 and anchor viewport at turn 70 (+12px).
+    panel.update(&mut vcx, |p, cx| {
+        p.feed.update(cx, |feed, cx| {
+            let u70_ix = feed
+                .test_lines()
+                .iter()
+                .position(|l| matches!(l, ChatLine::User { message_id: Some(id), .. } if id == "s-a-u-000070"))
+                .expect("u70 present");
+            let (fold_key, _) =
+                feed.test_fold_after(u70_ix, 3).expect("u70 fold present");
+            feed.test_set_turn_expanded(fold_key, true, cx);
+            feed.set_historical_scroll_anchor(u70_ix, 12.0, cx);
+        });
+    });
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+
+    // Prepend older page (40..60 -> merged 40..80).
+    let anchor = panel.read_with(&vcx, |p, _| {
+        p.history_window.oldest_anchor.clone().unwrap()
+    });
+    panel.update(&mut vcx, |p, cx| {
+        super::super::history_paging::handle_history_page_request(
+            p,
+            HistoryPageRequest::LoadOlder { anchor },
+            cx,
+        );
+    });
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+
+    panel.read_with(&vcx, |p, cx| {
+        assert_eq!((p.history_window.first_turn, p.history_window.end_turn), (40, 80));
+        let feed = p.feed.read(cx);
+        assert_eq!(feed.reading_anchor_snapshot().unread_turns, 0);
+        assert_eq!(
+            feed.first_visible_stable_message_id().as_deref(),
+            Some("s-a-u-000070")
+        );
+        let drift =
+            (f32::from(feed.first_visible_offset().offset_in_item) - 12.0).abs();
+        assert!(drift <= 1.0, "prepend drift {drift} > 1px");
+        // Turn 70 fold must remain expanded after prepend!
+        let u70_ix = feed
+            .test_lines()
+            .iter()
+            .position(|l| matches!(l, ChatLine::User { message_id: Some(id), .. } if id == "s-a-u-000070"))
+            .unwrap();
+        let expanded = feed
+            .test_fold_after(u70_ix, 3)
+            .is_some_and(|(_, is_expanded)| is_expanded);
+        assert!(expanded, "expanded fold collapsed after older-page prepend");
+    });
+
+    // Resize width -> anchor stays on u70.
+    vcx.simulate_resize(size(px(900.), px(700.)));
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    panel.read_with(&vcx, |p, cx| {
+        let feed = p.feed.read(cx);
+        assert_eq!(
+            feed.first_visible_stable_message_id().as_deref(),
+            Some("s-a-u-000070")
+        );
+    });
+
+    // Two more older loads exceed retained cap (60) -> evicts farthest side,
+    // strictly keeping total retained turns <= 60.
+    for _ in 0..2 {
+        let maybe_anchor = panel
+            .read_with(&vcx, |p, _| p.history_window.oldest_anchor.clone());
+        if let Some(a) = maybe_anchor {
+            panel.update(&mut vcx, |p, cx| {
+                p.feed.update(cx, |f, cx| {
+                    f.set_historical_scroll_anchor(0, 0.0, cx);
+                });
+                super::super::history_paging::handle_history_page_request(
+                    p,
+                    HistoryPageRequest::LoadOlder { anchor: a },
+                    cx,
+                );
+            });
+            vcx.update(|w, cx| w.draw(cx).clear(cx));
+        }
+    }
+    panel.read_with(&vcx, |p, _| {
+        assert!(
+            p.history_window.end_turn - p.history_window.first_turn <= 60,
+            "retained turns exceeded cap: {}..{}",
+            p.history_window.first_turn,
+            p.history_window.end_turn
+        );
+    });
+
+    // Jump back to latest -> resets to tail 60..80.
+    panel.update(&mut vcx, |p, cx| {
+        p.feed.update(cx, crate::feed::ChatFeed::jump_to_latest);
+    });
+    vcx.run_until_parked();
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    panel.read_with(&vcx, |p, cx| {
+        assert_eq!(
+            (p.history_window.first_turn, p.history_window.end_turn),
+            (60, 80)
+        );
+        assert!(!p.history_window.has_newer);
+        assert!(p.feed.read(cx).reading_anchor_snapshot().follow_bottom);
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn h03_last_twenty_turns_never_borrow_u0_badges_and_keep_global_deliverables(
+    cx: &TestAppContext,
+) {
+    let root = crate::test_support::temp_test_path("h03-badges");
+    seed_sessions(&root, &[("s-b", 100, true)], Some("s-b"));
+    let (panel, mut vcx) =
+        open_test_panel(cx, root.clone(), LlmConfig::default());
+
+    panel.update(&mut vcx, |p, cx| p.open_session("s-b", cx));
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+
+    panel.read_with(&vcx, |p, cx| {
+        let feed = p.feed.read(cx);
+        assert_eq!(
+            (p.history_window.first_turn, p.history_window.end_turn),
+            (80, 100)
+        );
+        let mut ords: Vec<usize> =
+            feed.test_user_turn_ordinals().values().copied().collect();
+        ords.sort_unstable();
+        assert_eq!(ords, (80..100).collect::<Vec<_>>());
+        // Turns 0..20 all have pending cards, yet NONE of 80..100 may inherit their badge!
+        for (&row_ix, &turn_ix) in feed.test_user_turn_ordinals() {
+            assert!(turn_ix >= 80);
+            assert!(
+                feed.test_turn_question_statuses().get(&turn_ix).is_none(),
+                "turn {turn_ix} (row {row_ix}) wrongly inherited an early badge"
+            );
+        }
+        // Global deliverables & failed verifications from off-page turn 5 stay visible!
+        let all_items = feed.all_deliverable_items();
+        assert!(
+            all_items.as_ref().is_some_and(|items| items
+                .iter()
+                .any(|i| i.entry.path == "early-deliverable.md")),
+            "off-page deliverable must remain in all_deliverable_items (got {all_items:?})"
+        );
+        assert!(
+            feed.failed_verifications()
+                .iter()
+                .any(|f| f.report_id == "rep-early-05"),
+            "off-page failed verification must remain in failed_verifications"
+        );
+        assert!(feed.has_trace_attention());
+        // Sent prompt recall keeps 64 latest prompts (not just the 20 visible turns).
+        assert_eq!(p.cached_sent_prompts.len(), 64);
+        assert_eq!(
+            p.cached_sent_prompts.first().map(String::as_str),
+            Some("Prompt s-b turn 36")
+        );
+        assert_eq!(
+            p.cached_sent_prompts.last().map(String::as_str),
+            Some("Prompt s-b turn 99")
+        );
+    });
+
+    // Missing artifact focus returns false without leaving the current window.
+    let missing_focused =
+        panel.update(&mut vcx, |p, cx| p.focus_artifact("art-missing", cx));
+    assert!(!missing_focused);
+    panel.read_with(&vcx, |p, _| {
+        assert_eq!(
+            (p.history_window.first_turn, p.history_window.end_turn),
+            (80, 100)
+        );
+    });
+
+    // Off-page verification focus jumps directly to Around(turn 5).
+    panel.update(&mut vcx, |p, cx| {
+        super::super::history_paging::handle_history_page_request(
+            p,
+            HistoryPageRequest::LocateVerification {
+                report_id: "rep-early-05".into(),
+                artifact_path: "early-fail.md".into(),
+            },
+            cx,
+        );
+    });
+    panel.read_with(&vcx, |p, _| {
+        assert!(
+            5 >= p.history_window.first_turn && 5 < p.history_window.end_turn,
+            "LocateVerification did not land on turn 5: {}..{}",
+            p.history_window.first_turn,
+            p.history_window.end_turn
+        );
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn h04_async_barriers_aba_out_of_order_retry_and_hundred_session_recycling(
+    cx: &TestAppContext,
+) {
+    let root = crate::test_support::temp_test_path("h04-barriers");
+    let mut specs_owned: Vec<String> =
+        (0..100).map(|i| format!("s-{i:03}")).collect();
+    let specs: Vec<(&str, usize, bool)> = specs_owned
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.as_str(), if i < 2 { 80 } else { 25 }, false))
+        .collect();
+    seed_sessions(&root, &specs, Some("s-000"));
+    let (panel, mut vcx) =
+        open_test_panel(cx, root.clone(), LlmConfig::default());
+
+    type RecordedPageCall = (
+        HistoryPageKind,
+        ChatHistoryWindowRequest,
+        AsyncGate<Result<ChatHistoryWindow, &'static str>>,
+    );
+    let recorded: Arc<Mutex<Vec<RecordedPageCall>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let rec_clone = Arc::clone(&recorded);
+    let bg = vcx.background_executor.clone();
+    panel.update(&mut vcx, |p, _| {
+        p.history_page_observer = Some(Arc::new(move |kind, req| {
+            let gate = AsyncGate::new();
+            rec_clone.lock().unwrap().push((kind, req, gate.clone()));
+            bg.spawn(gate)
+        }));
+    });
+
+    // 1. A -> B -> A: stale LoadOlder on s-000 must be dropped.
+    panel.update(&mut vcx, |p, cx| p.open_session("s-000", cx));
+    let anchor = panel.read_with(&vcx, |p, _| {
+        p.history_window.oldest_anchor.clone().unwrap()
+    });
+    panel.update(&mut vcx, |p, cx| {
+        super::super::history_paging::handle_history_page_request(
+            p,
+            HistoryPageRequest::LoadOlder { anchor },
+            cx,
+        );
+    });
+    let (_, req_aba, gate_aba) = recorded.lock().unwrap().remove(0);
+    let stale_win =
+        panel.read_with(&vcx, |p, _| p.agent.chat_history_window(&req_aba));
+    panel.update(&mut vcx, |p, cx| {
+        p.open_session("s-001", cx);
+        p.open_session("s-000", cx);
+    });
+    gate_aba.resolve(Ok(stale_win));
+    vcx.run_until_parked();
+    panel.read_with(&vcx, |p, _| {
+        assert_eq!(
+            (p.history_window.first_turn, p.history_window.end_turn),
+            (60, 80),
+            "stale A->B->A response overwrote active window"
+        );
+    });
+
+    // 2. Out-of-order Around: jump 1 (turn 10) then jump 2 (turn 40);
+    //    jump 2 completes first, late jump 1 must be discarded.
+    panel.update(&mut vcx, |p, cx| {
+        super::super::history_paging::handle_history_page_request(
+            p,
+            HistoryPageRequest::LocateQuote {
+                source_message_id: "s-000-u-000010".into(),
+                return_anchor: None,
+            },
+            cx,
+        );
+        super::super::history_paging::handle_history_page_request(
+            p,
+            HistoryPageRequest::LocateQuote {
+                source_message_id: "s-000-u-000040".into(),
+                return_anchor: None,
+            },
+            cx,
+        );
+    });
+    let (_, req_10, gate_10) = recorded.lock().unwrap().remove(0);
+    let (_, req_40, gate_40) = recorded.lock().unwrap().remove(0);
+    let win_10 =
+        panel.read_with(&vcx, |p, _| p.agent.chat_history_window(&req_10));
+    let win_40 =
+        panel.read_with(&vcx, |p, _| p.agent.chat_history_window(&req_40));
+    gate_40.resolve(Ok(win_40));
+    vcx.run_until_parked();
+    gate_10.resolve(Ok(win_10));
+    vcx.run_until_parked();
+    panel.read_with(&vcx, |p, _| {
+        assert!(
+            40 >= p.history_window.first_turn && 40 < p.history_window.end_turn,
+            "late out-of-order Around(10) overwrote Around(40): {}..{}",
+            p.history_window.first_turn,
+            p.history_window.end_turn
+        );
+    });
+
+    // 3. Error preserves window and mounts retry banner; retry succeeds.
+    let anchor_err = panel.read_with(&vcx, |p, _| {
+        p.history_window.oldest_anchor.clone().unwrap()
+    });
+    let before_range = panel.read_with(&vcx, |p, _| {
+        (p.history_window.first_turn, p.history_window.end_turn)
+    });
+    panel.update(&mut vcx, |p, cx| {
+        super::super::history_paging::handle_history_page_request(
+            p,
+            HistoryPageRequest::LoadOlder { anchor: anchor_err },
+            cx,
+        );
+    });
+    let (_, req_err, gate_err) = recorded.lock().unwrap().remove(0);
+    gate_err.resolve(Err("simulated load failure"));
+    vcx.run_until_parked();
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    panel.read_with(&vcx, |p, cx| {
+        assert_eq!(
+            (p.history_window.first_turn, p.history_window.end_turn),
+            before_range
+        );
+        assert!(p.feed.read(cx).test_window_error_older());
+    });
+    let retry_bounds = vcx
+        .debug_bounds("chat-history-older-retry")
+        .expect("retry banner mounted");
+    vcx.simulate_click(retry_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    let (_, req_retry, gate_retry) = recorded.lock().unwrap().remove(0);
+    let win_retry =
+        panel.read_with(&vcx, |p, _| p.agent.chat_history_window(&req_retry));
+    gate_retry.resolve(Ok(win_retry));
+    vcx.run_until_parked();
+    panel.read_with(&vcx, |p, cx| {
+        assert!(!p.feed.read(cx).test_window_error_older());
+        assert!(
+            p.history_window.first_turn < before_range.0,
+            "retry did not load older turns: {}..{} vs {before_range:?}",
+            p.history_window.first_turn,
+            p.history_window.end_turn
+        );
+    });
+
+    // 4. Disable observer, verify missing quote does not move viewport or steal focus.
+    panel.update(&mut vcx, |p, _| {
+        p.history_page_observer = None;
+    });
+    let sentinel = vcx.update(|_, cx| cx.focus_handle());
+    vcx.update(|w, cx| sentinel.focus(w, cx));
+    let _ = req_err;
+    panel.update(&mut vcx, |p, cx| {
+        super::super::history_paging::handle_history_page_request(
+            p,
+            HistoryPageRequest::LocateQuote {
+                source_message_id: "does-not-exist".into(),
+                return_anchor: None,
+            },
+            cx,
+        );
+    });
+    vcx.run_until_parked();
+    assert_eq!(
+        vcx.read_entity(&panel, |p, _| p.notice),
+        Some("notice.quote_target_missing")
+    );
+    assert_eq!(vcx.update(|w, cx| w.focused(cx)), Some(sentinel));
+
+    // 5. Cycle across all 100 sessions and verify heavy resources stay strictly bounded.
+    for sid in &specs_owned {
+        panel.update(&mut vcx, |p, cx| p.open_session(sid, cx));
+    }
+    panel.read_with(&vcx, |p, cx| {
+        let (lines_n, focus_n, expanded_n, heights_n, states_n) =
+            p.feed.read(cx).test_resource_counts();
+        assert!(lines_n <= 80, "lines len {lines_n}");
+        assert_eq!(focus_n, lines_n);
+        assert!(expanded_n <= lines_n);
+        assert!(heights_n <= lines_n);
+        assert!(states_n <= 100);
+    });
+    specs_owned.clear();
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn h05_repeated_new_task_preserves_draft_and_anchor_without_empty_sessions(
+    cx: &TestAppContext,
+) {
+    let root = crate::test_support::temp_test_path("h05-new-task");
+    seed_sessions(&root, &[("s-a", 60, false)], Some("s-a"));
+    let (panel, mut vcx) =
+        open_test_panel(cx, root.clone(), LlmConfig::default());
+
+    panel.update(&mut vcx, |p, cx| {
+        p.open_session("s-a", cx);
+    });
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    panel.update(&mut vcx, |p, cx| {
+        p.feed.update(cx, |f, cx| {
+            let u50 = f
+                .test_lines()
+                .iter()
+                .position(|l| matches!(l, ChatLine::User { message_id: Some(id), .. } if id == "s-a-u-000050"))
+                .unwrap();
+            f.set_historical_scroll_anchor(u50, 8.0, cx);
+        });
+        p.fill_prompt("原篇草稿不能丢", cx);
+        p.new_task(cx);
+        p.fill_prompt("新草稿保留", cx);
+        p.new_task(cx);
+        assert_eq!(p.prompt_text(cx), "新草稿保留");
+        assert_eq!(p.agent.list_sessions().len(), 1);
+    });
+    panel.update(&mut vcx, |p, cx| p.open_session("s-a", cx));
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    panel.read_with(&vcx, |p, cx| {
+        assert_eq!(super::visible_prompt(p, cx), "原篇草稿不能丢");
+        assert!(
+            50 >= p.history_window.first_turn && 50 < p.history_window.end_turn
+        );
+        assert_eq!(
+            p.feed.read(cx).first_visible_stable_message_id().as_deref(),
+            Some("s-a-u-000050")
+        );
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+fn normalize_outbound_json(raw: &[u8]) -> Value {
+    fn strip(v: &mut Value) {
+        match v {
+            Value::Object(map) => {
+                map.remove("id");
+                map.remove("request_id");
+                map.remove("timestamp");
+                map.remove("created");
+                map.remove("turn_id");
+                map.remove("submission_id");
+                for val in map.values_mut() {
+                    strip(val);
+                }
+            }
+            Value::Array(arr) => {
+                for item in arr {
+                    strip(item);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut v: Value = serde_json::from_slice(raw).expect("valid JSON request");
+    strip(&mut v);
+    v
+}
+
+#[gpui::test]
+fn h06_outbound_request_identical_across_start_mid_tail_and_zero_paging_posts(
+    cx: &TestAppContext,
+) {
+    let mut captured_bodies = Vec::new();
+    for position in ["start", "mid", "tail"] {
+        let root =
+            crate::test_support::temp_test_path(&format!("h06-{position}"));
+        seed_sessions(&root, &[("s-eq", 60, false)], Some("s-eq"));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let bodies: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+        let count_c = Arc::clone(&count);
+        let bodies_c = Arc::clone(&bodies);
+        let _srv = std::thread::spawn(move || {
+            if let Some(mut stream) = listener.incoming().flatten().next() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                let mut buf = Vec::new();
+                let mut tmp = [0_u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0_usize;
+                while let Ok(n) = stream.read(&mut tmp) {
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) =
+                            buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        for line in String::from_utf8_lossy(&buf[..pos]).lines()
+                        {
+                            let lower = line.to_ascii_lowercase();
+                            if let Some(v) =
+                                lower.strip_prefix("content-length:")
+                            {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(he) = header_end
+                        && buf.len() >= he + content_len
+                    {
+                        break;
+                    }
+                }
+                let body =
+                    header_end.map_or_else(Vec::new, |he| buf[he..].to_vec());
+                bodies_c.lock().unwrap().push(body);
+                count_c.fetch_add(1, Ordering::SeqCst);
+                let sse = "data: {\"id\":\"r\",\"object\":\"chat.completion.chunk\",\"created\":1733500000,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"done\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"r\",\"object\":\"chat.completion.chunk\",\"created\":1733500000,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                    sse.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        let base_url = format!("http://{addr}/v1");
+        let llm = LlmConfig {
+            api_key: Some("k".into()),
+            base_url: base_url.clone(),
+            model: "m".into(),
+            provider: "openai".into(),
+            ..LlmConfig::default()
+        };
+        let (panel, mut vcx) = open_test_panel(cx, root.clone(), llm);
+        panel.update(&mut vcx, |p, cx| {
+            let _ = p.agent.set_service_route(Some(ServiceRouteDescriptor {
+                channel: "flowy_cloud".into(),
+                issuer: "https://issuer.example.com".into(),
+                service: "flowy".into(),
+                endpoint: base_url,
+                verified_subject: Some("u".into()),
+                billing_identity: "jwt".into(),
+                credential_ref_version: None,
+            }));
+            if let SessionRouteStatus::ConfirmationRequired {
+                confirmation,
+                ..
+            } = p.agent.session_route_status("s-eq")
+            {
+                let _ = p.agent.confirm_session_route(&confirmation);
+            }
+            p.catalog.replace(vec![flowy_agent::CatalogModel {
+                id: "m".into(),
+                name: "M".into(),
+                ..Default::default()
+            }]);
+            p.open_session("s-eq", cx);
+        });
+        if position == "start" {
+            panel.update(&mut vcx, |p, cx| {
+                super::super::history_paging::handle_history_page_request(
+                    p,
+                    HistoryPageRequest::LocateQuote {
+                        source_message_id: "s-eq-u-000002".into(),
+                        return_anchor: None,
+                    },
+                    cx,
+                );
+            });
+        } else if position == "mid" {
+            panel.update(&mut vcx, |p, cx| {
+                super::super::history_paging::handle_history_page_request(
+                    p,
+                    HistoryPageRequest::LocateQuote {
+                        source_message_id: "s-eq-u-000030".into(),
+                        return_anchor: None,
+                    },
+                    cx,
+                );
+            });
+        }
+        // Paging must trigger ZERO outbound model requests and create NO memory.sqlite.
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        assert!(
+            !flowy_core::fs::exists(
+                flowy_agent::memory::MemoryService::default_db_path(&root)
+            )
+            .expect("check memory.sqlite path"),
+            "paging must not write memory.sqlite"
+        );
+        panel.update(&mut vcx, |p, cx| {
+            p.fill_prompt("H06_EXACT_PROBE", cx);
+        });
+        vcx.update(|w, cx| w.draw(cx).clear(cx));
+        panel.update(&mut vcx, |p, cx| {
+            p.send_prompt(cx);
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while count.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            vcx.run_until_parked();
+        }
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            1,
+            "expected exactly 1 outbound request for {position}"
+        );
+        let raw = bodies.lock().unwrap().remove(0);
+        let text = String::from_utf8_lossy(&raw);
+        assert!(text.contains("H06_EXACT_PROBE"));
+        captured_bodies.push(normalize_outbound_json(&raw));
+        drop(panel);
+        let _ = std::fs::remove_dir_all(root);
+    }
+    assert_eq!(
+        captured_bodies[0], captured_bodies[1],
+        "start vs mid diverged"
+    );
+    assert_eq!(
+        captured_bodies[1], captured_bodies[2],
+        "mid vs tail diverged"
+    );
+}
+
+#[gpui::test]
+fn r3_r4_r5_r6_r7_l2_regressions(cx: &TestAppContext) {
+    let root = crate::test_support::temp_test_path("l2-r3-r7");
+    seed_sessions(&root, &[("s-v", 60, true)], Some("s-v"));
+    let (panel, mut vcx) =
+        open_test_panel(cx, root.clone(), LlmConfig::default());
+
+    panel.update(&mut vcx, |p, cx| p.open_session("s-v", cx));
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+
+    // R3: whitespace-padded `report_id` and empty `report_id` resolve without looping;
+    // missing verification emits notice without stealing focus or recursing.
+    panel.update(&mut vcx, |p, cx| {
+        p.feed.update(cx, |feed, cx| {
+            let _ = feed.focus_verification_row("  rep-early-05  ", "", cx);
+        });
+    });
+    vcx.run_until_parked();
+    panel.read_with(&vcx, |p, _| {
+        assert!(
+            p.history_window.first_turn <= 5 && 5 < p.history_window.end_turn
+        );
+    });
+    panel.update(&mut vcx, |p, cx| {
+        super::super::history_paging::handle_history_page_request(
+            p,
+            HistoryPageRequest::JumpToLatest,
+            cx,
+        );
+    });
+    vcx.run_until_parked();
+    panel.update(&mut vcx, |p, cx| {
+        p.feed.update(cx, |feed, cx| {
+            let _ = feed.focus_verification_row("", "early-fail.md", cx);
+        });
+    });
+    vcx.run_until_parked();
+    panel.read_with(&vcx, |p, _| {
+        assert!(
+            p.history_window.first_turn <= 5 && 5 < p.history_window.end_turn
+        );
+    });
+    let sentinel = vcx.update(|_, cx| cx.focus_handle());
+    vcx.update(|w, cx| sentinel.focus(w, cx));
+    panel.update(&mut vcx, |p, cx| {
+        p.notice = None;
+        p.feed.update(cx, |feed, cx| {
+            let _ =
+                feed.focus_verification_row("  missing-rep  ", "none.md", cx);
+        });
+    });
+    vcx.run_until_parked();
+    assert_eq!(
+        vcx.read_entity(&panel, |p, _| p.notice),
+        Some("notice.quote_target_missing")
+    );
+    vcx.update(|w, _cx| assert!(sentinel.is_focused(w)));
+
+    // R4: historical window `0..20` (`has_newer == true`) while busy must not mark folds live.
+    panel.update(&mut vcx, |p, cx| {
+        let mut w = p.agent.chat_history_window(&ChatHistoryWindowRequest {
+            session_id: "s-v".into(),
+            view_instance: 9,
+            request_seq: 1,
+            direction: ChatHistoryDirection::Range {
+                first_turn: 0,
+                end_turn: 20,
+            },
+            max_turns: 20,
+            max_bytes: usize::MAX,
+            known_revision: None,
+            known_summary_revision: None,
+        });
+        assert!(w.has_newer);
+        w.history.status = TurnStatus::Running;
+        p.feed.update(cx, |feed, cx| feed.sync_window(w, true, cx));
+    });
+    panel.read_with(&vcx, |p, cx| {
+        assert!(
+            !p.feed.read(cx).test_any_live_fold(),
+            "historical window fold marked live while busy"
+        );
+    });
+
+    // R5: `0 -> 1` unread on `Unchanged` and no multi-tool double-count within same turn.
+    panel.update(&mut vcx, |p, cx| {
+        let mut base = p.agent.chat_history_window(&ChatHistoryWindowRequest {
+            session_id: "s-v".into(),
+            view_instance: 10,
+            request_seq: 1,
+            direction: ChatHistoryDirection::Range {
+                first_turn: 0,
+                end_turn: 1,
+            },
+            max_turns: 1,
+            max_bytes: usize::MAX,
+            known_revision: None,
+            known_summary_revision: None,
+        });
+        base.session_id = "s-r5".into();
+        base.total_turns = 1;
+        base.end_turn_index = 1;
+        base.has_older = false;
+        base.has_newer = false;
+        base.global_reply_count = 0;
+        base.history = ChatHistory {
+            rows: vec![ChatLine::User {
+                text: "hello".into(),
+                message_id: Some("r5-u0".into()),
+                submission: None,
+            }],
+            ..ChatHistory::default()
+        };
+        let mut upd = base.clone();
+        upd.outcome = ChatHistoryWindowOutcome::Unchanged;
+        p.feed.update(cx, |feed, cx| {
+            feed.sync_window(base, true, cx);
+            feed.set_historical_scroll_anchor(0, 0.0, cx);
+            upd.global_reply_count = 1;
+            feed.sync_window_unchanged(&upd, cx);
+            assert_eq!(feed.test_unread_and_last_turn().0, 1);
+            // Mid-turn tool call drops global_reply_count back to 0, then final reply returns to 1.
+            upd.global_reply_count = 0;
+            feed.sync_window_unchanged(&upd, cx);
+            upd.global_reply_count = 1;
+            feed.sync_window_unchanged(&upd, cx);
+            assert_eq!(
+                feed.test_unread_and_last_turn().0,
+                1,
+                "multi-tool turn double-counted unread"
+            );
+            // Next turn advances unread to 2.
+            upd.total_turns = 2;
+            upd.global_reply_count = 2;
+            feed.sync_window_unchanged(&upd, cx);
+            assert_eq!(feed.test_unread_and_last_turn().0, 2);
+        });
+
+        // R5-1: `Loaded` windows with identical historical slice rows must still
+        // advance `unread_turns` and reset `last_turn_count` when `total_turns` changes.
+        let mut hist_w =
+            p.agent.chat_history_window(&ChatHistoryWindowRequest {
+                session_id: "s-v".into(),
+                view_instance: 12,
+                request_seq: 1,
+                direction: ChatHistoryDirection::Range {
+                    first_turn: 0,
+                    end_turn: 20,
+                },
+                max_turns: 20,
+                max_bytes: usize::MAX,
+                known_revision: None,
+                known_summary_revision: None,
+            });
+        hist_w.session_id = "s-r5-loaded".into();
+        hist_w.total_turns = 25;
+        hist_w.has_newer = true;
+        hist_w.global_reply_count = 25;
+        let same_rows = hist_w.clone();
+        p.feed.update(cx, |feed, cx| {
+            feed.sync_window(hist_w, true, cx);
+            feed.set_historical_scroll_anchor(0, 0.0, cx);
+            let mut start_26 = same_rows.clone();
+            start_26.total_turns = 26;
+            start_26.global_reply_count = 25;
+            feed.sync_window(start_26, false, cx);
+            assert_eq!(feed.test_unread_and_last_turn(), (0, 25));
+
+            let mut reply_26 = same_rows.clone();
+            reply_26.total_turns = 26;
+            reply_26.global_reply_count = 26;
+            feed.sync_window(reply_26, false, cx);
+            assert_eq!(
+                feed.test_unread_and_last_turn(),
+                (1, 26),
+                "Loaded unchanged slice dropped unread count"
+            );
+
+            let mut del_26 = same_rows.clone();
+            del_26.total_turns = 25;
+            del_26.global_reply_count = 25;
+            feed.sync_window(del_26, false, cx);
+            assert_eq!(
+                feed.test_unread_and_last_turn(),
+                (1, 25),
+                "Loaded unchanged slice kept stale last_turn_count after shrink"
+            );
+
+            let mut reply_26b = same_rows;
+            reply_26b.total_turns = 26;
+            reply_26b.global_reply_count = 26;
+            feed.sync_window(reply_26b, false, cx);
+            assert_eq!(feed.test_unread_and_last_turn(), (2, 26));
+        });
+    });
+
+    // R6: `sync_history(None)` captures global `anchor_turn` and `last_turn_count` before zeroing.
+    panel.update(&mut vcx, |p, cx| {
+        let mut w = p.agent.chat_history_window(&ChatHistoryWindowRequest {
+            session_id: "s-v".into(),
+            view_instance: 11,
+            request_seq: 1,
+            direction: ChatHistoryDirection::Range {
+                first_turn: 40,
+                end_turn: 60,
+            },
+            max_turns: 20,
+            max_bytes: usize::MAX,
+            known_revision: None,
+            known_summary_revision: None,
+        });
+        w.session_id = "s-r6-noid".into();
+        for row in &mut w.history.rows {
+            match row {
+                ChatLine::User { message_id, .. }
+                | ChatLine::Assistant { message_id, .. } => *message_id = None,
+                _ => {}
+            }
+        }
+        p.feed.update(cx, |feed, cx| {
+            feed.sync_window(w, true, cx);
+            let ix_45 = feed
+                .test_lines()
+                .iter()
+                .position(|l| {
+                    matches!(l, ChatLine::User { text, .. } if text.contains("turn 45"))
+                })
+                .expect("turn 45 present");
+            feed.set_historical_scroll_anchor(ix_45, 4.0, cx);
+            feed.sync_history(None, ChatHistory::default(), cx);
+            let saved = feed
+                .test_saved_reading_state("s-r6-noid")
+                .expect("saved anchor for outgoing session");
+            assert_eq!(saved.anchor_turn, Some(45));
+            assert_eq!(saved.last_turn_count, 60);
+        });
+    });
+
+    // R7: streaming `Assistant(None)` keeps `row_id` on commit; ID-less insert never steals keyed `row_id`.
+    panel.update(&mut vcx, |p, cx| {
+        p.feed.update(cx, |feed, cx| {
+            feed.sync_history(
+                Some("s-r7".into()),
+                ChatHistory {
+                    rows: vec![ChatLine::Assistant {
+                        text: "hi".into(),
+                        message_id: None,
+                    }],
+                    ..ChatHistory::default()
+                },
+                cx,
+            );
+            let rid = feed.test_row_ids()[0];
+            feed.sync_history(
+                Some("s-r7".into()),
+                ChatHistory {
+                    rows: vec![ChatLine::Assistant {
+                        text: "hi!".into(),
+                        message_id: Some("a-1".into()),
+                    }],
+                    ..ChatHistory::default()
+                },
+                cx,
+            );
+            assert_eq!(feed.test_row_ids()[0], rid, "commit dropped row_id");
+            feed.sync_history(
+                Some("s-r7".into()),
+                ChatHistory {
+                    rows: vec![
+                        ChatLine::Assistant {
+                            text: "prepended".into(),
+                            message_id: None,
+                        },
+                        ChatLine::Assistant {
+                            text: "hi!".into(),
+                            message_id: Some("a-1".into()),
+                        },
+                    ],
+                    ..ChatHistory::default()
+                },
+                cx,
+            );
+            assert_eq!(
+                feed.test_row_ids()[1],
+                rid,
+                "ID-less row stole keyed row_id"
+            );
+            assert_ne!(feed.test_row_ids()[0], rid);
+        });
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}

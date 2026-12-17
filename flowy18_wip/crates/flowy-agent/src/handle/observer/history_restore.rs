@@ -188,6 +188,7 @@ pub(in crate::handle) fn import_engine_sessions(
                 &mut existing.projection.lines,
                 &override_artifacts,
             );
+            existing.projection.mark_structural_mutation();
             bind_override_artifact_receipts(
                 &existing.projection.lines,
                 &mut existing.card_receipts,
@@ -231,6 +232,7 @@ pub(in crate::handle) fn import_engine_sessions(
                             && text.as_str() == existing.status.key()
                         {
                             TurnStatus::Stopped.key().clone_into(text);
+                            existing.projection.mark_structural_mutation();
                         }
                         existing.status = TurnStatus::Stopped;
                         existing.updated_at =

@@ -359,6 +359,7 @@ impl AgentRuntime {
                         if text == TurnStatus::Stopped.key()
                 ) {
                     session.projection.lines.pop();
+                    session.projection.mark_structural_mutation();
                 }
                 session.updated_at = now_ms();
             }

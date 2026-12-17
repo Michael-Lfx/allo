@@ -4,7 +4,15 @@
 //! engine observer (text deltas, tool lifecycle) and never interprets provider
 //! wire types, so this crate no longer depends on any agent kernel.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use serde::{Deserialize, Serialize};
+
+static NEXT_PROJECTION_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_projection_instance_id() -> u64 {
+    NEXT_PROJECTION_INSTANCE_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -181,12 +189,47 @@ impl TurnStatus {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug)]
 pub struct ChatProjection {
     pub lines: Vec<ChatLine>,
     pending: String,
     pending_reasoning: String,
     reasoning_started: Option<std::time::Instant>,
+    /// Unique per-instance identity (fresh on `Default`/`Clone`/`from_lines`)
+    /// so external incremental window caches cannot suffer allocator ABA reuse.
+    instance_id: u64,
+    /// Monotonic mutation counter bumped by `ChatProjection` mutators.
+    version: u64,
+    /// Bumped on non-append structural mutations (e.g. `retain`).
+    structural_epoch: u64,
+}
+
+impl Default for ChatProjection {
+    fn default() -> Self {
+        Self {
+            lines: Vec::new(),
+            pending: String::new(),
+            pending_reasoning: String::new(),
+            reasoning_started: None,
+            instance_id: next_projection_instance_id(),
+            version: 0,
+            structural_epoch: 0,
+        }
+    }
+}
+
+impl Clone for ChatProjection {
+    fn clone(&self) -> Self {
+        Self {
+            lines: self.lines.clone(),
+            pending: self.pending.clone(),
+            pending_reasoning: self.pending_reasoning.clone(),
+            reasoning_started: self.reasoning_started,
+            instance_id: next_projection_instance_id(),
+            version: self.version,
+            structural_epoch: self.structural_epoch,
+        }
+    }
 }
 
 /// Semantic role assigned by the host projection for each row in `ChatHistory::rows`.
@@ -285,6 +328,105 @@ impl ChatProjection {
         }
     }
 
+    #[inline]
+    const fn bump(&mut self) {
+        self.version = self.version.wrapping_add(1);
+    }
+
+    #[inline]
+    #[must_use]
+    pub(crate) const fn instance_id(&self) -> u64 {
+        self.instance_id
+    }
+
+    #[inline]
+    #[must_use]
+    pub(crate) const fn version(&self) -> u64 {
+        self.version
+    }
+
+    #[inline]
+    #[must_use]
+    pub(crate) const fn structural_epoch(&self) -> u64 {
+        self.structural_epoch
+    }
+
+    /// Marks an in-place or structural mutation of `self.lines` (such as
+    /// `retain`, `pop`, verification replacement, or binding committed IDs)
+    /// so [`crate::handle::history_window`] forces a full re-index.
+    #[inline]
+    pub(crate) const fn mark_structural_mutation(&mut self) {
+        self.structural_epoch = self.structural_epoch.wrapping_add(1);
+        self.bump();
+    }
+
+    #[inline]
+    #[must_use]
+    pub(crate) const fn has_pending_text(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    #[inline]
+    #[must_use]
+    pub(crate) fn pending_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.pending.len().hash(&mut h);
+        self.pending_reasoning.len().hash(&mut h);
+        if !self.pending.is_empty() {
+            let b = self.pending.as_bytes();
+            let head = b.len().min(32);
+            b[..head].hash(&mut h);
+            let tail = b.len().saturating_sub(32);
+            b[tail..].hash(&mut h);
+        }
+        if !self.pending_reasoning.is_empty() {
+            let b = self.pending_reasoning.as_bytes();
+            let head = b.len().min(32);
+            b[..head].hash(&mut h);
+            let tail = b.len().saturating_sub(32);
+            b[tail..].hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Clones strictly `self.lines[range]` plus in-flight reasoning/assistant
+    /// rows when `include_pending` is true.
+    #[must_use]
+    pub(crate) fn visible_slice(
+        &self,
+        range: std::ops::Range<usize>,
+        include_pending: bool,
+    ) -> Vec<ChatLine> {
+        let extra = if include_pending {
+            usize::from(!self.pending_reasoning.is_empty())
+                + usize::from(!self.pending.is_empty())
+        } else {
+            0
+        };
+        let mut out = Vec::with_capacity(range.len() + extra);
+        out.extend_from_slice(&self.lines[range]);
+        if include_pending {
+            if !self.pending_reasoning.is_empty() {
+                let duration_secs = self
+                    .reasoning_started
+                    .map_or(0, |started| started.elapsed().as_secs());
+                out.push(ChatLine::Reasoning {
+                    text: self.pending_reasoning.clone(),
+                    duration_secs,
+                    live: true,
+                });
+            }
+            if !self.pending.is_empty() {
+                out.push(ChatLine::Assistant {
+                    text: self.pending.clone(),
+                    message_id: None,
+                });
+            }
+        }
+        out
+    }
+
     #[cfg(test)]
     pub fn push_user(&mut self, text: impl Into<String>) {
         self.push_user_with_submission(text, None, None);
@@ -301,6 +443,7 @@ impl ChatProjection {
             message_id,
             submission: submission.map(Box::new),
         });
+        self.bump();
     }
 
     /// Accumulate streamed assistant text; ends the reasoning clock on the
@@ -355,6 +498,7 @@ impl ChatProjection {
             duration_secs,
             live: false,
         });
+        self.bump();
     }
 
     /// Move accumulated reasoning and text into durable rows.
@@ -368,6 +512,7 @@ impl ChatProjection {
             text,
             message_id: None,
         });
+        self.bump();
     }
 
     /// Binds persisted assistant [`flowy_agent_core::MessageId`] values onto the
@@ -383,6 +528,7 @@ impl ChatProjection {
             .rposition(|line| matches!(line, ChatLine::User { .. }))
             .map_or(0, |idx| idx + 1);
         bind_assistant_message_ids(&mut self.lines[start..], messages, false);
+        self.mark_structural_mutation();
     }
 
     /// Rows the UI should render now, including in-flight rows.
@@ -428,6 +574,7 @@ impl ChatProjection {
             call_id: call_id.into(),
             running: true,
         });
+        self.bump();
     }
 
     /// Mark the call finished and append its result row.
@@ -453,6 +600,7 @@ impl ChatProjection {
             text: text.into(),
             is_error,
         });
+        self.bump();
     }
 
     /// Append the file-change row for a tool call that already settled.
@@ -466,6 +614,7 @@ impl ChatProjection {
         removed: u32,
         binary: bool,
     ) {
+        let before_len = self.lines.len();
         Self::push_file_change_into(
             &mut self.lines,
             path,
@@ -474,6 +623,11 @@ impl ChatProjection {
             removed,
             binary,
         );
+        if self.lines.len() == before_len {
+            self.mark_structural_mutation();
+        } else {
+            self.bump();
+        }
     }
 
     /// Shared single-source-of-truth helper folding one settled file change
@@ -574,6 +728,69 @@ pub fn bind_assistant_message_ids(
             if let ChatLine::Assistant { message_id, .. } = &mut lines[idx] {
                 *message_id = Some(id.to_owned());
             }
+        }
+    }
+}
+
+/// Cheap approximate heap-byte estimate for window byte budgeting and stats.
+#[must_use]
+pub fn estimate_line_bytes(line: &ChatLine) -> usize {
+    const BASE: usize = 64;
+    match line {
+        ChatLine::User {
+            text, message_id, ..
+        }
+        | ChatLine::Assistant { text, message_id } => {
+            BASE + text.len() + message_id.as_ref().map_or(0, String::len)
+        }
+        ChatLine::ArtifactText { text }
+        | ChatLine::Reasoning { text, .. }
+        | ChatLine::Tool { text }
+        | ChatLine::ToolResult { text, .. }
+        | ChatLine::Status { text } => BASE + text.len(),
+        ChatLine::ToolCall {
+            name,
+            target,
+            call_id,
+            ..
+        } => BASE + name.len() + target.len() + call_id.len(),
+        ChatLine::TaskReceipt { task_id, goal } => {
+            BASE + task_id.len() + goal.len()
+        }
+        ChatLine::FileChange { path, .. } => BASE + path.len(),
+        ChatLine::FileChanges { files } => {
+            BASE + files.iter().map(|f| 32 + f.path.len()).sum::<usize>()
+        }
+        ChatLine::Artifact { artifact_id } => BASE + artifact_id.len(),
+        ChatLine::Reminder { title, text } => BASE + title.len() + text.len(),
+        ChatLine::AutomationResult { text, meta } => {
+            BASE + text.len()
+                + meta.as_ref().map_or(0, |m| {
+                    m.title.len()
+                        + m.prompt.len()
+                        + m.full_body.as_ref().map_or(0, String::len)
+                })
+        }
+        ChatLine::Verification {
+            report_id,
+            artifact_path,
+            artifact_hash,
+            issues,
+            semantic_hint,
+            provenance_warnings,
+            source_session_id,
+            ..
+        } => {
+            BASE + report_id.len()
+                + artifact_path.len()
+                + artifact_hash.len()
+                + issues
+                    .iter()
+                    .map(|i| i.code.len() + i.field.len())
+                    .sum::<usize>()
+                + semantic_hint.as_ref().map_or(0, String::len)
+                + provenance_warnings.iter().map(String::len).sum::<usize>()
+                + source_session_id.as_ref().map_or(0, String::len)
         }
     }
 }

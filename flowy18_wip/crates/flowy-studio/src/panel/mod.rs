@@ -1,6 +1,7 @@
 mod board_bridge;
 mod board_turn_usage;
 mod coordination;
+mod history_paging;
 mod init;
 mod nav;
 mod pump;
@@ -216,6 +217,12 @@ pub struct StudioPanel {
     /// Rich prompt content (including inline tokens) waiting for the next render.
     prompt_pending_content: Option<flowy_ui::InputContent>,
     pump: Option<Task<()>>,
+    /// Sliding-window pagination coordinator for the active chat feed.
+    pub(crate) history_window: crate::feed::HistoryWindowController,
+    /// Test-only interceptor for paginated history loads (H-04 async barriers).
+    #[cfg(test)]
+    pub(crate) history_page_observer:
+        Option<history_paging::HistoryPageObserver>,
     /// Test-only interceptor for `dispatch_work_revision` so native GPUI tests
     /// can hold dispatches in flight and assert exact count, body, and `req_id`.
     #[cfg(test)]
@@ -1010,6 +1017,49 @@ impl StudioPanel {
                 cx,
             ),
         }
+    }
+}
+
+impl history_paging::HistoryPagingHost for StudioPanel {
+    fn agent(&self) -> &AgentHandle {
+        &self.agent
+    }
+
+    fn feed(&self) -> &Entity<ChatFeed> {
+        &self.feed
+    }
+
+    fn history_window(&self) -> &crate::feed::HistoryWindowController {
+        &self.history_window
+    }
+
+    fn history_window_mut(
+        &mut self,
+    ) -> &mut crate::feed::HistoryWindowController {
+        &mut self.history_window
+    }
+
+    fn refresh_sent_prompts(
+        &mut self,
+        session: Option<&str>,
+        lines: &[flowy_agent::ChatLine],
+    ) {
+        self.refresh_sent_prompt_history_cache(session, lines);
+    }
+
+    fn emit_paging_notice(
+        &mut self,
+        notice: Option<&'static str>,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.emit_notice(notice, cx);
+    }
+
+    #[cfg(test)]
+    fn history_page_observer(
+        &self,
+    ) -> Option<history_paging::HistoryPageObserver> {
+        self.history_page_observer.clone()
     }
 }
 

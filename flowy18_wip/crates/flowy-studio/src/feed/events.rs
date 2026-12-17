@@ -90,3 +90,7 @@ impl gpui::EventEmitter<FeedNotice> for ChatFeed {}
 pub struct RetryAutomation(pub String);
 
 impl gpui::EventEmitter<RetryAutomation> for ChatFeed {}
+impl gpui::EventEmitter<super::window_controller::HistoryPageRequest>
+    for ChatFeed
+{
+}

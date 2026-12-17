@@ -9,6 +9,7 @@ mod composer_integration;
 mod dialogue_memory_preview;
 mod dialogue_memory_selection_tests;
 mod drawer_and_diagnostics;
+mod long_chat_window;
 mod pending_cards;
 mod submission_queue;
 mod ui0_ab_integration;

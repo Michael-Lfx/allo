@@ -14,10 +14,16 @@ use super::settlement::{
 use crate::library::LibraryItem;
 
 impl ChatFeed {
+    pub(in crate::feed) fn deliverables_source_lines(&self) -> &[ChatLine] {
+        self.global_deliverables_lines
+            .as_deref()
+            .unwrap_or(&self.lines)
+    }
+
     pub(in crate::feed) fn refresh_session_artifacts_cache(&mut self) {
         let mut seen = HashSet::new();
         let mut resolved = Vec::new();
-        for line in self.lines.iter().rev() {
+        for line in self.deliverables_source_lines().iter().rev() {
             if let ChatLine::Artifact { artifact_id } = line
                 && seen.insert(artifact_id.as_str())
                 && let Some(item) = self.artifacts.get(artifact_id)
@@ -29,8 +35,8 @@ impl ChatFeed {
     }
 
     pub(in crate::feed) fn refresh_deliverables_cache(&mut self) {
-        let (settled, badges, failures) =
-            analyze_session_verifications(&self.lines);
+        let source = self.deliverables_source_lines();
+        let (settled, badges, failures) = analyze_session_verifications(source);
         self.cached_failed_verifications = failures
             .into_iter()
             .map(|verdict| {
@@ -48,31 +54,28 @@ impl ChatFeed {
                 }
             })
             .collect();
-        let latest_entries =
-            collect_settled_entries(&self.lines, &settled, true);
-        let all_entries = collect_settled_entries(&self.lines, &settled, false);
+        let source = self.deliverables_source_lines();
+        let latest_entries = collect_settled_entries(source, &settled, true);
+        let all_entries = collect_settled_entries(source, &settled, false);
+        let has_source_trace_attention = source.iter().any(|line| match line {
+            ChatLine::ToolResult { is_error: true, .. } => true,
+            ChatLine::Verification {
+                provenance_warnings,
+                ..
+            } => flowy_agent::provenance_warning_count(provenance_warnings) > 0,
+            _ => false,
+        });
         self.cached_latest_items = latest_entries
             .clone()
             .map(|entries| attach_badges(entries, &badges));
         self.cached_all_items =
             all_entries.map(|entries| attach_badges(entries, &badges));
         self.cached_latest_deliverables = latest_entries;
+        self.cached_has_trace_attention =
+            !self.cached_failed_verifications.is_empty()
+                || has_source_trace_attention;
         self.verification_settlement = settled;
         self.verification_badges = badges;
-        self.cached_has_trace_attention = !self
-            .cached_failed_verifications
-            .is_empty()
-            || self.lines.iter().any(|line| match line {
-                ChatLine::ToolResult { is_error: true, .. } => true,
-                ChatLine::Verification {
-                    provenance_warnings,
-                    ..
-                } => {
-                    flowy_agent::provenance_warning_count(provenance_warnings)
-                        > 0
-                }
-                _ => false,
-            });
         self.refresh_session_artifacts_cache();
     }
 

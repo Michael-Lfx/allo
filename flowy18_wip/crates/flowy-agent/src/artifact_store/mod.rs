@@ -66,14 +66,14 @@ mod storage_io;
 mod views_gc;
 
 pub use deletion_plan::SessionDeletionState;
-pub use storage_io::can_open_with_default_app;
 use storage_io::{
     atomic_write, copy_and_hash, hex, invalid, is_windows_reparse_point,
     media_type, now_ms, origin_may_own_artifacts, random_id, read_limited_json,
     read_manifest, reject_link, safe_display_name, sha256_hex, snapshot_file,
-    validate_delivery_key, validate_identifier, validate_known_header,
-    validate_relative_path, write_new_synced,
+    validate_delivery_key, validate_known_header, validate_relative_path,
+    write_new_synced,
 };
+pub use storage_io::{can_open_with_default_app, validate_identifier};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

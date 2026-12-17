@@ -71,6 +71,7 @@ mod chat_projection;
 mod contracts;
 mod gate_trace;
 mod guards;
+mod history_window;
 mod host_state;
 mod observer;
 mod prompt_compiler;
@@ -123,6 +124,12 @@ pub use self::guards::read_only_tool_registry;
 pub use self::guards::tool_registry;
 use self::guards::tool_target;
 pub use self::guards::{confined_to, has_reserved_device_component};
+pub use self::history_window::{
+    ChatHistoryAnchor, ChatHistoryDirection, ChatHistoryRowKind,
+    ChatHistoryWindow, ChatHistoryWindowOutcome, ChatHistoryWindowRequest,
+    DEFAULT_HISTORY_RETAINED_MAX_TURNS, DEFAULT_HISTORY_WINDOW_MAX_BYTES,
+    DEFAULT_HISTORY_WINDOW_TURNS, SessionDeliverablesSummary, WindowReadStats,
+};
 use self::host_state::{
     AcceptedClaim, HostState, LiveSessionState, RegisteredProvider,
     ResumedSubmission, RouterTurnSubmissionContext,

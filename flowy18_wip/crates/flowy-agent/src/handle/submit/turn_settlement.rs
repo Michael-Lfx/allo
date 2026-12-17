@@ -821,6 +821,7 @@ pub(in crate::handle) fn spawn_turn_settlement<F>(
                             if text == TurnStatus::Stopped.key()
                     ) {
                         live.projection.lines.pop();
+                        live.projection.mark_structural_mutation();
                     }
                 }
                 state.push_update(AgentUpdate::Session { id: id.clone() });

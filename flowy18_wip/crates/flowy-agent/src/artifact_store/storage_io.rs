@@ -113,7 +113,7 @@ pub(super) fn reject_link(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_identifier(value: &str) -> io::Result<()> {
+pub fn validate_identifier(value: &str) -> io::Result<()> {
     if value.is_empty()
         || value.len() > 128
         || !value.chars().all(|char| {

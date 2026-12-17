@@ -99,6 +99,14 @@ pub(super) struct LiveAttnView<'a> {
     pub(super) updated_at: u64,
 }
 
+fn latest_turn_lines_tail(lines: &[ChatLine]) -> Vec<ChatLine> {
+    let start = lines
+        .iter()
+        .rposition(|line| matches!(line, ChatLine::User { .. }))
+        .map_or(0, |index| index + 1);
+    lines[start..].to_vec()
+}
+
 #[derive(Clone)]
 struct LiveAttnSnapshot {
     status: TurnStatus,
@@ -1419,7 +1427,9 @@ impl AgentHandle {
                         id.clone(),
                         LiveAttnSnapshot {
                             status: sess.status.clone(),
-                            lines: sess.projection.lines.clone(),
+                            lines: latest_turn_lines_tail(
+                                &sess.projection.lines,
+                            ),
                             title: sess.title.clone(),
                             updated_at: sess.updated_at,
                         },
@@ -1516,40 +1526,71 @@ impl AgentHandle {
         let Some(engine) = lock(&self.inner.engine).clone() else {
             return Vec::new();
         };
-        let Some(target_rec) = engine.session(session_id) else {
+        let (target_role, scope_ids, root_id_opt, needed_artifact_ids) = engine
+            .with_sessions(|records| {
+                let target = records.iter().find(|r| r.id == session_id)?;
+                let mut scope = vec![target.id.clone()];
+                let root_opt = if target.role == SessionRole::Worker {
+                    target.root_session_id.clone()
+                } else {
+                    if target.role == SessionRole::Router {
+                        for rec in records {
+                            if rec.root_session_id.as_deref()
+                                == Some(target.id.as_str())
+                            {
+                                scope.push(rec.id.clone());
+                            }
+                        }
+                    }
+                    None
+                };
+                let mut aids = BTreeSet::new();
+                for sid in &scope {
+                    if let Some(rec) = records.iter().find(|r| r.id == *sid) {
+                        for commit in &rec.delivery_commits {
+                            if commit.completed_successfully {
+                                for aid in &commit.artifact_ids {
+                                    aids.insert(aid.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                Some((target.role, scope, root_opt, aids))
+            })
+            .unwrap_or_else(|| {
+                (SessionRole::Standard, Vec::new(), None, BTreeSet::new())
+            });
+        if scope_ids.is_empty() {
             return Vec::new();
-        };
+        }
         let all_receipts = AcceptanceQueue::new(self.inner.state.root.clone())
             .all()
             .unwrap_or_default();
-        let store = self.inner.state.artifact_store.get();
-        let verifier = lock(&self.inner.state.external_effect_verifier).clone();
-
-        let mut scope_records = vec![target_rec.clone()];
-        let root_rec = if target_rec.role == SessionRole::Worker {
-            target_rec
-                .root_session_id
-                .as_deref()
-                .and_then(|rid| engine.session(rid))
-        } else {
-            if target_rec.role == SessionRole::Router {
-                scope_records.extend(engine.child_sessions(&target_rec.id));
+        let receipts_by_owner = super::index_receipts_by_owner(&all_receipts);
+        let artifact_map = self.inner.state.artifact_store.get().map(|store| {
+            let mut map = HashMap::with_capacity(needed_artifact_ids.len());
+            for aid in &needed_artifact_ids {
+                if let Ok(Some(item)) = store.get(aid) {
+                    map.insert(aid.clone(), item);
+                }
             }
-            None
-        };
-        let known_ids: BTreeSet<&str> =
-            scope_records.iter().map(|r| r.id.as_str()).collect();
+            map
+        });
+        let verifier = lock(&self.inner.state.external_effect_verifier).clone();
         let live_map: HashMap<String, LiveAttnSnapshot> = {
             let live = lock(&self.inner.state.live);
-            scope_records
+            scope_ids
                 .iter()
-                .filter_map(|rec| {
-                    live.get(&rec.id).map(|sess| {
+                .filter_map(|sid| {
+                    live.get(sid).map(|sess| {
                         (
-                            rec.id.clone(),
+                            sid.clone(),
                             LiveAttnSnapshot {
                                 status: sess.status.clone(),
-                                lines: sess.projection.lines.clone(),
+                                lines: latest_turn_lines_tail(
+                                    &sess.projection.lines,
+                                ),
                                 title: sess.title.clone(),
                                 updated_at: sess.updated_at,
                             },
@@ -1558,38 +1599,51 @@ impl AgentHandle {
                 })
                 .collect()
         };
-
-        let mut out = Vec::new();
-        for rec in &scope_records {
-            let owner_receipts: Vec<&AcceptedMessage> = all_receipts
-                .iter()
-                .filter(|r| {
-                    r.target_session_id.as_deref().or(r.session_hint.as_deref())
-                        == Some(rec.id.as_str())
-                })
-                .collect();
-            let root_ref = if rec.role == SessionRole::Worker {
-                root_rec.as_ref().or(Some(&target_rec))
-            } else {
-                None
+        let known_ids: BTreeSet<&str> =
+            scope_ids.iter().map(String::as_str).collect();
+        let artifact_lookup =
+            artifact_map.as_ref().map(super::ArtifactLookup::Snapshot);
+        let mut out = engine.with_sessions(|records| {
+            let by_id: HashMap<&str, &SessionRecord> =
+                records.iter().map(|r| (r.id.as_str(), r)).collect();
+            let Some(&target_rec) = by_id.get(session_id) else {
+                return Vec::new();
             };
-            out.extend(collect_session_record_attentions(
-                rec,
-                root_ref,
-                live_map.get(&rec.id).map(LiveAttnSnapshot::as_view),
-                &owner_receipts,
-                store.map(super::ArtifactLookup::Live),
-                verifier.as_ref(),
-            ));
-        }
-        if target_rec.role != SessionRole::Worker {
-            out.extend(collect_orphan_receipt_attentions(
-                &target_rec,
-                &known_ids,
-                &all_receipts,
-                verifier.as_ref(),
-            ));
-        }
+            let root_rec = root_id_opt
+                .as_deref()
+                .and_then(|rid| by_id.get(rid).copied());
+            let mut items = Vec::new();
+            for sid in &scope_ids {
+                let Some(&rec) = by_id.get(sid.as_str()) else {
+                    continue;
+                };
+                let owner_receipts = receipts_by_owner
+                    .get(rec.id.as_str())
+                    .map_or(&[][..], Vec::as_slice);
+                let root_ref = if rec.role == SessionRole::Worker {
+                    root_rec.or(Some(target_rec))
+                } else {
+                    None
+                };
+                items.extend(collect_session_record_attentions(
+                    rec,
+                    root_ref,
+                    live_map.get(&rec.id).map(LiveAttnSnapshot::as_view),
+                    owner_receipts,
+                    artifact_lookup,
+                    verifier.as_ref(),
+                ));
+            }
+            if target_role != SessionRole::Worker {
+                items.extend(collect_orphan_receipt_attentions(
+                    target_rec,
+                    &known_ids,
+                    &all_receipts,
+                    verifier.as_ref(),
+                ));
+            }
+            items
+        });
         disambiguate_root_attention_titles(&mut out);
         out
     }
@@ -1815,18 +1869,7 @@ impl AgentHandle {
         let Some(engine) = lock(&self.inner.engine).clone() else {
             return Vec::new();
         };
-        let Some(rec) = engine.session(session_id) else {
-            return Vec::new();
-        };
-        let origin_index = build_origin_turn_index(&rec);
-        items
-            .iter()
-            .filter_map(|item| {
-                let origin = item.origin_message_id.as_deref()?;
-                let turn = origin_index.origin_to_turn.get(origin).copied()?;
-                Some((turn, item.clone()))
-            })
-            .collect()
+        self.resolve_origin_turns_cached(session_id, &engine, items)
     }
 }
 

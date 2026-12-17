@@ -471,6 +471,7 @@ impl TurnObserver for UiObserver {
                         );
                     }
                     upsert_verification_line(&mut live.projection.lines, card);
+                    live.projection.mark_structural_mutation();
                 }
             }
             // Drop the cached arguments either way; a failed call leaves the
@@ -517,7 +518,19 @@ impl TurnObserver for UiObserver {
             let mut live = lock(&self.state.live);
             live.get_mut(session).map(|live| {
                 live.projection.flush();
-                promote_latest_turn_verifications(&mut live.projection.lines);
+                let turn_has_verification = live
+                    .projection
+                    .lines
+                    .iter()
+                    .rev()
+                    .take_while(|line| !matches!(line, ChatLine::User { .. }))
+                    .any(|line| matches!(line, ChatLine::Verification { .. }));
+                if turn_has_verification {
+                    promote_latest_turn_verifications(
+                        &mut live.projection.lines,
+                    );
+                    live.projection.mark_structural_mutation();
+                }
                 let was_internal =
                     std::mem::take(&mut live.active_turn_is_internal);
                 let prev_status = live.active_turn_prev_status.take();
