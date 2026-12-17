@@ -98,6 +98,19 @@ impl StudioPanel {
             .find(|chip| chip.id == id)
             .cloned()
         {
+            if self.host_owns_shell_top_bar {
+                self.close_all_popovers();
+                self.close_board_drawer_state(cx);
+                self.open_primary_router(cx);
+                self.revision_target = None;
+                let content = self.composer.update(cx, |composer, _| {
+                    composer.prepare_skill_prefill_content(&skill, "")
+                });
+                self.set_prompt_content(content, cx);
+                self.emit_notice(None, cx);
+                cx.notify();
+                return;
+            }
             self.start_new_task(Some(skill), cx);
         }
     }
@@ -198,6 +211,20 @@ impl StudioPanel {
             self.emit_notice(Some(key), cx);
             key
         })?;
+        if self.host_owns_shell_top_bar {
+            if self.work_stage.is_active() {
+                self.return_to_router_stage(cx);
+            }
+            self.revision_target = None;
+            self.close_board_modal_state(cx);
+            self.apply_draft_workspace(Some(entry.root.clone()));
+            self.sync_dialogue_memory_context(false, cx);
+            self.sync_dialogue_memory_popovers(cx);
+            self.refresh_local_env();
+            self.emit_notice(None, cx);
+            cx.notify();
+            return Ok(entry.root);
+        }
         let _ = self.exit_work_stage_for_home(cx);
         if self.agent.active_session_id().is_some() {
             let _ = self.agent.clear_active();
@@ -1148,6 +1175,9 @@ impl StudioPanel {
             self.agent.session_role(session_id) == SessionRole::Worker;
         self.cached_can_fold = !is_worker && state.can_fold;
         let pending = state.pending.map(|intent| intent.target_turn_id);
+        self.last_fold_sync_session = Some(session_id.to_owned());
+        self.pending_fold_active = pending.is_some();
+        self.fold_state_dirty = false;
         self.feed.update(cx, |feed, cx| {
             feed.set_fold_state(
                 Some(session_id),

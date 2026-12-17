@@ -428,10 +428,6 @@ impl StudioPanel {
                 || (!status.is_busy() && self.pending_fold_active);
             if needs_fold_sync {
                 self.sync_feed_fold_state(sid, cx);
-                self.last_fold_sync_session = Some(sid.to_owned());
-                self.pending_fold_active =
-                    self.agent.fold_state(sid).pending.is_some();
-                self.fold_state_dirty = false;
             }
         } else if self.cached_can_fold
             || self.last_fold_sync_session.is_some()
@@ -688,6 +684,9 @@ impl StudioPanel {
         self.pending_fold_active = false;
         self.fold_state_dirty = true;
         self.last_synced_drawer_snapshot_rev.set(u64::MAX);
+        self.feed.update(cx, |feed, cx| {
+            feed.set_fold_state(None, Vec::new(), None, cx);
+        });
         self.cloud_ready = false;
         self.catalog_loading = false;
         self.catalog = flowy_agent::ProviderCatalog::new();
