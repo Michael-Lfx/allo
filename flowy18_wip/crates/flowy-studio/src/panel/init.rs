@@ -401,7 +401,14 @@ impl StudioPanel {
                         );
                     }
                     ComposerEvent::NewTask => {
-                        panel.new_task(cx);
+                        if panel.host_owns_shell_top_bar {
+                            if panel.is_work_stage_active() {
+                                panel.open_primary_router(cx);
+                            }
+                            let _ = panel.fold_current_section(cx);
+                        } else {
+                            panel.new_task(cx);
+                        }
                     }
                     ComposerEvent::TokenActivated(action) => {
                         panel.handle_context_chip_action(action, cx);
@@ -666,6 +673,7 @@ impl StudioPanel {
             host_owns_global_popovers: false,
             host_owns_shell_top_bar: false,
             shell_content_size_px: (0.0, 0.0),
+            cached_can_fold: false,
             drafts: std::collections::HashMap::new(),
             active_quote: None,
             revision_target: None,

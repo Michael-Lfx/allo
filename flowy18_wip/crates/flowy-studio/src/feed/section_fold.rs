@@ -35,9 +35,9 @@ impl FoldSectionLabels {
     #[must_use]
     pub fn from_i18n(i18n: &I18n) -> Self {
         Self {
-            expand_label: i18n.t("history.show_work"),
-            collapse_label: i18n.t("history.hide_work"),
-            pending_label: i18n.t("history.hide_work"),
+            expand_label: i18n.t("chat.fold_section_expand"),
+            collapse_label: i18n.t("chat.fold_section_collapse"),
+            pending_label: i18n.t("chat.fold_section_pending"),
         }
     }
 }

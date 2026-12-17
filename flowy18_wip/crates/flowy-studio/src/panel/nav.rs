@@ -618,6 +618,9 @@ impl StudioPanel {
                 self.sync_dialogue_memory_popovers(cx);
                 self.refresh_active_workspace_availability();
                 self.refresh_chat(cx);
+                if !same {
+                    self.sync_drawer_for_active_work_stage(cx);
+                }
                 self.refresh_active_context_reports();
                 self.refresh_trace_cache(cx);
                 self.refresh_mention_threads();
@@ -1063,8 +1066,10 @@ impl StudioPanel {
         }
         if self.work_stage.is_active() {
             self.return_to_router_stage(cx);
-        } else {
+        } else if self.agent.active_session_id().is_none() {
             self.set_surface(StudioSurface::Home, cx);
+        } else if self.agent.has_messages() {
+            self.set_surface(StudioSurface::Chat, cx);
         }
     }
 
@@ -1128,11 +1133,14 @@ impl StudioPanel {
     }
 
     pub(super) fn sync_feed_fold_state(
-        &self,
+        &mut self,
         session_id: &str,
         cx: &mut Context<'_, Self>,
     ) {
         let state = self.agent.fold_state(session_id);
+        let is_worker =
+            self.agent.session_role(session_id) == SessionRole::Worker;
+        self.cached_can_fold = !is_worker && state.can_fold;
         let pending = state.pending.map(|intent| intent.target_turn_id);
         self.feed.update(cx, |feed, cx| {
             feed.set_fold_state(

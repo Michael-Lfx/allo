@@ -713,8 +713,14 @@ impl FlowyApp {
         };
         if matches!(
             event,
+            flowy_library::LibraryEvent::StartConversationRequested
+        ) {
+            self.start_library_conversation(cx);
+            return;
+        }
+        if matches!(
+            event,
             flowy_library::LibraryEvent::LocateSourceRequested { .. }
-                | flowy_library::LibraryEvent::StartConversationRequested
         ) && self.studio.read(cx).agent.active_session_id().is_some()
         {
             self.studio.update(cx, |panel, cx| {
@@ -778,18 +784,15 @@ impl FlowyApp {
     }
 
     pub(in crate::app) fn start_library_conversation(
-        &self,
+        &mut self,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.studio.read(cx).agent.active_session_id().is_some() {
-            self.studio.update(cx, |panel, cx| {
-                panel.stash_current_session_draft(cx);
-            });
-        }
-        let section = self.section;
-        self.artifact_library.update(cx, |coord, cx| {
-            coord.start_library_conversation(section, cx);
-        });
+        self.close_dock_popovers();
+        self.updates.return_snapshot = None;
+        self.push_section(Section::Studio, cx);
+        self.studio
+            .update(cx, flowy_studio::StudioPanel::open_primary_router);
+        cx.notify();
     }
 
     pub(in crate::app) fn apply_artifact_library_events(

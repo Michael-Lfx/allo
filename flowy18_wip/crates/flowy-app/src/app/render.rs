@@ -20,15 +20,12 @@ impl FlowyApp {
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let mut canvas = div()
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .relative()
             .flex()
-            .flex_row()
-            .bg(self.theme.canvas())
-            .text_color(self.theme.ink());
-        if self.dock_visible {
-            canvas = canvas.child(self.render_dock(window, cx));
-        }
+            .flex_row();
         canvas = match self.section {
             Section::More => {
                 let top_bar = self
@@ -252,17 +249,15 @@ impl FlowyApp {
                 Self::updates_action_handler(cx),
             ));
         }
-        if self.dock_resize.is_some() {
-            canvas = canvas.child(flowy_ui::panel_resize_capture(
-                cx.listener(|app, event, _, cx| {
-                    app.update_dock_resize(event, cx);
-                }),
-                cx.listener(|app, _event, _, cx| {
-                    app.finish_dock_resize(cx);
-                }),
-            ));
-        }
-        canvas
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(self.theme.canvas())
+            .text_color(self.theme.ink())
+            .child(self.render_shell_top_bar(cx))
+            .child(canvas)
     }
 }
 

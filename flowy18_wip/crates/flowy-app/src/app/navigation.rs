@@ -278,6 +278,154 @@ impl FlowyApp {
         })
     }
 
+    pub(in crate::app) fn render_shell_top_bar(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement + use<> {
+        use shell::shell_top_bar::{
+            PrimaryNavTab, ShellTopBarActionHandler, ShellTopBarLabels,
+            ShellTopBarProps, is_narrow_nav, render_shell_top_bar,
+        };
+        let (
+            running_count,
+            waiting_count,
+            in_studio_chat,
+            in_work,
+            can_fold_section,
+            deliverables_open,
+            deliverable_count,
+            env_needs_attention,
+        ) = {
+            let studio = self.studio.read(cx);
+            let (running, waiting, _) = studio.task_drawer_badge_counts();
+            let in_studio_chat = self.section == Section::Studio
+                && studio.surface != StudioSurface::Board;
+            let in_work = in_studio_chat && studio.is_work_stage_active();
+            (
+                running,
+                waiting,
+                in_studio_chat,
+                in_work,
+                studio.cached_can_fold_current_section(),
+                studio.is_drawer_open(cx),
+                studio.host_deliverable_count(cx),
+                studio.host_env_needs_attention(),
+            )
+        };
+        let user_initial: SharedString = self
+            .auth
+            .read(cx)
+            .session()
+            .map_or_else(
+                || self.t("dock.user_fallback"),
+                |session| session.display_name.clone(),
+            )
+            .chars()
+            .next()
+            .unwrap_or('F')
+            .to_string()
+            .into();
+        let deliverables_a11y = if deliverable_count > 0 {
+            let count = deliverable_count.to_string();
+            self.tf("studio.deliverables_count", &[("count", count.as_str())])
+        } else {
+            self.t("chat.deliverables")
+        };
+        let weak = cx.entity().downgrade();
+        let on_action: ShellTopBarActionHandler =
+            Rc::new(move |action, _window, cx| {
+                let _ = weak.update(cx, |app, cx| {
+                    app.handle_shell_top_bar_action(action, cx);
+                });
+            });
+        render_shell_top_bar(ShellTopBarProps {
+            active_tab: PrimaryNavTab::from_section(self.section),
+            tasks_drawer_open: self.tasks_drawer_open,
+            running_count,
+            waiting_count,
+            show_fold_section: in_studio_chat && !in_work,
+            can_fold_section,
+            show_return_to_router: in_work,
+            show_deliverables_toggle: in_studio_chat,
+            deliverables_open,
+            deliverable_count,
+            user_initial,
+            user_menu_open: self.user_menu,
+            unread_notifications: self.notifications.unread_count(),
+            env_needs_attention,
+            narrow_nav: is_narrow_nav(self.shell_width_px),
+            draggable: !self.custom_caption_bar,
+            macos_leading_inset: cfg!(target_os = "macos")
+                && !self.custom_caption_bar,
+            rtl: self.i18n.locale().is_rtl(),
+            labels: ShellTopBarLabels {
+                tasks: self.t("dock.tasks").into(),
+                tasks_running_a11y: self.t("chat.bg_task_running").into(),
+                tasks_waiting_a11y: self
+                    .t("chat.status_waiting_for_user")
+                    .into(),
+                search: self.t("titlebar.search").into(),
+                chat: self.t("dock.chat").into(),
+                memory: self.t("dock.memory").into(),
+                library: self.t("dock.library").into(),
+                fold_section: self.t("chat.fold_section").into(),
+                return_to_router: self.t("work_stage.back_to_router").into(),
+                deliverables: self.t("chat.deliverables").into(),
+                deliverables_a11y: deliverables_a11y.into(),
+                user_menu: self.t("dock.user_fallback").into(),
+            },
+            theme: self.theme,
+            ui: &self.ui,
+            on_action,
+        })
+    }
+
+    fn handle_shell_top_bar_action(
+        &mut self,
+        action: shell::shell_top_bar::ShellTopBarAction,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use shell::shell_top_bar::{
+            PrimaryNavTab as Tab, ShellTopBarAction as A,
+        };
+        match action {
+            A::ToggleTasksDrawer => self.toggle_tasks_drawer(cx),
+            A::OpenSearch => self.open_search(cx),
+            A::SelectTab(Tab::Chat) => {
+                self.select_navigation("chat", Section::Studio, cx);
+            }
+            A::SelectTab(Tab::Memory) => {
+                self.select_navigation("memory", Section::More, cx);
+            }
+            A::SelectTab(Tab::Library) => {
+                self.select_navigation("library", Section::Library, cx);
+            }
+            A::FoldSection => {
+                self.close_dock_popovers();
+                self.studio.update(cx, |panel, cx| {
+                    let _ = panel.fold_current_section(cx);
+                });
+                cx.notify();
+            }
+            A::ReturnToRouter => {
+                self.close_dock_popovers();
+                self.studio
+                    .update(cx, StudioPanel::return_to_router_from_host);
+                cx.notify();
+            }
+            A::ToggleDeliverables => {
+                let will_open = !self.studio.read(cx).is_drawer_open(cx);
+                if will_open && self.studio.read(cx).is_drawer_overlay() {
+                    self.close_dock_popovers();
+                }
+                self.studio
+                    .update(cx, StudioPanel::toggle_deliverables_from_host);
+                cx.notify();
+            }
+            A::ToggleUserMenu => self.toggle_user_menu(cx),
+        }
+    }
+
     pub(in crate::app) fn toggle_dock(&mut self, cx: &mut Context<'_, Self>) {
         self.toggle_tasks_drawer(cx);
     }
@@ -462,21 +610,17 @@ impl FlowyApp {
         self.close_dock_popovers();
         self.updates.return_snapshot = None;
         if id == "new-task" {
-            let already_home_draft = {
-                let studio = self.studio.read(cx);
-                studio.surface == StudioSurface::Home
-                    && studio.agent.active_session_id().is_none()
-            };
-            if already_home_draft {
-                self.studio.update(cx, flowy_studio::StudioPanel::new_task);
-                self.push_section(Section::Studio, cx);
-                return;
-            }
-            self.start_library_conversation(cx);
+            self.updates.return_snapshot = None;
+            self.push_section(Section::Studio, cx);
+            self.studio.update(cx, |panel, cx| {
+                panel.open_primary_router(cx);
+                let _ = panel.fold_current_section(cx);
+            });
             return;
         }
         if id == "chat" {
             self.push_section(Section::Studio, cx);
+            self.studio.update(cx, StudioPanel::open_primary_router);
             return;
         }
         if id == "memory" {

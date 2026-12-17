@@ -209,6 +209,9 @@ pub struct StudioPanel {
     /// `PrepaintBounds` so the A2 task drawer height tier `K` (`740`/`880`) and
     /// width clamping stay accurate even while Studio is unmounted on another tab.
     pub(crate) shell_content_size_px: (f32, f32),
+    /// Event-driven cached `FoldState::can_fold` for the active session so the
+    /// A2 top bar `Fold section` button performs zero disk I/O per render frame (`R09`).
+    pub(crate) cached_can_fold: bool,
     /// Composer drafts keyed by session, so switching tasks does not leak text.
     drafts: std::collections::HashMap<String, String>,
     /// Single active WeChat-style reply quote shown above the composer.
@@ -457,6 +460,21 @@ impl StudioPanel {
         }
     }
 
+    #[must_use]
+    pub const fn cached_can_fold_current_section(&self) -> bool {
+        !self.work_stage.is_active() && self.cached_can_fold
+    }
+
+    pub fn open_work_from_host(
+        &mut self,
+        root_session_id: &str,
+        work_id: &str,
+        title: String,
+        cx: &mut gpui::Context<'_, Self>,
+    ) -> bool {
+        self.open_work_in_main_stage(root_session_id, work_id, title, cx)
+    }
+
     /// Leaves the current task so a new work can start from Home.
     ///
     /// An empty Home composer receives `starter`. A draft the user already
@@ -466,6 +484,13 @@ impl StudioPanel {
         starter: &str,
         cx: &mut gpui::Context<'_, Self>,
     ) {
+        if self.host_owns_shell_top_bar {
+            self.open_primary_router(cx);
+            if self.prompt_text(cx).trim().is_empty() && !starter.is_empty() {
+                self.fill_prompt(starter, cx);
+            }
+            return;
+        }
         let idle_home = self.agent.active_session_id().is_none()
             && self.surface != StudioSurface::Chat;
         self.bind_default_workspace(cx);
@@ -823,7 +848,14 @@ impl StudioPanel {
             cx,
         ) {
             A::None => {}
-            A::NewChat => self.new_task(cx),
+            A::NewChat => {
+                if self.host_owns_shell_top_bar {
+                    self.open_primary_router(cx);
+                    let _ = self.fold_current_section(cx);
+                } else {
+                    self.new_task(cx);
+                }
+            }
             A::OpenMemoryManagement => {
                 self.close_all_popovers();
                 self.sync_dialogue_memory_popovers(cx);

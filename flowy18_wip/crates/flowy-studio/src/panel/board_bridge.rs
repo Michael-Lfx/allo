@@ -334,7 +334,14 @@ impl StudioPanel {
                 );
             }
             BoardEvent::CloseModal => self.close_board_modal(cx),
-            BoardEvent::NewTask => self.new_task(cx),
+            BoardEvent::NewTask => {
+                if self.host_owns_shell_top_bar {
+                    self.open_primary_router(cx);
+                    let _ = self.fold_current_section(cx);
+                } else {
+                    self.new_task(cx);
+                }
+            }
             BoardEvent::RetryDeadReceipt(receipt_id) => {
                 self.retry_dead_receipt(&receipt_id, cx);
             }

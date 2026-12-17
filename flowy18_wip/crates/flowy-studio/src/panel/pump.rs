@@ -415,6 +415,14 @@ impl StudioPanel {
         self.feed.update(cx, |feed, _| {
             feed.set_suppress_trailing_stopped(suppress_trailing_stopped);
         });
+        if let Some(sid) = session.as_deref() {
+            self.sync_feed_fold_state(sid, cx);
+        } else {
+            self.cached_can_fold = false;
+            self.feed.update(cx, |feed, cx| {
+                feed.set_fold_state(None, Vec::new(), None, cx);
+            });
+        }
         let status = super::history_paging::fetch_active_history_window(
             self,
             session.as_deref(),

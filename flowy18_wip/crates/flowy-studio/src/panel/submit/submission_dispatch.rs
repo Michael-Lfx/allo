@@ -517,7 +517,7 @@ pub(super) fn launch_router_dispatch(
         }) {
             Err("project.folder_unavailable")
         } else {
-            worker_agent.submit_router_direct_submission_if_active(
+            worker_agent.submit_primary_router_direct_submission_if_active(
                 id,
                 submission,
                 direct_user_raw_digest,
