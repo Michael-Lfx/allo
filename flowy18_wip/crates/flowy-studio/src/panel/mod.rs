@@ -5,6 +5,7 @@ mod history_paging;
 mod init;
 mod nav;
 mod pump;
+mod popover_snapshot;
 #[cfg(test)]
 pub use pump::extract_sent_prompt_history;
 mod render;

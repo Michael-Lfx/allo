@@ -75,6 +75,7 @@ mod guards;
 mod history_window;
 mod host_state;
 mod isolated_memory_qa;
+mod live_snapshot;
 mod observer;
 mod prompt_compiler;
 mod prompt_graph;
@@ -109,6 +110,9 @@ pub use self::attention::{
 };
 pub use self::board_snapshot::{
     BoardSessionInput, BoardSnapshotInputs, SessionInspectorSnapshot,
+};
+pub use self::live_snapshot::{
+    LiveSessionProgress, LiveSessionProgressSnapshot,
 };
 use self::chat_projection::{
     ArtifactLookup, append_pending_router_followups_for_record,

@@ -96,6 +96,7 @@ pub use handle::{
     PendingFoldResolution, PreciseSearchResults, PrimaryRouterStatus,
     ReportedContextUsage, RoutedPendingCard, SessionDeliverablesSummary,
     SessionInspectorSnapshot, SessionInvocationRecord, SessionSearchHit,
+    LiveSessionProgress, LiveSessionProgressSnapshot,
     SessionSummary, SettledSessionResult, StopTarget, StopWorkResult,
     TaskTarget, VerifiedDirectUserMessage, VerifiedSummaryContext,
     VerifiedUndoTarget, WindowReadStats, WorkSearchHit, WorkStatus,

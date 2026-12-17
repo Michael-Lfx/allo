@@ -358,16 +358,7 @@ impl StudioPanel {
     }
 
     pub(crate) fn refresh_popover_works(&mut self) {
-        let inputs = self.agent.board_snapshot_inputs(&self.visible_receipts);
-        let read_snapshot =
-            crate::board_projection::StudioReadSnapshot::from_board_inputs(
-                &inputs,
-            );
-        self.all_attentions_map =
-            Arc::new(read_snapshot.session_attentions.clone());
-        self.read_snapshot = read_snapshot;
-        self.read_snapshot_rev = self.read_snapshot_rev.wrapping_add(1);
-        self.refresh_popover_snapshot();
+        super::popover_snapshot::refresh_popover_works(self);
     }
 
     pub(crate) fn refresh_popover_snapshot(&mut self) {
