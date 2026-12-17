@@ -478,6 +478,12 @@ impl FlowyApp {
         ];
         let setup = runtime::setup::Setup::new(store.root())
             .map(|state| cx.new(|_| state));
+        if let Some(setup) = &setup {
+            studio
+                .read(cx)
+                .agent
+                .bind_managed_runtime(setup.read(cx).service.clone());
+        }
         let mut app = Self {
             active_dialog: state::ActiveDialog::None,
             ui,

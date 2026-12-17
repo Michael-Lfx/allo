@@ -23,6 +23,7 @@ const TOOL_NAME: &str = "skill_run_script";
 pub struct SkillToolProvider {
     catalog: Arc<Mutex<Vec<InstalledSkill>>>,
     data_root: PathBuf,
+    managed: Option<Arc<std::sync::OnceLock<flowy_runtime::Environment>>>,
 }
 
 impl SkillToolProvider {
@@ -30,7 +31,18 @@ impl SkillToolProvider {
         catalog: Arc<Mutex<Vec<InstalledSkill>>>,
         data_root: PathBuf,
     ) -> Self {
-        Self { catalog, data_root }
+        Self {
+            catalog,
+            data_root,
+            managed: None,
+        }
+    }
+    pub(crate) fn with_runtime(
+        mut self,
+        managed: Arc<std::sync::OnceLock<flowy_runtime::Environment>>,
+    ) -> Self {
+        self.managed = Some(managed);
+        self
     }
 }
 
@@ -41,6 +53,8 @@ struct RunScriptArgs {
     script: String,
     #[serde(default)]
     arguments: Vec<String>,
+    #[serde(default)]
+    requires_office: bool,
 }
 
 impl ToolProvider for SkillToolProvider {
@@ -77,6 +91,7 @@ impl ToolProvider for SkillToolProvider {
 
         let active_skills = Arc::new(active_skills);
         let data_root = self.data_root.clone();
+        let managed = self.managed.as_ref().and_then(|s| s.get()).cloned();
         registry.register(Arc::new(
             ToolDefinition::new(
                 TOOL_NAME,
@@ -92,6 +107,7 @@ impl ToolProvider for SkillToolProvider {
                             "type": "string",
                             "description": "Script filename or path under the Skill scripts/ directory."
                         },
+                        "requires_office": {"type":"boolean","description":"Wait for LibreOffice before executing this script."},
                         "arguments": {
                             "type": "array",
                             "items": { "type": "string" },
@@ -104,12 +120,14 @@ impl ToolProvider for SkillToolProvider {
                 move |args: ToolCallArgs, run_ctx: ToolRunContext| {
                     let active_skills = Arc::clone(&active_skills);
                     let data_root = data_root.clone();
+                    let managed = managed.clone();
                     Box::pin(async move {
                         execute_script(
                             args,
                             run_ctx,
                             &active_skills,
                             &data_root,
+                            managed.as_ref(),
                         )
                         .await
                     })
@@ -192,6 +210,7 @@ async fn execute_script(
     run_ctx: ToolRunContext,
     active_skills: &[InstalledSkill],
     data_root: &Path,
+    managed: Option<&flowy_runtime::Environment>,
 ) -> ToolExecutionResult {
     let parsed: RunScriptArgs = match serde_json::from_value(args.arguments) {
         Ok(parsed) => parsed,
@@ -222,9 +241,18 @@ async fn execute_script(
         .as_deref()
         .map_or_else(|| skill.root.clone(), PathBuf::from);
     let command = build_command(&script, &parsed.arguments);
-    let shell = pi_shell_definition_for_host(&cwd, data_root);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let shell = managed.map_or_else(
+        || pi_shell_definition_for_host(&cwd, data_root),
+        |service| crate::managed_shell::definition(&cwd, data_root, service),
+    );
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let shell = {
+        let _ = managed;
+        pi_shell_definition_for_host(&cwd, data_root)
+    };
     let shell_name = if cfg!(windows) { "powershell" } else { "bash" };
-    let shell_args = ToolCallArgs {
+    let mut shell_args = ToolCallArgs {
         call_id: args.call_id,
         name: shell_name.to_owned(),
         arguments: json!({
@@ -232,6 +260,9 @@ async fn execute_script(
             "description": format!("Run {} Skill script", skill.name)
         }),
     };
+    if managed.is_some() && parsed.requires_office {
+        shell_args.arguments["requires_office"] = json!(true);
+    }
     (shell.execute)(shell_args, run_ctx).await
 }
 
@@ -275,6 +306,13 @@ fn build_command(script: &Path, arguments: &[String]) -> String {
             } else {
                 "python3"
             }
+        }
+        Some(ext)
+            if ["js", "cjs", "mjs"]
+                .iter()
+                .any(|e| ext.eq_ignore_ascii_case(e)) =>
+        {
+            "node"
         }
         Some(ext) if ext.eq_ignore_ascii_case("ps1") => {
             "powershell -NoProfile -ExecutionPolicy Bypass -File"

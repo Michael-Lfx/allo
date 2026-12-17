@@ -434,6 +434,7 @@ jobs:
             # Covers 100% of audited #[cfg(windows)] tests & helper callers in flowy-agent while linux-core-agent runs all 691 tests.
             $winAgentFilter = @(
               'test(windows_)',
+              'test(managed_shell)',
               'test(artifact_source::)',
               'test(local_path::)',
               'test(workspace_lock::)',

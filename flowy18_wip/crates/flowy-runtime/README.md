@@ -18,6 +18,21 @@
 
 启动时检查组件指针、版本和关键文件。若其他文件受损，可从设置单独修复相应组件。应用关闭后下载暂停，下次启动时恢复。磁盘空间不足时请在应用数据目录所在卷腾出空间。
 
+## Windows x64 Agent 脚本
+
+桌面端把同一个环境服务交给 Agent。具备写权限的 Worker 和已授权的 Skill 脚本从现有 PowerShell 入口执行。只读任务和锁定单个文件的任务没有这个入口。每次执行重新读取就绪路径，无需重启会话。执行文档转换前可传入 `requires_office: true`。直接调用 `soffice` 也会等待组件就绪。取消等待不会终止共享下载。
+
+每次执行使用独立临时目录和私有用户配置，标准输出和标准错误各保留最多 64 KiB。返回的 `changed_files` 只用于提示可能的产物，最多扫描 2048 项并返回 32 个候选项。交付仍须验证实际文件并通过现有发布流程。脚本出错后由 Agent 根据错误决定是否修正，宿主不会自动重放可能有副作用的命令。
+
+使用以下形式申请安装，每次只申请一个固定版本。Python 只接受二进制 wheel，npm 禁用生命周期脚本。宿主会在项目独立目录中重新解析该语言的直接依赖，导入成功后再切换清单。项目由工作区规范路径标识，使用同一工作区的 Skill 共享该项目的包。
+
+```powershell
+uv pip install seaborn==0.13.2
+npm install lodash@4.17.21
+```
+
+Windows 当前没有强制的操作系统沙箱。授权执行任意脚本意味着它能以当前用户身份访问文件和网络。环境变量白名单、默认离线配置、安装命令限制和项目目录分离无法阻止已授权的任意代码自行访问其他位置。脚本产生的外部副作用也无法保证回滚。
+
 ## 本地验证
 
 在 Flowy 1.8 工作区依次运行以下命令。最后一项要求 Windows x64、允许管理映像安装以及本地完整资源目录。测试使用临时的中文含空格路径，验证安装、自检、重启复用，测试完成后移除临时环境。
@@ -26,4 +41,11 @@
 cargo test -p flowy-runtime --locked
 $env:FLOWY_TEST_KIT = 'C:\temp\python\flowy18_wip\runtime\windows\x64\v1.0.1'
 cargo test -p flowy-runtime offline_kit --locked -- --ignored --nocapture
+```
+
+Agent 测试使用已解包的运行环境。离线安装测试还会读取该目录旁的 `stage/1/wheels` 和 `stage/1/js`。没有本地资源时去掉 `--include-ignored`。
+
+```powershell
+$env:FLOWY_TEST_RUNTIME = 'C:\temp\python\test-runtime-101\runtime'
+cargo test -p flowy-agent -p flowy-agent-core --lib --locked -- managed_shell skill_tools --include-ignored
 ```

@@ -17,6 +17,8 @@ mod flex;
 mod handle;
 mod index;
 mod local_path;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod managed_shell;
 mod model;
 mod model_directory;
 mod office;

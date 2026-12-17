@@ -356,9 +356,15 @@ impl AgentHandle {
             _runtime: owner,
         };
         handle.register_tool_provider(Arc::new(
-            crate::skill_tools::SkillToolProvider::new(skills, store_root),
+            crate::skill_tools::SkillToolProvider::new(skills, store_root)
+                .with_runtime(Arc::clone(&handle.inner.state.managed)),
         ));
         handle
+    }
+
+    /// Share the desktop worker's live status, including repairs and late Office activation.
+    pub fn bind_managed_runtime(&self, service: flowy_runtime::Environment) {
+        let _ = self.inner.state.managed.set(service);
     }
 
     pub fn replace_skill_catalog(&self, skills: Vec<InstalledSkill>) {

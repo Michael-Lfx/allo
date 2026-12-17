@@ -20,6 +20,7 @@ flowy-creation-tools = { workspace = true }
 flowy-mcp = { workspace = true }
 flowy-memory = { workspace = true }
 flowy-net = { workspace = true }
+flowy-runtime.workspace = true
 flowy-skills = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -48,6 +49,7 @@ url.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+tempfile = "3"
 umya-spreadsheet.workspace = true
 flowy-agent = { path = ".", default-features = false, features = ["test-support"] }
 flowy-net = { workspace = true, features = ["test-support"] }

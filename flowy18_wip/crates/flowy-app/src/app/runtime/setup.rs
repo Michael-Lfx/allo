@@ -7,7 +7,7 @@ use gpui::{AnyElement, Context, Task, div, prelude::*, px};
 use std::path::Path;
 
 pub(in crate::app) struct Setup {
-    service: Environment,
+    pub(in crate::app) service: Environment,
     status: Status,
     worker: Option<Task<()>>,
     background: bool,

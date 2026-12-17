@@ -499,7 +499,34 @@ pub(in crate::handle) fn build_pre_tool_hook(
             && let Some(command) =
                 args.get("command").and_then(serde_json::Value::as_str)
         {
-            match evaluate_shell_command(command, &cwd) {
+            let policy = evaluate_shell_command(command, &cwd);
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if tool_name == "powershell"
+                && state.managed.get().is_some()
+                && !matches!(policy, ShellPolicyDecision::Deny { .. })
+                && !super::readonly_shell_fence::is_verified_readonly_shell_command(command, true)
+            {
+                let reason = match crate::managed_shell::risk(command) {
+                    Ok(reason) => reason,
+                    Err(reason) => {
+                        return flowy_agent_core::PreToolDecision::Deny {
+                            reason: reason.to_owned(),
+                        };
+                    }
+                };
+                return allow(consume_or_request_approval(
+                    &state,
+                    &session_id,
+                    tool_name,
+                    args,
+                    &process_nonce,
+                    None,
+                    format!("{tool_name} ({})", cwd.display()),
+                    reason.to_owned(),
+                    flowy_agent_core::log_preview(command.trim(), 512),
+                ));
+            }
+            match policy {
                 ShellPolicyDecision::Allow => {
                     return allow(flowy_agent_core::PreToolDecision::Allow);
                 }
@@ -630,4 +657,62 @@ fn validate_immutable_config_args(
         }
     }
     None
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+fn managed_shell_approval_is_one_shot_and_denial_stops_retries() {
+    use crate::handle::approval_gate::ApprovedToolGrant;
+    use flowy_agent_core::PreToolDecision;
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_owned();
+    let state = Arc::new(HostState::new(cwd.clone(), None));
+    let service = flowy_runtime::Environment::new(&cwd);
+    state.managed.set(service.clone()).unwrap();
+    let registry = ToolRegistry::new();
+    registry.register(crate::managed_shell::definition(&cwd, &cwd, &service));
+    let hook = build_pre_tool_hook(PreToolHookSpec {
+        session_id: "test".into(),
+        submission_id: None,
+        claim: None,
+        expected_task_version: None,
+        dependency_context: None,
+        staging_output: None,
+        cwd,
+        origin: SessionOrigin::Home,
+        active_skill_ids: vec![],
+        state: Arc::clone(&state),
+        registry,
+        providers: vec![],
+        mounted_provenance: HashMap::new(),
+        process_nonce: "nonce".into(),
+        force_reconfirm_tools: BTreeSet::new(),
+        allowed_write_targets: None,
+        has_scoped_target_lock: false,
+    });
+    let invoke = |cmd: &str| {
+        hook("call", "powershell", &serde_json::json!({"command":cmd}))
+    };
+    let request = "uv pip install demo==1.0.0";
+    let PreToolDecision::Ask { args_hash, .. } = invoke(request) else {
+        panic!("missing install approval")
+    };
+    state.approvals.grant_tool_call(
+        "test",
+        ApprovedToolGrant::host("powershell".into(), args_hash),
+    );
+    assert_eq!(invoke(request), PreToolDecision::Allow);
+    assert!(matches!(invoke(request), PreToolDecision::Ask { .. }));
+    assert!(matches!(
+        invoke("npm install -g test"),
+        PreToolDecision::Deny { .. }
+    ));
+    assert!(matches!(
+        invoke("python report.py"),
+        PreToolDecision::Ask { .. }
+    ));
+    state
+        .approvals
+        .record_denied_turn("test", "user declined".into());
+    assert!(matches!(invoke(request), PreToolDecision::Deny { .. }));
 }

@@ -210,6 +210,8 @@ pub(super) struct DeferredTerminalSlot {
 }
 
 pub(super) struct HostState {
+    pub(super) managed:
+        std::sync::Arc<std::sync::OnceLock<flowy_runtime::Environment>>,
     pub(super) root: PathBuf,
     pub(super) live: Mutex<HashMap<String, LiveSessionState>>,
     /// Bounded incremental turn-boundary & origin-turn index cache for windowed
@@ -433,6 +435,7 @@ impl HostState {
             let _ = store_slot.set(store);
         }
         Self {
+            managed: Arc::default(),
             root: root.clone(),
             live: Mutex::new(HashMap::new()),
             window_cache: Mutex::new(

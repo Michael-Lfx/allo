@@ -398,6 +398,18 @@ impl AgentRuntime {
                 direct_business_write = Some(cap);
                 (ws_root, guarded_write)
             };
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if scoped_target_lock.is_none()
+                && let Some(service) = state.managed.get()
+            {
+                run_config
+                    .registry
+                    .register(crate::managed_shell::definition(
+                        &write_root,
+                        &state.root,
+                        service,
+                    ));
+            }
             if let Ok(tid) = flowy_agent_store::TaskId::new(&pool_task_id) {
                 let rt_store = Arc::clone(&live_runtime_store);
                 run_config.committed_wal_seq = Some(Arc::new(move || {

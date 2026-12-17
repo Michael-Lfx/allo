@@ -1,0 +1,297 @@
+use super::*;
+use flowy_agent_core::{CancelToken, SessionOrigin};
+use flowy_runtime::Status;
+use std::path::PathBuf;
+
+fn context() -> ToolRunContext {
+    ToolRunContext {
+        signal: CancelToken::new(),
+        project_session_id: None,
+        agent_id: None,
+        cwd: None,
+        todos: None,
+        submission_id: None,
+        session_origin: SessionOrigin::Home,
+        output_root: None,
+        artifact_delivery_available: false,
+    }
+}
+
+#[test]
+fn pins_and_sources() {
+    for cmd in [
+        "uv pip install seaborn==0.13.2",
+        "npm install @scope/example@2.1.0",
+    ] {
+        assert!(packages::parse(cmd).unwrap().is_some());
+        assert!(risk(cmd).unwrap().contains("network"));
+    }
+    for cmd in [
+        "npm install a@latest",
+        "npm install -g a@1.2.3",
+        "pip install a",
+        "uv pip install a==2.0 --index bad",
+        "npm install ../bad@1.2.0",
+        "npm install a@1.2.3;dir",
+        "npx abc",
+    ] {
+        assert!(risk(cmd).is_err(), "{cmd}");
+    }
+    assert!(packages::parse("python report.py").unwrap().is_none());
+    assert!(requires_office(&json!({"command":"soffice --headless"})));
+    assert!(requires_office(
+        &json!({"command":"python x.py","requires_office":true})
+    ));
+}
+
+#[test]
+fn failed_install_preserves_previous_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let request = || {
+        packages::parse("uv pip install demo==1.2.3")
+            .unwrap()
+            .unwrap()
+    };
+    let mut first = Install::stage(temp.path(), request()).unwrap();
+    assert!(Install::stage(temp.path(), request()).is_err());
+    let path = first.dir();
+    first.activate().unwrap();
+    drop(first);
+    let second = Install::stage(temp.path(), request()).unwrap();
+    let failed = second.dir();
+    drop(second);
+    assert!(!fs::is_dir(&failed));
+    assert_eq!(Overlay::load(temp.path()).unwrap().python, Some(path));
+}
+
+#[tokio::test]
+async fn waiting_for_office_can_be_cancelled() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = Environment::new(temp.path());
+    let shell = definition(temp.path(), temp.path(), &service);
+    let ctx = context();
+    let cancel = ctx.signal.clone();
+    let result = (shell.execute)(
+        ToolCallArgs {
+            call_id: "test".into(),
+            name: "powershell".into(),
+            arguments: json!({"command":"soffice --headless"}),
+        },
+        ctx,
+    );
+    cancel.cancel();
+    assert!(
+        matches!(result.await,ToolExecutionResult::Error{code,..} if code=="CANCELLED")
+    );
+}
+
+fn programs(dir: &Path) -> Programs {
+    Status {
+        core: Some(dir.to_owned()),
+        ..Status::default()
+    }
+    .paths()
+    .unwrap()
+}
+
+#[tokio::test]
+async fn powershell_unicode_output_and_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("中文 space");
+    fs::create_dir(&dir).unwrap();
+    let p = programs(&dir);
+    let ctx = context();
+    let call = Call {
+        cwd: &dir,
+        root: temp.path(),
+        programs: &p,
+        ctx: &ctx,
+        timeout: 15.,
+    };
+    let result=call.run("Write-Output '你好'; [Console]::Error.WriteLine('diagnostic'); Set-Content '测试.csv' 'one'; Set-Content hidden.py 'code'",None).await.unwrap();
+    let ToolExecutionResult::Success { value, .. } = &result else {
+        panic!("{result:?}")
+    };
+    assert!(
+        value["stdout"].as_str().unwrap().contains("你好"),
+        "{result:?}"
+    );
+    assert_eq!(value["stderr"].as_str().unwrap().trim(), "diagnostic");
+    assert_eq!(value["changed_files"].as_array().unwrap().len(), 1);
+    let failure = call.run("exit 17", None).await.unwrap();
+    assert!(
+        matches!(&failure,ToolExecutionResult::Error{code,message,..} if code=="SCRIPT_FAILED" && message.contains("17")),
+        "{failure:?}"
+    );
+}
+
+#[tokio::test]
+async fn timeout_and_cancellation_reap_children() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let p = programs(dir);
+    for cancel in [false, true] {
+        let ctx = context();
+        let call = Call {
+            cwd: dir,
+            root: dir,
+            programs: &p,
+            ctx: &ctx,
+            timeout: if cancel { 30. } else { 3. },
+        };
+        let signal = ctx.signal.clone();
+        if cancel {
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                signal.cancel();
+            });
+        }
+        let result=call.run("$p=Start-Process -FilePath \"$PSHOME\\powershell.exe\" -ArgumentList '-NoProfile -Command Start-Sleep 45' -WindowStyle Hidden -PassThru; Set-Content child.pid $p.Id; Wait-Process -Id $p.Id",None).await.unwrap();
+        let expected = if cancel { "CANCELLED" } else { "TIMEOUT" };
+        assert!(
+            matches!(&result,ToolExecutionResult::Error{code,..} if code==expected),
+            "{result:?}"
+        );
+        let pid = fs::read_to_string(dir.join("child.pid"))
+            .unwrap()
+            .trim()
+            .parse::<u32>()
+            .unwrap();
+        let check=Call{ctx:&context(),timeout:10.,..call}.run(&format!("if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{exit 9}}"),None).await.unwrap();
+        assert!(!check.is_error(), "{check:?}");
+        fs::remove_file(dir.join("child.pid")).unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires FLOWY_TEST_RUNTIME pointing at unpacked Windows x64 runtime"]
+async fn real_document_scripts() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("报表 测试");
+    fs::create_dir(&dir).unwrap();
+    let p = programs(&PathBuf::from(
+        std::env::var_os("FLOWY_TEST_RUNTIME").unwrap(),
+    ));
+    let ctx = context();
+    let call = Call {
+        cwd: &dir,
+        root: temp.path(),
+        programs: &p,
+        ctx: &ctx,
+        timeout: 90.,
+    };
+    fs::write(
+        dir.join("数据 分析.py"),
+        r"import openpyxl, matplotlib.pyplot as plt, os
+assert not os.getenv('FLOWY_LLM_API_KEY')
+for i in range(2):
+    w=openpyxl.Workbook()
+    w.active.append([i+1])
+    w.save(f'{i}.xlsx')
+v=[openpyxl.load_workbook(f'{i}.xlsx').active['A1'].value for i in range(2)]
+w=openpyxl.Workbook()
+w.active.append([sum(v)])
+w.save('汇总.xlsx')
+assert openpyxl.load_workbook('汇总.xlsx').active['A1'].value==3
+plt.bar([1,2],v)
+plt.savefig('chart.png')
+",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("deck.mjs"),
+        r"import pptxgen from 'pptxgenjs'
+import sharp from 'sharp'
+import { createRequire } from 'node:module'
+createRequire(import.meta.url)('react')
+await sharp('chart.png').resize(300).toFile('small.png')
+const ppt=new pptxgen()
+ppt.addSlide().addImage({path:'small.png',x:1,y:1,w:4,h:3})
+await ppt.writeFile({fileName:'演示.pptx'})
+",
+    )
+    .unwrap();
+    for cmd in [
+        "python '数据 分析.py'",
+        "node deck.mjs",
+        r#"python -c "import pptx;assert len(pptx.Presentation('演示.pptx').slides)==1""#,
+    ] {
+        let result = call.run(cmd, None).await.unwrap();
+        assert!(!result.is_error(), "{cmd} {result:?}");
+    }
+    let failure = call
+        .run("python -c 'import missing_flowy_test_package'", None)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&failure,ToolExecutionResult::Error{code,..} if code=="DEPENDENCY_MISSING"),
+        "{failure:?}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires FLOWY_TEST_RUNTIME and its sibling stage/1 kit"]
+async fn offline_package_activation() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime =
+        PathBuf::from(std::env::var_os("FLOWY_TEST_RUNTIME").unwrap());
+    let kit = runtime.parent().unwrap().join("stage/1");
+    let p = programs(&runtime);
+    let ctx = context();
+    let project = environment::project(temp.path(), temp.path()).unwrap();
+    for command in [
+        "uv pip install defusedxml==0.7.1",
+        "npm install react@19.3.1",
+    ] {
+        let request = packages::parse(command).unwrap().unwrap();
+        let mut stage = Install::stage(&project, request).unwrap();
+        let dir = stage.dir();
+        let payload = stage
+            .command()
+            .replace(
+                "--default-index https://pypi.org/simple",
+                &format!(
+                    "--offline --no-index --find-links '{}'",
+                    kit.join("wheels").display()
+                ),
+            )
+            .replace(
+                "--registry=https://registry.npmjs.org/ 'react@19.3.1'",
+                &format!(
+                    "--offline '{}'",
+                    kit.join("js/react-19.3.1.tgz").display()
+                ),
+            );
+        assert!(!payload.contains("https://"));
+        let call = Call {
+            cwd: &dir,
+            root: temp.path(),
+            programs: &p,
+            ctx: &ctx,
+            timeout: 60.,
+        };
+        let result = call.run(&payload, None).await.unwrap();
+        assert!(!result.is_error(), "{command} {result:?}");
+        stage.activate().unwrap();
+    }
+    let call = Call {
+        cwd: temp.path(),
+        root: temp.path(),
+        programs: &p,
+        ctx: &ctx,
+        timeout: 30.,
+    };
+    for cmd in [
+        r#"python -c "import defusedxml;print(defusedxml.__file__)""#,
+        r#"node -p "require.resolve('react')""#,
+    ] {
+        let result = call.run(cmd, None).await.unwrap();
+        let ToolExecutionResult::Success { value, .. } = result else {
+            panic!("{result:?}")
+        };
+        assert!(
+            value["stdout"].as_str().unwrap().contains("environments"),
+            "{value}"
+        );
+    }
+}
