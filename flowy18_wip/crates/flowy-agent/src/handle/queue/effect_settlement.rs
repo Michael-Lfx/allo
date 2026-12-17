@@ -314,7 +314,11 @@ impl AgentRuntime {
         } else {
             release_backoff_for_state(&self.state, claim.attempts)
         };
-        let retry_class = retry_class_label(&decision);
+        let retry_class = if completed {
+            "not_applicable"
+        } else {
+            retry_class_label(&decision)
+        };
         let result = if settled_completed {
             queue.complete(&claim.receipt_id, &claim.attempt_id, now)
         } else if let Some(note) = block_note {

@@ -108,6 +108,26 @@ pub fn classify_tool_outcome(
     is_error: bool,
     raw_text: &str,
 ) -> ToolOutcomeClass {
+    classify_tool_result("", is_error, raw_text)
+}
+
+/// Classify a tool result using both the transport-level error flag and the
+/// tool's structured outcome. A read-only tool can execute successfully yet
+/// return no usable evidence (for example `web_fetch: { status: "blocked" }`).
+pub(super) fn classify_tool_result(
+    tool_name: &str,
+    is_error: bool,
+    raw_text: &str,
+) -> ToolOutcomeClass {
+    if tool_name == "web_fetch"
+        && let Some(outcome) = classify_web_fetch_status(raw_text)
+    {
+        return if is_error && outcome == ToolOutcomeClass::Success {
+            ToolOutcomeClass::Error
+        } else {
+            outcome
+        };
+    }
     if !is_error {
         return ToolOutcomeClass::Success;
     }
@@ -124,6 +144,26 @@ pub fn classify_tool_outcome(
         return ToolOutcomeClass::Neutral;
     }
     ToolOutcomeClass::Error
+}
+
+fn classify_web_fetch_status(raw_text: &str) -> Option<ToolOutcomeClass> {
+    let value = serde_json::from_str::<serde_json::Value>(raw_text).ok()?;
+    let status = value.get("status")?.as_str()?;
+    Some(match status {
+        "ok" => ToolOutcomeClass::Success,
+        "cancelled" => ToolOutcomeClass::Neutral,
+        "needs_render"
+        | "robots_disallowed"
+        | "disabled"
+        | "blocked"
+        | "unsupported_content_type"
+        | "unsupported_encoding"
+        | "too_large"
+        | "http_error"
+        | "timeout"
+        | "transport_error" => ToolOutcomeClass::Error,
+        _ => return None,
+    })
 }
 
 /// Structured trip reason emitted when [`CycleGuard`] halts a looping run.
@@ -462,7 +502,7 @@ pub(super) fn latest_assistant_turn_calls_and_outcomes(
             let raw = tool_result_plain_text(result);
             outcomes_by_id.insert(
                 result.tool_call_id.as_str(),
-                classify_tool_outcome(result.is_error, &raw),
+                classify_tool_result(&result.tool_name, result.is_error, &raw),
             );
         }
     }
@@ -489,6 +529,7 @@ pub(super) fn tool_result_plain_text(result: &ToolResultMessage) -> String {
 mod tests {
     use super::{
         CycleGuard, CycleGuardThresholds, CycleTrip, ToolOutcomeClass,
+        classify_tool_result,
     };
 
     fn guard() -> CycleGuard {
@@ -540,5 +581,58 @@ mod tests {
         let trip =
             guard.record_turn_with_ledger(&listing(6), &ok, Some(0), Some(1));
         assert!(matches!(trip, Some(CycleTrip::ZeroCommitStall { .. })));
+    }
+
+    #[test]
+    fn web_fetch_failure_envelopes_are_no_progress_not_tool_success() {
+        assert_eq!(
+            classify_tool_result(
+                "web_fetch",
+                false,
+                r#"{"status":"blocked","reason":"private_address"}"#,
+            ),
+            ToolOutcomeClass::Error,
+        );
+        assert_eq!(
+            classify_tool_result(
+                "web_fetch",
+                false,
+                r#"{"status":"needs_render","reason":"empty_app_root"}"#,
+            ),
+            ToolOutcomeClass::Error,
+        );
+        assert_eq!(
+            classify_tool_result(
+                "web_fetch",
+                false,
+                r#"{"status":"ok","content":"page text"}"#,
+            ),
+            ToolOutcomeClass::Success,
+        );
+        assert_eq!(
+            classify_tool_result(
+                "web_fetch",
+                false,
+                r#"{"status":"cancelled"}"#,
+            ),
+            ToolOutcomeClass::Neutral,
+        );
+        assert_eq!(
+            classify_tool_result(
+                "web_fetch",
+                true,
+                r#"{"status":"ok","content":"page text"}"#,
+            ),
+            ToolOutcomeClass::Error,
+        );
+        // Unknown structured statuses remain forward-compatible.
+        assert_eq!(
+            classify_tool_result(
+                "web_fetch",
+                false,
+                r#"{"status":"future_status"}"#,
+            ),
+            ToolOutcomeClass::Success,
+        );
     }
 }

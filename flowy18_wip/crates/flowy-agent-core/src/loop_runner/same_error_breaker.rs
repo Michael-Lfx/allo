@@ -10,7 +10,7 @@ use rpi_ai::types::{Content, ToolResultMessage};
 use sha2::{Digest, Sha256};
 
 use super::cycle_guard::{
-    ToolOutcomeClass, classify_tool_outcome, tool_result_plain_text,
+    ToolOutcomeClass, classify_tool_result, tool_result_plain_text,
 };
 use crate::retry_policy::is_transient_tool_error;
 
@@ -20,7 +20,7 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(64);
     for byte in digest {
         use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
+        let _ = write!(out, "{byte:02x}");
     }
     out
 }
@@ -116,6 +116,7 @@ fn is_readonly_idempotent_tool(tool_name: &str) -> bool {
             | "find_files"
             | "verify_deck"
             | "verify_artifact"
+            | "web_fetch"
     )
 }
 
@@ -130,6 +131,13 @@ pub(super) fn normalize_signature(raw: &str, max_chars: usize) -> String {
 
 fn tool_error_signature(result: &ToolResultMessage) -> (String, String) {
     let raw = tool_result_plain_text(result);
+    // The web_fetch envelope includes requested_url. Breaker signatures and
+    // diagnostics must use only fixed status/reason fields, never that URL.
+    if result.tool_name == "web_fetch"
+        && let Some(safe_error) = safe_web_fetch_error(&raw)
+    {
+        return (normalize_signature(&safe_error, 160), safe_error);
+    }
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
         let code = val
             .get("code")
@@ -145,6 +153,42 @@ fn tool_error_signature(result: &ToolResultMessage) -> (String, String) {
         }
     }
     (normalize_signature(&raw, 160), raw)
+}
+
+fn safe_web_fetch_error(raw: &str) -> Option<String> {
+    let value = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+    let status = value.get("status")?.as_str()?;
+    let status = match status {
+        "needs_render"
+        | "robots_disallowed"
+        | "disabled"
+        | "blocked"
+        | "unsupported_content_type"
+        | "unsupported_encoding"
+        | "too_large"
+        | "http_error"
+        | "timeout"
+        | "transport_error" => status,
+        _ => return None,
+    };
+    let reason = value
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+        .map_or("-", |reason| match reason {
+            "private_address" => "private_address",
+            "robots" => "robots",
+            "unsupported_scheme" => "unsupported_scheme",
+            "blocked" => "blocked",
+            _ => "other",
+        });
+    let http_status = value
+        .get("http_status")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|status| (100..=599).contains(status))
+        .map_or_else(|| "-".to_owned(), |status| status.to_string());
+    Some(format!(
+        "web_fetch status={status} reason={reason} http_status={http_status}"
+    ))
 }
 
 /// Detect repeating `(tool_name, canonical_args_json, error_sig)` failures
@@ -180,8 +224,13 @@ pub(super) fn should_trip_same_error_breaker_with_readonly(
                 }
             }
             AgentMessage::ToolResult(result) => {
+                let raw_result = tool_result_plain_text(result);
                 let (error_sig, raw_error) = tool_error_signature(result);
-                match classify_tool_outcome(result.is_error, &raw_error) {
+                match classify_tool_result(
+                    &result.tool_name,
+                    result.is_error,
+                    &raw_result,
+                ) {
                     ToolOutcomeClass::Success => {
                         last_key = None;
                         last_turn = None;
@@ -212,8 +261,9 @@ pub(super) fn should_trip_same_error_breaker_with_readonly(
                 }
                 let is_readonly = read_only_tools.contains(&tool_name)
                     || is_readonly_idempotent_tool(&tool_name);
-                let transient =
-                    is_readonly && is_transient_tool_error(&raw_error);
+                let transient = is_readonly
+                    && tool_name != "web_fetch"
+                    && is_transient_tool_error(&raw_error);
                 let limit = if transient { 3 } else { 2 };
                 if streak >= limit {
                     trailing_trip = Some(SameErrorTrip {
@@ -229,4 +279,18 @@ pub(super) fn should_trip_same_error_breaker_with_readonly(
         }
     }
     trailing_trip
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_web_fetch_error;
+
+    #[test]
+    fn web_fetch_breaker_signature_never_contains_requested_url() {
+        let raw = r#"{"status":"blocked","reason":"private_address","requested_url":"https://secret.example/path"}"#;
+        let safe = safe_web_fetch_error(raw).expect("known failure envelope");
+        assert!(safe.contains("status=blocked"));
+        assert!(safe.contains("reason=private_address"));
+        assert!(!safe.contains("secret.example"));
+    }
 }

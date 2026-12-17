@@ -101,6 +101,11 @@ fn with_requested(
 pub fn wrap_fetch_disabled() -> Value {
     let mut out = base(FetchStatus::Disabled.as_str());
     out.insert("message".into(), Value::from(DISABLED_MESSAGE));
+    out.insert("retryable".into(), Value::Bool(false));
+    out.insert(
+        "next_action".into(),
+        Value::from("ask_user_to_enable_network"),
+    );
     Value::Object(out)
 }
 
@@ -121,6 +126,8 @@ pub fn wrap_fetch(
             );
             out.insert("reason".into(), Value::from(reason.as_str()));
             out.insert("message".into(), Value::from(NEEDS_RENDER_MESSAGE));
+            out.insert("retryable".into(), Value::Bool(false));
+            out.insert("next_action".into(), Value::from("use_web_search"));
             Value::Object(out)
         }
         FetchOutcome::Failed(failure) => wrap_failure(requested, failure),
@@ -131,6 +138,18 @@ pub fn wrap_fetch(
 #[must_use]
 pub fn wrap_failure(requested: &Url, failure: &FetchFailure) -> Value {
     let mut out = with_requested(base(failure.status.as_str()), requested);
+    let retryable = failure_is_retryable(failure);
+    out.insert("retryable".into(), Value::Bool(retryable));
+    out.insert(
+        "next_action".into(),
+        Value::from(if failure.status == FetchStatus::Disabled {
+            "ask_user_to_enable_network"
+        } else if retryable {
+            "retry_once_after_backoff_or_use_web_search"
+        } else {
+            "use_web_search_or_another_public_url"
+        }),
+    );
     if let Some(reason) = failure.block {
         out.insert("reason".into(), Value::from(reason.as_str()));
         let message = match reason {
@@ -148,6 +167,20 @@ pub fn wrap_failure(requested: &Url, failure: &FetchFailure) -> Value {
         out.insert("error_kind".into(), Value::from(kind));
     }
     Value::Object(out)
+}
+
+fn failure_is_retryable(failure: &FetchFailure) -> bool {
+    match failure.status {
+        FetchStatus::Timeout => true,
+        FetchStatus::TransportError => matches!(
+            failure.error_kind,
+            Some("dns" | "connect" | "request" | "body")
+        ),
+        FetchStatus::HttpError => {
+            matches!(failure.http_status, Some(408 | 425 | 429 | 500..=599))
+        }
+        _ => false,
+    }
 }
 
 fn wrap_page(
@@ -405,9 +438,15 @@ mod tests {
             &FetchFailure::blocked(BlockReason::PrivateAddress),
         );
         assert_eq!(blocked["reason"], "private_address");
+        assert_eq!(blocked["retryable"], false);
+        assert_eq!(
+            blocked["next_action"],
+            "use_web_search_or_another_public_url"
+        );
         let http =
             wrap_failure(&url("https://a.example/x"), &FetchFailure::http(503));
         assert_eq!(http["http_status"], 503);
+        assert_eq!(http["retryable"], true);
         let transport = wrap_failure(
             &url("https://a.example/x"),
             &FetchFailure::transport("dns"),
@@ -433,6 +472,8 @@ mod tests {
         );
         assert_eq!(shell["status"], "needs_render");
         assert_eq!(shell["reason"], "empty_app_root");
+        assert_eq!(shell["retryable"], false);
+        assert_eq!(shell["next_action"], "use_web_search");
         assert!(
             shell["message"]
                 .as_str()
@@ -446,6 +487,8 @@ mod tests {
         let value = wrap_fetch_disabled();
         assert_eq!(value["status"], "disabled");
         assert_eq!(value["untrusted_external_content"], true);
+        assert_eq!(value["retryable"], false);
+        assert_eq!(value["next_action"], "ask_user_to_enable_network");
         assert!(value.get("requested_url").is_none());
     }
 
