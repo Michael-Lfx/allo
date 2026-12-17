@@ -627,14 +627,13 @@ fn ui0_ab_creation_updates_memory_return_and_personalization_roundtrip(
             std::thread::sleep(std::time::Duration::from_millis(4));
         }
     }
-    let matter = block_future(memory.create_subject(
-        flowy_agent::memory::CreateSubjectInput {
-            kind: flowy_agent::memory::SubjectKind::Matter,
+    let matter =
+        block_future(memory.create_subject(flowy_memory::CreateSubjectInput {
+            kind: flowy_memory::SubjectKind::Matter,
             name: "Roundtrip Matter".into(),
             contact_org: None,
-        },
-    ))
-    .expect("create matter");
+        }))
+        .expect("create matter");
     app.update(&mut vcx, |app, cx| {
         let agent = app.studio.read(cx).agent.clone();
         block_future(agent.bind_session_matter(

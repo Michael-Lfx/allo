@@ -12,18 +12,14 @@ use std::thread::{self, JoinHandle};
 
 use tokio::sync::oneshot;
 
-use flowy_agent_store::memory::MemoryStore;
-pub use flowy_agent_store::memory::{
-    CleanupReport, CleanupState, CreateItemInput, CreateSubjectInput,
-    DEFAULT_PAGE_LIMIT, DialogueCandidateQuery, DialoguePreviewResolution,
-    DialogueScope, ForgetItemInput, ForgetOutcome, MAX_CONTACT_ORG_CHARS,
-    MAX_DIALOGUE_PREVIEW_ITEMS, MAX_ITEM_BODY_CHARS, MAX_ITEM_TITLE_CHARS,
-    MAX_PAGE_LIMIT, MAX_SUBJECT_NAME_CHARS, MEMORY_DB_FILENAME,
-    MEMORY_SCHEMA_VERSION, ManageItemQuery, ManageScope, MemoryCategory,
-    MemoryError, MemoryHistoryEntry, MemoryItem, MemoryItemPage,
-    MemoryItemSummary, MemoryResult, MemoryStatus, MemorySubject, PageRequest,
-    PreviewItemStatus, PreviewSelectionRef, SELF_SUBJECT_ID,
-    SetItemStatusInput, SubjectKind, UpdateItemInput, UpdateSubjectInput,
+use crate::store::MemoryStore;
+use crate::{
+    CleanupReport, CreateItemInput, CreateSubjectInput, DialogueCandidateQuery,
+    DialoguePreviewResolution, DialogueScope, ForgetItemInput, ForgetOutcome,
+    MEMORY_DB_FILENAME, ManageItemQuery, ManageScope, MemoryError,
+    MemoryHistoryEntry, MemoryItem, MemoryItemPage, MemoryResult,
+    MemorySubject, PreviewSelectionRef, SetItemStatusInput, SubjectKind,
+    UpdateItemInput, UpdateSubjectInput,
 };
 
 /// Result of a generation-checked scoped read operation.
@@ -409,6 +405,7 @@ impl MemoryService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     fn scratch_db(tag: &str) -> (PathBuf, PathBuf) {

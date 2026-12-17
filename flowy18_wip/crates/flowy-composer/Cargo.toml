@@ -16,6 +16,7 @@ test-support = []
 flowy-agent = { workspace = true }
 flowy-core = { workspace = true }
 flowy-i18n = { workspace = true }
+flowy-memory = { workspace = true }
 flowy-studio-ports = { workspace = true }
 flowy-ui = { workspace = true }
 gpui = { workspace = true }

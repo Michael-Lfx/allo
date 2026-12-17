@@ -711,6 +711,23 @@ function forbiddenDepReason(crateName, depName) {
       return `flowy-agent-store must remain zero-UI/zero-HTTP/zero-LLM/sync-only and must not depend on ${normalizedDep}`;
     }
   }
+  if (crateName === "flowy-memory") {
+    if (normalizedDep.startsWith("flowy-") && normalizedDep !== "flowy-core") {
+      return "flowy-memory may only depend on flowy-core within the workspace";
+    }
+    if (
+      normalizedDep === "gpui" ||
+      normalizedDep.startsWith("gpui-") ||
+      normalizedDep === "reqwest" ||
+      normalizedDep.startsWith("rpi-") ||
+      normalizedDep.startsWith("tokio-") ||
+      normalizedDep === "futures" ||
+      normalizedDep === "futures-util" ||
+      normalizedDep === "async-trait"
+    ) {
+      return `flowy-memory must remain zero-UI/zero-HTTP/zero-LLM and must not depend on ${normalizedDep}`;
+    }
+  }
   if (
     crateName === "flowy-studio-ports" &&
     (normalizedDep === "gpui" ||
@@ -1201,6 +1218,38 @@ export function selfTestArchitectureGates(check) {
       ).length,
       10,
       "flowy-agent-store rejects non-core workspace crates, GPUI, HTTP, LLM, and async runtimes",
+    ),
+  );
+  check(() =>
+    assert.deepEqual(
+      inspectCrateManifestDeps(
+        "flowy-memory",
+        "[dependencies]\nflowy-core = { workspace = true }\nrusqlite = { workspace = true }\nserde = { workspace = true }\nthiserror = { workspace = true }\ntokio = { version = \"1\", default-features = false, features = [\"sync\"] }\nuuid = { workspace = true }\n",
+      ),
+      [],
+      "flowy-memory allows flowy-core, sqlite, serialization, uuid, and tokio sync",
+    ),
+  );
+  check(() =>
+    assert.equal(
+      inspectCrateManifestDeps(
+        "flowy-memory",
+        [
+          "[dependencies]",
+          "flowy-agent-store = { workspace = true }",
+          "flowy-agent = { workspace = true }",
+          "flowy-ui = { workspace = true }",
+          "gpui = { workspace = true }",
+          "gpui-kit = { workspace = true }",
+          "reqwest = { workspace = true }",
+          "rpi-ai = { workspace = true }",
+          "tokio-util = { workspace = true }",
+          "futures = { workspace = true }",
+          "async-trait = { workspace = true }",
+        ].join("\n"),
+      ).length,
+      10,
+      "flowy-memory rejects non-core workspace crates, GPUI, HTTP, LLM, and extra async crates",
     ),
   );
 

@@ -17,7 +17,6 @@ mod flex;
 mod handle;
 mod index;
 mod local_path;
-pub mod memory;
 mod model;
 mod model_directory;
 mod office;
@@ -103,7 +102,6 @@ pub use local_path::{
     is_link_or_unsafe_reparse, resolve_safe_local_dir, resolve_safe_local_file,
     resolve_safe_parent_dir, strip_verbatim_prefix, strip_verbatim_prefix_str,
 };
-pub use memory::{MemoryService, ScopedReadOutcome};
 pub use model::{Model, Plan};
 pub use model_directory::{
     CLOUD_TIERS, TierResolution, TierSpec, is_locked, required_level,

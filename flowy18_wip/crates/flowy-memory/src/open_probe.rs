@@ -87,11 +87,11 @@ impl Drop for ProbeScratchDir {
     }
 }
 
-pub(super) fn wal_sidecar_path(db_path: &Path) -> PathBuf {
+pub fn wal_sidecar_path(db_path: &Path) -> PathBuf {
     append_sidecar_suffix(db_path, "-wal")
 }
 
-pub(super) fn shm_sidecar_path(db_path: &Path) -> PathBuf {
+pub fn shm_sidecar_path(db_path: &Path) -> PathBuf {
     append_sidecar_suffix(db_path, "-shm")
 }
 
@@ -106,7 +106,7 @@ fn append_sidecar_suffix(db_path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Opens or initializes `memory.sqlite` safely without mutating rejected/foreign files.
-pub(super) fn open_and_initialize(
+pub fn open_and_initialize(
     path: &Path,
 ) -> MemoryResult<(Connection, PathBuf, CleanupReport)> {
     validate_db_and_sidecar_paths(path)?;
@@ -522,7 +522,7 @@ fn format_sqlite_immutable_uri_from_abs(raw_abs: &str) -> MemoryResult<String> {
     Ok(encoded)
 }
 
-pub(super) fn configure_and_verify_pragmas(
+pub fn configure_and_verify_pragmas(
     conn: &Connection,
 ) -> MemoryResult<MemoryPragmas> {
     conn.busy_timeout(Duration::from_millis(u64::from(MEMORY_BUSY_TIMEOUT_MS)))
@@ -552,7 +552,7 @@ pub(super) fn configure_and_verify_pragmas(
     Ok(pragmas)
 }
 
-pub(super) fn query_pragmas(conn: &Connection) -> MemoryResult<MemoryPragmas> {
+pub fn query_pragmas(conn: &Connection) -> MemoryResult<MemoryPragmas> {
     let journal_mode: String = conn
         .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
         .map_err(MemoryError::from_sqlite)?;
@@ -592,7 +592,7 @@ impl Drop for BusyTimeoutRestorer<'_> {
 ///
 /// Only reports [`CleanupState::Completed`] when `(busy, log, checkpointed) == (0, 0, 0)`
 /// AND `<db>-wal` is either absent or 0 bytes. Never swallows busy/uncertain states.
-pub(super) fn run_wal_truncate_cleanup(
+pub fn run_wal_truncate_cleanup(
     conn: &Connection,
     db_path: &Path,
 ) -> CleanupReport {

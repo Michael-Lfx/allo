@@ -2,12 +2,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use flowy_agent::memory::{
+use flowy_agent::{LlmConfig, ServiceRouteDescriptor};
+use flowy_memory::{
     CreateItemInput, CreateSubjectInput, DialogueScope, ForgetItemInput,
     ManageScope, MemoryCategory, MemoryService, MemoryStatus, SELF_SUBJECT_ID,
     SetItemStatusInput, SubjectKind, UpdateItemInput,
 };
-use flowy_agent::{LlmConfig, ServiceRouteDescriptor};
 use gpui::{Bounds, VisualTestContext, WindowBounds, WindowOptions, px, size};
 
 use super::*;

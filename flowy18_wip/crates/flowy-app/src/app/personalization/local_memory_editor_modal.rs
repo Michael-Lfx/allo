@@ -1,7 +1,7 @@
 //! Stateless native `ModalShell` for Add / Edit Memory Item (including draft-preserving
 //! version-conflict resolution and global-contact confirmation) and anchored scope pickers.
 
-use flowy_agent::memory::{
+use flowy_memory::{
     MAX_ITEM_BODY_CHARS, MAX_ITEM_TITLE_CHARS, MemoryCategory, MemorySubject,
     SubjectKind,
 };

@@ -294,7 +294,7 @@ impl ComposerView {
         let label = if selected_count > 0 {
             format!(
                 "{base_label} ({selected_count}/{})",
-                flowy_agent::memory::MAX_DIALOGUE_PREVIEW_ITEMS
+                flowy_memory::MAX_DIALOGUE_PREVIEW_ITEMS
             )
         } else {
             base_label

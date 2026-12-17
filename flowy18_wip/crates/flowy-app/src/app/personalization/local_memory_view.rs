@@ -1,6 +1,6 @@
 //! Stateless native GPUI views for the independent Memory Management page.
 
-use flowy_agent::memory::{
+use flowy_memory::{
     MemoryCategory, MemoryItemSummary, MemoryStatus, SubjectKind,
 };
 use flowy_ui as ui;

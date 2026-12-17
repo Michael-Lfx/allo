@@ -10,14 +10,14 @@ use super::types::{
 
 /// Minimal subject identity needed by the shared read/write binding validator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct SubjectRef<'a> {
+pub struct SubjectRef<'a> {
     pub id: &'a str,
     pub kind: SubjectKind,
     pub archived: bool,
 }
 
 /// Cheap structural & enum validity predicate placed ahead of `LIKE` filters.
-pub(super) const VALID_ITEM_BINDING_SQL: &str = "(
+pub const VALID_ITEM_BINDING_SQL: &str = "(
     i.category IN ('redline', 'preference', 'fact', 'note')
     AND i.status IN ('active', 'muted')
     AND i.row_rev >= 1
@@ -53,7 +53,7 @@ pub(super) const VALID_ITEM_BINDING_SQL: &str = "(
 /// Full title/body content integrity guard appended AFTER selective `LIKE`/ID filters so
 /// SQLite never scans non-matching 4k-char bodies for NUL bytes while still excluding
 /// dirty rows before `LIMIT`/`OFFSET` pagination.
-pub(super) const VALID_ITEM_CONTENT_SQL: &str = "(
+pub const VALID_ITEM_CONTENT_SQL: &str = "(
     length(i.title) BETWEEN 1 AND 160
     AND length(trim(i.title)) >= 1
     AND instr(CAST(i.title AS BLOB), X'00') = 0
@@ -63,7 +63,7 @@ pub(super) const VALID_ITEM_CONTENT_SQL: &str = "(
 )";
 
 /// Validates a required text field: rejects embedded NUL, whitespace-only, and > `max_chars`.
-pub(super) fn validate_required_text(
+pub fn validate_required_text(
     field: &'static str,
     raw: &str,
     max_chars: usize,
@@ -90,12 +90,12 @@ pub(super) fn validate_required_text(
 }
 
 /// Validates a subject name (`1..=120` chars, non-blank, no NUL).
-pub(super) fn validate_subject_name(name: &str) -> MemoryResult<()> {
+pub fn validate_subject_name(name: &str) -> MemoryResult<()> {
     validate_required_text("subject name", name, MAX_SUBJECT_NAME_CHARS)
 }
 
 /// Validates and normalizes `contact_org`: allowed only for `Contact`, no NUL, `<= 120` chars.
-pub(super) fn validate_contact_org(
+pub fn validate_contact_org(
     kind: SubjectKind,
     contact_org: Option<String>,
 ) -> MemoryResult<Option<String>> {
@@ -132,17 +132,17 @@ pub(super) fn validate_contact_org(
 }
 
 /// Validates an item title (`1..=160` chars, non-blank, no NUL).
-pub(super) fn validate_item_title(title: &str) -> MemoryResult<()> {
+pub fn validate_item_title(title: &str) -> MemoryResult<()> {
     validate_required_text("item title", title, MAX_ITEM_TITLE_CHARS)
 }
 
 /// Validates an item body (`1..=4000` chars, non-blank, no NUL).
-pub(super) fn validate_item_body(body: &str) -> MemoryResult<()> {
+pub fn validate_item_body(body: &str) -> MemoryResult<()> {
     validate_required_text("item body", body, MAX_ITEM_BODY_CHARS)
 }
 
 /// Validates a non-empty identifier without embedded NUL bytes.
-pub(super) fn validate_id(field: &'static str, id: &str) -> MemoryResult<()> {
+pub fn validate_id(field: &'static str, id: &str) -> MemoryResult<()> {
     if id.contains('\0') || id.trim().is_empty() {
         return Err(MemoryError::Validation {
             reason: format!("{field} must be non-empty without NUL bytes"),
@@ -152,7 +152,7 @@ pub(super) fn validate_id(field: &'static str, id: &str) -> MemoryResult<()> {
 }
 
 /// Validates `expected_rev >= 1`.
-pub(super) fn validate_expected_rev(expected_rev: i64) -> MemoryResult<()> {
+pub fn validate_expected_rev(expected_rev: i64) -> MemoryResult<()> {
     if expected_rev < 1 {
         return Err(MemoryError::Validation {
             reason: format!("expected_rev must be >= 1, got {expected_rev}"),
@@ -162,7 +162,7 @@ pub(super) fn validate_expected_rev(expected_rev: i64) -> MemoryResult<()> {
 }
 
 /// Validates a pagination request (`1..=MAX_PAGE_LIMIT`).
-pub(super) fn validate_page(page: PageRequest) -> MemoryResult<()> {
+pub fn validate_page(page: PageRequest) -> MemoryResult<()> {
     if page.limit == 0 || page.limit > MAX_PAGE_LIMIT {
         return Err(MemoryError::Validation {
             reason: format!(
@@ -175,7 +175,7 @@ pub(super) fn validate_page(page: PageRequest) -> MemoryResult<()> {
 }
 
 /// Validates subject identity invariant matching `memory_subject` table CHECK.
-pub(super) fn validate_subject_identity(subject: SubjectRef<'_>) -> bool {
+pub fn validate_subject_identity(subject: SubjectRef<'_>) -> bool {
     match subject.kind {
         SubjectKind::SelfSubject => {
             subject.id == SELF_SUBJECT_ID && !subject.archived
@@ -193,7 +193,7 @@ pub(super) fn validate_subject_identity(subject: SubjectRef<'_>) -> bool {
 /// - `matter` -> `matter` MUST be `Some(m)` with `m.id == subject.id` and `m.kind == Matter`
 /// - `contact` -> `matter` is `None` OR `Some(m)` where `m.kind == Matter` and `m.id != 'sub-self'`
 /// - When `!allow_archived`, neither `subject` nor `matter` may be archived.
-pub(super) fn validate_item_binding(
+pub fn validate_item_binding(
     subject: SubjectRef<'_>,
     matter: Option<SubjectRef<'_>>,
     allow_archived: bool,
@@ -242,7 +242,7 @@ pub(super) fn validate_item_binding(
 }
 
 /// Checks whether a verified `(subject, matter)` binding belongs to `scope`.
-pub(super) fn item_matches_manage_scope(
+pub fn item_matches_manage_scope(
     scope: &ManageScope,
     subject: SubjectRef<'_>,
     matter: Option<SubjectRef<'_>>,
@@ -279,7 +279,7 @@ pub(super) fn item_matches_manage_scope(
 }
 
 /// Checks whether a verified active `(subject, matter)` binding belongs to `scope`.
-pub(super) fn item_matches_dialogue_scope(
+pub fn item_matches_dialogue_scope(
     scope: &DialogueScope,
     matter: Option<SubjectRef<'_>>,
 ) -> bool {
@@ -303,7 +303,7 @@ pub(super) fn item_matches_dialogue_scope(
 ///
 /// Escapes `!`, `%`, `_` in that exact order and wraps in `%...%`.
 /// Returns `Ok(None)` when `query` is empty/whitespace-only so callers paginate directly.
-pub(super) fn build_like_pattern(query: &str) -> MemoryResult<Option<String>> {
+pub fn build_like_pattern(query: &str) -> MemoryResult<Option<String>> {
     if query.contains('\0') {
         return Err(MemoryError::Validation {
             reason: "search query must not contain NUL bytes".to_owned(),

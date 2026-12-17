@@ -15,6 +15,7 @@ Windows 编译/热补丁排坑见 [`docs/plans/windows-build-rebase-pitfalls.md`
 | `flowy-media-compose` | 字幕时间点和主机生成的 ffmpeg 参数。不下载 ffmpeg，不接受模型传入的参数 |
 | `flowy-manuscript` | 稿件编辑：大纲、源文、`@` 说话人补全和保存冲突。不包含第二条对话 |
 | `flowy-agent-store` | 零 GPUI/HTTP/LLM 持久化契约、SQLite WAL 短事务、CAS 配额、可续回滚与会话 JSONL |
+| `flowy-memory` | 零 GPUI/HTTP/LLM 本地作用域记忆服务（`MemoryService`）与独立 `memory.sqlite`（`MemoryStore`/SQL/连接均私有，工作区生产依赖仅 `flowy-core`） |
 | `flowy-auth` | 云登录 Email OTP + JWT 落盘（env：`FLOWY_API_BASE_URL` / `FLOWY_AUTH_CHANNEL` / `FLOWY_AUTH_APP` / `FLOWY_INVITE_CODE`） |
 | `flowy-skills` | 本地/远程技能注册表、安全边界、预算裁剪与提示注入 |
 | `flowy-ui` | 窗口主题、语义令牌、`ActiveTheme`、`RenderOnce` 基础/分子组件与弹窗/滚动原语 |

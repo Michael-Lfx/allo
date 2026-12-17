@@ -13,12 +13,12 @@ use crate::handle::observer::{
     AutoTitleRequest, generate_title, try_claim_auto_title,
 };
 use crate::handle::router::DispatchWorkRequest;
-use crate::memory::{
+use crate::route_identity::ServiceRouteDescriptor;
+use flowy_memory::{
     CreateItemInput, CreateSubjectInput, DialogueScope, MemoryCategory,
     MemoryService, PreviewItemStatus, PreviewSelectionRef, SELF_SUBJECT_ID,
     SubjectKind,
 };
-use crate::route_identity::ServiceRouteDescriptor;
 
 struct CapturingLlmServer {
     addr: std::net::SocketAddr,
@@ -666,13 +666,15 @@ fn dm16_canary_zero_leakage_across_prompt_jsonl_queue_title_worker_and_http() {
         ))
         .expect("resolve preview");
     match preview {
-        crate::ScopedReadOutcome::Fresh { value, .. } => {
+        flowy_memory::ScopedReadOutcome::Fresh { value, .. } => {
             assert!(matches!(
                 value.items.as_slice(),
                 [PreviewItemStatus::Valid(resolved)] if resolved.body == CANARY_BODY
             ));
         }
-        crate::ScopedReadOutcome::Stale { .. } => panic!("unexpected stale"),
+        flowy_memory::ScopedReadOutcome::Stale { .. } => {
+            panic!("unexpected stale")
+        }
     }
     assert!(
         server.captured().is_empty(),

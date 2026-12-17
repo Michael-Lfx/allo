@@ -1,7 +1,7 @@
 //! Anchored dropdown picker menus (`ContactScope`, `EditorSubject`, `EditorScope`)
 //! for Memory Management and the Add Memory Item modal.
 
-use flowy_agent::memory::MemorySubject;
+use flowy_memory::MemorySubject;
 use flowy_ui as ui;
 use flowy_ui::prelude::*;
 use flowy_ui::{ResolvedTheme, UiContext};

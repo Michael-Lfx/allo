@@ -852,7 +852,7 @@ fn h06_outbound_request_identical_across_start_mid_tail_and_zero_paging_posts(
         assert_eq!(count.load(Ordering::SeqCst), 0);
         assert!(
             !flowy_core::fs::exists(
-                flowy_agent::memory::MemoryService::default_db_path(&root)
+                flowy_memory::MemoryService::default_db_path(&root),
             )
             .expect("check memory.sqlite path"),
             "paging must not write memory.sqlite"

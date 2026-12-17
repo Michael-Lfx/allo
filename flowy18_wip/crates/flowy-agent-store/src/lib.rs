@@ -6,7 +6,6 @@ mod cas_legacy_reconcile;
 pub mod cas_store;
 pub mod ids;
 mod local_file_io;
-pub mod memory;
 mod prepared_recovery;
 pub mod rollback_executor;
 mod rollback_quarantine;
@@ -38,16 +37,6 @@ pub use ids::{
 pub use local_file_io::{
     lexical_path_is_under_root, normalize_lexical_abs_path,
     probe_regular_file_identity, wal_paths_match,
-};
-pub use memory::{
-    CleanupReport, CleanupState, CreateItemInput, CreateSubjectInput,
-    DialogueCandidateQuery, DialoguePreviewResolution, DialogueScope,
-    ForgetItemInput, ForgetOutcome, MEMORY_DB_FILENAME, MEMORY_SCHEMA_VERSION,
-    ManageItemQuery, ManageScope, MemoryCategory, MemoryError,
-    MemoryHistoryEntry, MemoryItem, MemoryItemPage, MemoryItemSummary,
-    MemoryPragmas, MemoryResult, MemoryStatus, MemoryStore, MemorySubject,
-    PageRequest, PreviewItemStatus, PreviewSelectionRef, SELF_SUBJECT_ID,
-    SetItemStatusInput, SubjectKind, UpdateItemInput, UpdateSubjectInput,
 };
 pub use prepared_recovery::PreparedRecoveryReport;
 pub use rollback_executor::{

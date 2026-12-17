@@ -6,10 +6,10 @@
 
 use std::rc::Rc;
 
-use flowy_agent::memory::{
+use flowy_i18n::I18n;
+use flowy_memory::{
     MAX_DIALOGUE_PREVIEW_ITEMS, PreviewItemStatus, PreviewSelectionRef,
 };
-use flowy_i18n::I18n;
 use flowy_ui as theme;
 use gpui::{
     AnyElement, App, FontWeight, IntoElement, Window, div, prelude::*, px,

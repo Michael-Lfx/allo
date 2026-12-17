@@ -8,9 +8,9 @@ use rusqlite::{Connection, TransactionBehavior, params};
 use uuid::Uuid;
 
 use super::error::{MemoryError, MemoryResult};
-use super::open_probe::{
-    open_and_initialize, query_pragmas, run_wal_truncate_cleanup,
-};
+#[cfg(test)]
+use super::open_probe::query_pragmas;
+use super::open_probe::{open_and_initialize, run_wal_truncate_cleanup};
 use super::query;
 use super::requests::{
     CleanupReport, CreateItemInput, CreateSubjectInput, DialogueCandidateQuery,
@@ -18,9 +18,11 @@ use super::requests::{
     MemoryItemPage, PreviewSelectionRef, SetItemStatusInput, UpdateItemInput,
     UpdateSubjectInput,
 };
+#[cfg(test)]
+use super::types::MemoryPragmas;
 use super::types::{
-    DialogueScope, ManageScope, MemoryHistoryEntry, MemoryItem, MemoryPragmas,
-    MemoryStatus, MemorySubject, SELF_SUBJECT_ID, SubjectKind,
+    DialogueScope, ManageScope, MemoryHistoryEntry, MemoryItem, MemoryStatus,
+    MemorySubject, SELF_SUBJECT_ID, SubjectKind,
 };
 use super::validation::{
     SubjectRef, validate_contact_org, validate_expected_rev, validate_id,
@@ -64,16 +66,25 @@ impl MemoryStore {
     }
 
     /// Queries the live `SQLite` PRAGMAs currently active on this connection.
+    #[cfg(test)]
     pub fn verify_pragmas(&self) -> MemoryResult<MemoryPragmas> {
         query_pragmas(&self.conn)
     }
 
     /// Returns the latest observed post-forget / post-open WAL cleanup state.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "matches MemoryResult signature passed to MemoryService::dispatch"
+    )]
     pub fn cleanup_status(&self) -> MemoryResult<CleanupReport> {
         Ok(self.last_cleanup.clone())
     }
 
     /// Retries `PRAGMA wal_checkpoint(TRUNCATE)` without replaying any committed delete.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "matches MemoryResult signature passed to MemoryService::dispatch"
+    )]
     pub fn retry_cleanup(&mut self) -> MemoryResult<CleanupReport> {
         let report = run_wal_truncate_cleanup(&self.conn, &self.db_path);
         self.last_cleanup = report.clone();
@@ -587,6 +598,7 @@ impl MemoryStore {
         query::list_dialogue_candidates(&self.conn, query_req)
     }
 
+    #[cfg(test)]
     pub fn get_dialogue_item(
         &self,
         scope: &DialogueScope,

@@ -6,7 +6,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use flowy_agent::memory::{
+use flowy_memory::{
     DEFAULT_PAGE_LIMIT, ManageItemQuery, ManageScope, MemoryItemSummary,
     MemoryResult, MemoryService, MemorySubject, PageRequest, ScopedReadOutcome,
     SubjectKind,

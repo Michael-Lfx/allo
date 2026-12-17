@@ -2599,6 +2599,7 @@ dependencies = [
  "flowy-core",
  "flowy-creation-tools",
  "flowy-mcp",
+ "flowy-memory",
  "flowy-net",
  "flowy-skills",
  "formualizer-common",
@@ -2683,6 +2684,7 @@ dependencies = [
  "flowy-local-engine",
  "flowy-manuscript",
  "flowy-media-gen",
+ "flowy-memory",
  "flowy-obs",
  "flowy-ota",
  "flowy-shell",
@@ -2749,6 +2751,7 @@ dependencies = [
  "flowy-agent",
  "flowy-core",
  "flowy-i18n",
+ "flowy-memory",
  "flowy-studio-ports",
  "flowy-ui",
  "gpui-kit",
@@ -2941,6 +2944,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowy-memory"
+version = "1.8.0"
+dependencies = [
+ "flowy-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "flowy-net"
 version = "1.8.0"
 dependencies = [
@@ -3031,6 +3048,7 @@ dependencies = [
  "flowy-core",
  "flowy-i18n",
  "flowy-library",
+ "flowy-memory",
  "flowy-studio-ports",
  "flowy-ui",
  "gpui-kit",

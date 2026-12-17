@@ -1,8 +1,8 @@
 //! State types, overlay identifiers, and outward events for
 //! [`super::DialogueMemoryController`].
 
-use flowy_agent::memory::PreviewItemStatus;
 use flowy_composer::{MemoryPreviewDraft, MemoryPreviewToken};
+use flowy_memory::PreviewItemStatus;
 
 pub const MATTER_SWITCH_CONFIRM_SCOPE: &str = "matter-switch-confirm";
 pub const MATTER_SELECTOR_ANCHOR_ID: &str = "chat-matter-selector-trigger";

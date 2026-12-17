@@ -150,7 +150,7 @@ pub enum DialogueScope {
     MatterAndGlobal { matter_id: String },
 }
 
-/// Live `SQLite` connection PRAGMAs verified on every opened [`super::MemoryStore`].
+/// Live `SQLite` connection PRAGMAs verified on every opened `MemoryStore`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryPragmas {
     pub journal_mode: String,

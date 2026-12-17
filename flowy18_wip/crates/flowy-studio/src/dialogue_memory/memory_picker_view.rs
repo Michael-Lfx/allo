@@ -3,9 +3,9 @@
 
 use std::collections::HashSet;
 
-use flowy_agent::memory::{MAX_DIALOGUE_PREVIEW_ITEMS, MemoryItemSummary};
 use flowy_composer::SubmitComposer;
 use flowy_i18n::I18n;
+use flowy_memory::{MAX_DIALOGUE_PREVIEW_ITEMS, MemoryItemSummary};
 use flowy_ui as ui;
 use flowy_ui::ResolvedTheme;
 use flowy_ui::prelude::*;

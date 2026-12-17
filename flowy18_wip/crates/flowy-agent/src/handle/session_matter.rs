@@ -7,7 +7,7 @@
 
 use flowy_agent_core::SessionRole;
 
-use crate::memory::{MemoryService, MemorySubject};
+use flowy_memory::{MemoryService, MemorySubject};
 
 use super::observer::{ensure_engine_session, persist_index};
 use super::{AgentHandle, AgentUpdate, lock, log_storage_io_error};

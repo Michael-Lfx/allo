@@ -8,11 +8,11 @@
 
 use std::collections::HashSet;
 
-use flowy_agent::memory::{
+use flowy_composer::{MemoryPreviewDraft, MemoryPreviewToken};
+use flowy_memory::{
     MAX_DIALOGUE_PREVIEW_ITEMS, PreviewItemStatus, PreviewSelectionRef,
     ScopedReadOutcome,
 };
-use flowy_composer::{MemoryPreviewDraft, MemoryPreviewToken};
 use gpui::Context;
 
 use super::async_ops::{MAX_STALE_RETRIES, await_memory_op};

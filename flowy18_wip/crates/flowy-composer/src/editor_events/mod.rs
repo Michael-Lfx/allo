@@ -355,7 +355,7 @@ impl ComposerView {
     #[must_use]
     pub fn memory_preview_selection_refs(
         &self,
-    ) -> Vec<flowy_agent::memory::PreviewSelectionRef> {
+    ) -> Vec<flowy_memory::PreviewSelectionRef> {
         self.host.memory_preview().selection_refs()
     }
 
@@ -377,7 +377,7 @@ impl ComposerView {
     pub fn apply_memory_preview_revalidation(
         &mut self,
         checked: &[MemoryPreviewToken],
-        resolutions: &[flowy_agent::memory::PreviewItemStatus],
+        resolutions: &[flowy_memory::PreviewItemStatus],
         cx: &mut Context<'_, Self>,
     ) -> MemoryPreviewRevalidationReport {
         let report = self

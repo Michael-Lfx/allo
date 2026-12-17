@@ -2,7 +2,7 @@
 //! Stacked Forget Confirmation (default focus on Cancel), and Stacked Unsaved-Draft
 //! Discard Confirmation modals.
 
-use flowy_agent::memory::{
+use flowy_memory::{
     MemoryCategory, MemoryHistoryEntry, MemoryItem, MemoryStatus,
 };
 use flowy_ui as ui;
@@ -159,7 +159,7 @@ fn render_detail_item_content(
     item: &MemoryItem,
     subject_archived: bool,
     history: &HistoryLoadState,
-    matters: &[flowy_agent::memory::MemorySubject],
+    matters: &[flowy_memory::MemorySubject],
     i18n: &I18n,
     theme: ResolvedTheme,
 ) -> Div {

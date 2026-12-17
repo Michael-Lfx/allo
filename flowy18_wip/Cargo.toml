@@ -9,6 +9,7 @@ members = [
     "crates/flowy-media-compose",
     "crates/flowy-manuscript",
     "crates/flowy-agent-store",
+    "crates/flowy-memory",
     "crates/flowy-app",
     "crates/flowy-auth",
     "crates/flowy-desktop",
@@ -39,6 +40,7 @@ default-members = [
     "crates/flowy-media-compose",
     "crates/flowy-manuscript",
     "crates/flowy-agent-store",
+    "crates/flowy-memory",
     "crates/flowy-app",
     "crates/flowy-auth",
     "crates/flowy-desktop",
@@ -102,6 +104,7 @@ flowy-media-gen = { path = "crates/flowy-media-gen" }
 flowy-manuscript = { path = "crates/flowy-manuscript" }
 # Pre-registered in Wave 0 so Wave 1 parallel worktrees do not collide on Cargo.toml.
 flowy-agent-store = { path = "crates/flowy-agent-store" }
+flowy-memory = { path = "crates/flowy-memory" }
 flowy-app = { path = "crates/flowy-app" }
 flowy-auth = { path = "crates/flowy-auth" }
 # The desktop host selects optional agent features across the entire UI graph.
