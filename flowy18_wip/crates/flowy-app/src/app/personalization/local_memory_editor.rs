@@ -1,6 +1,7 @@
 //! Item editor, subject editor, conflict resolution, and unsaved-draft discard
 //! transitions for [`LocalMemoryController`].
 
+use flowy_agent::{AgentHandle, VerifiedDirectUserMessage};
 use flowy_memory::{
     CreateItemInput, ManageScope, MemoryCategory, MemoryError, MemoryItem,
     SELF_SUBJECT_ID, ScopedReadOutcome, SubjectKind, UpdateItemInput,
@@ -11,9 +12,9 @@ use super::local_memory_controller::{LocalMemoryController, LocalMemoryEvent};
 use super::local_memory_detail_actions::await_memory_op;
 use super::local_memory_state::{
     ConflictLatestState, ConflictResolutionState, DiscardReturnTarget,
-    HistoryLoadState, MemoryEditorMode, MemoryEditorState,
-    MemoryEditorTargetKind, MemoryFormError, MemoryPicker, MemoryTab,
-    validate_item_draft,
+    EditorChatSource, HistoryLoadState, MemoryEditorMode, MemoryEditorState,
+    MemoryEditorTargetKind, MemoryFormError, MemoryLoadState, MemoryPicker,
+    MemoryTab, validate_item_draft,
 };
 use crate::app::state::ActiveDialog;
 
@@ -77,6 +78,8 @@ impl LocalMemoryController {
             matter_id: matter_id.clone(),
             category: default_category,
             global_contact_confirmed: false,
+            chat_source: None,
+            verifying_scope: false,
             initial_title: String::new(),
             initial_body: String::new(),
             initial_category: default_category,
@@ -90,6 +93,159 @@ impl LocalMemoryController {
         });
         cx.emit(LocalMemoryEvent::OpenDialog(ActiveDialog::MemoryEditor));
         cx.notify();
+    }
+
+    /// Opens the reused Create Memory modal from a chat user bubble.
+    ///
+    /// When `source` is `None` (unverified message, restarted history, Worker, card,
+    /// quote/token/attachment, or collapsed whitespace), opens a blank manual form
+    /// with no prefilled text or source excerpt toggle.
+    pub(super) fn open_from_chat_message(
+        &mut self,
+        agent: AgentHandle,
+        source: Option<VerifiedDirectUserMessage>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.editor.as_ref().is_some_and(|e| e.saving) {
+            return;
+        }
+        self.reload_subjects_in_background(cx);
+        let Some(verified) = source else {
+            self.open_add_item_editor(cx);
+            return;
+        };
+        self.picker = MemoryPicker::None;
+        self.editor_epoch = self.editor_epoch.wrapping_add(1);
+        let req_editor_epoch = self.editor_epoch;
+        let sign_out_epoch = self.sign_out_epoch;
+        self.conflict_task = None;
+
+        let bound_matter_id = verified.bound_matter_id.clone();
+        let (target_kind, subject_id, matter_id, default_category) =
+            if let Some(ref mid) = bound_matter_id {
+                (
+                    MemoryEditorTargetKind::Matter,
+                    Some(mid.clone()),
+                    Some(mid.clone()),
+                    MemoryCategory::Fact,
+                )
+            } else {
+                (
+                    MemoryEditorTargetKind::SelfSubject,
+                    None,
+                    None,
+                    MemoryCategory::Preference,
+                )
+            };
+        let verifying_scope =
+            bound_matter_id.is_some() && self.service.is_some();
+        let raw_text = verified.raw_text;
+        let chat_source = EditorChatSource {
+            agent,
+            session_id: verified.session_id,
+            message_id: verified.message_id,
+            raw_text: raw_text.clone(),
+            sha256: verified.sha256,
+            service_epoch: verified.service_epoch,
+            bound_matter_id: bound_matter_id.clone(),
+            keep_source_excerpt: false,
+            source_matter_unavailable: false,
+        };
+        let initial_error = if self.service.is_none() {
+            Some(MemoryFormError::SaveFailed)
+        } else {
+            None
+        };
+        self.editor_context_matter_id.clone_from(&bound_matter_id);
+        self.pending_inputs.set_input(&self.item_title, "", cx);
+        self.pending_inputs
+            .set_textarea(&self.item_body, raw_text.clone(), cx);
+        self.editor = Some(MemoryEditorState {
+            mode: MemoryEditorMode::Create,
+            target_kind,
+            subject_id: subject_id.clone(),
+            matter_id: matter_id.clone(),
+            category: default_category,
+            global_contact_confirmed: false,
+            chat_source: Some(chat_source),
+            verifying_scope,
+            initial_title: String::new(),
+            initial_body: raw_text,
+            initial_category: default_category,
+            initial_target_kind: target_kind,
+            initial_subject_id: subject_id,
+            initial_matter_id: matter_id,
+            inputs_touched: false,
+            saving: false,
+            error: initial_error,
+            conflict: None,
+        });
+        if let (Some(mid), Some(svc)) = (bound_matter_id, self.service.clone())
+        {
+            self.conflict_task = Some(cx.spawn(async move |weak, cx| {
+                let res =
+                    await_memory_op(cx, svc.verify_active_matter(mid.clone()))
+                        .await;
+                let _ = weak.update(cx, |ctrl, cx| {
+                    if ctrl.sign_out_epoch != sign_out_epoch
+                        || ctrl.editor_epoch != req_editor_epoch
+                    {
+                        return;
+                    }
+                    let Some(ed) = ctrl.editor.as_mut() else {
+                        return;
+                    };
+                    ed.verifying_scope = false;
+                    if let Ok(Some(subject)) = res {
+                        if !ctrl.matters.iter().any(|m| m.id == subject.id) {
+                            ctrl.matters.push(subject);
+                        }
+                    } else {
+                        if let Some(src) = ed.chat_source.as_mut() {
+                            src.source_matter_unavailable = true;
+                        }
+                        ed.error =
+                            Some(MemoryFormError::SourceMatterUnavailable);
+                    }
+                    cx.notify();
+                });
+            }));
+        }
+        cx.emit(LocalMemoryEvent::OpenDialog(ActiveDialog::MemoryEditor));
+        cx.notify();
+    }
+
+    pub(super) fn set_editor_keep_source_excerpt(
+        &mut self,
+        keep: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        let Some(src) = editor.chat_source.as_mut() else {
+            return;
+        };
+        if keep && let Err(err) = src.check_excerpt_eligible() {
+            src.keep_source_excerpt = false;
+            editor.error = Some(err);
+            cx.notify();
+            return;
+        }
+        if src.keep_source_excerpt != keep {
+            src.keep_source_excerpt = keep;
+            if matches!(
+                editor.error,
+                Some(
+                    MemoryFormError::ExcerptTooLong
+                        | MemoryFormError::NulForbidden
+                        | MemoryFormError::BodyEmpty
+                )
+            ) {
+                editor.error = None;
+            }
+            cx.notify();
+        }
     }
 
     pub(super) fn open_edit_item_from_detail(
@@ -144,6 +300,8 @@ impl LocalMemoryController {
             matter_id: item.matter_id.clone(),
             category: item.category,
             global_contact_confirmed: true,
+            chat_source: None,
+            verifying_scope: false,
             initial_title: item.title,
             initial_body: item.body,
             initial_category: item.category,
@@ -186,6 +344,23 @@ impl LocalMemoryController {
         {
             return;
         }
+        if let Some(src) = editor.chat_source.as_ref() {
+            let allowed = matches!(
+                (&src.bound_matter_id, kind),
+                (
+                    Some(_),
+                    MemoryEditorTargetKind::Matter
+                        | MemoryEditorTargetKind::Contact,
+                ) | (
+                    None,
+                    MemoryEditorTargetKind::SelfSubject
+                        | MemoryEditorTargetKind::Contact,
+                )
+            );
+            if !allowed {
+                return;
+            }
+        }
         self.picker = MemoryPicker::None;
         editor.target_kind = kind;
         editor.error = None;
@@ -196,14 +371,22 @@ impl LocalMemoryController {
                 editor.global_contact_confirmed = false;
             }
             MemoryEditorTargetKind::Matter => {
-                editor.subject_id.clone_from(&default_matter);
-                editor.matter_id = default_matter;
+                let locked = editor
+                    .chat_source
+                    .as_ref()
+                    .and_then(|s| s.bound_matter_id.clone())
+                    .or(default_matter);
+                editor.subject_id.clone_from(&locked);
+                editor.matter_id = locked;
                 editor.global_contact_confirmed = false;
             }
             MemoryEditorTargetKind::Contact => {
                 editor.subject_id = default_contact;
-                // Adding a contact memory while viewing a matter defaults scope to that matter.
-                editor.matter_id = context_matter;
+                // Adding a contact memory from a bound chat or while viewing a matter locks/defaults to that matter.
+                editor.matter_id = match editor.chat_source.as_ref() {
+                    Some(src) => src.bound_matter_id.clone(),
+                    None => context_matter,
+                };
                 editor.global_contact_confirmed = false;
             }
         }
@@ -220,6 +403,11 @@ impl LocalMemoryController {
             return;
         };
         if !matches!(editor.mode, MemoryEditorMode::Create) {
+            return;
+        }
+        if editor.target_kind == MemoryEditorTargetKind::Matter
+            && editor.chat_source.is_some()
+        {
             return;
         }
         editor.subject_id = Some(subject_id.clone());
@@ -241,6 +429,7 @@ impl LocalMemoryController {
         };
         if !matches!(editor.mode, MemoryEditorMode::Create)
             || editor.target_kind != MemoryEditorTargetKind::Contact
+            || editor.chat_source.is_some()
         {
             return;
         }
@@ -304,7 +493,11 @@ impl LocalMemoryController {
         let meta_changed = editor.category != editor.initial_category
             || editor.target_kind != editor.initial_target_kind
             || editor.subject_id != editor.initial_subject_id
-            || editor.matter_id != editor.initial_matter_id;
+            || editor.matter_id != editor.initial_matter_id
+            || editor
+                .chat_source
+                .as_ref()
+                .is_some_and(|s| s.keep_source_excerpt);
         if meta_changed {
             return true;
         }
@@ -319,6 +512,10 @@ impl LocalMemoryController {
 
     pub(super) fn submit_item_editor(&mut self, cx: &mut Context<'_, Self>) {
         let Some(svc) = self.service.clone() else {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = Some(MemoryFormError::SaveFailed);
+                cx.notify();
+            }
             return;
         };
         let title_raw = self.item_title.read(cx).value().to_string();
@@ -326,7 +523,14 @@ impl LocalMemoryController {
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
-        if editor.saving {
+        if editor.saving || editor.verifying_scope {
+            return;
+        }
+        if editor
+            .chat_source
+            .as_ref()
+            .is_some_and(|src| src.source_matter_unavailable)
+        {
             return;
         }
         let (title, body) = match validate_item_draft(&title_raw, &body_raw) {
@@ -339,9 +543,59 @@ impl LocalMemoryController {
         };
         let category = editor.category;
         let sign_out_epoch = self.sign_out_epoch;
+        let req_editor_epoch = self.editor_epoch;
 
         match editor.mode.clone() {
             MemoryEditorMode::Create => {
+                let mut source_excerpt: Option<String> = None;
+                let has_chat_source = editor.chat_source.is_some();
+                let has_bound_matter = editor
+                    .chat_source
+                    .as_ref()
+                    .is_some_and(|src| src.bound_matter_id.is_some());
+                let target_kind_for_err = editor.target_kind;
+                if let Some(src) = editor.chat_source.clone() {
+                    if src.agent.service_epoch() != src.service_epoch {
+                        // Identity or service route changed: discard stale form immediately.
+                        self.close_item_editor_immediately(cx);
+                        return;
+                    }
+                    let context_ok = src.agent.active_session_id().as_deref()
+                        == Some(src.session_id.as_str())
+                        && src
+                            .agent
+                            .verify_direct_user_message(
+                                &src.session_id,
+                                &src.message_id,
+                            )
+                            .is_some_and(|fresh| {
+                                fresh.bound_matter_id == src.bound_matter_id
+                                    && fresh.sha256 == src.sha256
+                                    && fresh.service_epoch == src.service_epoch
+                                    && fresh.raw_text == src.raw_text
+                            });
+                    if !context_ok {
+                        if let Some(ed) = self.editor.as_mut() {
+                            ed.error =
+                                Some(MemoryFormError::SourceContextChanged);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    if src.keep_source_excerpt {
+                        if let Err(err) = src.check_excerpt_eligible() {
+                            if let Some(ed) = self.editor.as_mut() {
+                                ed.error = Some(err);
+                            }
+                            cx.notify();
+                            return;
+                        }
+                        source_excerpt = Some(src.raw_text);
+                    }
+                }
+                let Some(editor) = self.editor.as_mut() else {
+                    return;
+                };
                 let (subject_id, matter_id) = match editor.target_kind {
                     MemoryEditorTargetKind::SelfSubject => {
                         (SELF_SUBJECT_ID.to_owned(), None)
@@ -373,6 +627,20 @@ impl LocalMemoryController {
                         (cid, editor.matter_id.clone())
                     }
                 };
+                if let Some(src) = editor.chat_source.as_ref() {
+                    let scope_matches = match &src.bound_matter_id {
+                        Some(bound) => {
+                            matter_id.as_deref() == Some(bound.as_str())
+                        }
+                        None => matter_id.is_none(),
+                    };
+                    if !scope_matches {
+                        editor.error =
+                            Some(MemoryFormError::SourceContextChanged);
+                        cx.notify();
+                        return;
+                    }
+                }
                 editor.saving = true;
                 editor.error = None;
                 let input = CreateItemInput {
@@ -383,24 +651,55 @@ impl LocalMemoryController {
                     body,
                 };
                 self.mutation_task = Some(cx.spawn(async move |weak, cx| {
-                    let result =
-                        await_memory_op(cx, svc.create_item(input)).await;
+                    let result = await_memory_op(
+                        cx,
+                        svc.create_item_with_excerpt(input, source_excerpt),
+                    )
+                    .await;
                     let _ = weak.update(cx, |ctrl, cx| {
-                        if ctrl.sign_out_epoch != sign_out_epoch {
+                        if ctrl.sign_out_epoch != sign_out_epoch
+                            || ctrl.editor_epoch != req_editor_epoch
+                        {
                             return;
                         }
-                        if result.is_ok() {
-                            ctrl.editor = None;
-                            ctrl.discard_target = None;
-                            ctrl.picker = MemoryPicker::None;
-                            cx.emit(LocalMemoryEvent::CloseDialog);
-                            ctrl.invalidate_and_reload_items(cx);
-                        } else {
-                            if let Some(ed) = ctrl.editor.as_mut() {
-                                ed.saving = false;
-                                ed.error = Some(MemoryFormError::SaveFailed);
+                        match result {
+                            Ok(_) => {
+                                ctrl.editor = None;
+                                ctrl.discard_target = None;
+                                ctrl.picker = MemoryPicker::None;
+                                ctrl.editor_epoch =
+                                    ctrl.editor_epoch.wrapping_add(1);
+                                cx.emit(LocalMemoryEvent::CloseDialog);
+                                if ctrl.load_state == MemoryLoadState::Ready {
+                                    ctrl.invalidate_and_reload_items(cx);
+                                }
                             }
-                            cx.notify();
+                            Err(MemoryError::InvalidScope { reason })
+                                if has_chat_source
+                                    && has_bound_matter
+                                    && (target_kind_for_err
+                                        == MemoryEditorTargetKind::Matter
+                                        || reason.contains("matter")) =>
+                            {
+                                if let Some(ed) = ctrl.editor.as_mut() {
+                                    ed.saving = false;
+                                    if let Some(src) = ed.chat_source.as_mut() {
+                                        src.source_matter_unavailable = true;
+                                    }
+                                    ed.error = Some(
+                                        MemoryFormError::SourceMatterUnavailable,
+                                    );
+                                }
+                                cx.notify();
+                            }
+                            Err(_) => {
+                                if let Some(ed) = ctrl.editor.as_mut() {
+                                    ed.saving = false;
+                                    ed.error =
+                                        Some(MemoryFormError::SaveFailed);
+                                }
+                                cx.notify();
+                            }
                         }
                     });
                 }));
@@ -498,6 +797,7 @@ impl LocalMemoryController {
                                     && detail.item_id == item_id
                                 {
                                     detail.item = None;
+                                    detail.source_excerpt = None;
                                     detail.not_found = true;
                                     detail.history =
                                         HistoryLoadState::Collapsed;

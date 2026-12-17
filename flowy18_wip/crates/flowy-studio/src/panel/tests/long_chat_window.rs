@@ -1185,3 +1185,170 @@ fn r3_r4_r5_r6_r7_l2_regressions(cx: &TestAppContext) {
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn dm22_stale_page_reply_same_message_id_and_session_switch_never_leak(
+    cx: &TestAppContext,
+) {
+    type EmittedSaves =
+        Arc<Mutex<Vec<Option<flowy_agent::VerifiedDirectUserMessage>>>>;
+    type PageCall = (
+        ChatHistoryWindowRequest,
+        AsyncGate<Result<ChatHistoryWindow, &'static str>>,
+    );
+
+    let root = crate::test_support::temp_test_path("dm22-stale-page");
+    let (panel, mut vcx) =
+        open_test_panel(cx, root.clone(), LlmConfig::default());
+
+    let emitted: EmittedSaves = Arc::new(Mutex::new(Vec::new()));
+    let emitted_sub = Arc::clone(&emitted);
+    vcx.update(|_, cx| {
+        cx.subscribe(&panel, move |_, ev: &StudioEvent, _| {
+            if let StudioEvent::SaveMessageAsMemory(verified) = ev {
+                emitted_sub.lock().unwrap().push(verified.clone());
+            }
+        })
+        .detach();
+    });
+
+    let recorded: Arc<Mutex<Vec<PageCall>>> = Arc::new(Mutex::new(Vec::new()));
+    let rec_sub = Arc::clone(&recorded);
+    let bg = vcx.background_executor.clone();
+    panel.update(&mut vcx, |p, _| {
+        p.history_page_observer = Some(Arc::new(move |_, req| {
+            let gate = AsyncGate::new();
+            rec_sub.lock().unwrap().push((req, gate.clone()));
+            bg.spawn(gate)
+        }));
+    });
+
+    // 1. Submit a genuine direct plain-text message in router session s_a.
+    let raw_a = "A 原话不能串到 B";
+    let sub_a: u128 = 0x7777_0001;
+    let mid_a = format!("submission-{sub_a:032x}");
+    let s_a = panel.update(&mut vcx, |p, cx| {
+        let sid = p.agent.create_router_session().expect("create s_a");
+        p.open_session(&sid, cx);
+        let gen0 = p.agent.context_generation();
+        p.agent
+            .submit_router_direct_submission_if_active(
+                sub_a,
+                flowy_agent::PromptSubmission {
+                    text: raw_a.to_owned(),
+                    display_text: None,
+                    skills: Vec::new(),
+                    references: Vec::new(),
+                    attachments: Vec::new(),
+                    quote: None,
+                },
+                Some(flowy_agent::sha256_bytes(raw_a.as_bytes())),
+                Some(&sid),
+                gen0,
+                None,
+            )
+            .expect("submit direct in s_a");
+        sid
+    });
+    let deadline =
+        Instant::now() + flowy_core::test_wait_timeout(Duration::from_secs(10));
+    while Instant::now() < deadline {
+        let verified = panel.read_with(&vcx, |p, _| {
+            !p.agent.session_status(&s_a).is_busy()
+                && p.agent.verify_direct_user_message(&s_a, &mid_a).is_some()
+        });
+        if verified {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        vcx.run_until_parked();
+    }
+    panel.update(&mut vcx, |p, cx| {
+        p.request_save_message_as_memory(Some(&mid_a), cx);
+    });
+    vcx.run_until_parked();
+    let got_a = emitted.lock().unwrap().remove(0).expect("verified in s_a");
+    assert_eq!(got_a.session_id, s_a);
+    assert_eq!(got_a.message_id, mid_a);
+    assert_eq!(got_a.raw_text, raw_a);
+
+    // 2. Park a page reply for s_a carrying mid_a, switch to s_b, then resolve late reply.
+    panel.update(&mut vcx, |p, cx| {
+        super::super::history_paging::handle_history_page_request(
+            p,
+            HistoryPageRequest::LocateQuote {
+                source_message_id: mid_a.clone(),
+                return_anchor: None,
+            },
+            cx,
+        );
+    });
+    let (req_a, gate_a) = recorded.lock().unwrap().remove(0);
+    let stale_a =
+        panel.read_with(&vcx, |p, _| p.agent.chat_history_window(&req_a));
+    let s_b = panel.update(&mut vcx, |p, cx| {
+        let sid = p.agent.create_router_session().expect("create s_b");
+        p.open_session(&sid, cx);
+        sid
+    });
+    gate_a.resolve(Ok(stale_a));
+    vcx.run_until_parked();
+    panel.read_with(&vcx, |p, cx| {
+        let has_leaked = p.feed.read(cx).test_lines().iter().any(|l| {
+            matches!(
+                l,
+                ChatLine::User {
+                    message_id: Some(id),
+                    ..
+                } if id == &mid_a
+            )
+        });
+        assert!(!has_leaked, "stale s_a reply leaked mid_a into s_b feed");
+    });
+    panel.update(&mut vcx, |p, cx| {
+        p.request_save_message_as_memory(Some(&mid_a), cx);
+    });
+    vcx.run_until_parked();
+    assert_eq!(
+        emitted.lock().unwrap().remove(0),
+        None,
+        "request_save_message_as_memory on s_b must fail closed for s_a mid_a"
+    );
+
+    // 3. ABA s_a -> s_b -> s_a: stale reply carrying identical mid_a with poisoned text is dropped.
+    panel.update(&mut vcx, |p, cx| {
+        p.open_session(&s_a, cx);
+        super::super::history_paging::handle_history_page_request(
+            p,
+            HistoryPageRequest::LocateQuote {
+                source_message_id: mid_a.clone(),
+                return_anchor: None,
+            },
+            cx,
+        );
+    });
+    let (req_aba, gate_aba) = recorded.lock().unwrap().remove(0);
+    let mut poisoned =
+        panel.read_with(&vcx, |p, _| p.agent.chat_history_window(&req_aba));
+    poisoned.history.rows = vec![ChatLine::User {
+        text: "POISONED_STALE_TEXT".to_owned(),
+        message_id: Some(mid_a),
+        submission: None,
+    }];
+    panel.update(&mut vcx, |p, cx| {
+        p.open_session(&s_b, cx);
+        p.open_session(&s_a, cx);
+    });
+    gate_aba.resolve(Ok(poisoned));
+    vcx.run_until_parked();
+    panel.read_with(&vcx, |p, cx| {
+        let dump = format!("{:?}", p.feed.read(cx).test_lines());
+        assert!(
+            !dump.contains("POISONED_STALE_TEXT"),
+            "stale ABA reply with identical mid_a polluted s_a feed"
+        );
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}

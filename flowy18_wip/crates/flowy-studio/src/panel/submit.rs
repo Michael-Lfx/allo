@@ -70,6 +70,24 @@ impl StudioPanel {
         }
     }
 
+    pub(crate) fn request_save_message_as_memory(
+        &self,
+        message_id: Option<&str>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let verified = if self.work_stage.is_active() {
+            None
+        } else if let (Some(session_id), Some(mid)) = (
+            self.agent.active_session_id().as_deref(),
+            message_id.filter(|id| !id.trim().is_empty()),
+        ) {
+            self.agent.verify_direct_user_message(session_id, mid)
+        } else {
+            None
+        };
+        cx.emit(StudioEvent::SaveMessageAsMemory(verified));
+    }
+
     pub(crate) fn set_active_quote_from_message(
         &mut self,
         msg: &crate::feed::QuoteMessage,
@@ -302,6 +320,7 @@ impl StudioPanel {
             PromptSubmissionPlan::DispatchRouter {
                 active_session,
                 submission,
+                direct_user_raw_digest,
             } => {
                 let draft_ws = self.draft_workspace();
                 let submitted_selection_seq =
@@ -318,6 +337,7 @@ impl StudioPanel {
                     &self.agent,
                     (
                         submission,
+                        direct_user_raw_digest,
                         active_session.clone(),
                         draft_ws,
                         pending_override.as_ref(),

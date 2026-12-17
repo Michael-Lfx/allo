@@ -37,7 +37,9 @@ pub use memory_preview::{
     MemoryPreviewRevalidationReport, MemoryPreviewState, MemoryPreviewToken,
 };
 pub use persistence::draft_staging::stage_composer_image_bytes;
-pub use persistence::submission_compiler::find_missing_knowledge_references;
+pub use persistence::submission_compiler::{
+    find_missing_knowledge_references, normalize_post_token_body,
+};
 pub use state::{
     ComposerEvent, ComposerSurfaceMode, ComposerViewState, ContextRingSnapshot,
     SubmitCommitDisposition,

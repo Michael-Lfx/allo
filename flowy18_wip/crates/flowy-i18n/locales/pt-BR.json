@@ -1759,5 +1759,15 @@
   "updates.open_board": "Full Board",
   "updates.open_target": "Open",
   "updates.source_missing": "Target is missing or removed; no name-based fallback used.",
-  "a11y.scroll_updates": "Updates feed scroll area"
+  "a11y.scroll_updates": "Updates feed scroll area",
+  "chat.save_as_memory": "Save as memory",
+  "memory.detail_source_excerpt_heading": "Saved original quote",
+  "memory.excerpt_too_long": "Original quote exceeds the {max}-character limit and cannot be kept alongside this memory.",
+  "memory.excerpt_too_long_hint": "This original message exceeds {max} characters; only the edited memory text can be saved.",
+  "memory.field_source_excerpt_readonly": "Original user message (read-only)",
+  "memory.forget_confirm_body_with_excerpt": "This will delete this memory, its edit history, and its saved original quote, and cannot be undone. Original chats, delivered files, and backups will not be deleted.",
+  "memory.keep_source_excerpt_label": "Also keep this original quote",
+  "memory.source_chat_excerpt": "From chat (with saved quote)",
+  "memory.source_context_changed": "The conversation, matter, account, or original message changed. Nothing was saved.",
+  "memory.source_matter_unavailable": "The matter bound to this conversation is no longer available."
 }

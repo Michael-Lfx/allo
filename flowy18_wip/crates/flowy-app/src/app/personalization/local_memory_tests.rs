@@ -1,8 +1,13 @@
 use std::time::{Duration, Instant};
 
+use flowy_agent::{
+    AgentHandle, LlmConfig, PromptSubmission, VerifiedDirectUserMessage,
+    sha256_bytes,
+};
 use flowy_memory::{
-    CleanupReport, CleanupState, CreateItemInput, DEFAULT_PAGE_LIMIT,
-    ForgetItemInput, ForgetOutcome, ManageScope, MemoryCategory, MemoryService,
+    CleanupReport, CleanupState, CreateItemInput, CreateSubjectInput,
+    DEFAULT_PAGE_LIMIT, ForgetItemInput, ForgetOutcome,
+    MAX_SOURCE_EXCERPT_CHARS, ManageScope, MemoryCategory, MemoryService,
     MemoryStatus, SELF_SUBJECT_ID, SubjectKind, UpdateItemInput,
     UpdateSubjectInput,
 };
@@ -2352,6 +2357,399 @@ fn dm15_matter_scope_excludes_contact_notes_and_contact_in_matter_lifecycle(
         assert_eq!(item.row_rev, 1);
     });
 
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn dm22_open_from_chat_message_scope_lock_debug_redaction_and_form_invariants(
+    cx: &TestAppContext,
+) {
+    let root = test_root("dm22-chat-form");
+    let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+    let ctrl = open_memory_page(&app, &mut vcx, Locale::ZhCn);
+    let svc = ctrl.read_with(&vcx, |c, _| {
+        c.service_for_test().expect("memory service").clone()
+    });
+    let agent =
+        AgentHandle::with_config(root.join("dm22-agent"), LlmConfig::default());
+    let rt = agent.runtime_handle();
+
+    let matter_a = block_on_memory(svc.create_subject(CreateSubjectInput {
+        kind: SubjectKind::Matter,
+        name: "青禾一期".to_owned(),
+        contact_org: None,
+    }))
+    .expect("matter A");
+    let matter_arch = block_on_memory(svc.create_subject(CreateSubjectInput {
+        kind: SubjectKind::Matter,
+        name: "已归档事项".to_owned(),
+        contact_org: None,
+    }))
+    .expect("matter arch");
+    block_on_memory(svc.archive_subject(matter_arch.id.clone(), 1))
+        .expect("archive matter");
+    let contact_arch =
+        block_on_memory(svc.create_subject(CreateSubjectInput {
+            kind: SubjectKind::Contact,
+            name: "归档王总".to_owned(),
+            contact_org: None,
+        }))
+        .expect("contact arch");
+    block_on_memory(svc.archive_subject(contact_arch.id.clone(), 1))
+        .expect("archive contact");
+
+    // 1. None source -> blank manual editor, no chat_source.
+    ctrl.update(&mut vcx, |c, cx| {
+        c.open_from_chat_message(agent.clone(), None, cx);
+    });
+    settle_frames(&mut vcx);
+    ctrl.read_with(&vcx, |c, cx| {
+        let ed = c.editor.as_ref().expect("blank editor open");
+        assert!(ed.chat_source.is_none());
+        assert_eq!(c.item_body.read(cx).value().as_str(), "");
+    });
+    ctrl.update(
+        &mut vcx,
+        LocalMemoryController::close_item_editor_immediately,
+    );
+
+    // 2. Submit real plain-text user message in matter A, wait idle, verify.
+    let router_a = agent.create_router_session().expect("router A");
+    let router_b = agent.create_router_session().expect("router B");
+    agent.select_session(&router_a).expect("select router A");
+    rt.block_on(agent.bind_session_matter(
+        &svc,
+        &router_a,
+        Some(matter_a.id.clone()),
+    ))
+    .expect("bind A");
+    let secret_raw = "DM22_SECRET_QUOTE_4401  双空格\n不要报价 🚫";
+    let digest = sha256_bytes(secret_raw.as_bytes());
+    let sub_id: u128 = 0x2222_0001;
+    let gen0 = agent.context_generation();
+    agent
+        .submit_router_direct_submission_if_active(
+            sub_id,
+            PromptSubmission {
+                text: secret_raw.to_owned(),
+                display_text: None,
+                skills: Vec::new(),
+                references: Vec::new(),
+                attachments: Vec::new(),
+                quote: None,
+            },
+            Some(digest),
+            Some(&router_a),
+            gen0,
+            None,
+        )
+        .expect("submit real user message");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while agent.session_status(&router_a).is_busy() {
+        assert!(Instant::now() < deadline, "router A idle timeout");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let msg_id = format!("submission-{sub_id:032x}");
+    let verified = agent
+        .verify_direct_user_message(&router_a, &msg_id)
+        .expect("verified direct user message");
+
+    // 3. Verified source -> keep_source_excerpt default false, locked to Matter, redacted Debug.
+    ctrl.update(&mut vcx, |c, cx| {
+        c.open_from_chat_message(agent.clone(), Some(verified.clone()), cx);
+    });
+    wait_until(&mut vcx, "verify_active_matter done", |vcx| {
+        ctrl.read_with(vcx, |c, _| {
+            c.editor.as_ref().is_some_and(|e| !e.verifying_scope)
+        })
+    });
+    ctrl.update(&mut vcx, |c, cx| {
+        let ed = c.editor.as_ref().expect("editor");
+        let src = ed.chat_source.as_ref().expect("chat_source");
+        assert!(!src.keep_source_excerpt);
+        assert_eq!(ed.target_kind, MemoryEditorTargetKind::Matter);
+        assert_eq!(ed.matter_id.as_deref(), Some(matter_a.id.as_str()));
+        let dbg = format!("{ed:?}");
+        assert!(
+            !dbg.contains("DM22_SECRET_QUOTE_4401"),
+            "leaked in Debug: {dbg}"
+        );
+        // Locked scope: switching from bound matter to SelfSubject is rejected.
+        c.set_editor_target_kind(MemoryEditorTargetKind::SelfSubject, cx);
+        assert_eq!(
+            c.editor.as_ref().unwrap().target_kind,
+            MemoryEditorTargetKind::Matter
+        );
+    });
+
+    // 4. Session drift -> SourceContextChanged, 0 rows written.
+    agent.select_session(&router_b).expect("select router B");
+    vcx.update(|window, cx| {
+        ctrl.update(cx, |c, cx| {
+            c.item_title
+                .update(cx, |s, cx| s.set_value("报价边界", window, cx));
+            c.set_editor_keep_source_excerpt(true, cx);
+            c.submit_item_editor(cx);
+        });
+    });
+    ctrl.read_with(&vcx, |c, _| {
+        assert_eq!(
+            c.editor.as_ref().unwrap().error,
+            Some(MemoryFormError::SourceContextChanged)
+        );
+    });
+
+    // 5. service_epoch drift -> discards stale editor immediately.
+    let mut stale_epoch = verified.clone();
+    stale_epoch.service_epoch = agent.service_epoch().wrapping_add(77);
+    ctrl.update(&mut vcx, |c, cx| {
+        c.open_from_chat_message(agent.clone(), Some(stale_epoch), cx);
+    });
+    wait_until(&mut vcx, "stale epoch verify", |vcx| {
+        ctrl.read_with(vcx, |c, _| {
+            c.editor.as_ref().is_some_and(|e| !e.verifying_scope)
+        })
+    });
+    vcx.update(|window, cx| {
+        ctrl.update(cx, |c, cx| {
+            c.item_title
+                .update(cx, |s, cx| s.set_value("标题", window, cx));
+            c.submit_item_editor(cx);
+        });
+    });
+    ctrl.read_with(&vcx, |c, _| assert!(c.editor.is_none()));
+
+    // 6. >4000 chars and NUL eligibility (no truncation; NUL reports NulForbidden).
+    let long_raw = "甲".repeat(MAX_SOURCE_EXCERPT_CHARS + 5);
+    let long_src = VerifiedDirectUserMessage {
+        session_id: router_a.clone(),
+        message_id: msg_id.clone(),
+        raw_text: long_raw.clone(),
+        sha256: sha256_bytes(long_raw.as_bytes()),
+        service_epoch: agent.service_epoch(),
+        bound_matter_id: None,
+    };
+    ctrl.update(&mut vcx, |c, cx| {
+        c.open_from_chat_message(agent.clone(), Some(long_src), cx);
+        c.set_editor_keep_source_excerpt(true, cx);
+    });
+    ctrl.read_with(&vcx, |c, _| {
+        let ed = c.editor.as_ref().unwrap();
+        assert!(!ed.chat_source.as_ref().unwrap().keep_source_excerpt);
+        assert_eq!(ed.error, Some(MemoryFormError::ExcerptTooLong));
+        assert_eq!(
+            ed.chat_source.as_ref().unwrap().raw_text.chars().count(),
+            MAX_SOURCE_EXCERPT_CHARS + 5
+        );
+    });
+    let nul_src = VerifiedDirectUserMessage {
+        session_id: router_a.clone(),
+        message_id: msg_id,
+        raw_text: "abc\0def".to_owned(),
+        sha256: sha256_bytes(b"abc\0def"),
+        service_epoch: agent.service_epoch(),
+        bound_matter_id: None,
+    };
+    ctrl.update(&mut vcx, |c, cx| {
+        c.open_from_chat_message(agent.clone(), Some(nul_src), cx);
+        c.set_editor_keep_source_excerpt(true, cx);
+    });
+    ctrl.read_with(&vcx, |c, _| {
+        let ed = c.editor.as_ref().unwrap();
+        assert_eq!(ed.error, Some(MemoryFormError::NulForbidden));
+    });
+
+    // 7. Archived bound matter sets sticky source_matter_unavailable that survives edits.
+    let arch_src = VerifiedDirectUserMessage {
+        bound_matter_id: Some(matter_arch.id),
+        ..verified.clone()
+    };
+    ctrl.update(&mut vcx, |c, cx| {
+        c.open_from_chat_message(agent.clone(), Some(arch_src), cx);
+    });
+    wait_until(&mut vcx, "archived matter unavailable", |vcx| {
+        ctrl.read_with(vcx, |c, _| {
+            c.editor.as_ref().is_some_and(|e| {
+                !e.verifying_scope
+                    && e.chat_source
+                        .as_ref()
+                        .is_some_and(|s| s.source_matter_unavailable)
+            })
+        })
+    });
+    ctrl.update(&mut vcx, |c, cx| {
+        c.set_editor_category(MemoryCategory::Redline, cx);
+        c.mark_item_editor_touched(cx);
+        assert!(
+            c.editor
+                .as_ref()
+                .unwrap()
+                .chat_source
+                .as_ref()
+                .unwrap()
+                .source_matter_unavailable
+        );
+        c.submit_item_editor(cx);
+        assert!(!c.editor.as_ref().unwrap().saving);
+    });
+    ctrl.update(
+        &mut vcx,
+        LocalMemoryController::close_item_editor_immediately,
+    );
+
+    // 8. Unbound chat saving to archived contact does NOT mark source_matter_unavailable.
+    let unbound_raw = "DM22_UNBOUND_4402";
+    let unbound_sub: u128 = 0x2222_0002;
+    agent.select_session(&router_b).expect("select router B");
+    let gen_b = agent.context_generation();
+    agent
+        .submit_router_direct_submission_if_active(
+            unbound_sub,
+            PromptSubmission {
+                text: unbound_raw.to_owned(),
+                display_text: None,
+                skills: Vec::new(),
+                references: Vec::new(),
+                attachments: Vec::new(),
+                quote: None,
+            },
+            Some(sha256_bytes(unbound_raw.as_bytes())),
+            Some(&router_b),
+            gen_b,
+            None,
+        )
+        .expect("submit unbound");
+    let deadline_b = Instant::now() + Duration::from_secs(10);
+    while agent.session_status(&router_b).is_busy() {
+        assert!(Instant::now() < deadline_b, "router B idle timeout");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let unbound_verified = agent
+        .verify_direct_user_message(
+            &router_b,
+            &format!("submission-{unbound_sub:032x}"),
+        )
+        .expect("unbound verified");
+    ctrl.update(&mut vcx, |c, cx| {
+        c.open_from_chat_message(agent.clone(), Some(unbound_verified), cx);
+        c.set_editor_target_kind(MemoryEditorTargetKind::Contact, cx);
+        c.set_editor_subject(contact_arch.id, cx);
+        c.set_editor_global_contact_confirmed(true, cx);
+    });
+    settle_frames(&mut vcx);
+    vcx.update(|window, cx| {
+        ctrl.update(cx, |c, cx| {
+            c.item_title
+                .update(cx, |s, cx| s.set_value("联系人备注", window, cx));
+            c.submit_item_editor(cx);
+        });
+    });
+    wait_until(&mut vcx, "archived contact save fails", |vcx| {
+        ctrl.read_with(vcx, |c, _| {
+            c.editor
+                .as_ref()
+                .is_some_and(|e| !e.saving && e.error.is_some())
+        })
+    });
+    ctrl.read_with(&vcx, |c, _| {
+        let ed = c.editor.as_ref().unwrap();
+        assert_eq!(ed.error, Some(MemoryFormError::SaveFailed));
+        assert!(!ed.chat_source.as_ref().unwrap().source_matter_unavailable);
+    });
+    ctrl.update(
+        &mut vcx,
+        LocalMemoryController::close_item_editor_immediately,
+    );
+
+    // 9. Missing service writes SaveFailed instead of silent no-op.
+    ctrl.update(&mut vcx, |c, cx| {
+        c.open_add_item_editor(cx);
+        let saved = c.service.take();
+        c.submit_item_editor(cx);
+        assert_eq!(
+            c.editor.as_ref().unwrap().error,
+            Some(MemoryFormError::SaveFailed)
+        );
+        c.service = saved;
+        c.close_item_editor_immediately(cx);
+    });
+
+    // 10. Happy save with edited body + kept excerpt -> detail redacted Debug,
+    //     open_forget_confirm sets has_source_excerpt, background forget clears detail.source_excerpt on Edit->NotFound.
+    agent.select_session(&router_a).expect("select router A");
+    ctrl.update(&mut vcx, |c, cx| {
+        c.select_tab(MemoryTab::Matters, cx);
+        c.select_matter(matter_a.id.clone(), cx);
+        c.open_from_chat_message(agent.clone(), Some(verified), cx);
+    });
+    wait_until(&mut vcx, "happy editor ready", |vcx| {
+        ctrl.read_with(vcx, |c, _| {
+            c.editor.as_ref().is_some_and(|e| !e.verifying_scope)
+        })
+    });
+    vcx.update(|window, cx| {
+        ctrl.update(cx, |c, cx| {
+            c.item_title
+                .update(cx, |s, cx| s.set_value("不可对外报价", window, cx));
+            c.item_body.update(cx, |s, cx| {
+                s.set_value("试算不得作为报价", window, cx);
+            });
+            c.set_editor_keep_source_excerpt(true, cx);
+            c.submit_item_editor(cx);
+            assert!(c.editor.as_ref().unwrap().saving);
+            c.submit_item_editor(cx);
+        });
+    });
+    wait_until(&mut vcx, "saved item with excerpt", |vcx| {
+        ctrl.read_with(vcx, |c, _| {
+            c.editor.is_none()
+                && c.load_state == MemoryLoadState::Ready
+                && c.items.len() == 1
+        })
+    });
+    let saved_id = ctrl.read_with(&vcx, |c, _| c.items[0].id.clone());
+    ctrl.update(&mut vcx, |c, cx| c.open_detail(saved_id.clone(), cx));
+    wait_until(&mut vcx, "detail loaded with excerpt", |vcx| {
+        ctrl.read_with(vcx, |c, _| {
+            c.detail
+                .as_ref()
+                .is_some_and(|d| !d.loading && d.item.is_some())
+        })
+    });
+    ctrl.update(&mut vcx, |c, cx| {
+        let d = c.detail.as_ref().unwrap();
+        assert_eq!(d.item.as_ref().unwrap().body, "试算不得作为报价");
+        assert_eq!(d.source_excerpt.as_deref(), Some(secret_raw));
+        assert!(!format!("{d:?}").contains("DM22_SECRET_QUOTE_4401"));
+        c.open_forget_confirm(cx);
+        assert!(c.forget.as_ref().unwrap().has_source_excerpt);
+        c.cancel_forget_confirm(cx);
+        c.open_edit_item_from_detail(cx);
+    });
+    settle_frames(&mut vcx);
+    block_on_memory(svc.forget_item(ForgetItemInput {
+        scope: ManageScope::Matter {
+            matter_id: matter_a.id,
+        },
+        item_id: saved_id,
+        expected_rev: 1,
+        include_archived: false,
+    }))
+    .expect("background forget");
+    ctrl.update(&mut vcx, LocalMemoryController::submit_item_editor);
+    wait_until(&mut vcx, "edit not_found clears source_excerpt", |vcx| {
+        ctrl.read_with(vcx, |c, _| {
+            c.detail.as_ref().is_some_and(|d| d.not_found)
+        })
+    });
+    ctrl.read_with(&vcx, |c, _| {
+        let d = c.detail.as_ref().unwrap();
+        assert!(d.item.is_none());
+        assert!(d.source_excerpt.is_none());
+    });
+
+    drop(agent);
     drop(app);
     let _ = std::fs::remove_dir_all(root);
 }

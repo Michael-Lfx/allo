@@ -457,6 +457,31 @@ impl ComposerView {
         self.host.compile_submission(&content, active_quote)
     }
 
+    /// Returns the unmodified pre-compile raw UTF-8 text ONLY when the editor
+    /// holds pure plain text with zero inline tokens, no active quote, and no attachments.
+    #[must_use]
+    pub fn read_raw_plain_text(
+        &self,
+        override_content: Option<&theme::InputContent>,
+        active_quote: Option<&ActiveQuote>,
+        cx: &gpui::App,
+    ) -> Option<String> {
+        if active_quote.is_some()
+            || !self.host.attachment_tray().is_empty()
+            || self.has_invalid_attachments()
+        {
+            return None;
+        }
+        let content = override_content.cloned().unwrap_or_else(|| {
+            theme::RichTextarea::read_content(&self.prompt, cx)
+        });
+        if !content.tokens().is_empty() {
+            return None;
+        }
+        let raw = content.text();
+        (!raw.trim().is_empty()).then(|| raw.as_str().to_owned())
+    }
+
     pub fn begin_submit_transaction(
         &mut self,
         override_content: Option<&theme::InputContent>,

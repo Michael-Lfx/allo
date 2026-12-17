@@ -1,12 +1,14 @@
 //! Core domain models, scope enums, and schema constants for local memory storage.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 /// Default filename for the standalone local memory database under the desktop data root.
 pub const MEMORY_DB_FILENAME: &str = "memory.sqlite";
 
-/// Current `PRAGMA user_version` for the 3-table local memory database.
-pub const MEMORY_SCHEMA_VERSION: u32 = 1;
+/// Current `PRAGMA user_version` for the 4-table local memory database.
+pub const MEMORY_SCHEMA_VERSION: u32 = 2;
 
 /// Built-in immutable subject ID for self-scoped global memories.
 pub const SELF_SUBJECT_ID: &str = "sub-self";
@@ -25,6 +27,9 @@ pub const MAX_ITEM_TITLE_CHARS: usize = 160;
 
 /// Maximum Unicode scalar length for `memory_item.body`.
 pub const MAX_ITEM_BODY_CHARS: usize = 4_000;
+
+/// Maximum Unicode scalar length for `memory_source_excerpt.excerpt`.
+pub const MAX_SOURCE_EXCERPT_CHARS: usize = MAX_ITEM_BODY_CHARS;
 
 /// Character budget for `body_preview` returned on paginated summary rows.
 pub const SUMMARY_BODY_PREVIEW_CHARS: usize = 200;
@@ -206,6 +211,26 @@ pub struct MemoryItem {
     pub row_rev: i64,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+}
+
+/// Scoped management detail record bundling [`MemoryItem`] with its optional
+/// read-only saved source excerpt (never exposed on list, preview, or outbound DTOs).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManageItemDetail {
+    pub item: MemoryItem,
+    pub source_excerpt: Option<String>,
+}
+
+impl fmt::Debug for ManageItemDetail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ManageItemDetail")
+            .field("item", &self.item)
+            .field(
+                "source_excerpt_len",
+                &self.source_excerpt.as_ref().map(String::len),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 /// Read-only revision snapshot from `memory_history` ordered newest-first.

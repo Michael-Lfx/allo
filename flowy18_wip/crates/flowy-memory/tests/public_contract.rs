@@ -701,7 +701,17 @@ async fn public_contract_reopens_external_presplit_v1_fixture() {
     }
 
     drop(service);
-    // Original fixture must remain untouched.
+    // Upgraded copy must be at schema version 2; original fixture must remain untouched.
+    {
+        let raw = open_raw_sqlite(
+            &copy_db,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        let ver: u32 = raw
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .expect("upgraded user_version");
+        assert_eq!(ver, MEMORY_SCHEMA_VERSION);
+    }
     assert_eq!(
         sha256_hex(&src_db),
         expected_sha,
@@ -711,4 +721,80 @@ async fn public_contract_reopens_external_presplit_v1_fixture() {
         !fs::exists(scratch.path("runtime.sqlite"))
             .expect("check runtime.sqlite absent")
     );
+}
+
+#[tokio::test]
+async fn public_contract_source_excerpt_roundtrip_scope_and_stale_generation() {
+    let dir = ScratchDir::new("excerpt-roundtrip");
+    let db_path = MemoryService::default_db_path(&dir.0);
+    let service = MemoryService::open(&db_path).expect("open service");
+
+    let matter_a = service
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: "青禾一期".to_owned(),
+            contact_org: None,
+        })
+        .await
+        .expect("matter A");
+    let scope_a = ManageScope::Matter {
+        matter_id: matter_a.id.clone(),
+    };
+    let excerpt = "32万  只供试算，\n不要报价 🚫 PUB_EXCERPT_9921";
+    let item = service
+        .create_item_with_excerpt(
+            CreateItemInput {
+                subject_id: matter_a.id.clone(),
+                matter_id: Some(matter_a.id.clone()),
+                category: MemoryCategory::Redline,
+                title: "试算红线".to_owned(),
+                body: "不可对外报价".to_owned(),
+            },
+            Some(excerpt.to_owned()),
+        )
+        .await
+        .expect("create with excerpt");
+
+    let stale_gen = service.current_query_generation();
+    let fresh_gen = service.invalidate_queries();
+    let stale = service
+        .get_manage_item_detail(
+            scope_a.clone(),
+            item.id.clone(),
+            false,
+            stale_gen,
+        )
+        .await
+        .expect("stale detail");
+    assert!(matches!(stale, ScopedReadOutcome::Stale { .. }));
+
+    let detail = service
+        .get_manage_item_detail(
+            scope_a.clone(),
+            item.id.clone(),
+            false,
+            fresh_gen,
+        )
+        .await
+        .expect("fresh detail");
+    match detail {
+        ScopedReadOutcome::Fresh { value: Some(d), .. } => {
+            assert_eq!(d.item.body, "不可对外报价");
+            assert_eq!(d.source_excerpt.as_deref(), Some(excerpt));
+        }
+        other => panic!("unexpected detail outcome: {other:?}"),
+    }
+
+    let forget = service
+        .forget_item(ForgetItemInput {
+            scope: scope_a,
+            item_id: item.id,
+            expected_rev: 1,
+            include_archived: false,
+        })
+        .await
+        .expect("forget");
+    assert_eq!(forget.cleanup.state, CleanupState::Completed);
+    drop(service);
+    assert_no_managed_canary_bytes(&db_path, &["PUB_EXCERPT_9921"]);
 }

@@ -273,6 +273,8 @@ pub(in crate::handle) fn recover_session_deletions(
                 );
                 state.report_storage_error();
             }
+            lock(&state.direct_user_provenance)
+                .remove_session(&plan.session_id);
         };
         let result =
             match plan.state {

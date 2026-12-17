@@ -13,15 +13,16 @@ use super::requests::{
 };
 use super::types::{
     DialogueScope, MAX_DIALOGUE_PREVIEW_ITEMS, MAX_ITEM_BODY_CHARS,
-    ManageScope, MemoryCategory, MemoryHistoryEntry, MemoryItem,
-    MemoryItemSummary, MemoryStatus, MemorySubject, SELF_SUBJECT_ID,
-    SUMMARY_BODY_PREVIEW_CHARS, SubjectKind,
+    ManageItemDetail, ManageScope, MemoryCategory, MemoryHistoryEntry,
+    MemoryItem, MemoryItemSummary, MemoryStatus, MemorySubject,
+    SELF_SUBJECT_ID, SUMMARY_BODY_PREVIEW_CHARS, SubjectKind,
 };
 use super::validation::{
     SubjectRef, VALID_ITEM_BINDING_SQL, VALID_ITEM_CONTENT_SQL,
     build_like_pattern, item_matches_dialogue_scope, item_matches_manage_scope,
     validate_id, validate_item_binding, validate_item_body,
-    validate_item_title, validate_page, validate_subject_identity,
+    validate_item_title, validate_page, validate_source_excerpt,
+    validate_subject_identity,
 };
 
 pub fn list_subjects(
@@ -200,6 +201,31 @@ pub fn get_item(
         .optional()
         .map_err(MemoryError::from_sqlite)?;
     Ok(raw.flatten())
+}
+
+pub fn get_item_detail(
+    conn: &Connection,
+    scope: &ManageScope,
+    item_id: &str,
+    include_archived: bool,
+) -> MemoryResult<Option<ManageItemDetail>> {
+    let Some(item) = get_item(conn, scope, item_id, include_archived)? else {
+        return Ok(None);
+    };
+    let raw_excerpt: Option<String> = conn
+        .query_row(
+            "SELECT excerpt FROM memory_source_excerpt WHERE item_id = ?1",
+            params![&item.id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(MemoryError::from_sqlite)?;
+    let source_excerpt =
+        raw_excerpt.filter(|text| validate_source_excerpt(text).is_ok());
+    Ok(Some(ManageItemDetail {
+        item,
+        source_excerpt,
+    }))
 }
 
 pub fn list_item_history(

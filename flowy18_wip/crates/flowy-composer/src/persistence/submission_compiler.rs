@@ -125,8 +125,19 @@ pub fn compile_prompt_submission(
         );
     }
 
-    let cleaned_body = normalize_post_token_body(&body_buf);
-    let cleaned_display_body = normalize_post_token_body(&display_body_buf);
+    let (cleaned_body, cleaned_display_body) =
+        if !has_structured_tokens && active_quote.is_none() {
+            if body_buf.trim().is_empty() {
+                (String::new(), String::new())
+            } else {
+                (body_buf, display_body_buf)
+            }
+        } else {
+            (
+                normalize_post_token_body(&body_buf),
+                normalize_post_token_body(&display_body_buf),
+            )
+        };
     let text = if cleaned_body.is_empty() {
         String::new()
     } else {
@@ -262,7 +273,9 @@ fn push_attachment_unique(
     }
 }
 
-fn normalize_post_token_body(raw: &str) -> String {
+/// Trims outer whitespace and collapses consecutive ASCII spaces per line.
+#[must_use]
+pub fn normalize_post_token_body(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -569,5 +582,36 @@ mod tests {
             find_missing_knowledge_references(&submission, &live_with_a),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn plain_text_without_tokens_preserves_exact_spaces_newlines_and_emoji() {
+        let catalog = ComposerTokenCatalog::new();
+        let raw = "总价 32万  只供试算，\n不要报价 🚫";
+        let content = InputContent::new(raw);
+        let submission =
+            compile_prompt_submission(&content, &catalog, None, &[]);
+        assert_eq!(submission.text, raw);
+        assert_eq!(submission.display_text, None);
+        assert!(submission.skills.is_empty(), "{:?}", submission.skills);
+        assert!(
+            submission.references.is_empty(),
+            "{:?}",
+            submission.references
+        );
+        assert!(
+            submission.attachments.is_empty(),
+            "{:?}",
+            submission.attachments
+        );
+        assert!(submission.quote.is_none());
+
+        let blank = compile_prompt_submission(
+            &InputContent::new("   \n\t  "),
+            &catalog,
+            None,
+            &[],
+        );
+        assert_eq!(blank.text, "");
     }
 }

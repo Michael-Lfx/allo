@@ -326,6 +326,10 @@ pub(super) struct HostState {
     /// Runtime `service_epoch` recorded when each session's currently running
     /// turn started so `UiObserver` drops late callbacks from superseded epochs.
     pub(super) active_turn_service_epochs: Mutex<HashMap<String, u64>>,
+    /// Bounded in-memory attestation of direct plain-text user submissions on
+    /// root Router sessions (strict leaf lock; never persisted).
+    pub(super) direct_user_provenance:
+        Mutex<super::direct_user_provenance::DirectUserProvenanceStore>,
     pub(super) semantic_verify_enabled: AtomicBool,
     /// Network master switch for the built-in web tools (default on).
     pub(super) web_tools_enabled: Arc<AtomicBool>,
@@ -491,6 +495,9 @@ impl HostState {
             active_route: Mutex::new(ActiveServiceRoute::Unconfigured),
             confirmed_session_routes: Mutex::new(HashMap::new()),
             active_turn_service_epochs: Mutex::new(HashMap::new()),
+            direct_user_provenance: Mutex::new(
+                super::direct_user_provenance::DirectUserProvenanceStore::default(),
+            ),
             semantic_verify_enabled: AtomicBool::new(
                 env_semantic_verify_enabled(),
             ),

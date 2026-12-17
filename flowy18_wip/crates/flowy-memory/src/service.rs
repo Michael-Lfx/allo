@@ -16,8 +16,8 @@ use crate::store::MemoryStore;
 use crate::{
     CleanupReport, CreateItemInput, CreateSubjectInput, DialogueCandidateQuery,
     DialoguePreviewResolution, DialogueScope, ForgetItemInput, ForgetOutcome,
-    MEMORY_DB_FILENAME, ManageItemQuery, ManageScope, MemoryError,
-    MemoryHistoryEntry, MemoryItem, MemoryItemPage, MemoryResult,
+    MEMORY_DB_FILENAME, ManageItemDetail, ManageItemQuery, ManageScope,
+    MemoryError, MemoryHistoryEntry, MemoryItem, MemoryItemPage, MemoryResult,
     MemorySubject, PreviewSelectionRef, SetItemStatusInput, SubjectKind,
     UpdateItemInput, UpdateSubjectInput,
 };
@@ -333,6 +333,19 @@ impl MemoryService {
         .await
     }
 
+    pub async fn get_manage_item_detail(
+        &self,
+        scope: ManageScope,
+        item_id: String,
+        include_archived: bool,
+        generation: u64,
+    ) -> MemoryResult<ScopedReadOutcome<Option<ManageItemDetail>>> {
+        self.dispatch_scoped_read(generation, move |store| {
+            store.get_item_detail(&scope, &item_id, include_archived)
+        })
+        .await
+    }
+
     pub async fn list_manage_item_history(
         &self,
         scope: ManageScope,
@@ -352,6 +365,17 @@ impl MemoryService {
     ) -> MemoryResult<MemoryItem> {
         self.dispatch_mutation(move |store| store.create_item(input))
             .await
+    }
+
+    pub async fn create_item_with_excerpt(
+        &self,
+        input: CreateItemInput,
+        source_excerpt: Option<String>,
+    ) -> MemoryResult<MemoryItem> {
+        self.dispatch_mutation(move |store| {
+            store.create_item_with_excerpt(input, source_excerpt)
+        })
+        .await
     }
 
     pub async fn update_item(

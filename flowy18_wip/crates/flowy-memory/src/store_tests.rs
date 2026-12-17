@@ -134,7 +134,7 @@ fn dm09_lifecycle_create_reopen_edit_history_mute_resume_forget() {
     assert_eq!(pragmas.busy_timeout_ms, i64::from(MEMORY_BUSY_TIMEOUT_MS));
     assert_eq!(pragmas.synchronous, 2);
 
-    // Verify exact 3-table schema, 2 indexes, 0 triggers, user_version = 1, sub-self seed.
+    // Verify exact 4-table v2 schema, 2 indexes, 0 triggers, user_version = 2, sub-self seed.
     {
         let raw = open_raw_sqlite(
             &db_path,
@@ -157,7 +157,12 @@ fn dm09_lifecycle_create_reopen_edit_history_mute_resume_forget() {
             .expect("collect tables");
         assert_eq!(
             tables,
-            vec!["memory_history", "memory_item", "memory_subject"]
+            vec![
+                "memory_history",
+                "memory_item",
+                "memory_source_excerpt",
+                "memory_subject"
+            ]
         );
 
         let mut idx_stmt = raw
@@ -2260,7 +2265,7 @@ fn dm14_safe_file_and_schema_probe_zero_side_effects() {
                 err,
                 MemoryError::UnsupportedSchemaVersion {
                     found: 99,
-                    expected: 1
+                    expected: MEMORY_SCHEMA_VERSION
                 }
             ),
             "unexpected error for v99: {err:?}"
@@ -2290,7 +2295,7 @@ fn dm14_safe_file_and_schema_probe_zero_side_effects() {
                     err,
                     MemoryError::UnsupportedSchemaVersion {
                         found: 99,
-                        expected: 1
+                        expected: MEMORY_SCHEMA_VERSION
                     }
                 ),
                 "unexpected error for v99 wal: {err:?}"
@@ -2906,7 +2911,7 @@ fn dm13_crash_recovery_with_deleted_and_zeroed_shm_preserves_wal_and_clears_cana
             err,
             MemoryError::UnsupportedSchemaVersion {
                 found: 99,
-                expected: 1
+                expected: MEMORY_SCHEMA_VERSION
             }
         ),
         "unexpected error: {err:?}"
@@ -3103,7 +3108,7 @@ fn dm14_special_char_unc_and_windows_long_path_wal_probe() {
         ro_err,
         MemoryError::UnsupportedSchemaVersion {
             found: 99,
-            expected: 1
+            expected: MEMORY_SCHEMA_VERSION
         }
     ));
     assert_eq!(fs::read(&ro_wal_db).expect("ro db unchanged"), ro_db_before);
@@ -3660,4 +3665,404 @@ fn dm13_real_child_hard_kill_stage_c_post_cleanup() {
     }
     assert_no_canary_bytes(&db_path, &needles);
     assert_sqlite_healthy(&db_path);
+}
+
+#[test]
+fn dm22_v1_to_v2_upgrade_wal_fault_rollback_and_fake_v2_rejections() {
+    use crate::schema::{
+        INIT_V1_DDL, initialize_or_upgrade_schema_with_fault, verify_v1_schema,
+    };
+
+    let dir = ScratchDir::new("dm22-v1-v2");
+
+    // 1. Seed a valid v1 database with subject, item, and history.
+    let v1_db = dir.path("v1.sqlite");
+    {
+        let raw = open_raw_sqlite(
+            &v1_db,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        raw.execute_batch(INIT_V1_DDL).expect("init v1");
+        raw.execute_batch(
+            "INSERT INTO memory_subject(id,kind,name,archived,row_rev,created_at_ms,updated_at_ms)
+                 VALUES('sub-m1','matter','青禾一期',0,1,100,100);
+             INSERT INTO memory_item(id,subject_id,matter_id,category,title,body,status,row_rev,created_at_ms,updated_at_ms)
+                 VALUES('mem-1','sub-m1','sub-m1','fact','含税报价','33万','active',2,100,200);
+             INSERT INTO memory_history(item_id,row_rev,prev_title,prev_body,prev_category,changed_at_ms)
+                 VALUES('mem-1',1,'含税报价','32万','fact',200);",
+        )
+        .expect("seed v1 rows");
+    }
+
+    // 1a. Mid-DDL fault rolls back completely, leaving user_version=1 and valid v1 schema untouched.
+    {
+        let mut raw = open_raw_sqlite(
+            &v1_db,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        let err = initialize_or_upgrade_schema_with_fault(&mut raw, |_| {
+            Err(MemoryError::Validation {
+                reason: "injected mid-ddl failure".to_owned(),
+            })
+        })
+        .expect_err("injected fault must fail upgrade");
+        assert!(matches!(err, MemoryError::Validation { .. }));
+        let ver: u32 = raw
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .expect("user_version after rollback");
+        assert_eq!(ver, 1);
+        verify_v1_schema(&raw).expect("v1 schema intact after rollback");
+        let body: String = raw
+            .query_row(
+                "SELECT body FROM memory_item WHERE id = 'mem-1'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("row intact");
+        assert_eq!(body, "33万");
+    }
+
+    // 1b. Normal open upgrades v1 -> v2, preserves all rows/revs/history, and repeats cleanly.
+    let store = MemoryStore::open(&v1_db).expect("upgrade v1 to v2");
+    let scope = ManageScope::Matter {
+        matter_id: "sub-m1".to_owned(),
+    };
+    let detail = store
+        .get_item_detail(&scope, "mem-1", false)
+        .expect("get detail")
+        .expect("item exists");
+    assert_eq!(detail.item.row_rev, 2);
+    assert_eq!(detail.item.body, "33万");
+    assert_eq!(detail.source_excerpt, None);
+    let hist = store
+        .list_item_history(&scope, "mem-1", false)
+        .expect("history");
+    assert_eq!(hist.len(), 1);
+    assert_eq!(hist[0].prev_body, "32万");
+    drop(store);
+
+    {
+        let raw = open_raw_sqlite(
+            &v1_db,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        let ver: u32 = raw
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .expect("user_version v2");
+        assert_eq!(ver, MEMORY_SCHEMA_VERSION);
+    }
+    let reopened = MemoryStore::open(&v1_db).expect("repeat open v2");
+    assert_eq!(
+        reopened
+            .get_item(&scope, "mem-1", false)
+            .expect("get")
+            .expect("exists")
+            .body,
+        "33万"
+    );
+    drop(reopened);
+
+    // 2. Valid v1 database with live uncheckpointed WAL upgrades cleanly without data loss.
+    let v1_wal_db = dir.path("v1_wal.sqlite");
+    {
+        let writer = open_raw_sqlite(
+            &v1_wal_db,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        writer
+            .execute_batch("PRAGMA journal_mode = WAL;")
+            .expect("wal mode");
+        writer.execute_batch(INIT_V1_DDL).expect("init v1 wal");
+        let hold_ro = open_raw_sqlite(
+            &v1_wal_db,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        hold_ro
+            .execute_batch("BEGIN DEFERRED; SELECT COUNT(*) FROM memory_item;")
+            .expect("pin wal");
+        writer
+            .execute_batch(
+                "INSERT INTO memory_item(id,subject_id,matter_id,category,title,body,status,row_rev,created_at_ms,updated_at_ms)
+                 VALUES('mem-wal','sub-self',NULL,'note','WAL条目','来自未刷盘WAL','active',1,10,10);",
+            )
+            .expect("insert into wal");
+        drop(writer);
+        drop(hold_ro);
+    }
+    let _ = fs::remove_file(shm_path(&v1_wal_db));
+    assert!(fs::metadata(wal_path(&v1_wal_db)).expect("wal meta").len() > 0);
+    let upgraded_wal = MemoryStore::open(&v1_wal_db).expect("upgrade v1 WAL");
+    assert_eq!(
+        upgraded_wal
+            .get_item(&ManageScope::SelfGlobal, "mem-wal", false)
+            .expect("get wal item")
+            .expect("wal item preserved")
+            .body,
+        "来自未刷盘WAL"
+    );
+    drop(upgraded_wal);
+
+    // 3. Fake user_version = 2 variants and v1-with-extra-excerpt-table are rejected with 0 bytes mutated.
+    let fake_cases: [(&str, String); 4] = [
+        (
+            "fake_v2_missing_excerpt.sqlite",
+            format!("{INIT_V1_DDL}\nPRAGMA user_version = 2;"),
+        ),
+        (
+            "fake_v2_wrong_fk.sqlite",
+            format!(
+                "{INIT_V1_DDL}\nCREATE TABLE memory_source_excerpt (item_id TEXT PRIMARY KEY NOT NULL REFERENCES memory_item(id) ON DELETE RESTRICT, excerpt TEXT NOT NULL CHECK(length(trim(excerpt)) BETWEEN 1 AND 4000));\nPRAGMA user_version = 2;"
+            ),
+        ),
+        (
+            "fake_v2_missing_check.sqlite",
+            format!(
+                "{INIT_V1_DDL}\nCREATE TABLE memory_source_excerpt (item_id TEXT PRIMARY KEY NOT NULL REFERENCES memory_item(id) ON DELETE CASCADE, excerpt TEXT NOT NULL);\nPRAGMA user_version = 2;"
+            ),
+        ),
+        (
+            "fake_v1_with_excerpt_table.sqlite",
+            format!(
+                "{INIT_V1_DDL}\nCREATE TABLE memory_source_excerpt (item_id TEXT PRIMARY KEY NOT NULL REFERENCES memory_item(id) ON DELETE CASCADE, excerpt TEXT NOT NULL CHECK(length(trim(excerpt)) BETWEEN 1 AND 4000));"
+            ),
+        ),
+    ];
+    for (name, sql) in fake_cases {
+        let p = dir.path(name);
+        {
+            let raw = open_raw_sqlite(
+                &p,
+                OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | OpenFlags::SQLITE_OPEN_CREATE
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            );
+            raw.execute_batch(&sql).expect("seed fake db");
+        }
+        let before = fs::read(&p).expect("read fake bytes");
+        assert_reject_preserves_bytes_and_sidecars(&p, &before, |err| {
+            assert!(
+                matches!(err, MemoryError::InvalidSchema { .. }),
+                "expected InvalidSchema for {name}, got {err:?}"
+            );
+        });
+    }
+}
+
+#[test]
+fn dm22_excerpt_atomicity_validation_isolation_edit_and_forget_scrub() {
+    let dir = ScratchDir::new("dm22-excerpt");
+    let db_path = dir.path(MEMORY_DB_FILENAME);
+    let mut store = MemoryStore::open(&db_path).expect("open v2 store");
+
+    let matter_a = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: "青禾一期".to_owned(),
+            contact_org: None,
+        })
+        .expect("matter A");
+    let matter_b = store
+        .create_subject(CreateSubjectInput {
+            kind: SubjectKind::Matter,
+            name: "青禾一期".to_owned(),
+            contact_org: None,
+        })
+        .expect("matter B");
+
+    let base_input = CreateItemInput {
+        subject_id: matter_a.id.clone(),
+        matter_id: Some(matter_a.id.clone()),
+        category: MemoryCategory::Redline,
+        title: "试算红线".to_owned(),
+        body: "试算不得作为报价".to_owned(),
+    };
+
+    // Invalid excerpts are rejected before writing either table.
+    let over_limit = "中".repeat(4_001);
+    for bad in ["", "   \n\t ", "含空字节\0拒绝", over_limit.as_str()] {
+        let err = store
+            .create_item_with_excerpt(base_input.clone(), Some(bad.to_owned()))
+            .expect_err("invalid excerpt must fail");
+        assert!(matches!(err, MemoryError::Validation { .. }), "{err:?}");
+    }
+
+    // Injected failure after memory_item insert rolls back BOTH memory_item and memory_source_excerpt.
+    let raw_excerpt =
+        "总价 32万  只供试算，\n不要报价 🚫 EXCERPT_CANARY_DM22_翃";
+    let err = store
+        .create_item_with_excerpt_fault(
+            base_input.clone(),
+            Some(raw_excerpt.to_owned()),
+            |_| {
+                Err(MemoryError::Validation {
+                    reason: "injected excerpt insert failure".to_owned(),
+                })
+            },
+        )
+        .expect_err("injected fault must fail");
+    assert!(matches!(err, MemoryError::Validation { .. }));
+
+    // Exactly 4000 Unicode scalars succeeds, and raw excerpt with double spaces/newline/emoji preserves exact bytes.
+    let max_excerpt = "中".repeat(4_000);
+    let max_item = store
+        .create_item_with_excerpt(base_input.clone(), Some(max_excerpt.clone()))
+        .expect("4000 scalars allowed");
+    let scope_a = ManageScope::Matter {
+        matter_id: matter_a.id.clone(),
+    };
+    let scope_b = ManageScope::Matter {
+        matter_id: matter_b.id,
+    };
+    assert_eq!(
+        store
+            .get_item_detail(&scope_a, &max_item.id, false)
+            .expect("detail max")
+            .expect("exists")
+            .source_excerpt
+            .as_deref(),
+        Some(max_excerpt.as_str())
+    );
+
+    // Without excerpt (None), zero rows added to memory_source_excerpt.
+    let no_excerpt_item = store
+        .create_item_with_excerpt(base_input.clone(), None)
+        .expect("create without excerpt");
+    assert_eq!(
+        store
+            .get_item_detail(&scope_a, &no_excerpt_item.id, false)
+            .expect("detail none")
+            .expect("exists")
+            .source_excerpt,
+        None
+    );
+
+    // Create with exact raw excerpt; body differs from excerpt.
+    let created = store
+        .create_item_with_excerpt(base_input, Some(raw_excerpt.to_owned()))
+        .expect("create with excerpt");
+    assert_eq!(created.body, "试算不得作为报价");
+
+    // Excerpt-only canary is NOT indexed/returned by list search or dialogue search.
+    let list_hit = store
+        .list_items(&ManageItemQuery {
+            scope: scope_a.clone(),
+            search_query: "EXCERPT_CANARY_DM22".to_owned(),
+            include_muted: true,
+            include_archived: true,
+            page: PageRequest::default(),
+        })
+        .expect("list search");
+    assert_eq!(list_hit.items, Vec::new());
+
+    let dlg_hit = store
+        .list_dialogue_candidates(&DialogueCandidateQuery {
+            scope: DialogueScope::MatterAndGlobal {
+                matter_id: matter_a.id,
+            },
+            search_query: "EXCERPT_CANARY_DM22".to_owned(),
+            page: PageRequest::default(),
+        })
+        .expect("dialogue search");
+    assert_eq!(dlg_hit.items, Vec::new());
+
+    // Same-name matter B and SelfGlobal cannot read matter A's detail/excerpt.
+    assert!(
+        store
+            .get_item_detail(&scope_b, &created.id, true)
+            .expect("cross matter")
+            .is_none()
+    );
+    assert!(
+        store
+            .get_item_detail(&ManageScope::SelfGlobal, &created.id, true)
+            .expect("global")
+            .is_none()
+    );
+
+    // Editing item body does NOT mutate saved source excerpt.
+    let updated = store
+        .update_item(UpdateItemInput {
+            scope: scope_a.clone(),
+            item_id: created.id.clone(),
+            expected_rev: 1,
+            category: MemoryCategory::Redline,
+            title: "试算红线".to_owned(),
+            body: "不可对外报价（已修订）".to_owned(),
+        })
+        .expect("update item");
+    assert_eq!(updated.row_rev, 2);
+    let detail_after_edit = store
+        .get_item_detail(&scope_a, &created.id, false)
+        .expect("detail after edit")
+        .expect("exists");
+    assert_eq!(detail_after_edit.item.body, "不可对外报价（已修订）");
+    assert_eq!(
+        detail_after_edit.source_excerpt.as_deref(),
+        Some(raw_excerpt)
+    );
+
+    // Forget while reader holds WAL snapshot -> Pending; after release + retry -> Completed & canary scrubbed.
+    let reader = open_raw_sqlite(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    );
+    reader
+        .execute_batch(
+            "BEGIN DEFERRED; SELECT COUNT(*) FROM memory_source_excerpt;",
+        )
+        .expect("pin snapshot");
+    let outcome = store
+        .forget_item(ForgetItemInput {
+            scope: scope_a.clone(),
+            item_id: created.id.clone(),
+            expected_rev: 2,
+            include_archived: false,
+        })
+        .expect("forget item");
+    assert_eq!(outcome.cleanup.state, CleanupState::Pending);
+    assert!(
+        store
+            .get_item_detail(&scope_a, &created.id, true)
+            .expect("gone after forget")
+            .is_none()
+    );
+    drop(reader);
+    let retried = store.retry_cleanup().expect("retry cleanup");
+    assert_eq!(retried.state, CleanupState::Completed);
+    assert_eq!(retried.wal_bytes, 0);
+    drop(store);
+
+    assert_no_canary_bytes(&db_path, &["EXCERPT_CANARY_DM22_翃"]);
+    let reopened = MemoryStore::open(&db_path).expect("reopen after forget");
+    assert_eq!(
+        reopened.cleanup_status().expect("status").state,
+        CleanupState::Completed
+    );
+    assert!(
+        reopened
+            .get_item_detail(&scope_a, &created.id, true)
+            .expect("still gone")
+            .is_none()
+    );
+    drop(reopened);
+
+    // Verify exact row counts (only max_item has an excerpt; failed insert left 0 rows).
+    let raw = open_raw_sqlite(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    );
+    let item_count: i64 = raw
+        .query_row("SELECT COUNT(*) FROM memory_item", [], |r| r.get(0))
+        .expect("item count");
+    let excerpt_count: i64 = raw
+        .query_row("SELECT COUNT(*) FROM memory_source_excerpt", [], |r| {
+            r.get(0)
+        })
+        .expect("excerpt count");
+    assert_eq!(item_count, 2);
+    assert_eq!(excerpt_count, 1);
 }

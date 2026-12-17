@@ -30,8 +30,8 @@ pub use service::{MemoryService, ScopedReadOutcome};
 pub use types::{
     DEFAULT_PAGE_LIMIT, DialogueScope, MAX_CONTACT_ORG_CHARS,
     MAX_DIALOGUE_PREVIEW_ITEMS, MAX_ITEM_BODY_CHARS, MAX_ITEM_TITLE_CHARS,
-    MAX_PAGE_LIMIT, MAX_SUBJECT_NAME_CHARS, MEMORY_DB_FILENAME,
-    MEMORY_SCHEMA_VERSION, ManageScope, MemoryCategory, MemoryHistoryEntry,
-    MemoryItem, MemoryItemSummary, MemoryStatus, MemorySubject,
-    SELF_SUBJECT_ID, SubjectKind,
+    MAX_PAGE_LIMIT, MAX_SOURCE_EXCERPT_CHARS, MAX_SUBJECT_NAME_CHARS,
+    MEMORY_DB_FILENAME, MEMORY_SCHEMA_VERSION, ManageItemDetail, ManageScope,
+    MemoryCategory, MemoryHistoryEntry, MemoryItem, MemoryItemSummary,
+    MemoryStatus, MemorySubject, SELF_SUBJECT_ID, SubjectKind,
 };

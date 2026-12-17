@@ -2,8 +2,8 @@
 //! version-conflict resolution and global-contact confirmation) and anchored scope pickers.
 
 use flowy_memory::{
-    MAX_ITEM_BODY_CHARS, MAX_ITEM_TITLE_CHARS, MemoryCategory, MemorySubject,
-    SubjectKind,
+    MAX_ITEM_BODY_CHARS, MAX_ITEM_TITLE_CHARS, MAX_SOURCE_EXCERPT_CHARS,
+    MemoryCategory, MemorySubject, SubjectKind,
 };
 use flowy_ui as ui;
 use flowy_ui::prelude::*;
@@ -16,8 +16,8 @@ use super::local_memory_detail_modal::{char_count_text, counter_copy};
 use super::local_memory_picker_menu::format_subject_option_label;
 use super::local_memory_state::{
     ConflictLatestState, ConflictResolutionState, MemoryEditorMode,
-    MemoryEditorState, MemoryEditorTargetKind, MemoryPicker, category_label,
-    matter_name_by_id, scope_label_for_item,
+    MemoryEditorState, MemoryEditorTargetKind, MemoryFormError, MemoryPicker,
+    category_label, matter_name_by_id, scope_label_for_item,
 };
 use super::profile_view::field_label;
 use crate::i18n::I18n;
@@ -50,7 +50,16 @@ pub(super) fn render_memory_editor_modal(
             .child(render_conflict_banner(controller, conflict, i18n, theme));
     }
 
-    if let Some(err) = editor.error {
+    let source_matter_unavailable = editor
+        .chat_source
+        .as_ref()
+        .is_some_and(|src| src.source_matter_unavailable);
+    let display_error = if source_matter_unavailable {
+        Some(MemoryFormError::SourceMatterUnavailable)
+    } else {
+        editor.error
+    };
+    if let Some(err) = display_error {
         let msg = err.message(i18n);
         body = body.child(
             ui::Notice::new("memory-editor-error", msg.clone())
@@ -144,7 +153,85 @@ pub(super) fn render_memory_editor_modal(
 
     let (close_t, cancel_t, save_t) =
         (controller.clone(), controller.clone(), controller.clone());
-    let save_disabled = editor.conflict.is_some();
+    if let Some(src) = editor.chat_source.as_ref() {
+        let eligibility = src.check_excerpt_eligible();
+        let eligible = eligibility.is_ok();
+        let toggle_target = controller.clone();
+        let toggle_label = i18n.t("memory.keep_source_excerpt_label");
+        let mut excerpt_section = div()
+            .id("memory-editor-source-excerpt-section")
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(field_label(
+                theme,
+                i18n.t("memory.field_source_excerpt_readonly"),
+            ))
+            .child(
+                div()
+                    .w_full()
+                    .p(px(10.))
+                    .rounded(theme.radius_card())
+                    .border_1()
+                    .border_color(theme.hairline())
+                    .bg(theme.soft())
+                    .font(ui::ui_font())
+                    .text_size(theme.helper_size())
+                    .line_height(theme.multiline_line_height())
+                    .text_color(theme.muted())
+                    .whitespace_normal()
+                    .child(ui::selectable::text(
+                        "memory-editor-source-excerpt-text",
+                        src.raw_text.clone(),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        ui::Switch::new(
+                            "memory-editor-keep-excerpt",
+                            toggle_label.clone(),
+                            src.keep_source_excerpt,
+                        )
+                        .disabled(!eligible || editor.saving)
+                        .theme(theme)
+                        .on_change(
+                            move |checked, _, cx| {
+                                let value = *checked;
+                                toggle_target.update(cx, |c, cx| {
+                                    c.set_editor_keep_source_excerpt(value, cx);
+                                });
+                            },
+                        ),
+                    )
+                    .child(
+                        div()
+                            .font(ui::ui_font())
+                            .text_size(theme.helper_size())
+                            .line_height(theme.helper_size() * 1.4)
+                            .text_color(theme.ink())
+                            .child(toggle_label),
+                    ),
+            );
+        if let Err(err) = eligibility {
+            let hint = match err {
+                MemoryFormError::ExcerptTooLong => {
+                    let max = MAX_SOURCE_EXCERPT_CHARS.to_string();
+                    i18n.tf("memory.excerpt_too_long_hint", &[("max", &max)])
+                }
+                other => other.message(i18n),
+            };
+            excerpt_section = excerpt_section.child(counter_copy(theme, hint));
+        }
+        body = body.child(excerpt_section);
+    }
+    let save_disabled = editor.conflict.is_some()
+        || editor.verifying_scope
+        || source_matter_unavailable;
     let shell =
         ui::ModalShell::new("memory-editor-dialog", modal_title.clone())
             .layer_id("memory-editor-layer")
@@ -392,67 +479,89 @@ fn render_owner_field(
                 .child(counter_copy(theme, i18n.t("memory.edit_scope_locked")));
         }
         MemoryEditorMode::Create => {
-            let (t_self, t_matter, t_contact) =
-                (controller.clone(), controller.clone(), controller.clone());
-            let kind_seg =
-                ui::SegmentedControl::new("memory-editor-who-kind", &theme)
-                    .option(
-                        ui::SegmentedOption::new(
-                            "memory-editor-who-self",
-                            i18n.t("memory.tab_self"),
-                        )
-                        .selected(
-                            editor.target_kind
-                                == MemoryEditorTargetKind::SelfSubject,
-                        )
-                        .on_click(move |_, _, cx| {
-                            t_self.update(cx, |c, cx| {
-                                c.set_editor_target_kind(
-                                    MemoryEditorTargetKind::SelfSubject,
-                                    cx,
-                                );
-                            });
-                        }),
+            let (allow_self, allow_matter) = match editor.chat_source.as_ref() {
+                None => (true, true),
+                Some(src) if src.bound_matter_id.is_some() => (false, true),
+                Some(_) => (true, false),
+            };
+            let mut kind_seg =
+                ui::SegmentedControl::new("memory-editor-who-kind", &theme);
+            if allow_self {
+                let t_self = controller.clone();
+                kind_seg = kind_seg.option(
+                    ui::SegmentedOption::new(
+                        "memory-editor-who-self",
+                        i18n.t("memory.tab_self"),
                     )
-                    .option(
-                        ui::SegmentedOption::new(
-                            "memory-editor-who-matter",
-                            i18n.t("memory.who_matter"),
-                        )
-                        .selected(
-                            editor.target_kind
-                                == MemoryEditorTargetKind::Matter,
-                        )
-                        .on_click(move |_, _, cx| {
-                            t_matter.update(cx, |c, cx| {
-                                c.set_editor_target_kind(
-                                    MemoryEditorTargetKind::Matter,
-                                    cx,
-                                );
-                            });
-                        }),
+                    .selected(
+                        editor.target_kind
+                            == MemoryEditorTargetKind::SelfSubject,
                     )
-                    .option(
-                        ui::SegmentedOption::new(
-                            "memory-editor-who-contact",
-                            i18n.t("memory.who_contact"),
-                        )
-                        .selected(
-                            editor.target_kind
-                                == MemoryEditorTargetKind::Contact,
-                        )
-                        .on_click(move |_, _, cx| {
-                            t_contact.update(cx, |c, cx| {
-                                c.set_editor_target_kind(
-                                    MemoryEditorTargetKind::Contact,
-                                    cx,
-                                );
-                            });
-                        }),
-                    );
+                    .on_click(move |_, _, cx| {
+                        t_self.update(cx, |c, cx| {
+                            c.set_editor_target_kind(
+                                MemoryEditorTargetKind::SelfSubject,
+                                cx,
+                            );
+                        });
+                    }),
+                );
+            }
+            if allow_matter {
+                let t_matter = controller.clone();
+                kind_seg = kind_seg.option(
+                    ui::SegmentedOption::new(
+                        "memory-editor-who-matter",
+                        i18n.t("memory.who_matter"),
+                    )
+                    .selected(
+                        editor.target_kind == MemoryEditorTargetKind::Matter,
+                    )
+                    .on_click(move |_, _, cx| {
+                        t_matter.update(cx, |c, cx| {
+                            c.set_editor_target_kind(
+                                MemoryEditorTargetKind::Matter,
+                                cx,
+                            );
+                        });
+                    }),
+                );
+            }
+            let t_contact = controller.clone();
+            kind_seg = kind_seg.option(
+                ui::SegmentedOption::new(
+                    "memory-editor-who-contact",
+                    i18n.t("memory.who_contact"),
+                )
+                .selected(editor.target_kind == MemoryEditorTargetKind::Contact)
+                .on_click(move |_, _, cx| {
+                    t_contact.update(cx, |c, cx| {
+                        c.set_editor_target_kind(
+                            MemoryEditorTargetKind::Contact,
+                            cx,
+                        );
+                    });
+                }),
+            );
             section = section.child(kind_seg);
 
-            if matches!(
+            if editor.target_kind == MemoryEditorTargetKind::Matter
+                && editor.chat_source.is_some()
+            {
+                let label = editor
+                    .subject_id
+                    .as_deref()
+                    .and_then(|id| matters.iter().find(|s| s.id == id))
+                    .map_or_else(
+                        || {
+                            editor.subject_id.clone().unwrap_or_else(|| {
+                                i18n.t("memory.scope_matter_only")
+                            })
+                        },
+                        format_subject_option_label,
+                    );
+                section = section.child(readonly_value_box(theme, label));
+            } else if matches!(
                 editor.target_kind,
                 MemoryEditorTargetKind::Matter
                     | MemoryEditorTargetKind::Contact
@@ -573,23 +682,28 @@ fn render_scope_field(
                         i18n.tf("memory.scope_matter_named", &[("name", name)])
                     }
                 };
-                let picker_target = controller.clone();
-                section = section.child(
-                    ui::SelectField::new(
-                        "memory-editor-scope-select",
-                        i18n.t("memory.field_scope"),
-                        scope_label,
-                    )
-                    .full_width()
-                    .expanded(picker == MemoryPicker::EditorScope)
-                    .anchor("memory-editor-scope-select", ui_ctx)
-                    .theme(theme)
-                    .on_click(move |_, _, cx| {
-                        picker_target.update(cx, |c, cx| {
-                            c.toggle_picker(MemoryPicker::EditorScope, cx);
-                        });
-                    }),
-                );
+                if editor.chat_source.is_some() {
+                    section =
+                        section.child(readonly_value_box(theme, scope_label));
+                } else {
+                    let picker_target = controller.clone();
+                    section = section.child(
+                        ui::SelectField::new(
+                            "memory-editor-scope-select",
+                            i18n.t("memory.field_scope"),
+                            scope_label,
+                        )
+                        .full_width()
+                        .expanded(picker == MemoryPicker::EditorScope)
+                        .anchor("memory-editor-scope-select", ui_ctx)
+                        .theme(theme)
+                        .on_click(move |_, _, cx| {
+                            picker_target.update(cx, |c, cx| {
+                                c.toggle_picker(MemoryPicker::EditorScope, cx);
+                            });
+                        }),
+                    );
+                }
 
                 if editor.matter_id.is_none() {
                     let confirm_target = controller.clone();

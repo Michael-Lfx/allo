@@ -21,13 +21,13 @@ use super::requests::{
 #[cfg(test)]
 use super::types::MemoryPragmas;
 use super::types::{
-    DialogueScope, ManageScope, MemoryHistoryEntry, MemoryItem, MemoryStatus,
-    MemorySubject, SELF_SUBJECT_ID, SubjectKind,
+    DialogueScope, ManageItemDetail, ManageScope, MemoryHistoryEntry,
+    MemoryItem, MemoryStatus, MemorySubject, SELF_SUBJECT_ID, SubjectKind,
 };
 use super::validation::{
     SubjectRef, validate_contact_org, validate_expected_rev, validate_id,
     validate_item_binding, validate_item_body, validate_item_title,
-    validate_subject_name,
+    validate_source_excerpt, validate_subject_name,
 };
 
 /// Single-connection local 3-table `memory.sqlite` store.
@@ -313,12 +313,47 @@ impl MemoryStore {
         &mut self,
         input: CreateItemInput,
     ) -> MemoryResult<MemoryItem> {
+        self.create_item_with_excerpt(input, None)
+    }
+
+    /// Creates a new memory item and optional read-only source excerpt in one atomic transaction.
+    pub fn create_item_with_excerpt(
+        &mut self,
+        input: CreateItemInput,
+        source_excerpt: Option<String>,
+    ) -> MemoryResult<MemoryItem> {
+        self.create_item_with_excerpt_inner(input, source_excerpt, None)
+    }
+
+    #[cfg(test)]
+    pub fn create_item_with_excerpt_fault(
+        &mut self,
+        input: CreateItemInput,
+        source_excerpt: Option<String>,
+        fault_after_item_insert: fn(&Connection) -> MemoryResult<()>,
+    ) -> MemoryResult<MemoryItem> {
+        self.create_item_with_excerpt_inner(
+            input,
+            source_excerpt,
+            Some(fault_after_item_insert),
+        )
+    }
+
+    fn create_item_with_excerpt_inner(
+        &mut self,
+        input: CreateItemInput,
+        source_excerpt: Option<String>,
+        fault_after_item_insert: Option<fn(&Connection) -> MemoryResult<()>>,
+    ) -> MemoryResult<MemoryItem> {
         validate_id("subject_id", &input.subject_id)?;
         if let Some(mid) = input.matter_id.as_deref() {
             validate_id("matter_id", mid)?;
         }
         validate_item_title(&input.title)?;
         validate_item_body(&input.body)?;
+        if let Some(excerpt) = source_excerpt.as_deref() {
+            validate_source_excerpt(excerpt)?;
+        }
 
         let tx = self
             .conn
@@ -366,6 +401,16 @@ impl MemoryStore {
             ],
         )
         .map_err(MemoryError::from_sqlite)?;
+        if let Some(fault) = fault_after_item_insert {
+            fault(&tx)?;
+        }
+        if let Some(excerpt) = source_excerpt.as_deref() {
+            tx.execute(
+                "INSERT INTO memory_source_excerpt(item_id, excerpt) VALUES(?1, ?2)",
+                params![id, excerpt],
+            )
+            .map_err(MemoryError::from_sqlite)?;
+        }
         tx.commit().map_err(MemoryError::from_sqlite)?;
 
         Ok(MemoryItem {
@@ -580,6 +625,15 @@ impl MemoryStore {
         include_archived: bool,
     ) -> MemoryResult<Option<MemoryItem>> {
         query::get_item(&self.conn, scope, item_id, include_archived)
+    }
+
+    pub fn get_item_detail(
+        &self,
+        scope: &ManageScope,
+        item_id: &str,
+        include_archived: bool,
+    ) -> MemoryResult<Option<ManageItemDetail>> {
+        query::get_item_detail(&self.conn, scope, item_id, include_archived)
     }
 
     pub fn list_item_history(

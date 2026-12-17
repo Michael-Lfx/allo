@@ -38,7 +38,7 @@ mod window_controller;
 pub use events::{
     ArtifactAction, BubbleChipActivated, FeedNotice, OpenAttention,
     OpenDeliverables, OpenTask, PreviewLocalFile, QuoteMessage,
-    RetryAutomation, RevealFile,
+    RetryAutomation, RevealFile, SaveMessageAsMemory,
 };
 pub use indicator::{WorkingIndicator, WorkingIndicatorEvent};
 #[cfg(test)]

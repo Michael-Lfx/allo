@@ -69,6 +69,7 @@ mod board_snapshot;
 mod boot;
 mod chat_projection;
 mod contracts;
+mod direct_user_provenance;
 mod gate_trace;
 mod guards;
 mod history_window;
@@ -118,6 +119,9 @@ pub use self::contracts::{
     AcceptedRun, AgentUpdate, CancelOutcome, CardAction, CardActionOutcome,
     CardSelection, ReportedContextUsage, SessionInvocationRecord,
     SessionSearchHit, SessionSummary, StopTarget, TaskTarget, WorkStatus,
+};
+pub use self::direct_user_provenance::{
+    VerifiedDirectUserMessage, is_plain_text_submission, sha256_bytes,
 };
 #[cfg(test)]
 pub use self::guards::read_only_tool_registry;

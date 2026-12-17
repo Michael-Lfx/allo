@@ -94,3 +94,9 @@ impl gpui::EventEmitter<super::window_controller::HistoryPageRequest>
     for ChatFeed
 {
 }
+
+/// Ask the panel to open the Save-as-Memory editor for a user message bubble.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveMessageAsMemory(pub Option<String>);
+
+impl gpui::EventEmitter<SaveMessageAsMemory> for ChatFeed {}

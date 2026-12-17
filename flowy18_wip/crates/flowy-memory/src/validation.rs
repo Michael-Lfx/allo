@@ -4,8 +4,8 @@ use super::error::{MemoryError, MemoryResult};
 use super::requests::PageRequest;
 use super::types::{
     DialogueScope, MAX_CONTACT_ORG_CHARS, MAX_ITEM_BODY_CHARS,
-    MAX_ITEM_TITLE_CHARS, MAX_PAGE_LIMIT, MAX_SUBJECT_NAME_CHARS, ManageScope,
-    SELF_SUBJECT_ID, SubjectKind,
+    MAX_ITEM_TITLE_CHARS, MAX_PAGE_LIMIT, MAX_SOURCE_EXCERPT_CHARS,
+    MAX_SUBJECT_NAME_CHARS, ManageScope, SELF_SUBJECT_ID, SubjectKind,
 };
 
 /// Minimal subject identity needed by the shared read/write binding validator.
@@ -139,6 +139,11 @@ pub fn validate_item_title(title: &str) -> MemoryResult<()> {
 /// Validates an item body (`1..=4000` chars, non-blank, no NUL).
 pub fn validate_item_body(body: &str) -> MemoryResult<()> {
     validate_required_text("item body", body, MAX_ITEM_BODY_CHARS)
+}
+
+/// Validates a saved user source excerpt (`1..=4000` Unicode scalars, non-blank, no NUL).
+pub fn validate_source_excerpt(excerpt: &str) -> MemoryResult<()> {
+    validate_required_text("source excerpt", excerpt, MAX_SOURCE_EXCERPT_CHARS)
 }
 
 /// Validates a non-empty identifier without embedded NUL bytes.

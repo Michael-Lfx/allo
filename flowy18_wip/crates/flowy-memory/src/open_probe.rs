@@ -18,7 +18,9 @@ use uuid::Uuid;
 
 use super::error::{MemoryError, MemoryResult};
 use super::requests::{CleanupReport, CleanupState};
-use super::schema::{initialize_v1_if_empty, verify_v1_schema};
+use super::schema::{
+    initialize_or_upgrade_schema, verify_v1_schema, verify_v2_schema,
+};
 use super::types::{
     MEMORY_BUSY_TIMEOUT_MS, MEMORY_SCHEMA_VERSION, MemoryPragmas,
 };
@@ -35,7 +37,8 @@ const WINDOWS_SAFE_URI_PATH_LIMIT: usize = 240;
 enum ProbeDecision {
     InitializeNew,
     InitializeEmpty,
-    OpenVerifiedV1 { wal_non_empty: bool },
+    UpgradeVerifiedV1 { wal_non_empty: bool },
+    OpenVerifiedV2 { wal_non_empty: bool },
 }
 
 struct ProbeScratchDir(PathBuf);
@@ -112,25 +115,29 @@ pub fn open_and_initialize(
     validate_db_and_sidecar_paths(path)?;
     let decision = probe_database_file(path)?;
 
-    let should_init = matches!(
+    let should_create = matches!(
         decision,
         ProbeDecision::InitializeNew | ProbeDecision::InitializeEmpty
     );
+    let needs_init_or_upgrade =
+        !matches!(decision, ProbeDecision::OpenVerifiedV2 { .. });
     let existing_wal_non_empty = matches!(
         decision,
-        ProbeDecision::OpenVerifiedV1 {
+        ProbeDecision::UpgradeVerifiedV1 {
+            wal_non_empty: true
+        } | ProbeDecision::OpenVerifiedV2 {
             wal_non_empty: true
         }
     );
 
-    if should_init
+    if should_create
         && let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent)?;
     }
 
-    let flags = if should_init {
+    let flags = if should_create {
         OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -141,10 +148,10 @@ pub fn open_and_initialize(
     let mut conn = open_sqlite_path(path, flags)?;
     configure_and_verify_pragmas(&conn)?;
 
-    if should_init {
-        initialize_v1_if_empty(&mut conn)?;
+    if needs_init_or_upgrade {
+        initialize_or_upgrade_schema(&mut conn)?;
     }
-    verify_v1_schema(&conn)?;
+    verify_v2_schema(&conn)?;
 
     let canonical_path = fs::canonicalize(path)?;
     let initial_cleanup = if existing_wal_non_empty {
@@ -238,8 +245,7 @@ fn probe_database_file(path: &Path) -> MemoryResult<ProbeDecision> {
     // Fast fail-closed version check before touching SQLite when no uncommitted sidecar exists.
     if !wal_non_empty
         && !journal_non_empty
-        && header_user_version != 0
-        && header_user_version != MEMORY_SCHEMA_VERSION
+        && !matches!(header_user_version, 0 | 1 | MEMORY_SCHEMA_VERSION)
     {
         return Err(MemoryError::UnsupportedSchemaVersion {
             found: header_user_version,
@@ -333,15 +339,20 @@ fn inspect_probe_connection(
         });
     }
 
-    if user_version != MEMORY_SCHEMA_VERSION {
-        return Err(MemoryError::UnsupportedSchemaVersion {
-            found: user_version,
+    match user_version {
+        1 => {
+            verify_v1_schema(probe_conn)?;
+            Ok(ProbeDecision::UpgradeVerifiedV1 { wal_non_empty })
+        }
+        MEMORY_SCHEMA_VERSION => {
+            verify_v2_schema(probe_conn)?;
+            Ok(ProbeDecision::OpenVerifiedV2 { wal_non_empty })
+        }
+        found => Err(MemoryError::UnsupportedSchemaVersion {
+            found,
             expected: MEMORY_SCHEMA_VERSION,
-        });
+        }),
     }
-
-    verify_v1_schema(probe_conn)?;
-    Ok(ProbeDecision::OpenVerifiedV1 { wal_non_empty })
 }
 
 fn probe_regular_sidecar(

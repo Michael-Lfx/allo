@@ -164,6 +164,7 @@ pub(super) enum PromptSubmissionPlan {
     DispatchRouter {
         active_session: Option<String>,
         submission: PromptSubmission,
+        direct_user_raw_digest: Option<[u8; 32]>,
     },
 }
 
@@ -206,6 +207,15 @@ pub(super) fn plan_prompt_submission(
             "composer.attachment_invalid_notice",
         );
     }
+    let raw_plain_text = if revision_target.is_none() {
+        composer.read(cx).read_raw_plain_text(
+            pending_override,
+            submitted_quote,
+            cx,
+        )
+    } else {
+        None
+    };
     let submission = composer.read(cx).compile_submission(
         pending_override,
         submitted_quote,
@@ -283,7 +293,10 @@ pub(super) fn plan_prompt_submission(
                 "notice.work_revision_attachments_unsupported",
             );
         }
-        let rev_brief = text.trim().to_owned();
+        // Preserve pre-PR-7 whitespace folding for work revision briefs so
+        // double-space revision drafts keep the existing UI-0b contract
+        // (revisions are never attested for DM-22 direct-user provenance).
+        let rev_brief = crate::composer::normalize_post_token_body(&text);
         if rev_brief.is_empty() {
             return PromptSubmissionPlan::Reject("notice.prompt_empty");
         }
@@ -326,9 +339,16 @@ pub(super) fn plan_prompt_submission(
             "notice.route_identity_unverified",
         );
     }
+    let direct_user_raw_digest = raw_plain_text
+        .filter(|raw| {
+            raw.as_str() == submission.text.as_str()
+                && flowy_agent::is_plain_text_submission(&submission)
+        })
+        .map(|raw| flowy_agent::sha256_bytes(raw.as_bytes()));
     PromptSubmissionPlan::DispatchRouter {
         active_session,
         submission,
+        direct_user_raw_digest,
     }
 }
 
@@ -441,6 +461,15 @@ impl LaunchedRouterDispatch {
     }
 }
 
+pub(super) type RouterDispatchPayload<'a> = (
+    PromptSubmission,
+    Option<[u8; 32]>,
+    Option<String>,
+    Option<AgentWorkspace>,
+    Option<&'a flowy_ui::InputContent>,
+    Option<ActiveQuote>,
+);
+
 pub(super) fn launch_router_dispatch(
     slots: (
         &mut Option<u128>,
@@ -450,19 +479,14 @@ pub(super) fn launch_router_dispatch(
     ),
     composer: &Entity<ComposerView>,
     agent: &AgentHandle,
-    payload: (
-        PromptSubmission,
-        Option<String>,
-        Option<AgentWorkspace>,
-        Option<&flowy_ui::InputContent>,
-        Option<ActiveQuote>,
-    ),
+    payload: RouterDispatchPayload<'_>,
     executor: &BackgroundExecutor,
     cx: &mut gpui::App,
 ) -> LaunchedRouterDispatch {
     let (submission_slot, gen_slot, pending_slot, stop_slot) = slots;
     let (
         submission,
+        direct_user_raw_digest,
         expected_active,
         expected_workspace,
         pending_override,
@@ -493,9 +517,10 @@ pub(super) fn launch_router_dispatch(
         }) {
             Err("project.folder_unavailable")
         } else {
-            worker_agent.submit_router_submission_if_active(
+            worker_agent.submit_router_direct_submission_if_active(
                 id,
                 submission,
+                direct_user_raw_digest,
                 expected_active.as_deref(),
                 expected_generation,
                 expected_workspace,
