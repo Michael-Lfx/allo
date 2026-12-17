@@ -1190,7 +1190,56 @@ impl FlowyApp {
             T::Skill => self.push_section(Section::Skills, cx),
             T::NavigateBoard => self.push_section(Section::Board, cx),
             T::NavigateLibrary => self.push_section(Section::Library, cx),
-            T::NewTask => self.start_library_conversation(cx),
+            T::Work {
+                root_session_id,
+                work_id,
+                title,
+            } => {
+                self.push_section(Section::Studio, cx);
+                let opened = self.studio.update(cx, |panel, cx| {
+                    panel.open_work_in_main_stage(
+                        &root_session_id,
+                        &work_id,
+                        title,
+                        cx,
+                    )
+                });
+                if !opened {
+                    self.note("library.source.unavailable", cx);
+                }
+            }
+            T::Message {
+                session_id,
+                root_session_id,
+                work_id,
+                anchor,
+                fold_boundary_id,
+                title,
+            } => {
+                let _ = (&root_session_id, &work_id, &title);
+                self.push_section(Section::Studio, cx);
+                let res = self.studio.update(cx, |panel, cx| {
+                    panel.open_message_in_session(
+                        &session_id,
+                        anchor,
+                        fold_boundary_id.as_deref(),
+                        cx,
+                    )
+                });
+                if let Err(err) = res {
+                    self.note(err, cx);
+                }
+            }
+            T::FoldSection => {
+                self.push_section(Section::Studio, cx);
+                let res = self.studio.update(cx, |panel, cx| {
+                    panel.open_primary_router(cx);
+                    panel.fold_current_section(cx)
+                });
+                if let Err(err) = res {
+                    self.note(err, cx);
+                }
+            }
         }
         cx.notify();
     }

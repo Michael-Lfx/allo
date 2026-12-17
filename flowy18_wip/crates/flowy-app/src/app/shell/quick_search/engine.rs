@@ -444,7 +444,7 @@ fn build_empty_rows(
                 i18n,
             ));
             rows.push(quick_action_row(
-                i18n.t("card.collapse_action"),
+                i18n.t("chat.fold_section"),
                 SearchTarget::FoldSection,
                 10,
             ));

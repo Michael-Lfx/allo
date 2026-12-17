@@ -197,24 +197,26 @@ impl TaskDrawerLabels {
     /// Populates fallback labels using strictly existing `flowy-i18n` keys.
     #[must_use]
     pub fn from_i18n(i18n: &I18n) -> Self {
-        let view_all = i18n.tf("drawer.view_all", &[("count", "{count}")]);
+        let count_var = &[("count", "{count}")];
         Self {
-            title: i18n.t("dock.tasks"),
-            all_title: i18n.t("dock.tasks"),
-            group_waiting: i18n.t("chat.status_waiting_for_user"),
-            group_running: i18n.t("chat.bg_task_running"),
-            group_queued: i18n.t("chat.bg_work_queued"),
-            group_recent: i18n.t("board.state_done"),
-            back_to_main: i18n.t("work_stage.open_parent_chat"),
-            all_tasks_template: view_all.clone(),
-            back_to_recent: i18n.t("chat.back"),
-            overflow_active_template: "+{count}".to_owned(),
-            load_more_template: view_all,
-            close_a11y: i18n.t("ui.close"),
-            action_confirm: i18n.t("board.state_needs_approval"),
-            state_verifying: i18n.t("chat.bg_task_running"),
-            empty: i18n.t("dock.no_tasks"),
-            scroll_a11y: i18n.t("a11y.scroll_background_tasks"),
+            title: i18n.t("task_drawer.title"),
+            all_title: i18n.t("task_drawer.all_title"),
+            group_waiting: i18n.t("task_drawer.group_waiting"),
+            group_running: i18n.t("task_drawer.group_running"),
+            group_queued: i18n.t("task_drawer.group_queued"),
+            group_recent: i18n.t("task_drawer.group_recent"),
+            back_to_main: i18n.t("task_drawer.back_to_main"),
+            all_tasks_template: i18n
+                .tf("task_drawer.all_tasks_count", count_var),
+            back_to_recent: i18n.t("task_drawer.back_to_recent"),
+            overflow_active_template: i18n
+                .tf("task_drawer.overflow_active", count_var),
+            load_more_template: i18n.tf("task_drawer.load_more", count_var),
+            close_a11y: i18n.t("task_drawer.close_a11y"),
+            action_confirm: i18n.t("task_drawer.action_confirm"),
+            state_verifying: i18n.t("task_drawer.state_verifying"),
+            empty: i18n.t("task_drawer.empty"),
+            scroll_a11y: i18n.t("a11y.scroll_task_drawer"),
         }
     }
 

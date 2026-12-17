@@ -179,10 +179,10 @@ impl DrawerHubLabels {
     #[must_use]
     pub fn from_i18n(i18n: &I18n) -> Self {
         Self {
-            go_to_library: i18n.t("dock.library"),
-            work_empty_deliverables: i18n.t("deliverables.empty"),
-            continue_editing: i18n.t("chat.bg_work_revise"),
-            related_materials: i18n.t("drawer.section_published"),
+            go_to_library: i18n.t("drawer.go_to_library"),
+            work_empty_deliverables: i18n.t("drawer.work_empty_deliverables"),
+            continue_editing: i18n.t("drawer.continue_editing"),
+            related_materials: i18n.t("drawer.section_related_materials"),
         }
     }
 }

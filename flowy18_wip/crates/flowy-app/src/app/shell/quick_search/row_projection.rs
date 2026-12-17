@@ -68,7 +68,7 @@ const INTERNAL_CONTROL_PREFIXES: [&str; 12] = [
 const fn work_state_label_key(state: ChildWorkState) -> &'static str {
     match state {
         ChildWorkState::Running => "board.state_running",
-        ChildWorkState::Verifying => "board.stage_verified",
+        ChildWorkState::Verifying => "chat.status_verifying",
         ChildWorkState::Stopping => "chat.status_stopping",
         ChildWorkState::AwaitingApproval => "board.state_needs_approval",
         ChildWorkState::NeedsVerification => "chat.status_needs_verification",
@@ -306,7 +306,7 @@ pub(super) fn build_message_rows(
                 turn_detail,
             ]);
             let badge = if hit.in_folded_section {
-                Some(i18n.t("chat.archived_badge"))
+                Some(i18n.t("search.badge_folded"))
             } else if hit.work_id.is_some() {
                 Some(i18n.t(SECTION_WORKS))
             } else {

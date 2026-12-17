@@ -465,16 +465,6 @@ impl StudioPanel {
         !self.work_stage.is_active() && self.cached_can_fold
     }
 
-    pub fn open_work_from_host(
-        &mut self,
-        root_session_id: &str,
-        work_id: &str,
-        title: String,
-        cx: &mut gpui::Context<'_, Self>,
-    ) -> bool {
-        self.open_work_in_main_stage(root_session_id, work_id, title, cx)
-    }
-
     /// Leaves the current task so a new work can start from Home.
     ///
     /// An empty Home composer receives `starter`. A draft the user already
