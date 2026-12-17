@@ -144,7 +144,8 @@ impl AgentHandle {
         if self.inner.session_role(router_id) != SessionRole::Router {
             return Err("notice.agent_failed");
         }
-        if let Some(engine) = lock(&self.inner.engine).clone() {
+        let engine = lock(&self.inner.engine).clone();
+        if let Some(engine) = engine {
             space_state::reconcile_pending_fold(
                 &self.inner.state,
                 &engine,

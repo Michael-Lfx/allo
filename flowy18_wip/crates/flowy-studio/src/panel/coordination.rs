@@ -7,6 +7,7 @@ use flowy_agent::{
 };
 use gpui::{AnyElement, Context, IntoElement, Window, div};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 impl StudioPanel {
@@ -1490,11 +1491,6 @@ impl StudioPanel {
         }
     }
 
-    #[must_use]
-    pub fn is_drawer_open(&self, cx: &gpui::App) -> bool {
-        self.drawer.read(cx).is_open()
-    }
-
     pub fn open_workbench_drawer(&mut self, cx: &mut Context<'_, Self>) {
         self.open_deliverables(Vec::new(), cx);
     }
@@ -1666,9 +1662,9 @@ impl StudioPanel {
         &self,
         show_all: bool,
         page_limit: usize,
-        on_toggle_all: Arc<dyn Fn(&mut Window, &mut gpui::App) + 'static>,
-        on_load_more: Arc<dyn Fn(&mut Window, &mut gpui::App) + 'static>,
-        on_close: Arc<dyn Fn(bool, &mut Window, &mut gpui::App) + 'static>,
+        on_toggle_all: crate::UiWindowCallback,
+        on_load_more: crate::UiWindowCallback,
+        on_close: crate::TaskDrawerCloseCallback,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let viewport_w = if self.shell_content_size_px.0 > 0.0 {
@@ -1705,7 +1701,7 @@ impl StudioPanel {
         };
         let weak = cx.entity().downgrade();
         let on_action: crate::router_works::TaskDrawerActionHandler =
-            Arc::new(move |action, window, cx| {
+            Rc::new(move |action, window, cx| {
                 use crate::router_works::TaskDrawerAction as A;
                 match action {
                     A::OpenWorkInMainStage {
@@ -1754,7 +1750,7 @@ impl StudioPanel {
     /// row inside the right-hand workbench drawer.
     pub fn set_drawer_open_library_handler(
         &self,
-        handler: Option<Arc<dyn Fn(&mut Window, &mut gpui::App) + 'static>>,
+        handler: Option<crate::UiWindowCallback>,
         cx: &mut Context<'_, Self>,
     ) {
         self.drawer.update(cx, |drawer, _| {

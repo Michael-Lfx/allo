@@ -532,12 +532,16 @@ impl Render for FlowyApp {
                 .flex_1()
                 .min_h_0()
                 .w_full()
+                .flex()
+                .flex_col()
                 .child(self.main_canvas(window, cx));
             div()
                 .id("main-background-wrap")
                 .flex_1()
                 .min_h_0()
                 .w_full()
+                .flex()
+                .flex_col()
                 .child(flowy_ui::PrepaintBounds::new(
                     main_bg,
                     move |bounds, cx| {

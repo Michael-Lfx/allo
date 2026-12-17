@@ -119,33 +119,41 @@ fn skills_and_personalization_are_direct_navigation_items(
                 app.t("skills.library_explore"),
             )
         });
+    // Under A2 shell, hidden legacy items (plugins/more/automation) never render
+    // as top-level buttons; Skills is opened via Settings rail shortcuts and
+    // Personalization is opened via the avatar menu.
     draw(cx);
     cx.update(|window, _| {
-        for label in [&plugins, &more, &automation] {
+        for label in [&plugins, &more, &automation, &skills, &personalization] {
             assert!(
                 window.find_all_by_label(label).iter().all(|node| {
                     node.role() != Some(accesskit::Role::Button)
                         || !node.visible()
                 }),
-                "hidden navigation item {label:?} must not render",
-            );
-        }
-        for label in [&skills, &personalization] {
-            assert_eq!(
-                window
-                    .find_all_by_label(label)
-                    .iter()
-                    .filter(|node| {
-                        node.role() == Some(accesskit::Role::Button)
-                            && node.visible()
-                    })
-                    .count(),
-                1,
-                "direct navigation item {label:?} must render once",
+                "secondary/hidden navigation item {label:?} must not render on main top bar",
             );
         }
     });
-    click(cx, &skills);
+    let open_skills_via_settings =
+        |cx: &mut VisualTestContext,
+         app: &Entity<FlowyApp>,
+         skills_label: &str| {
+            cx.update_entity(app, |app, cx| {
+                app.activate_dialog(state::ActiveDialog::Settings, cx);
+            });
+            draw(cx);
+            click(cx, skills_label);
+        };
+    let open_personalization_via_avatar =
+        |cx: &mut VisualTestContext, personal_label: &str| {
+            let avatar = cx
+                .debug_bounds("user-avatar-trigger")
+                .expect("user-avatar-trigger bounds");
+            cx.simulate_click(avatar.center(), gpui::Modifiers::none());
+            draw(cx);
+            click(cx, personal_label);
+        };
+    open_skills_via_settings(cx, &app, &skills);
     cx.read_entity(&app, |app, _| assert_eq!(app.section, Section::Skills));
     click(cx, &mine);
     cx.read_entity(&app, |app, _| {
@@ -153,7 +161,7 @@ fn skills_and_personalization_are_direct_navigation_items(
         assert_eq!(app.active_dialog, state::ActiveDialog::None);
         assert_eq!(app.nav_back.last(), Some(&Section::Skills));
     });
-    click(cx, &personalization);
+    open_personalization_via_avatar(cx, &personalization);
     cx.update_entity(&app, super::FlowyApp::navigate_back);
     cx.read_entity(&app, |app, _| {
         assert_eq!(app.section, Section::MySkills);
@@ -167,7 +175,7 @@ fn skills_and_personalization_are_direct_navigation_items(
     });
     click(cx, &explore);
     cx.read_entity(&app, |app, _| assert_eq!(app.section, Section::Skills));
-    click(cx, &personalization);
+    open_personalization_via_avatar(cx, &personalization);
     cx.read_entity(&app, |app, _| {
         assert_eq!(app.section, Section::More);
         assert_eq!(app.nav_back.last(), Some(&Section::Skills));
@@ -1311,7 +1319,7 @@ fn ux06_ux07_dock_sidebar_attention_subrows_click_locates_card_two_and_dismiss_u
             .and_then(|list| list.first())
             .map(|item| item.event_key.clone())
             .expect("r-err attention item");
-        (flowy_studio::AttentionNavTarget::from_item(c2), key)
+        (flowy_studio::AttentionNavTarget::from_item(&c2), key)
     });
 
     // Under A2, the legacy sidebar is removed; verify waiting count in the A2 top bar,
@@ -1724,23 +1732,14 @@ fn s2_t3_four_entries_same_screen_with_open_sidebar_and_colliding_card_titles(
     });
     draw(cx);
 
-    // Entry 3: Background Queue Popover (sidebar OPEN)
+    // Entry 3: Under A2 (`host_owns_shell_top_bar = true`), the retired bottom
+    // `bg-tasks-pill` is replaced by the top-bar `a2-tasks-trigger` drawer, so
+    // `bg-tasks-trigger` must not duplicate it while Entry 4 (Board) remains live.
     reset_scroll_to_card1(&app, &card1_nav, cx);
-    app.update(cx, |app, cx| {
-        app.studio
-            .update(cx, flowy_studio::StudioPanel::toggle_bg_tasks);
-    });
-    draw(cx);
-    let b3 = cx.update(|w, _| {
-        w.find_all_by_label(&queue_2)
-            .into_iter()
-            .find(gpui_kit::test::ElementSnapshot::visible)
-            .expect("queue-2")
-            .bounds()
-    });
-    cx.simulate_click(b3.center(), gpui::Modifiers::none());
-    draw(cx);
-    assert_card2_hit(&app, cx, "entry3-queue-popover");
+    assert!(
+        cx.debug_bounds("bg-tasks-trigger").is_none(),
+        "A2 shell must not render duplicate bottom bg-tasks-trigger"
+    );
 
     // Entry 4: Progress Board chip (sidebar OPEN)
     reset_scroll_to_card1(&app, &card1_nav, cx);
@@ -1852,6 +1851,11 @@ fn personalization_remains_editable_with_local_notice_and_create_is_hidden(
     draw(cx);
 
     let personal = cx.read_entity(&app, |app, _| app.t("more.personal"));
+    let avatar = cx
+        .debug_bounds("user-avatar-trigger")
+        .expect("user-avatar-trigger bounds");
+    cx.simulate_click(avatar.center(), gpui::Modifiers::none());
+    draw(cx);
     cx.update(|window, _| {
         assert_eq!(
             window
@@ -1863,9 +1867,14 @@ fn personalization_remains_editable_with_local_notice_and_create_is_hidden(
                 })
                 .count(),
             1,
-            "personalization dock button must remain visible"
+            "personalization entry in avatar menu must remain visible"
         );
     });
+    cx.update_entity(&app, |app, cx| {
+        app.user_menu = false;
+        cx.notify();
+    });
+    draw(cx);
 
     let notice_bounds = cx
         .debug_bounds("personalization-local-only-notice")
@@ -1889,12 +1898,16 @@ fn personalization_remains_editable_with_local_notice_and_create_is_hidden(
     assert_eq!(crate::persona::load(&root).nickname, "Ada");
     assert!(
         window_has_no_button(cx, "Create"),
-        "retired Create placeholder dock entry must not render"
+        "retired Create placeholder entry must not render"
     );
     let creation = cx.read_entity(&app, |app, _| app.t("dock.creation"));
+    cx.update_entity(&app, |app, cx| {
+        app.activate_dialog(state::ActiveDialog::Settings, cx);
+    });
+    draw(cx);
     assert!(
         !window_has_no_button(cx, &creation),
-        "shipped Creation Desk dock entry must render while creation_enabled is true"
+        "shipped Creation Desk settings shortcut must render while creation_enabled is true"
     );
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
@@ -1904,7 +1917,7 @@ fn personalization_remains_editable_with_local_notice_and_create_is_hidden(
     draw(cx);
     assert!(
         window_has_no_button(cx, &creation),
-        "Creation Desk dock entry must hide when disabled in preferences"
+        "Creation Desk settings shortcut must hide when disabled in preferences"
     );
 
     drop(app);
@@ -1961,7 +1974,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
     });
     draw(cx);
 
-    // 1. Ingest 1 unread AutomationFinished -> dock renders calm 6px dot.
+    // 1. Ingest 1 unread AutomationFinished -> A2 avatar trigger renders unread dot.
     app.update(cx, |app, cx| {
         let summary = app.t("notifications.automation_interrupted");
         assert!(app.notifications.inbox_mut().ingest(
@@ -1984,11 +1997,14 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
     });
     draw(cx);
     assert!(
-        cx.debug_bounds("dock-unread-dot").is_some(),
-        "single unread automation result must paint 6px unread dot"
+        cx.debug_bounds("a2-avatar-unread-dot").is_some(),
+        "single unread automation result must paint avatar unread dot"
     );
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.notifications.session_unread_summary(&conv_a).total, 1);
+    });
 
-    // 2. Ingest 2nd unread for same session -> dock upgrades to compact pill.
+    // 2. Ingest 2nd unread for same session -> session unread total upgrades to 2 and avatar dot stays lit.
     app.update(cx, |app, cx| {
         let summary = app.t("notifications.automation_succeeded");
         assert!(app.notifications.inbox_mut().ingest(
@@ -2011,9 +2027,12 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
     });
     draw(cx);
     assert!(
-        cx.debug_bounds("dock-unread-pill").is_some(),
-        "multiple unread items must paint compact unread count pill"
+        cx.debug_bounds("a2-avatar-unread-dot").is_some(),
+        "multiple unread items must keep avatar unread dot lit"
     );
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.notifications.session_unread_summary(&conv_a).total, 2);
+    });
 
     // 3. Approved Option A: activating AutomationRun notification opens the
     //    owning conversation directly in Section::Studio and clears unread.
@@ -2037,8 +2056,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
         );
         assert_eq!(app.notifications.session_unread_summary(&conv_a).total, 0);
     });
-    assert!(cx.debug_bounds("dock-unread-dot").is_none());
-    assert!(cx.debug_bounds("dock-unread-pill").is_none());
+    assert!(cx.debug_bounds("a2-avatar-unread-dot").is_none());
 
     // 4. Retry error mapping & Chat notice forwarding + NotVerified opens ⏰ N popover.
     let task_input = |title: &str| AutomationInput {

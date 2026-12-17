@@ -687,7 +687,14 @@ mod tests {
                         "updated_at": 100,
                         "role": "router",
                         "status": {"kind": "idle"},
-                        "messages": []
+                        "messages": [
+                            {
+                                "id": "rm-u1",
+                                "role": "user",
+                                "content": [{"type": "text", "text": "Prepare Work A and Work B"}],
+                                "source": {"kind": "user"}
+                            }
+                        ]
                     },
                     {
                         "id": "w-a",
@@ -698,7 +705,14 @@ mod tests {
                         "root_session_id": "r-main",
                         "access_mode": "read_write",
                         "status": {"kind": "completed"},
-                        "messages": []
+                        "messages": [
+                            {
+                                "id": "wa-u1",
+                                "role": "user",
+                                "content": [{"type": "text", "text": "Draft quote A"}],
+                                "source": {"kind": "user"}
+                            }
+                        ]
                     },
                     {
                         "id": "w-b",
@@ -709,7 +723,14 @@ mod tests {
                         "root_session_id": "r-main",
                         "access_mode": "read_write",
                         "status": {"kind": "running"},
-                        "messages": []
+                        "messages": [
+                            {
+                                "id": "wb-u1",
+                                "role": "user",
+                                "content": [{"type": "text", "text": "Review quote B"}],
+                                "source": {"kind": "user"}
+                            }
+                        ]
                     }
                 ]
             })
@@ -730,6 +751,18 @@ mod tests {
                 window,
                 cx,
             )
+        });
+        vcx.run_until_parked();
+        panel.update(vcx, |panel, _| {
+            let init_deadline =
+                std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while panel.agent.is_initializing() {
+                assert!(
+                    std::time::Instant::now() < init_deadline,
+                    "panel agent initialization did not finish within 20s"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
         });
         vcx.run_until_parked();
 

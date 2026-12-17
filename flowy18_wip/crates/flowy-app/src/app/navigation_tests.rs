@@ -417,7 +417,7 @@ fn p1_3_collapsed_dock_studio_controls_work_with_focus_cleared(
     assert!(vcx.debug_bounds("task-drawer-popover").is_some());
 
     // Clear focus again and click A2 search trigger -> opens QuickSearch.
-    app.update(&mut vcx, |app, cx| app.close_tasks_drawer(cx));
+    app.update(&mut vcx, super::super::FlowyApp::close_tasks_drawer);
     settle_frames(&mut vcx);
     vcx.update(gpui::Window::blur);
     let search_bounds = vcx
@@ -439,13 +439,13 @@ fn p1_3_collapsed_dock_studio_controls_work_with_focus_cleared(
     settle_frames(&mut vcx);
 
     // Back / forward history roundtrip remains intact under A2.
-    app.update(&mut vcx, |app, cx| app.navigate_back(cx));
+    app.update(&mut vcx, super::super::FlowyApp::navigate_back);
     settle_frames(&mut vcx);
     app.read_with(&vcx, |app, _| {
         assert_eq!(app.section, Section::More);
         assert_eq!(app.nav_back, vec![Section::Studio]);
     });
-    app.update(&mut vcx, |app, cx| app.navigate_forward(cx));
+    app.update(&mut vcx, super::super::FlowyApp::navigate_forward);
     settle_frames(&mut vcx);
     app.read_with(&vcx, |app, cx| {
         assert_eq!(app.section, Section::Studio);
@@ -1003,14 +1003,29 @@ fn popover_mutual_exclusion_library_skills_credits_and_section_switch(
         "apply_section must clear stale Library popup"
     );
 
-    // 3. On Skills, open user-menu, then click skills-create -> user-menu closes;
-    //    opening skills-create and hovering avatar/tasks must not arm zombie popovers.
+    // 3. On Skills, open user-menu and dismiss it via outside click; then open
+    //    the left-anchored task drawer and click right-side skills-create ->
+    //    task drawer closes, 2nd click opens skills-create-menu, and hovering
+    //    avatar/tasks must not arm zombie popovers.
     let avatar_trigger = vcx
         .debug_bounds("user-avatar-trigger")
         .expect("user-avatar-trigger on Skills");
     vcx.simulate_click(avatar_trigger.center(), Modifiers::none());
     settle_frames(&mut vcx);
     assert!(vcx.debug_bounds("account-menu-bounds").is_some());
+    vcx.simulate_click(point(px(40.), px(260.)), Modifiers::none());
+    settle_frames(&mut vcx);
+    assert!(
+        vcx.debug_bounds("account-menu-bounds").is_none(),
+        "outside click on Skills must dismiss account-menu"
+    );
+
+    let skills_tasks_trigger = vcx
+        .debug_bounds("a2-tasks-trigger")
+        .expect("a2-tasks-trigger on Skills");
+    vcx.simulate_click(skills_tasks_trigger.center(), Modifiers::none());
+    settle_frames(&mut vcx);
+    assert!(vcx.debug_bounds("task-drawer-popover").is_some());
 
     let create_bounds = vcx.update(|window, _| {
         window
@@ -1023,8 +1038,8 @@ fn popover_mutual_exclusion_library_skills_credits_and_section_switch(
     vcx.simulate_click(create_bounds.center(), Modifiers::none());
     settle_frames(&mut vcx);
     assert!(
-        vcx.debug_bounds("account-menu-bounds").is_none(),
-        "clicking skills-create while account-menu is open must dismiss account-menu"
+        vcx.debug_bounds("task-drawer-popover").is_none(),
+        "clicking skills-create while task-drawer-popover is open must dismiss task drawer"
     );
     vcx.simulate_click(create_bounds.center(), Modifiers::none());
     settle_frames(&mut vcx);

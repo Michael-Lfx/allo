@@ -301,7 +301,7 @@ impl StudioPanel {
         self.host_owns_shell_top_bar
     }
 
-    pub fn set_shell_content_size_px(&mut self, width: f32, height: f32) {
+    pub const fn set_shell_content_size_px(&mut self, width: f32, height: f32) {
         self.shell_content_size_px = (width, height);
     }
 
@@ -1070,18 +1070,6 @@ impl StudioPanel {
             }
             E::OpenSession(sid) => self.open_session(&sid, cx),
             E::OpenAttentionTarget(t) => self.open_attention_target(t, cx),
-            E::OpenWorkInMainStage {
-                root_session_id,
-                work_id,
-                title,
-            } => {
-                let _ = self.open_work_in_main_stage(
-                    &root_session_id,
-                    &work_id,
-                    title,
-                    cx,
-                );
-            }
             E::BeginWorkRevision {
                 root_session_id,
                 work_id,

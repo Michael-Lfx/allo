@@ -26,18 +26,18 @@ const MAX_PREVIEW_CHARS: usize = 48;
 /// keys are merged into `flowy-i18n/locales/*.json`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::feed) struct FoldSectionLabels {
-    pub expand_label: String,
-    pub collapse_label: String,
-    pub pending_label: String,
+    pub expand: String,
+    pub collapse: String,
+    pub pending: String,
 }
 
 impl FoldSectionLabels {
     #[must_use]
     pub fn from_i18n(i18n: &I18n) -> Self {
         Self {
-            expand_label: i18n.t("chat.fold_section_expand"),
-            collapse_label: i18n.t("chat.fold_section_collapse"),
-            pending_label: i18n.t("chat.fold_section_pending"),
+            expand: i18n.t("chat.fold_section_expand"),
+            collapse: i18n.t("chat.fold_section_collapse"),
+            pending: i18n.t("chat.fold_section_pending"),
         }
     }
 }
@@ -347,13 +347,13 @@ pub(in crate::feed) fn render_section_bar(
     row_id: u64,
     bar: &SectionBar,
     labels: &FoldSectionLabels,
-    resolved: &ResolvedTheme,
-    cx: &mut Context<'_, ChatFeed>,
+    resolved: ResolvedTheme,
+    cx: &Context<'_, ChatFeed>,
 ) -> AnyElement {
     let action_label = if bar.expanded {
-        labels.collapse_label.as_str()
+        labels.collapse.as_str()
     } else {
-        labels.expand_label.as_str()
+        labels.expand.as_str()
     };
     let summary = format!("{action_label} ({})", bar.turn_count);
     let accessible = if bar.preview.is_empty() {
@@ -368,7 +368,7 @@ pub(in crate::feed) fn render_section_bar(
         "chat-section-fold-bar-collapsed"
     };
     let bar_button =
-        theme::interactive(("section-fold-bar", row_id), accessible, resolved)
+        theme::interactive(("section-fold-bar", row_id), accessible, &resolved)
             .debug_selector(move || selector_id.to_owned())
             .w_full()
             .px(resolved.space(12.))
@@ -426,7 +426,7 @@ pub(in crate::feed) fn render_section_bar(
 
 pub(in crate::feed) fn render_pending_fold_banner(
     labels: &FoldSectionLabels,
-    resolved: &ResolvedTheme,
+    resolved: ResolvedTheme,
 ) -> AnyElement {
     div()
         .flex_none()
@@ -446,7 +446,7 @@ pub(in crate::feed) fn render_pending_fold_banner(
                 .bg(resolved.soft().opacity(0.55))
                 .text_xs()
                 .text_color(resolved.muted())
-                .child(SharedString::from(labels.pending_label.clone())),
+                .child(SharedString::from(labels.pending.clone())),
         )
         .into_any_element()
 }

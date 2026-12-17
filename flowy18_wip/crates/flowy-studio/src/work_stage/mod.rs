@@ -322,18 +322,6 @@ impl WorkStageState {
     }
 }
 
-/// Builds the main-stage Swarm member bar when viewing a Work or read-only
-/// receipt; returns `None` on Router so the Router header stays spotless.
-#[must_use]
-pub fn build_member_bar_element(
-    agent: &AgentHandle,
-    state: &WorkStageState,
-    i18n: &flowy_i18n::I18n,
-    on_action: WorkStageActionHandler,
-) -> Option<AnyElement> {
-    build_member_bar_element_with_siblings(agent, state, true, i18n, on_action)
-}
-
 /// Builds the main-stage Work header, skipping the `agent.child_works` scan and
 /// sibling pills when `include_siblings` is false (A2 `host_owns_shell_top_bar`
 /// keeps a single floating work entry and stays `O(1)` at 10k works).

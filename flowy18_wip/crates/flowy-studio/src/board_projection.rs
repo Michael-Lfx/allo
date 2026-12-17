@@ -582,4 +582,49 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(store_root);
     }
+
+    #[test]
+    fn chief_preview_skips_archived_sessions() {
+        let read_snap = StudioReadSnapshot {
+            active_session_id: Some("router-1".to_owned()),
+            sessions: vec![
+                StudioSessionSnapshot {
+                    summary: SessionSummary {
+                        id: "archived-0".to_owned(),
+                        title: "Archived".to_owned(),
+                        updated_at: 3_000,
+                        project_id: None,
+                        workspace_root: None,
+                        pinned: false,
+                        archived: true,
+                    },
+                    role: SessionRole::Standard,
+                    status: TurnStatus::Idle,
+                    heartbeat: None,
+                    preview: Some("Should be skipped".to_owned()),
+                    child_works: Vec::new(),
+                    own_pending_cards: Vec::new(),
+                },
+                StudioSessionSnapshot {
+                    summary: SessionSummary {
+                        id: "router-1".to_owned(),
+                        title: "Active Router".to_owned(),
+                        updated_at: 2_000,
+                        project_id: None,
+                        workspace_root: None,
+                        pinned: true,
+                        archived: false,
+                    },
+                    role: SessionRole::Router,
+                    status: TurnStatus::Idle,
+                    heartbeat: None,
+                    preview: Some("Chief summary line".to_owned()),
+                    child_works: Vec::new(),
+                    own_pending_cards: Vec::new(),
+                },
+            ],
+            ..StudioReadSnapshot::default()
+        };
+        assert_eq!(read_snap.chief_preview(), Some("Chief summary line"));
+    }
 }

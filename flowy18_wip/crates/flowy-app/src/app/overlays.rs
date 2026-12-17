@@ -437,17 +437,6 @@ impl FlowyApp {
         self.notifications.clear_for_sign_out();
     }
 
-    pub(in crate::app) fn toggle_session_menu(
-        &mut self,
-        session_id: &str,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let events = self
-            .conversation_actions
-            .update(cx, |ctrl, cx| ctrl.toggle_session_menu(session_id, cx));
-        self.apply_conversation_action_events(&events, cx);
-    }
-
     pub(in crate::app) fn toggle_session_menu_anchored(
         &mut self,
         session_id: &str,

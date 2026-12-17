@@ -854,7 +854,8 @@ impl AgentHandle {
         let mut work_hits: Vec<WorkSearchHit> = Vec::new();
         let mut hidden_ids: HashMap<String, HashSet<String>> = HashMap::new();
 
-        if let Some(engine) = lock(&self.inner.engine).clone() {
+        let engine = lock(&self.inner.engine).clone();
+        if let Some(engine) = engine {
             engine.with_sessions_snapshot(|records, active_ids| {
                 if need_works {
                     let mut by_root: HashMap<&str, Vec<&SessionRecord>> =
@@ -1402,8 +1403,7 @@ fn score_work_summary(
     );
     best_score = best_score.max(state_score);
 
-    let mut ws_haystack = String::new();
-    if let Some(root) = input.workspace_root {
+    let ws_haystack = if let Some(root) = input.workspace_root {
         let clean_root = crate::local_path::strip_verbatim_prefix(root);
         let ws_path_lower = clean_root
             .to_string_lossy()
@@ -1434,8 +1434,10 @@ fn score_work_summary(
                 )
             });
         best_score = best_score.max(ws_path_score).max(ws_leaf_score);
-        ws_haystack = ws_path_lower;
-    }
+        ws_path_lower
+    } else {
+        String::new()
+    };
 
     let mut objects_haystack = String::new();
     for tracked in input.objects {
@@ -1443,8 +1445,7 @@ fn score_work_summary(
         let filename = tracked
             .filename
             .as_deref()
-            .map(title::redact_search_text)
-            .unwrap_or_default();
+            .map_or_default(title::redact_search_text);
         let combined = format!("{label} {filename} {}", tracked.extension);
         let lower = combined.to_lowercase();
         let obj_score = score_text_match(

@@ -169,7 +169,7 @@ impl ChatFeed {
                 self.row_ids[index],
                 bar,
                 &self.fold_labels,
-                &self.theme,
+                self.theme,
                 cx,
             );
             if !bar.expanded {

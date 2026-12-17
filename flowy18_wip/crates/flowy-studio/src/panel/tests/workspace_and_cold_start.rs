@@ -413,7 +413,7 @@ fn pr2b_first_send_workspace_a_then_switch_to_workspace_b_preserves_b_draft_and_
     let dir_b = root.join("proj-b");
     std::fs::create_dir_all(&dir_a).unwrap();
     std::fs::create_dir_all(&dir_b).unwrap();
-    let (bound_a, bound_b) = panel.update(cx, |panel, cx| {
+    let (_bound_a, bound_b) = panel.update(cx, |panel, cx| {
         let a = panel.bind_draft_workspace(&dir_a, cx).unwrap();
         panel.fill_prompt("message strictly for A", cx);
         panel.send_prompt(cx);
@@ -428,18 +428,43 @@ fn pr2b_first_send_workspace_a_then_switch_to_workspace_b_preserves_b_draft_and_
     cx.read_entity(&panel, |panel, cx| {
         // Workspace B stays selected and its draft is completely untouched.
         assert_eq!(panel.draft_workspace.as_deref(), Some(bound_b.as_path()));
+        assert_eq!(
+            panel
+                .agent
+                .active_workspace()
+                .as_ref()
+                .map(|w| w.root.as_path()),
+            Some(bound_b.as_path()),
+            "mid-send switch to Workspace B must not be reverted to Workspace A"
+        );
         assert_eq!(visible_prompt(panel, cx), "unsent draft for B");
-        // Exactly 1 Router session exists, belonging strictly to Workspace A (0 for B).
+        // Under A2 (R01/R02), exactly 1 personal-space primary Router exists
+        // (never permanently locked to Workspace A, 0 parallel Router for B),
+        // and it accepted strictly the message submitted for A.
         let sessions = panel.agent.list_sessions();
         assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].project_id, None);
         assert_eq!(
-            sessions[0].workspace_root.as_deref(),
-            Some(bound_a.as_path())
+            panel.agent.primary_router_id().as_deref(),
+            Some(sessions[0].id.as_str())
         );
+        assert_eq!(sessions[0].project_id, None);
+        assert_eq!(sessions[0].workspace_root, None);
         assert_eq!(
             panel.agent.session_role(&sessions[0].id),
             flowy_agent::SessionRole::Router
+        );
+        panel.agent.select_session(&sessions[0].id).unwrap();
+        let history = panel.agent.chat_history();
+        let saw_a = history.rows.iter().any(|line| {
+            matches!(line, flowy_agent::ChatLine::User { text, .. } if text == "message strictly for A")
+        });
+        let leaked_b = history.rows.iter().any(|line| {
+            matches!(line, flowy_agent::ChatLine::User { text, .. } if text == "unsent draft for B")
+        });
+        assert!(saw_a, "primary Router must contain the submitted turn for A");
+        assert!(
+            !leaked_b,
+            "unsent draft for B must not leak into the submitted turn"
         );
     });
     drop(panel);
@@ -707,6 +732,52 @@ fn open_chief_assistant_reset_preserves_collapsed_dock_visible(
             !panel.shell_nav.dock_visible,
             "reset_session from open_chief_assistant must not overwrite collapsed dock_visible"
         );
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn a2_return_to_router_preserves_wide_drawer_open_and_closed_state(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::test_support::temp_test_path("flowy-a2-return-drawer");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("create test root");
+
+    let (panel, cx) = cx.add_window_view(|window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            crate::test_support::test_studio_config(root.clone()),
+            ui,
+            window,
+            cx,
+        )
+    });
+
+    panel.update(cx, |panel, cx| {
+        panel.set_host_owns_shell_top_bar(true, cx);
+        panel.workspace_width_px = 1280.0;
+        panel.fill_prompt("主对话未发草稿", cx);
+
+        assert!(!panel.is_drawer_open(cx));
+        panel.return_to_router_from_host(cx);
+        assert!(
+            !panel.is_drawer_open(cx),
+            "returning to Router in wide mode must keep a closed drawer closed"
+        );
+        assert_eq!(super::visible_prompt(panel, cx), "主对话未发草稿");
+
+        panel.toggle_deliverables_from_host(cx);
+        assert!(panel.is_drawer_open(cx));
+        panel.open_primary_router(cx);
+        assert!(
+            panel.is_drawer_open(cx),
+            "opening primary Router in wide mode must preserve an already-open drawer"
+        );
+        assert_eq!(super::visible_prompt(panel, cx), "主对话未发草稿");
+        assert_eq!(panel.agent.list_sessions().len(), 0);
     });
 
     drop(panel);

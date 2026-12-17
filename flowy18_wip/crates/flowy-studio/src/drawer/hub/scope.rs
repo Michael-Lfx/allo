@@ -308,8 +308,14 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
         );
-        assert!(empty_deliv.is_empty());
-        assert!(empty_related.is_empty());
+        assert!(
+            empty_deliv.is_empty(),
+            "unexpected deliverables: {empty_deliv:?}"
+        );
+        assert!(
+            empty_related.is_empty(),
+            "unexpected related artifacts: {empty_related:?}"
+        );
     }
 
     #[test]

@@ -567,8 +567,14 @@ fn render_right_controls(
         } else {
             theme.status_attention()
         };
+        let dot_selector = if has_unread {
+            "a2-avatar-unread-dot"
+        } else {
+            "a2-avatar-env-dot"
+        };
         btn.child(
             div()
+                .debug_selector(move || dot_selector.to_owned())
                 .absolute()
                 .top(px(1.))
                 .right(px(1.))
@@ -668,5 +674,70 @@ mod tests {
             format_tasks_a11y_label("Tasks", "running", "waiting", 8, 3),
             "Tasks · 8 running · 3 waiting"
         );
+    }
+
+    #[gpui::test]
+    fn a2_shell_top_bar_paints_primary_controls_and_opens_task_drawer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::px;
+
+        let root =
+            crate::app::test_support::test_root("a2-shell-top-bar-render");
+        let (app, vcx) = cx.add_window_view(|window, cx| {
+            crate::app::FlowyApp::new(
+                crate::session::SessionStore::new(root.clone()),
+                false,
+                window,
+                cx,
+            )
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.screen = crate::app::Screen::Main;
+                app.ota.update(cx, |ota, _| ota.set_checked(true));
+                cx.notify();
+            });
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        vcx.run_until_parked();
+
+        assert!(
+            vcx.debug_bounds("dock-nav-item").is_none(),
+            "A2 shell must not paint legacy dock-nav-item"
+        );
+        for selector in [
+            "a2-shell-top-bar",
+            "a2-tasks-trigger",
+            "a2-search-trigger",
+            "user-avatar-trigger",
+        ] {
+            let bounds = vcx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} must be painted"));
+            assert!(bounds.size.width > px(0.), "{selector} width must be > 0");
+            assert!(
+                bounds.size.height > px(0.),
+                "{selector} height must be > 0"
+            );
+        }
+        let tasks_trigger = vcx
+            .debug_bounds("a2-tasks-trigger")
+            .expect("a2-tasks-trigger bounds");
+        vcx.simulate_click(tasks_trigger.center(), gpui::Modifiers::none());
+        vcx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        vcx.run_until_parked();
+        let drawer = vcx
+            .debug_bounds("task-drawer-popover")
+            .expect("clicking a2-tasks-trigger must paint task-drawer-popover");
+        assert!(drawer.size.width > px(0.) && drawer.size.height > px(0.));
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

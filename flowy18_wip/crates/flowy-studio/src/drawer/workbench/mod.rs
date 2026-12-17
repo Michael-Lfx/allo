@@ -47,11 +47,6 @@ pub enum DrawerEvent {
     OpenBoardForCurrentSession,
     OpenSession(String),
     OpenAttentionTarget(crate::AttentionNavTarget),
-    OpenWorkInMainStage {
-        root_session_id: String,
-        work_id: String,
-        title: String,
-    },
     BeginWorkRevision {
         root_session_id: String,
         work_id: String,
@@ -145,6 +140,13 @@ impl Default for DrawerHostSnapshot {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(in crate::drawer) struct SyncedReadContext {
+    pub(in crate::drawer) active_session_id: Option<String>,
+    pub(in crate::drawer) workspace_root: Option<String>,
+    pub(in crate::drawer) child_works: Arc<[flowy_agent::ChildWorkSummary]>,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct DeliverableCountCache {
     scope_rev: u64,
@@ -204,17 +206,14 @@ pub struct WorkbenchDrawer {
     pub diagnostics_drawer: DiagnosticsDrawerState,
     pub active_scope: DrawerScope,
     pub(super) pending_keep_preview: Option<PreviewKeepTarget>,
-    pub(in crate::drawer) synced_active_session_id: Option<Option<String>>,
-    pub(in crate::drawer) synced_workspace_root: Option<Option<String>>,
-    pub(in crate::drawer) synced_child_works:
-        Option<Arc<[flowy_agent::ChildWorkSummary]>>,
+    pub(in crate::drawer) synced_read_context: Option<SyncedReadContext>,
     pub(super) scope_rev: u64,
     read_context_rev: u64,
     pub(super) deliverables_rev: u64,
     pub(super) cached_deliverable_count: Cell<Option<DeliverableCountCache>>,
     #[cfg(test)]
     pub(super) deliverable_count_recomputes: Cell<usize>,
-    pub on_open_library: Option<Arc<dyn Fn(&mut Window, &mut App) + 'static>>,
+    pub on_open_library: Option<crate::UiWindowCallback>,
     pub hub_labels: DrawerHubLabels,
     /// Monotonic fence bumped on [`Self::reset`] so detached async completions
     /// cannot mutate state after close, session switch, or sign-out.
@@ -313,9 +312,7 @@ impl WorkbenchDrawer {
             diagnostics_drawer: DiagnosticsDrawerState::default(),
             active_scope: DrawerScope::Router,
             pending_keep_preview: None,
-            synced_active_session_id: None,
-            synced_workspace_root: None,
-            synced_child_works: None,
+            synced_read_context: None,
             scope_rev: 0,
             read_context_rev: 0,
             deliverables_rev: 0,
@@ -707,7 +704,7 @@ impl WorkbenchDrawer {
 
     pub fn set_on_open_library(
         &mut self,
-        handler: Option<Arc<dyn Fn(&mut Window, &mut App) + 'static>>,
+        handler: Option<crate::UiWindowCallback>,
     ) {
         self.on_open_library = handler;
     }
@@ -731,13 +728,19 @@ impl WorkbenchDrawer {
         workspace_root: Option<String>,
         child_works: Arc<[flowy_agent::ChildWorkSummary]>,
     ) {
-        if self.synced_active_session_id.as_ref() != Some(&active_session_id) {
+        let prev_session = self
+            .synced_read_context
+            .as_ref()
+            .map(|ctx| &ctx.active_session_id);
+        if prev_session != Some(&active_session_id) {
             self.read_context_rev = self.read_context_rev.wrapping_add(1);
             self.cached_deliverable_count.set(None);
         }
-        self.synced_active_session_id = Some(active_session_id);
-        self.synced_workspace_root = Some(workspace_root);
-        self.synced_child_works = Some(child_works);
+        self.synced_read_context = Some(SyncedReadContext {
+            active_session_id,
+            workspace_root,
+            child_works,
+        });
     }
 
     /// Arms a one-shot preview retention token for an explicit "Continue
@@ -869,7 +872,7 @@ impl WorkbenchDrawer {
 
     fn retain_single_matching_preview_after_scope_switch(
         &mut self,
-        cx: &mut Context<'_, Self>,
+        cx: &Context<'_, Self>,
     ) {
         let kept_key = self
             .preview_state
@@ -980,7 +983,7 @@ impl WorkbenchDrawer {
             let feed = self.feed.read(cx);
             let feed_latest = feed.latest_deliverable_count();
             let feed_session_len = feed.session_artifacts().len();
-            let cacheable = self.synced_active_session_id.is_some();
+            let cacheable = self.synced_read_context.is_some();
             if cacheable
                 && let Some(cached) = self.cached_deliverable_count.get()
                 && cached.scope_rev == self.scope_rev

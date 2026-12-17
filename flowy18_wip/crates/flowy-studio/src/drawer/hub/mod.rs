@@ -15,7 +15,7 @@ pub use scope::{
 };
 
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use flowy_ui as theme;
 use gpui::{AnyElement, Context, FontWeight, Window, div, prelude::*, px};
@@ -461,7 +461,7 @@ impl WorkbenchDrawer {
                     .on_click(cx.listener(
                         |drawer, _, window, cx| {
                             if let Some(cb) =
-                                drawer.on_open_library.as_ref().map(Arc::clone)
+                                drawer.on_open_library.as_ref().map(Rc::clone)
                             {
                                 cb(window, cx);
                             }

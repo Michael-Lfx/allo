@@ -46,9 +46,9 @@ fn notification_popover_stays_fixed_372x440_across_tabs_and_narrow_max_dock(
     let all_header = vcx
         .debug_bounds("notification-popover-header")
         .expect("header bounds on All tab");
-    let shell_bar = vcx
-        .debug_bounds("a2-shell-top-bar")
-        .expect("a2-shell-top-bar must render");
+    let avatar = vcx
+        .debug_bounds("user-avatar-trigger")
+        .expect("user-avatar-trigger must render");
     assert_eq!(all_bounds.size.width, px(NOTIFICATION_POPOVER_WIDTH));
     assert_eq!(all_bounds.size.height, px(NOTIFICATION_POPOVER_HEIGHT));
     assert!(
@@ -56,9 +56,9 @@ fn notification_popover_stays_fixed_372x440_across_tabs_and_narrow_max_dock(
         "372px popover anchored to right avatar must stay inside 900px viewport: {all_bounds:?}"
     );
     assert!(
-        all_bounds.top() >= shell_bar.bottom() - px(1.)
+        all_bounds.top() >= avatar.bottom() - px(1.)
             && all_bounds.bottom() <= px(640.),
-        "440px popover must sit below shell bar and inside 640px viewport: {all_bounds:?}"
+        "440px popover must sit below user-avatar-trigger and inside 640px viewport: {all_bounds:?} vs {avatar:?}"
     );
 
     // Switch to empty SystemNotices tab: outer dimensions & header Y must not shift.

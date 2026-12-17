@@ -1161,7 +1161,7 @@ impl Render for ChatFeed {
         .then(|| {
             section_fold::render_pending_fold_banner(
                 &self.fold_labels,
-                &self.theme,
+                self.theme,
             )
         });
         let Some(summary) = self.verify_summary.clone() else {

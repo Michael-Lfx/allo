@@ -1,10 +1,11 @@
 //! Co-planar 44px shell top bars (dock + non-studio sections) and section navigation history.
 
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
-use flowy_studio::{StudioPanel, StudioSurface};
+use flowy_studio::{
+    StudioPanel, StudioSurface, TaskDrawerCloseCallback, UiWindowCallback,
+};
 use flowy_ui as theme;
 use gpui::{
     AnyElement, Context, Focusable, SharedString, Window, div, prelude::*,
@@ -80,48 +81,9 @@ impl FlowyApp {
         }
     }
 
-    fn shell_nav_labels(&self) -> theme::ShellNavLabels {
-        theme::ShellNavLabels {
-            toggle_dock: self.t("titlebar.toggle_dock").into(),
-            search: self.t("titlebar.search").into(),
-            back: self.t("titlebar.back").into(),
-            forward: self.t("titlebar.forward").into(),
-        }
-    }
-
-    fn shell_nav_handler(
-        cx: &Context<'_, Self>,
-    ) -> impl Fn(theme::ShellNavCommand, &mut Window, &mut gpui::App) + Clone + 'static
-    {
-        let weak = cx.entity().downgrade();
-        move |cmd, _window, cx| {
-            let _ = weak.update(cx, |app, cx| {
-                app.handle_shell_nav(cmd, cx);
-            });
-        }
-    }
-
-    fn render_shell_nav(&self, cx: &Context<'_, Self>) -> gpui::Div {
-        theme::shell_nav_controls(
-            self.shell_nav_state(cx),
-            self.shell_nav_labels(),
-            &self.theme,
-            Self::shell_nav_handler(cx),
-        )
-    }
-
-    fn render_caption_shell_nav(&self, cx: &Context<'_, Self>) -> gpui::Div {
-        theme::shell_nav_caption_controls(
-            self.shell_nav_state(cx),
-            self.shell_nav_labels(),
-            &self.theme,
-            Self::shell_nav_handler(cx),
-        )
-    }
-
     pub(in crate::app) fn window_caption_bar(
         &self,
-        cx: &Context<'_, Self>,
+        _cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let is_login = self.screen == Screen::Login;
         theme::WindowCaptionBar::new(
@@ -137,29 +99,6 @@ impl FlowyApp {
             bootstrap::handle_main_window_close(is_login, window, cx);
         })
         .debug_selector("window-caption-bar")
-    }
-
-    pub(in crate::app) fn dock_top_bar(
-        &self,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        let (leading, trailing) = theme::shell_nav_split_groups(
-            self.shell_nav_state(cx),
-            self.shell_nav_labels(),
-            cfg!(target_os = "macos"),
-            &self.theme,
-            Self::shell_nav_handler(cx),
-        );
-        let bar = theme::TopBar::new("dock-top-bar")
-            .surface(theme::TopBarSurface::Dock)
-            .leading(leading)
-            .trailing(trailing)
-            .debug_selector("dock-top-bar");
-        #[cfg(target_os = "macos")]
-        let bar = bar
-            .leading_inset(gpui::px(theme::MACOS_TRAFFIC_LIGHT_INSET))
-            .draggable(true);
-        bar
     }
 
     pub(in crate::app) fn section_top_bar(
@@ -236,28 +175,26 @@ impl FlowyApp {
         let show_all = self.tasks_drawer_show_all;
         let page_limit = self.tasks_drawer_page_limit;
         let weak_toggle = cx.entity().downgrade();
-        let on_toggle_all: Arc<dyn Fn(&mut Window, &mut gpui::App) + 'static> =
-            Arc::new(move |_window, cx| {
-                let _ = weak_toggle.update(cx, |app, cx| {
-                    app.tasks_drawer_show_all = !app.tasks_drawer_show_all;
-                    if !app.tasks_drawer_show_all {
-                        app.tasks_drawer_page_limit = 50;
-                    }
-                    cx.notify();
-                });
+        let on_toggle_all: UiWindowCallback = Rc::new(move |_window, cx| {
+            let _ = weak_toggle.update(cx, |app, cx| {
+                app.tasks_drawer_show_all = !app.tasks_drawer_show_all;
+                if !app.tasks_drawer_show_all {
+                    app.tasks_drawer_page_limit = 50;
+                }
+                cx.notify();
             });
+        });
         let weak_more = cx.entity().downgrade();
-        let on_load_more: Arc<dyn Fn(&mut Window, &mut gpui::App) + 'static> =
-            Arc::new(move |_window, cx| {
-                let _ = weak_more.update(cx, |app, cx| {
-                    app.tasks_drawer_page_limit =
-                        app.tasks_drawer_page_limit.saturating_add(50);
-                    cx.notify();
-                });
+        let on_load_more: UiWindowCallback = Rc::new(move |_window, cx| {
+            let _ = weak_more.update(cx, |app, cx| {
+                app.tasks_drawer_page_limit =
+                    app.tasks_drawer_page_limit.saturating_add(50);
+                cx.notify();
             });
+        });
         let weak_close = cx.entity().downgrade();
-        let on_close: Arc<dyn Fn(bool, &mut Window, &mut gpui::App) + 'static> =
-            Arc::new(move |focus_studio, _window, cx| {
+        let on_close: TaskDrawerCloseCallback =
+            Rc::new(move |focus_studio, _window, cx| {
                 let _ = weak_close.update(cx, |app, cx| {
                     app.close_tasks_drawer(cx);
                     if focus_studio {
@@ -816,63 +753,6 @@ impl FlowyApp {
         }
     }
 
-    pub(in crate::app) fn toggle_tasks_section(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.close_dock_popovers();
-        self.tasks_open = !self.tasks_open;
-        cx.notify();
-    }
-
-    pub(super) fn dock_display_width(&self) -> f32 {
-        self.dock_resize
-            .map_or(self.prefs.dock_width, |drag| drag.current_width)
-    }
-
-    pub(super) fn begin_dock_resize(
-        &mut self,
-        position: gpui::Point<gpui::Pixels>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.dock_resize = Some(flowy_ui::PanelResizeDrag::new(
-            position,
-            self.prefs.dock_width,
-            flowy_ui::PanelResizeEdge::Trailing,
-            flowy_ui::DOCK_MIN_WIDTH,
-            flowy_ui::DOCK_MAX_WIDTH,
-            flowy_ui::DOCK_WIDTH,
-        ));
-        cx.notify();
-    }
-
-    pub(super) fn update_dock_resize(
-        &mut self,
-        event: &gpui::MouseMoveEvent,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if let Some(drag) = self.dock_resize.as_mut() {
-            drag.width_at(event.position);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn finish_dock_resize(&mut self, cx: &mut Context<'_, Self>) {
-        if let Some(drag) = self.dock_resize.take() {
-            self.prefs.dock_width =
-                crate::prefs::clamp_dock_width(drag.current_width);
-            self.prefs.save(self.store.root());
-            cx.notify();
-        }
-    }
-
-    pub(super) fn reset_dock_width(&mut self, cx: &mut Context<'_, Self>) {
-        self.dock_resize = None;
-        self.prefs.dock_width = flowy_ui::DOCK_WIDTH;
-        self.prefs.save(self.store.root());
-        cx.notify();
-    }
-
     pub(in crate::app) fn toggle_user_menu(
         &mut self,
         cx: &mut Context<'_, Self>,
@@ -899,137 +779,6 @@ impl FlowyApp {
         }
         self.user_menu = false;
         cx.notify();
-    }
-
-    pub(in crate::app) fn render_dock(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement + use<> {
-        let user_name = self.auth.read(cx).session().map_or_else(
-            || self.t("dock.user_fallback"),
-            |session| session.display_name.clone(),
-        );
-        let top_bar = (!self.custom_caption_bar)
-            .then(|| self.dock_top_bar(cx).into_any_element());
-        let (
-            studio_surface,
-            active_work,
-            board_blockers,
-            board_active,
-            chief_preview,
-            snapshot,
-        ) = {
-            let studio = self.studio.read(cx);
-            let read_snap = studio.read_snapshot();
-            let chief_preview = read_snap.chief_preview().map(|text| {
-                flowy_studio::sanitize_user_facing_summary(text, &|k| self.t(k))
-            });
-            let snapshot =
-                shell::dock::DockSessionSnapshot::from_studio_read_snapshot(
-                    read_snap,
-                );
-            (
-                studio.surface,
-                studio.total_active_work_count(),
-                studio.board_blocker_count(),
-                studio.board_active_count(),
-                chief_preview,
-                snapshot,
-            )
-        };
-        let conv = self.conversation_actions.read(cx);
-        let open_session_menu_id =
-            conv.session_menu().map(|menu| menu.session_id.clone());
-        let conversation_delete_busy = conv.is_delete_busy();
-        let weak = cx.entity().downgrade();
-        let on_action: shell::dock::DockActionHandler =
-            Rc::new(move |action, _window, cx| {
-                let _ = weak.update(cx, |app, cx| {
-                    app.handle_dock_action(action, cx);
-                });
-            });
-        shell::dock::render_dock(
-            shell::dock::DockProps {
-                dock_width: self.dock_display_width(),
-                top_bar,
-                user_name,
-                section: self.section,
-                studio_surface,
-                active_work,
-                board_blockers,
-                board_active,
-                chief_preview,
-                snapshot,
-                tasks_open: self.tasks_open,
-                open_session_menu_id: open_session_menu_id.as_deref(),
-                conversation_delete_busy,
-                user_menu_open: self.user_menu,
-                notifications: &self.notifications,
-                theme: self.theme,
-                ui: &self.ui,
-                i18n: &self.i18n,
-                on_action,
-                creation_enabled: self.studio.read(cx).agent.creation_enabled(),
-            },
-            window,
-            cx,
-        )
-    }
-
-    fn handle_dock_action(
-        &mut self,
-        action: shell::dock::DockAction,
-        cx: &mut Context<'_, Self>,
-    ) {
-        use shell::dock::DockAction as A;
-        match action {
-            A::OpenChiefAssistant => {
-                self.close_dock_popovers();
-                self.updates.return_snapshot = None;
-                self.push_section(Section::Studio, cx);
-                self.studio.update(
-                    cx,
-                    flowy_studio::StudioPanel::open_chief_assistant,
-                );
-                cx.notify();
-            }
-            A::SelectNavigation { id, section } => {
-                self.select_navigation(id, section, cx);
-            }
-            A::ToggleTasksSection => self.toggle_tasks_section(cx),
-            A::OpenSession(session_id) => {
-                self.close_dock_popovers();
-                self.updates.return_snapshot = None;
-                self.push_section(Section::Studio, cx);
-                self.studio.update(cx, |panel, cx| {
-                    panel.open_session(&session_id, cx);
-                });
-                cx.notify();
-            }
-            A::OpenSessionMenuAt {
-                session_id,
-                position,
-            } => self.open_session_menu_at(&session_id, position, cx),
-            A::ToggleSessionMenu(session_id) => {
-                self.toggle_session_menu(&session_id, cx);
-            }
-            A::OpenAttentionTarget(target) => {
-                self.close_dock_popovers();
-                self.updates.return_snapshot = None;
-                self.push_section(Section::Studio, cx);
-                self.studio.update(cx, |panel, cx| {
-                    panel.open_attention_target(target, cx);
-                });
-                cx.notify();
-            }
-            A::ToggleUserMenu => self.toggle_user_menu(cx),
-            A::ToggleNotificationPopover => {
-                self.toggle_notification_popover(cx);
-            }
-            A::BeginResize(position) => self.begin_dock_resize(position, cx),
-            A::ResetWidth => self.reset_dock_width(cx),
-        }
     }
 
     pub(in crate::app) fn render_account_menu(

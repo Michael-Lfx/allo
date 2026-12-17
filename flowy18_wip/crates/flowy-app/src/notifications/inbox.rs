@@ -174,6 +174,7 @@ pub struct NotificationState {
 }
 
 /// Single-pass unread notification counters for one root conversation row.
+#[cfg(test)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "explicitly crate-private return type matching pub(crate) session_unread_summary"
@@ -517,6 +518,7 @@ impl NotificationInbox {
             .count()
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn session_unread_summary(
         &self,

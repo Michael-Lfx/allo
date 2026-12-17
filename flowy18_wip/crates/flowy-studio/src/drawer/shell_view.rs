@@ -187,8 +187,8 @@ impl WorkbenchDrawer {
     /// before the first host context sync.
     #[must_use]
     pub fn cached_active_session_id(&self) -> Option<String> {
-        match &self.synced_active_session_id {
-            Some(cached) => cached.clone(),
+        match &self.synced_read_context {
+            Some(ctx) => ctx.active_session_id.clone(),
             None => self.agent.active_session_id(),
         }
     }
@@ -200,8 +200,8 @@ impl WorkbenchDrawer {
         &self,
         active_session: Option<&str>,
     ) -> Option<String> {
-        if let Some(cached) = &self.synced_workspace_root {
-            return cached.clone();
+        if let Some(ctx) = &self.synced_read_context {
+            return ctx.workspace_root.clone();
         }
         active_session
             .and_then(|sid| self.agent.session_bound_workspace(sid))
@@ -215,8 +215,8 @@ impl WorkbenchDrawer {
     pub fn active_session_child_works_shared(
         &self,
     ) -> Arc<[flowy_agent::ChildWorkSummary]> {
-        if let Some(cached) = &self.synced_child_works {
-            return Arc::clone(cached);
+        if let Some(ctx) = &self.synced_read_context {
+            return Arc::clone(&ctx.child_works);
         }
         let Some(sid) = self.agent.active_session_id() else {
             return Arc::from([]);
@@ -226,13 +226,6 @@ impl WorkbenchDrawer {
         } else {
             Arc::from([])
         }
-    }
-
-    /// Delegated child works belonging to the active Router conversation, if any.
-    pub fn active_session_child_works(
-        &self,
-    ) -> Vec<flowy_agent::ChildWorkSummary> {
-        self.active_session_child_works_shared().to_vec()
     }
 
     pub fn active_drawer_width(&self) -> f32 {

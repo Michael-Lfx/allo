@@ -1,6 +1,6 @@
 //! `FlowyApp` constructor, entity wiring, and initial startup subscriptions.
 
-use std::sync::Arc;
+use std::rc::Rc;
 use std::time::Duration;
 
 use flowy_library::{LibraryEvent, LibraryPanel};
@@ -501,7 +501,6 @@ impl FlowyApp {
             skills: skills_entity,
             ota,
             settings: settings_entity,
-            tasks_open: true,
             tasks_drawer_open: false,
             tasks_drawer_show_all: false,
             tasks_drawer_page_limit: 50,
@@ -512,7 +511,6 @@ impl FlowyApp {
             notifications: notifications::NotificationCenter::default(),
             updates: super::updates::UpdatesState::default(),
             prefs,
-            dock_resize: None,
             i18n,
             cloud_sync,
             local_engine,
@@ -538,7 +536,7 @@ impl FlowyApp {
         let weak_for_library = cx.entity().downgrade();
         app.studio.update(cx, |panel, cx| {
             panel.set_drawer_open_library_handler(
-                Some(Arc::new(move |_window, cx| {
+                Some(Rc::new(move |_window, cx| {
                     let _ = weak_for_library.update(cx, |app, cx| {
                         app.push_section(Section::Library, cx);
                     });

@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use flowy_agent::ChildWorkState;
 use flowy_i18n::I18n;
@@ -153,7 +153,7 @@ fn render_header(
     } else {
         labels.title.clone()
     };
-    let on_close = Arc::clone(on_action);
+    let on_close = Rc::clone(on_action);
     div()
         .w_full()
         .px(theme.space(12.))
@@ -196,7 +196,7 @@ fn render_back_to_main(
     on_action: &TaskDrawerActionHandler,
 ) -> AnyElement {
     let label = labels.back_to_main.clone();
-    let on_back = Arc::clone(on_action);
+    let on_back = Rc::clone(on_action);
     div()
         .w_full()
         .p(theme.space(4.))
@@ -310,7 +310,7 @@ fn render_list_body(
 
     if show_all && window_slice.has_more {
         let more_label = labels.format_load_more(window_slice.remaining);
-        let on_more = Arc::clone(on_action);
+        let on_more = Rc::clone(on_action);
         col = col.child(
             div().w_full().pt(theme.space(4.)).child(
                 theme::Button::new("task-drawer-load-more", more_label)
@@ -366,7 +366,7 @@ fn render_row(
     let root_session_id = row.root_session_id.clone();
     let work_id = row.work_id.clone();
     let title_for_action = row.title.clone();
-    let on_open = Arc::clone(on_action);
+    let on_open = Rc::clone(on_action);
 
     theme::interactive(row_id, a11y_label, &theme)
         .w_full()
@@ -586,7 +586,7 @@ fn render_footer(
     };
     let overflow_text = (!show_all && overflow_active > 0)
         .then(|| labels.format_overflow_active(overflow_active));
-    let on_toggle = Arc::clone(on_action);
+    let on_toggle = Rc::clone(on_action);
 
     div()
         .w_full()

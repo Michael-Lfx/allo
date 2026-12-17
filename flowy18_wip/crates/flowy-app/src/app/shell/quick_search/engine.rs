@@ -986,7 +986,7 @@ mod tests {
             rows.iter().map(|r| r.a11y_label.as_str()).collect();
         assert_eq!(unique_titles.len(), 3);
         assert_eq!(unique_a11y.len(), 3);
-        assert_eq!(rows[0].badge.as_deref(), Some("已归档"));
+        assert_eq!(rows[0].badge.as_deref(), Some("已收起"));
         assert_eq!(rows[1].badge, None);
         assert_eq!(rows[2].badge.as_deref(), Some("任务"));
         assert!(matches!(
@@ -1069,7 +1069,11 @@ mod tests {
             let labels = localized_work_state_labels(&i18n);
             assert_eq!(labels.len(), ALL_WORK_STATES.len());
             for (_, label) in &labels {
-                assert!(!label.trim().is_empty());
+                assert_ne!(
+                    label.trim(),
+                    "",
+                    "empty localized state label for {locale:?}"
+                );
                 assert!(
                     !label.contains('.'),
                     "raw i18n key leaked for {locale:?}: {label}"
@@ -1203,7 +1207,10 @@ mod tests {
             &[],
             &i18n,
         );
-        assert!(secret_rows.is_empty());
+        assert!(
+            secret_rows.is_empty(),
+            "secret literal must not match: {secret_rows:?}"
+        );
     }
 
     #[test]

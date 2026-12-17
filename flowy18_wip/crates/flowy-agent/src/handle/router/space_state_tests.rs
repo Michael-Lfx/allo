@@ -41,13 +41,16 @@ fn push_user_line(
     msg_id: Option<&str>,
     text: &str,
 ) {
-    let mut live = lock(&handle.inner.state.live);
-    let session = live.get_mut(session_id).unwrap();
-    session.projection.lines.push(ChatLine::User {
-        text: text.to_owned(),
-        message_id: msg_id.map(str::to_owned),
-        submission: None,
-    });
+    lock(&handle.inner.state.live)
+        .get_mut(session_id)
+        .unwrap()
+        .projection
+        .lines
+        .push(ChatLine::User {
+            text: text.to_owned(),
+            message_id: msg_id.map(str::to_owned),
+            submission: None,
+        });
 }
 
 fn push_assistant_line(
@@ -56,12 +59,15 @@ fn push_assistant_line(
     msg_id: Option<&str>,
     text: &str,
 ) {
-    let mut live = lock(&handle.inner.state.live);
-    let session = live.get_mut(session_id).unwrap();
-    session.projection.lines.push(ChatLine::Assistant {
-        text: text.to_owned(),
-        message_id: msg_id.map(str::to_owned),
-    });
+    lock(&handle.inner.state.live)
+        .get_mut(session_id)
+        .unwrap()
+        .projection
+        .lines
+        .push(ChatLine::Assistant {
+            text: text.to_owned(),
+            message_id: msg_id.map(str::to_owned),
+        });
 }
 
 struct TestWorkerSpec {
@@ -637,7 +643,11 @@ fn d08_search_precise_separates_works_messages_folds_and_redacts_secrets() {
     // Empty query returns works sorted by updated_at desc and 0 messages.
     let empty = handle.search_precise("   ", 10, 10, &labels);
     assert_eq!(empty.works.len(), 2);
-    assert!(empty.messages.is_empty());
+    assert!(
+        empty.messages.is_empty(),
+        "empty query must return 0 messages, got {:?}",
+        empty.messages
+    );
 
     // Messages separate m1, a1 (folded under m1) and m2 (unfolded), hide internal/system.
     let by_msg = handle.search_precise("alpha", 10, 10, &[]);
@@ -678,8 +688,16 @@ fn d08_search_precise_separates_works_messages_folds_and_redacts_secrets() {
     // Secret literal itself never matches.
     let by_secret =
         handle.search_precise("sk-supersecretvalue99999", 10, 10, &[]);
-    assert!(by_secret.messages.is_empty());
-    assert!(by_secret.works.is_empty());
+    assert!(
+        by_secret.messages.is_empty(),
+        "secret literal must not match messages: {:?}",
+        by_secret.messages
+    );
+    assert!(
+        by_secret.works.is_empty(),
+        "secret literal must not match works: {:?}",
+        by_secret.works
+    );
 
     // Legacy search_sessions remains intact and still folds to root_id.
     let legacy = handle.search_sessions("alpha", 10);
@@ -948,7 +966,11 @@ fn r04_r08_home_scope_override_and_bounded_empty_search() {
     let top_ids: Vec<&str> =
         top.works.iter().map(|w| w.work_id.as_str()).collect();
     assert_eq!(top_ids, vec!["w-21", "w-20"]);
-    assert!(top.messages.is_empty());
+    assert!(
+        top.messages.is_empty(),
+        "empty query must not return messages: {:?}",
+        top.messages
+    );
 
     // Explicit `Home` turn scope overrides a `Project`-bound parent Router.
     {
@@ -962,20 +984,21 @@ fn r04_r08_home_scope_override_and_bounded_empty_search() {
         });
         engine.insert_session(rec).unwrap();
     }
-    {
-        let mut live = lock(&handle.inner.state.live);
-        let session = live.get_mut(&root_id).unwrap();
-        session.origin = SessionOrigin::Project {
-            project_id: Some("pa".to_owned()),
-        };
-        session.workspace = Some(AgentWorkspace {
-            project_id: "pa".to_owned(),
-            root: proj_a.clone(),
-        });
-        session.session_workspace = Some(SessionWorkspace {
-            root: proj_a.clone(),
-        });
-    }
+    lock(&handle.inner.state.live)
+        .get_mut(&root_id)
+        .map(|session| {
+            session.origin = SessionOrigin::Project {
+                project_id: Some("pa".to_owned()),
+            };
+            session.workspace = Some(AgentWorkspace {
+                project_id: "pa".to_owned(),
+                root: proj_a.clone(),
+            });
+            session.session_workspace = Some(SessionWorkspace {
+                root: proj_a.clone(),
+            });
+        })
+        .unwrap();
     space_state::record_turn_workspace_scope(
         &dir,
         &root_id,

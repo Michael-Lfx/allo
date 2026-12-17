@@ -710,6 +710,76 @@ fn h05_repeated_new_task_preserves_draft_and_anchor_without_empty_sessions(
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[gpui::test]
+fn h05_repeated_fold_current_section_preserves_draft_and_anchor_without_empty_sessions(
+    cx: &TestAppContext,
+) {
+    let root = crate::test_support::temp_test_path("h05-fold-section");
+    seed_sessions(&root, &[("s-a", 60, false)], Some("s-a"));
+    let (panel, mut vcx) =
+        open_test_panel(cx, root.clone(), LlmConfig::default());
+
+    panel.update(&mut vcx, |p, cx| {
+        p.set_host_owns_shell_top_bar(true, cx);
+        p.open_session("s-a", cx);
+    });
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    panel.update(&mut vcx, |p, cx| {
+        p.feed.update(cx, |f, cx| {
+            let u50 = f
+                .test_lines()
+                .iter()
+                .position(|l| {
+                    matches!(
+                        l,
+                        ChatLine::User {
+                            message_id: Some(id),
+                            ..
+                        } if id == "s-a-u-000050"
+                    )
+                })
+                .unwrap();
+            f.set_historical_scroll_anchor(u50, 8.0, cx);
+        });
+        p.fill_prompt("收起这段草稿不能丢", cx);
+        let first = p
+            .fold_current_section(cx)
+            .expect("first fold_current_section succeeds");
+        assert!(
+            matches!(first, flowy_agent::FoldSectionOutcome::Folded { .. }),
+            "first fold on 60-turn history must fold cleanly, got {first:?}"
+        );
+        let second = p
+            .fold_current_section(cx)
+            .expect("second fold_current_section stays idempotent");
+        assert_eq!(second, flowy_agent::FoldSectionOutcome::EmptySection);
+        assert_eq!(super::visible_prompt(p, cx), "收起这段草稿不能丢");
+        assert_eq!(p.agent.list_sessions().len(), 1);
+        assert_eq!(p.agent.fold_state("s-a").boundaries.len(), 1);
+    });
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    panel.read_with(&vcx, |p, cx| {
+        assert_eq!(super::visible_prompt(p, cx), "收起这段草稿不能丢");
+        assert_eq!(p.agent.list_sessions().len(), 1);
+        let history = p.agent.chat_history();
+        assert!(
+            history.rows.iter().any(|l| {
+                matches!(
+                    l,
+                    ChatLine::User {
+                        message_id: Some(id),
+                        ..
+                    } if id == "s-a-u-000050"
+                )
+            }),
+            "folding must never drop original historical turns"
+        );
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 fn normalize_outbound_json(raw: &[u8]) -> Value {
     fn strip(v: &mut Value) {
         match v {

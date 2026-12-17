@@ -114,13 +114,12 @@ fn spawn_sse_listener(replies: Vec<&'static str>) -> LoopbackListener {
                     body
                 );
                 let _ = stream.write_all(raw.as_bytes());
-                let _ = stream.flush();
             } else {
                 let _ = stream.write_all(
                     b"HTTP/1.1 500 Unexpected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 );
-                let _ = stream.flush();
             }
+            let _ = stream.flush();
         }
     });
     LoopbackListener {

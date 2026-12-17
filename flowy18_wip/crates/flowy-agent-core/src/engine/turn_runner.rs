@@ -1559,32 +1559,24 @@ mod fold_slice_tests {
 
         // Folding through the latest turn u2 returns empty history.
         let empty = slice_history_after_fold_boundary(&messages, Some("u2"));
-        assert!(empty.is_empty());
+        assert!(empty.is_empty(), "expected empty slice, got {empty:?}");
 
         // Unknown, blank, synthetic, or cropped boundaries fail closed (empty).
-        assert!(
-            slice_history_after_fold_boundary(&messages, Some("missing"))
-                .is_empty()
-        );
-        assert!(
-            slice_history_after_fold_boundary(&messages, Some("")).is_empty()
-        );
-        assert!(
-            slice_history_after_fold_boundary(&messages, Some("   "))
-                .is_empty()
-        );
-        assert!(
-            slice_history_after_fold_boundary(&messages, Some("turn:0"))
-                .is_empty()
-        );
+        for boundary in ["missing", "", "   ", "turn:0", "t1"] {
+            let res =
+                slice_history_after_fold_boundary(&messages, Some(boundary));
+            assert!(
+                res.is_empty(),
+                "boundary {boundary:?} must fail closed, got {res:?}"
+            );
+        }
         // History cropped so u1 is gone leaving only [u2, a3]: still fails closed.
         let cropped = messages[4..].to_vec();
+        let cropped_res =
+            slice_history_after_fold_boundary(&cropped, Some("u1"));
         assert!(
-            slice_history_after_fold_boundary(&cropped, Some("u1")).is_empty()
-        );
-        // Boundary pointing at a ToolResult message (Role::User) is rejected.
-        assert!(
-            slice_history_after_fold_boundary(&messages, Some("t1")).is_empty()
+            cropped_res.is_empty(),
+            "cropped history missing boundary must fail closed, got {cropped_res:?}"
         );
 
         // Post-fold SystemEvent / CardResume (Role::User, non-ToolResult)

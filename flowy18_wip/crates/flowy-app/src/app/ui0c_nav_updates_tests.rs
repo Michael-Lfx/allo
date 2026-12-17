@@ -108,22 +108,41 @@ fn ui0c_four_primary_entries_present_and_memory_reuses_personalization_host(
     });
     settle_frames(&mut vcx);
 
-    let (chat, updates, library, memory, board, skills, personal) = labels;
+    let (chat, updates, library, memory, board, _skills, personal) = labels;
+    // A2 shell centers the 3 primary navigation tabs on a2-shell-top-bar.
     for (name, label) in [
         ("dock.chat", &chat),
-        ("dock.updates", &updates),
-        ("dock.library", &library),
         ("dock.memory", &memory),
+        ("dock.library", &library),
+    ] {
+        assert_eq!(
+            count_visible_buttons(&mut vcx, label),
+            1,
+            "expected exactly one visible top-bar button for {name} ({label:?})"
+        );
+    }
+    // Secondary destinations live inside the avatar menu instead of a permanent dock.
+    let avatar_bounds = vcx
+        .debug_bounds("user-avatar-trigger")
+        .expect("user-avatar-trigger bounds");
+    vcx.simulate_click(avatar_bounds.center(), Modifiers::none());
+    settle_frames(&mut vcx);
+    for (name, label) in [
+        ("dock.updates", &updates),
         ("dock.board", &board),
-        ("more.skills", &skills),
         ("more.personal", &personal),
     ] {
         assert_eq!(
             count_visible_buttons(&mut vcx, label),
             1,
-            "expected exactly one visible dock button for {name} ({label:?})"
+            "expected exactly one visible avatar-menu entry for {name} ({label:?})"
         );
     }
+    app.update(&mut vcx, |app, cx| {
+        app.user_menu = false;
+        cx.notify();
+    });
+    settle_frames(&mut vcx);
 
     // Confirm workspace is genuinely bound before navigating to Memory.
     let bound_before = app.read_with(&vcx, |app, cx| {
@@ -566,8 +585,12 @@ fn ui0c_escape_key_dismisses_drawer_then_work_stage_in_studio(
         assert!(!s.is_work_stage_active());
     });
 
-    // R2: CreationEvent::Start from an active WorkSession exits the work stage
-    // cleanly and lands on StudioSurface::Home.
+    // R2: Under A2 single-router shell, CreationEvent::Start from an active
+    // WorkSession exits the work stage cleanly back to the persistent primary
+    // Router (stashing the Work draft rather than creating a parallel Home
+    // session) and pre-fills the creation starter when the Router prompt is empty.
+    let expected_starter =
+        app.read_with(&vcx, |app, _| app.t("creation.starter"));
     app.update(&mut vcx, |app, cx| {
         app.studio.update(cx, |panel, cx| {
             panel.open_session("r-esc", cx);
@@ -587,9 +610,14 @@ fn ui0c_escape_key_dismisses_drawer_then_work_stage_in_studio(
     settle_frames(&mut vcx);
     app.read_with(&vcx, |app, cx| {
         let s = app.studio.read(cx);
-        assert_eq!(s.surface, flowy_studio::StudioSurface::Home);
+        assert_eq!(s.surface, flowy_studio::StudioSurface::Chat);
         assert!(!s.is_work_stage_active());
-        assert_eq!(s.prompt.read(cx).value().as_str(), "");
+        assert_eq!(s.agent.active_session_id().as_deref(), Some("r-esc"));
+        assert_eq!(
+            s.prompt.read(cx).value().as_str(),
+            expected_starter.as_str(),
+            "Work draft must stay stashed on w-esc-1 and Router prompt receives creation starter"
+        );
     });
 
     drop(app);
@@ -707,11 +735,16 @@ fn ui0_ab_creation_updates_memory_return_and_personalization_roundtrip(
         );
     });
 
-    // 3. Clicking Dock Memory then Personalization exits Memory Management view cleanly.
+    // 3. Clicking Top-bar Memory then Avatar-menu Personalization exits Memory Management view cleanly.
     click_visible_button(&mut vcx, &memory_label);
     assert!(app.read_with(&vcx, |app, cx| {
         app.personalization.read(cx).is_memory_management_open()
     }));
+    let avatar_bounds = vcx
+        .debug_bounds("user-avatar-trigger")
+        .expect("user-avatar-trigger bounds");
+    vcx.simulate_click(avatar_bounds.center(), Modifiers::none());
+    settle_frames(&mut vcx);
     click_visible_button(&mut vcx, &personal_label);
     app.read_with(&vcx, |app, cx| {
         assert_eq!(app.section, Section::More);
@@ -719,9 +752,14 @@ fn ui0_ab_creation_updates_memory_return_and_personalization_roundtrip(
         assert!(!app.personalization.read(cx).is_memory_management_open());
     });
 
-    // 4. Switching to Creation section and back preserves r-app-1 and matter binding.
+    // 4. Switching to Creation section (via Settings rail shortcut) and back via
+    // top-bar Chat preserves r-app-1 and matter binding.
     let creation_label = app.read_with(&vcx, |app, _| app.t("dock.creation"));
     let chat_label = app.read_with(&vcx, |app, _| app.t("dock.chat"));
+    app.update(&mut vcx, |app, cx| {
+        app.activate_dialog(state::ActiveDialog::Settings, cx);
+    });
+    settle_frames(&mut vcx);
     click_visible_button(&mut vcx, &creation_label);
     assert_eq!(app.read_with(&vcx, |app, _| app.section), Section::Creation);
     click_visible_button(&mut vcx, &chat_label);

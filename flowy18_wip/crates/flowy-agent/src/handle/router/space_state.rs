@@ -399,7 +399,31 @@ fn acquire_lock_file(root: &Path) -> io::Result<LockFileGuard> {
                         }
                         Err(rem) => return Err(rem),
                     };
-                    remove_lock_if_token_matches(&lock_path, &stale_bytes)?;
+                    // Re-verify metadata AFTER reading `stale_bytes` so a fresh
+                    // lock created by a racing peer between the initial stat
+                    // and `read` cannot have its own token read and unlinked.
+                    let Some(after_meta) =
+                        flowy_core::fs::probe_symlink_metadata(&lock_path)?
+                    else {
+                        continue;
+                    };
+                    if is_unsafe_metadata(&after_meta) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "refusing to use unsafe router_space.lock",
+                        ));
+                    }
+                    let still_stale = after_meta
+                        .modified()
+                        .ok()
+                        .and_then(|mtime| {
+                            SystemTime::now().duration_since(mtime).ok()
+                        })
+                        .is_some_and(|age| age >= STALE_LOCK_MAX_AGE)
+                        && after_meta.modified().ok() == meta.modified().ok();
+                    if still_stale {
+                        remove_lock_if_token_matches(&lock_path, &stale_bytes)?;
+                    }
                     continue;
                 }
                 std::thread::sleep(LOCK_RETRY_DELAY);
@@ -525,9 +549,8 @@ fn insert_turn_workspace_scope_raw(
     let overflow = if guard.len() > MAX_TURN_WORKSPACE_SCOPES {
         guard
             .iter()
-            .filter_map(|(r, rid, sid, _)| {
-                (r.as_path() == key_root).then(|| (rid.clone(), sid.clone()))
-            })
+            .filter(|(r, _, _, _)| r.as_path() == key_root)
+            .map(|(_, rid, sid, _)| (rid.clone(), sid.clone()))
             .collect()
     } else {
         Vec::new()

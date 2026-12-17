@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use flowy_agent::{ChildWorkState, ChildWorkSummary, SessionRole};
@@ -232,6 +233,25 @@ pub struct TaskDrawerLabels {
     pub scroll_a11y: String,
 }
 
+fn format_count_template(template: &str, count: usize) -> String {
+    use std::fmt::Write as _;
+
+    let mut remaining = template;
+    let mut out = String::with_capacity(template.len());
+    while let Some((before, after)) = remaining.split_once('{') {
+        out.push_str(before);
+        if let Some(rest) = after.strip_prefix("count}") {
+            let _ = write!(out, "{count}");
+            remaining = rest;
+        } else {
+            out.push('{');
+            remaining = after;
+        }
+    }
+    out.push_str(remaining);
+    out
+}
+
 impl TaskDrawerLabels {
     /// Populates fallback labels using strictly existing `flowy-i18n` keys.
     #[must_use]
@@ -271,20 +291,17 @@ impl TaskDrawerLabels {
 
     #[must_use]
     pub(super) fn format_all_tasks(&self, count: usize) -> String {
-        self.all_tasks_template
-            .replace("{count}", &count.to_string())
+        format_count_template(&self.all_tasks_template, count)
     }
 
     #[must_use]
     pub(super) fn format_overflow_active(&self, count: usize) -> String {
-        self.overflow_active_template
-            .replace("{count}", &count.to_string())
+        format_count_template(&self.overflow_active_template, count)
     }
 
     #[must_use]
     pub(super) fn format_load_more(&self, count: usize) -> String {
-        self.load_more_template
-            .replace("{count}", &count.to_string())
+        format_count_template(&self.load_more_template, count)
     }
 }
 
@@ -303,9 +320,16 @@ pub enum TaskDrawerAction {
     Close,
 }
 
+/// Main-thread GPUI callback with window + app context.
+pub type UiWindowCallback = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
+
+/// Main-thread GPUI callback invoked when closing the floating task drawer.
+pub type TaskDrawerCloseCallback =
+    Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+
 /// Callback invoked for actions emitted by [`super::TaskDrawerView`].
 pub type TaskDrawerActionHandler =
-    Arc<dyn Fn(TaskDrawerAction, &mut Window, &mut App) + 'static>;
+    Rc<dyn Fn(TaskDrawerAction, &mut Window, &mut App) + 'static>;
 
 const fn is_non_waiting_active(state: ChildWorkState) -> bool {
     matches!(
@@ -523,6 +547,7 @@ fn snapshot_works_capacity_hint(snapshot: &StudioReadSnapshot) -> usize {
 /// Projects any [`ChildWorkSummary`] iterator into a deduplicated, sorted
 /// [`TaskDrawerProjection`], applying `is_visible` to hide internal sub-steps,
 /// deleted rows, or unauthorized works.
+#[cfg(test)]
 #[must_use]
 pub fn project_task_drawer_filtered<'a>(
     works: impl IntoIterator<Item = &'a ChildWorkSummary>,
@@ -1037,7 +1062,7 @@ mod tests {
         assert_eq!(proj_selected.counts.active_total, 9);
         assert_eq!(proj_selected.counts.overflow_active, 3);
 
-        for row in &proj_selected.rows {
+        for row in proj_selected.rows.iter() {
             let expected_spin = matches!(
                 row.state,
                 ChildWorkState::Running | ChildWorkState::Verifying
