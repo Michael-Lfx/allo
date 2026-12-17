@@ -14,6 +14,37 @@ pub(super) struct TurnStaging<'a> {
     pub expected: &'a [String],
 }
 
+fn is_real_dir(dir: &Path) -> bool {
+    flowy_core::fs::symlink_metadata(dir).is_ok_and(|meta| {
+        meta.is_dir()
+            && !meta.file_type().is_symlink()
+            && !crate::handle::guards::is_windows_reparse_point(&meta)
+    })
+}
+
+/// Fail-closed normalized equality reusing `mutation_guard`'s deepest-existing-
+/// ancestor canonicalizer so Windows 8.3 short paths, casing, slash variants,
+/// and `\\?\` drive-letter prefixes match even after the leaf file is deleted.
+/// Lexically unsafe paths (relative, `..`, UNC/device prefixes, `NUL`, reserved
+/// device names) always return `false` before issuing any filesystem syscall.
+/// `cwd` is passed through because both inputs are already verified absolute;
+/// reusing `normalize_irreversible_bypass_key` avoids touching protocol-covered
+/// `mutation_guard.rs`.
+fn same_normalized_path(cwd: &Path, a: &Path, b: &Path) -> bool {
+    if crate::local_path::is_lexical_unsafe_path(a)
+        || crate::local_path::is_lexical_unsafe_path(b)
+    {
+        return false;
+    }
+    matches!(
+        (
+            crate::handle::work::normalize_irreversible_bypass_key(cwd, a),
+            crate::handle::work::normalize_irreversible_bypass_key(cwd, b),
+        ),
+        (Ok(ka), Ok(kb)) if ka == kb
+    )
+}
+
 pub(super) fn retire_cleaned_intermediates(
     paths: &mut Vec<PathBuf>,
     turn: &TurnStaging<'_>,
@@ -25,7 +56,11 @@ pub(super) fn retire_cleaned_intermediates(
         || !turn.sub.starts_with("submission-")
         || Path::new(turn.sub).file_name().and_then(|s| s.to_str())
             != Some(turn.sub)
-        || turn.output != ws.root.join("outputs").join(turn.sub)
+        || !same_normalized_path(
+            &ws.root,
+            turn.output,
+            &ws.root.join("outputs").join(turn.sub),
+        )
         || !turn.tools.iter().any(|entry| entry.tool == "publish_file")
     {
         return;
@@ -37,7 +72,13 @@ impl TurnStaging<'_> {
     fn retired(&self, cwd: &Path, path: &Path) -> bool {
         // Never infer ownership from a filename prefix, absence alone, or
         // an unsuccessful write. Limit retirement to direct staging children.
-        if path.parent() != Some(self.output)
+        if crate::local_path::is_lexical_unsafe_path(path) {
+            return false;
+        }
+        let Some(parent) = path.parent() else {
+            return false;
+        };
+        if !same_normalized_path(cwd, parent, self.output)
             || !matches!(flowy_core::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
         {
             return false;
@@ -64,10 +105,9 @@ impl TurnStaging<'_> {
         {
             return false;
         }
-        let mut writes = self
-            .entries
-            .iter()
-            .filter(|row| Path::new(&row.target_path) == path);
+        let mut writes = self.entries.iter().filter(|row| {
+            same_normalized_path(cwd, Path::new(&row.target_path), path)
+        });
         let Some(write) = writes.next() else {
             return false;
         };
@@ -79,7 +119,7 @@ impl TurnStaging<'_> {
         {
             return false;
         }
-        let mut created = false;
+        let mut matched_creator: Option<PathBuf> = None;
         for entry in self.tools {
             let resolved = resolve_mutated_tool_path(
                 entry.tool,
@@ -93,23 +133,36 @@ impl TurnStaging<'_> {
             {
                 return false;
             }
-            if resolved == path {
-                if created
+            if same_normalized_path(cwd, &resolved, path) {
+                if matched_creator.is_some()
                     || !crate::office_write::is_office_creator(entry.tool)
                 {
                     return false;
                 }
-                created = true;
+                matched_creator = Some(resolved);
             }
         }
-        if !created
-            || !crate::handle::guards::confined_to(cwd, &path.to_string_lossy())
-            || [cwd, &cwd.join("outputs"), self.output].iter().any(|dir| {
-                !flowy_core::fs::symlink_metadata(dir).is_ok_and(|m| {
-                    m.is_dir()
-                        && !m.file_type().is_symlink()
-                        && !crate::handle::guards::is_windows_reparse_point(&m)
-                })
+        let Some(creator_path) = matched_creator else {
+            return false;
+        };
+        // Keep symlink rejection on the matched retirement paths rather than
+        // inside `same_normalized_path`, so duplicate WAL rows or non-creator
+        // writes routed through a junction still block retirement.
+        if !crate::handle::guards::confined_to(cwd, &path.to_string_lossy())
+            || ![cwd, &cwd.join("outputs"), self.output, parent]
+                .iter()
+                .all(|dir| is_real_dir(dir))
+            || ![
+                cwd,
+                self.output,
+                path,
+                Path::new(&write.target_path),
+                creator_path.as_path(),
+            ]
+            .iter()
+            .all(|candidate| {
+                flowy_core::persistence::ensure_no_symlink_components(candidate)
+                    .is_ok()
             })
         {
             return false;
@@ -242,6 +295,293 @@ mod tests {
                 ..Default::default()
             });
             assert!(retained(&record, rows, &[], tool, other));
+        }
+    }
+
+    #[test]
+    fn windows_normalized_staging_paths_retire_and_reject_unsafe_aliases() {
+        let root =
+            crate::handle::router_tests::common::temp_dir("retirement-norm");
+        let sub = "submission-00000000000000000000000000000002";
+        let output = root.join("outputs").join(sub);
+        std::fs::create_dir_all(&output).unwrap();
+        let name = "probe_time.xlsx";
+        let raw_path = output.join(name);
+        let canon_output = flowy_core::fs::canonicalize(&output).unwrap();
+        let canon_str = canon_output.to_string_lossy().into_owned();
+        let canon_stripped = PathBuf::from(
+            canon_str.strip_prefix(r"\\?\").unwrap_or(&canon_str),
+        );
+        let canon_path = canon_stripped.join(name);
+        let record = SessionRecord {
+            origin: SessionOrigin::Home,
+            workspace: Some(SessionWorkspace {
+                root: root.to_path_buf(),
+            }),
+            ..SessionRecord::default()
+        };
+        let tools = [
+            MutatedToolPath {
+                tool: "create_xlsx",
+                path: PathBuf::from(name),
+            },
+            MutatedToolPath {
+                tool: "publish_file",
+                path: PathBuf::from("formal.xlsx"),
+            },
+        ];
+        let mk_row = |target_path: String| MutationWalEntry {
+            task_id: TaskId::new("own-task").unwrap(),
+            wal_seq: WalSeq::new(1),
+            target_path,
+            before_sha256: None,
+            after_sha256: Some(ContentDigest::from_bytes(b"staged")),
+            intent_state: WalIntentState::Committed,
+            volume_file_id: None,
+            recorded_at_ms: 1,
+        };
+
+        // Canonical WAL path (e.g. expanded 8.3 runneradmin on Windows) must
+        // retire both raw short-path and canonical duplicate entries.
+        let mut both = vec![raw_path.clone(), canon_path.clone()];
+        let canon_row = mk_row(canon_path.display().to_string());
+        retire_cleaned_intermediates(
+            &mut both,
+            &TurnStaging {
+                record: &record,
+                output: &output,
+                sub,
+                entries: std::slice::from_ref(&canon_row),
+                tools: &tools,
+                expected: &[],
+            },
+        );
+        assert!(both.is_empty(), "expected both aliases retired: {both:?}");
+
+        // Redundant `.` segment in WAL path also retires cleanly.
+        let mut dot_paths = vec![raw_path.clone()];
+        let dot_row = mk_row(output.join(".").join(name).display().to_string());
+        retire_cleaned_intermediates(
+            &mut dot_paths,
+            &TurnStaging {
+                record: &record,
+                output: &output,
+                sub,
+                entries: std::slice::from_ref(&dot_row),
+                tools: &tools,
+                expected: &[],
+            },
+        );
+        assert!(
+            dot_paths.is_empty(),
+            "expected dot-segment alias retired: {dot_paths:?}"
+        );
+
+        #[cfg(windows)]
+        {
+            for variant in [
+                canon_path.display().to_string().to_uppercase(),
+                format!(r"\\?\{}", canon_path.display()),
+            ] {
+                let mut paths = vec![raw_path.clone()];
+                let row = mk_row(variant);
+                retire_cleaned_intermediates(
+                    &mut paths,
+                    &TurnStaging {
+                        record: &record,
+                        output: &output,
+                        sub,
+                        entries: std::slice::from_ref(&row),
+                        tools: &tools,
+                        expected: &[],
+                    },
+                );
+                assert!(
+                    paths.is_empty(),
+                    "expected Windows alias retired: {paths:?}"
+                );
+            }
+            // Verbatim drive-letter path inside `paths` itself also retires.
+            let mut verbatim_paths =
+                vec![PathBuf::from(format!(r"\\?\{}", canon_path.display()))];
+            retire_cleaned_intermediates(
+                &mut verbatim_paths,
+                &TurnStaging {
+                    record: &record,
+                    output: &output,
+                    sub,
+                    entries: std::slice::from_ref(&canon_row),
+                    tools: &tools,
+                    expected: &[],
+                },
+            );
+            assert!(
+                verbatim_paths.is_empty(),
+                "expected verbatim candidate retired: {verbatim_paths:?}"
+            );
+            // Two WAL rows targeting the same file via raw + uppercase alias
+            // must both match `writes` and stay retained.
+            let mut dup_paths = vec![raw_path.clone()];
+            let dup_rows = [
+                mk_row(raw_path.display().to_string()),
+                mk_row(canon_path.display().to_string().to_uppercase()),
+            ];
+            retire_cleaned_intermediates(
+                &mut dup_paths,
+                &TurnStaging {
+                    record: &record,
+                    output: &output,
+                    sub,
+                    entries: &dup_rows,
+                    tools: &tools,
+                    expected: &[],
+                },
+            );
+            assert_eq!(dup_paths.len(), 1);
+        }
+
+        // Lexically unsafe / relative / UNC / device-prefix WAL targets must
+        // fail closed before any filesystem syscall (remain retained).
+        for unsafe_target in [
+            String::new(),
+            format!("outputs/{sub}/{name}"),
+            format!("C:{name}"),
+            format!(r"\\?\outputs\{sub}\{name}"),
+            format!(r"\\?\C:outputs\{sub}\{name}"),
+            format!(r"\\.\{}", canon_path.display()),
+            format!(
+                "//?/{}",
+                canon_path.display().to_string().replace('\\', "/")
+            ),
+            format!(r"\\?\\\?\{}", canon_path.display()),
+            format!(r"\\attacker\share\{name}"),
+            output
+                .join("nested")
+                .join("..")
+                .join(name)
+                .display()
+                .to_string(),
+            root.join(name).display().to_string(),
+        ] {
+            assert!(
+                !same_normalized_path(
+                    &root,
+                    Path::new(&unsafe_target),
+                    &raw_path,
+                ),
+                "unsafe path must fail closed: {unsafe_target}"
+            );
+            let mut paths = vec![raw_path.clone()];
+            let row = mk_row(unsafe_target);
+            retire_cleaned_intermediates(
+                &mut paths,
+                &TurnStaging {
+                    record: &record,
+                    output: &output,
+                    sub,
+                    entries: std::slice::from_ref(&row),
+                    tools: &tools,
+                    expected: &[],
+                },
+            );
+            assert_eq!(paths.len(), 1);
+        }
+
+        // Symlink / NTFS junction aliases (including 4-hop ancestor loops and
+        // `turn.output` intermediate links) must fail closed.
+        let make_link = |link: &Path, target: &Path| -> bool {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(target, link).is_ok()
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .arg(link)
+                    .arg(target)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            }
+        };
+        let outer =
+            crate::handle::router_tests::common::temp_dir("retirement-junc");
+        let ws = outer.join("ws");
+        let ws_out = ws.join("outputs").join(sub);
+        std::fs::create_dir_all(&ws_out).unwrap();
+        let junc_sub = ws.join("outputs").join("junc_sub");
+        let junc_outputs = ws.join("link_outputs");
+        let junc_outer = ws.join("junc_outer");
+        let ws_rec = SessionRecord {
+            origin: SessionOrigin::Home,
+            workspace: Some(SessionWorkspace { root: ws.clone() }),
+            ..SessionRecord::default()
+        };
+        let ws_real = ws_out.join(name);
+        let ws_row = mk_row(ws_real.display().to_string());
+        let linked = make_link(&junc_sub, &ws_out)
+            && make_link(&junc_outputs, &ws.join("outputs"))
+            && make_link(&junc_outer, &outer);
+        if linked {
+            let link_out_sub = junc_outputs.join(sub);
+            for (cand, out_override) in [
+                (junc_sub.join(name), &ws_out),
+                (link_out_sub.join(name), &ws_out),
+                (
+                    junc_outer.join("ws").join("outputs").join(sub).join(name),
+                    &ws_out,
+                ),
+                (ws_real.clone(), &link_out_sub),
+            ] {
+                let mut paths = vec![cand];
+                retire_cleaned_intermediates(
+                    &mut paths,
+                    &TurnStaging {
+                        record: &ws_rec,
+                        output: out_override,
+                        sub,
+                        entries: std::slice::from_ref(&ws_row),
+                        tools: &tools,
+                        expected: &[],
+                    },
+                );
+                assert_eq!(paths.len(), 1);
+            }
+            // Junction-routed WAL row must also be rejected (and if paired
+            // with the real row, must block as duplicate writes).
+            for rows in [
+                vec![mk_row(junc_sub.join(name).display().to_string())],
+                vec![ws_row, mk_row(junc_sub.join(name).display().to_string())],
+            ] {
+                let mut paths = vec![ws_real.clone()];
+                retire_cleaned_intermediates(
+                    &mut paths,
+                    &TurnStaging {
+                        record: &ws_rec,
+                        output: &ws_out,
+                        sub,
+                        entries: &rows,
+                        tools: &tools,
+                        expected: &[],
+                    },
+                );
+                assert_eq!(paths.len(), 1);
+            }
+        }
+        #[cfg(windows)]
+        {
+            let _ = std::fs::remove_dir(&junc_outer);
+            let _ = std::fs::remove_dir(&junc_outputs);
+            let _ = std::fs::remove_dir(&junc_sub);
+        }
+        #[cfg(unix)]
+        {
+            let _ = std::fs::remove_file(&junc_outer);
+            let _ = std::fs::remove_file(&junc_outputs);
+            let _ = std::fs::remove_file(&junc_sub);
         }
     }
 }

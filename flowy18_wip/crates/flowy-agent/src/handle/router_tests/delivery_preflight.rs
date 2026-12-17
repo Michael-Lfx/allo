@@ -173,10 +173,30 @@ fn run(case: Scenario) {
         }
     );
     let path = lock(&probe).clone().expect("real probe created");
-    assert!(store.list_mutation_wal(&task).unwrap().iter().any(|row| {
-        std::path::Path::new(&row.target_path) == path
-            && row.intent_state == flowy_agent_store::WalIntentState::Committed
-    }));
+    let wal = store.list_mutation_wal(&task).unwrap();
+    assert!(
+        wal.iter().any(|row| {
+            let target = std::path::Path::new(&row.target_path);
+            !crate::local_path::is_lexical_unsafe_path(target)
+                && !crate::local_path::is_lexical_unsafe_path(&path)
+                && !row.target_path.starts_with(r"\\?\")
+                && matches!(
+                    (
+                        crate::handle::work::normalize_irreversible_bypass_key(
+                            &root, target,
+                        ),
+                        crate::handle::work::normalize_irreversible_bypass_key(
+                            &root, &path,
+                        ),
+                    ),
+                    (Ok(a), Ok(b)) if a == b
+                )
+                && row.intent_state
+                    == flowy_agent_store::WalIntentState::Committed
+        }),
+        "missing Committed WAL row for probe {}: {wal:?}",
+        path.display()
+    );
     assert_eq!(
         flowy_core::fs::exists(path).unwrap(),
         case == Scenario::LeftBehind
