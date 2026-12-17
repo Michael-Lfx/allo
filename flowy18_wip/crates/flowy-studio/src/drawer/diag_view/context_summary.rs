@@ -19,7 +19,7 @@ impl WorkbenchDrawer {
         &self,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let active_sid = self.agent.active_session_id();
+        let active_sid = self.cached_active_session_id();
         let router_report =
             self.active_router_context_report(active_sid.as_deref());
 

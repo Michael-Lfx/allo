@@ -28,9 +28,9 @@ use gpui_kit::base::input::{InputEvent, InputState};
 use crate::board::context_report::{AgentContextReport, ContextCategoryKind};
 use crate::drawer::{
     DRAWER_DEFAULT_W, DRAWER_MAX_W, DRAWER_MIN_W, DeliverablesFilterMode,
-    DeliverablesSource, DrawerTabDeck, DrawerTabId, FileIndexStatus,
-    InspectedWork, PreviewState, clamp_drawer_preferred,
-    compute_drawer_width_expanded,
+    DeliverablesSource, DrawerHubLabels, DrawerScope, DrawerTabDeck,
+    DrawerTabId, FileIndexStatus, InspectedWork, PreviewKeepTarget,
+    PreviewState, clamp_drawer_preferred, compute_drawer_width_expanded,
 };
 use crate::feed::ChatFeed;
 use crate::panel::{ActivePopover, StudioSurface};
@@ -165,7 +165,6 @@ pub struct WorkbenchDrawer {
     /// spring back to a pre-drag value after releasing the handle.
     pub drawer_width_spring_epoch: u64,
     pub drawer_files_expanded: bool,
-    pub drawer_works_expanded: bool,
     pub drawer_search: Entity<InputState>,
     _drawer_search_sub: Subscription,
     drawer_search_pending_clear: bool,
@@ -192,6 +191,14 @@ pub struct WorkbenchDrawer {
     drawer_meta_task: Option<Task<()>>,
     pub steps_drawer: ExecutionStepsDrawerState,
     pub diagnostics_drawer: DiagnosticsDrawerState,
+    pub active_scope: DrawerScope,
+    pub(super) pending_keep_preview: Option<PreviewKeepTarget>,
+    pub(in crate::drawer) synced_active_session_id: Option<Option<String>>,
+    pub(in crate::drawer) synced_workspace_root: Option<Option<String>>,
+    pub(in crate::drawer) synced_child_works:
+        Option<Vec<flowy_agent::ChildWorkSummary>>,
+    pub on_open_library: Option<Arc<dyn Fn(&mut Window, &mut App) + 'static>>,
+    pub hub_labels: DrawerHubLabels,
     /// Monotonic fence bumped on [`Self::reset`] so detached async completions
     /// cannot mutate state after close, session switch, or sign-out.
     generation: u64,
@@ -247,6 +254,7 @@ impl WorkbenchDrawer {
                 }
             },
         );
+        let hub_labels = DrawerHubLabels::from_i18n(&i18n);
         Self {
             ui,
             theme,
@@ -262,7 +270,6 @@ impl WorkbenchDrawer {
             drawer_tab_dir: 1.0,
             drawer_width_spring_epoch: 0,
             drawer_files_expanded: false,
-            drawer_works_expanded: false,
             drawer_search,
             _drawer_search_sub: drawer_search_sub,
             drawer_search_pending_clear: false,
@@ -283,12 +290,20 @@ impl WorkbenchDrawer {
             drawer_meta_task: None,
             steps_drawer: ExecutionStepsDrawerState::default(),
             diagnostics_drawer: DiagnosticsDrawerState::default(),
+            active_scope: DrawerScope::Router,
+            pending_keep_preview: None,
+            synced_active_session_id: None,
+            synced_workspace_root: None,
+            synced_child_works: None,
+            on_open_library: None,
+            hub_labels,
             generation: 0,
             _theme_sub: theme_sub,
         }
     }
 
     pub fn sync_i18n(&mut self, i18n: I18n, cx: &mut Context<'_, Self>) {
+        self.hub_labels = DrawerHubLabels::from_i18n(&i18n);
         self.i18n = i18n;
         cx.notify();
     }
@@ -334,7 +349,7 @@ impl WorkbenchDrawer {
         self.drawer_tab_epoch = 0;
         self.drawer_tab_dir = 1.0;
         self.drawer_files_expanded = false;
-        self.drawer_works_expanded = false;
+        self.pending_keep_preview = None;
         self.steps_drawer.reset_transient();
         self.steps_drawer.clear_copy();
         self.diagnostics_drawer.reset();
@@ -451,6 +466,7 @@ impl WorkbenchDrawer {
         let mut close_diag_popover = false;
         match tab {
             DrawerTabId::FilePreview(path) => {
+                self.pending_keep_preview = None;
                 let path_str = path.to_string_lossy();
                 if self.preview_state.file.as_deref() == Some(path_str.as_ref())
                 {
@@ -658,9 +674,142 @@ impl WorkbenchDrawer {
         cx.notify();
     }
 
-    pub fn toggle_drawer_works_expanded(&mut self, cx: &mut Context<'_, Self>) {
-        self.drawer_works_expanded = !self.drawer_works_expanded;
+    pub fn set_on_open_library(
+        &mut self,
+        handler: Option<Arc<dyn Fn(&mut Window, &mut App) + 'static>>,
+    ) {
+        self.on_open_library = handler;
+    }
+
+    /// Pushes snapshot-derived active session metadata into the drawer so
+    /// Hub rendering avoids per-frame `AgentHandle` lock scans (`R09`).
+    pub fn sync_read_context_quiet(
+        &mut self,
+        active_session_id: Option<String>,
+        workspace_root: Option<String>,
+        child_works: Vec<flowy_agent::ChildWorkSummary>,
+    ) {
+        self.synced_active_session_id = Some(active_session_id);
+        self.synced_workspace_root = Some(workspace_root);
+        self.synced_child_works = Some(child_works);
+    }
+
+    /// Arms a one-shot preview retention token for an explicit "Continue
+    /// editing" click so a wide-mode switch to the source work keeps the exact
+    /// same file preview open.
+    pub fn arm_keep_preview_for_revision(&mut self, target: PreviewKeepTarget) {
+        self.pending_keep_preview = Some(target);
+    }
+
+    pub fn clear_pending_keep_preview(&mut self) {
+        self.pending_keep_preview = None;
+    }
+
+    /// Applies `D06` drawer transition rules when switching between `Router`
+    /// and a child `Work`:
+    /// - Closed stays closed (while fencing any stale async state).
+    /// - Narrow/overlay mode (`< 1040px`) closes the drawer on scope switch.
+    /// - Wide mode stays open on the new scope and clears old previews and
+    ///   inspectors unless `arm_keep_preview_for_revision` matched the exact
+    ///   same file on the destination work.
+    pub fn on_work_scope_changed(
+        &mut self,
+        next_scope: DrawerScope,
+        workspace_width_px: f32,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let pending_keep = self.pending_keep_preview.take();
+        let same_target = self.active_scope.same_target(&next_scope);
+        if !self.drawer_open {
+            if !same_target {
+                self.generation = self.generation.wrapping_add(1);
+                self.preview_state.clear();
+                self.drawer_meta_generation =
+                    self.drawer_meta_generation.wrapping_add(1);
+                self.drawer_meta_task = None;
+                self.deliverable_statuses.clear();
+                self.stale_verify_artifact_path = None;
+            }
+            self.active_scope = next_scope;
+            return false;
+        }
+        if same_target {
+            let changed = self.active_scope != next_scope;
+            self.active_scope = next_scope;
+            if changed {
+                self.refresh_drawer_metadata(cx);
+                cx.notify();
+            }
+            return false;
+        }
+        let effective_width = if workspace_width_px > 0.0 {
+            workspace_width_px
+        } else {
+            self.host.workspace_width_px
+        };
+        if crate::drawer::should_drawer_overlay(effective_width) {
+            let close_popovers = self.reset_local();
+            self.active_scope = next_scope;
+            cx.notify();
+            return close_popovers;
+        }
+        let keep_preview = matches!(
+            (next_scope.as_work(), &pending_keep),
+            (Some(work), Some(target))
+                if crate::drawer::hub::matches_preview_for_keep(
+                    target,
+                    &work.root_session_id,
+                    &work.work_id,
+                    self.preview_state.artifact_id.as_deref(),
+                    self.preview_state.file.as_deref(),
+                )
+        );
+        self.active_scope = next_scope;
+        if keep_preview {
+            self.refresh_drawer_metadata(cx);
+            cx.notify();
+            return false;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.preview_state.clear();
+        self.inspected_work = None;
+        self.inspected_work_cache.clear();
+        let stale_tabs: Vec<DrawerTabId> = self
+            .drawer_deck
+            .tabs()
+            .iter()
+            .filter(|tab| {
+                matches!(
+                    tab,
+                    DrawerTabId::FilePreview(_) | DrawerTabId::WorkInspector(_)
+                )
+            })
+            .cloned()
+            .collect();
+        for tab in &stale_tabs {
+            self.drawer_deck.close(tab);
+        }
+        if matches!(
+            self.drawer_deck.active(),
+            DrawerTabId::FilePreview(_) | DrawerTabId::WorkInspector(_)
+        ) {
+            self.drawer_deck.set_active(&DrawerTabId::Deliverables);
+        }
+        self.drawer_files_expanded = false;
+        self.drawer_search_pending_clear = true;
+        self.deliverables = None;
+        self.deliverable_statuses.clear();
+        self.stale_verify_artifact_path = None;
+        self.drawer_meta_generation =
+            self.drawer_meta_generation.wrapping_add(1);
+        self.drawer_meta_task = None;
+        self.refresh_drawer_metadata(cx);
+        let close_popovers = matches!(
+            self.host.popover,
+            ActivePopover::DrawerAddTab | ActivePopover::DrawerDiagCopy
+        );
         cx.notify();
+        close_popovers
     }
 
     pub fn open_work_inspector_local(
@@ -698,6 +847,23 @@ impl WorkbenchDrawer {
     }
 
     pub fn deliverable_count(&self, cx: &App) -> usize {
+        let active_session = self.cached_active_session_id();
+        if let Some(work) = self.active_scope.as_work()
+            && self
+                .active_scope
+                .matches_active_session(active_session.as_deref())
+        {
+            let all = self.feed.read(cx).artifact_items();
+            let (delivered, _) =
+                crate::drawer::hub::scope::filter_work_artifacts(
+                    &all,
+                    &work.root_session_id,
+                    &work.work_id,
+                    &work.delivered_artifact_ids,
+                    &work.authorized_artifact_ids,
+                );
+            return work.workspace_files.len() + delivered.len();
+        }
         self.feed.read(cx).latest_deliverable_count()
     }
 

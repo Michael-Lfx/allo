@@ -1277,6 +1277,9 @@ impl StudioPanel {
                 .iter()
                 .any(|w| w.work_id == work_id);
         if !owns_work {
+            self.drawer.update(cx, |drawer, _| {
+                drawer.clear_pending_keep_preview();
+            });
             self.emit_notice(Some("notice.work_cross_root_blocked"), cx);
             return false;
         }
@@ -1335,6 +1338,7 @@ impl StudioPanel {
             crate::dialogue_memory::DialogueMemoryController::clear_pending_selections,
         );
         self.sync_dialogue_memory_popovers(cx);
+        self.sync_drawer_for_active_work_stage(cx);
         cx.notify();
         true
     }
@@ -1382,6 +1386,7 @@ impl StudioPanel {
             crate::dialogue_memory::DialogueMemoryController::clear_pending_selections,
         );
         self.sync_dialogue_memory_popovers(cx);
+        self.sync_drawer_for_active_work_stage(cx);
         cx.notify();
     }
 
@@ -1421,6 +1426,7 @@ impl StudioPanel {
         }
         self.sync_dialogue_memory_context(false, cx);
         self.sync_dialogue_memory_popovers(cx);
+        self.sync_drawer_for_active_work_stage(cx);
         cx.notify();
     }
 
@@ -1448,6 +1454,7 @@ impl StudioPanel {
             );
         });
         self.set_prompt_text("", cx);
+        self.sync_drawer_for_active_work_stage(cx);
         true
     }
 
@@ -1483,6 +1490,239 @@ impl StudioPanel {
 
     pub fn open_workbench_drawer(&mut self, cx: &mut Context<'_, Self>) {
         self.open_deliverables(Vec::new(), cx);
+    }
+
+    /// Pushes already-cached `StudioReadSnapshot` metadata into the right-hand
+    /// drawer so Hub render frames avoid locking `AgentHandle` (`R09`).
+    pub(crate) fn sync_drawer_read_context_quiet(
+        &self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.read_snapshot.sessions.is_empty()
+            && self.read_snapshot.active_session_id.is_none()
+        {
+            return;
+        }
+        let active_session_id = self.read_snapshot.active_session_id.clone();
+        let active_entry = active_session_id.as_deref().and_then(|sid| {
+            let root_id = self.read_snapshot.root_session_id(sid);
+            self.read_snapshot
+                .sessions
+                .iter()
+                .find(|session| session.summary.id == root_id)
+        });
+        let workspace_root = active_entry
+            .and_then(|session| session.summary.workspace_root.as_ref())
+            .map(|path| {
+                crate::ports::display_path_str(&path.to_string_lossy())
+            });
+        let child_works = active_entry
+            .filter(|session| session.role == flowy_agent::SessionRole::Router)
+            .map_or_else(Vec::new, |session| session.child_works.clone());
+        self.drawer.update(cx, |drawer, _| {
+            drawer.sync_read_context_quiet(
+                active_session_id,
+                workspace_root,
+                child_works,
+            );
+        });
+    }
+
+    fn build_active_drawer_scope(&self) -> crate::drawer::DrawerScope {
+        match &self.work_stage.active_view {
+            crate::work_stage::ActiveWorkView::WorkSession {
+                root_session_id,
+                work_id,
+                title,
+            } => {
+                let snapshot_work = self
+                    .read_snapshot
+                    .sessions
+                    .iter()
+                    .find(|session| session.summary.id == *root_session_id)
+                    .and_then(|session| {
+                        session
+                            .child_works
+                            .iter()
+                            .find(|work| work.work_id == *work_id)
+                    })
+                    .cloned();
+                let summary = snapshot_work.or_else(|| {
+                    self.agent
+                        .child_works(root_session_id)
+                        .into_iter()
+                        .find(|work| work.work_id == *work_id)
+                });
+                let delivered_artifact_ids = summary.as_ref().map_or_else(
+                    std::collections::HashSet::new,
+                    |work| {
+                        work.delivered_artifact_ids.iter().cloned().collect()
+                    },
+                );
+                crate::drawer::DrawerScope::Work(Box::new(
+                    crate::drawer::WorkDrawerScope {
+                        root_session_id: root_session_id.clone(),
+                        work_id: work_id.clone(),
+                        title: title.clone(),
+                        delivered_artifact_ids,
+                        authorized_artifact_ids: std::collections::HashSet::new(
+                        ),
+                        workspace_files: Vec::new(),
+                    },
+                ))
+            }
+            crate::work_stage::ActiveWorkView::Router
+            | crate::work_stage::ActiveWorkView::ReadOnlyReceipt { .. } => {
+                crate::drawer::DrawerScope::Router
+            }
+        }
+    }
+
+    pub(crate) fn sync_drawer_for_active_work_stage(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.sync_drawer_read_context_quiet(cx);
+        let scope = self.build_active_drawer_scope();
+        let workspace_w = self.workspace_width_px;
+        let close_popovers = self.drawer.update(cx, |drawer, cx| {
+            drawer.on_work_scope_changed(scope, workspace_w, cx)
+        });
+        if close_popovers {
+            self.close_all_popovers();
+        }
+    }
+
+    /// Returns deduplicated `(running_count, waiting_count, active_total)` for
+    /// the floating A2 task drawer badge purely from the cached read snapshot.
+    #[must_use]
+    pub fn task_drawer_badge_counts(&self) -> (usize, usize, usize) {
+        let counts =
+            crate::router_works::project_task_drawer_counts_from_read_snapshot(
+                &self.read_snapshot,
+                self.workspace_height_px,
+            );
+        (
+            counts.running_count,
+            counts.waiting_count,
+            counts.active_total,
+        )
+    }
+
+    /// Renders the floating A2 task drawer (`304px` preferred width, clamped to
+    /// workspace width, bounded paging in "All tasks" mode) purely from the
+    /// cached read snapshot with zero `AgentHandle` lock scans.
+    #[must_use]
+    pub fn render_task_drawer_popover(
+        &self,
+        show_all: bool,
+        page_limit: usize,
+        on_toggle_all: Arc<dyn Fn(&mut Window, &mut gpui::App) + 'static>,
+        on_load_more: Arc<dyn Fn(&mut Window, &mut gpui::App) + 'static>,
+        on_close: Arc<dyn Fn(&mut Window, &mut gpui::App) + 'static>,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let active_work_id = self.active_work_stage_ids().map(|(_, wid)| wid);
+        let projection =
+            crate::router_works::project_task_drawer_from_read_snapshot(
+                &self.read_snapshot,
+                active_work_id,
+                self.workspace_height_px,
+                &self.i18n,
+            );
+        let max_height_px = if self.workspace_height_px > 0.0 {
+            (self.workspace_height_px - 180.0).max(180.0)
+        } else {
+            420.0
+        };
+        let effective_page_limit = if page_limit == 0 {
+            crate::router_works::TASK_DRAWER_DEFAULT_PAGE_SIZE
+        } else {
+            page_limit
+        };
+        let weak = cx.entity().downgrade();
+        let on_action: crate::router_works::TaskDrawerActionHandler =
+            Arc::new(move |action, window, cx| {
+                use crate::router_works::TaskDrawerAction as A;
+                match action {
+                    A::OpenWorkInMainStage {
+                        root_session_id,
+                        work_id,
+                        title,
+                    } => {
+                        let _ = weak.update(cx, |panel, cx| {
+                            let _ = panel.open_work_in_main_stage(
+                                &root_session_id,
+                                &work_id,
+                                title,
+                                cx,
+                            );
+                        });
+                        on_close(window, cx);
+                    }
+                    A::ReturnToMainChat => {
+                        let _ = weak.update(cx, Self::return_to_router_stage);
+                        on_close(window, cx);
+                    }
+                    A::ToggleShowAll => on_toggle_all(window, cx),
+                    A::LoadMore => on_load_more(window, cx),
+                    A::Close => on_close(window, cx),
+                }
+            });
+        crate::router_works::TaskDrawerView {
+            projection,
+            show_all,
+            page_limit: effective_page_limit,
+            has_active_work: active_work_id.is_some(),
+            viewport_width_px: self.workspace_width_px,
+            max_height_px,
+            labels: crate::router_works::TaskDrawerLabels::from_i18n(
+                &self.i18n,
+            ),
+            i18n: self.i18n.clone(),
+            on_action,
+        }
+        .into_any_element()
+    }
+
+    /// Registers the host callback invoked by the Router-scope "Go to library"
+    /// row inside the right-hand workbench drawer.
+    pub fn set_drawer_open_library_handler(
+        &self,
+        handler: Option<Arc<dyn Fn(&mut Window, &mut gpui::App) + 'static>>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.drawer.update(cx, |drawer, _| {
+            drawer.set_on_open_library(handler);
+        });
+    }
+
+    /// Opens a read-only inline file preview in the right-hand drawer with
+    /// optional source work provenance (`artifact_id` / `work_id`) without
+    /// changing the active composer input target.
+    pub fn open_drawer_work_file_preview(
+        &self,
+        path: String,
+        artifact_id: Option<String>,
+        source_root_session_id: Option<String>,
+        source_work_id: Option<String>,
+        source_work_title: Option<String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.sync_drawer_host_quiet(cx);
+        self.drawer.update(cx, |drawer, cx| {
+            drawer.open_drawer_file_preview_with_source(
+                path,
+                crate::drawer::PreviewSourceMeta {
+                    artifact_id,
+                    source_root_session_id,
+                    source_work_id,
+                    source_work_title,
+                },
+                cx,
+            );
+        });
+        cx.notify();
     }
 
     pub fn dismiss_top_studio_layer(

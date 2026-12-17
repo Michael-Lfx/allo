@@ -319,6 +319,14 @@ impl WorkbenchDrawer {
         &self,
         cx: &gpui::App,
     ) -> Vec<crate::feed::DeliverableItem> {
+        let active_session = self.cached_active_session_id();
+        if let Some(work) = self.active_scope.as_work()
+            && self
+                .active_scope
+                .matches_active_session(active_session.as_deref())
+        {
+            return work.workspace_files.clone();
+        }
         let feed = self.feed.read(cx);
         match &self.deliverables {
             Some(DeliverablesSource::TurnSnapshot(files)) => {
@@ -355,6 +363,7 @@ impl WorkbenchDrawer {
         let agent_bg = self.agent.clone();
         let active_sid = self.agent.active_session_id();
         let expected_sid = active_sid.clone();
+        let expected_work_id = self.active_scope.work_id().map(str::to_owned);
         let job = cx.background_executor().spawn(async move {
             let mut statuses =
                 std::collections::HashMap::with_capacity(paths.len());
@@ -379,6 +388,8 @@ impl WorkbenchDrawer {
                 if drawer.generation != drawer_gen
                     || drawer.drawer_meta_generation != meta_gen
                     || drawer.agent.active_session_id() != expected_sid
+                    || drawer.active_scope.work_id()
+                        != expected_work_id.as_deref()
                 {
                     return;
                 }

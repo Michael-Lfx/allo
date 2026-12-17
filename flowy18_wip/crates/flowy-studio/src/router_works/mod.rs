@@ -5,6 +5,8 @@
 mod pills;
 mod rows;
 mod snapshot;
+mod task_drawer;
+mod task_drawer_view;
 
 pub use pills::{BgTasksPopoverView, StopTasksPopoverView};
 pub use rows::{
@@ -16,6 +18,12 @@ pub use snapshot::disambiguated_action_labels;
 pub use snapshot::{
     clean_public_task_title, resolve_receipt_owners_from_read_snapshot,
 };
+pub use task_drawer::{
+    TASK_DRAWER_DEFAULT_PAGE_SIZE, TaskDrawerAction, TaskDrawerActionHandler,
+    TaskDrawerLabels, project_task_drawer_counts_from_read_snapshot,
+    project_task_drawer_from_read_snapshot,
+};
+pub use task_drawer_view::TaskDrawerView;
 
 use flowy_agent::{
     AcceptedMessage, ChildWorkState, ChildWorkSummary, ReceiptState,

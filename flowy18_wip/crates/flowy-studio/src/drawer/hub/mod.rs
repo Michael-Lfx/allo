@@ -1,13 +1,22 @@
 //! Pinned Tab 0 Workbench Hub: live search filter, calm borderless Quick
 //! Launcher (including the sole Progress Board jump entry in the drawer),
-//! on-demand failed verification banner, Deliverables list with hover-floating
-//! actions and `FileIndexStatus`, published artifacts, and multi-Work list.
+//! on-demand failed verification banner, scope-isolated Deliverables list
+//! (`Router` recent deliverables + "Go to library" vs `Work`-only deliverables
+//! and authorized related materials), and published artifacts.
 
 mod deliverables;
+pub mod scope;
 mod undo_matching;
 mod works;
 
-use flowy_agent::ChildWorkSummary;
+pub use scope::{
+    DrawerHubLabels, DrawerScope, PreviewKeepTarget, PreviewSourceMeta,
+    WorkDrawerScope, matches_preview_for_keep,
+};
+
+use std::borrow::Cow;
+use std::sync::Arc;
+
 use flowy_ui as theme;
 use gpui::{AnyElement, Context, FontWeight, Window, div, prelude::*, px};
 
@@ -76,17 +85,10 @@ pub fn deliverable_matches_query(
         || kind.contains(query_lower)
 }
 
-#[must_use]
-pub fn work_matches_query(
-    title: &str,
-    state_label: &str,
-    query_lower: &str,
-) -> bool {
-    if query_lower.is_empty() {
-        return true;
-    }
-    title.to_lowercase().contains(query_lower)
-        || state_label.to_lowercase().contains(query_lower)
+fn artifact_matches_query(item: &LibraryItem, query_lower: &str) -> bool {
+    query_lower.is_empty()
+        || item.title.to_lowercase().contains(query_lower)
+        || item.extension.to_lowercase().contains(query_lower)
 }
 
 impl WorkbenchDrawer {
@@ -97,28 +99,55 @@ impl WorkbenchDrawer {
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let workspace_items = self.visible_workspace_deliverables(cx);
-        let active_session = self.agent.active_session_id();
-        let child_works = self.active_session_child_works();
+        let active_session = self.cached_active_session_id();
+        let active_work_scope = self.active_scope.as_work().filter(|_| {
+            self.active_scope
+                .matches_active_session(active_session.as_deref())
+        });
+        let is_work_scope = active_work_scope.is_some();
         let (
             failed_items,
             published_items,
+            related_items,
             latest_count,
             all_count,
             trace_attention,
         ) = {
             let feed = self.feed.read(cx);
-            (
-                feed.failed_verifications().to_vec(),
-                feed.session_artifacts().to_vec(),
-                feed.latest_deliverable_items().map_or(0, |v| v.len()),
-                feed.all_deliverable_items().map_or(0, |v| v.len()),
-                feed.has_trace_attention(),
-            )
+            if let Some(work) = active_work_scope {
+                let all_artifacts = feed.artifact_items();
+                let (published, related) = scope::filter_work_artifacts(
+                    &all_artifacts,
+                    &work.root_session_id,
+                    &work.work_id,
+                    &work.delivered_artifact_ids,
+                    &work.authorized_artifact_ids,
+                );
+                let count = workspace_items.len();
+                (
+                    Vec::new(),
+                    published,
+                    related,
+                    count,
+                    count,
+                    feed.has_trace_attention(),
+                )
+            } else {
+                (
+                    feed.failed_verifications().to_vec(),
+                    feed.session_artifacts().to_vec(),
+                    Vec::new(),
+                    feed.latest_deliverable_items().map_or(0, |v| v.len()),
+                    feed.all_deliverable_items().map_or(0, |v| v.len()),
+                    feed.has_trace_attention(),
+                )
+            }
         };
-        let is_snapshot = matches!(
-            self.deliverables,
-            Some(DeliverablesSource::TurnSnapshot(_))
-        );
+        let is_snapshot = !is_work_scope
+            && matches!(
+                self.deliverables,
+                Some(DeliverablesSource::TurnSnapshot(_))
+            );
 
         let query = self.drawer_search_query(cx);
         let query_lower = query.trim().to_lowercase();
@@ -139,24 +168,12 @@ impl WorkbenchDrawer {
 
         let filtered_published: Vec<LibraryItem> = published_items
             .into_iter()
-            .filter(|item| {
-                !searching
-                    || item.title.to_lowercase().contains(&query_lower)
-                    || item.extension.to_lowercase().contains(&query_lower)
-            })
+            .filter(|item| artifact_matches_query(item, &query_lower))
             .collect();
 
-        let filtered_works: Vec<ChildWorkSummary> = child_works
+        let filtered_related: Vec<LibraryItem> = related_items
             .into_iter()
-            .filter(|work| {
-                let title = self.clean_public_task_title(
-                    &work.title,
-                    "chat.bg_task_running",
-                );
-                let state_label =
-                    self.t(crate::router_works::work_row_badge_key(work));
-                work_matches_query(&title, &state_label, &query_lower)
-            })
+            .filter(|item| artifact_matches_query(item, &query_lower))
             .collect();
 
         let search_placeholder = self.t("drawer.search_placeholder");
@@ -193,6 +210,28 @@ impl WorkbenchDrawer {
                     cx,
                 ),
             );
+            if let Some(work) = active_work_scope {
+                let cleaned = self.clean_public_task_title(
+                    &work.title,
+                    "chat.bg_task_fallback",
+                );
+                root = root.child(
+                    div()
+                        .id("drawer-work-scope-header")
+                        .debug_selector(|| {
+                            "drawer-work-scope-header".to_owned()
+                        })
+                        .w_full()
+                        .px(self.theme.space(8.))
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(self.theme.muted())
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(crate::selectable::label(cleaned)),
+                );
+            }
         }
 
         if !failed_items.is_empty() && !searching {
@@ -203,7 +242,7 @@ impl WorkbenchDrawer {
             ));
         }
 
-        let session_undo_targets: &[flowy_studio_ports::UndoTargetSummary] =
+        let raw_undo_targets: &[flowy_studio_ports::UndoTargetSummary] =
             if active_session.is_some()
                 && self.undo_targets_loaded
                 && self.undo_targets_session_id.as_deref()
@@ -213,10 +252,24 @@ impl WorkbenchDrawer {
             } else {
                 &[]
             };
+        let scoped_undo_targets: Cow<
+            '_,
+            [flowy_studio_ports::UndoTargetSummary],
+        > = if let Some(work) = active_work_scope {
+            Cow::Owned(
+                raw_undo_targets
+                    .iter()
+                    .filter(|target| target.task_id == work.work_id)
+                    .cloned()
+                    .collect(),
+            )
+        } else {
+            Cow::Borrowed(raw_undo_targets)
+        };
         let matched_undo = undo_matching::match_drawer_undo_targets(
             &filtered_files,
             &filtered_published,
-            session_undo_targets,
+            &scoped_undo_targets,
         );
         let filtered_unmatched_undo: Vec<
             &flowy_studio_ports::UndoTargetSummary,
@@ -232,10 +285,8 @@ impl WorkbenchDrawer {
             })
             .collect();
 
-        let workspace_root = active_session
-            .as_deref()
-            .and_then(|sid| self.agent.session_bound_workspace(sid))
-            .map(|p| crate::ports::display_path_str(&p.to_string_lossy()));
+        let workspace_root =
+            self.cached_workspace_root(active_session.as_deref());
         let stale_deliverable_index =
             undo_matching::match_stale_deliverable_index(
                 &filtered_files,
@@ -245,7 +296,7 @@ impl WorkbenchDrawer {
 
         let show_files = !filtered_files.is_empty()
             || !filtered_unmatched_undo.is_empty()
-            || (!searching && (is_snapshot || all_count > 0));
+            || (!is_work_scope && !searching && (is_snapshot || all_count > 0));
         if show_files {
             root = root.child(self.hub_deliverables_section(
                 deliverables::HubDeliverablesInput {
@@ -263,25 +314,68 @@ impl WorkbenchDrawer {
         }
 
         if !filtered_published.is_empty() {
-            root = root.child(self.published_artifacts_section(
+            root = root.child(self.artifacts_list_section(
+                &deliverables::ArtifactSectionIds::PUBLISHED,
+                self.t("drawer.section_published"),
                 &filtered_published,
                 &matched_undo.by_published,
                 cx,
             ));
         }
 
-        if !filtered_works.is_empty() {
-            root = root.child(self.hub_works_section(
-                &filtered_works,
-                searching,
+        if !filtered_related.is_empty() {
+            root = root.child(self.artifacts_list_section(
+                &deliverables::ArtifactSectionIds::RELATED,
+                self.hub_labels.related_materials.clone(),
+                &filtered_related,
+                &[],
                 cx,
             ));
+        }
+
+        if is_work_scope
+            && !searching
+            && !show_files
+            && filtered_published.is_empty()
+            && filtered_related.is_empty()
+        {
+            root = root.child(
+                div()
+                    .id("drawer-work-empty")
+                    .debug_selector(|| "drawer-work-empty".to_owned())
+                    .w_full()
+                    .px(self.theme.space(12.))
+                    .py(self.theme.space(20.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(self.theme.space(6.))
+                    .child(
+                        theme::icons::folder_open()
+                            .size(px(18.))
+                            .text_color(self.theme.muted()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(self.theme.muted())
+                            .text_center()
+                            .child(crate::selectable::label(
+                                self.hub_labels.work_empty_deliverables.clone(),
+                            )),
+                    ),
+            );
+        }
+
+        if !is_work_scope && !searching {
+            root = root.child(self.hub_go_to_library_row(cx));
         }
 
         if searching
             && filtered_files.is_empty()
             && filtered_published.is_empty()
-            && filtered_works.is_empty()
+            && filtered_related.is_empty()
             && filtered_unmatched_undo.is_empty()
         {
             root = root.child(
@@ -312,6 +406,70 @@ impl WorkbenchDrawer {
         }
 
         root.into_any_element()
+    }
+
+    fn hub_go_to_library_row(&self, cx: &Context<'_, Self>) -> AnyElement {
+        let label = self.hub_labels.go_to_library.clone();
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(theme::h_divider())
+            .child(
+                div().w_full().pt(self.theme.space(4.)).child(
+                    theme::interactive(
+                        "drawer-hub-go-library",
+                        label.clone(),
+                        &self.theme,
+                    )
+                    .debug_selector(|| "drawer-hub-go-library".to_owned())
+                    .w_full()
+                    .min_w_0()
+                    .px(self.theme.space(8.))
+                    .py(px(7.))
+                    .rounded(self.theme.radius_control())
+                    .cursor_pointer()
+                    .hover(|style| style.bg(self.theme.soft()))
+                    .flex()
+                    .items_center()
+                    .gap(self.theme.space(8.))
+                    .child(
+                        theme::icons::library()
+                            .size(px(14.))
+                            .flex_none()
+                            .text_color(self.theme.muted()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(self.theme.ink())
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(label),
+                    )
+                    .child(
+                        theme::icons::arrow_up_right()
+                            .size(px(12.))
+                            .flex_none()
+                            .text_color(self.theme.muted()),
+                    )
+                    .on_click(cx.listener(
+                        |drawer, _, window, cx| {
+                            if let Some(cb) =
+                                drawer.on_open_library.as_ref().map(Arc::clone)
+                            {
+                                cb(window, cx);
+                            }
+                        },
+                    )),
+                ),
+            )
+            .into_any_element()
     }
 
     fn hub_quick_launcher(

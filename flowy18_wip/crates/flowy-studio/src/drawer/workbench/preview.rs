@@ -6,8 +6,8 @@ use gpui::Context;
 
 use super::WorkbenchDrawer;
 use crate::drawer::{
-    DrawerTabId, PreviewBody, PreviewMode, load_file_preview_with_fingerprint,
-    probe_file_fingerprint,
+    DrawerTabId, PreviewBody, PreviewMode, PreviewSourceMeta,
+    load_file_preview_with_fingerprint, probe_file_fingerprint,
 };
 use crate::panel::StudioSurface;
 
@@ -22,6 +22,54 @@ impl WorkbenchDrawer {
         }
         self.drawer_open = true;
         self.set_preview_file(Some(path), cx);
+    }
+
+    /// Opens a read-only inline file preview annotated with optional source
+    /// work provenance (`artifact_id` / `work_id`) without changing the active
+    /// composer input target.
+    pub fn open_drawer_file_preview_with_source(
+        &mut self,
+        path: String,
+        source: PreviewSourceMeta,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if path.trim().is_empty() {
+            return;
+        }
+        self.drawer_open = true;
+        let (notice, refresh_trace, needs_ctx) =
+            self.set_preview_file_local_with_source(Some(path), source, cx);
+        if needs_ctx {
+            cx.emit(super::DrawerEvent::RefreshActiveContextReports);
+        }
+        if refresh_trace {
+            cx.emit(super::DrawerEvent::RefreshTraceCache);
+        }
+        if let Some(notice) = notice {
+            cx.emit(super::DrawerEvent::Notice(Some(notice)));
+        }
+    }
+
+    pub(super) fn is_preview_callback_current(
+        &self,
+        drawer_gen: u64,
+        preview_gen: u64,
+        expected_file: &str,
+        expected_artifact_id: Option<&str>,
+        expected_work_id: Option<&str>,
+    ) -> bool {
+        if self.generation != drawer_gen
+            || self.preview_state.generation != preview_gen
+            || self.preview_state.file.as_deref() != Some(expected_file)
+            || self.preview_state.artifact_id.as_deref() != expected_artifact_id
+        {
+            return false;
+        }
+        let current_work_id = self.active_scope.work_id();
+        current_work_id == expected_work_id
+            || (self.preview_state.source_work_id.is_some()
+                && current_work_id
+                    == self.preview_state.source_work_id.as_deref())
     }
 
     pub fn pick_drawer_workspace_file(&self, cx: &Context<'_, Self>) {
@@ -69,12 +117,33 @@ impl WorkbenchDrawer {
         target: String,
         cx: &Context<'_, Self>,
     ) {
+        self.start_preview_load_with_source(
+            target,
+            PreviewSourceMeta::default(),
+            cx,
+        );
+    }
+
+    fn start_preview_load_with_source(
+        &mut self,
+        target: String,
+        source: PreviewSourceMeta,
+        cx: &Context<'_, Self>,
+    ) {
         self.preview_state.clear();
         let preview_gen = self.preview_state.generation;
         let drawer_gen = self.generation;
         self.preview_state.file = Some(target.clone());
+        self.preview_state.artifact_id = source.artifact_id;
+        self.preview_state.source_root_session_id =
+            source.source_root_session_id;
+        self.preview_state.source_work_id = source.source_work_id;
+        self.preview_state.source_work_title = source.source_work_title;
         self.preview_state.mode = PreviewMode::Rendered;
         self.preview_state.set_body(Some(PreviewBody::Loading));
+        let expected_file = target.clone();
+        let expected_artifact_id = self.preview_state.artifact_id.clone();
+        let expected_work_id = self.active_scope.work_id().map(str::to_owned);
         let load_path = target;
         let job = cx.background_executor().spawn(async move {
             load_file_preview_with_fingerprint(&load_path)
@@ -82,9 +151,13 @@ impl WorkbenchDrawer {
         self.preview_state.task = Some(cx.spawn(async move |weak, cx| {
             let (loaded, fingerprint) = job.await;
             let _ = weak.update(cx, |drawer, cx| {
-                if drawer.generation != drawer_gen
-                    || drawer.preview_state.generation != preview_gen
-                {
+                if !drawer.is_preview_callback_current(
+                    drawer_gen,
+                    preview_gen,
+                    &expected_file,
+                    expected_artifact_id.as_deref(),
+                    expected_work_id.as_deref(),
+                ) {
                     return;
                 }
                 if let Some(failed_path) = drawer
@@ -125,6 +198,9 @@ impl WorkbenchDrawer {
         };
         let preview_gen = self.preview_state.generation;
         let drawer_gen = self.generation;
+        let expected_file = target.clone();
+        let expected_artifact_id = self.preview_state.artifact_id.clone();
+        let expected_work_id = self.active_scope.work_id().map(str::to_owned);
         let expected_fp = self.preview_state.fingerprint;
         let was_missing = matches!(
             self.preview_state.body(),
@@ -147,9 +223,13 @@ impl WorkbenchDrawer {
             Some(cx.spawn(async move |weak, cx| {
                 let updated = job.await;
                 let _ = weak.update(cx, |drawer, cx| {
-                    if drawer.generation != drawer_gen
-                        || drawer.preview_state.generation != preview_gen
-                    {
+                    if !drawer.is_preview_callback_current(
+                        drawer_gen,
+                        preview_gen,
+                        &expected_file,
+                        expected_artifact_id.as_deref(),
+                        expected_work_id.as_deref(),
+                    ) {
                         return;
                     }
                     drawer.preview_state.refresh_task = None;
@@ -201,6 +281,20 @@ impl WorkbenchDrawer {
         path: Option<String>,
         cx: &mut Context<'_, Self>,
     ) -> (Option<&'static str>, bool, bool) {
+        self.set_preview_file_local_with_source(
+            path,
+            PreviewSourceMeta::default(),
+            cx,
+        )
+    }
+
+    fn set_preview_file_local_with_source(
+        &mut self,
+        path: Option<String>,
+        source: PreviewSourceMeta,
+        cx: &mut Context<'_, Self>,
+    ) -> (Option<&'static str>, bool, bool) {
+        self.pending_keep_preview = None;
         let was_open = self.drawer_open;
         let prev_ix = self.drawer_deck.active_index();
         let prev_tab = self.drawer_deck.active().clone();
@@ -247,7 +341,7 @@ impl WorkbenchDrawer {
             ));
             self.record_drawer_tab_transition(was_open, prev_ix, &prev_tab);
         }
-        self.start_preview_load(target, cx);
+        self.start_preview_load_with_source(target, source, cx);
         cx.notify();
         (None, false, false)
     }
@@ -522,6 +616,266 @@ mod tests {
                 drawer.diagnostics_drawer.focused_span_id.is_some(),
                 "apply_diagnostics_focus must resolve LatestError against freshly synced spans"
             );
+        });
+
+        drop(panel);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn d06_drawer_transitions_keep_preview_and_late_callback_fence(
+        cx: &mut TestAppContext,
+    ) {
+        let root =
+            crate::test_support::temp_test_path("workbench-drawer-d06-scope");
+        let _ = std::fs::remove_dir_all(&root);
+        let sessions = root.join("sessions");
+        let dir_a = root.join("a");
+        std::fs::create_dir_all(&sessions).expect("create sessions dir");
+        std::fs::create_dir_all(&dir_a).expect("create dir a");
+        let file_a = dir_a.join("quote.md");
+        std::fs::write(&file_a, "# Quote A").expect("write quote A");
+        let file_a_str = file_a.to_string_lossy().into_owned();
+        std::fs::write(
+            sessions.join("history.json"),
+            serde_json::json!({
+                "active": "r-main",
+                "sessions": [
+                    {
+                        "id": "r-main",
+                        "title": "Main Router",
+                        "titled": true,
+                        "updated_at": 100,
+                        "role": "router",
+                        "status": {"kind": "idle"},
+                        "messages": []
+                    },
+                    {
+                        "id": "w-a",
+                        "title": "Work A",
+                        "titled": true,
+                        "updated_at": 110,
+                        "role": "worker",
+                        "root_session_id": "r-main",
+                        "access_mode": "read_write",
+                        "status": {"kind": "completed"},
+                        "messages": []
+                    },
+                    {
+                        "id": "w-b",
+                        "title": "Work B",
+                        "titled": true,
+                        "updated_at": 120,
+                        "role": "worker",
+                        "root_session_id": "r-main",
+                        "access_mode": "read_write",
+                        "status": {"kind": "running"},
+                        "messages": []
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .expect("write history.json");
+
+        let store_root = root.clone();
+        let (panel, vcx) = cx.add_window_view(move |window, cx| {
+            let ui = flowy_ui::UiContext::new(
+                flowy_ui::ThemeOptions::default(),
+                false,
+                cx,
+            );
+            StudioPanel::new(
+                crate::test_support::test_studio_config(store_root),
+                ui,
+                window,
+                cx,
+            )
+        });
+        vcx.run_until_parked();
+
+        // 1. Closed stays closed on work switch; read-only preview leaves composer target intact.
+        let (gen_a, pgen_a) = panel.update(vcx, |panel, cx| {
+            panel.workspace_width_px = 1280.0;
+            panel.open_session("r-main", cx);
+            assert!(!panel.drawer.read(cx).is_open());
+            assert!(panel.open_work_in_main_stage(
+                "r-main",
+                "w-a",
+                "Work A".into(),
+                cx,
+            ));
+            assert!(
+                !panel.drawer.read(cx).is_open(),
+                "D06: switching work while drawer is closed must keep it closed"
+            );
+            assert_eq!(
+                panel.drawer.read(cx).active_scope.work_id(),
+                Some("w-a")
+            );
+
+            panel.open_drawer_work_file_preview(
+                file_a_str.clone(),
+                Some("art-a".into()),
+                Some("r-main".into()),
+                Some("w-a".into()),
+                Some("Work A".into()),
+                cx,
+            );
+            assert!(panel.revision_target.is_none());
+            assert_eq!(panel.active_work_stage_ids(), Some(("r-main", "w-a")));
+            let drawer = panel.drawer.read(cx);
+            assert!(drawer.is_open());
+            assert!(drawer.preview_state.task.is_some());
+            (drawer.generation, drawer.preview_state.generation)
+        });
+
+        // 2. Wide switch from w-a to w-b stays open, clears preview, and drops late load.
+        panel.update(vcx, |panel, cx| {
+            assert!(panel.open_work_in_main_stage(
+                "r-main",
+                "w-b",
+                "Work B".into(),
+                cx,
+            ));
+            let drawer = panel.drawer.read(cx);
+            assert!(drawer.is_open());
+            assert_eq!(drawer.active_scope.work_id(), Some("w-b"));
+            assert_ne!(drawer.generation, gen_a);
+            assert!(drawer.preview_state.file.is_none());
+            assert_eq!(
+                drawer.drawer_deck.active(),
+                &crate::drawer::DrawerTabId::Deliverables
+            );
+            assert!(!drawer.is_preview_callback_current(
+                gen_a,
+                pgen_a,
+                &file_a_str,
+                Some("art-a"),
+                Some("w-a"),
+            ));
+        });
+        vcx.run_until_parked();
+        panel.read_with(vcx, |panel, cx| {
+            let drawer = panel.drawer.read(cx);
+            assert!(
+                drawer.preview_state.file.is_none()
+                    && drawer.preview_state.body().is_none(),
+                "D06: late async preview from Work A must be dropped after switching to Work B"
+            );
+        });
+
+        // 3. Explicit keep-preview rejects mismatched artifact_id (same filename/path)
+        //    and preserves preview only when artifact_id matches exactly.
+        panel.update(vcx, |panel, cx| {
+            panel.return_to_router_stage(cx);
+            panel.open_drawer_work_file_preview(
+                file_a_str.clone(),
+                Some("art-a".into()),
+                Some("r-main".into()),
+                Some("w-a".into()),
+                Some("Work A".into()),
+                cx,
+            );
+            panel.drawer.update(cx, |drawer, _| {
+                drawer.arm_keep_preview_for_revision(
+                    crate::drawer::PreviewKeepTarget {
+                        root_session_id: "r-main".into(),
+                        work_id: "w-a".into(),
+                        artifact_id: Some("art-b".into()),
+                        path: Some(file_a_str.clone()),
+                    },
+                );
+            });
+            assert!(panel.open_work_in_main_stage(
+                "r-main",
+                "w-a",
+                "Work A".into(),
+                cx,
+            ));
+            assert!(
+                panel.drawer.read(cx).preview_state.file.is_none(),
+                "mismatched artifact_id must not retain preview on work switch"
+            );
+
+            panel.return_to_router_stage(cx);
+            panel.open_drawer_work_file_preview(
+                file_a_str.clone(),
+                Some("art-a".into()),
+                Some("r-main".into()),
+                Some("w-a".into()),
+                Some("Work A".into()),
+                cx,
+            );
+            panel.drawer.update(cx, |drawer, _| {
+                drawer.arm_keep_preview_for_revision(
+                    crate::drawer::PreviewKeepTarget {
+                        root_session_id: "r-main".into(),
+                        work_id: "w-a".into(),
+                        artifact_id: Some("art-a".into()),
+                        path: Some(file_a_str.clone()),
+                    },
+                );
+            });
+            assert!(panel.open_work_in_main_stage(
+                "r-main",
+                "w-a",
+                "Work A".into(),
+                cx,
+            ));
+            let drawer = panel.drawer.read(cx);
+            assert!(drawer.is_open());
+            assert_eq!(
+                drawer.preview_state.file.as_deref(),
+                Some(file_a_str.as_str())
+            );
+            assert_eq!(
+                drawer.preview_state.artifact_id.as_deref(),
+                Some("art-a")
+            );
+            assert!(drawer.is_preview_callback_current(
+                drawer.generation,
+                drawer.preview_state.generation,
+                &file_a_str,
+                Some("art-a"),
+                None,
+            ));
+            assert!(!drawer.is_preview_callback_current(
+                drawer.generation,
+                drawer.preview_state.generation,
+                &file_a_str,
+                Some("art-b"),
+                None,
+            ));
+        });
+        vcx.run_until_parked();
+        panel.read_with(vcx, |panel, cx| {
+            let drawer = panel.drawer.read(cx);
+            assert!(
+                matches!(
+                    drawer.preview_state.body(),
+                    Some(crate::drawer::PreviewBody::Markdown(_))
+                ),
+                "retained preview should finish loading after Router -> source Work switch"
+            );
+        });
+
+        // 4. Narrow/overlay mode closes drawer on work switch.
+        panel.update(vcx, |panel, cx| {
+            panel.workspace_width_px = 1000.0;
+            assert!(panel.drawer.read(cx).is_open());
+            assert!(panel.open_work_in_main_stage(
+                "r-main",
+                "w-b",
+                "Work B".into(),
+                cx,
+            ));
+            let drawer = panel.drawer.read(cx);
+            assert!(
+                !drawer.is_open(),
+                "D06: switching work in narrow/overlay mode must close drawer"
+            );
+            assert_eq!(drawer.active_scope.work_id(), Some("w-b"));
         });
 
         drop(panel);
