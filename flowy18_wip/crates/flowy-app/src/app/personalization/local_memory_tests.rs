@@ -16,10 +16,12 @@ use gpui_kit::test::TestQueryExt as _;
 
 use super::controller::Tab;
 use super::local_memory_controller::LocalMemoryController;
+use super::local_memory_picker_menu::format_subject_option_label;
 use super::local_memory_state::{
-    ConflictLatestState, MemoryEditorMode, MemoryEditorTargetKind,
-    MemoryFormError, MemoryLoadState, MemoryPageBanner, MemoryPicker,
-    MemoryTab,
+    ConflictLatestState, DiscardReturnTarget, MemoryEditorMode,
+    MemoryEditorTargetKind, MemoryFormError, MemoryLoadState, MemoryPageBanner,
+    MemoryPicker, MemoryTab, disambiguated_matter_name_by_id,
+    scope_label_for_item, subject_disambiguation_suffix,
 };
 use crate::app::{
     FlowyApp, Screen, Section,
@@ -2748,6 +2750,403 @@ fn dm22_open_from_chat_message_scope_lock_debug_redaction_and_form_invariants(
         assert!(d.item.is_none());
         assert!(d.source_excerpt.is_none());
     });
+
+    drop(agent);
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn nav01_duplicate_subjects_disambiguated_by_short_id_only_on_collision(
+    cx: &TestAppContext,
+) {
+    let root = test_root("nav01-dup-subjects");
+    let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+    let ctrl = open_memory_page(&app, &mut vcx, Locale::ZhCn);
+    let svc = ctrl.read_with(&vcx, |c, _| {
+        c.service_for_test().expect("memory service").clone()
+    });
+    let m1 = block_on_memory(svc.create_subject(CreateSubjectInput {
+        kind: SubjectKind::Matter,
+        name: "青禾项目".into(),
+        contact_org: None,
+    }))
+    .unwrap();
+    let m2 = block_on_memory(svc.create_subject(CreateSubjectInput {
+        kind: SubjectKind::Matter,
+        name: "青禾项目".into(),
+        contact_org: None,
+    }))
+    .unwrap();
+    let _m_unique = block_on_memory(svc.create_subject(CreateSubjectInput {
+        kind: SubjectKind::Matter,
+        name: "独一事项".into(),
+        contact_org: None,
+    }))
+    .unwrap();
+    let c_east = block_on_memory(svc.create_subject(CreateSubjectInput {
+        kind: SubjectKind::Contact,
+        name: "王总".into(),
+        contact_org: Some("华东".into()),
+    }))
+    .unwrap();
+    let _c_south = block_on_memory(svc.create_subject(CreateSubjectInput {
+        kind: SubjectKind::Contact,
+        name: "王总".into(),
+        contact_org: Some("华南".into()),
+    }))
+    .unwrap();
+    let c_no_org_1 = block_on_memory(svc.create_subject(CreateSubjectInput {
+        kind: SubjectKind::Contact,
+        name: "李总".into(),
+        contact_org: None,
+    }))
+    .unwrap();
+    let c_no_org_2 = block_on_memory(svc.create_subject(CreateSubjectInput {
+        kind: SubjectKind::Contact,
+        name: "李总".into(),
+        contact_org: None,
+    }))
+    .unwrap();
+    let c_same_org_1 =
+        block_on_memory(svc.create_subject(CreateSubjectInput {
+            kind: SubjectKind::Contact,
+            name: "张总".into(),
+            contact_org: Some("总包".into()),
+        }))
+        .unwrap();
+    let c_same_org_2 =
+        block_on_memory(svc.create_subject(CreateSubjectInput {
+            kind: SubjectKind::Contact,
+            name: "张总".into(),
+            contact_org: Some("总包".into()),
+        }))
+        .unwrap();
+
+    let s = flowy_studio::ports::short_id;
+    let m1_label = format!("青禾项目 · {}", s(&m1.id));
+    let m2_label = format!("青禾项目 · {}", s(&m2.id));
+    let li1_label = format!("李总 · {}", s(&c_no_org_1.id));
+    let li2_label = format!("李总 · {}", s(&c_no_org_2.id));
+    let z1_label = format!("张总 · 总包 · {}", s(&c_same_org_1.id));
+    let z2_label = format!("张总 · 总包 · {}", s(&c_same_org_2.id));
+
+    // 1. Cold-start bound session (WITHOUT ever opening selector dropdown)
+    // still disambiguates duplicate matter trigger (L2 R1).
+    let bound_label = app.read_with(&vcx, |a, _| {
+        a.tf("memory.matter_bound_label", &[("name", m1_label.as_str())])
+    });
+    let bare_bound_label = app.read_with(&vcx, |a, _| {
+        a.tf("memory.matter_bound_label", &[("name", "青禾项目")])
+    });
+    app.update(&mut vcx, |app, cx| {
+        app.i18n.set_locale(Locale::ZhCn);
+        app.studio
+            .update(cx, |p, cx| p.sync_i18n(app.i18n.clone(), cx));
+        app.apply_section(Section::Studio, cx);
+        let agent = app.studio.read(cx).agent.clone();
+        while agent.is_initializing() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let sid = agent.create_router_session().unwrap();
+        block_on_memory(agent.bind_session_matter(
+            &svc,
+            &sid,
+            Some(m1.id.clone()),
+        ))
+        .unwrap();
+        app.studio.update(cx, |p, cx| {
+            p.open_session(&sid, cx);
+            p.set_surface(flowy_studio::StudioSurface::Chat, cx);
+        });
+        cx.notify();
+    });
+    wait_until(
+        &mut vcx,
+        "cold-start bound trigger shows disambiguated matter",
+        |vcx| vcx.update(|w, _| !w.find_all_by_label(&bound_label).is_empty()),
+    );
+
+    // 1b. Studio matter selector popover disambiguates duplicate matters only.
+    let trigger = vcx
+        .debug_bounds("chat-matter-selector-trigger")
+        .expect("matter selector trigger");
+    vcx.simulate_click(trigger.center(), Modifiers::none());
+    wait_until(&mut vcx, "unique matter loaded in selector", |vcx| {
+        vcx.update(|w, _| !w.find_all_by_label("独一事项").is_empty())
+    });
+    vcx.update(|w, _| {
+        assert_eq!(w.find_all_by_label("独一事项").len(), 1);
+        assert!(
+            w.find_all_by_label("青禾项目").is_empty(),
+            "duplicate matters must not render bare identical labels"
+        );
+        assert_eq!(w.find_all_by_label(&m1_label).len(), 1);
+        assert_eq!(w.find_all_by_label(&m2_label).len(), 1);
+    });
+    vcx.simulate_click(trigger.center(), Modifiers::none());
+    settle_frames(&mut vcx);
+
+    // 2. Memory management Matters & Contacts rails + ContactScope picker.
+    app.update(&mut vcx, FlowyApp::open_memory_management_from_studio);
+    wait_for_ready(&ctrl, &mut vcx, "memory page reopened");
+    ctrl.update(&mut vcx, |c, cx| c.select_tab(MemoryTab::Matters, cx));
+    wait_for_ready(&ctrl, &mut vcx, "matters tab ready");
+    settle_frames(&mut vcx);
+    vcx.update(|w, _| {
+        assert_eq!(w.find_all_by_label("独一事项").len(), 1);
+        assert!(w.find_all_by_label("青禾项目").is_empty());
+        assert_eq!(w.find_all_by_label(&m1_label).len(), 1);
+        assert_eq!(w.find_all_by_label(&m2_label).len(), 1);
+    });
+
+    ctrl.update(&mut vcx, |c, cx| c.select_tab(MemoryTab::Contacts, cx));
+    wait_for_ready(&ctrl, &mut vcx, "contacts tab ready");
+    settle_frames(&mut vcx);
+    vcx.update(|w, _| {
+        assert_eq!(w.find_all_by_label("王总 · 华东").len(), 1);
+        assert_eq!(w.find_all_by_label("王总 · 华南").len(), 1);
+        assert!(w.find_all_by_label("李总").is_empty());
+        assert_eq!(w.find_all_by_label(&li1_label).len(), 1);
+        assert_eq!(w.find_all_by_label(&li2_label).len(), 1);
+        assert!(w.find_all_by_label("张总 · 总包").is_empty());
+        assert_eq!(w.find_all_by_label(&z1_label).len(), 1);
+        assert_eq!(w.find_all_by_label(&z2_label).len(), 1);
+    });
+
+    ctrl.update(&mut vcx, |c, cx| {
+        c.toggle_picker(MemoryPicker::ContactScope, cx);
+    });
+    settle_frames(&mut vcx);
+    let (scope_unique, scope_m1, scope_m2) = app.read_with(&vcx, |a, _| {
+        (
+            a.tf("memory.scope_matter_named", &[("name", "独一事项")]),
+            a.tf("memory.scope_matter_named", &[("name", m1_label.as_str())]),
+            a.tf("memory.scope_matter_named", &[("name", m2_label.as_str())]),
+        )
+    });
+    vcx.update(|w, _| {
+        assert_eq!(w.find_all_by_label(&scope_unique).len(), 1);
+        assert_eq!(w.find_all_by_label(&scope_m1).len(), 1);
+        assert_eq!(w.find_all_by_label(&scope_m2).len(), 1);
+    });
+    // 2b. Selected echo & shared formatter helpers stay disambiguated (L2 R2).
+    ctrl.read_with(&vcx, |c, _| {
+        assert_eq!(
+            disambiguated_matter_name_by_id(&c.matters, &m1.id).as_deref(),
+            Some(m1_label.as_str())
+        );
+        let active_matters = c.active_matters();
+        assert_eq!(format_subject_option_label(&m1, &active_matters), m1_label);
+        let active_contacts = c.active_contacts();
+        assert_eq!(
+            format_subject_option_label(&c_same_org_1, &active_contacts),
+            format!("张总 (总包) · {}", s(&c_same_org_1.id))
+        );
+        assert_eq!(
+            format_subject_option_label(&c_east, &active_contacts),
+            "王总 (华东)"
+        );
+        // Cross-kind guard (L2 O3a): contact without org must not collide with same-name matter.
+        let mut mixed = active_matters;
+        let fake_contact = flowy_memory::MemorySubject {
+            kind: SubjectKind::Contact,
+            id: "con-cross-kind".into(),
+            name: "独一事项".into(),
+            contact_org: None,
+            archived: false,
+            row_rev: 1,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        };
+        mixed.push(&fake_contact);
+        assert_eq!(subject_disambiguation_suffix(&fake_contact, &mixed), None);
+    });
+    let expected_item_scope = app.read_with(&vcx, |a, _| {
+        scope_label_for_item(
+            SubjectKind::Matter,
+            "青禾项目",
+            Some(&m1.id),
+            &[m1.clone(), m2.clone()],
+            &a.i18n,
+        )
+    });
+    assert_eq!(expected_item_scope, scope_m1);
+
+    // 3. Archiving `m2` and returning WITHOUT opening selector clears stale suffix (L2 R1).
+    block_on_memory(svc.archive_subject(m2.id, 1)).unwrap();
+    app.update(&mut vcx, FlowyApp::return_from_memory_management);
+    wait_until(
+        &mut vcx,
+        "stale suffix cleared after archiving duplicate matter",
+        |vcx| {
+            vcx.update(|w, _| {
+                !w.find_all_by_label(&bare_bound_label).is_empty()
+            })
+        },
+    );
+    // Creating a new duplicate matter and returning re-applies disambiguation suffix.
+    app.update(&mut vcx, FlowyApp::open_memory_management_from_studio);
+    settle_frames(&mut vcx);
+    let _m4 = block_on_memory(svc.create_subject(CreateSubjectInput {
+        kind: SubjectKind::Matter,
+        name: "青禾项目".into(),
+        contact_org: None,
+    }))
+    .unwrap();
+    app.update(&mut vcx, FlowyApp::return_from_memory_management);
+    wait_until(
+        &mut vcx,
+        "suffix restored after creating new duplicate matter",
+        |vcx| vcx.update(|w, _| !w.find_all_by_label(&bound_label).is_empty()),
+    );
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn nav05_leaving_studio_dismisses_idle_chat_source_editor_only(
+    cx: &TestAppContext,
+) {
+    let root = test_root("nav05-chat-editor-leave");
+    let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+    let ctrl = memory_ctrl(&app, &vcx);
+    let agent = AgentHandle::with_config(
+        root.join("nav05-agent"),
+        LlmConfig::default(),
+    );
+    let sid = agent.create_router_session().expect("session");
+    let raw = "NAV05_UNSAVED_QUOTE_5501 暂不对外";
+    let sub_id: u128 = 0x5501_0001;
+    let verified = VerifiedDirectUserMessage {
+        session_id: sid,
+        message_id: format!("submission-{sub_id:032x}"),
+        raw_text: raw.to_owned(),
+        sha256: sha256_bytes(raw.as_bytes()),
+        service_epoch: agent.service_epoch(),
+        bound_matter_id: None,
+    };
+
+    // 1. Staying on Studio preserves idle chat_source editor; leaving clears it synchronously.
+    app.update(&mut vcx, |app, cx| {
+        app.screen = Screen::Main;
+        app.apply_section(Section::Studio, cx);
+    });
+    ctrl.update(&mut vcx, |c, cx| {
+        c.open_from_chat_message(agent.clone(), Some(verified.clone()), cx);
+    });
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |a, _| {
+        assert_eq!(a.active_dialog, ActiveDialog::MemoryEditor);
+    });
+    app.update(&mut vcx, |app, cx| {
+        app.apply_section(Section::Studio, cx);
+        assert_eq!(app.active_dialog, ActiveDialog::MemoryEditor);
+        app.apply_section(Section::Library, cx);
+        assert_eq!(
+            app.active_dialog,
+            ActiveDialog::None,
+            "leaving Studio must synchronously dismiss idle chat_source editor"
+        );
+        // Opening another dialog in the same update must not be wiped by a
+        // queued CloseDialog event (L2 O1).
+        app.active_dialog = ActiveDialog::Import;
+    });
+    settle_frames(&mut vcx);
+    assert_eq!(
+        app.read_with(&vcx, |a, _| a.active_dialog),
+        ActiveDialog::Import
+    );
+    app.update(&mut vcx, |app, cx| {
+        app.active_dialog = ActiveDialog::None;
+        cx.notify();
+    });
+    assert!(ctrl.read_with(&vcx, |c, _| c.editor.is_none()));
+    app.update(&mut vcx, |app, cx| app.apply_section(Section::Studio, cx));
+    settle_frames(&mut vcx);
+    assert_eq!(
+        app.read_with(&vcx, |a, _| a.active_dialog),
+        ActiveDialog::None
+    );
+
+    // 2. Stacked MemoryDiscardConfirm over idle chat_source editor is also dismissed.
+    ctrl.update(&mut vcx, |c, cx| {
+        c.open_from_chat_message(agent.clone(), Some(verified.clone()), cx);
+        c.set_editor_keep_source_excerpt(true, cx);
+        c.request_close_item_editor(cx);
+    });
+    settle_frames(&mut vcx);
+    assert_eq!(
+        app.read_with(&vcx, |a, _| a.active_dialog),
+        ActiveDialog::MemoryDiscardConfirm
+    );
+    app.update(&mut vcx, |app, cx| {
+        app.apply_section(Section::More, cx);
+        assert_eq!(app.active_dialog, ActiveDialog::None);
+    });
+    ctrl.read_with(&vcx, |c, _| {
+        assert!(c.editor.is_none());
+        assert!(c.discard_target.is_none());
+    });
+
+    // 3. In-flight save (saving == true) must NOT be dismissed on leaving Studio.
+    app.update(&mut vcx, |app, cx| app.apply_section(Section::Studio, cx));
+    ctrl.update(&mut vcx, |c, cx| {
+        c.open_from_chat_message(agent.clone(), Some(verified.clone()), cx);
+        c.editor.as_mut().unwrap().saving = true;
+    });
+    settle_frames(&mut vcx);
+    app.update(&mut vcx, |app, cx| {
+        app.apply_section(Section::Library, cx);
+        assert_eq!(app.active_dialog, ActiveDialog::MemoryEditor);
+    });
+    assert!(ctrl.read_with(&vcx, |c, _| c.editor.is_some()));
+    ctrl.update(&mut vcx, |c, cx| {
+        c.editor.as_mut().unwrap().saving = false;
+        c.close_item_editor_immediately(cx);
+    });
+    settle_frames(&mut vcx);
+
+    // 3b. SubjectEditor's MemoryDiscardConfirm with a lingering idle chat_source
+    // editor must NOT be dismissed when leaving Studio (L2 R3).
+    app.update(&mut vcx, |app, cx| app.apply_section(Section::Studio, cx));
+    ctrl.update(&mut vcx, |c, cx| {
+        c.open_from_chat_message(agent.clone(), Some(verified), cx);
+        c.discard_target = Some(DiscardReturnTarget::SubjectEditor);
+    });
+    app.update(&mut vcx, |app, cx| {
+        app.active_dialog = ActiveDialog::MemoryDiscardConfirm;
+        cx.notify();
+    });
+    settle_frames(&mut vcx);
+    app.update(&mut vcx, |app, cx| {
+        app.apply_section(Section::Library, cx);
+        assert_eq!(app.active_dialog, ActiveDialog::MemoryDiscardConfirm);
+    });
+    ctrl.read_with(&vcx, |c, _| {
+        assert!(c.editor.is_some());
+        assert_eq!(c.discard_target, Some(DiscardReturnTarget::SubjectEditor));
+    });
+    ctrl.update(&mut vcx, |c, cx| {
+        c.discard_target = None;
+        c.close_item_editor_immediately(cx);
+    });
+    settle_frames(&mut vcx);
+
+    // 4. Manual editor (chat_source == None) stays untouched across section change.
+    app.update(&mut vcx, |app, cx| app.apply_section(Section::More, cx));
+    ctrl.update(&mut vcx, LocalMemoryController::open_add_item_editor);
+    settle_frames(&mut vcx);
+    app.update(&mut vcx, |app, cx| {
+        app.apply_section(Section::Library, cx);
+        assert_eq!(app.active_dialog, ActiveDialog::MemoryEditor);
+    });
+    assert!(ctrl.read_with(&vcx, |c, _| c.editor.is_some()));
+    ctrl.update(
+        &mut vcx,
+        LocalMemoryController::close_item_editor_immediately,
+    );
 
     drop(agent);
     drop(app);

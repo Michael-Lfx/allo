@@ -859,6 +859,9 @@ impl FlowyApp {
         if self.screen != Screen::Main {
             return;
         }
+        if self.nav_back.last() == Some(&Section::Studio) {
+            self.nav_back.pop();
+        }
         self.section = Section::Studio;
         self.personalization.update(cx, |personalization, cx| {
             personalization.on_section_changed(Section::Studio, cx);
@@ -907,8 +910,31 @@ impl FlowyApp {
                 });
             } else {
                 // Original session disappeared or was archived — never guess by title.
+                let epoch = self.studio.read(cx).agent.service_epoch();
                 self.studio.update(cx, StudioPanel::reset_session);
                 self.dock_visible = true;
+                // `reset_session` queues `StudioEvent::Notice(None)` for flush
+                // after this update; defer the notice behind it in the same
+                // GPUI effect queue without touching shared `panel/nav.rs`.
+                let weak = cx.entity().downgrade();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        let same_idle_studio = app.screen == Screen::Main
+                            && app.section == Section::Studio
+                            && app.notice.is_none()
+                            && app.studio.read(cx).agent.service_epoch()
+                                == epoch
+                            && app
+                                .studio
+                                .read(cx)
+                                .agent
+                                .active_session_id()
+                                .is_none();
+                        if same_idle_studio {
+                            app.note("updates.source_missing", cx);
+                        }
+                    });
+                });
             }
         } else {
             self.studio.update(cx, |panel, cx| {
@@ -924,9 +950,6 @@ impl FlowyApp {
             });
         }
         self.sync_studio_shell_nav(cx);
-        self.personalization.update(cx, |p, cx| {
-            p.on_section_changed(Section::Studio, cx);
-        });
         cx.notify();
     }
 

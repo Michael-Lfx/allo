@@ -29,7 +29,12 @@ pub(super) fn render_memory_picker_popover(
     let phase = ctrl.picker_phase();
     let search_state = ctrl.search_query().clone();
     let search_text = ctrl.search_text().to_owned();
-    let verified_matter_name = ctrl.verified_matter().map(|m| m.name.clone());
+    let verified_matter_name = ctrl.verified_matter().map(|m| {
+        super::matter_selector_view::disambiguated_matter_name(
+            m,
+            ctrl.active_matters(),
+        )
+    });
     let matter_items: Vec<MemoryItemSummary> =
         ctrl.picker_matter_items().to_vec();
     let global_items: Vec<MemoryItemSummary> =
@@ -80,6 +85,7 @@ pub(super) fn render_memory_picker_popover(
             let target = controller.clone();
             let label = i18n.t("memory.manage_entry");
             ui::interactive("memory-picker-manage", label.clone(), &theme)
+                .tab_index(1)
                 .h(px(24.))
                 .px(px(6.))
                 .rounded(theme.radius_control())
@@ -154,6 +160,7 @@ pub(super) fn render_memory_picker_popover(
     let mut panel = div()
         .id("composer-memory-picker-panel")
         .debug_selector(|| "composer-memory-picker-panel".to_owned())
+        .tab_group()
         .w(px(PICKER_WIDTH_PX))
         .rounded(theme.radius_card())
         .border_1()

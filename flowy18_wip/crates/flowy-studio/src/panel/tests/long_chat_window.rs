@@ -6,23 +6,29 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::{Read as _, Write as _};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use flowy_agent::{
-    ChatHistory, ChatHistoryDirection, ChatHistoryWindow,
+    AttachmentReference, ChatHistory, ChatHistoryDirection, ChatHistoryWindow,
     ChatHistoryWindowOutcome, ChatHistoryWindowRequest, ChatLine, LlmConfig,
-    ServiceRouteDescriptor, SessionRouteStatus, TurnStatus,
+    PromptSubmission, ServiceRouteDescriptor, SessionRouteStatus, TurnStatus,
+    sha256_bytes,
 };
-use gpui::{AppContext as _, Entity, TestAppContext, px, size};
+use flowy_memory::{
+    CreateItemInput, ForgetItemInput, ManageScope, MemoryCategory,
+    MemoryService, SELF_SUBJECT_ID, ScopedReadOutcome,
+};
+use gpui::{AppContext as _, Entity, Modifiers, TestAppContext, px, size};
 use serde_json::{Value, json};
 
 use super::super::*;
+use super::dialogue_memory_preview::{block_on_memory, wait_until};
 use crate::feed::{HistoryPageKind, HistoryPageRequest};
 
 struct GateState<T> {
@@ -1350,5 +1356,723 @@ fn dm22_stale_page_reply_same_message_id_and_session_switch_never_leak(
     });
 
     drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+struct MockH1Server {
+    addr: SocketAddr,
+    base_url: String,
+    stop: Arc<AtomicBool>,
+    bodies: Arc<Mutex<Vec<String>>>,
+    bg_started: Arc<(Mutex<bool>, Condvar)>,
+    bg_release: Arc<(Mutex<bool>, Condvar)>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MockH1Server {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let bg_started = Arc::new((Mutex::new(false), Condvar::new()));
+        let bg_release = Arc::new((Mutex::new(false), Condvar::new()));
+        let (stop_c, bodies_c, started_c, release_c) = (
+            Arc::clone(&stop),
+            Arc::clone(&bodies),
+            Arc::clone(&bg_started),
+            Arc::clone(&bg_release),
+        );
+        let handle = std::thread::spawn(move || {
+            for incoming in listener.incoming() {
+                if stop_c.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut stream) = incoming else {
+                    break;
+                };
+                let (bodies_t, started_t, release_t) = (
+                    Arc::clone(&bodies_c),
+                    Arc::clone(&started_c),
+                    Arc::clone(&release_c),
+                );
+                let _ = std::thread::spawn(move || {
+                    let _ =
+                        stream.set_read_timeout(Some(Duration::from_secs(10)));
+                    let mut buf = Vec::new();
+                    let mut tmp = [0_u8; 4096];
+                    let mut header_end = None;
+                    let mut content_len = 0_usize;
+                    while let Ok(n) = stream.read(&mut tmp) {
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) =
+                                buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                            for line in
+                                String::from_utf8_lossy(&buf[..pos]).lines()
+                            {
+                                let lower = line.to_ascii_lowercase();
+                                if let Some(v) =
+                                    lower.strip_prefix("content-length:")
+                                {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(he) = header_end
+                            && buf.len() >= he + content_len
+                        {
+                            break;
+                        }
+                    }
+                    let body = header_end.map_or_else(String::new, |he| {
+                        String::from_utf8_lossy(&buf[he..]).into_owned()
+                    });
+                    if body.is_empty() {
+                        return;
+                    }
+                    let is_qa = body.contains("H1_QA_QUESTION");
+                    let is_bg = body.contains("BG_HOLD_TASK");
+                    bodies_t.lock().unwrap().push(body);
+                    let (ctype, payload) = if is_qa {
+                        (
+                            "application/json",
+                            json!({
+                                "choices": [{
+                                    "message": {
+                                        "content": "ISOLATED_QA_ANSWER"
+                                    }
+                                }]
+                            })
+                            .to_string(),
+                        )
+                    } else {
+                        let text = if is_bg {
+                            let (lock, cvar) = &*started_t;
+                            *lock.lock().unwrap() = true;
+                            cvar.notify_all();
+                            let (rlock, rcvar) = &*release_t;
+                            let mut guard = rlock.lock().unwrap();
+                            let deadline =
+                                Instant::now() + Duration::from_secs(10);
+                            while !*guard && Instant::now() < deadline {
+                                guard = rcvar
+                                    .wait_timeout(
+                                        guard,
+                                        Duration::from_millis(50),
+                                    )
+                                    .unwrap()
+                                    .0;
+                            }
+                            drop(guard);
+                            "bg-done".to_owned()
+                        } else {
+                            "H1 tall line\n".repeat(24)
+                        };
+                        let chunk = json!({
+                            "id": "r",
+                            "object": "chat.completion.chunk",
+                            "choices": [{
+                                "index": 0,
+                                "delta": {
+                                    "role": "assistant",
+                                    "content": text,
+                                },
+                                "finish_reason": "stop",
+                            }]
+                        });
+                        (
+                            "text/event-stream",
+                            format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+                        )
+                    };
+                    let len = payload.len();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\n\
+                         Content-Length: {len}\r\nConnection: close\r\n\r\n\
+                         {payload}",
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                });
+            }
+        });
+        Self {
+            addr,
+            base_url: format!("http://{addr}/v1"),
+            stop,
+            bodies,
+            bg_started,
+            bg_release,
+            handle: Some(handle),
+        }
+    }
+
+    fn body_count(&self) -> usize {
+        self.bodies.lock().unwrap().len()
+    }
+
+    fn last_body(&self) -> String {
+        self.bodies
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn wait_bg_started(&self) {
+        let (lock, cvar) = &*self.bg_started;
+        let mut guard = lock.lock().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !*guard && Instant::now() < deadline {
+            guard = cvar
+                .wait_timeout(guard, Duration::from_millis(50))
+                .unwrap()
+                .0;
+        }
+        let started = *guard;
+        drop(guard);
+        assert!(started, "background task did not reach mock server");
+    }
+
+    fn release_bg(&self) {
+        let (lock, cvar) = &*self.bg_release;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+}
+
+impl Drop for MockH1Server {
+    fn drop(&mut self) {
+        self.release_bg();
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+/// End-to-end stitch of H1 `#749` old-page pagination and PR-8 roundtrip:
+/// load older -> save genuine direct message -> return to same message and
+/// scroll offset -> keep attachment draft and active sibling background task ->
+/// isolated Q&A -> forget -> restart and send ordinary follow-up.
+/// Row-reuse eviction and stale-page ABA barriers are already covered by
+/// `dm22_save_as_memory_h1_row_reuse_eviction_and_session_switch` and
+/// `dm22_stale_page_reply_same_message_id_and_session_switch_never_leak`.
+#[gpui::test]
+fn h1_pr8_old_page_save_return_attachment_bg_qa_forget_followup(
+    cx: &TestAppContext,
+) {
+    let root = crate::test_support::temp_test_path("h1-pr8-cross");
+    std::fs::create_dir_all(&root).unwrap();
+    let att_path = root.join("h1-spec.txt");
+    std::fs::write(&att_path, "h1 attachment body").unwrap();
+    let server = MockH1Server::start();
+    let make_llm = || LlmConfig {
+        api_key: Some("k".into()),
+        base_url: server.base_url.clone(),
+        model: "m".into(),
+        provider: "openai".into(),
+        ..LlmConfig::default()
+    };
+    let make_route = || ServiceRouteDescriptor {
+        channel: "byok".into(),
+        issuer: "local-test".into(),
+        service: "openai".into(),
+        endpoint: server.base_url.clone(),
+        verified_subject: Some("u".into()),
+        billing_identity: "byok".into(),
+        credential_ref_version: None,
+    };
+
+    let memory = MemoryService::open(MemoryService::default_db_path(&root))
+        .expect("open memory service");
+    let (panel, mut vcx) = open_test_panel(cx, root.clone(), make_llm());
+    let emitted: Arc<
+        Mutex<Vec<Option<flowy_agent::VerifiedDirectUserMessage>>>,
+    > = Arc::new(Mutex::new(Vec::new()));
+    let emitted_sub = Arc::clone(&emitted);
+    vcx.update(|_, cx| {
+        cx.subscribe(&panel, move |_, ev: &StudioEvent, _| {
+            if let StudioEvent::SaveMessageAsMemory(v) = ev {
+                emitted_sub.lock().unwrap().push(v.clone());
+            }
+        })
+        .detach();
+    });
+
+    let (s_h1, s_other, s_bg) = panel.update(&mut vcx, |p, cx| {
+        p.initialized = true;
+        p.history_window.page_turns = 2;
+        p.history_window.retained_max_turns = 4;
+        let _ = p.agent.set_service_route(Some(make_route()));
+        p.catalog.replace(vec![flowy_agent::CatalogModel {
+            id: "m".into(),
+            name: "M".into(),
+            ..Default::default()
+        }]);
+        p.set_memory_service(Some(memory.clone()), false, cx);
+        let h1 = p.agent.create_router_session().unwrap();
+        let other = p.agent.create_router_session().unwrap();
+        let bg = p.agent.create_router_session().unwrap();
+        for sid in [&h1, &other, &bg] {
+            if let SessionRouteStatus::ConfirmationRequired {
+                confirmation,
+                ..
+            } = p.agent.session_route_status(sid)
+            {
+                let _ = p.agent.confirm_session_route(&confirmation);
+            }
+        }
+        p.open_session(&h1, cx);
+        (h1, other, bg)
+    });
+
+    let submit_and_wait = |panel: &Entity<StudioPanel>,
+                           vcx: &mut gpui::VisualTestContext,
+                           sid: &str,
+                           sub_id: u128,
+                           text: &str| {
+        let target_posts = server.body_count() + 1;
+        panel.update(vcx, |p, _| {
+            let gen0 = p.agent.context_generation();
+            p.agent
+                .submit_router_direct_submission_if_active(
+                    sub_id,
+                    PromptSubmission {
+                        text: text.to_owned(),
+                        display_text: None,
+                        skills: Vec::new(),
+                        references: Vec::new(),
+                        attachments: Vec::new(),
+                        quote: None,
+                    },
+                    Some(sha256_bytes(text.as_bytes())),
+                    Some(sid),
+                    gen0,
+                    None,
+                )
+                .expect("submit direct");
+        });
+        let deadline = Instant::now()
+            + flowy_core::test_wait_timeout(Duration::from_secs(15));
+        while Instant::now() < deadline {
+            let idle = panel.update(vcx, |p, cx| {
+                let updates = p.agent.drain_updates();
+                if !updates.is_empty() {
+                    p.process_agent_updates(updates, cx);
+                }
+                let active =
+                    p.agent.active_session_id().as_deref() == Some(sid);
+                !p.agent.session_status(sid).is_busy()
+                    && (!active
+                        || (!p.status.is_busy() && !p.submission_pending))
+            });
+            vcx.run_until_parked();
+            if idle && server.body_count() >= target_posts {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("session {sid} turn `{text}` did not settle");
+    };
+
+    // 1. Submit genuine old message (turn 0) + 5 filler turns so turn 0 is
+    //    strictly outside the latest 2-turn window.
+    let raw_old = "H1_OLD_QUOTE_749 仅作内部复核";
+    let sub_old: u128 = 0x7490_0001;
+    let mid_old = format!("submission-{sub_old:032x}");
+    submit_and_wait(&panel, &mut vcx, &s_h1, sub_old, raw_old);
+    for idx in 1_u128..=5 {
+        submit_and_wait(
+            &panel,
+            &mut vcx,
+            &s_h1,
+            0x7490_0001 + idx,
+            &format!("pad-{idx}"),
+        );
+    }
+
+    panel.update(&mut vcx, |p, cx| {
+        p.open_session(&s_other, cx);
+        p.open_session(&s_h1, cx);
+    });
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    panel.read_with(&vcx, |p, cx| {
+        assert_eq!(
+            (p.history_window.first_turn, p.history_window.end_turn),
+            (4, 6)
+        );
+        assert!(p.history_window.has_older);
+        let in_latest = p.feed.read(cx).test_lines().iter().any(|l| {
+            matches!(
+                l,
+                ChatLine::User {
+                    message_id: Some(id),
+                    ..
+                } if id == &mid_old
+            )
+        });
+        assert!(!in_latest, "turn 0 must not appear in latest 2-turn window");
+    });
+
+    // 2. Load older pages until turn 0 is loaded, then anchor on mid_old.
+    for _ in 0..4 {
+        let maybe_anchor = panel.read_with(&vcx, |p, _| {
+            (p.history_window.first_turn > 0)
+                .then(|| p.history_window.oldest_anchor.clone())
+                .flatten()
+        });
+        let Some(anchor) = maybe_anchor else {
+            break;
+        };
+        panel.update(&mut vcx, |p, cx| {
+            // Move the reading anchor to the top of the current window before
+            // paging older so `clamp_merged_range` evicts the newer tail (same
+            // as `h02`).
+            p.feed.update(cx, |f, cx| {
+                f.set_historical_scroll_anchor(0, 0.0, cx);
+            });
+            super::super::history_paging::handle_history_page_request(
+                p,
+                HistoryPageRequest::LoadOlder { anchor },
+                cx,
+            );
+        });
+        vcx.run_until_parked();
+        vcx.update(|w, cx| w.draw(cx).clear(cx));
+    }
+    panel.update(&mut vcx, |p, cx| {
+        assert_eq!(p.history_window.first_turn, 0);
+        assert!(p.history_window.has_newer);
+        p.feed.update(cx, |feed, cx| {
+            let old_ix = feed
+                .test_lines()
+                .iter()
+                .position(|l| {
+                    matches!(
+                        l,
+                        ChatLine::User {
+                            message_id: Some(id),
+                            ..
+                        } if id == &mid_old
+                    )
+                })
+                .expect("mid_old loaded on older page");
+            feed.set_historical_scroll_anchor(old_ix, 12.0, cx);
+        });
+    });
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+
+    // 3. Save genuine direct user message from the older page with excerpt.
+    panel.update(&mut vcx, |p, cx| {
+        p.request_save_message_as_memory(Some(&mid_old), cx);
+    });
+    vcx.run_until_parked();
+    let verified = emitted
+        .lock()
+        .unwrap()
+        .remove(0)
+        .expect("old-page message must verify");
+    assert_eq!(verified.session_id, s_h1);
+    assert_eq!(verified.message_id, mid_old);
+    assert_eq!(verified.raw_text, raw_old);
+    let saved_item = block_on_memory(memory.create_item_with_excerpt(
+        CreateItemInput {
+            subject_id: SELF_SUBJECT_ID.into(),
+            matter_id: None,
+            category: MemoryCategory::Fact,
+            title: "H1 saved fact".into(),
+            body: "H1_SAVED_SECRET_ONLY_991".into(),
+        },
+        Some(verified.raw_text),
+    ))
+    .unwrap();
+
+    // 4. Stage attachment + draft, start a sibling background task behind a
+    //    bounded barrier, detour via s_other (verifying fail-closed save), and
+    //    return to s_h1 -> same message, scroll offset, draft, and bg task.
+    panel.update(&mut vcx, |p, cx| {
+        p.fill_prompt("H1_DRAFT_WITH_ATT", cx);
+        p.attach_staged_file(
+            AttachmentReference {
+                path: att_path,
+                display_name: "h1-spec.txt".into(),
+                mime: "text/plain".into(),
+                byte_len: 18,
+                staged: false,
+            },
+            cx,
+        );
+    });
+    vcx.run_until_parked();
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    vcx.run_until_parked();
+
+    panel.update(&mut vcx, |p, cx| {
+        p.open_session(&s_bg, cx);
+        let gen0 = p.agent.context_generation();
+        p.agent
+            .submit_router_direct_submission_if_active(
+                0x7490_0099,
+                PromptSubmission {
+                    text: "BG_HOLD_TASK".into(),
+                    display_text: None,
+                    skills: Vec::new(),
+                    references: Vec::new(),
+                    attachments: Vec::new(),
+                    quote: None,
+                },
+                Some(sha256_bytes(b"BG_HOLD_TASK")),
+                Some(&s_bg),
+                gen0,
+                None,
+            )
+            .expect("submit bg task");
+    });
+    server.wait_bg_started();
+
+    panel.update(&mut vcx, |p, cx| {
+        p.open_session(&s_other, cx);
+        p.request_save_message_as_memory(Some(&mid_old), cx);
+    });
+    vcx.run_until_parked();
+    assert_eq!(
+        emitted.lock().unwrap().remove(0),
+        None,
+        "saving s_h1 mid_old from s_other must fail closed"
+    );
+
+    panel.update(&mut vcx, |p, cx| {
+        p.open_session(&s_h1, cx);
+        p.revalidate_dialogue_memory(cx);
+    });
+    vcx.run_until_parked();
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    panel.read_with(&vcx, |p, cx| {
+        let feed = p.feed.read(cx);
+        assert_eq!(
+            feed.first_visible_stable_message_id().as_deref(),
+            Some(mid_old.as_str()),
+            "returning to s_h1 must restore mid_old anchor"
+        );
+        let drift = (f32::from(feed.first_visible_offset().offset_in_item)
+            - 12.0)
+            .abs();
+        assert!(drift <= 1.0, "scroll offset drift {drift} > 1px");
+        let compiled = p.compiled_draft_submission(cx);
+        assert_eq!(compiled.text, "H1_DRAFT_WITH_ATT");
+        assert_eq!(compiled.attachments.len(), 1);
+        assert_eq!(compiled.attachments[0].display_name, "h1-spec.txt");
+        assert!(
+            p.agent.session_status(&s_bg).is_busy(),
+            "sibling background task must remain active across return"
+        );
+    });
+
+    server.release_bg();
+    wait_until(&mut vcx, "bg session finishes", |v| {
+        panel.update(v, |p, cx| {
+            let updates = p.agent.drain_updates();
+            if !updates.is_empty() {
+                p.process_agent_updates(updates, cx);
+            }
+            !p.agent.session_status(&s_bg).is_busy()
+        })
+    });
+    panel.read_with(&vcx, |p, cx| {
+        assert_eq!(p.agent.active_session_id().as_deref(), Some(s_h1.as_str()));
+        assert_eq!(
+            p.feed.read(cx).first_visible_stable_message_id().as_deref(),
+            Some(mid_old.as_str())
+        );
+    });
+
+    // 5. Select saved item, confirm attachment blocks isolated Q&A (0 POST),
+    //    then remove attachment and complete isolated one-shot Q&A.
+    panel.update(&mut vcx, |p, cx| {
+        p.sync_dialogue_memory_context(false, cx);
+        p.open_popover(ActivePopover::MemoryPicker);
+        p.sync_dialogue_memory_popovers(cx);
+    });
+    wait_until(&mut vcx, "picker ready", |v| {
+        panel.read_with(v, |p, cx| {
+            p.dialogue_memory.read(cx).test_picker_ready()
+        })
+    });
+    panel.update(&mut vcx, |p, cx| {
+        p.dialogue_memory.update(cx, |dm, cx| {
+            dm.test_select_candidate(
+                &saved_item.id,
+                saved_item.row_rev,
+                false,
+                false,
+                0,
+                cx,
+            );
+        });
+        p.close_all_popovers();
+        p.sync_dialogue_memory_popovers(cx);
+    });
+    wait_until(&mut vcx, "saved item preview added", |v| {
+        panel.read_with(v, |p, cx| {
+            p.dialogue_memory.read(cx).pending_selection_count() == 0
+                && p.composer
+                    .read(cx)
+                    .memory_preview_entries()
+                    .iter()
+                    .any(|e| e.item_id == saved_item.id)
+        })
+    });
+
+    let posts_before_qa = server.body_count();
+    panel.update(&mut vcx, |p, cx| {
+        p.request_isolated_memory_qa(cx);
+    });
+    vcx.run_until_parked();
+    assert_eq!(
+        panel.read_with(&vcx, |p, _| p.notice),
+        Some("memory.qa_plain_text_only")
+    );
+    assert_eq!(server.body_count(), posts_before_qa);
+
+    wait_until(&mut vcx, "attachment remove button", |v| {
+        v.debug_bounds("composer-att-remove-0").is_some()
+    });
+    let rm_bounds = vcx.debug_bounds("composer-att-remove-0").unwrap();
+    vcx.simulate_click(rm_bounds.center(), Modifiers::none());
+    vcx.run_until_parked();
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    panel.update(&mut vcx, |p, cx| {
+        assert!(p.composer.read(cx).host().attachment_tray().is_empty());
+        p.fill_prompt("H1_QA_QUESTION", cx);
+    });
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    panel.update(&mut vcx, |p, cx| {
+        p.request_isolated_memory_qa(cx);
+    });
+    wait_until(&mut vcx, "isolated QA confirm modal", |v| {
+        panel.read_with(v, |p, cx| {
+            p.active_board_modal_scope(cx)
+                == Some(crate::dialogue_memory::ISOLATED_QA_CONFIRM_SCOPE)
+        })
+    });
+    panel.update(&mut vcx, |p, cx| {
+        assert!(p.board_modal_layer(cx).is_some());
+        p.dialogue_memory.update(cx, |dm, cx| {
+            dm.confirm_isolated_qa_send(cx);
+        });
+    });
+    wait_until(&mut vcx, "isolated QA answer card", |v| {
+        v.debug_bounds("isolated-qa-answer-card").is_some()
+    });
+    assert_eq!(server.body_count(), posts_before_qa + 1);
+    let qa_body = server.last_body();
+    assert!(qa_body.contains("H1_QA_QUESTION"));
+    assert!(qa_body.contains("H1_SAVED_SECRET_ONLY_991"));
+
+    panel.update(&mut vcx, |p, cx| {
+        assert_eq!(p.composer.read(cx).memory_preview_entries(), []);
+        let win = p.agent.chat_history_window(&ChatHistoryWindowRequest {
+            session_id: s_h1.clone(),
+            view_instance: 1,
+            request_seq: 1,
+            direction: ChatHistoryDirection::Range {
+                first_turn: 0,
+                end_turn: 20,
+            },
+            max_turns: 20,
+            max_bytes: 256 * 1024,
+            known_revision: None,
+            known_summary_revision: None,
+        });
+        let dump = format!("{:?}", win.history.rows);
+        assert!(!dump.contains("H1_QA_QUESTION"));
+        assert!(!dump.contains("ISOLATED_QA_ANSWER"));
+        p.dialogue_memory.update(cx, |dm, cx| {
+            let _ = dm.dismiss_isolated_qa_banner(cx);
+        });
+    });
+
+    // 6. Forget the saved item, restart StudioPanel, and send an ordinary
+    //    follow-up verifying provenance cleared and zero memory/QA leakage.
+    block_on_memory(memory.forget_item(ForgetItemInput {
+        scope: ManageScope::SelfGlobal,
+        item_id: saved_item.id.clone(),
+        expected_rev: saved_item.row_rev,
+        include_archived: false,
+    }))
+    .unwrap();
+    let after_forget = block_on_memory(memory.get_manage_item(
+        ManageScope::SelfGlobal,
+        saved_item.id,
+        false,
+        memory.current_query_generation(),
+    ))
+    .unwrap();
+    assert!(matches!(
+        after_forget,
+        ScopedReadOutcome::Fresh { value: None, .. }
+    ));
+
+    drop(panel);
+    drop(memory);
+    let memory2 = MemoryService::open(MemoryService::default_db_path(&root))
+        .expect("reopen memory service");
+    let (panel2, mut vcx2) = open_test_panel(cx, root.clone(), make_llm());
+    panel2.update(&mut vcx2, |p, cx| {
+        p.initialized = true;
+        let _ = p.agent.set_service_route(Some(make_route()));
+        if let SessionRouteStatus::ConfirmationRequired {
+            confirmation, ..
+        } = p.agent.session_route_status(&s_h1)
+        {
+            let _ = p.agent.confirm_session_route(&confirmation);
+        }
+        p.catalog.replace(vec![flowy_agent::CatalogModel {
+            id: "m".into(),
+            name: "M".into(),
+            ..Default::default()
+        }]);
+        p.set_memory_service(Some(memory2.clone()), false, cx);
+        p.open_session(&s_h1, cx);
+        assert!(
+            p.agent
+                .verify_direct_user_message(&s_h1, &mid_old)
+                .is_none(),
+            "in-memory provenance must not survive restart"
+        );
+        p.fill_prompt("H1_FOLLOWUP_ORDINARY", cx);
+    });
+    vcx2.update(|w, cx| w.draw(cx).clear(cx));
+    let posts_before_followup = server.body_count();
+    panel2.update(&mut vcx2, |p, cx| {
+        p.send_prompt(cx);
+    });
+    let deadline =
+        Instant::now() + flowy_core::test_wait_timeout(Duration::from_secs(20));
+    while server.body_count() == posts_before_followup
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(10));
+        vcx2.run_until_parked();
+    }
+    assert_eq!(server.body_count(), posts_before_followup + 1);
+    let followup = server.last_body();
+    assert!(followup.contains("H1_FOLLOWUP_ORDINARY"));
+    assert!(!followup.contains("H1_SAVED_SECRET_ONLY_991"));
+    assert!(!followup.contains("H1_QA_QUESTION"));
+    assert!(!followup.contains("ISOLATED_QA_ANSWER"));
+
+    drop(panel2);
+    drop(memory2);
+    drop(server);
     let _ = std::fs::remove_dir_all(root);
 }

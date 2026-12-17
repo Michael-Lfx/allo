@@ -425,15 +425,56 @@ pub(super) fn format_timestamp_ms(ms: i64) -> String {
         .map_or_else(String::new, |dt| dt.format("%Y-%m-%d %H:%M").to_string())
 }
 
+/// Returns the trailing 8-char stable id suffix only when another subject of
+/// the same kind in `pool` collides on visible name (and optional non-empty org
+/// for contacts).
 #[must_use]
-pub(super) fn matter_name_by_id<'a>(
-    matters: &'a [MemorySubject],
+pub(super) fn subject_disambiguation_suffix(
+    subject: &MemorySubject,
+    pool: &[&MemorySubject],
+) -> Option<String> {
+    let org = subject.contact_org.as_deref().filter(|o| !o.is_empty());
+    let duplicated = pool.iter().any(|other| {
+        other.id != subject.id
+            && other.kind == subject.kind
+            && other.name == subject.name
+            && (subject.kind != SubjectKind::Contact
+                || other.contact_org.as_deref().filter(|o| !o.is_empty())
+                    == org)
+    });
+    duplicated
+        .then(|| flowy_studio::ports::short_id(&subject.id))
+        .filter(|suffix| !suffix.is_empty())
+}
+
+#[must_use]
+pub(super) fn subject_subtitle(
+    subject: &MemorySubject,
+    disambiguation_suffix: Option<&str>,
+) -> Option<String> {
+    let org = subject.contact_org.as_deref().filter(|o| !o.is_empty());
+    match (org, disambiguation_suffix) {
+        (Some(org), Some(suffix)) => Some(format!("{org} · {suffix}")),
+        (Some(org), None) => Some(org.to_owned()),
+        (None, Some(suffix)) => Some(suffix.to_owned()),
+        (None, None) => None,
+    }
+}
+
+#[must_use]
+pub(super) fn disambiguated_matter_name_by_id(
+    matters: &[MemorySubject],
     matter_id: &str,
-) -> Option<&'a str> {
-    matters
+) -> Option<String> {
+    let target = matters.iter().find(|subject| subject.id == matter_id)?;
+    let pool: Vec<&MemorySubject> = matters
         .iter()
-        .find(|subject| subject.id == matter_id)
-        .map(|subject| subject.name.as_str())
+        .filter(|m| !m.archived || m.id == matter_id)
+        .collect();
+    Some(match subject_disambiguation_suffix(target, &pool) {
+        Some(suffix) => format!("{} · {suffix}", target.name),
+        None => target.name.clone(),
+    })
 }
 
 #[must_use]
@@ -448,18 +489,19 @@ pub(super) fn scope_label_for_item(
         SubjectKind::SelfSubject => i18n.t("memory.scope_self_global"),
         SubjectKind::Matter => {
             let name = matter_id
-                .and_then(|id| matter_name_by_id(matters, id))
-                .unwrap_or(subject_name);
-            i18n.tf("memory.scope_matter_named", &[("name", name)])
+                .and_then(|id| disambiguated_matter_name_by_id(matters, id))
+                .unwrap_or_else(|| subject_name.to_owned());
+            i18n.tf("memory.scope_matter_named", &[("name", name.as_str())])
         }
         SubjectKind::Contact => match matter_id {
             None => i18n
                 .tf("memory.scope_contact_global", &[("name", subject_name)]),
             Some(mid) => {
-                let matter = matter_name_by_id(matters, mid).unwrap_or(mid);
+                let matter = disambiguated_matter_name_by_id(matters, mid)
+                    .unwrap_or_else(|| mid.to_owned());
                 i18n.tf(
                     "memory.scope_contact_in_matter",
-                    &[("matter", matter), ("contact", subject_name)],
+                    &[("matter", matter.as_str()), ("contact", subject_name)],
                 )
             }
         },

@@ -172,6 +172,7 @@ impl FlowyApp {
             self.nav_back.push(Section::Studio);
             self.nav_forward.clear();
             self.section = Section::Board;
+            self.dismiss_idle_chat_source_memory_dialog(cx);
             self.sync_studio_shell_nav(cx);
             self.refresh_board_credits(
                 self.cloud_sync.read(cx).board_credits_dim(),

@@ -8,7 +8,8 @@ use gpui::{App, Div, Entity, FontWeight, SharedString, div, prelude::*, px};
 
 use super::local_memory_controller::LocalMemoryController;
 use super::local_memory_state::{
-    MemoryLoadState, MemoryPicker, matter_name_by_id,
+    MemoryLoadState, MemoryPicker, disambiguated_matter_name_by_id,
+    subject_disambiguation_suffix, subject_subtitle,
 };
 use super::local_memory_view::render_item_card;
 use crate::i18n::I18n;
@@ -173,11 +174,17 @@ fn render_subject_list_rail(
                 ),
         );
     } else {
+        let mut visible = active.clone();
+        if show_archived {
+            visible.extend_from_slice(&archived);
+        }
         for subject in active {
+            let suffix = subject_disambiguation_suffix(subject, &visible);
             list_col = list_col.child(render_subject_row(
                 controller,
                 subject,
                 selected_id == Some(subject.id.as_str()),
+                suffix.as_deref(),
                 i18n,
                 theme,
             ));
@@ -195,10 +202,12 @@ fn render_subject_list_rail(
                     .child(i18n.t("memory.archived_section")),
             );
             for subject in archived {
+                let suffix = subject_disambiguation_suffix(subject, &visible);
                 list_col = list_col.child(render_subject_row(
                     controller,
                     subject,
                     selected_id == Some(subject.id.as_str()),
+                    suffix.as_deref(),
                     i18n,
                     theme,
                 ));
@@ -259,6 +268,7 @@ fn render_subject_row(
     controller: &Entity<LocalMemoryController>,
     subject: &MemorySubject,
     selected: bool,
+    disambiguation_suffix: Option<&str>,
     i18n: &I18n,
     theme: ResolvedTheme,
 ) -> ui::InteractiveDiv {
@@ -266,9 +276,10 @@ fn render_subject_row(
     let subject_id = subject.id.clone();
     let kind = subject.kind;
     let target = controller.clone();
-    let a11y_label = match subject.contact_org.as_deref() {
-        Some(org) if !org.is_empty() => format!("{} · {org}", subject.name),
-        _ => subject.name.clone(),
+    let subtitle = subject_subtitle(subject, disambiguation_suffix);
+    let a11y_label = match subtitle.as_deref() {
+        Some(sub) => format!("{} · {sub}", subject.name),
+        None => subject.name.clone(),
     };
     let hover_bg = theme.dock_hover();
 
@@ -327,7 +338,7 @@ fn render_subject_row(
                     )
                 }),
         )
-        .when_some(subject.contact_org.clone(), |row, org| {
+        .when_some(subtitle, |row, sub| {
             row.child(
                 div()
                     .w_full()
@@ -337,7 +348,7 @@ fn render_subject_row(
                     .text_color(theme.muted())
                     .whitespace_nowrap()
                     .truncate()
-                    .child(org),
+                    .child(sub),
             )
         })
 }
@@ -491,8 +502,9 @@ fn render_subject_header(
         SubjectKind::Contact => match ctrl.contact_scope_matter_id.as_deref() {
             None => i18n.t("memory.scope_global"),
             Some(mid) => {
-                let name = matter_name_by_id(&ctrl.matters, mid).unwrap_or(mid);
-                i18n.tf("memory.scope_matter_named", &[("name", name)])
+                let name = disambiguated_matter_name_by_id(&ctrl.matters, mid)
+                    .unwrap_or_else(|| mid.to_owned());
+                i18n.tf("memory.scope_matter_named", &[("name", name.as_str())])
             }
         },
         SubjectKind::SelfSubject => i18n.t("memory.scope_self_global"),
@@ -584,14 +596,31 @@ fn render_subject_header(
                 )
             }),
     );
-    if let Some(org) = subject.contact_org.as_ref().filter(|o| !o.is_empty()) {
+    let mut visible_pool = match subject.kind {
+        SubjectKind::Matter => ctrl.active_matters(),
+        SubjectKind::Contact => ctrl.active_contacts(),
+        SubjectKind::SelfSubject => Vec::new(),
+    };
+    if ctrl.show_archived {
+        match subject.kind {
+            SubjectKind::Matter => {
+                visible_pool.extend(ctrl.archived_matters());
+            }
+            SubjectKind::Contact => {
+                visible_pool.extend(ctrl.archived_contacts());
+            }
+            SubjectKind::SelfSubject => {}
+        }
+    }
+    let header_suffix = subject_disambiguation_suffix(subject, &visible_pool);
+    if let Some(sub) = subject_subtitle(subject, header_suffix.as_deref()) {
         title_block = title_block.child(
             div()
                 .font(ui::ui_font())
                 .text_size(theme.helper_size())
                 .line_height(theme.helper_size() * 1.4)
                 .text_color(theme.muted())
-                .child(org.clone()),
+                .child(sub),
         );
     }
 

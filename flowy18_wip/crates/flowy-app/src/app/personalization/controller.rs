@@ -549,6 +549,18 @@ impl PersonalizationController {
         cx.notify();
     }
 
+    /// Dismisses an idle chat-originated memory editor when navigating away
+    /// from Studio (`NAV-05`). Returns `true` when an editor was dismissed.
+    pub(in crate::app) fn dismiss_idle_chat_source_memory_editor(
+        &self,
+        for_discard_confirm: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        self.local_memory.update(cx, |ctrl, cx| {
+            ctrl.dismiss_idle_chat_source_editor(for_discard_confirm, cx)
+        })
+    }
+
     /// Clears transient status and memory management UI state on sign-out
     /// while preserving `profile.json` and `memory.sqlite` on disk.
     pub(in crate::app) fn reset_for_sign_out(

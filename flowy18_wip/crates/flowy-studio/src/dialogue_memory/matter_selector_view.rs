@@ -27,11 +27,9 @@ pub(super) fn render_matter_selector_trigger(
 ) -> AnyElement {
     let ctrl = controller.read(cx);
     let (label, is_bound) = if let Some(subject) = ctrl.verified_matter() {
+        let name = disambiguated_matter_name(subject, ctrl.active_matters());
         (
-            i18n.tf(
-                "memory.matter_bound_label",
-                &[("name", subject.name.as_str())],
-            ),
+            i18n.tf("memory.matter_bound_label", &[("name", name.as_str())]),
             true,
         )
     } else if ctrl.is_verifying_matter() {
@@ -219,17 +217,18 @@ pub(super) fn render_matter_selector_popover(
                 .max_h_viewport(px(200.))
                 .contain_scroll()
                 .viewport_style(|vp| vp.flex().flex_col().gap(px(2.)));
-            for matter in matters {
+            for matter in &matters {
                 let is_selected =
                     current_matter_id.as_deref() == Some(matter.id.as_str());
                 let target = controller.clone();
                 let mid = matter.id.clone();
+                let label = disambiguated_matter_name(matter, &matters);
                 list = list.child(selector_row(
                     gpui::SharedString::from(format!(
                         "matter-opt-{}",
                         matter.id
                     )),
-                    matter.name,
+                    label,
                     is_selected,
                     busy,
                     theme,
@@ -524,4 +523,56 @@ pub(super) fn focusable_secondary_button(
             el.hover(move |s| s.bg(hover).border_color(hover_border))
         })
         .child(label)
+}
+
+/// Appends the trailing 8-char stable id suffix only when another matter in
+/// `all` shares the same display name (`NAV-01`).
+#[must_use]
+pub(super) fn disambiguated_matter_name(
+    subject: &MemorySubject,
+    all: &[MemorySubject],
+) -> String {
+    let duplicated = all
+        .iter()
+        .any(|other| other.id != subject.id && other.name == subject.name);
+    if duplicated {
+        format!("{} · {}", subject.name, crate::ports::short_id(&subject.id))
+    } else {
+        subject.name.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flowy_memory::{MemorySubject, SubjectKind};
+
+    use super::disambiguated_matter_name;
+
+    fn sample_matter(id: &str, name: &str) -> MemorySubject {
+        MemorySubject {
+            id: id.to_owned(),
+            kind: SubjectKind::Matter,
+            name: name.to_owned(),
+            contact_org: None,
+            archived: false,
+            row_rev: 1,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn disambiguates_only_colliding_matter_names() {
+        let a = sample_matter("mat-a-00000001", "青禾项目");
+        let b = sample_matter("mat-b-00000002", "青禾项目");
+        let unique = sample_matter("mat-u-00000003", "独一事项");
+        let all = [a.clone(), b.clone(), unique.clone()];
+        assert_eq!(disambiguated_matter_name(&a, &all), "青禾项目 · 00000001");
+        assert_eq!(disambiguated_matter_name(&b, &all), "青禾项目 · 00000002");
+        assert_eq!(disambiguated_matter_name(&unique, &all), "独一事项");
+        assert_eq!(
+            disambiguated_matter_name(&a, std::slice::from_ref(&a)),
+            "青禾项目"
+        );
+    }
 }
