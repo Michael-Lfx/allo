@@ -74,6 +74,7 @@ mod gate_trace;
 mod guards;
 mod history_window;
 mod host_state;
+mod isolated_memory_qa;
 mod observer;
 mod prompt_compiler;
 mod prompt_graph;
@@ -140,6 +141,14 @@ use self::host_state::{
 };
 #[cfg(test)]
 use self::host_state::{AcceptedSubmitHook, WorkerFaultHook};
+pub use self::isolated_memory_qa::{
+    ArmedIsolatedQaPermit, DEFAULT_ISOLATED_QA_TIMEOUT,
+    IsolatedMemoryQaOutcome, IsolatedMemoryQaRequest, IsolatedQaDestination,
+    IsolatedQaError, IsolatedQaTokenBudget, MAX_ISOLATED_QA_ITEMS,
+    MAX_ISOLATED_QA_MEMORY_CHARS, check_isolated_qa_destination_budget,
+    compose_isolated_qa_prompts, count_isolated_qa_memory_chars,
+    render_isolated_qa_memory_block,
+};
 use self::observer::{
     apply_delivery_commit_to_live, clear_live_heartbeat, confirm_commit_audit,
     extract_session_preview, mark_delivery_failed, persist_index,
@@ -185,6 +194,7 @@ impl Drop for RuntimeOwner {
         self.state.shutdown_requested.store(true, Ordering::Release);
         self.state.autonomous_drain.store(false, Ordering::Release);
         self.state.drain_cancel.cancel();
+        let _ = self.state.isolated_qa.cancel_all();
         let engine = lock(&self.engine).clone();
         if let Some(engine) = engine {
             engine.cancel_all_active();

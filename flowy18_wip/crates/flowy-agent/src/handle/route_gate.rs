@@ -280,6 +280,7 @@ impl AgentHandle {
         lock(&self.inner.state.router_inboxes).clear();
         lock(&self.inner.state.router_turn_submissions).clear();
         lock(&self.inner.state.direct_user_provenance).clear_all();
+        self.inner.state.isolated_qa.cancel_all();
         {
             let mut live = lock(&self.inner.state.live);
             for session in live.values_mut() {
@@ -365,6 +366,9 @@ impl AgentHandle {
                 canonical_key: next_key,
                 service_epoch,
             };
+        }
+        if changed {
+            self.inner.state.isolated_qa.cancel_all();
         }
         changed && bump_on_switch && switched
     }

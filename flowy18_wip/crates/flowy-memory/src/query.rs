@@ -15,7 +15,8 @@ use super::types::{
     DialogueScope, MAX_DIALOGUE_PREVIEW_ITEMS, MAX_ITEM_BODY_CHARS,
     ManageItemDetail, ManageScope, MemoryCategory, MemoryHistoryEntry,
     MemoryItem, MemoryItemSummary, MemoryStatus, MemorySubject,
-    SELF_SUBJECT_ID, SUMMARY_BODY_PREVIEW_CHARS, SubjectKind,
+    MemoryUsageOutcome, MemoryUsageRecord, SELF_SUBJECT_ID,
+    SUMMARY_BODY_PREVIEW_CHARS, SubjectKind,
 };
 use super::validation::{
     SubjectRef, VALID_ITEM_BINDING_SQL, VALID_ITEM_CONTENT_SQL,
@@ -265,6 +266,44 @@ pub fn list_item_history(
             prev_body: row.get(3).map_err(MemoryError::from_sqlite)?,
             prev_category,
             changed_at_ms: row.get(5).map_err(MemoryError::from_sqlite)?,
+        });
+    }
+    Ok(out)
+}
+
+pub fn list_item_usage(
+    conn: &Connection,
+    scope: &ManageScope,
+    item_id: &str,
+    include_archived: bool,
+) -> MemoryResult<Vec<MemoryUsageRecord>> {
+    let Some(_item) = get_item(conn, scope, item_id, include_archived)? else {
+        return Err(MemoryError::NotFound);
+    };
+    let mut stmt = conn
+        .prepare(
+            "SELECT item_id, turn_id, session_id, created_at_ms, outcome
+             FROM memory_usage
+             WHERE item_id = ?1
+             ORDER BY created_at_ms DESC, turn_id DESC",
+        )
+        .map_err(MemoryError::from_sqlite)?;
+    let mut rows = stmt
+        .query(params![item_id])
+        .map_err(MemoryError::from_sqlite)?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(MemoryError::from_sqlite)? {
+        let outcome_raw: String =
+            row.get(4).map_err(MemoryError::from_sqlite)?;
+        let Some(outcome) = MemoryUsageOutcome::parse(&outcome_raw) else {
+            continue;
+        };
+        out.push(MemoryUsageRecord {
+            item_id: row.get(0).map_err(MemoryError::from_sqlite)?,
+            turn_id: row.get(1).map_err(MemoryError::from_sqlite)?,
+            session_id: row.get(2).map_err(MemoryError::from_sqlite)?,
+            created_at_ms: row.get(3).map_err(MemoryError::from_sqlite)?,
+            outcome,
         });
     }
     Ok(out)

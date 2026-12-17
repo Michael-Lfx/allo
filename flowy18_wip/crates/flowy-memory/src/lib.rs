@@ -20,11 +20,12 @@ mod store_tests;
 
 pub use error::{MemoryError, MemoryResult};
 pub use requests::{
-    CleanupReport, CleanupState, CreateItemInput, CreateSubjectInput,
-    DialogueCandidateQuery, DialoguePreviewResolution, ForgetItemInput,
-    ForgetOutcome, ManageItemQuery, MemoryItemPage, PageRequest,
-    PreviewItemStatus, PreviewSelectionRef, SetItemStatusInput,
-    UpdateItemInput, UpdateSubjectInput,
+    CleanupReport, CleanupState, ConfirmedMemoryRef, CreateItemInput,
+    CreateSubjectInput, DialogueCandidateQuery, DialoguePreviewResolution,
+    ForgetItemInput, ForgetOutcome, ManageItemQuery, MemoryItemPage,
+    PageRequest, PreviewItemStatus, PreviewSelectionRef, ReserveUsageInput,
+    ReservedUsageBatch, SetItemStatusInput, SettleUsageInput, UpdateItemInput,
+    UpdateSubjectInput,
 };
 pub use service::{MemoryService, ScopedReadOutcome};
 pub use types::{
@@ -33,5 +34,6 @@ pub use types::{
     MAX_PAGE_LIMIT, MAX_SOURCE_EXCERPT_CHARS, MAX_SUBJECT_NAME_CHARS,
     MEMORY_DB_FILENAME, MEMORY_SCHEMA_VERSION, ManageItemDetail, ManageScope,
     MemoryCategory, MemoryHistoryEntry, MemoryItem, MemoryItemSummary,
-    MemoryStatus, MemorySubject, SELF_SUBJECT_ID, SubjectKind,
+    MemoryStatus, MemorySubject, MemoryUsageOutcome, MemoryUsageRecord,
+    SELF_SUBJECT_ID, SubjectKind,
 };

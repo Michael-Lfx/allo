@@ -368,6 +368,21 @@ impl ComposerView {
                     });
                 })
             },
+            (self.state.show_send_with_memory
+                && !self.host.memory_preview().entries().is_empty())
+            .then(|| {
+                let disabled = self.state.running
+                    || self.state.submission_pending
+                    || !self.state.cloud_ready;
+                let view = cx.entity().downgrade();
+                let cb: crate::memory_preview::OnSendWithMemory =
+                    std::rc::Rc::new(move |_, cx| {
+                        let _ = view.update(cx, |_, cx| {
+                            cx.emit(ComposerEvent::SendWithMemory);
+                        });
+                    });
+                (disabled, cb)
+            }),
         );
         let quote_preview_thumb = self
             .state

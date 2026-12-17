@@ -157,6 +157,7 @@ impl AgentHandle {
             self.inner.state.report_storage_error();
             return Err(err);
         }
+        self.inner.state.isolated_qa.cancel_for_session(session_id);
         self.inner.state.push_update(AgentUpdate::Session {
             id: session_id.to_owned(),
         });

@@ -126,6 +126,7 @@ impl StudioPanel {
         self.clear_preview_state(cx);
         self.reset_drawer(cx);
         self.close_all_popovers();
+        self.clear_isolated_memory_qa(cx);
         self.surface = StudioSurface::Board;
     }
 
@@ -394,6 +395,9 @@ impl StudioPanel {
         if self.dialogue_memory.read(cx).has_switch_confirm() {
             return Some(crate::dialogue_memory::MATTER_SWITCH_CONFIRM_SCOPE);
         }
+        if self.dialogue_memory.read(cx).has_isolated_qa_confirm() {
+            return Some(crate::dialogue_memory::ISOLATED_QA_CONFIRM_SCOPE);
+        }
         let allowed =
             matches!(self.surface, StudioSurface::Board | StudioSurface::Chat);
         allowed
@@ -410,6 +414,15 @@ impl StudioPanel {
     ) -> Option<gpui::AnyElement> {
         if self.dialogue_memory.read(cx).has_switch_confirm() {
             return crate::dialogue_memory::DialogueMemoryController::render_switch_confirm_modal(
+                &self.dialogue_memory,
+                &self.i18n,
+                self.theme,
+                &self.ui,
+                cx,
+            );
+        }
+        if self.dialogue_memory.read(cx).has_isolated_qa_confirm() {
+            return crate::dialogue_memory::DialogueMemoryController::render_isolated_qa_confirm_modal(
                 &self.dialogue_memory,
                 &self.i18n,
                 self.theme,

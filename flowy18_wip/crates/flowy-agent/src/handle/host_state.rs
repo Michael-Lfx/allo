@@ -330,6 +330,8 @@ pub(super) struct HostState {
     /// root Router sessions (strict leaf lock; never persisted).
     pub(super) direct_user_provenance:
         Mutex<super::direct_user_provenance::DirectUserProvenanceStore>,
+    /// Single-flight gate for explicit isolated one-shot memory Q&A (leaf lock).
+    pub(super) isolated_qa: super::isolated_memory_qa::IsolatedQaGate,
     pub(super) semantic_verify_enabled: AtomicBool,
     /// Network master switch for the built-in web tools (default on).
     pub(super) web_tools_enabled: Arc<AtomicBool>,
@@ -498,6 +500,7 @@ impl HostState {
             direct_user_provenance: Mutex::new(
                 super::direct_user_provenance::DirectUserProvenanceStore::default(),
             ),
+            isolated_qa: super::isolated_memory_qa::IsolatedQaGate::default(),
             semantic_verify_enabled: AtomicBool::new(
                 env_semantic_verify_enabled(),
             ),

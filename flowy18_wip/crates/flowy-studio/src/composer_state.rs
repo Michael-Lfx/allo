@@ -21,6 +21,7 @@ pub struct ComposerStateInputs<'a> {
     pub workspace_menu_open: bool,
     pub add_menu_open: bool,
     pub show_memory_picker_button: bool,
+    pub show_send_with_memory: bool,
     pub memory_picker_open: bool,
     pub memory_preview_notice: Option<&'static str>,
     pub installed_skills: &'a [crate::ports::SkillChip],
@@ -130,6 +131,7 @@ pub fn build_composer_view_state(
         submission_pending: inputs.submission_pending,
         add_menu_open: inputs.add_menu_open,
         show_memory_picker_button: inputs.show_memory_picker_button,
+        show_send_with_memory: inputs.show_send_with_memory,
         memory_picker_open: inputs.memory_picker_open,
         memory_preview_notice: inputs.memory_preview_notice,
     }

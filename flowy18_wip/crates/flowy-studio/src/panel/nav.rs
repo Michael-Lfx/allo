@@ -25,6 +25,9 @@ impl StudioPanel {
             self.invalidate_submission(cx);
             self.close_all_popovers();
             self.close_board_modal_state(cx);
+            if surface != StudioSurface::Chat {
+                self.clear_isolated_memory_qa(cx);
+            }
             self.surface = surface;
             if matches!(surface, StudioSurface::Chat) {
                 self.refresh_active_workspace_availability();
@@ -755,6 +758,7 @@ impl StudioPanel {
             self.quote_session = None;
             self.invalidate_submission(cx);
             self.close_board_modal_state(cx);
+            self.clear_isolated_memory_qa(cx);
             self.reset_drawer(cx);
             self.work_stage.reset_to_router();
             self.revision_target = None;

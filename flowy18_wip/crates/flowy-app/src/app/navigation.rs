@@ -324,6 +324,9 @@ impl FlowyApp {
             self.notice = None;
             self.studio
                 .update(cx, StudioPanel::revalidate_dialogue_memory);
+        } else {
+            self.studio
+                .update(cx, StudioPanel::clear_isolated_memory_qa);
         }
         self.sync_studio_surface(cx);
         self.sync_studio_shell_nav(cx);

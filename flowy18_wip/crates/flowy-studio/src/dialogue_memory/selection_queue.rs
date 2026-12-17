@@ -75,6 +75,7 @@ impl DialogueMemoryController {
         self.in_flight_selection = None;
         self.resolve_task = None;
         self.recent_resolved_tokens.clear();
+        self.isolated_qa_confirm = None;
         if had_any {
             self.last_selection_seq = self.last_selection_seq.wrapping_add(1);
         }
@@ -145,8 +146,11 @@ impl DialogueMemoryController {
     ) -> bool {
         let changed =
             self.remove_pending_matching(|req| req.item_id == item_id);
+        let cleared_confirm = self.isolated_qa_confirm.take().is_some();
         if changed {
             self.pump_pending_selections(cx);
+        }
+        if changed || cleared_confirm {
             cx.notify();
         }
         changed

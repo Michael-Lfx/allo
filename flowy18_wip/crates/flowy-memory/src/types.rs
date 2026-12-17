@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 /// Default filename for the standalone local memory database under the desktop data root.
 pub const MEMORY_DB_FILENAME: &str = "memory.sqlite";
 
-/// Current `PRAGMA user_version` for the 4-table local memory database.
-pub const MEMORY_SCHEMA_VERSION: u32 = 2;
+/// Current `PRAGMA user_version` for the 5-table local memory database.
+pub const MEMORY_SCHEMA_VERSION: u32 = 3;
 
 /// Built-in immutable subject ID for self-scoped global memories.
 pub const SELF_SUBJECT_ID: &str = "sub-self";
@@ -233,6 +233,48 @@ impl fmt::Debug for ManageItemDetail {
     }
 }
 
+/// Recorded outcome for one item inside an isolated one-shot memory Q&A attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryUsageOutcome {
+    Unknown,
+    NotSent,
+    Rejected,
+    Answered,
+}
+
+impl MemoryUsageOutcome {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::NotSent => "not_sent",
+            Self::Rejected => "rejected",
+            Self::Answered => "answered",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "unknown" => Some(Self::Unknown),
+            "not_sent" => Some(Self::NotSent),
+            "rejected" => Some(Self::Rejected),
+            "answered" => Some(Self::Answered),
+            _ => None,
+        }
+    }
+}
+
+/// Minimal local audit record from `memory_usage` (never stores body, question, or destination).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryUsageRecord {
+    pub item_id: String,
+    pub turn_id: String,
+    pub session_id: String,
+    pub created_at_ms: i64,
+    pub outcome: MemoryUsageOutcome,
+}
 /// Read-only revision snapshot from `memory_history` ordered newest-first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryHistoryEntry {

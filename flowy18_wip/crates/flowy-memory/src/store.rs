@@ -1,5 +1,6 @@
 //! Single-connection local 3-table `memory.sqlite` store with short sync transactions.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -15,14 +16,15 @@ use super::query;
 use super::requests::{
     CleanupReport, CreateItemInput, CreateSubjectInput, DialogueCandidateQuery,
     DialoguePreviewResolution, ForgetItemInput, ForgetOutcome, ManageItemQuery,
-    MemoryItemPage, PreviewSelectionRef, SetItemStatusInput, UpdateItemInput,
-    UpdateSubjectInput,
+    MemoryItemPage, PreviewSelectionRef, ReserveUsageInput, SetItemStatusInput,
+    SettleUsageInput, UpdateItemInput, UpdateSubjectInput,
 };
 #[cfg(test)]
 use super::types::MemoryPragmas;
 use super::types::{
-    DialogueScope, ManageItemDetail, ManageScope, MemoryHistoryEntry,
-    MemoryItem, MemoryStatus, MemorySubject, SELF_SUBJECT_ID, SubjectKind,
+    DialogueScope, MAX_DIALOGUE_PREVIEW_ITEMS, ManageItemDetail, ManageScope,
+    MemoryHistoryEntry, MemoryItem, MemoryStatus, MemorySubject,
+    MemoryUsageOutcome, MemoryUsageRecord, SELF_SUBJECT_ID, SubjectKind,
 };
 use super::validation::{
     SubjectRef, validate_contact_org, validate_expected_rev, validate_id,
@@ -667,6 +669,155 @@ impl MemoryStore {
         selections: &[PreviewSelectionRef],
     ) -> MemoryResult<DialoguePreviewResolution> {
         query::resolve_dialogue_preview(&self.conn, scope, selections)
+    }
+
+    pub fn list_item_usage(
+        &self,
+        scope: &ManageScope,
+        item_id: &str,
+        include_archived: bool,
+    ) -> MemoryResult<Vec<MemoryUsageRecord>> {
+        query::list_item_usage(&self.conn, scope, item_id, include_archived)
+    }
+
+    /// Atomically verifies every confirmed `(item_id, expected_rev, title, body)`
+    /// inside `scope` and inserts `unknown` usage rows for a unique `turn_id`.
+    /// Rejects empty, >5, duplicate, stale, muted, archived, cross-scope, or reused-turn batches.
+    pub fn reserve_memory_usage(
+        &mut self,
+        input: ReserveUsageInput,
+    ) -> MemoryResult<Vec<MemoryItem>> {
+        validate_id("turn_id", &input.turn_id)?;
+        validate_id("session_id", &input.session_id)?;
+        if input.turn_id.trim() != input.turn_id
+            || input.session_id.trim() != input.session_id
+        {
+            return Err(MemoryError::Validation {
+                reason: "turn_id and session_id must not have surrounding whitespace"
+                    .to_owned(),
+            });
+        }
+        if input.items.is_empty()
+            || input.items.len() > MAX_DIALOGUE_PREVIEW_ITEMS
+        {
+            return Err(MemoryError::Validation {
+                reason: format!(
+                    "isolated Q&A requires 1..={MAX_DIALOGUE_PREVIEW_ITEMS} items, got {}",
+                    input.items.len()
+                ),
+            });
+        }
+        let mut seen = HashSet::with_capacity(input.items.len());
+        for entry in &input.items {
+            validate_id("item_id", &entry.item_id)?;
+            validate_expected_rev(entry.expected_rev)?;
+            if !seen.insert(entry.item_id.as_str()) {
+                return Err(MemoryError::Validation {
+                    reason: format!(
+                        "duplicate item_id '{}' in confirmed batch",
+                        entry.item_id
+                    ),
+                });
+            }
+        }
+
+        let now_ms = current_epoch_ms();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(MemoryError::from_sqlite)?;
+        let existing_turn: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM memory_usage WHERE turn_id = ?1",
+                params![&input.turn_id],
+                |row| row.get(0),
+            )
+            .map_err(MemoryError::from_sqlite)?;
+        if existing_turn != 0 {
+            return Err(MemoryError::Validation {
+                reason: "turn_id has already been reserved".to_owned(),
+            });
+        }
+
+        if let DialogueScope::MatterAndGlobal { ref matter_id } = input.scope {
+            let matter =
+                query::get_subject(&tx, matter_id, true)?.ok_or_else(|| {
+                    MemoryError::InvalidScope {
+                        reason: "matter_id does not exist".to_owned(),
+                    }
+                })?;
+            if matter.kind != SubjectKind::Matter || matter.archived {
+                return Err(MemoryError::InvalidScope {
+                    reason: "matter_id is not an active matter".to_owned(),
+                });
+            }
+        }
+
+        let mut verified = Vec::with_capacity(input.items.len());
+        for entry in &input.items {
+            let item =
+                query::get_dialogue_item(&tx, &input.scope, &entry.item_id)?
+                    .ok_or(MemoryError::NotFound)?;
+            if item.row_rev != entry.expected_rev
+                || item.title != entry.expected_title
+                || item.body != entry.expected_body
+            {
+                return Err(MemoryError::Conflict {
+                    expected_rev: entry.expected_rev,
+                    current_rev: item.row_rev,
+                });
+            }
+            tx.execute(
+                "INSERT INTO memory_usage(item_id, turn_id, session_id, created_at_ms, outcome)
+                 VALUES(?1, ?2, ?3, ?4, 'unknown')",
+                params![&item.id, &input.turn_id, &input.session_id, now_ms],
+            )
+            .map_err(MemoryError::from_sqlite)?;
+            verified.push(item);
+        }
+        tx.commit().map_err(MemoryError::from_sqlite)?;
+        Ok(verified)
+    }
+
+    /// Conditionally updates previously reserved `unknown` usage rows matching
+    /// `(item_id, turn_id, session_id)`. Never inserts or UPSERTs (0 rows = forgotten/settled).
+    pub fn settle_memory_usage(
+        &mut self,
+        input: SettleUsageInput,
+    ) -> MemoryResult<usize> {
+        if input.outcome == MemoryUsageOutcome::Unknown {
+            return Err(MemoryError::Validation {
+                reason: "cannot settle memory usage back to 'unknown'"
+                    .to_owned(),
+            });
+        }
+        validate_id("turn_id", &input.turn_id)?;
+        validate_id("session_id", &input.session_id)?;
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(MemoryError::from_sqlite)?;
+        let mut updated_total = 0_usize;
+        for item_id in &input.item_ids {
+            validate_id("item_id", item_id)?;
+            let updated = tx
+                .execute(
+                    "UPDATE memory_usage
+                     SET outcome = ?1
+                     WHERE item_id = ?2 AND turn_id = ?3 AND session_id = ?4 AND outcome = 'unknown'",
+                    params![
+                        input.outcome.as_str(),
+                        item_id,
+                        &input.turn_id,
+                        &input.session_id
+                    ],
+                )
+                .map_err(MemoryError::from_sqlite)?;
+            updated_total = updated_total.saturating_add(updated);
+        }
+        tx.commit().map_err(MemoryError::from_sqlite)?;
+        Ok(updated_total)
     }
 }
 

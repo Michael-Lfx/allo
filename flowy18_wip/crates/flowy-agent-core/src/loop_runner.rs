@@ -34,6 +34,9 @@ mod sidecar_completion;
 mod turn_executor;
 mod turn_outcome;
 
+pub use compaction_budget::{
+    MESSAGE_OVERHEAD, estimate_text_tokens, output_reserve_tokens,
+};
 pub use cycle_guard::{
     CYCLE_GUARD_BASELINE_MAX_TURNS, CycleGuard, CycleGuardThresholds,
     CycleTrip, ToolOutcomeClass, args_only_call_signature,

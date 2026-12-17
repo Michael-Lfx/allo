@@ -1,10 +1,12 @@
 //! Query, mutation, cleanup, and dialogue preview request/response contracts.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use super::types::{
     DEFAULT_PAGE_LIMIT, DialogueScope, ManageScope, MemoryCategory, MemoryItem,
-    MemoryItemSummary, MemoryStatus, SubjectKind,
+    MemoryItemSummary, MemoryStatus, MemoryUsageOutcome, SubjectKind,
 };
 
 /// Bounded offset pagination request.
@@ -152,4 +154,51 @@ pub enum PreviewItemStatus {
 pub struct DialoguePreviewResolution {
     pub items: Vec<PreviewItemStatus>,
     pub truncated_over_limit: bool,
+}
+
+/// One user-confirmed memory item pinned by ID, revision, and exact displayed title/body.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ConfirmedMemoryRef {
+    pub item_id: String,
+    pub expected_rev: i64,
+    pub expected_title: String,
+    pub expected_body: String,
+}
+
+impl fmt::Debug for ConfirmedMemoryRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConfirmedMemoryRef")
+            .field("item_id", &self.item_id)
+            .field("expected_rev", &self.expected_rev)
+            .field("title_len", &self.expected_title.len())
+            .field("body_len", &self.expected_body.len())
+            .finish()
+    }
+}
+
+/// Input for atomically verifying a confirmed 1..=5 batch and reserving `unknown` usage rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReserveUsageInput {
+    pub scope: DialogueScope,
+    pub turn_id: String,
+    pub session_id: String,
+    pub items: Vec<ConfirmedMemoryRef>,
+}
+
+/// Verified items returned alongside the `mutation_epoch` that must still match at delivery.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReservedUsageBatch {
+    pub turn_id: String,
+    pub session_id: String,
+    pub mutation_epoch: u64,
+    pub items: Vec<MemoryItem>,
+}
+
+/// Conditional settlement of previously reserved `unknown` rows (never inserts or UPSERTs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettleUsageInput {
+    pub item_ids: Vec<String>,
+    pub turn_id: String,
+    pub session_id: String,
+    pub outcome: MemoryUsageOutcome,
 }

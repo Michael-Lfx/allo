@@ -9,11 +9,13 @@ use std::time::{Duration, Instant};
 use crate::store::MemoryStore;
 use crate::types::MEMORY_BUSY_TIMEOUT_MS;
 use crate::{
-    CleanupState, CreateItemInput, CreateSubjectInput, DialogueCandidateQuery,
-    DialogueScope, ForgetItemInput, MEMORY_DB_FILENAME, MEMORY_SCHEMA_VERSION,
-    ManageItemQuery, ManageScope, MemoryCategory, MemoryError, MemoryStatus,
-    PageRequest, PreviewItemStatus, PreviewSelectionRef, SELF_SUBJECT_ID,
-    SetItemStatusInput, SubjectKind, UpdateItemInput, UpdateSubjectInput,
+    CleanupState, ConfirmedMemoryRef, CreateItemInput, CreateSubjectInput,
+    DialogueCandidateQuery, DialogueScope, ForgetItemInput, MEMORY_DB_FILENAME,
+    MEMORY_SCHEMA_VERSION, ManageItemQuery, ManageScope, MemoryCategory,
+    MemoryError, MemoryStatus, MemoryUsageOutcome, PageRequest,
+    PreviewItemStatus, PreviewSelectionRef, ReserveUsageInput, SELF_SUBJECT_ID,
+    SetItemStatusInput, SettleUsageInput, SubjectKind, UpdateItemInput,
+    UpdateSubjectInput,
 };
 use flowy_core::fs;
 use flowy_core::persistence::{atomic_write_durable, windows_extended_path};
@@ -134,7 +136,7 @@ fn dm09_lifecycle_create_reopen_edit_history_mute_resume_forget() {
     assert_eq!(pragmas.busy_timeout_ms, i64::from(MEMORY_BUSY_TIMEOUT_MS));
     assert_eq!(pragmas.synchronous, 2);
 
-    // Verify exact 4-table v2 schema, 2 indexes, 0 triggers, user_version = 2, sub-self seed.
+    // Verify exact 5-table v3 schema, 2 indexes, 0 triggers, user_version = 3, sub-self seed.
     {
         let raw = open_raw_sqlite(
             &db_path,
@@ -161,7 +163,8 @@ fn dm09_lifecycle_create_reopen_edit_history_mute_resume_forget() {
                 "memory_history",
                 "memory_item",
                 "memory_source_excerpt",
-                "memory_subject"
+                "memory_subject",
+                "memory_usage"
             ]
         );
 
@@ -4065,4 +4068,187 @@ fn dm22_excerpt_atomicity_validation_isolation_edit_and_forget_scrub() {
         .expect("excerpt count");
     assert_eq!(item_count, 2);
     assert_eq!(excerpt_count, 1);
+}
+
+#[test]
+fn dm18_dm21_v3_upgrade_from_v2_usage_reserve_settle_and_cascade_forget() {
+    use crate::schema::{
+        INIT_V1_DDL, UPGRADE_V1_TO_V2_DDL,
+        initialize_or_upgrade_schema_with_fault, verify_v2_schema,
+    };
+
+    let dir = ScratchDir::new("dm21-v3");
+    let v2_db = dir.path("v2.sqlite");
+    {
+        let raw = open_raw_sqlite(
+            &v2_db,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        raw.execute_batch(INIT_V1_DDL).expect("init v1");
+        raw.execute_batch(UPGRADE_V1_TO_V2_DDL).expect("init v2");
+        raw.execute_batch("PRAGMA user_version = 2;")
+            .expect("set v2");
+        raw.execute_batch(
+            "INSERT INTO memory_subject(id,kind,name,archived,row_rev,created_at_ms,updated_at_ms)
+                 VALUES('sub-m1','matter','青禾',0,1,10,10);
+             INSERT INTO memory_item(id,subject_id,matter_id,category,title,body,status,row_rev,created_at_ms,updated_at_ms)
+                 VALUES('mem-1','sub-m1','sub-m1','fact','报价','32万','active',1,10,10);
+             INSERT INTO memory_source_excerpt(item_id,excerpt) VALUES('mem-1','32万原话');",
+        )
+        .expect("seed v2");
+    }
+
+    // Mid-DDL fault on v2 -> v3 leaves v2 untouched.
+    {
+        let mut raw = open_raw_sqlite(
+            &v2_db,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        );
+        assert!(
+            initialize_or_upgrade_schema_with_fault(&mut raw, |_| {
+                Err(MemoryError::Validation {
+                    reason: "injected v3 fault".to_owned(),
+                })
+            })
+            .is_err()
+        );
+        let ver: u32 = raw
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .expect("ver");
+        assert_eq!(ver, 2);
+        verify_v2_schema(&raw).expect("v2 intact");
+    }
+
+    let mut store = MemoryStore::open(&v2_db).expect("upgrade v2 -> v3");
+    let scope = DialogueScope::Matter {
+        matter_id: "sub-m1".to_owned(),
+    };
+    let mscope = ManageScope::Matter {
+        matter_id: "sub-m1".to_owned(),
+    };
+
+    // Duplicate IDs, empty, and stale content/rev are all rejected with 0 rows written.
+    let valid_ref = ConfirmedMemoryRef {
+        item_id: "mem-1".to_owned(),
+        expected_rev: 1,
+        expected_title: "报价".to_owned(),
+        expected_body: "32万".to_owned(),
+    };
+    assert!(
+        store
+            .reserve_memory_usage(ReserveUsageInput {
+                scope: scope.clone(),
+                turn_id: "turn-dup".to_owned(),
+                session_id: "sess-1".to_owned(),
+                items: vec![valid_ref.clone(), valid_ref.clone()],
+            })
+            .is_err()
+    );
+    assert!(
+        store
+            .reserve_memory_usage(ReserveUsageInput {
+                scope: scope.clone(),
+                turn_id: "turn-bad-body".to_owned(),
+                session_id: "sess-1".to_owned(),
+                items: vec![ConfirmedMemoryRef {
+                    expected_body: "33万".to_owned(),
+                    ..valid_ref.clone()
+                }],
+            })
+            .is_err()
+    );
+
+    // Valid reservation creates `unknown` row; reusing same `turn_id` fails.
+    let reserved = store
+        .reserve_memory_usage(ReserveUsageInput {
+            scope: scope.clone(),
+            turn_id: "turn-1".to_owned(),
+            session_id: "sess-1".to_owned(),
+            items: vec![valid_ref.clone()],
+        })
+        .expect("reserve turn-1");
+    assert_eq!(reserved.len(), 1);
+    assert!(
+        store
+            .reserve_memory_usage(ReserveUsageInput {
+                scope: scope.clone(),
+                turn_id: "turn-1".to_owned(),
+                session_id: "sess-1".to_owned(),
+                items: vec![valid_ref.clone()],
+            })
+            .is_err()
+    );
+
+    // Settling once succeeds; second settlement updates 0 rows; settling back to unknown fails.
+    let n1 = store
+        .settle_memory_usage(SettleUsageInput {
+            item_ids: vec!["mem-1".to_owned()],
+            turn_id: "turn-1".to_owned(),
+            session_id: "sess-1".to_owned(),
+            outcome: MemoryUsageOutcome::Answered,
+        })
+        .expect("settle 1");
+    assert_eq!(n1, 1);
+    let n2 = store
+        .settle_memory_usage(SettleUsageInput {
+            item_ids: vec!["mem-1".to_owned()],
+            turn_id: "turn-1".to_owned(),
+            session_id: "sess-1".to_owned(),
+            outcome: MemoryUsageOutcome::NotSent,
+        })
+        .expect("settle 2");
+    assert_eq!(n2, 0);
+    assert!(
+        store
+            .settle_memory_usage(SettleUsageInput {
+                item_ids: vec!["mem-1".to_owned()],
+                turn_id: "turn-1".to_owned(),
+                session_id: "sess-1".to_owned(),
+                outcome: MemoryUsageOutcome::Unknown,
+            })
+            .is_err()
+    );
+
+    // Reserve turn-2, forget item, verify CASCADE removes usage rows and late settle updates 0 rows (no UPSERT).
+    let _ = store
+        .reserve_memory_usage(ReserveUsageInput {
+            scope,
+            turn_id: "turn-2".to_owned(),
+            session_id: "sess-1".to_owned(),
+            items: vec![valid_ref],
+        })
+        .expect("reserve turn-2");
+    store
+        .forget_item(ForgetItemInput {
+            scope: mscope,
+            item_id: "mem-1".to_owned(),
+            expected_rev: 1,
+            include_archived: false,
+        })
+        .expect("forget");
+    let late = store
+        .settle_memory_usage(SettleUsageInput {
+            item_ids: vec!["mem-1".to_owned()],
+            turn_id: "turn-2".to_owned(),
+            session_id: "sess-1".to_owned(),
+            outcome: MemoryUsageOutcome::Answered,
+        })
+        .expect("late settle");
+    assert_eq!(late, 0);
+    drop(store);
+
+    let raw = open_raw_sqlite(
+        &v2_db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    );
+    let usage_count: i64 = raw
+        .query_row("SELECT COUNT(*) FROM memory_usage", [], |r| r.get(0))
+        .expect("usage count");
+    assert_eq!(usage_count, 0);
+    let ver: u32 = raw
+        .query_row("PRAGMA user_version;", [], |r| r.get(0))
+        .expect("v3");
+    assert_eq!(ver, MEMORY_SCHEMA_VERSION);
 }

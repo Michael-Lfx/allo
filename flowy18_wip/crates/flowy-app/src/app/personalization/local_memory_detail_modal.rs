@@ -4,6 +4,7 @@
 
 use flowy_memory::{
     MemoryCategory, MemoryHistoryEntry, MemoryItem, MemoryStatus,
+    MemoryUsageOutcome,
 };
 use flowy_ui as ui;
 use flowy_ui::prelude::*;
@@ -15,7 +16,8 @@ use gpui::{
 
 use super::local_memory_controller::LocalMemoryController;
 use super::local_memory_state::{
-    HistoryLoadState, category_label, format_timestamp_ms, scope_label_for_item,
+    HistoryLoadState, UsageLoadState, category_label, format_timestamp_ms,
+    scope_label_for_item, usage_outcome_label,
 };
 use super::profile_view::field_label;
 use crate::i18n::I18n;
@@ -63,16 +65,24 @@ pub(super) fn render_memory_detail_modal(
             .aria_label(i18n.t("memory.detail_not_found")),
         );
     } else if let Some(item) = detail.item.as_ref() {
-        body = body.child(render_detail_item_content(
-            controller,
-            item,
-            detail.source_excerpt.as_deref(),
-            detail.subject_archived,
-            &detail.history,
-            &ctrl.matters,
-            i18n,
-            theme,
-        ));
+        body = body
+            .child(render_detail_item_content(
+                controller,
+                item,
+                detail.source_excerpt.as_deref(),
+                detail.subject_archived,
+                &detail.history,
+                &ctrl.matters,
+                i18n,
+                theme,
+            ))
+            .child(ui::h_divider())
+            .child(render_usage_section(
+                controller,
+                &detail.usage,
+                i18n,
+                theme,
+            ));
     }
 
     let close_target = controller.clone();
@@ -472,6 +482,138 @@ fn render_history_entry_card(
                 .whitespace_normal()
                 .child(entry.prev_body.clone()),
         )
+}
+
+fn render_usage_section(
+    controller: &Entity<LocalMemoryController>,
+    usage: &UsageLoadState,
+    i18n: &I18n,
+    theme: ResolvedTheme,
+) -> Div {
+    let expanded = !matches!(usage, UsageLoadState::Collapsed);
+    let label = match usage {
+        UsageLoadState::Loaded(entries) => {
+            let count = entries.len().to_string();
+            i18n.tf("memory.usage_heading_count", &[("count", &count)])
+        }
+        _ => i18n.t("memory.usage_heading"),
+    };
+    let toggle_target = controller.clone();
+    let toggle = ui::disclosure(
+        "memory-usage-toggle",
+        label,
+        expanded,
+        &theme,
+        move |_, _, cx| {
+            toggle_target
+                .update(cx, LocalMemoryController::toggle_detail_usage);
+        },
+    )
+    .py(px(4.))
+    .font(ui::ui_font())
+    .text_size(theme.body_size())
+    .line_height(theme.control_line_height())
+    .font_weight(FontWeight::MEDIUM)
+    .text_color(theme.ink());
+
+    let mut section =
+        div().w_full().flex().flex_col().gap(px(8.)).child(toggle);
+    match usage {
+        UsageLoadState::Collapsed => {}
+        UsageLoadState::Loading => {
+            section = section.child(ui::loading_status(
+                "memory-usage-loading",
+                i18n.t("memory.usage_loading"),
+                &theme,
+            ));
+        }
+        UsageLoadState::Error => {
+            section = section.child(
+                ui::Notice::new(
+                    "memory-usage-error",
+                    i18n.t("memory.usage_error"),
+                )
+                .error()
+                .bordered(),
+            );
+        }
+        UsageLoadState::Loaded(entries) if entries.is_empty() => {
+            section = section.child(
+                div()
+                    .font(ui::ui_font())
+                    .text_size(theme.helper_size())
+                    .line_height(theme.helper_size() * 1.4)
+                    .text_color(theme.muted())
+                    .child(i18n.t("memory.usage_empty")),
+            );
+        }
+        UsageLoadState::Loaded(entries) => {
+            for record in entries {
+                let outcome_text = usage_outcome_label(record.outcome, i18n);
+                let pill = match record.outcome {
+                    MemoryUsageOutcome::Answered => {
+                        ui::StatusPill::new(outcome_text).active()
+                    }
+                    MemoryUsageOutcome::Rejected => {
+                        ui::StatusPill::new(outcome_text).danger()
+                    }
+                    MemoryUsageOutcome::Unknown => {
+                        ui::StatusPill::new(outcome_text).warning()
+                    }
+                    MemoryUsageOutcome::NotSent => {
+                        ui::StatusPill::new(outcome_text)
+                    }
+                }
+                .compact()
+                .theme(theme);
+                let ts = format_timestamp_ms(record.created_at_ms);
+                let chars: Vec<char> = record.turn_id.chars().collect();
+                let short_turn: String = chars
+                    .get(chars.len().saturating_sub(8)..)
+                    .unwrap_or(&chars)
+                    .iter()
+                    .collect();
+                section = section.child(
+                    div()
+                        .w_full()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(theme.radius_control())
+                        .border_1()
+                        .border_color(theme.hairline())
+                        .bg(theme.card())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(pill)
+                                .child(
+                                    div()
+                                        .font(ui::ui_font())
+                                        .text_size(theme.caption_size())
+                                        .text_color(theme.muted())
+                                        .child(short_turn),
+                                ),
+                        )
+                        .when(!ts.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .font(ui::ui_font())
+                                    .text_size(theme.caption_size())
+                                    .text_color(theme.muted())
+                                    .child(ts),
+                            )
+                        }),
+                );
+            }
+        }
+    }
+    section
 }
 
 /// Renders the stacked Forget Confirmation modal with default focus on Cancel.

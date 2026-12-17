@@ -70,4 +70,5 @@ pub enum DialogueMemoryEvent {
     OpenMemoryManagement,
     ClosePopovers,
     SessionMatterChanged,
+    ConsumeIsolatedQaTokens(Vec<MemoryPreviewToken>),
 }
