@@ -327,6 +327,7 @@ impl FlowyApp {
         } else {
             self.studio
                 .update(cx, StudioPanel::clear_isolated_memory_qa);
+            self.dismiss_idle_chat_source_memory_dialog(cx);
         }
         self.sync_studio_surface(cx);
         self.sync_studio_shell_nav(cx);
@@ -336,6 +337,26 @@ impl FlowyApp {
             personalization.on_section_changed(section, cx);
         });
         cx.notify();
+    }
+
+    pub(in crate::app) fn dismiss_idle_chat_source_memory_dialog(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !matches!(
+            self.active_dialog,
+            state::ActiveDialog::MemoryEditor
+                | state::ActiveDialog::MemoryDiscardConfirm
+        ) {
+            return;
+        }
+        let for_discard_confirm =
+            self.active_dialog == state::ActiveDialog::MemoryDiscardConfirm;
+        if self.personalization.update(cx, |p, cx| {
+            p.dismiss_idle_chat_source_memory_editor(for_discard_confirm, cx)
+        }) {
+            self.active_dialog = state::ActiveDialog::None;
+        }
     }
 
     fn watch_opus_shelf(&self, watch: u64, cx: &mut Context<'_, Self>) {

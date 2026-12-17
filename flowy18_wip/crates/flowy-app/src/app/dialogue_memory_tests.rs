@@ -290,6 +290,31 @@ fn manage_memory_entry_safe_return_and_never_guesses_deleted_session_by_title(
             "must NEVER guess a same-title twin session when original is gone"
         );
         assert_eq!(active, None);
+        assert_eq!(
+            app.notice,
+            Some("updates.source_missing"),
+            "returning to an archived/deleted session must surface an honest source_missing notice"
+        );
+        assert_eq!(
+            app.studio.read(cx).notice,
+            Some("updates.source_missing"),
+            "StudioPanel.notice must also hold updates.source_missing"
+        );
+    });
+    app.read_with(&vcx, |a, cx| {
+        let p = a.studio.read(cx);
+        let expected_missing = a.t("updates.source_missing");
+        assert!(
+            !expected_missing.contains("updates."),
+            "updates.source_missing must resolve to localized copy, got {expected_missing:?}"
+        );
+        // `render_notice_banner` exposes native `Role::Status` + `aria_label` without
+        // `gpui-kit`'s `.test_support()`, so verify `panel.notice` and banner construction.
+        assert!(
+            flowy_studio::render_notice_banner(p.notice, &p.i18n, a.theme)
+                .is_some(),
+            "Studio Home notice banner must be constructed when notice is set"
+        );
     });
 
     // Verify Light/Dark + zh-CN/en-US toggle renders cleanly with no raw i18n keys.

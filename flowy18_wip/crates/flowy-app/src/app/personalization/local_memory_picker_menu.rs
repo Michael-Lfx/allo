@@ -10,7 +10,9 @@ use gpui::{
 };
 
 use super::local_memory_controller::LocalMemoryController;
-use super::local_memory_state::{MemoryEditorTargetKind, MemoryPicker};
+use super::local_memory_state::{
+    MemoryEditorTargetKind, MemoryPicker, subject_disambiguation_suffix,
+};
 use crate::i18n::I18n;
 
 /// Renders the active anchored picker menu (`ContactScope`, `EditorSubject`, or `EditorScope`).
@@ -48,11 +50,15 @@ pub(in crate::app) fn render_memory_picker_menu(
                     });
                 },
             ));
-            for matter in ctrl.active_matters() {
+            let matters = ctrl.active_matters();
+            for matter in &matters {
                 let mid = matter.id.clone();
                 let t = controller.clone();
-                let label = i18n
-                    .tf("memory.scope_matter_named", &[("name", &matter.name)]);
+                let name = format_subject_option_label(matter, &matters);
+                let label = i18n.tf(
+                    "memory.scope_matter_named",
+                    &[("name", name.as_str())],
+                );
                 list = list.child(picker_menu_row(
                     SharedString::from(format!(
                         "memory-scope-opt-{}",
@@ -83,15 +89,16 @@ pub(in crate::app) fn render_memory_picker_menu(
                 MemoryEditorTargetKind::Contact => ctrl.active_contacts(),
                 MemoryEditorTargetKind::SelfSubject => Vec::new(),
             };
-            for subject in subjects {
+            for subject in &subjects {
                 let sid = subject.id.clone();
                 let t = controller.clone();
+                let label = format_subject_option_label(subject, &subjects);
                 list = list.child(picker_menu_row(
                     SharedString::from(format!(
                         "memory-editor-subj-opt-{}",
                         subject.id
                     )),
-                    format_subject_option_label(subject),
+                    label,
                     current == Some(subject.id.as_str()),
                     theme,
                     move |_, _, cx| {
@@ -119,11 +126,15 @@ pub(in crate::app) fn render_memory_picker_menu(
                     });
                 },
             ));
-            for matter in ctrl.active_matters() {
+            let matters = ctrl.active_matters();
+            for matter in &matters {
                 let mid = matter.id.clone();
                 let t = controller.clone();
-                let label = i18n
-                    .tf("memory.scope_matter_named", &[("name", &matter.name)]);
+                let name = format_subject_option_label(matter, &matters);
+                let label = i18n.tf(
+                    "memory.scope_matter_named",
+                    &[("name", name.as_str())],
+                );
                 list = list.child(picker_menu_row(
                     SharedString::from(format!(
                         "memory-editor-scope-opt-{}",
@@ -209,9 +220,17 @@ fn picker_menu_row(
         })
 }
 
-pub(super) fn format_subject_option_label(subject: &MemorySubject) -> String {
-    match subject.contact_org.as_deref() {
+pub(super) fn format_subject_option_label(
+    subject: &MemorySubject,
+    pool: &[&MemorySubject],
+) -> String {
+    let mut label = match subject.contact_org.as_deref() {
         Some(org) if !org.is_empty() => format!("{} ({org})", subject.name),
         _ => subject.name.clone(),
+    };
+    if let Some(suffix) = subject_disambiguation_suffix(subject, pool) {
+        label.push_str(" · ");
+        label.push_str(&suffix);
     }
+    label
 }

@@ -1016,6 +1016,43 @@ impl LocalMemoryController {
         self.close_item_editor_immediately(cx);
     }
 
+    /// Dismisses an unsubmitted chat-originated memory editor (and its stacked
+    /// discard confirmation, if it targets `ItemEditor`) when leaving Studio
+    /// (`NAV-05`). Leaves in-flight saves, manual editors, and `SubjectEditor`
+    /// discard confirmations untouched, and does not queue a redundant
+    /// `CloseDialog` event because the caller clears `active_dialog` directly.
+    pub(super) fn dismiss_idle_chat_source_editor(
+        &mut self,
+        for_discard_confirm: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if for_discard_confirm
+            && self.discard_target != Some(DiscardReturnTarget::ItemEditor)
+        {
+            return false;
+        }
+        if !self
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.chat_source.is_some() && !e.saving)
+        {
+            return false;
+        }
+        if self.discard_target == Some(DiscardReturnTarget::ItemEditor) {
+            self.discard_target = None;
+        }
+        self.clear_item_editor_state();
+        cx.notify();
+        true
+    }
+
+    fn clear_item_editor_state(&mut self) {
+        self.editor = None;
+        self.conflict_task = None;
+        self.editor_epoch = self.editor_epoch.wrapping_add(1);
+        self.picker = MemoryPicker::None;
+    }
+
     pub(super) fn close_item_editor_immediately(
         &mut self,
         cx: &mut Context<'_, Self>,
@@ -1024,10 +1061,7 @@ impl LocalMemoryController {
             self.editor.as_ref().is_some_and(|e| {
                 matches!(e.mode, MemoryEditorMode::Edit { .. })
             }) && self.detail.is_some();
-        self.editor = None;
-        self.conflict_task = None;
-        self.editor_epoch = self.editor_epoch.wrapping_add(1);
-        self.picker = MemoryPicker::None;
+        self.clear_item_editor_state();
         if returning_to_detail {
             cx.emit(LocalMemoryEvent::OpenDialog(ActiveDialog::MemoryDetail));
         } else {

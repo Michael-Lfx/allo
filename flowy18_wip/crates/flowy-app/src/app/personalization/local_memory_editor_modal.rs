@@ -17,7 +17,7 @@ use super::local_memory_picker_menu::format_subject_option_label;
 use super::local_memory_state::{
     ConflictLatestState, ConflictResolutionState, MemoryEditorMode,
     MemoryEditorState, MemoryEditorTargetKind, MemoryFormError, MemoryPicker,
-    category_label, matter_name_by_id, scope_label_for_item,
+    category_label, disambiguated_matter_name_by_id, scope_label_for_item,
 };
 use super::profile_view::field_label;
 use crate::i18n::I18n;
@@ -551,15 +551,12 @@ fn render_owner_field(
                 let label = editor
                     .subject_id
                     .as_deref()
-                    .and_then(|id| matters.iter().find(|s| s.id == id))
-                    .map_or_else(
-                        || {
-                            editor.subject_id.clone().unwrap_or_else(|| {
-                                i18n.t("memory.scope_matter_only")
-                            })
-                        },
-                        format_subject_option_label,
-                    );
+                    .and_then(|id| disambiguated_matter_name_by_id(matters, id))
+                    .unwrap_or_else(|| {
+                        editor.subject_id.clone().unwrap_or_else(|| {
+                            i18n.t("memory.scope_matter_only")
+                        })
+                    });
                 section = section.child(readonly_value_box(theme, label));
             } else if matches!(
                 editor.target_kind,
@@ -589,7 +586,7 @@ fn render_owner_field(
                         .and_then(|id| pool.iter().find(|s| s.id == id))
                         .map_or_else(
                             || i18n.t("memory.select_subject_placeholder"),
-                            |s| format_subject_option_label(s),
+                            |s| format_subject_option_label(s, &pool),
                         );
                     let picker_target = controller.clone();
                     section = section.child(
@@ -661,13 +658,13 @@ fn render_scope_field(
                 let label = editor
                     .matter_id
                     .as_deref()
-                    .and_then(|id| matter_name_by_id(matters, id))
+                    .and_then(|id| disambiguated_matter_name_by_id(matters, id))
                     .map_or_else(
                         || i18n.t("memory.scope_matter_only"),
                         |name| {
                             i18n.tf(
                                 "memory.scope_matter_named",
-                                &[("name", name)],
+                                &[("name", name.as_str())],
                             )
                         },
                     );
@@ -678,8 +675,12 @@ fn render_scope_field(
                     None => i18n.t("memory.scope_global"),
                     Some(mid) => {
                         let name =
-                            matter_name_by_id(matters, mid).unwrap_or(mid);
-                        i18n.tf("memory.scope_matter_named", &[("name", name)])
+                            disambiguated_matter_name_by_id(matters, mid)
+                                .unwrap_or_else(|| mid.to_owned());
+                        i18n.tf(
+                            "memory.scope_matter_named",
+                            &[("name", name.as_str())],
+                        )
                     }
                 };
                 if editor.chat_source.is_some() {

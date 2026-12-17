@@ -29,7 +29,12 @@ pub(super) fn render_memory_picker_popover(
     let phase = ctrl.picker_phase();
     let search_state = ctrl.search_query().clone();
     let search_text = ctrl.search_text().to_owned();
-    let verified_matter_name = ctrl.verified_matter().map(|m| m.name.clone());
+    let verified_matter_name = ctrl.verified_matter().map(|m| {
+        super::matter_selector_view::disambiguated_matter_name(
+            m,
+            ctrl.active_matters(),
+        )
+    });
     let matter_items: Vec<MemoryItemSummary> =
         ctrl.picker_matter_items().to_vec();
     let global_items: Vec<MemoryItemSummary> =

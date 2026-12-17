@@ -165,21 +165,24 @@ impl DialogueMemoryController {
             || self.service.is_some() != service.is_some();
         self.open_failed = open_failed;
         self.service = service;
-        self.last_seen_service_gen = self
-            .service
-            .as_ref()
-            .map_or(0, MemoryService::current_query_generation);
-        self.last_seen_mutation_epoch = self
-            .service
-            .as_ref()
-            .map_or(0, MemoryService::current_mutation_epoch);
         if changed {
+            self.last_seen_service_gen = self
+                .service
+                .as_ref()
+                .map_or(0, MemoryService::current_query_generation);
+            self.last_seen_mutation_epoch = self
+                .service
+                .as_ref()
+                .map_or(0, MemoryService::current_mutation_epoch);
             self.clear_isolated_qa_state();
             if self.service.is_some() {
                 if self.fence.matter_id.is_some() {
                     self.verify_bound_matter(cx);
                 }
-                if self.selector_open {
+                if self.selector_open
+                    || (self.fence.matter_id.is_some()
+                        && self.matters_phase == LoadPhase::Idle)
+                {
                     self.load_active_matters(cx);
                 }
                 if self.picker_open {
@@ -268,7 +271,7 @@ impl DialogueMemoryController {
         if selector_opened {
             self.bind_error = None;
             self.load_active_matters(cx);
-        } else if !selector_open {
+        } else if !selector_open && self.fence.matter_id.is_none() {
             self.matters_task = None;
             if matches!(self.matters_phase, LoadPhase::Loading) {
                 self.matters_phase = LoadPhase::Idle;
@@ -348,7 +351,19 @@ impl DialogueMemoryController {
             if matter_id.is_some() {
                 self.verify_bound_matter(cx);
             }
-            if self.selector_open {
+            let service_gen_stale = self.service.as_ref().is_some_and(|svc| {
+                svc.current_query_generation() != self.last_seen_service_gen
+            });
+            if service_gen_stale && !self.selector_open && matter_id.is_none() {
+                self.matters_task = None;
+                self.matters.clear();
+                self.matters_phase = LoadPhase::Idle;
+            }
+            if self.selector_open
+                || (matter_id.is_some()
+                    && (self.matters_phase == LoadPhase::Idle
+                        || service_gen_stale))
+            {
                 self.load_active_matters(cx);
             }
             if self.picker_open {
@@ -378,13 +393,21 @@ impl DialogueMemoryController {
                 if self.fence.matter_id.is_some() {
                     self.verify_bound_matter(cx);
                 }
-                if self.selector_open {
+                if self.selector_open || self.fence.matter_id.is_some() {
                     self.load_active_matters(cx);
+                } else {
+                    self.matters_task = None;
+                    self.matters.clear();
+                    self.matters_phase = LoadPhase::Idle;
                 }
                 if self.picker_open {
                     self.refresh_picker_candidates(0, cx);
                 }
                 should_revalidate = true;
+            } else if self.fence.matter_id.is_some()
+                && self.matters_phase == LoadPhase::Idle
+            {
+                self.load_active_matters(cx);
             }
         }
         (should_clear, should_revalidate)
@@ -617,10 +640,12 @@ impl DialogueMemoryController {
         self.bind_error = None;
         if selected_preview_count > 0 {
             let target_name = target_matter_id.as_deref().and_then(|id| {
-                self.matters
-                    .iter()
-                    .find(|m| m.id == id)
-                    .map(|m| m.name.clone())
+                self.matters.iter().find(|m| m.id == id).map(|m| {
+                    matter_selector_view::disambiguated_matter_name(
+                        m,
+                        &self.matters,
+                    )
+                })
             });
             self.switch_confirm = Some(MatterSwitchConfirm {
                 session_id,
