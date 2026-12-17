@@ -415,19 +415,37 @@ impl StudioPanel {
         self.feed.update(cx, |feed, _| {
             feed.set_suppress_trailing_stopped(suppress_trailing_stopped);
         });
-        if let Some(sid) = session.as_deref() {
-            self.sync_feed_fold_state(sid, cx);
-        } else {
-            self.cached_can_fold = false;
-            self.feed.update(cx, |feed, cx| {
-                feed.set_fold_state(None, Vec::new(), None, cx);
-            });
-        }
         let status = super::history_paging::fetch_active_history_window(
             self,
             session.as_deref(),
             cx,
         );
+        if let Some(sid) = session.as_deref() {
+            let needs_fold_sync = refresh_attention
+                || status != self.status
+                || self.fold_state_dirty
+                || self.last_fold_sync_session.as_deref() != Some(sid)
+                || (!status.is_busy() && self.pending_fold_active);
+            if needs_fold_sync {
+                self.sync_feed_fold_state(sid, cx);
+                self.last_fold_sync_session = Some(sid.to_owned());
+                self.pending_fold_active =
+                    self.agent.fold_state(sid).pending.is_some();
+                self.fold_state_dirty = false;
+            }
+        } else if self.cached_can_fold
+            || self.last_fold_sync_session.is_some()
+            || self.pending_fold_active
+            || self.fold_state_dirty
+        {
+            self.cached_can_fold = false;
+            self.last_fold_sync_session = None;
+            self.pending_fold_active = false;
+            self.fold_state_dirty = false;
+            self.feed.update(cx, |feed, cx| {
+                feed.set_fold_state(None, Vec::new(), None, cx);
+            });
+        }
         let queued_changed =
             self.refresh_queued_followups_cache(session.as_deref());
         let turn_attentions = if refresh_attention
@@ -665,6 +683,11 @@ impl StudioPanel {
         }
         self.invalidate_submission(cx);
         self.history_window.invalidate_view();
+        self.cached_can_fold = false;
+        self.last_fold_sync_session = None;
+        self.pending_fold_active = false;
+        self.fold_state_dirty = true;
+        self.last_synced_drawer_snapshot_rev.set(u64::MAX);
         self.cloud_ready = false;
         self.catalog_loading = false;
         self.catalog = flowy_agent::ProviderCatalog::new();

@@ -394,7 +394,7 @@ impl BoardView {
                     .child(
                         theme::Button::new(
                             "board-header-new-task",
-                            self.t("dock.new_task"),
+                            self.t("chat.fold_section"),
                         )
                         .variant(theme::ControlVariant::Primary)
                         .size(theme::ControlSize::Small)

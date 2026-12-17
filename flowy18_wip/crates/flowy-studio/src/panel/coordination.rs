@@ -365,6 +365,7 @@ impl StudioPanel {
         self.all_attentions_map =
             Arc::new(read_snapshot.session_attentions.clone());
         self.read_snapshot = read_snapshot;
+        self.read_snapshot_rev = self.read_snapshot_rev.wrapping_add(1);
         self.refresh_popover_snapshot();
     }
 
@@ -1291,6 +1292,12 @@ impl StudioPanel {
             if self.agent.active_session_id().as_deref()
                 != Some(root_session_id)
             {
+                self.drawer.update(cx, |drawer, _| {
+                    drawer.clear_pending_keep_preview();
+                });
+                if self.notice.is_none() {
+                    self.emit_notice(Some("notice.session_storage_failed"), cx);
+                }
                 return false;
             }
         }
@@ -1498,9 +1505,18 @@ impl StudioPanel {
         &self,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.last_synced_drawer_snapshot_rev.get() == self.read_snapshot_rev
+        {
+            return;
+        }
+        self.last_synced_drawer_snapshot_rev
+            .set(self.read_snapshot_rev);
         if self.read_snapshot.sessions.is_empty()
             && self.read_snapshot.active_session_id.is_none()
         {
+            self.drawer.update(cx, |drawer, _| {
+                drawer.sync_read_context_quiet(None, None, Vec::new());
+            });
             return;
         }
         let active_session_id = self.read_snapshot.active_session_id.clone();
@@ -1559,15 +1575,49 @@ impl StudioPanel {
                         work.delivered_artifact_ids.iter().cloned().collect()
                     },
                 );
+                let work_lines = self.agent.session_lines(work_id);
+                let workspace_files =
+                    crate::feed::ChatFeed::collect_all_deliverable_items(
+                        &work_lines,
+                    );
+                let mut authorized_artifact_ids =
+                    std::collections::HashSet::new();
+                for line in &work_lines {
+                    match line {
+                        flowy_agent::ChatLine::Artifact { artifact_id }
+                            if !delivered_artifact_ids
+                                .contains(artifact_id) =>
+                        {
+                            authorized_artifact_ids.insert(artifact_id.clone());
+                        }
+                        flowy_agent::ChatLine::User {
+                            submission: Some(submission),
+                            ..
+                        } => {
+                            for reference in &submission.references {
+                                if let flowy_agent::ContextReference::DeliverableArtifact {
+                                    artifact_id,
+                                    ..
+                                } = reference
+                                    && !delivered_artifact_ids
+                                        .contains(artifact_id)
+                                {
+                                    authorized_artifact_ids
+                                        .insert(artifact_id.clone());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 crate::drawer::DrawerScope::Work(Box::new(
                     crate::drawer::WorkDrawerScope {
                         root_session_id: root_session_id.clone(),
                         work_id: work_id.clone(),
                         title: title.clone(),
                         delivered_artifact_ids,
-                        authorized_artifact_ids: std::collections::HashSet::new(
-                        ),
-                        workspace_files: Vec::new(),
+                        authorized_artifact_ids,
+                        workspace_files,
                     },
                 ))
             }
@@ -1669,15 +1719,17 @@ impl StudioPanel {
                         work_id,
                         title,
                     } => {
-                        let _ = weak.update(cx, |panel, cx| {
-                            let _ = panel.open_work_in_main_stage(
-                                &root_session_id,
-                                &work_id,
-                                title,
-                                cx,
-                            );
-                        });
-                        on_close(true, window, cx);
+                        let opened = weak
+                            .update(cx, |panel, cx| {
+                                panel.open_work_in_main_stage(
+                                    &root_session_id,
+                                    &work_id,
+                                    title,
+                                    cx,
+                                )
+                            })
+                            .unwrap_or(false);
+                        on_close(opened, window, cx);
                     }
                     A::ReturnToMainChat => {
                         let _ = weak.update(cx, Self::return_to_router_stage);
@@ -1719,6 +1771,87 @@ impl StudioPanel {
     /// Opens a read-only inline file preview in the right-hand drawer with
     /// optional source work provenance (`artifact_id` / `work_id`) without
     /// changing the active composer input target.
+    /// Opens a read-only inline file preview in the right-hand drawer when the
+    /// committed artifact has a safe, workspace-scoped local source file owned
+    /// by a child Worker, preserving stable `artifact_id` / `work_id` provenance
+    /// for the "Continue editing" action (`D06`). Returns `false` when the
+    /// caller should fall back to the host artifact lightbox (e.g. Home sandbox
+    /// or deleted workspace source).
+    pub(super) fn try_open_drawer_artifact_preview(
+        &self,
+        artifact_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let Ok(Some(record)) = self.agent.artifact(artifact_id) else {
+            return false;
+        };
+        if !record.available || record.corrupt {
+            return false;
+        }
+        let rel = record.manifest.source_relative_path.trim();
+        if rel.is_empty()
+            || !std::path::Path::new(rel)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return false;
+        }
+        let source_sid = record.manifest.receipt.session_id.as_str();
+        if self.agent.session_role(source_sid)
+            != flowy_agent::SessionRole::Worker
+        {
+            return false;
+        }
+        let root_id = self.agent.root_session_id(source_sid);
+        let work = self
+            .read_snapshot
+            .sessions
+            .iter()
+            .find(|s| s.summary.id == root_id)
+            .and_then(|s| {
+                s.child_works.iter().find(|w| w.work_id == source_sid)
+            })
+            .cloned()
+            .or_else(|| {
+                self.agent
+                    .child_works(&root_id)
+                    .into_iter()
+                    .find(|w| w.work_id == source_sid)
+            });
+        let Some(work) = work else {
+            return false;
+        };
+        let Some(workspace_root) = work.workspace_root.as_ref() else {
+            return false;
+        };
+        let candidate = workspace_root.join(rel);
+        let Some(resolved) =
+            crate::ports::resolve_safe_local_file(&candidate.to_string_lossy())
+        else {
+            return false;
+        };
+        let root_key =
+            crate::ports::canonical_path_key(&workspace_root.to_string_lossy());
+        let file_key =
+            crate::ports::canonical_path_key(&resolved.to_string_lossy());
+        if root_key.is_empty()
+            || file_key.is_empty()
+            || !std::path::Path::new(&file_key)
+                .starts_with(std::path::Path::new(&root_key))
+        {
+            return false;
+        }
+        self.open_drawer_work_file_preview(
+            resolved.to_string_lossy().into_owned(),
+            Some(artifact_id.to_owned()),
+            Some(root_id),
+            Some(work.work_id),
+            Some(work.title),
+            cx,
+        );
+        true
+    }
+
     pub fn open_drawer_work_file_preview(
         &self,
         path: String,

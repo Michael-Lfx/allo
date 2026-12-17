@@ -247,7 +247,11 @@ impl FlowyApp {
         self.tasks_drawer_open = false;
         self.tasks_drawer_show_all = false;
         self.tasks_drawer_page_limit = 50;
-        let _ = self.notifications.toggle_popover();
+        let opening = self.notifications.toggle_popover();
+        if opening && self.studio.read(cx).is_drawer_overlay() {
+            self.studio
+                .update(cx, flowy_studio::StudioPanel::close_drawer_from_host);
+        }
         cx.notify();
     }
 

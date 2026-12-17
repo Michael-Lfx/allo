@@ -137,6 +137,11 @@ pub struct StudioPanel {
     /// board/popover refresh so Dock and Popover read the exact same instant
     /// without per-getter locks during `Render::render`.
     pub(crate) read_snapshot: crate::board_projection::StudioReadSnapshot,
+    /// Monotonic revision bumped whenever `read_snapshot` is replaced so
+    /// render-time drawer context/count projections skip unchanged copies.
+    pub(crate) read_snapshot_rev: u64,
+    /// Last `read_snapshot_rev` pushed to `WorkbenchDrawer::sync_read_context_quiet`.
+    pub(crate) last_synced_drawer_snapshot_rev: std::cell::Cell<u64>,
     /// Event-driven cached Router child-Works / background-tasks snapshot so
     /// `Render::render` never scans `AgentHandle` locks per frame.
     pub(crate) popover_works: crate::router_works::PopoverWorksSnapshot,
@@ -212,6 +217,12 @@ pub struct StudioPanel {
     /// Event-driven cached `FoldState::can_fold` for the active session so the
     /// A2 top bar `Fold section` button performs zero disk I/O per render frame (`R09`).
     pub(crate) cached_can_fold: bool,
+    /// Session id last synchronized into `ChatFeed::set_fold_state`.
+    pub(crate) last_fold_sync_session: Option<String>,
+    /// True while the last synchronized fold state had an unsettled pending intent.
+    pub(crate) pending_fold_active: bool,
+    /// Forces the next pump refresh to re-read fold state (e.g. after sign-out).
+    pub(crate) fold_state_dirty: bool,
     /// Composer drafts keyed by session, so switching tasks does not leak text.
     drafts: std::collections::HashMap<String, String>,
     /// Single active WeChat-style reply quote shown above the composer.
@@ -316,7 +327,7 @@ impl StudioPanel {
 
     #[must_use]
     pub fn host_deliverable_count(&self, cx: &gpui::App) -> usize {
-        self.feed.read(cx).latest_deliverable_count()
+        self.drawer.read(cx).deliverable_count(cx)
     }
 
     #[must_use]
@@ -495,6 +506,20 @@ impl StudioPanel {
         &mut self,
         cx: &mut gpui::Context<'_, Self>,
     ) {
+        if self.host_owns_shell_top_bar {
+            if self.work_stage.is_active() {
+                self.return_to_router_stage(cx);
+            }
+            self.revision_target = None;
+            self.close_board_modal_state(cx);
+            self.apply_draft_workspace(None);
+            self.sync_dialogue_memory_context(false, cx);
+            self.sync_dialogue_memory_popovers(cx);
+            self.refresh_popover_works();
+            self.refresh_local_env();
+            cx.notify();
+            return;
+        }
         if self.draft_workspace.is_none()
             && self.agent.active_session_id().is_none()
             && !self.work_stage.is_active()
@@ -938,7 +963,7 @@ impl StudioPanel {
         &self,
         cx: &gpui::Context<'_, Self>,
     ) -> usize {
-        self.feed.read(cx).latest_deliverable_count()
+        self.drawer.read(cx).deliverable_count(cx)
     }
 
     pub(crate) fn sync_drawer_files(
@@ -1085,7 +1110,13 @@ impl StudioPanel {
             E::RequestFixInChat { summary, path } => {
                 self.request_fix_in_chat(summary, path, None, cx);
             }
-            E::PreviewArtifact(id) => cx.emit(StudioEvent::PreviewArtifact(id)),
+            E::PreviewArtifact(id) => {
+                if !self.host_owns_shell_top_bar
+                    || !self.try_open_drawer_artifact_preview(&id, cx)
+                {
+                    cx.emit(StudioEvent::PreviewArtifact(id));
+                }
+            }
             E::PreviewLocalFile(req) => {
                 cx.emit(StudioEvent::PreviewLocalFile(req));
             }

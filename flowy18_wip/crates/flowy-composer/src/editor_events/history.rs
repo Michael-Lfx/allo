@@ -175,7 +175,7 @@ impl ComposerView {
             caret = editor.cursor();
         }
 
-        let new_cmd_label = self.t("composer.slash_new_desc");
+        let new_cmd_label = self.t("chat.fold_section");
         let clear_cmd_label = self.t("composer.slash_clear_desc");
         let was_open = self.host.is_popup_open();
         let prev_top = self.current_highlight_top();
