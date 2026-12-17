@@ -859,6 +859,9 @@ impl FlowyApp {
         if self.screen != Screen::Main {
             return;
         }
+        if self.nav_back.last() == Some(&Section::Studio) {
+            self.nav_back.pop();
+        }
         self.section = Section::Studio;
         self.personalization.update(cx, |personalization, cx| {
             personalization.on_section_changed(Section::Studio, cx);
@@ -947,9 +950,6 @@ impl FlowyApp {
             });
         }
         self.sync_studio_shell_nav(cx);
-        self.personalization.update(cx, |p, cx| {
-            p.on_section_changed(Section::Studio, cx);
-        });
         cx.notify();
     }
 

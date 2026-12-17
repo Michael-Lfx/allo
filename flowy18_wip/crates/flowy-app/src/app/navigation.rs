@@ -240,6 +240,15 @@ impl FlowyApp {
     pub(in crate::app) fn navigate_back(&mut self, cx: &mut Context<'_, Self>) {
         self.updates.return_snapshot = None;
         self.sync_section_from_studio(cx);
+        if self.screen == Screen::Main
+            && self.section == Section::More
+            && self.memory_return_context.is_some()
+            && self.nav_back.last() == Some(&Section::Studio)
+        {
+            self.nav_forward.push(self.section);
+            self.return_from_memory_management(cx);
+            return;
+        }
         let Some(previous) = self.nav_back.pop() else {
             return;
         };

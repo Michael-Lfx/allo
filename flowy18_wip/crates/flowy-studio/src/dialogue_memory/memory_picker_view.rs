@@ -85,6 +85,7 @@ pub(super) fn render_memory_picker_popover(
             let target = controller.clone();
             let label = i18n.t("memory.manage_entry");
             ui::interactive("memory-picker-manage", label.clone(), &theme)
+                .tab_index(1)
                 .h(px(24.))
                 .px(px(6.))
                 .rounded(theme.radius_control())
@@ -159,6 +160,7 @@ pub(super) fn render_memory_picker_popover(
     let mut panel = div()
         .id("composer-memory-picker-panel")
         .debug_selector(|| "composer-memory-picker-panel".to_owned())
+        .tab_group()
         .w(px(PICKER_WIDTH_PX))
         .rounded(theme.radius_card())
         .border_1()
