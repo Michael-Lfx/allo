@@ -2,7 +2,7 @@
 //! quoted-message jump targets), and `1.2s` warm-ink highlight pulse honoring
 //! `MotionPolicy::Reduced`.
 
-use flowy_agent::ChatLine;
+use flowy_agent::{ChatHistoryAnchor, ChatLine};
 use flowy_ui as theme;
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, div, prelude::*, px,
@@ -159,6 +159,71 @@ impl ChatFeed {
             return false;
         };
         self.apply_quote_jump_to_row(row, Some(return_anchor), cx)
+    }
+
+    /// Expands any collapsed section owning `anchor` and scrolls to the target
+    /// row, requesting an `Around` window when a message ID lies off-page.
+    pub(crate) fn focus_message_anchor(
+        &mut self,
+        anchor: &ChatHistoryAnchor,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        match anchor {
+            ChatHistoryAnchor::Message { id, .. } => {
+                let target_id = id.trim();
+                if target_id.is_empty() {
+                    return false;
+                }
+                let owning_boundary =
+                    super::section_fold::boundary_for_turn_or_message(
+                        &self.history.rows,
+                        self.window_first_turn,
+                        self.active_fold_boundaries(),
+                        None,
+                        Some(target_id),
+                    );
+                if let Some(boundary_id) = owning_boundary {
+                    self.expand_fold_section_for(&boundary_id, cx);
+                }
+                if let Some(row) = self.find_message_row_by_id(target_id) {
+                    return self.apply_quote_jump_to_row(row, None, cx);
+                }
+                if self.is_windowed() {
+                    cx.emit(super::HistoryPageRequest::LocateQuote {
+                        source_message_id: target_id.to_owned(),
+                        return_anchor: None,
+                    });
+                    return true;
+                }
+                cx.emit(super::FeedNotice("notice.quote_target_missing"));
+                false
+            }
+            ChatHistoryAnchor::TurnIndex(turn) => {
+                let owning_boundary =
+                    super::section_fold::boundary_for_turn_or_message(
+                        &self.history.rows,
+                        self.window_first_turn,
+                        self.active_fold_boundaries(),
+                        Some(*turn),
+                        None,
+                    );
+                if let Some(boundary_id) = owning_boundary {
+                    self.expand_fold_section_for(&boundary_id, cx);
+                }
+                let target_row = (0..self.lines.len())
+                    .find(|&ix| self.global_turn_for_row(ix) == Some(*turn));
+                let Some(row) = target_row else {
+                    cx.emit(super::FeedNotice("notice.quote_target_missing"));
+                    return false;
+                };
+                self.apply_quote_jump_to_row(row, None, cx)
+            }
+            ChatHistoryAnchor::Artifact(id) => self.focus_artifact(id, cx),
+            ChatHistoryAnchor::Verification {
+                report_id,
+                artifact_path,
+            } => self.focus_verification_row(report_id, artifact_path, cx),
+        }
     }
 
     pub(crate) fn focus_loaded_quote_target(

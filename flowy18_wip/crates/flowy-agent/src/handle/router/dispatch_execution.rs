@@ -306,10 +306,23 @@ impl AgentRuntime {
                         );
                     }
                     let worker_id = format!("w-{}", next_stamp());
-                    let parent_workspace = lock(&self.state.live)
-                        .get(router_id)
-                        .and_then(|s| s.workspace.clone());
-                    let origin = parent.origin.clone();
+                    let turn_scope =
+                        super::space_state::lookup_turn_workspace_scope(
+                            &self.state.root,
+                            router_id,
+                            req.caller_submission_id.as_deref(),
+                            origin_message_id.as_deref(),
+                        );
+                    let parent_workspace = match &turn_scope {
+                        Some(scope) => scope.workspace.clone(),
+                        None => lock(&self.state.live)
+                            .get(router_id)
+                            .and_then(|s| s.workspace.clone()),
+                    };
+                    let origin = match &turn_scope {
+                        Some(scope) => scope.origin.clone(),
+                        None => parent.origin.clone(),
+                    };
                     let (session_workspace, home_dir) = match &origin {
                         SessionOrigin::Home => {
                             let root = self
@@ -333,16 +346,24 @@ impl AgentRuntime {
                                 Some(root),
                             )
                         }
-                        SessionOrigin::Project { .. } => (
-                            parent.workspace.or_else(|| {
+                        SessionOrigin::Project { .. } => {
+                            let resolved_ws = if turn_scope.is_some() {
                                 parent_workspace.as_ref().map(|ws| {
                                     SessionWorkspace {
                                         root: ws.root.clone(),
                                     }
                                 })
-                            }),
-                            None,
-                        ),
+                            } else {
+                                parent.workspace.or_else(|| {
+                                    parent_workspace.as_ref().map(|ws| {
+                                        SessionWorkspace {
+                                            root: ws.root.clone(),
+                                        }
+                                    })
+                                })
+                            };
+                            (resolved_ws, None)
+                        }
                         SessionOrigin::Unknown => (None, None),
                     };
                     if engine

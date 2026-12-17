@@ -23,6 +23,9 @@ mod managed_plan;
 mod ownership_guard;
 #[cfg(test)]
 mod router_tests;
+pub(super) mod space_state;
+#[cfg(test)]
+mod space_state_tests;
 mod status_query_tool;
 
 pub(super) use self::card_routing::build_router_pre_tool_hook;

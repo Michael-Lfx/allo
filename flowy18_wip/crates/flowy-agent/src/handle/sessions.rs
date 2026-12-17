@@ -1,19 +1,27 @@
 //! Session listing, creation, active selection, metadata updates (rename/pin/archive), workspace validation, and local full-text search.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use flowy_agent_core::{
-    AcceptanceQueue, SessionOrigin, SessionRecord, SessionRole, WorkAccessMode,
+    AcceptanceQueue, BranchHeartbeat, MessageSource, SessionOrigin,
+    SessionRecord, SessionRole, WorkAccessMode,
 };
 
 use super::observer::{
     self, ensure_engine_session, extract_session_preview, persist_index,
 };
+use super::router::{
+    ChildLiveView, ChildWorkState, build_child_works_from_records,
+    live_lines_verification_passed, space_state,
+};
 use super::{
-    AgentHandle, AgentUpdate, AgentWorkspace, ChatLine, SessionSearchHit,
-    SessionSummary, TITLE_MAX_CHARS, lock, log_storage_io_error, title,
+    AgentHandle, AgentUpdate, AgentWorkspace, ChatHistoryAnchor,
+    ChatHistoryRowKind, ChatLine, FoldSectionOutcome, FoldState,
+    MessageSearchHit, PreciseSearchResults, PrimaryRouterStatus,
+    SessionSearchHit, SessionSummary, TITLE_MAX_CHARS, TurnStatus,
+    WorkSearchHit, lock, log_storage_io_error, title,
 };
 
 impl AgentHandle {
@@ -588,6 +596,835 @@ impl AgentHandle {
         hits.truncate(limit);
         hits
     }
+
+    /// Searches Works and individual messages without collapsing distinct
+    /// targets onto their `root_session_id` (`D08` / `R06`).
+    ///
+    /// Keeps [`Self::search_sessions`] unchanged for legacy callers. Redacts
+    /// titles, snippets, and object labels before matching; hides internal
+    /// `SystemEvent` / `CardResume` / `Reminder` rows and control prefixes;
+    /// never exposes internal `SessionOrigin::Home` sandbox paths.
+    #[must_use]
+    pub fn search_precise(
+        &self,
+        query: &str,
+        work_limit: usize,
+        message_limit: usize,
+        state_labels: &[(ChildWorkState, &str)],
+    ) -> PreciseSearchResults {
+        if work_limit == 0 && message_limit == 0 {
+            return PreciseSearchResults::default();
+        }
+        let tokens: Vec<String> = query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .filter(|tok| !tok.is_empty())
+            .collect();
+        let full_query = tokens.join(" ");
+        let path_tokens: Vec<String> =
+            tokens.iter().map(|tok| tok.replace('\\', "/")).collect();
+        let path_full_query = full_query.replace('\\', "/");
+        let space_doc = space_state::load_space_doc(&self.inner.state.root)
+            .unwrap_or_default();
+
+        let state_labels_lower: Vec<(ChildWorkState, String)> = state_labels
+            .iter()
+            .filter_map(|&(state, label)| {
+                let lowered = label.trim().to_lowercase();
+                (!lowered.is_empty()).then_some((state, lowered))
+            })
+            .collect();
+
+        struct WorkerLiveSnap {
+            status: TurnStatus,
+            heartbeat: Option<BranchHeartbeat>,
+            title: String,
+            updated_at: u64,
+            verified_passed: Option<bool>,
+            workspace_root: Option<PathBuf>,
+            body_score: u32,
+            body_snippet: Option<String>,
+            preview: Option<String>,
+        }
+
+        let query_tokens = PreciseQueryTokens {
+            tokens: &tokens,
+            full_query: &full_query,
+            path_tokens: &path_tokens,
+            path_full_query: &path_full_query,
+            state_labels_lower: &state_labels_lower,
+        };
+
+        let mut valid_roots: HashSet<String> = HashSet::new();
+        let mut worker_live: HashMap<String, WorkerLiveSnap> = HashMap::new();
+        let mut candidates: Vec<CandidateMessage> = Vec::new();
+        let mut candidate_sessions: HashSet<String> = HashSet::new();
+        let mut deleted_roots: HashSet<String> = HashSet::new();
+        let store = self.inner.state.artifact_store.get();
+
+        {
+            let live = lock(&self.inner.state.live);
+            for (id, session) in live.iter() {
+                if session.role != SessionRole::Worker {
+                    if store.is_some_and(|s| s.has_active_deletion_plan(id)) {
+                        deleted_roots.insert(id.clone());
+                    } else {
+                        valid_roots.insert(id.clone());
+                    }
+                }
+            }
+            for (id, session) in live.iter() {
+                if session.role == SessionRole::Worker {
+                    if store.is_some_and(|s| s.has_active_deletion_plan(id)) {
+                        continue;
+                    }
+                    let Some(root_id) = session.root_session_id.as_deref()
+                    else {
+                        continue;
+                    };
+                    if !valid_roots.contains(root_id)
+                        || deleted_roots.contains(root_id)
+                    {
+                        continue;
+                    }
+                    let safe_title = title::redact_search_text(&session.title);
+                    if work_limit > 0 {
+                        let title_lower = safe_title.to_lowercase();
+                        let (body_score, body_snippet) = if tokens.is_empty() {
+                            (0, None)
+                        } else {
+                            score_projected_lines_precise(
+                                &session.projection.lines,
+                                &title_lower,
+                                &tokens,
+                            )
+                        };
+                        let preview =
+                            extract_session_preview(&session.projection.lines)
+                                .map(|text| title::redact_search_text(&text));
+                        worker_live.insert(
+                            id.clone(),
+                            WorkerLiveSnap {
+                                status: session.status.clone(),
+                                heartbeat: session.heartbeat.clone(),
+                                title: session.title.clone(),
+                                updated_at: session.updated_at,
+                                verified_passed: live_lines_verification_passed(
+                                    &session.projection.lines,
+                                ),
+                                workspace_root: session.bound_workspace_root(),
+                                body_score,
+                                body_snippet,
+                                preview,
+                            },
+                        );
+                    }
+                    if !tokens.is_empty() && message_limit > 0 {
+                        let before = candidates.len();
+                        collect_message_candidates(
+                            &MessageScanSession {
+                                session_id: id,
+                                root_session_id: root_id,
+                                work_id: Some(id),
+                                session_title: &safe_title,
+                                updated_at: session.updated_at,
+                                lines: &session.projection.lines,
+                            },
+                            &query_tokens,
+                            &mut candidates,
+                        );
+                        if candidates.len() > before {
+                            candidate_sessions.insert(id.clone());
+                        }
+                    }
+                } else if !tokens.is_empty()
+                    && message_limit > 0
+                    && valid_roots.contains(id)
+                {
+                    let safe_title = title::redact_search_text(&session.title);
+                    let before = candidates.len();
+                    collect_message_candidates(
+                        &MessageScanSession {
+                            session_id: id,
+                            root_session_id: id,
+                            work_id: None,
+                            session_title: &safe_title,
+                            updated_at: session.updated_at,
+                            lines: &session.projection.lines,
+                        },
+                        &query_tokens,
+                        &mut candidates,
+                    );
+                    if candidates.len() > before {
+                        candidate_sessions.insert(id.clone());
+                    }
+                }
+            }
+        }
+
+        let need_works = work_limit > 0 && !worker_live.is_empty();
+        let all_receipts = if need_works {
+            AcceptanceQueue::new(self.inner.state.root.clone())
+                .all()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let overrides = if need_works {
+            crate::delivery::DeliveryStore::new(
+                self.inner.state.root.join("delivery"),
+            )
+            .override_index()
+            .ok()
+        } else {
+            None
+        };
+        let receipts_by_owner = super::index_receipts_by_owner(&all_receipts);
+
+        let mut work_hits: Vec<WorkSearchHit> = Vec::new();
+        let mut hidden_ids: HashMap<String, HashSet<String>> = HashMap::new();
+
+        if let Some(engine) = lock(&self.inner.engine).clone() {
+            engine.with_sessions_snapshot(|records, active_ids| {
+                if need_works {
+                    let mut by_root: HashMap<&str, Vec<&SessionRecord>> =
+                        HashMap::new();
+                    for rec in records {
+                        if rec.role != SessionRole::Worker
+                            || !worker_live.contains_key(&rec.id)
+                        {
+                            continue;
+                        }
+                        if let Some(root_id) = rec.root_session_id.as_deref() {
+                            by_root.entry(root_id).or_default().push(rec);
+                        }
+                    }
+                    for (root_id, children) in by_root {
+                        let summaries = build_child_works_from_records(
+                            root_id,
+                            &children,
+                            &receipts_by_owner,
+                            store.map(super::ArtifactLookup::Live),
+                            overrides.as_ref(),
+                            active_ids,
+                            |wid| {
+                                worker_live.get(wid).map(|snap| ChildLiveView {
+                                    status: &snap.status,
+                                    heartbeat: snap.heartbeat.as_ref(),
+                                    title: &snap.title,
+                                    updated_at: snap.updated_at,
+                                    verified_passed: snap.verified_passed,
+                                })
+                            },
+                        );
+                        for summary in summaries {
+                            let Some(snap) = worker_live.get(&summary.work_id)
+                            else {
+                                continue;
+                            };
+                            let safe_title =
+                                title::redact_search_text(&summary.title);
+                            let safe_ws = snap.workspace_root.clone();
+                            if tokens.is_empty() {
+                                work_hits.push(WorkSearchHit {
+                                    work_id: summary.work_id,
+                                    root_session_id: summary.root_session_id,
+                                    title: safe_title,
+                                    state: summary.state,
+                                    updated_at: summary.updated_at,
+                                    workspace_root: safe_ws,
+                                    snippet: snap.preview.clone(),
+                                    score: 10,
+                                });
+                                continue;
+                            }
+                            if let Some((score, snippet)) = score_work_summary(
+                                &WorkScoreInput {
+                                    safe_title: &safe_title,
+                                    state: summary.state,
+                                    workspace_root: safe_ws.as_deref(),
+                                    objects: &summary.objects,
+                                    body_score: snap.body_score,
+                                    body_snippet: snap.body_snippet.as_deref(),
+                                    preview: snap.preview.as_deref(),
+                                },
+                                &query_tokens,
+                            ) {
+                                work_hits.push(WorkSearchHit {
+                                    work_id: summary.work_id,
+                                    root_session_id: summary.root_session_id,
+                                    title: safe_title,
+                                    state: summary.state,
+                                    updated_at: summary.updated_at,
+                                    workspace_root: safe_ws,
+                                    snippet,
+                                    score,
+                                });
+                            }
+                        }
+                    }
+                }
+                if !candidate_sessions.is_empty() {
+                    for rec in records {
+                        if !candidate_sessions.contains(&rec.id) {
+                            continue;
+                        }
+                        let mut excluded: HashSet<String> = HashSet::new();
+                        for msg in &rec.messages {
+                            if matches!(
+                                msg.source,
+                                MessageSource::SystemEvent { .. }
+                                    | MessageSource::CardResume
+                                    | MessageSource::Reminder { .. }
+                            ) {
+                                excluded.insert(msg.id.clone());
+                            }
+                        }
+                        if !excluded.is_empty() {
+                            hidden_ids.insert(rec.id.clone(), excluded);
+                        }
+                    }
+                }
+            });
+        }
+
+        if tokens.is_empty() {
+            work_hits.sort_by(|a, b| {
+                b.updated_at
+                    .cmp(&a.updated_at)
+                    .then_with(|| a.work_id.cmp(&b.work_id))
+            });
+        } else {
+            work_hits.sort_by(|a, b| {
+                b.score
+                    .cmp(&a.score)
+                    .then_with(|| b.updated_at.cmp(&a.updated_at))
+                    .then_with(|| a.work_id.cmp(&b.work_id))
+            });
+        }
+        work_hits.truncate(work_limit);
+
+        let mut boundaries_cache: HashMap<String, Vec<super::FoldBoundary>> =
+            HashMap::new();
+        let mut message_hits: Vec<MessageSearchHit> = Vec::new();
+        for cand in candidates {
+            if let Some(raw_id) = cand.raw_message_id.as_deref()
+                && hidden_ids
+                    .get(&cand.session_id)
+                    .is_some_and(|set| set.contains(raw_id))
+            {
+                continue;
+            }
+            let (in_folded_section, fold_boundary_id) =
+                if cand.work_id.is_none() {
+                    let boundaries = boundaries_cache
+                        .entry(cand.session_id.clone())
+                        .or_insert_with(|| {
+                            space_doc.boundaries_for(&cand.session_id)
+                        });
+                    space_state::fold_boundary_for_turn(
+                        boundaries,
+                        cand.turn_index,
+                        cand.owning_user_turn_id.as_deref(),
+                    )
+                    .map_or((false, None), |bid| (true, Some(bid.to_owned())))
+                } else {
+                    (false, None)
+                };
+            let (message_id, anchor) = match cand.raw_message_id {
+                Some(raw_id) if !raw_id.is_empty() => (
+                    raw_id.clone(),
+                    ChatHistoryAnchor::Message {
+                        kind: Some(cand.row_kind),
+                        id: raw_id,
+                    },
+                ),
+                _ => (
+                    format!("turn:{}", cand.turn_index),
+                    ChatHistoryAnchor::TurnIndex(cand.turn_index),
+                ),
+            };
+            message_hits.push(MessageSearchHit {
+                session_id: cand.session_id,
+                root_session_id: cand.root_session_id,
+                work_id: cand.work_id,
+                session_title: cand.session_title,
+                message_id,
+                row_kind: cand.row_kind,
+                turn_index: cand.turn_index,
+                anchor,
+                in_folded_section,
+                fold_boundary_id,
+                updated_at: cand.updated_at,
+                snippet: cand.snippet,
+                score: cand.score,
+            });
+        }
+        message_hits.sort_by(|a, b| {
+            b.score
+                .cmp(&a.score)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| a.session_id.cmp(&b.session_id))
+                .then_with(|| a.turn_index.cmp(&b.turn_index))
+                .then_with(|| a.message_id.cmp(&b.message_id))
+        });
+        message_hits.truncate(message_limit);
+
+        PreciseSearchResults {
+            works: work_hits,
+            messages: message_hits,
+        }
+    }
+
+    /// Returns the currently bound personal-space primary Router ID without
+    /// modifying disk state.
+    #[must_use]
+    pub fn primary_router_id(&self) -> Option<String> {
+        match self.primary_router_status() {
+            PrimaryRouterStatus::Bound { router_id } => Some(router_id),
+            PrimaryRouterStatus::Unbound
+            | PrimaryRouterStatus::LegacyMultiRoot { .. } => None,
+        }
+    }
+
+    /// Read-only resolution status of the single persistent personal-space
+    /// primary Router (`R01`).
+    #[must_use]
+    pub fn primary_router_status(&self) -> PrimaryRouterStatus {
+        let Ok(doc) = space_state::load_space_doc(&self.inner.state.root)
+        else {
+            return PrimaryRouterStatus::Unbound;
+        };
+        let live = lock(&self.inner.state.live);
+        space_state::evaluate_primary_router_status(
+            &self.inner.state.root,
+            &live,
+            &doc,
+        )
+    }
+
+    /// Returns or atomically binds the single persistent personal-space
+    /// primary Router under both `dispatch` and the cross-window
+    /// `router_space.lock` file (`R01`).
+    ///
+    /// Fails closed without splicing, deleting, or claiming when two or more
+    /// legacy non-Worker roots exist without a binding.
+    pub fn ensure_primary_router_session(
+        &self,
+    ) -> Result<String, &'static str> {
+        if self.is_initializing() {
+            return Err("library.loading");
+        }
+        let state = &self.inner.state;
+        if *lock(&state.load_failed) {
+            return Err("notice.session_storage_failed");
+        }
+        let dispatch = lock(&state.dispatch);
+        let engine = lock(&self.inner.engine)
+            .clone()
+            .ok_or("notice.agent_failed")?;
+        let resolved = space_state::with_space_lock(&state.root, || {
+            let mut doc = space_state::load_space_doc(&state.root)
+                .map_err(|_| "notice.session_storage_failed")?;
+            let status = {
+                let live = lock(&state.live);
+                space_state::evaluate_primary_router_status(
+                    &state.root,
+                    &live,
+                    &doc,
+                )
+            };
+            match status {
+                PrimaryRouterStatus::Bound { router_id } => Ok(router_id),
+                PrimaryRouterStatus::LegacyMultiRoot { .. } => {
+                    Err("notice.agent_failed")
+                }
+                PrimaryRouterStatus::Unbound => {
+                    let sole_router = {
+                        let live = lock(&state.live);
+                        space_state::find_sole_unbound_router(&live)
+                    };
+                    if let Some(existing_id) = sole_router {
+                        doc.primary_router_id = Some(existing_id.clone());
+                        space_state::save_space_doc(&state.root, &doc)
+                            .map_err(|_| "notice.session_storage_failed")?;
+                        return Ok(existing_id);
+                    }
+                    let mut no_workspace = None;
+                    let new_id = self.inner.create_session_with_role_inner(
+                        SessionOrigin::Home,
+                        &mut no_workspace,
+                        true,
+                        SessionRole::Router,
+                        None,
+                        WorkAccessMode::ReadWrite,
+                    )?;
+                    doc.primary_router_id = Some(new_id.clone());
+                    if space_state::save_space_doc(&state.root, &doc).is_err() {
+                        let home_dir = state
+                            .root
+                            .join("sessions")
+                            .join("workspaces")
+                            .join(&new_id);
+                        let _ = engine.remove_session(&new_id);
+                        lock(&state.live).remove(&new_id);
+                        if lock(&state.active).as_deref()
+                            == Some(new_id.as_str())
+                        {
+                            *lock(&state.active) = None;
+                        }
+                        let _ = flowy_core::fs::remove_dir_all(&home_dir);
+                        let _ = persist_index(state);
+                        state.push_update(AgentUpdate::Sessions);
+                        return Err("notice.session_storage_failed");
+                    }
+                    *lock(&state.workspace_for_new_sessions) = None;
+                    *lock(&state.origin_for_new_sessions) = SessionOrigin::Home;
+                    Ok(new_id)
+                }
+            }
+        })
+        .map_err(|_| "notice.session_storage_failed")??;
+        drop(dispatch);
+        Ok(resolved)
+    }
+
+    /// Reads (and lazily reconciles if a previously streaming turn has
+    /// settled) the durable section-fold state for `root_session_id`.
+    #[must_use]
+    pub fn fold_state(&self, root_session_id: &str) -> FoldState {
+        let engine = lock(&self.inner.engine).clone();
+        space_state::read_fold_state(
+            &self.inner.state,
+            engine.as_deref(),
+            root_session_id,
+        )
+    }
+
+    /// Records a durable section-fold boundary at the latest visible user turn
+    /// of `root_session_id`, or registers a pending fold intent when the
+    /// Router's own non-internal turn is currently running (`R04`/`R05`).
+    pub fn request_fold_section(
+        &self,
+        root_session_id: &str,
+    ) -> Result<FoldSectionOutcome, &'static str> {
+        if self.is_initializing() {
+            return Err("library.loading");
+        }
+        let state = &self.inner.state;
+        if *lock(&state.load_failed) {
+            return Err("notice.session_storage_failed");
+        }
+        let _dispatch = lock(&state.dispatch);
+        let engine = lock(&self.inner.engine)
+            .clone()
+            .ok_or("notice.agent_failed")?;
+        let dispatch = lock(&state.dispatch);
+        let engine = lock(&self.inner.engine)
+            .clone()
+            .ok_or("notice.agent_failed")?;
+        let outcome = space_state::request_fold_section_for_router(
+            state,
+            &engine,
+            root_session_id,
+        );
+        drop(dispatch);
+        outcome
+    }
+}
+
+struct PreciseQueryTokens<'a> {
+    tokens: &'a [String],
+    full_query: &'a str,
+    path_tokens: &'a [String],
+    path_full_query: &'a str,
+    state_labels_lower: &'a [(ChildWorkState, String)],
+}
+
+struct MessageScanSession<'a> {
+    session_id: &'a str,
+    root_session_id: &'a str,
+    work_id: Option<&'a str>,
+    session_title: &'a str,
+    updated_at: u64,
+    lines: &'a [ChatLine],
+}
+
+struct CandidateMessage {
+    session_id: String,
+    root_session_id: String,
+    work_id: Option<String>,
+    session_title: String,
+    raw_message_id: Option<String>,
+    row_kind: ChatHistoryRowKind,
+    turn_index: usize,
+    owning_user_turn_id: Option<String>,
+    updated_at: u64,
+    snippet: String,
+    score: u32,
+}
+
+struct WorkScoreInput<'a> {
+    safe_title: &'a str,
+    state: ChildWorkState,
+    workspace_root: Option<&'a std::path::Path>,
+    objects: &'a [flowy_agent_core::TrackedObject],
+    body_score: u32,
+    body_snippet: Option<&'a str>,
+    preview: Option<&'a str>,
+}
+
+fn score_projected_lines_precise(
+    lines: &[ChatLine],
+    title_lower: &str,
+    tokens: &[String],
+) -> (u32, Option<String>) {
+    let mut best_score = 0_u32;
+    let mut best_snippet = None;
+    for line in lines.iter().rev() {
+        let raw_text = match line {
+            ChatLine::User { text, .. }
+                if !space_state::is_internal_hidden_line_text(text) =>
+            {
+                text.as_str()
+            }
+            ChatLine::Assistant { text, .. }
+            | ChatLine::AutomationResult { text, .. } => text.as_str(),
+            _ => continue,
+        };
+        let cleaned =
+            title::redact_search_text(&title::strip_markdown_inline(raw_text));
+        if cleaned.is_empty() {
+            continue;
+        }
+        let lower = cleaned.to_lowercase();
+        if tokens.iter().all(|tok| lower.contains(tok.as_str())) {
+            return (55, Some(extract_match_snippet(&cleaned, &tokens[0])));
+        }
+        if best_score == 0
+            && tokens.iter().all(|tok| {
+                title_lower.contains(tok.as_str())
+                    || lower.contains(tok.as_str())
+            })
+        {
+            let first_tok = tokens
+                .iter()
+                .find(|tok| lower.contains(tok.as_str()))
+                .map_or(tokens[0].as_str(), String::as_str);
+            best_snippet = Some(extract_match_snippet(&cleaned, first_tok));
+            best_score = 40;
+        }
+    }
+    (best_score, best_snippet)
+}
+
+fn collect_message_candidates(
+    scan: &MessageScanSession<'_>,
+    query: &PreciseQueryTokens<'_>,
+    out: &mut Vec<CandidateMessage>,
+) {
+    let mut next_turn = 0_usize;
+    let mut current_turn: Option<usize> = None;
+    let mut owning_user_turn_id: Option<String> = None;
+    for line in scan.lines {
+        if let ChatLine::User { message_id, .. } = line {
+            let turn = next_turn;
+            next_turn = next_turn.saturating_add(1);
+            current_turn = Some(turn);
+            owning_user_turn_id = Some(space_state::stable_user_turn_id(
+                message_id.as_deref(),
+                turn,
+            ));
+        }
+        let (row_kind, raw_text, raw_message_id) = match line {
+            ChatLine::User {
+                text, message_id, ..
+            } => {
+                if space_state::is_internal_hidden_line_text(text) {
+                    continue;
+                }
+                (
+                    ChatHistoryRowKind::User,
+                    text.as_str(),
+                    message_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned),
+                )
+            }
+            ChatLine::Assistant {
+                text, message_id, ..
+            } => (
+                ChatHistoryRowKind::Assistant,
+                text.as_str(),
+                message_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned),
+            ),
+            ChatLine::AutomationResult { text, .. } => {
+                (ChatHistoryRowKind::AutomationResult, text.as_str(), None)
+            }
+            _ => continue,
+        };
+        let cleaned =
+            title::redact_search_text(&title::strip_markdown_inline(raw_text));
+        if cleaned.is_empty() {
+            continue;
+        }
+        let lower = cleaned.to_lowercase();
+        if !query.tokens.iter().all(|tok| lower.contains(tok.as_str())) {
+            continue;
+        }
+        let score = if lower == query.full_query {
+            110
+        } else if lower.contains(query.full_query) {
+            85
+        } else {
+            65
+        };
+        let snippet = extract_match_snippet(&cleaned, &query.tokens[0]);
+        out.push(CandidateMessage {
+            session_id: scan.session_id.to_owned(),
+            root_session_id: scan.root_session_id.to_owned(),
+            work_id: scan.work_id.map(str::to_owned),
+            session_title: scan.session_title.to_owned(),
+            raw_message_id,
+            row_kind,
+            turn_index: current_turn.unwrap_or(0),
+            owning_user_turn_id: owning_user_turn_id.clone(),
+            updated_at: scan.updated_at,
+            snippet,
+            score,
+        });
+    }
+}
+
+fn score_work_summary(
+    input: &WorkScoreInput<'_>,
+    query: &PreciseQueryTokens<'_>,
+) -> Option<(u32, Option<String>)> {
+    let title_lower = input.safe_title.to_lowercase();
+    let mut best_score = score_text_match(
+        &title_lower,
+        query.tokens,
+        query.full_query,
+        120,
+        95,
+        75,
+        45,
+    );
+    let mut matched_snippet: Option<String> = None;
+
+    let canonical_state = input.state.as_str();
+    let spaced_state = canonical_state.replace('_', " ");
+    let mut state_haystack = format!("{canonical_state} {spaced_state}");
+    for (state, label) in query.state_labels_lower {
+        if *state == input.state {
+            state_haystack.push(' ');
+            state_haystack.push_str(label);
+        }
+    }
+    let state_score = score_text_match(
+        &state_haystack,
+        query.tokens,
+        query.full_query,
+        100,
+        85,
+        70,
+        0,
+    );
+    best_score = best_score.max(state_score);
+
+    let mut ws_haystack = String::new();
+    if let Some(root) = input.workspace_root {
+        let clean_root = crate::local_path::strip_verbatim_prefix(root);
+        let ws_path_lower = clean_root
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_lowercase();
+        let ws_path_score = score_text_match(
+            &ws_path_lower,
+            query.path_tokens,
+            query.path_full_query,
+            95,
+            80,
+            65,
+            35,
+        );
+        let ws_leaf_score = clean_root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_lowercase)
+            .map_or(0, |leaf| {
+                score_text_match(
+                    &leaf,
+                    query.path_tokens,
+                    query.path_full_query,
+                    110,
+                    90,
+                    70,
+                    40,
+                )
+            });
+        best_score = best_score.max(ws_path_score).max(ws_leaf_score);
+        ws_haystack = ws_path_lower;
+    }
+
+    let mut objects_haystack = String::new();
+    for tracked in input.objects {
+        let label = title::redact_search_text(&tracked.display_label());
+        let filename = tracked
+            .filename
+            .as_deref()
+            .map(title::redact_search_text)
+            .unwrap_or_default();
+        let combined = format!("{label} {filename} {}", tracked.extension);
+        let lower = combined.to_lowercase();
+        let obj_score = score_text_match(
+            &lower,
+            query.tokens,
+            query.full_query,
+            100,
+            85,
+            70,
+            0,
+        );
+        if obj_score > best_score {
+            best_score = obj_score;
+            matched_snippet =
+                Some(if label.is_empty() { filename } else { label });
+        }
+        objects_haystack.push(' ');
+        objects_haystack.push_str(&lower);
+    }
+
+    if input.body_score > best_score {
+        best_score = input.body_score;
+        matched_snippet = input.body_snippet.map(str::to_owned);
+    }
+
+    if best_score == 0
+        && query.tokens.iter().all(|tok| {
+            let needle = tok.as_str();
+            title_lower.contains(needle)
+                || state_haystack.contains(needle)
+                || ws_haystack.contains(needle)
+                || objects_haystack.contains(needle)
+        })
+    {
+        best_score = 60;
+    }
+
+    if best_score == 0 {
+        return None;
+    }
+    let snippet = matched_snippet
+        .or_else(|| input.body_snippet.map(str::to_owned))
+        .or_else(|| input.preview.map(str::to_owned));
+    Some((best_score, snippet))
 }
 
 /// Scans projected conversation rows (skipping internal host control/event

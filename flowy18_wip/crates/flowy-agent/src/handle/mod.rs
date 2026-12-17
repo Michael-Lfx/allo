@@ -118,8 +118,11 @@ use self::chat_projection::{
 };
 pub use self::contracts::{
     AcceptedRun, AgentUpdate, CancelOutcome, CardAction, CardActionOutcome,
-    CardSelection, ReportedContextUsage, SessionInvocationRecord,
-    SessionSearchHit, SessionSummary, StopTarget, TaskTarget, WorkStatus,
+    CardSelection, FoldBoundary, FoldSectionOutcome, FoldState,
+    MessageSearchHit, PendingFoldIntent, PendingFoldResolution,
+    PreciseSearchResults, PrimaryRouterStatus, ReportedContextUsage,
+    SessionInvocationRecord, SessionSearchHit, SessionSummary, StopTarget,
+    TaskTarget, WorkSearchHit, WorkStatus,
 };
 pub use self::direct_user_provenance::{
     VerifiedDirectUserMessage, is_plain_text_submission, sha256_bytes,
