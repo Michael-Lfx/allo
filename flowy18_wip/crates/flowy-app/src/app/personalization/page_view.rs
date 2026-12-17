@@ -6,7 +6,7 @@ use flowy_ui::{ResolvedTheme, UiContext};
 use gpui::{AnyElement, App, Entity, FontWeight, Window, div, prelude::*, px};
 
 use super::controller::{PersonalizationController, Tab};
-use super::{local_memory_view, memory_view, profile_view};
+use super::{memory, memory_view, profile_view};
 use crate::i18n::I18n;
 
 const CONTENT_WIDTH: f32 = 768.;
@@ -28,7 +28,7 @@ pub(in crate::app) fn render_personalization_page(
 ) -> gpui::Stateful<gpui::Div> {
     if props.controller.read(cx).is_memory_management_open() {
         let local_memory = props.controller.read(cx).local_memory().clone();
-        return local_memory_view::render_local_memory_page(
+        return memory::render_local_memory_page(
             props.top_bar,
             &local_memory,
             props.i18n,

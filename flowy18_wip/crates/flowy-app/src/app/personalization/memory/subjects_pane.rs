@@ -6,12 +6,12 @@ use flowy_ui::prelude::*;
 use flowy_ui::{ResolvedTheme, UiContext};
 use gpui::{App, Div, Entity, FontWeight, SharedString, div, prelude::*, px};
 
-use super::local_memory_controller::LocalMemoryController;
-use super::local_memory_state::{
+use super::controller::LocalMemoryController;
+use super::state::{
     MemoryLoadState, MemoryPicker, disambiguated_matter_name_by_id,
     subject_disambiguation_suffix, subject_subtitle,
 };
-use super::local_memory_view::render_item_card;
+use super::view::render_item_card;
 use crate::i18n::I18n;
 
 const SUBJECT_RAIL_WIDTH: f32 = 236.0;

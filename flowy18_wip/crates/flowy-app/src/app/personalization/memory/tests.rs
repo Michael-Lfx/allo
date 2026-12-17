@@ -14,15 +14,15 @@ use flowy_memory::{
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, accesskit};
 use gpui_kit::test::TestQueryExt as _;
 
-use super::controller::Tab;
-use super::local_memory_controller::LocalMemoryController;
-use super::local_memory_picker_menu::format_subject_option_label;
-use super::local_memory_state::{
+use super::controller::LocalMemoryController;
+use super::picker_menu::format_subject_option_label;
+use super::state::{
     ConflictLatestState, DiscardReturnTarget, MemoryEditorMode,
     MemoryEditorTargetKind, MemoryFormError, MemoryLoadState, MemoryPageBanner,
     MemoryPicker, MemoryTab, disambiguated_matter_name_by_id,
     scope_label_for_item, subject_disambiguation_suffix,
 };
+use crate::app::personalization::controller::Tab;
 use crate::app::{
     FlowyApp, Screen, Section,
     shell::conversation_actions::ConversationActionEvent,

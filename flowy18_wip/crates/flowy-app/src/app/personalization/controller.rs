@@ -13,7 +13,7 @@ use gpui::{
 };
 use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 
-use super::local_memory_controller::{LocalMemoryController, LocalMemoryEvent};
+use super::memory::{LocalMemoryController, LocalMemoryEvent};
 use crate::app::state::{ActiveDialog, PendingInputQueue};
 use crate::persona::{
     ABOUT_MAX, INSTRUCTIONS_MAX, KNOWLEDGE_MAX, Knowledge, NAME_MAX, Profile,
@@ -213,8 +213,7 @@ impl PersonalizationController {
         &self,
         cx: &App,
     ) -> (Option<MemoryService>, bool) {
-        let local = self.local_memory.read(cx);
-        (local.service.clone(), local.open_error.is_some())
+        self.local_memory.read(cx).service_and_open_error()
     }
     pub(super) fn request_open_memory_management(cx: &mut Context<'_, Self>) {
         cx.emit(PersonalizationEvent::OpenMemoryManagement);
