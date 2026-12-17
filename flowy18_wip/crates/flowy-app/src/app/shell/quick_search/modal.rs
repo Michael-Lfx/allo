@@ -240,8 +240,9 @@ fn render_results_list(
         let target = row.target.clone();
         let icon = search_row_icon(&row.target, theme);
         let title = row.title;
+        let label = row.a11y_label;
         let title_node = highlighted_text(
-            title.clone(),
+            title,
             query_tokens,
             title_font.clone(),
             theme.ink(),
@@ -266,7 +267,7 @@ fn render_results_list(
         };
         let on_activate = Rc::clone(on_action);
         list = list.child(
-            ui::interactive(("quick-search-row", idx as u64), title, &theme)
+            ui::interactive(("quick-search-row", idx as u64), label, &theme)
                 .w_full()
                 .px(px(10.))
                 .py(px(8.))
@@ -395,12 +396,14 @@ fn highlighted_text(
 
 fn search_row_icon(target: &SearchTarget, theme: ResolvedTheme) -> AnyElement {
     let icon = match target {
+        SearchTarget::Work { .. } => ui::icons::workflow(),
+        SearchTarget::Message { .. } => ui::icons::message_square(),
         SearchTarget::Session(_) => ui::icons::list_check(),
         SearchTarget::Artifact(_) => ui::icons::file_text(),
         SearchTarget::Skill => ui::icons::sparkles(),
+        SearchTarget::FoldSection => ui::icons::archive(),
         SearchTarget::NavigateBoard => ui::icons::layout_grid(),
         SearchTarget::NavigateLibrary => ui::icons::library(),
-        SearchTarget::NewTask => ui::icons::square_pen(),
     };
     icon.size(px(15.))
         .text_color(theme.muted())
