@@ -196,13 +196,22 @@ fn r01_primary_router_empty_restart_dual_window_and_legacy_multi_root() {
     assert_eq!(restarted.list_sessions().len(), 1);
     drop(restarted);
 
-    // Unsafe directory occupying router_space.lock fails closed without removing it.
-    let lock_dir = dir.join("router_space.lock");
-    flowy_core::fs::create_dir(&lock_dir).unwrap();
-    let locked_err = space_state::with_space_lock(&dir, || ());
-    assert!(locked_err.is_err());
-    assert!(flowy_core::fs::is_dir(&lock_dir));
+    // Persistent sidecar lock file remains on disk after release.
+    assert!(flowy_core::fs::is_file(dir.join("router_space.lock")));
     let _ = flowy_core::fs::remove_dir_all(&dir);
+
+    // Unsafe directory occupying router_space.lock in an isolated root fails
+    // closed without removing it.
+    let unsafe_dir = unique_temp_dir("r01-unsafe-lock-dir");
+    let lock_dir = unsafe_dir.join("router_space.lock");
+    flowy_core::fs::create_dir(&lock_dir).unwrap();
+    let locked_err = space_state::with_space_lock(&unsafe_dir, || ());
+    assert_eq!(
+        locked_err.unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert!(flowy_core::fs::is_dir(&lock_dir));
+    let _ = flowy_core::fs::remove_dir_all(&unsafe_dir);
 
     // Legacy multi-root dev fixture (>=2 roots, no binding): never claimed or deleted.
     let multi_dir = unique_temp_dir("r01-multi");
@@ -881,19 +890,19 @@ fn r03_r07_pending_lock_token_and_active_router_disk_guards() {
             .unwrap();
     assert!(saved["folds"]["unloaded-router"]["pending"].is_object());
 
-    // `LockFileGuard` refuses to unlink when another owner replaced the token.
+    // Persistent OS sidecar `router_space.lock` is never unlinked on release
+    // and immediately reuses leftover legacy lock files without any 30s wait.
     let lock_path = dir.join("router_space.lock");
-    space_state::with_space_lock(&dir, || {
-        flowy_core::fs::write(&lock_path, b"pid=999999;nonce=other\n").unwrap();
-    })
-    .unwrap();
+    space_state::with_space_lock(&dir, || ()).unwrap();
+    assert!(flowy_core::fs::is_file(&lock_path));
+    flowy_core::fs::write(&lock_path, b"pid=999999;nonce=legacy-leftover\n")
+        .unwrap();
+    space_state::with_space_lock(&dir, || ()).unwrap();
+    assert!(flowy_core::fs::is_file(&lock_path));
     assert_eq!(
         flowy_core::fs::read(&lock_path).unwrap(),
-        b"pid=999999;nonce=other\n"
+        b"pid=999999;nonce=legacy-leftover\n"
     );
-    flowy_core::fs::remove_file(&lock_path).unwrap();
-    space_state::with_space_lock(&dir, || ()).unwrap();
-    assert!(!flowy_core::fs::exists(&lock_path).unwrap());
 
     // `active_router_exists_on_disk` accepts only active non-archived Routers.
     assert!(space_state::active_router_exists_on_disk(&dir, &root_id));
@@ -1029,4 +1038,277 @@ fn r04_r08_home_scope_override_and_bounded_empty_search() {
 
     drop(handle);
     let _ = flowy_core::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn persistent_sidecar_lock_enforces_cross_handle_exclusion_and_never_unlinks() {
+    use std::io::Write as _;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::{Duration, SystemTime};
+
+    // 1. Dual-handle OS exclusive lock proof (explicitly exercises
+    //    `open_regular_reader` + `File::try_lock()` on the active OS):
+    //    holding guard A blocks independent handle B (`TimedOut`), dropping A
+    //    leaves the sidecar file intact, and handle B immediately acquires it.
+    let dir = unique_temp_dir("sidecar-dual-handle");
+    let lock_path = dir.join("router_space.lock");
+    let guard_a = space_state::acquire_file_lock_with_budget_for_test(
+        &dir,
+        1,
+        Duration::from_millis(1),
+    )
+    .expect("first OS sidecar lock must succeed");
+    assert!(flowy_core::fs::is_file(&lock_path));
+
+    let err_b = space_state::acquire_file_lock_with_budget_for_test(
+        &dir,
+        3,
+        Duration::from_millis(5),
+    )
+    .expect_err("second independent handle must block/timeout while guard A holds OS lock");
+    assert_eq!(err_b.kind(), std::io::ErrorKind::TimedOut);
+
+    drop(guard_a);
+    assert!(
+        flowy_core::fs::is_file(&lock_path),
+        "persistent sidecar lock file must never be unlinked on Drop"
+    );
+    let guard_b = space_state::acquire_file_lock_with_budget_for_test(
+        &dir,
+        1,
+        Duration::from_millis(1),
+    )
+    .expect(
+        "second handle must immediately acquire OS lock after guard A drops",
+    );
+    drop(guard_b);
+    assert!(flowy_core::fs::is_file(&lock_path));
+    let _ = flowy_core::fs::remove_dir_all(&dir);
+
+    // 2. Leftover legacy lock files (both fresh mtime=now and old mtime=now-60s)
+    //    are reclaimed immediately with zero 30s stale wait.
+    let leftover_dir = unique_temp_dir("sidecar-leftover");
+    let leftover_lock = leftover_dir.join("router_space.lock");
+    {
+        let mut stale = flowy_core::fs::create_new(&leftover_lock).unwrap();
+        stale
+            .write_all(b"pid=1;nonce=fresh-crash-leftover\n")
+            .unwrap();
+        stale.flush().unwrap();
+    }
+    space_state::with_file_lock_bypass_root_mutex_for_test(
+        &leftover_dir,
+        || (),
+    )
+    .expect(
+        "fresh leftover lock file with no live OS holder must lock immediately",
+    );
+    assert!(flowy_core::fs::is_file(&leftover_lock));
+    {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true);
+        let old = flowy_core::fs::open_with(&leftover_lock, &opts).unwrap();
+        old.set_modified(SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+    }
+    space_state::with_file_lock_bypass_root_mutex_for_test(
+        &leftover_dir,
+        || (),
+    )
+    .expect(
+        "aged leftover lock file with no live OS holder must lock immediately",
+    );
+    assert!(flowy_core::fs::is_file(&leftover_lock));
+    let _ = flowy_core::fs::remove_dir_all(&leftover_dir);
+
+    // 3. Deterministic barrier interleaving matching the former stale-unlink
+    //    race (Peer B enters critical section over a leftover lock file;
+    //    Peer A & Peer C bypass `ROOT_MUTEXES` to simulate external processes):
+    //    Peer C cannot penetrate while Peer B holds the OS lock, and multi-peer
+    //    read-modify-write preserves strict mutual exclusion with zero lost writes.
+    let race_dir = unique_temp_dir("sidecar-race-exclusion");
+    let race_lock = race_dir.join("router_space.lock");
+    let counter_path = race_dir.join("shared_counter.txt");
+    flowy_core::fs::write(&counter_path, b"0").unwrap();
+    {
+        let mut stale = flowy_core::fs::create_new(&race_lock).unwrap();
+        stale.write_all(b"pid=1;nonce=stale-old\n").unwrap();
+        stale.flush().unwrap();
+        stale
+            .set_modified(SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+    }
+
+    let b_entered = Arc::new(Barrier::new(2));
+    let c_blocked_done = Arc::new(Barrier::new(2));
+    let b_released = Arc::new(Barrier::new(2));
+    let active_holders = Arc::new(AtomicUsize::new(0));
+    let max_concurrent = Arc::new(AtomicUsize::new(0));
+
+    let dir_b = race_dir.clone();
+    let counter_b = counter_path.clone();
+    let active_b = Arc::clone(&active_holders);
+    let max_b = Arc::clone(&max_concurrent);
+    let b_entered_b = Arc::clone(&b_entered);
+    let c_blocked_b = Arc::clone(&c_blocked_done);
+    let b_released_b = Arc::clone(&b_released);
+    let peer_b = std::thread::spawn(move || {
+        space_state::with_file_lock_bypass_root_mutex_for_test(&dir_b, || {
+            let cur = active_b.fetch_add(1, Ordering::SeqCst) + 1;
+            max_b.fetch_max(cur, Ordering::SeqCst);
+            let val: usize = flowy_core::fs::read_to_string(&counter_b)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            b_entered_b.wait();
+            c_blocked_b.wait();
+            flowy_core::fs::write(&counter_b, format!("{}", val + 1)).unwrap();
+            active_b.fetch_sub(1, Ordering::SeqCst);
+        })
+        .unwrap();
+        b_released_b.wait();
+    });
+
+    let dir_c = race_dir.clone();
+    let counter_c = counter_path.clone();
+    let active_c = Arc::clone(&active_holders);
+    let max_c = Arc::clone(&max_concurrent);
+    let b_entered_c = Arc::clone(&b_entered);
+    let c_blocked_c = Arc::clone(&c_blocked_done);
+    let b_released_c = Arc::clone(&b_released);
+    let peer_c = std::thread::spawn(move || {
+        b_entered_c.wait();
+        // While Peer B holds the OS lock, Peer C must be blocked (`TimedOut`).
+        let blocked = space_state::acquire_file_lock_with_budget_for_test(
+            &dir_c,
+            3,
+            Duration::from_millis(5),
+        );
+        assert_eq!(
+            blocked.unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut,
+            "Peer C must never penetrate Peer B's OS sidecar critical section"
+        );
+        c_blocked_c.wait();
+        b_released_c.wait();
+        space_state::with_file_lock_bypass_root_mutex_for_test(&dir_c, || {
+            let cur = active_c.fetch_add(1, Ordering::SeqCst) + 1;
+            max_c.fetch_max(cur, Ordering::SeqCst);
+            let val: usize = flowy_core::fs::read_to_string(&counter_c)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            flowy_core::fs::write(&counter_c, format!("{}", val + 1)).unwrap();
+            active_c.fetch_sub(1, Ordering::SeqCst);
+        })
+        .unwrap();
+    });
+
+    peer_b.join().unwrap();
+    peer_c.join().unwrap();
+    assert_eq!(max_concurrent.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        flowy_core::fs::read_to_string(&counter_path)
+            .unwrap()
+            .trim()
+            .parse::<usize>()
+            .unwrap(),
+        2
+    );
+
+    // 4-peer concurrent storm (bypassing `ROOT_MUTEXES`): 4 peers x 5 increments
+    // = 20 additional increments -> 22 total, max_concurrent == 1, sidecar stays.
+    let storm_start = Arc::new(Barrier::new(4));
+    let mut handles = Vec::with_capacity(4);
+    for _ in 0..4 {
+        let d = race_dir.clone();
+        let c = counter_path.clone();
+        let start = Arc::clone(&storm_start);
+        let active = Arc::clone(&active_holders);
+        let max = Arc::clone(&max_concurrent);
+        handles.push(std::thread::spawn(move || {
+            start.wait();
+            for _ in 0..5 {
+                space_state::with_file_lock_bypass_root_mutex_for_test(
+                    &d,
+                    || {
+                        let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        max.fetch_max(cur, Ordering::SeqCst);
+                        let val: usize = flowy_core::fs::read_to_string(&c)
+                            .unwrap()
+                            .trim()
+                            .parse()
+                            .unwrap();
+                        flowy_core::fs::write(&c, format!("{}", val + 1))
+                            .unwrap();
+                        active.fetch_sub(1, Ordering::SeqCst);
+                    },
+                )
+                .unwrap();
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    assert_eq!(
+        max_concurrent.load(Ordering::SeqCst),
+        1,
+        "OS sidecar lock must preserve strict mutual exclusion across all simulated processes"
+    );
+    assert_eq!(
+        flowy_core::fs::read_to_string(&counter_path)
+            .unwrap()
+            .trim()
+            .parse::<usize>()
+            .unwrap(),
+        22,
+        "concurrent read-modify-write must suffer zero lost updates"
+    );
+    assert!(
+        flowy_core::fs::is_file(&race_lock),
+        "persistent sidecar lock file must remain intact after concurrent storm"
+    );
+
+    // 4. External deletion & unsafe directory replacement fail-closed checks.
+    flowy_core::fs::remove_file(&race_lock).unwrap();
+    space_state::with_file_lock_bypass_root_mutex_for_test(&race_dir, || ())
+        .expect("externally removed sidecar must be safely recreated");
+    assert!(flowy_core::fs::is_file(&race_lock));
+
+    flowy_core::fs::remove_file(&race_lock).unwrap();
+    flowy_core::fs::create_dir(&race_lock).unwrap();
+    let dir_err = space_state::with_file_lock_bypass_root_mutex_for_test(
+        &race_dir,
+        || (),
+    );
+    assert_eq!(
+        dir_err.unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput,
+        "directory occupying router_space.lock must fail closed"
+    );
+    assert!(flowy_core::fs::is_dir(&race_lock));
+
+    #[cfg(unix)]
+    {
+        flowy_core::fs::remove_dir(&race_lock).unwrap();
+        let target = race_dir.join("outside.txt");
+        flowy_core::fs::write(&target, b"keep").unwrap();
+        std::os::unix::fs::symlink(&target, &race_lock).unwrap();
+        let link_err = space_state::with_file_lock_bypass_root_mutex_for_test(
+            &race_dir,
+            || (),
+        );
+        assert_eq!(
+            link_err.unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput,
+            "symlink occupying router_space.lock must fail closed"
+        );
+        assert!(flowy_core::fs::is_symlink(&race_lock));
+        assert_eq!(flowy_core::fs::read(&target).unwrap(), b"keep");
+    }
+
+    let _ = flowy_core::fs::remove_dir_all(&race_dir);
 }

@@ -7,10 +7,11 @@
 //! `min_reader_version` fails closed without overwriting disk state.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::{self, BufRead as _, Write as _};
+use std::fs::{File, TryLockError};
+use std::io::{self, BufRead as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use flowy_agent_core::{
     Engine, SessionOrigin, SessionRole, SubmissionOutcome, TurnState,
@@ -20,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::handle::{
     AgentUpdate, FoldBoundary, FoldSectionOutcome, FoldState, HostState,
     PendingFoldIntent, PendingFoldResolution, PrimaryRouterStatus, lock,
-    next_stamp, now_ms, observer,
+    now_ms, observer,
 };
 use crate::index::AgentWorkspace;
 use crate::projection::{ChatLine, TurnStatus};
@@ -28,9 +29,9 @@ use crate::projection::{ChatLine, TurnStatus};
 const SPACE_STATE_FILE: &str = "router_space.json";
 const SPACE_LOCK_FILE: &str = "router_space.lock";
 const CURRENT_SPACE_SCHEMA_VERSION: u32 = 1;
-const STALE_LOCK_MAX_AGE: Duration = Duration::from_secs(30);
 const LOCK_RETRY_ATTEMPTS: usize = 120;
 const LOCK_RETRY_DELAY: Duration = Duration::from_millis(10);
+const MAX_SIDECAR_REPLACE_RETRIES: usize = 4;
 const MAX_TURN_WORKSPACE_SCOPES: usize = 128;
 const MAX_TURN_WORKSPACE_SCOPES_HARD: usize = 4_096;
 
@@ -303,46 +304,15 @@ fn root_mutex(root: &Path) -> Arc<Mutex<()>> {
     entry
 }
 
-struct LockFileGuard {
-    path: PathBuf,
-    token: Vec<u8>,
-}
-
-fn remove_lock_if_token_matches(
-    path: &Path,
-    expected_token: &[u8],
-) -> io::Result<()> {
-    flowy_core::persistence::ensure_no_symlink_components(path)?;
-    let Some(meta) = flowy_core::fs::probe_symlink_metadata(path)? else {
-        return Ok(());
-    };
-    if is_unsafe_metadata(&meta) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "refusing to remove unsafe router_space.lock",
-        ));
-    }
-    let current = match flowy_core::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err),
-    };
-    if current.as_slice() != expected_token {
-        return Ok(());
-    }
-    match flowy_core::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err),
-    }
-}
-
-impl Drop for LockFileGuard {
-    fn drop(&mut self) {
-        // Verify owner `pid+nonce` token before unlink so a delayed drop after
-        // stale recovery cannot delete a newer owner's lock file.
-        let _ = remove_lock_if_token_matches(&self.path, &self.token);
-    }
+/// Owned OS exclusive lock guard backed by the persistent `router_space.lock`
+/// sidecar file.
+///
+/// Dropping the guard closes the file handle so the OS kernel releases the
+/// exclusive lock immediately (including on process crash) without ever
+/// unlinking `router_space.lock`.
+#[derive(Debug)]
+pub(super) struct LockFileGuard {
+    _file: File,
 }
 
 fn is_unsafe_metadata(meta: &std::fs::Metadata) -> bool {
@@ -351,84 +321,106 @@ fn is_unsafe_metadata(meta: &std::fs::Metadata) -> bool {
         || !meta.is_file()
 }
 
-fn acquire_lock_file(root: &Path) -> io::Result<LockFileGuard> {
-    let lock_path = space_lock_path(root);
-    flowy_core::persistence::ensure_no_symlink_components(&lock_path)?;
+fn open_safe_space_lock_sidecar(
+    root: &Path,
+    lock_path: &Path,
+) -> io::Result<File> {
+    flowy_core::persistence::ensure_no_symlink_components(lock_path)?;
     flowy_core::fs::create_dir_all(root)?;
-    let token = format!("pid={};nonce={}\n", std::process::id(), next_stamp())
-        .into_bytes();
-    for _ in 0..LOCK_RETRY_ATTEMPTS {
-        flowy_core::persistence::ensure_no_symlink_components(&lock_path)?;
-        match flowy_core::fs::create_new(&lock_path) {
-            Ok(mut file) => {
-                if let Err(err) = file.write_all(&token) {
-                    drop(file);
-                    let _ = flowy_core::fs::remove_file(&lock_path);
-                    return Err(err);
+    match flowy_core::fs::open_regular_reader(lock_path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            match flowy_core::fs::create_private_tmp_file(lock_path) {
+                Ok(created) => {
+                    drop(created);
+                    flowy_core::fs::open_regular_reader(lock_path)
                 }
-                let _ = file.flush();
-                return Ok(LockFileGuard {
-                    path: lock_path,
-                    token,
-                });
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                    flowy_core::fs::open_regular_reader(lock_path)
+                }
+                Err(err) => Err(err),
             }
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                let Some(meta) =
-                    flowy_core::fs::probe_symlink_metadata(&lock_path)?
-                else {
-                    continue;
-                };
-                if is_unsafe_metadata(&meta) {
+        }
+        result => result,
+    }
+}
+
+#[cfg(unix)]
+fn locked_sidecar_matches_path(path: &Path, file: &File) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    flowy_core::persistence::ensure_no_symlink_components(path)?;
+    let Some(cur_meta) = flowy_core::fs::probe_symlink_metadata(path)? else {
+        return Ok(false);
+    };
+    if is_unsafe_metadata(&cur_meta) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "router_space.lock became symlink or non-regular file",
+        ));
+    }
+    let locked_meta = file.metadata()?;
+    Ok((cur_meta.dev(), cur_meta.ino())
+        == (locked_meta.dev(), locked_meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn locked_sidecar_matches_path(path: &Path, _file: &File) -> io::Result<bool> {
+    flowy_core::persistence::ensure_no_symlink_components(path)?;
+    let Some(cur_meta) = flowy_core::fs::probe_symlink_metadata(path)? else {
+        return Ok(false);
+    };
+    if is_unsafe_metadata(&cur_meta) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "router_space.lock became symlink or non-regular file",
+        ));
+    }
+    Ok(true)
+}
+
+fn acquire_lock_file_with_budget(
+    root: &Path,
+    max_attempts: usize,
+    retry_delay: Duration,
+) -> io::Result<LockFileGuard> {
+    let lock_path = space_lock_path(root);
+    let attempts = max_attempts.max(1);
+    let mut replace_retries = 0_usize;
+    for attempt in 0..attempts {
+        let file = match open_safe_space_lock_sidecar(root, &lock_path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                replace_retries += 1;
+                if replace_retries >= MAX_SIDECAR_REPLACE_RETRIES {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        "refusing to use unsafe router_space.lock",
+                        "router_space.lock removed repeatedly during open",
                     ));
                 }
-                let is_stale = meta
-                    .modified()
-                    .ok()
-                    .and_then(|mtime| {
-                        SystemTime::now().duration_since(mtime).ok()
-                    })
-                    .is_some_and(|age| age >= STALE_LOCK_MAX_AGE);
-                if is_stale {
-                    let stale_bytes = match flowy_core::fs::read(&lock_path) {
-                        Ok(bytes) => bytes,
-                        Err(rem) if rem.kind() == io::ErrorKind::NotFound => {
-                            continue;
-                        }
-                        Err(rem) => return Err(rem),
-                    };
-                    // Re-verify metadata AFTER reading `stale_bytes` so a fresh
-                    // lock created by a racing peer between the initial stat
-                    // and `read` cannot have its own token read and unlinked.
-                    let Some(after_meta) =
-                        flowy_core::fs::probe_symlink_metadata(&lock_path)?
-                    else {
-                        continue;
-                    };
-                    if is_unsafe_metadata(&after_meta) {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "refusing to use unsafe router_space.lock",
-                        ));
-                    }
-                    let still_stale = after_meta
-                        .modified()
-                        .ok()
-                        .and_then(|mtime| {
-                            SystemTime::now().duration_since(mtime).ok()
-                        })
-                        .is_some_and(|age| age >= STALE_LOCK_MAX_AGE)
-                        && after_meta.modified().ok() == meta.modified().ok();
-                    if still_stale {
-                        remove_lock_if_token_matches(&lock_path, &stale_bytes)?;
-                    }
-                    continue;
-                }
-                std::thread::sleep(LOCK_RETRY_DELAY);
+                continue;
             }
             Err(err) => return Err(err),
+        };
+        match file.try_lock() {
+            Ok(()) => {
+                if locked_sidecar_matches_path(&lock_path, &file)? {
+                    return Ok(LockFileGuard { _file: file });
+                }
+                drop(file);
+                replace_retries += 1;
+                if replace_retries >= MAX_SIDECAR_REPLACE_RETRIES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "router_space.lock replaced repeatedly during lock",
+                    ));
+                }
+            }
+            Err(TryLockError::WouldBlock) => {
+                drop(file);
+                if attempt + 1 < attempts {
+                    std::thread::sleep(retry_delay);
+                }
+            }
+            Err(TryLockError::Error(err)) => return Err(err),
         }
     }
     Err(io::Error::new(
@@ -437,8 +429,12 @@ fn acquire_lock_file(root: &Path) -> io::Result<LockFileGuard> {
     ))
 }
 
+fn acquire_lock_file(root: &Path) -> io::Result<LockFileGuard> {
+    acquire_lock_file_with_budget(root, LOCK_RETRY_ATTEMPTS, LOCK_RETRY_DELAY)
+}
+
 /// Runs `f` while holding both the normalized in-process per-root mutex and
-/// the cross-process `router_space.lock` file.
+/// the persistent cross-process `router_space.lock` OS file lock.
 pub(in crate::handle) fn with_space_lock<R>(
     root: &Path,
     f: impl FnOnce() -> R,
@@ -449,8 +445,29 @@ pub(in crate::handle) fn with_space_lock<R>(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let file_lock = acquire_lock_file(root)?;
     let result = f();
+    // Release OS exclusive lock before waking in-process root-mutex waiters.
     drop(file_lock);
     drop(in_proc);
+    Ok(result)
+}
+
+#[cfg(test)]
+pub(super) fn acquire_file_lock_with_budget_for_test(
+    root: &Path,
+    max_attempts: usize,
+    retry_delay: Duration,
+) -> io::Result<LockFileGuard> {
+    acquire_lock_file_with_budget(root, max_attempts, retry_delay)
+}
+
+#[cfg(test)]
+pub(super) fn with_file_lock_bypass_root_mutex_for_test<R>(
+    root: &Path,
+    f: impl FnOnce() -> R,
+) -> io::Result<R> {
+    let file_lock = acquire_lock_file(root)?;
+    let result = f();
+    drop(file_lock);
     Ok(result)
 }
 
