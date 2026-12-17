@@ -792,12 +792,12 @@ impl StudioPanel {
                 let title = self
                     .drawer
                     .read(cx)
-                    .active_session_child_works()
-                    .into_iter()
+                    .active_session_child_works_shared()
+                    .iter()
                     .find(|w| w.work_id == work_id)
                     .map_or_else(
                         || self.t("chat.bg_task_fallback"),
-                        |w| w.title,
+                        |w| w.title.clone(),
                     );
                 self.open_work_inspector(
                     crate::drawer::InspectedWork::Session {

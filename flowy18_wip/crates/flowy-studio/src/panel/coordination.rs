@@ -1515,7 +1515,7 @@ impl StudioPanel {
             && self.read_snapshot.active_session_id.is_none()
         {
             self.drawer.update(cx, |drawer, _| {
-                drawer.sync_read_context_quiet(None, None, Vec::new());
+                drawer.sync_read_context_quiet(None, None, Arc::from([]));
             });
             return;
         }
@@ -1532,9 +1532,12 @@ impl StudioPanel {
             .map(|path| {
                 crate::ports::display_path_str(&path.to_string_lossy())
             });
-        let child_works = active_entry
+        let child_works: Arc<[flowy_agent::ChildWorkSummary]> = active_entry
             .filter(|session| session.role == flowy_agent::SessionRole::Router)
-            .map_or_else(Vec::new, |session| session.child_works.clone());
+            .map_or_else(
+                || Arc::from([]),
+                |session| Arc::from(session.child_works.as_slice()),
+            );
         self.drawer.update(cx, |drawer, _| {
             drawer.sync_read_context_quiet(
                 active_session_id,
@@ -1647,21 +1650,8 @@ impl StudioPanel {
     /// the floating A2 task drawer badge purely from the cached read snapshot.
     #[must_use]
     pub fn task_drawer_badge_counts(&self) -> (usize, usize, usize) {
-        let height_px = if self.shell_content_size_px.1 > 0.0 {
-            self.shell_content_size_px.1
-        } else {
-            self.workspace_height_px
-        };
-        let counts =
-            crate::router_works::project_task_drawer_counts_from_read_snapshot(
-                &self.read_snapshot,
-                height_px,
-            );
-        (
-            counts.running_count,
-            counts.waiting_count,
-            counts.active_total,
-        )
+        self.task_drawer_cache
+            .badge_counts(self.read_snapshot_rev, &self.read_snapshot)
     }
 
     /// Renders the floating A2 task drawer (`304px` preferred width, clamped to
@@ -1692,13 +1682,17 @@ impl StudioPanel {
             self.workspace_height_px
         };
         let active_work_id = self.active_work_stage_ids().map(|(_, wid)| wid);
-        let projection =
-            crate::router_works::project_task_drawer_from_read_snapshot(
-                &self.read_snapshot,
-                active_work_id,
+        let height_tier =
+            crate::router_works::TaskDrawerHeightTier::from_viewport_height(
                 viewport_h,
-                &self.i18n,
             );
+        let projection = self.task_drawer_cache.projection(
+            self.read_snapshot_rev,
+            &self.read_snapshot,
+            active_work_id,
+            height_tier,
+            &self.i18n,
+        );
         let max_height_px = if viewport_h > 0.0 {
             (viewport_h - 180.0).max(180.0)
         } else {

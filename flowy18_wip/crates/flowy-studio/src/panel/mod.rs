@@ -142,6 +142,8 @@ pub struct StudioPanel {
     pub(crate) read_snapshot_rev: u64,
     /// Last `read_snapshot_rev` pushed to `WorkbenchDrawer::sync_read_context_quiet`.
     pub(crate) last_synced_drawer_snapshot_rev: std::cell::Cell<u64>,
+    /// Revision-keyed cache for the floating A2 task drawer badge and projection (`R09`).
+    pub(crate) task_drawer_cache: crate::router_works::TaskDrawerCache,
     /// Event-driven cached Router child-Works / background-tasks snapshot so
     /// `Render::render` never scans `AgentHandle` locks per frame.
     pub(crate) popover_works: crate::router_works::PopoverWorksSnapshot,
@@ -1002,6 +1004,7 @@ impl StudioPanel {
             .drawer
             .update(cx, |d, cx| d.open_deliverables_local(files, cx));
         if opened {
+            self.sync_drawer_for_active_work_stage(cx);
             self.close_all_popovers();
             self.refresh_trace_cache(cx);
             self.sync_drawer_undo_on_open(cx);
@@ -1024,6 +1027,7 @@ impl StudioPanel {
         }
         self.refresh_trace_cache(cx);
         if opened {
+            self.sync_drawer_for_active_work_stage(cx);
             self.sync_drawer_undo_on_open(cx);
         }
         cx.notify();

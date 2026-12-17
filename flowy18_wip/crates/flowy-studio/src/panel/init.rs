@@ -626,6 +626,7 @@ impl StudioPanel {
             read_snapshot: crate::board_projection::StudioReadSnapshot::default(),
             read_snapshot_rev: 0,
             last_synced_drawer_snapshot_rev: std::cell::Cell::new(u64::MAX),
+            task_drawer_cache: Default::default(),
             popover_works: crate::router_works::PopoverWorksSnapshot::default(),
             local_env: crate::ports::LocalEnvSnapshot::default(),
             workspace_width_px: 0.0,
