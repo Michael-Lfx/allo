@@ -205,6 +205,10 @@ pub struct StudioPanel {
     /// task drawer, so Studio omits duplicate navigation, global status pills,
     /// deliverables toggle, and chat `bg-tasks-pill` triggers.
     pub(crate) host_owns_shell_top_bar: bool,
+    /// Outer shell content dimensions (logical px) supplied by the host's
+    /// `PrepaintBounds` so the A2 task drawer height tier `K` (`740`/`880`) and
+    /// width clamping stay accurate even while Studio is unmounted on another tab.
+    pub(crate) shell_content_size_px: (f32, f32),
     /// Composer drafts keyed by session, so switching tasks does not leak text.
     drafts: std::collections::HashMap<String, String>,
     /// Single active WeChat-style reply quote shown above the composer.
@@ -279,6 +283,27 @@ impl StudioPanel {
     #[must_use]
     pub const fn host_owns_shell_top_bar(&self) -> bool {
         self.host_owns_shell_top_bar
+    }
+
+    pub fn set_shell_content_size_px(&mut self, width: f32, height: f32) {
+        self.shell_content_size_px = (width, height);
+    }
+
+    #[must_use]
+    pub fn is_drawer_overlay(&self) -> bool {
+        let w = if self.shell_content_size_px.0 > 0.0 {
+            self.shell_content_size_px.0
+        } else {
+            self.workspace_width_px
+        };
+        crate::drawer::should_drawer_overlay(w)
+    }
+
+    pub fn return_to_router_from_host(
+        &mut self,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.return_to_router_stage(cx);
     }
 
     #[must_use]
@@ -857,6 +882,7 @@ impl StudioPanel {
         self.drawer.update(cx, |drawer, _| {
             drawer.sync_host_quiet(snapshot);
         });
+        self.sync_drawer_read_context_quiet(cx);
     }
 
     pub(crate) fn clear_preview_state(&self, cx: &mut gpui::Context<'_, Self>) {

@@ -1,6 +1,7 @@
 //! Co-planar 44px shell top bars (dock + non-studio sections) and section navigation history.
 
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use flowy_studio::{StudioPanel, StudioSurface};
@@ -205,7 +206,11 @@ impl FlowyApp {
         self.user_menu = false;
         self.notifications.set_popover_open(false);
         self.tasks_drawer_open = opening;
-        if opening && self.shell_width_px > 0.0 && self.shell_width_px < 960.0 {
+        if !opening {
+            self.tasks_drawer_show_all = false;
+            self.tasks_drawer_page_limit = 50;
+        }
+        if opening && self.studio.read(cx).is_drawer_overlay() {
             self.studio.update(cx, StudioPanel::close_drawer_from_host);
         }
         cx.notify();
@@ -219,7 +224,58 @@ impl FlowyApp {
             return;
         }
         self.tasks_drawer_open = false;
+        self.tasks_drawer_show_all = false;
+        self.tasks_drawer_page_limit = 50;
         cx.notify();
+    }
+
+    pub(in crate::app) fn render_tasks_drawer_popover(
+        &self,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let show_all = self.tasks_drawer_show_all;
+        let page_limit = self.tasks_drawer_page_limit;
+        let weak_toggle = cx.entity().downgrade();
+        let on_toggle_all: Arc<dyn Fn(&mut Window, &mut gpui::App) + 'static> =
+            Arc::new(move |_window, cx| {
+                let _ = weak_toggle.update(cx, |app, cx| {
+                    app.tasks_drawer_show_all = !app.tasks_drawer_show_all;
+                    if !app.tasks_drawer_show_all {
+                        app.tasks_drawer_page_limit = 50;
+                    }
+                    cx.notify();
+                });
+            });
+        let weak_more = cx.entity().downgrade();
+        let on_load_more: Arc<dyn Fn(&mut Window, &mut gpui::App) + 'static> =
+            Arc::new(move |_window, cx| {
+                let _ = weak_more.update(cx, |app, cx| {
+                    app.tasks_drawer_page_limit =
+                        app.tasks_drawer_page_limit.saturating_add(50);
+                    cx.notify();
+                });
+            });
+        let weak_close = cx.entity().downgrade();
+        let on_close: Arc<dyn Fn(bool, &mut Window, &mut gpui::App) + 'static> =
+            Arc::new(move |focus_studio, _window, cx| {
+                let _ = weak_close.update(cx, |app, cx| {
+                    app.close_tasks_drawer(cx);
+                    if focus_studio {
+                        app.updates.return_snapshot = None;
+                        app.push_section(Section::Studio, cx);
+                    }
+                });
+            });
+        self.studio.update(cx, |panel, cx| {
+            panel.render_task_drawer_popover(
+                show_all,
+                page_limit,
+                on_toggle_all,
+                on_load_more,
+                on_close,
+                cx,
+            )
+        })
     }
 
     pub(in crate::app) fn toggle_dock(&mut self, cx: &mut Context<'_, Self>) {
@@ -674,10 +730,12 @@ impl FlowyApp {
     ) {
         self.prepare_dock_popover_toggle(cx);
         self.tasks_drawer_open = false;
+        self.tasks_drawer_show_all = false;
+        self.tasks_drawer_page_limit = 50;
         self.notifications.set_popover_open(false);
         let opening = !self.user_menu;
         self.user_menu = opening;
-        if opening && self.shell_width_px > 0.0 && self.shell_width_px < 960.0 {
+        if opening && self.studio.read(cx).is_drawer_overlay() {
             self.studio.update(cx, StudioPanel::close_drawer_from_host);
         }
         cx.notify();

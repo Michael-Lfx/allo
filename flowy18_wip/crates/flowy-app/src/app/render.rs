@@ -355,6 +355,9 @@ impl Render for FlowyApp {
             settings::Picker::None if !modal_open && self.user_menu => {
                 Some("user-menu")
             }
+            settings::Picker::None if !modal_open && self.tasks_drawer_open => {
+                Some("a2-tasks-drawer")
+            }
             settings::Picker::None if !modal_open && notification_popover => {
                 Some("notification-popover")
             }
@@ -564,6 +567,11 @@ impl Render for FlowyApp {
                                     app.shell_height_px = next_h;
                                 }
                                 if w_changed || h_changed {
+                                    let w = app.shell_width_px;
+                                    let h = app.shell_height_px;
+                                    app.studio.update(cx, |panel, _| {
+                                        panel.set_shell_content_size_px(w, h);
+                                    });
                                     cx.notify();
                                 }
                             });
@@ -706,6 +714,12 @@ impl Render for FlowyApp {
                     "user-menu",
                     shell::shell_top_bar::USER_AVATAR_ANCHOR_ID,
                     self.render_account_menu(cx).into_any_element(),
+                ))
+            } else if self.tasks_drawer_open {
+                Some((
+                    "a2-tasks-drawer",
+                    shell::shell_top_bar::TASKS_DRAWER_ANCHOR_ID,
+                    self.render_tasks_drawer_popover(cx),
                 ))
             } else if notification_popover {
                 Some((

@@ -1597,10 +1597,15 @@ impl StudioPanel {
     /// the floating A2 task drawer badge purely from the cached read snapshot.
     #[must_use]
     pub fn task_drawer_badge_counts(&self) -> (usize, usize, usize) {
+        let height_px = if self.shell_content_size_px.1 > 0.0 {
+            self.shell_content_size_px.1
+        } else {
+            self.workspace_height_px
+        };
         let counts =
             crate::router_works::project_task_drawer_counts_from_read_snapshot(
                 &self.read_snapshot,
-                self.workspace_height_px,
+                height_px,
             );
         (
             counts.running_count,
@@ -1610,8 +1615,12 @@ impl StudioPanel {
     }
 
     /// Renders the floating A2 task drawer (`304px` preferred width, clamped to
-    /// workspace width, bounded paging in "All tasks" mode) purely from the
+    /// shell content width, bounded paging in "All tasks" mode) purely from the
     /// cached read snapshot with zero `AgentHandle` lock scans.
+    ///
+    /// `on_close` receives `true` when closing after navigating to a Work or
+    /// the main Router so the host switches back to `Section::Studio`, and
+    /// `false` on plain dismissal.
     #[must_use]
     pub fn render_task_drawer_popover(
         &self,
@@ -1619,19 +1628,29 @@ impl StudioPanel {
         page_limit: usize,
         on_toggle_all: Arc<dyn Fn(&mut Window, &mut gpui::App) + 'static>,
         on_load_more: Arc<dyn Fn(&mut Window, &mut gpui::App) + 'static>,
-        on_close: Arc<dyn Fn(&mut Window, &mut gpui::App) + 'static>,
+        on_close: Arc<dyn Fn(bool, &mut Window, &mut gpui::App) + 'static>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
+        let viewport_w = if self.shell_content_size_px.0 > 0.0 {
+            self.shell_content_size_px.0
+        } else {
+            self.workspace_width_px
+        };
+        let viewport_h = if self.shell_content_size_px.1 > 0.0 {
+            self.shell_content_size_px.1
+        } else {
+            self.workspace_height_px
+        };
         let active_work_id = self.active_work_stage_ids().map(|(_, wid)| wid);
         let projection =
             crate::router_works::project_task_drawer_from_read_snapshot(
                 &self.read_snapshot,
                 active_work_id,
-                self.workspace_height_px,
+                viewport_h,
                 &self.i18n,
             );
-        let max_height_px = if self.workspace_height_px > 0.0 {
-            (self.workspace_height_px - 180.0).max(180.0)
+        let max_height_px = if viewport_h > 0.0 {
+            (viewport_h - 180.0).max(180.0)
         } else {
             420.0
         };
@@ -1658,15 +1677,15 @@ impl StudioPanel {
                                 cx,
                             );
                         });
-                        on_close(window, cx);
+                        on_close(true, window, cx);
                     }
                     A::ReturnToMainChat => {
                         let _ = weak.update(cx, Self::return_to_router_stage);
-                        on_close(window, cx);
+                        on_close(true, window, cx);
                     }
                     A::ToggleShowAll => on_toggle_all(window, cx),
                     A::LoadMore => on_load_more(window, cx),
-                    A::Close => on_close(window, cx),
+                    A::Close => on_close(false, window, cx),
                 }
             });
         crate::router_works::TaskDrawerView {
@@ -1674,7 +1693,7 @@ impl StudioPanel {
             show_all,
             page_limit: effective_page_limit,
             has_active_work: active_work_id.is_some(),
-            viewport_width_px: self.workspace_width_px,
+            viewport_width_px: viewport_w,
             max_height_px,
             labels: crate::router_works::TaskDrawerLabels::from_i18n(
                 &self.i18n,
@@ -1764,9 +1783,10 @@ impl StudioPanel {
         &self,
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
-        crate::work_stage::build_member_bar_element(
+        crate::work_stage::build_member_bar_element_with_siblings(
             &self.agent,
             &self.work_stage,
+            !self.host_owns_shell_top_bar,
             &self.i18n,
             Self::work_stage_action_handler(cx),
         )

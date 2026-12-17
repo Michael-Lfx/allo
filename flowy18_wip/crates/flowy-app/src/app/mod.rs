@@ -98,6 +98,8 @@ pub struct FlowyApp {
     settings: Entity<settings::SettingsController>,
     pub(crate) tasks_open: bool,
     pub(in crate::app) tasks_drawer_open: bool,
+    pub(in crate::app) tasks_drawer_show_all: bool,
+    pub(in crate::app) tasks_drawer_page_limit: usize,
     pub(in crate::app) shell_width_px: f32,
     pub(in crate::app) shell_height_px: f32,
     personalization: Entity<personalization::PersonalizationController>,

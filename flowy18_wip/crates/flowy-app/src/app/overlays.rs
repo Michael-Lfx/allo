@@ -22,6 +22,8 @@ impl FlowyApp {
     pub(super) const fn close_dock_popovers(&mut self) {
         self.user_menu = false;
         self.tasks_drawer_open = false;
+        self.tasks_drawer_show_all = false;
+        self.tasks_drawer_page_limit = 50;
         self.notifications.set_popover_open(false);
     }
 
@@ -243,6 +245,8 @@ impl FlowyApp {
         self.prepare_dock_popover_toggle(cx);
         self.user_menu = false;
         self.tasks_drawer_open = false;
+        self.tasks_drawer_show_all = false;
+        self.tasks_drawer_page_limit = 50;
         let _ = self.notifications.toggle_popover();
         cx.notify();
     }

@@ -665,6 +665,7 @@ impl StudioPanel {
             },
             host_owns_global_popovers: false,
             host_owns_shell_top_bar: false,
+            shell_content_size_px: (0.0, 0.0),
             drafts: std::collections::HashMap::new(),
             active_quote: None,
             revision_target: None,
