@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 
 use flowy_agent_core::{
-    SessionOrigin, SessionRecord, SessionRole, SessionWorkspace,
+    SessionIndex, SessionOrigin, SessionRecord, SessionRole, SessionWorkspace,
     SubmissionOutcome, TurnState, WorkAccessMode,
     types::{CancelToken, ContentBlock, Message, MessageSource, Role},
 };
@@ -375,7 +375,8 @@ fn r04_r05_fold_section_idempotent_storage_fail_closed_and_pending_settlement()
         FoldSectionOutcome::ScheduledForActiveTurn { ref intent }
             if intent.target_turn_id == "m2"
     ));
-    // T2 finishes completed; T3 added before read_fold_state reconciles.
+    // T2 finishes completed; T3 added before explicit reconciliation runs.
+    // `fold_state` is strictly read-only and must leave `pending` untouched.
     {
         let engine = lock(&handle.inner.engine).clone().unwrap();
         let mut rec = engine.session(&root_id).unwrap();
@@ -388,6 +389,16 @@ fn r04_r05_fold_section_idempotent_storage_fail_closed_and_pending_settlement()
         .unwrap()
         .status = TurnStatus::Completed;
     push_user_line(&handle, &root_id, Some("m3"), "fresh three");
+    assert!(handle.fold_state(&root_id).pending.is_some());
+    let reconcile_engine = lock(&handle.inner.engine).clone().unwrap();
+    assert!(
+        space_state::reconcile_pending_fold(
+            &handle.inner.state,
+            &reconcile_engine,
+            &root_id,
+        )
+        .unwrap()
+    );
     let settled = handle.fold_state(&root_id);
     assert!(settled.pending.is_none());
     assert_eq!(settled.boundaries.len(), 2);
@@ -420,6 +431,15 @@ fn r04_r05_fold_section_idempotent_storage_fail_closed_and_pending_settlement()
         .get_mut(&root_id)
         .unwrap()
         .status = TurnStatus::Stopped;
+    assert!(handle.fold_state(&root_id).pending.is_some());
+    assert!(
+        space_state::reconcile_pending_fold(
+            &handle.inner.state,
+            &reconcile_engine,
+            &root_id,
+        )
+        .unwrap()
+    );
     let cancelled = handle.fold_state(&root_id);
     assert_eq!(cancelled.boundaries.len(), 2);
     assert_eq!(
@@ -455,6 +475,15 @@ fn r04_r05_fold_section_idempotent_storage_fail_closed_and_pending_settlement()
         .status = TurnStatus::Error {
         message: "boom".to_owned(),
     };
+    assert!(handle.fold_state(&root_id).pending.is_some());
+    assert!(
+        space_state::reconcile_pending_fold(
+            &handle.inner.state,
+            &reconcile_engine,
+            &root_id,
+        )
+        .unwrap()
+    );
     let failed = handle.fold_state(&root_id);
     assert_eq!(failed.boundaries.len(), 2);
     assert_eq!(
@@ -706,6 +735,274 @@ fn r06_thousand_turn_fold_preserves_exact_order_and_boundary_tags() {
         .unwrap();
     assert!(!first_live.in_folded_section);
     assert_eq!(first_live.turn_index, 500);
+
+    drop(handle);
+    let _ = flowy_core::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn r03_r07_pending_lock_token_and_active_router_disk_guards() {
+    let dir = unique_temp_dir("r03-r07-guards");
+    let handle = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    handle
+        .inner
+        .state
+        .autonomous_drain
+        .store(false, Ordering::Release);
+    let root_id = handle.create_router_session().unwrap();
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+
+    // Pending fold stays unresolved when `submission_outcomes` is absent or
+    // `active_turn_is_internal` is true; outbound boundary advances fail-closed.
+    push_user_line(&handle, &root_id, Some("m1"), "one");
+    handle.request_fold_section(&root_id).unwrap();
+    push_user_line(&handle, &root_id, Some("m2"), "two");
+    {
+        let mut rec = engine.session(&root_id).unwrap();
+        rec.messages.push(Message {
+            id: "m2".to_owned(),
+            role: Role::User,
+            content: vec![ContentBlock::text("two")],
+            source: MessageSource::User,
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        });
+        engine.insert_session(rec).unwrap();
+    }
+    lock(&handle.inner.state.live)
+        .get_mut(&root_id)
+        .unwrap()
+        .status = TurnStatus::Running;
+    assert!(matches!(
+        handle.request_fold_section(&root_id).unwrap(),
+        FoldSectionOutcome::ScheduledForActiveTurn { .. }
+    ));
+    lock(&handle.inner.state.live)
+        .get_mut(&root_id)
+        .unwrap()
+        .status = TurnStatus::Completed;
+    {
+        let mut rec = engine.session(&root_id).unwrap();
+        rec.status = TurnState::Completed;
+        engine.insert_session(rec).unwrap();
+    }
+    assert!(
+        !space_state::reconcile_pending_fold(
+            &handle.inner.state,
+            &engine,
+            &root_id,
+        )
+        .unwrap()
+    );
+    assert!(handle.fold_state(&root_id).pending.is_some());
+    assert_eq!(
+        space_state::resolve_outbound_fold_boundary(&dir, &root_id).unwrap(),
+        Some("m2".to_owned())
+    );
+    {
+        let mut rec = engine.session(&root_id).unwrap();
+        rec.submission_outcomes
+            .insert("m2".to_owned(), SubmissionOutcome::Completed);
+        engine.insert_session(rec).unwrap();
+    }
+    lock(&handle.inner.state.live)
+        .get_mut(&root_id)
+        .unwrap()
+        .active_turn_is_internal = true;
+    assert!(
+        !space_state::reconcile_pending_fold(
+            &handle.inner.state,
+            &engine,
+            &root_id,
+        )
+        .unwrap()
+    );
+    lock(&handle.inner.state.live)
+        .get_mut(&root_id)
+        .unwrap()
+        .active_turn_is_internal = false;
+    assert!(
+        space_state::reconcile_pending_fold(
+            &handle.inner.state,
+            &engine,
+            &root_id,
+        )
+        .unwrap()
+    );
+    assert_eq!(handle.fold_state(&root_id).boundaries.len(), 2);
+
+    // Unloaded engine session (`engine_status == None`) retains `pending`.
+    let state_path = space_state::space_state_path(&dir);
+    let unloaded_doc = serde_json::to_vec(&serde_json::json!({
+        "schema_version": 1,
+        "min_reader_version": 1,
+        "folds": {
+            "unloaded-router": {
+                "pending": {
+                    "target_turn_id": "u0",
+                    "target_turn_index": 0,
+                    "requested_at_ms": 1
+                }
+            }
+        }
+    }))
+    .unwrap();
+    flowy_core::fs::write(&state_path, &unloaded_doc).unwrap();
+    assert!(
+        !space_state::reconcile_pending_fold(
+            &handle.inner.state,
+            &engine,
+            "unloaded-router",
+        )
+        .unwrap()
+    );
+    let saved: serde_json::Value =
+        serde_json::from_slice(&flowy_core::fs::read(&state_path).unwrap())
+            .unwrap();
+    assert!(saved["folds"]["unloaded-router"]["pending"].is_object());
+
+    // `LockFileGuard` refuses to unlink when another owner replaced the token.
+    let lock_path = dir.join("router_space.lock");
+    space_state::with_space_lock(&dir, || {
+        flowy_core::fs::write(&lock_path, b"pid=999999;nonce=other\n").unwrap();
+    })
+    .unwrap();
+    assert_eq!(
+        flowy_core::fs::read(&lock_path).unwrap(),
+        b"pid=999999;nonce=other\n"
+    );
+    flowy_core::fs::remove_file(&lock_path).unwrap();
+    space_state::with_space_lock(&dir, || ()).unwrap();
+    assert!(!flowy_core::fs::exists(&lock_path).unwrap());
+
+    // `active_router_exists_on_disk` accepts only active non-archived Routers.
+    assert!(space_state::active_router_exists_on_disk(&dir, &root_id));
+    let worker_log = SessionIndex::session_log_path(&dir, "w-disk");
+    flowy_core::fs::create_dir_all(worker_log.parent().unwrap()).unwrap();
+    flowy_core::fs::write(
+        &worker_log,
+        b"{\"op\":\"snapshot\",\"record\":{\"role\":\"worker\"}}\n",
+    )
+    .unwrap();
+    assert!(!space_state::active_router_exists_on_disk(&dir, "w-disk"));
+    let std_log = SessionIndex::session_log_path(&dir, "s-disk");
+    flowy_core::fs::write(&std_log, b"{\"op\":\"snapshot\",\"record\":{}}\n")
+        .unwrap();
+    assert!(!space_state::active_router_exists_on_disk(&dir, "s-disk"));
+    let patched_arch = SessionIndex::session_log_path(&dir, "r-patched-arch");
+    flowy_core::fs::write(
+        &patched_arch,
+        b"{\"op\":\"snapshot\",\"record\":{\"role\":\"router\"}}\n{\"op\":\"metadata_patch\",\"record\":{\"role\":\"router\",\"archived\":true}}\n",
+    )
+    .unwrap();
+    assert!(!space_state::active_router_exists_on_disk(
+        &dir,
+        "r-patched-arch"
+    ));
+    let only_arch = SessionIndex::archived_session_log_path(&dir, "r-arch");
+    flowy_core::fs::create_dir_all(only_arch.parent().unwrap()).unwrap();
+    flowy_core::fs::write(
+        &only_arch,
+        b"{\"op\":\"snapshot\",\"record\":{\"role\":\"router\"}}\n",
+    )
+    .unwrap();
+    assert!(!space_state::active_router_exists_on_disk(&dir, "r-arch"));
+
+    drop(handle);
+    let _ = flowy_core::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn r04_r08_home_scope_override_and_bounded_empty_search() {
+    let dir = unique_temp_dir("r04-r08-guards");
+    let proj_a = dir.join("proj-a");
+    flowy_core::fs::create_dir_all(&proj_a).unwrap();
+    let handle = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    handle
+        .inner
+        .state
+        .autonomous_drain
+        .store(false, Ordering::Release);
+    let root_id = handle.create_router_session().unwrap();
+
+    // Empty-query bounded pre-selection (> work_limit + 16) keeps newest top N.
+    for idx in 0..22_u64 {
+        let wid = format!("w-{idx:02}");
+        let title = format!("Work {idx:02}");
+        insert_test_worker(
+            &handle,
+            &root_id,
+            &wid,
+            &title,
+            TestWorkerSpec {
+                origin: SessionOrigin::Home,
+                workspace: None,
+                status: TurnStatus::Completed,
+                updated_at: 100 + idx,
+            },
+        );
+    }
+    let top = handle.search_precise("   ", 2, 0, &[]);
+    let top_ids: Vec<&str> =
+        top.works.iter().map(|w| w.work_id.as_str()).collect();
+    assert_eq!(top_ids, vec!["w-21", "w-20"]);
+    assert!(top.messages.is_empty());
+
+    // Explicit `Home` turn scope overrides a `Project`-bound parent Router.
+    {
+        let engine = lock(&handle.inner.engine).clone().unwrap();
+        let mut rec = engine.session(&root_id).unwrap();
+        rec.origin = SessionOrigin::Project {
+            project_id: Some("pa".to_owned()),
+        };
+        rec.workspace = Some(SessionWorkspace {
+            root: proj_a.clone(),
+        });
+        engine.insert_session(rec).unwrap();
+    }
+    {
+        let mut live = lock(&handle.inner.state.live);
+        let session = live.get_mut(&root_id).unwrap();
+        session.origin = SessionOrigin::Project {
+            project_id: Some("pa".to_owned()),
+        };
+        session.workspace = Some(AgentWorkspace {
+            project_id: "pa".to_owned(),
+            root: proj_a.clone(),
+        });
+        session.session_workspace = Some(SessionWorkspace {
+            root: proj_a.clone(),
+        });
+    }
+    space_state::record_turn_workspace_scope(
+        &dir,
+        &root_id,
+        "sub-home",
+        space_state::TurnWorkspaceScope {
+            origin: SessionOrigin::Home,
+            workspace: None,
+        },
+    );
+    let res = handle
+        .inner
+        .dispatch_work_from_router(
+            &root_id,
+            DispatchWorkRequest {
+                title: Some("Home Task".to_owned()),
+                brief: "Run in isolated Home sandbox".to_owned(),
+                caller_submission_id: Some("sub-home".to_owned()),
+                ..DispatchWorkRequest::default()
+            },
+        )
+        .unwrap();
+    let live = lock(&handle.inner.state.live);
+    let worker = live.get(&res.work_id).unwrap();
+    assert_eq!(worker.origin, SessionOrigin::Home);
+    assert!(worker.workspace.is_none());
+    assert_ne!(worker.bound_workspace_root(), Some(proj_a));
+    drop(live);
 
     drop(handle);
     let _ = flowy_core::fs::remove_dir_all(&dir);

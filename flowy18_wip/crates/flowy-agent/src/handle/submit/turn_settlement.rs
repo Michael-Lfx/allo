@@ -802,10 +802,32 @@ pub(in crate::handle) fn spawn_turn_settlement<F>(
             // and WorkEventBatch announcement reconciliation, and BEFORE syncing
             // pending WaitingForUser cards or waking inbox/drain queues.
             drop(deferred_guard);
-            if session_role == SessionRole::Router {
-                let _ = crate::handle::router::space_state::reconcile_pending_fold(
-                    &state, &engine, &id,
+            if session_role != SessionRole::Worker
+                && !matches!(outcome, Ok(LoopOutcome::WaitingForUser))
+                && let Some(sub) = completed_submission
+            {
+                let sub_key = format!("submission-{sub:032x}");
+                crate::handle::router::space_state::remove_turn_workspace_scope(
+                    &state.root,
+                    &id,
+                    &sub_key,
                 );
+            }
+            if session_role == SessionRole::Router {
+                let reconcile_state = Arc::clone(&state);
+                let reconcile_engine = Arc::clone(&engine);
+                let reconcile_id = id.clone();
+                if let Ok(Err(_)) = tokio::task::spawn_blocking(move || {
+                    crate::handle::router::space_state::reconcile_pending_fold(
+                        &reconcile_state,
+                        &reconcile_engine,
+                        &reconcile_id,
+                    )
+                })
+                .await
+                {
+                    state.report_storage_error();
+                }
             }
             if session_role == SessionRole::Router
                 && !matches!(outcome, Ok(LoopOutcome::WaitingForUser))

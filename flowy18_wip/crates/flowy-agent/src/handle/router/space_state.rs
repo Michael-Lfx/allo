@@ -7,7 +7,7 @@
 //! `min_reader_version` fails closed without overwriting disk state.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::{self, Write as _};
+use std::io::{self, BufRead as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::handle::{
     AgentUpdate, FoldBoundary, FoldSectionOutcome, FoldState, HostState,
     PendingFoldIntent, PendingFoldResolution, PrimaryRouterStatus, lock,
-    now_ms, observer,
+    next_stamp, now_ms, observer,
 };
 use crate::index::AgentWorkspace;
 use crate::projection::{ChatLine, TurnStatus};
@@ -32,6 +32,7 @@ const STALE_LOCK_MAX_AGE: Duration = Duration::from_secs(30);
 const LOCK_RETRY_ATTEMPTS: usize = 120;
 const LOCK_RETRY_DELAY: Duration = Duration::from_millis(10);
 const MAX_TURN_WORKSPACE_SCOPES: usize = 128;
+const MAX_TURN_WORKSPACE_SCOPES_HARD: usize = 4_096;
 
 const EXTRA_INTERNAL_LINE_PREFIXES: &[&str] = &[
     "[ScopeApproved]",
@@ -206,8 +207,15 @@ impl SpaceStateDoc {
 }
 
 /// Per-turn project/Home workspace scope bound at submission time so switching
-/// projects on the single primary Router routes newly spawned Workers without
-/// mutating running Workers or reading mutable draft state.
+/// projects (or returning to `Home`) on the single primary Router routes newly
+/// spawned Workers without mutating running Workers or reading mutable draft
+/// state.
+///
+/// NOTE: Retained strictly in memory (cleared on turn settlement and submit
+/// rollback; active/pending turns are protected against FIFO eviction up to
+/// `MAX_TURN_WORKSPACE_SCOPES_HARD`). A process restart while a
+/// `pending_router_followup` is still queued does not restore an in-memory
+/// per-turn override.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::handle) struct TurnWorkspaceScope {
     pub(in crate::handle) origin: SessionOrigin,
@@ -297,25 +305,43 @@ fn root_mutex(root: &Path) -> Arc<Mutex<()>> {
 
 struct LockFileGuard {
     path: PathBuf,
+    token: Vec<u8>,
+}
+
+fn remove_lock_if_token_matches(
+    path: &Path,
+    expected_token: &[u8],
+) -> io::Result<()> {
+    flowy_core::persistence::ensure_no_symlink_components(path)?;
+    let Some(meta) = flowy_core::fs::probe_symlink_metadata(path)? else {
+        return Ok(());
+    };
+    if is_unsafe_metadata(&meta) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing to remove unsafe router_space.lock",
+        ));
+    }
+    let current = match flowy_core::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    if current.as_slice() != expected_token {
+        return Ok(());
+    }
+    match flowy_core::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 impl Drop for LockFileGuard {
     fn drop(&mut self) {
-        if flowy_core::persistence::ensure_no_symlink_components(&self.path)
-            .is_err()
-        {
-            return;
-        }
-        let Ok(Some(meta)) = flowy_core::fs::probe_symlink_metadata(&self.path)
-        else {
-            return;
-        };
-        if !meta.file_type().is_symlink()
-            && !flowy_core::fs::is_windows_reparse_point(&meta)
-            && meta.is_file()
-        {
-            let _ = flowy_core::fs::remove_file(&self.path);
-        }
+        // Verify owner `pid+nonce` token before unlink so a delayed drop after
+        // stale recovery cannot delete a newer owner's lock file.
+        let _ = remove_lock_if_token_matches(&self.path, &self.token);
     }
 }
 
@@ -329,12 +355,22 @@ fn acquire_lock_file(root: &Path) -> io::Result<LockFileGuard> {
     let lock_path = space_lock_path(root);
     flowy_core::persistence::ensure_no_symlink_components(&lock_path)?;
     flowy_core::fs::create_dir_all(root)?;
+    let token = format!("pid={};nonce={}\n", std::process::id(), next_stamp())
+        .into_bytes();
     for _ in 0..LOCK_RETRY_ATTEMPTS {
         flowy_core::persistence::ensure_no_symlink_components(&lock_path)?;
         match flowy_core::fs::create_new(&lock_path) {
             Ok(mut file) => {
-                let _ = writeln!(file, "pid={}", std::process::id());
-                return Ok(LockFileGuard { path: lock_path });
+                if let Err(err) = file.write_all(&token) {
+                    drop(file);
+                    let _ = flowy_core::fs::remove_file(&lock_path);
+                    return Err(err);
+                }
+                let _ = file.flush();
+                return Ok(LockFileGuard {
+                    path: lock_path,
+                    token,
+                });
             }
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
                 let Some(meta) =
@@ -356,16 +392,15 @@ fn acquire_lock_file(root: &Path) -> io::Result<LockFileGuard> {
                     })
                     .is_some_and(|age| age >= STALE_LOCK_MAX_AGE);
                 if is_stale {
-                    flowy_core::persistence::ensure_no_symlink_components(
-                        &lock_path,
-                    )?;
-                    match flowy_core::fs::remove_file(&lock_path) {
-                        Ok(()) => continue,
+                    let stale_bytes = match flowy_core::fs::read(&lock_path) {
+                        Ok(bytes) => bytes,
                         Err(rem) if rem.kind() == io::ErrorKind::NotFound => {
                             continue;
                         }
                         Err(rem) => return Err(rem),
-                    }
+                    };
+                    remove_lock_if_token_matches(&lock_path, &stale_bytes)?;
+                    continue;
                 }
                 std::thread::sleep(LOCK_RETRY_DELAY);
             }
@@ -467,6 +502,41 @@ pub(in crate::handle) fn save_space_doc(
     flowy_core::persistence::atomic_write_durable(&path, &bytes)
 }
 
+fn insert_turn_workspace_scope_raw(
+    key_root: &Path,
+    router_id: &str,
+    submission_id: &str,
+    scope: TurnWorkspaceScope,
+) -> Vec<(String, String)> {
+    let table =
+        TURN_WORKSPACE_SCOPES.get_or_init(|| Mutex::new(VecDeque::new()));
+    let mut guard = table
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.retain(|(r, rid, sid, _)| {
+        !(r.as_path() == key_root && rid == router_id && sid == submission_id)
+    });
+    guard.push_back((
+        key_root.to_path_buf(),
+        router_id.to_owned(),
+        submission_id.to_owned(),
+        scope,
+    ));
+    let overflow = if guard.len() > MAX_TURN_WORKSPACE_SCOPES {
+        guard
+            .iter()
+            .filter_map(|(r, rid, sid, _)| {
+                (r.as_path() == key_root).then(|| (rid.clone(), sid.clone()))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    drop(guard);
+    overflow
+}
+
+#[cfg(test)]
 pub(in crate::handle) fn record_turn_workspace_scope(
     root: &Path,
     router_id: &str,
@@ -474,21 +544,72 @@ pub(in crate::handle) fn record_turn_workspace_scope(
     scope: TurnWorkspaceScope,
 ) {
     let key_root = normalize_store_root(root);
-    let table =
-        TURN_WORKSPACE_SCOPES.get_or_init(|| Mutex::new(VecDeque::new()));
+    let _ = insert_turn_workspace_scope_raw(
+        &key_root,
+        router_id,
+        submission_id,
+        scope,
+    );
+}
+
+/// Records a per-turn workspace scope without silently evicting currently
+/// active or queued `pending_router_followups` entries (never calls `Engine`
+/// while holding `TURN_WORKSPACE_SCOPES`).
+pub(in crate::handle) fn record_turn_workspace_scope_with_engine(
+    root: &Path,
+    router_id: &str,
+    submission_id: &str,
+    scope: TurnWorkspaceScope,
+    engine: &Engine,
+) {
+    let key_root = normalize_store_root(root);
+    let candidates = insert_turn_workspace_scope_raw(
+        &key_root,
+        router_id,
+        submission_id,
+        scope,
+    );
+    if candidates.is_empty() {
+        return;
+    }
+    let protected: HashSet<(String, String)> =
+        engine.with_sessions_snapshot(|records, active_ids| {
+            let mut keep: HashSet<(String, String)> = HashSet::new();
+            for rec in records {
+                let is_active = active_ids.contains(&rec.id);
+                if is_active {
+                    for (rid, sid) in &candidates {
+                        if rid == &rec.id {
+                            keep.insert((rid.clone(), sid.clone()));
+                        }
+                    }
+                }
+                for item in &rec.pending_router_followups {
+                    keep.insert((rec.id.clone(), item.submission_id.clone()));
+                }
+            }
+            keep
+        });
+    let Some(table) = TURN_WORKSPACE_SCOPES.get() else {
+        return;
+    };
     let mut guard = table
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard.retain(|(r, rid, sid, _)| {
-        !(r == &key_root && rid == router_id && sid == submission_id)
-    });
-    guard.push_back((
-        key_root,
-        router_id.to_owned(),
-        submission_id.to_owned(),
-        scope,
-    ));
-    while guard.len() > MAX_TURN_WORKSPACE_SCOPES {
+    let mut idx = 0_usize;
+    while guard.len() > MAX_TURN_WORKSPACE_SCOPES && idx < guard.len() {
+        let should_evict = guard.get(idx).is_some_and(|(r, rid, sid, _)| {
+            !(rid == router_id && sid == submission_id)
+                && (r != &key_root
+                    || !protected.contains(&(rid.clone(), sid.clone())))
+        });
+        if should_evict {
+            guard.remove(idx);
+        } else {
+            idx += 1;
+        }
+    }
+    while guard.len() > MAX_TURN_WORKSPACE_SCOPES_HARD {
         guard.pop_front();
     }
     drop(guard);
@@ -581,21 +702,44 @@ pub(in crate::handle) fn fold_boundary_for_turn<'a>(
         .map(|b| b.end_turn_id.as_str())
 }
 
-/// Returns the latest durable fold boundary's `end_turn_id` for `router_id`.
+/// Returns the effective outbound fold boundary `end_turn_id` for `router_id`
+/// using a strictly read-only disk load (never acquires `router_space.lock`).
 ///
 /// Fails closed on any storage, symlink/reparse, corruption, blank
-/// `end_turn_id`, or unsupported `min_reader_version` error so callers never
-/// silently send full history past a broken fold boundary.
-pub(in crate::handle) fn latest_folded_turn_id(
+/// `end_turn_id`/`target_turn_id`, or unsupported `min_reader_version` error.
+/// When an unreconciled `pending` fold intent exists (e.g. from a non-interactive
+/// `CardResume`/`WorkEventBatch`/drain submission before settlement finished),
+/// advances the effective boundary to `pending.target_turn_id` when it is at or
+/// beyond the latest durable boundary so pending-folded history cannot leak.
+pub(in crate::handle) fn resolve_outbound_fold_boundary(
     root: &Path,
     router_id: &str,
 ) -> io::Result<Option<String>> {
     let doc = load_space_doc(root)?;
-    Ok(doc
-        .folds
-        .get(router_id)
-        .and_then(|entry| entry.boundaries.last())
-        .map(|b| b.end_turn_id.clone()))
+    let Some(entry) = doc.folds.get(router_id) else {
+        return Ok(None);
+    };
+    let latest = entry
+        .boundaries
+        .last()
+        .map(|b| (b.end_turn_index, b.end_turn_id.clone()));
+    let pending = entry
+        .pending
+        .as_ref()
+        .map(|p| (p.target_turn_index, p.target_turn_id.clone()));
+    let effective = match (latest, pending) {
+        (Some((l_idx, l_id)), Some((p_idx, p_id))) => {
+            if p_idx >= l_idx {
+                Some(p_id)
+            } else {
+                Some(l_id)
+            }
+        }
+        (Some((_, l_id)), None) => Some(l_id),
+        (None, Some((_, p_id))) => Some(p_id),
+        (None, None) => None,
+    };
+    Ok(effective)
 }
 
 pub(in crate::handle) fn folded_section_count(
@@ -609,19 +753,66 @@ pub(in crate::handle) fn folded_section_count(
         .map_or(0, |entry| entry.boundaries.len()))
 }
 
-pub(in crate::handle) fn session_exists_on_disk(
+#[derive(Deserialize)]
+struct LogHeaderRecord {
+    #[serde(default)]
+    role: SessionRole,
+    #[serde(default)]
+    archived: bool,
+}
+
+#[derive(Deserialize)]
+struct LogHeaderEntry {
+    op: String,
+    #[serde(default)]
+    record: Option<LogHeaderRecord>,
+}
+
+/// Checks that `session_id` exists as a non-archived, safe regular-file
+/// `SessionRole::Router` `.jsonl` log on disk (excluding archived logs,
+/// `Worker`/`Standard` sessions, and symlinks/reparse points).
+pub(in crate::handle) fn active_router_exists_on_disk(
     root: &Path,
     session_id: &str,
 ) -> bool {
     let log_path =
         flowy_agent_core::SessionIndex::session_log_path(root, session_id);
-    if flowy_core::fs::exists(&log_path).unwrap_or(false) {
-        return true;
+    if flowy_core::persistence::ensure_no_symlink_components(&log_path).is_err()
+    {
+        return false;
     }
-    let archived = flowy_agent_core::SessionIndex::archived_session_log_path(
-        root, session_id,
-    );
-    flowy_core::fs::exists(&archived).unwrap_or(false)
+    let Ok(Some(meta)) = flowy_core::fs::probe_symlink_metadata(&log_path)
+    else {
+        return false;
+    };
+    if is_unsafe_metadata(&meta) {
+        return false;
+    }
+    let Ok(file) = flowy_core::fs::open(&log_path) else {
+        return false;
+    };
+    let mut role: Option<SessionRole> = None;
+    let mut archived = false;
+    for line in io::BufReader::new(file).lines() {
+        let Ok(line) = line else {
+            return false;
+        };
+        if !line.contains("\"snapshot\"")
+            && !line.contains("\"metadata_patch\"")
+        {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<LogHeaderEntry>(&line) else {
+            return false;
+        };
+        if matches!(entry.op.as_str(), "snapshot" | "metadata_patch")
+            && let Some(rec) = entry.record
+        {
+            role = Some(rec.role);
+            archived = rec.archived;
+        }
+    }
+    role == Some(SessionRole::Router) && !archived
 }
 
 pub(in crate::handle) fn evaluate_primary_router_status(
@@ -630,10 +821,11 @@ pub(in crate::handle) fn evaluate_primary_router_status(
     doc: &SpaceStateDoc,
 ) -> PrimaryRouterStatus {
     if let Some(id) = doc.primary_router_id.as_deref() {
-        let valid_in_live =
-            live.get(id).is_some_and(|s| s.role == SessionRole::Router);
+        let valid_in_live = live
+            .get(id)
+            .is_some_and(|s| s.role == SessionRole::Router && !s.archived);
         let valid_other_window =
-            !live.contains_key(id) && session_exists_on_disk(root, id);
+            !live.contains_key(id) && active_router_exists_on_disk(root, id);
         if valid_in_live || valid_other_window {
             return PrimaryRouterStatus::Bound {
                 router_id: id.to_owned(),
@@ -809,9 +1001,11 @@ fn resolve_pending_in_doc(
     let Some(intent) = pending else {
         return (probe, false);
     };
+    if probe.active_turn_is_internal {
+        return (probe, false);
+    }
     let engine_active = engine.is_active(router_id);
     let target_still_running = !probe.newer_turn_after_target
-        && !probe.active_turn_is_internal
         && (probe.status.is_busy() || engine_active);
     if target_still_running {
         return (probe, false);
@@ -829,6 +1023,10 @@ fn resolve_pending_in_doc(
         })
         .unwrap_or((None, None, false));
 
+    // Only promote to `Folded` when `submission_outcomes` explicitly records a
+    // completed/partial settlement; retain `pending` whenever outcome or engine
+    // state is absent/ambiguous so a suspended or in-flight turn is never
+    // blindly folded.
     let resolution = match outcome {
         Some(
             SubmissionOutcome::Completed | SubmissionOutcome::Partial { .. },
@@ -845,13 +1043,11 @@ fn resolve_pending_in_doc(
                 target_turn_id: intent.target_turn_id.clone(),
             }
         }
+        None if engine_status.is_none() => {
+            return (probe, false);
+        }
         None if !probe.target_present && !present_in_engine => {
             PendingFoldResolutionDoc::Missing {
-                target_turn_id: intent.target_turn_id.clone(),
-            }
-        }
-        None if probe.newer_turn_after_target => {
-            PendingFoldResolutionDoc::Folded {
                 target_turn_id: intent.target_turn_id.clone(),
             }
         }
@@ -867,9 +1063,7 @@ fn resolve_pending_in_doc(
                     target_turn_id: intent.target_turn_id.clone(),
                 }
             }
-            _ => PendingFoldResolutionDoc::Folded {
-                target_turn_id: intent.target_turn_id.clone(),
-            },
+            _ => return (probe, false),
         },
     };
 
@@ -889,67 +1083,50 @@ fn resolve_pending_in_doc(
 }
 
 /// Reconciles any settled `PendingFoldIntent` for `router_id` under the space
-/// lock and returns `true` if `router_space.json` changed.
+/// lock and returns `Ok(true)` if `router_space.json` changed, propagating any
+/// storage/corruption/lock error fail-closed.
 pub(in crate::handle) fn reconcile_pending_fold(
     state: &HostState,
     engine: &Engine,
     router_id: &str,
-) -> bool {
-    let has_pending = load_space_doc(&state.root).ok().is_some_and(|doc| {
-        doc.folds
-            .get(router_id)
-            .is_some_and(|entry| entry.pending.is_some())
-    });
+) -> io::Result<bool> {
+    let doc = load_space_doc(&state.root)?;
+    let has_pending = doc
+        .folds
+        .get(router_id)
+        .is_some_and(|entry| entry.pending.is_some());
     if !has_pending {
-        return false;
+        return Ok(false);
     }
-    let changed = with_space_lock(&state.root, || {
-        let Ok(mut doc) = load_space_doc(&state.root) else {
-            return false;
-        };
+    let changed = with_space_lock(&state.root, || -> io::Result<bool> {
+        let mut locked_doc = load_space_doc(&state.root)?;
         let (_, mutated) =
-            resolve_pending_in_doc(state, engine, router_id, &mut doc);
+            resolve_pending_in_doc(state, engine, router_id, &mut locked_doc);
         if mutated {
-            save_space_doc(&state.root, &doc).is_ok()
+            save_space_doc(&state.root, &locked_doc)?;
+            Ok(true)
         } else {
-            false
+            Ok(false)
         }
-    })
-    .unwrap_or(false);
+    })??;
     if changed {
         state.push_update(AgentUpdate::Session {
             id: router_id.to_owned(),
         });
     }
-    changed
+    Ok(changed)
 }
 
+/// Strictly read-only fold state snapshot: never calls `reconcile_pending_fold`
+/// and never acquires `router_space.lock` (reconciliation runs only on turn
+/// settlement and submission boundaries).
 pub(in crate::handle) fn read_fold_state(
     state: &HostState,
-    engine: Option<&Engine>,
     router_id: &str,
 ) -> FoldState {
     let Ok(doc) = load_space_doc(&state.root) else {
         return FoldState::default();
     };
-    let has_pending = doc
-        .folds
-        .get(router_id)
-        .is_some_and(|entry| entry.pending.is_some());
-    if has_pending && let Some(eng) = engine {
-        let _ = reconcile_pending_fold(state, eng, router_id);
-        let Ok(reloaded) = load_space_doc(&state.root) else {
-            return FoldState::default();
-        };
-        let probe = probe_live_fold(state, router_id, None);
-        if !probe.exists_non_worker {
-            return FoldState::default();
-        }
-        return build_fold_state(
-            reloaded.folds.get(router_id),
-            probe.latest_user.as_ref(),
-        );
-    }
     let probe = probe_live_fold(state, router_id, None);
     if !probe.exists_non_worker {
         return FoldState::default();

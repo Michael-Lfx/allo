@@ -213,6 +213,12 @@ impl ChatFeed {
                 let target_row = (0..self.lines.len())
                     .find(|&ix| self.global_turn_for_row(ix) == Some(*turn));
                 let Some(row) = target_row else {
+                    if self.is_windowed() {
+                        cx.emit(super::HistoryPageRequest::LocateTurn {
+                            turn_index: *turn,
+                        });
+                        return true;
+                    }
                     cx.emit(super::FeedNotice("notice.quote_target_missing"));
                     return false;
                 };
@@ -226,13 +232,48 @@ impl ChatFeed {
         }
     }
 
+    pub(crate) fn focus_loaded_turn(
+        &mut self,
+        turn: usize,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let owning_boundary = super::section_fold::boundary_for_turn_or_message(
+            &self.history.rows,
+            self.window_first_turn,
+            self.active_fold_boundaries(),
+            Some(turn),
+            None,
+        );
+        if let Some(boundary_id) = owning_boundary {
+            self.expand_fold_section_for(&boundary_id, cx);
+        }
+        let Some(row) = (0..self.lines.len())
+            .find(|&ix| self.global_turn_for_row(ix) == Some(turn))
+        else {
+            cx.emit(super::FeedNotice("notice.quote_target_missing"));
+            return false;
+        };
+        self.apply_quote_jump_to_row(row, None, cx)
+    }
+
     pub(crate) fn focus_loaded_quote_target(
         &mut self,
         target_id: &str,
         return_anchor: Option<super::reading_anchor::QuoteReturnAnchor>,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        let Some(row) = self.find_message_row_by_id(target_id.trim()) else {
+        let trimmed = target_id.trim();
+        let owning_boundary = super::section_fold::boundary_for_turn_or_message(
+            &self.history.rows,
+            self.window_first_turn,
+            self.active_fold_boundaries(),
+            None,
+            Some(trimmed),
+        );
+        if let Some(boundary_id) = owning_boundary {
+            self.expand_fold_section_for(&boundary_id, cx);
+        }
+        let Some(row) = self.find_message_row_by_id(trimmed) else {
             cx.emit(super::FeedNotice("notice.quote_target_missing"));
             return false;
         };

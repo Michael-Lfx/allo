@@ -1432,7 +1432,8 @@ fn is_synthetic_turn_boundary_id(id: &str) -> bool {
 /// the outbound history slice without mutating `SessionRecord::messages`.
 ///
 /// Always starts the returned slice at a subsequent non-tool-result
-/// `Role::User` (`MessageSource::User`) turn, or returns an empty `Vec` if no
+/// `Role::User` message (so post-fold `CardResume` / `SystemEvent` /
+/// `AutomationResult` / `Reminder` survive), or returns an empty `Vec` if no
 /// newer user turn exists yet, so an orphaned `ToolResult` can never leak into
 /// the model context. Returns `messages.to_vec()` ONLY when the boundary is
 /// `None`; any `Some(...)` boundary that is blank, synthetic (`turn:N`), or
@@ -1455,11 +1456,10 @@ fn slice_history_after_fold_boundary(
     }) else {
         return Vec::new();
     };
-    let Some(next_rel) = messages[boundary_idx + 1..].iter().position(|msg| {
-        msg.role == Role::User
-            && msg.source == MessageSource::User
-            && !is_tool_result_message(msg)
-    }) else {
+    let Some(next_rel) = messages[boundary_idx + 1..]
+        .iter()
+        .position(|msg| msg.role == Role::User && !is_tool_result_message(msg))
+    else {
         return Vec::new();
     };
     messages[boundary_idx + 1 + next_rel..].to_vec()
@@ -1586,5 +1586,34 @@ mod fold_slice_tests {
         assert!(
             slice_history_after_fold_boundary(&messages, Some("t1")).is_empty()
         );
+
+        // Post-fold SystemEvent / CardResume (Role::User, non-ToolResult)
+        // survives after u1's assistant/tool tail is stripped (R-2 #6).
+        let with_post_event = vec![
+            messages[0].clone(),
+            messages[1].clone(),
+            messages[2].clone(),
+            messages[3].clone(),
+            msg(
+                "evt1",
+                Role::User,
+                MessageSource::SystemEvent {
+                    event_kind: "batch".to_owned(),
+                },
+                vec![ContentBlock::text("[WorkEventBatch] done")],
+            ),
+            msg(
+                "cr1",
+                Role::User,
+                MessageSource::CardResume,
+                vec![ContentBlock::text("[CardChoiceConfirmed]")],
+            ),
+            messages[4].clone(),
+        ];
+        let sliced_evt =
+            slice_history_after_fold_boundary(&with_post_event, Some("u1"));
+        let evt_ids: Vec<&str> =
+            sliced_evt.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(evt_ids, vec!["evt1", "cr1", "u2"]);
     }
 }

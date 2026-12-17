@@ -636,6 +636,7 @@ impl AgentHandle {
             .collect();
 
         struct WorkerLiveSnap {
+            root_session_id: String,
             status: TurnStatus,
             heartbeat: Option<BranchHeartbeat>,
             title: String,
@@ -659,36 +660,63 @@ impl AgentHandle {
         let mut worker_live: HashMap<String, WorkerLiveSnap> = HashMap::new();
         let mut candidates: Vec<CandidateMessage> = Vec::new();
         let mut candidate_sessions: HashSet<String> = HashSet::new();
-        let mut deleted_roots: HashSet<String> = HashSet::new();
         let store = self.inner.state.artifact_store.get();
 
+        // Keep `state.live` strictly lock-only (zero `fs::exists` / disk I/O
+        // inside the mutex). Deletion-plan filtering runs immediately after drop.
         {
             let live = lock(&self.inner.state.live);
             for (id, session) in live.iter() {
                 if session.role != SessionRole::Worker {
-                    if store.is_some_and(|s| s.has_active_deletion_plan(id)) {
-                        deleted_roots.insert(id.clone());
-                    } else {
-                        valid_roots.insert(id.clone());
-                    }
+                    valid_roots.insert(id.clone());
                 }
             }
+            let empty_query_worker_ids: Option<HashSet<String>> = if tokens
+                .is_empty()
+                && work_limit > 0
+            {
+                let mut recent: Vec<(u64, &str)> = live
+                    .iter()
+                    .filter_map(|(id, session)| {
+                        (session.role == SessionRole::Worker
+                            && session.root_session_id.as_deref().is_some_and(
+                                |root_id| valid_roots.contains(root_id),
+                            ))
+                        .then_some((session.updated_at, id.as_str()))
+                    })
+                    .collect();
+                let cap = work_limit.saturating_add(16);
+                if recent.len() > cap {
+                    recent.select_nth_unstable_by(cap, |a, b| {
+                        b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1))
+                    });
+                    recent.truncate(cap);
+                }
+                Some(recent.into_iter().map(|(_, id)| id.to_owned()).collect())
+            } else {
+                None
+            };
+
             for (id, session) in live.iter() {
                 if session.role == SessionRole::Worker {
-                    if store.is_some_and(|s| s.has_active_deletion_plan(id)) {
-                        continue;
-                    }
                     let Some(root_id) = session.root_session_id.as_deref()
                     else {
                         continue;
                     };
-                    if !valid_roots.contains(root_id)
-                        || deleted_roots.contains(root_id)
+                    if !valid_roots.contains(root_id) {
+                        continue;
+                    }
+                    let include_worker = work_limit > 0
+                        && empty_query_worker_ids
+                            .as_ref()
+                            .is_none_or(|keep| keep.contains(id));
+                    if !include_worker
+                        && (tokens.is_empty() || message_limit == 0)
                     {
                         continue;
                     }
                     let safe_title = title::redact_search_text(&session.title);
-                    if work_limit > 0 {
+                    if include_worker {
                         let title_lower = safe_title.to_lowercase();
                         let (body_score, body_snippet) = if tokens.is_empty() {
                             (0, None)
@@ -705,6 +733,7 @@ impl AgentHandle {
                         worker_live.insert(
                             id.clone(),
                             WorkerLiveSnap {
+                                root_session_id: root_id.to_owned(),
                                 status: session.status.clone(),
                                 heartbeat: session.heartbeat.clone(),
                                 title: session.title.clone(),
@@ -762,6 +791,39 @@ impl AgentHandle {
             }
         }
 
+        if let Some(store) = store {
+            let mut deleted_ids: HashSet<String> = HashSet::new();
+            for id in &valid_roots {
+                if store.has_active_deletion_plan(id) {
+                    deleted_ids.insert(id.clone());
+                }
+            }
+            for id in worker_live.keys() {
+                if store.has_active_deletion_plan(id) {
+                    deleted_ids.insert(id.clone());
+                }
+            }
+            for id in &candidate_sessions {
+                if !deleted_ids.contains(id)
+                    && store.has_active_deletion_plan(id)
+                {
+                    deleted_ids.insert(id.clone());
+                }
+            }
+            if !deleted_ids.is_empty() {
+                valid_roots.retain(|id| !deleted_ids.contains(id));
+                worker_live.retain(|id, snap| {
+                    !deleted_ids.contains(id)
+                        && valid_roots.contains(&snap.root_session_id)
+                });
+                candidates.retain(|cand| {
+                    !deleted_ids.contains(&cand.session_id)
+                        && valid_roots.contains(&cand.root_session_id)
+                });
+                candidate_sessions.retain(|id| !deleted_ids.contains(id));
+            }
+        }
+
         let need_works = work_limit > 0 && !worker_live.is_empty();
         let all_receipts = if need_works {
             AcceptanceQueue::new(self.inner.state.root.clone())
@@ -780,6 +842,14 @@ impl AgentHandle {
             None
         };
         let receipts_by_owner = super::index_receipts_by_owner(&all_receipts);
+        let artifact_snapshot = if need_works {
+            store.map(|s| {
+                s.snapshot_committed_records_for(None)
+                    .map_or_default(|(_, records)| records)
+            })
+        } else {
+            None
+        };
 
         let mut work_hits: Vec<WorkSearchHit> = Vec::new();
         let mut hidden_ids: HashMap<String, HashSet<String>> = HashMap::new();
@@ -804,7 +874,9 @@ impl AgentHandle {
                             root_id,
                             &children,
                             &receipts_by_owner,
-                            store.map(super::ArtifactLookup::Live),
+                            artifact_snapshot
+                                .as_ref()
+                                .map(super::ArtifactLookup::Snapshot),
                             overrides.as_ref(),
                             active_ids,
                             |wid| {
@@ -1089,16 +1161,12 @@ impl AgentHandle {
         Ok(resolved)
     }
 
-    /// Reads (and lazily reconciles if a previously streaming turn has
-    /// settled) the durable section-fold state for `root_session_id`.
+    /// Reads the durable section-fold state for `root_session_id` without
+    /// acquiring `Engine` or `router_space.lock` (reconciliation happens on
+    /// turn settlement and submission boundaries, never on read/UI refresh).
     #[must_use]
     pub fn fold_state(&self, root_session_id: &str) -> FoldState {
-        let engine = lock(&self.inner.engine).clone();
-        space_state::read_fold_state(
-            &self.inner.state,
-            engine.as_deref(),
-            root_session_id,
-        )
+        space_state::read_fold_state(&self.inner.state, root_session_id)
     }
 
     /// Records a durable section-fold boundary at the latest visible user turn
@@ -1115,10 +1183,6 @@ impl AgentHandle {
         if *lock(&state.load_failed) {
             return Err("notice.session_storage_failed");
         }
-        let _dispatch = lock(&state.dispatch);
-        let engine = lock(&self.inner.engine)
-            .clone()
-            .ok_or("notice.agent_failed")?;
         let dispatch = lock(&state.dispatch);
         let engine = lock(&self.inner.engine)
             .clone()

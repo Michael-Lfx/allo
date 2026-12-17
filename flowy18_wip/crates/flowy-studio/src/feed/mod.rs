@@ -877,6 +877,8 @@ impl ChatFeed {
 
     pub(crate) fn sync_i18n(&mut self, i18n: I18n, cx: &mut Context<'_, Self>) {
         self.i18n = i18n;
+        self.fold_labels =
+            section_fold::FoldSectionLabels::from_i18n(&self.i18n);
         self.list.remeasure_items(0..self.lines.len());
         cx.notify();
     }

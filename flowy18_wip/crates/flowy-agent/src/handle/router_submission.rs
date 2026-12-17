@@ -145,11 +145,15 @@ impl AgentHandle {
             return Err("notice.agent_failed");
         }
         if let Some(engine) = lock(&self.inner.engine).clone() {
-            let _ = space_state::reconcile_pending_fold(
+            space_state::reconcile_pending_fold(
                 &self.inner.state,
                 &engine,
                 router_id,
-            );
+            )
+            .map_err(|_| {
+                self.inner.state.report_storage_error();
+                "notice.session_storage_failed"
+            })?;
         }
         self.inner.submit_message_targeted(
             Some(router_id),
@@ -287,8 +291,11 @@ impl AgentHandle {
             if let Some(bound_root) = self.session_bound_workspace(router_id) {
                 validate_bound_workspace_dir(&bound_root)?;
             }
-            let _ =
-                space_state::reconcile_pending_fold(state, &engine, router_id);
+            space_state::reconcile_pending_fold(state, &engine, router_id)
+                .map_err(|_| {
+                    state.report_storage_error();
+                    "notice.session_storage_failed"
+                })?;
             return self.inner.submit_request_locked(
                 submit::TargetedSubmitRequest {
                     explicit_session_id: Some(router_id),
@@ -460,15 +467,19 @@ impl AgentHandle {
             return Ok(existing_sid);
         }
         let sub_key = format!("submission-{submission:032x}");
-        let turn_scope = expected_workspace.as_ref().map(|ws| {
-            space_state::TurnWorkspaceScope {
+        let turn_scope = match expected_workspace.as_ref() {
+            Some(ws) => space_state::TurnWorkspaceScope {
                 origin: SessionOrigin::Project {
                     project_id: (!ws.project_id.trim().is_empty())
                         .then(|| ws.project_id.clone()),
                 },
                 workspace: Some(ws.clone()),
-            }
-        });
+            },
+            None => space_state::TurnWorkspaceScope {
+                origin: SessionOrigin::Home,
+                workspace: None,
+            },
+        };
         let still_current = state.context_generation.load(Ordering::Acquire)
             == expected_generation
             && lock(&state.active).as_deref() == expected_active;
@@ -483,16 +494,18 @@ impl AgentHandle {
             {
                 validate_bound_workspace_dir(&bound_root)?;
             }
-            let _ =
-                space_state::reconcile_pending_fold(state, &engine, router_id);
-            if let Some(scope) = turn_scope {
-                space_state::record_turn_workspace_scope(
-                    &state.root,
-                    router_id,
-                    &sub_key,
-                    scope,
-                );
-            }
+            space_state::reconcile_pending_fold(state, &engine, router_id)
+                .map_err(|_| {
+                    state.report_storage_error();
+                    "notice.session_storage_failed"
+                })?;
+            space_state::record_turn_workspace_scope_with_engine(
+                &state.root,
+                router_id,
+                &sub_key,
+                turn_scope,
+                &engine,
+            );
             let res = self.inner.submit_request_locked(
                 submit::TargetedSubmitRequest {
                     explicit_session_id: Some(router_id),
@@ -510,11 +523,16 @@ impl AgentHandle {
                     &sub_key,
                 );
             }
+            drop(dispatch);
             return res;
         }
 
+        // Phase 1: hold `router_space.lock` only for binding/fold lookup and
+        // persistence; release it before invoking `submit_request_locked`
+        // (in-process single-writer serialization remains guarded by `dispatch`).
         let mut notify_fold_router: Option<String> = None;
-        let outcome = space_state::with_space_lock(&state.root, || {
+        let mut orphan_fresh: Option<(String, std::path::PathBuf)> = None;
+        let prepared = space_state::with_space_lock(&state.root, || {
             let mut doc = space_state::load_space_doc(&state.root)
                 .map_err(|_| "notice.session_storage_failed")?;
             let prev_primary = doc.primary_router_id.clone();
@@ -555,7 +573,7 @@ impl AgentHandle {
                             space_state::find_sole_unbound_router(&live)
                         };
                         if let Some(existing_id) = sole_router {
-                            let _ =
+                            let fold_changed =
                                 space_state::resolve_pending_if_settled_locked(
                                     state,
                                     &engine,
@@ -565,6 +583,9 @@ impl AgentHandle {
                             doc.primary_router_id = Some(existing_id.clone());
                             space_state::save_space_doc(&state.root, &doc)
                                 .map_err(|_| "notice.session_storage_failed")?;
+                            if fold_changed {
+                                notify_fold_router = Some(existing_id.clone());
+                            }
                             (existing_id, false, None, true)
                         } else {
                             if !self.inner.can_send_new_session_route() {
@@ -589,82 +610,119 @@ impl AgentHandle {
                             if space_state::save_space_doc(&state.root, &doc)
                                 .is_err()
                             {
-                                self.rollback_fresh_primary_router(
-                                    &engine,
-                                    &new_id,
-                                    Some(&home_dir),
-                                );
+                                orphan_fresh = Some((new_id, home_dir));
                                 return Err("notice.session_storage_failed");
                             }
                             (new_id, true, Some(home_dir), true)
                         }
                     }
                 };
-
-            let prev_active = lock(&state.active).clone();
-            if still_current && !created_fresh {
-                *lock(&state.active) = Some(router_id.clone());
+            Ok((
+                router_id,
+                prev_primary,
+                created_fresh,
+                created_home_dir,
+                binding_changed,
+            ))
+        })
+        .map_err(|_| {
+            state.report_storage_error();
+            "notice.session_storage_failed"
+        })?;
+        let (
+            router_id,
+            prev_primary,
+            created_fresh,
+            created_home_dir,
+            binding_changed,
+        ) = match prepared {
+            Ok(tuple) => tuple,
+            Err(err) => {
+                if let Some((oid, odir)) = orphan_fresh {
+                    self.rollback_fresh_primary_router(
+                        &engine,
+                        &oid,
+                        Some(&odir),
+                    );
+                }
+                if err == "notice.session_storage_failed" {
+                    state.report_storage_error();
+                }
+                drop(dispatch);
+                return Err(err);
             }
-            if let Some(scope) = turn_scope {
-                space_state::record_turn_workspace_scope(
+        };
+
+        // Phase 2: submit outside `router_space.lock`.
+        let prev_active = lock(&state.active).clone();
+        if still_current && !created_fresh {
+            *lock(&state.active) = Some(router_id.clone());
+        }
+        space_state::record_turn_workspace_scope_with_engine(
+            &state.root,
+            &router_id,
+            &sub_key,
+            turn_scope,
+            &engine,
+        );
+        let outcome = match self.inner.submit_request_locked(
+            submit::TargetedSubmitRequest {
+                explicit_session_id: Some(&router_id),
+                text,
+                structured_submission: structured,
+                direct_user_raw_digest,
+                submission: Some(submission),
+                ..Default::default()
+            },
+        ) {
+            Ok(sid) => {
+                if still_current {
+                    *lock(&state.workspace_for_new_sessions) =
+                        expected_workspace;
+                    *lock(&state.origin_for_new_sessions) = SessionOrigin::Home;
+                }
+                Ok(sid)
+            }
+            Err(err) => {
+                space_state::remove_turn_workspace_scope(
                     &state.root,
                     &router_id,
                     &sub_key,
-                    scope,
                 );
-            }
-            match self.inner.submit_request_locked(
-                submit::TargetedSubmitRequest {
-                    explicit_session_id: Some(&router_id),
-                    text,
-                    structured_submission: structured,
-                    direct_user_raw_digest,
-                    submission: Some(submission),
-                    ..Default::default()
-                },
-            ) {
-                Ok(sid) => {
-                    if still_current {
-                        *lock(&state.workspace_for_new_sessions) =
-                            expected_workspace;
-                        *lock(&state.origin_for_new_sessions) =
-                            SessionOrigin::Home;
-                    }
-                    Ok(sid)
+                if binding_changed {
+                    let _ = space_state::with_space_lock(&state.root, || {
+                        if let Ok(mut doc) =
+                            space_state::load_space_doc(&state.root)
+                            && doc.primary_router_id.as_deref()
+                                == Some(router_id.as_str())
+                        {
+                            doc.primary_router_id = prev_primary;
+                            let _ =
+                                space_state::save_space_doc(&state.root, &doc);
+                        }
+                    });
                 }
-                Err(err) => {
-                    space_state::remove_turn_workspace_scope(
-                        &state.root,
+                if created_fresh {
+                    self.rollback_fresh_primary_router(
+                        &engine,
                         &router_id,
-                        &sub_key,
+                        created_home_dir.as_deref(),
                     );
-                    if binding_changed {
-                        doc.primary_router_id = prev_primary;
-                        let _ = space_state::save_space_doc(&state.root, &doc);
-                    }
-                    if created_fresh {
-                        self.rollback_fresh_primary_router(
-                            &engine,
-                            &router_id,
-                            created_home_dir.as_deref(),
-                        );
-                    } else if still_current
-                        && lock(&state.active).as_deref()
-                            == Some(router_id.as_str())
-                    {
-                        *lock(&state.active) = prev_active;
-                    }
-                    Err(err)
+                } else if still_current
+                    && lock(&state.active).as_deref()
+                        == Some(router_id.as_str())
+                {
+                    *lock(&state.active) = prev_active;
                 }
+                Err(err)
             }
-        })
-        .map_err(|_| "notice.session_storage_failed")??;
+        };
         drop(dispatch);
 
-        if let Some(router_id) = notify_fold_router {
-            state.push_update(AgentUpdate::Session { id: router_id });
+        if let Some(notify_id) = notify_fold_router {
+            state.push_update(AgentUpdate::Session { id: notify_id });
         }
-        Ok(outcome)
+        outcome
     }
 
     fn rollback_fresh_primary_router(

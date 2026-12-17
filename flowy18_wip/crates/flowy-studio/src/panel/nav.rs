@@ -1107,6 +1107,12 @@ impl StudioPanel {
                 work.title,
                 cx,
             ) {
+                // Capability boundary: `ActiveWorkView::WorkSession` currently
+                // renders a single-scroll `WorkStage` with no per-message or
+                // per-turn anchor index; keep `anchor` in the signature so
+                // future Worker-stage anchoring can scroll without changing
+                // callers, without fabricating an approximate scroll position.
+                let _ = &anchor;
                 return Ok(());
             }
             return Err("library.source.unavailable");
