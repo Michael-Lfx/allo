@@ -7,9 +7,9 @@ use flowy_memory::{
 };
 use gpui::Context;
 
-use super::local_memory_controller::{LocalMemoryController, LocalMemoryEvent};
-use super::local_memory_detail_actions::await_memory_op;
-use super::local_memory_state::{
+use super::controller::{LocalMemoryController, LocalMemoryEvent};
+use super::detail_actions::await_memory_op;
+use super::state::{
     DiscardReturnTarget, MemoryFormError, MemoryLoadState, MemoryPageBanner,
     MemoryPicker, MemorySubjectEditorState, MemoryTab, validate_subject_draft,
 };
@@ -317,7 +317,7 @@ impl LocalMemoryController {
 
     /// Cancels in-flight page background reads and advances read epochs when
     /// navigating away from Memory Management or leaving `Section::More`.
-    pub(super) fn pause_background_reads(
+    pub(in crate::app::personalization) fn pause_background_reads(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
@@ -340,7 +340,10 @@ impl LocalMemoryController {
 
     /// Clears all transient UI/modal/search/draft state and invalidates in-flight queries
     /// on sign-out or service switch while keeping `memory.sqlite` intact on disk.
-    pub(super) fn reset_for_sign_out(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app::personalization) fn reset_for_sign_out(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.sign_out_epoch = self.sign_out_epoch.wrapping_add(1);
         self.query_epoch = self.query_epoch.wrapping_add(1);
         self.subjects_epoch = self.subjects_epoch.wrapping_add(1);

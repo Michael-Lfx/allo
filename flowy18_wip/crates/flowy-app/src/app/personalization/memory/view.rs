@@ -11,12 +11,12 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::local_memory_controller::LocalMemoryController;
-use super::local_memory_state::{
+use super::controller::LocalMemoryController;
+use super::state::{
     MemoryLoadErrorKind, MemoryLoadState, MemoryPageBanner, MemoryTab,
     category_label,
 };
-use super::local_memory_subjects_pane::{
+use super::subjects_pane::{
     render_empty_items_state, render_load_more_button,
     render_subject_split_view,
 };
@@ -25,7 +25,7 @@ use crate::i18n::I18n;
 const CONTENT_MAX_WIDTH: f32 = 980.0;
 
 /// Renders the standalone Memory Management page hosted inside Personalization.
-pub(super) fn render_local_memory_page(
+pub(in crate::app::personalization) fn render_local_memory_page(
     top_bar: AnyElement,
     controller: &Entity<LocalMemoryController>,
     i18n: &I18n,

@@ -17,8 +17,8 @@ use gpui::{
 };
 use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 
-use super::local_memory_detail_actions::await_memory_op;
-use super::local_memory_state::{
+use super::detail_actions::await_memory_op;
+use super::state::{
     DiscardReturnTarget, MemoryDetailState, MemoryEditorState,
     MemoryForgetState, MemoryLoadErrorKind, MemoryLoadState, MemoryPageBanner,
     MemoryPicker, MemorySubjectEditorState, MemoryTab,
@@ -28,7 +28,7 @@ use crate::app::state::{ActiveDialog, PendingInputQueue};
 
 /// Host-level side effects emitted by [`LocalMemoryController`].
 #[derive(Clone, Debug)]
-pub(super) enum LocalMemoryEvent {
+pub(in crate::app::personalization) enum LocalMemoryEvent {
     OpenDialog(ActiveDialog),
     CloseDialog,
     CloseManagementPage,
@@ -111,7 +111,7 @@ impl fmt::Debug for LocalMemoryController {
 impl EventEmitter<LocalMemoryEvent> for LocalMemoryController {}
 
 impl LocalMemoryController {
-    pub(super) fn new(
+    pub(in crate::app::personalization) fn new(
         db_path: PathBuf,
         initial_service: MemoryResult<MemoryService>,
         pending_inputs: PendingInputQueue,
@@ -229,6 +229,23 @@ impl LocalMemoryController {
         }
     }
 
+    /// Returns a cloned service handle and whether opening the database failed.
+    pub(in crate::app::personalization) fn service_and_open_error(
+        &self,
+    ) -> (Option<MemoryService>, bool) {
+        (self.service.clone(), self.open_error.is_some())
+    }
+
+    /// Returns whether the active discard prompt targets the subject editor.
+    pub(in crate::app::personalization) const fn discard_targets_subject(
+        &self,
+    ) -> bool {
+        matches!(
+            self.discard_target,
+            Some(DiscardReturnTarget::SubjectEditor)
+        )
+    }
+
     pub(super) fn toggle_picker(
         &mut self,
         picker: MemoryPicker,
@@ -257,11 +274,15 @@ impl LocalMemoryController {
         }
     }
 
-    pub(super) fn modal_restore_focus(&self) -> Option<FocusHandle> {
+    pub(in crate::app::personalization) fn modal_restore_focus(
+        &self,
+    ) -> Option<FocusHandle> {
         self.pending_restore_focus.clone()
     }
 
-    pub(super) fn clear_pending_restore_focus(&mut self) {
+    pub(in crate::app::personalization) fn clear_pending_restore_focus(
+        &mut self,
+    ) {
         self.pending_restore_focus = None;
     }
 
@@ -276,7 +297,10 @@ impl LocalMemoryController {
     }
 
     /// Called whenever the user opens the Memory Management view.
-    pub(super) fn on_page_opened(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app::personalization) fn on_page_opened(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.page_banner = None;
         self.picker = MemoryPicker::None;
         if self.opening {

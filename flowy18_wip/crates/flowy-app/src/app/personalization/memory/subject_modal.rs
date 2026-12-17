@@ -9,13 +9,13 @@ use flowy_ui::prelude::*;
 use flowy_ui::{ResolvedTheme, UiContext};
 use gpui::{AnyElement, App, Entity, div, prelude::*, px};
 
-use super::local_memory_controller::LocalMemoryController;
-use super::local_memory_detail_modal::{char_count_text, counter_copy};
-use super::profile_view::field_label;
+use super::controller::LocalMemoryController;
+use super::detail_modal::{char_count_text, counter_copy};
+use crate::app::personalization::profile_view::field_label;
 use crate::i18n::I18n;
 
 /// Renders the Create / Rename Matter or Contact modal (`ActiveDialog::MemorySubjectEditor`).
-pub(super) fn render_memory_subject_editor_modal(
+pub(in crate::app::personalization) fn render_memory_subject_editor_modal(
     controller: &Entity<LocalMemoryController>,
     i18n: &I18n,
     theme: ResolvedTheme,

@@ -8,9 +8,9 @@ use flowy_memory::{
 };
 use gpui::Context;
 
-use super::local_memory_controller::{LocalMemoryController, LocalMemoryEvent};
-use super::local_memory_detail_actions::await_memory_op;
-use super::local_memory_state::{
+use super::controller::{LocalMemoryController, LocalMemoryEvent};
+use super::detail_actions::await_memory_op;
+use super::state::{
     ConflictLatestState, ConflictResolutionState, DiscardReturnTarget,
     EditorChatSource, HistoryLoadState, MemoryEditorMode, MemoryEditorState,
     MemoryEditorTargetKind, MemoryFormError, MemoryLoadState, MemoryPicker,
@@ -100,7 +100,7 @@ impl LocalMemoryController {
     /// When `source` is `None` (unverified message, restarted history, Worker, card,
     /// quote/token/attachment, or collapsed whitespace), opens a blank manual form
     /// with no prefilled text or source excerpt toggle.
-    pub(super) fn open_from_chat_message(
+    pub(in crate::app::personalization) fn open_from_chat_message(
         &mut self,
         agent: AgentHandle,
         source: Option<VerifiedDirectUserMessage>,
@@ -1021,7 +1021,7 @@ impl LocalMemoryController {
     /// (`NAV-05`). Leaves in-flight saves, manual editors, and `SubjectEditor`
     /// discard confirmations untouched, and does not queue a redundant
     /// `CloseDialog` event because the caller clears `active_dialog` directly.
-    pub(super) fn dismiss_idle_chat_source_editor(
+    pub(in crate::app::personalization) fn dismiss_idle_chat_source_editor(
         &mut self,
         for_discard_confirm: bool,
         cx: &mut Context<'_, Self>,

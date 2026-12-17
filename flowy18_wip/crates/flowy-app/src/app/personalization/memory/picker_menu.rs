@@ -9,8 +9,8 @@ use gpui::{
     AnyElement, App, Entity, FontWeight, SharedString, div, prelude::*, px,
 };
 
-use super::local_memory_controller::LocalMemoryController;
-use super::local_memory_state::{
+use super::controller::LocalMemoryController;
+use super::state::{
     MemoryEditorTargetKind, MemoryPicker, subject_disambiguation_suffix,
 };
 use crate::i18n::I18n;

@@ -10,20 +10,20 @@ use flowy_ui::prelude::*;
 use flowy_ui::{ResolvedTheme, UiContext};
 use gpui::{AnyElement, App, Div, Entity, FontWeight, div, prelude::*, px};
 
-use super::controller::insert_line_break;
-use super::local_memory_controller::LocalMemoryController;
-use super::local_memory_detail_modal::{char_count_text, counter_copy};
-use super::local_memory_picker_menu::format_subject_option_label;
-use super::local_memory_state::{
+use super::controller::LocalMemoryController;
+use super::detail_modal::{char_count_text, counter_copy};
+use super::picker_menu::format_subject_option_label;
+use super::state::{
     ConflictLatestState, ConflictResolutionState, MemoryEditorMode,
     MemoryEditorState, MemoryEditorTargetKind, MemoryFormError, MemoryPicker,
     category_label, disambiguated_matter_name_by_id, scope_label_for_item,
 };
-use super::profile_view::field_label;
+use crate::app::personalization::controller::insert_line_break;
+use crate::app::personalization::profile_view::field_label;
 use crate::i18n::I18n;
 
 /// Renders the Add / Edit Memory Item modal (`ActiveDialog::MemoryEditor`).
-pub(super) fn render_memory_editor_modal(
+pub(in crate::app::personalization) fn render_memory_editor_modal(
     controller: &Entity<LocalMemoryController>,
     i18n: &I18n,
     theme: ResolvedTheme,

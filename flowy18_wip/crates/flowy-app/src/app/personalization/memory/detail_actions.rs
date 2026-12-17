@@ -10,8 +10,8 @@ use flowy_memory::{
 use flowy_memory::{MemoryHistoryEntry, MemoryItem};
 use gpui::{AsyncApp, Context};
 
-use super::local_memory_controller::{LocalMemoryController, LocalMemoryEvent};
-use super::local_memory_state::{
+use super::controller::{LocalMemoryController, LocalMemoryEvent};
+use super::state::{
     HistoryLoadState, MemoryDetailState, MemoryForgetState, MemoryPageBanner,
     MemoryPicker, UsageLoadState,
 };
@@ -658,7 +658,7 @@ impl LocalMemoryController {
     }
 
     /// Handles host-forwarded Escape / outside-click close requests for memory modals.
-    pub(super) fn handle_dialog_close_request(
+    pub(in crate::app::personalization) fn handle_dialog_close_request(
         &mut self,
         scope: &str,
         cx: &mut Context<'_, Self>,

@@ -14,16 +14,16 @@ use gpui::{
     div, prelude::*, px,
 };
 
-use super::local_memory_controller::LocalMemoryController;
-use super::local_memory_state::{
+use super::controller::LocalMemoryController;
+use super::state::{
     HistoryLoadState, UsageLoadState, category_label, format_timestamp_ms,
     scope_label_for_item, usage_outcome_label,
 };
-use super::profile_view::field_label;
+use crate::app::personalization::profile_view::field_label;
 use crate::i18n::I18n;
 
 /// Renders the Memory Detail modal (`ActiveDialog::MemoryDetail`).
-pub(super) fn render_memory_detail_modal(
+pub(in crate::app::personalization) fn render_memory_detail_modal(
     controller: &Entity<LocalMemoryController>,
     i18n: &I18n,
     theme: ResolvedTheme,
@@ -617,7 +617,7 @@ fn render_usage_section(
 }
 
 /// Renders the stacked Forget Confirmation modal with default focus on Cancel.
-pub(super) fn render_memory_forget_confirm_modal(
+pub(in crate::app::personalization) fn render_memory_forget_confirm_modal(
     controller: &Entity<LocalMemoryController>,
     i18n: &I18n,
     theme: ResolvedTheme,
@@ -718,7 +718,7 @@ pub(super) fn render_memory_forget_confirm_modal(
 }
 
 /// Renders the stacked Unsaved-Changes Discard confirmation modal.
-pub(super) fn render_memory_discard_confirm_modal(
+pub(in crate::app::personalization) fn render_memory_discard_confirm_modal(
     controller: &Entity<LocalMemoryController>,
     i18n: &I18n,
     theme: ResolvedTheme,

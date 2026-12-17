@@ -8,13 +8,11 @@ use gpui::{AnyElement, App, Entity, FontWeight, div, prelude::*, px};
 use super::controller::{
     ImportLabels, PersonalizationController, insert_line_break,
 };
-use super::local_memory_detail_modal::{
+use super::memory::{
     render_memory_detail_modal, render_memory_discard_confirm_modal,
-    render_memory_forget_confirm_modal,
+    render_memory_editor_modal, render_memory_forget_confirm_modal,
+    render_memory_subject_editor_modal,
 };
-use super::local_memory_editor_modal::render_memory_editor_modal;
-use super::local_memory_state::DiscardReturnTarget;
-use super::local_memory_subject_modal::render_memory_subject_editor_modal;
 use super::profile_view::field_label;
 use crate::app::state::ActiveDialog;
 use crate::i18n::I18n;
@@ -75,23 +73,16 @@ pub(in crate::app) fn render_modal_layers(
             )]
         }
         ActiveDialog::MemoryDiscardConfirm => {
-            let under = match local_memory.read(cx).discard_target {
-                Some(DiscardReturnTarget::SubjectEditor) => {
-                    render_memory_subject_editor_modal(
-                        &local_memory,
-                        i18n,
-                        theme,
-                        ui,
-                        cx,
-                    )
-                }
-                _ => render_memory_editor_modal(
+            let under = if local_memory.read(cx).discard_targets_subject() {
+                render_memory_subject_editor_modal(
                     &local_memory,
                     i18n,
                     theme,
                     ui,
                     cx,
-                ),
+                )
+            } else {
+                render_memory_editor_modal(&local_memory, i18n, theme, ui, cx)
             };
             vec![
                 under,
