@@ -12,6 +12,49 @@ use crate::drawer::{
 use crate::panel::StudioSurface;
 
 impl WorkbenchDrawer {
+    /// Resolves source-work provenance for a local workspace file strictly by
+    /// canonical full path inside the active Work scope or by an explicit
+    /// `task_id == work_id` match (never by basename/filename).
+    #[must_use]
+    pub fn resolve_workspace_file_source(
+        &self,
+        path: &str,
+        undo_task_id: Option<&str>,
+    ) -> PreviewSourceMeta {
+        let target_key = crate::ports::canonical_path_key(path);
+        let active_session = self.cached_active_session_id();
+        if !target_key.is_empty()
+            && let Some(work) = self.active_scope.as_work()
+            && self
+                .active_scope
+                .matches_active_session(active_session.as_deref())
+            && work.workspace_files.iter().any(|item| {
+                crate::ports::canonical_path_key(&item.entry.path) == target_key
+            })
+        {
+            return PreviewSourceMeta {
+                artifact_id: None,
+                source_root_session_id: Some(work.root_session_id.clone()),
+                source_work_id: Some(work.work_id.clone()),
+                source_work_title: Some(work.title.clone()),
+            };
+        }
+        if let Some(task_id) = undo_task_id.filter(|id| !id.trim().is_empty()) {
+            let child_works = self.active_session_child_works_shared();
+            if let Some(work) = child_works.iter().find(|work| {
+                work.work_id == task_id && work.work_id != work.root_session_id
+            }) {
+                return PreviewSourceMeta {
+                    artifact_id: None,
+                    source_root_session_id: Some(work.root_session_id.clone()),
+                    source_work_id: Some(work.work_id.clone()),
+                    source_work_title: Some(work.title.clone()),
+                };
+            }
+        }
+        PreviewSourceMeta::default()
+    }
+
     pub fn open_drawer_file_preview(
         &mut self,
         path: String,
@@ -20,8 +63,8 @@ impl WorkbenchDrawer {
         if path.trim().is_empty() {
             return;
         }
-        self.drawer_open = true;
-        self.set_preview_file(Some(path), cx);
+        let source = self.resolve_workspace_file_source(&path, None);
+        self.open_drawer_file_preview_with_source(path, source, cx);
     }
 
     /// Opens a read-only inline file preview annotated with optional source
@@ -65,11 +108,7 @@ impl WorkbenchDrawer {
         {
             return false;
         }
-        let current_work_id = self.active_scope.work_id();
-        current_work_id == expected_work_id
-            || (self.preview_state.source_work_id.is_some()
-                && current_work_id
-                    == self.preview_state.source_work_id.as_deref())
+        self.active_scope.work_id() == expected_work_id
     }
 
     pub fn pick_drawer_workspace_file(&self, cx: &Context<'_, Self>) {
@@ -124,7 +163,7 @@ impl WorkbenchDrawer {
         );
     }
 
-    fn start_preview_load_with_source(
+    pub(super) fn start_preview_load_with_source(
         &mut self,
         target: String,
         source: PreviewSourceMeta,
@@ -799,24 +838,55 @@ mod tests {
             );
 
             panel.return_to_router_stage(cx);
-            panel.open_drawer_work_file_preview(
-                file_a_str.clone(),
-                Some("art-a".into()),
-                Some("r-main".into()),
-                Some("w-a".into()),
-                Some("Work A".into()),
-                cx,
-            );
-            panel.drawer.update(cx, |drawer, _| {
-                drawer.arm_keep_preview_for_revision(
-                    crate::drawer::PreviewKeepTarget {
-                        root_session_id: "r-main".into(),
-                        work_id: "w-a".into(),
-                        artifact_id: Some("art-a".into()),
-                        path: Some(file_a_str.clone()),
-                    },
-                );
-            });
+            let other_file = dir_a.join("sibling.md");
+            std::fs::write(&other_file, "# Sibling")
+                .expect("write sibling fixture");
+            let other_str = other_file.to_string_lossy().into_owned();
+            let (gen_before_keep, pgen_before_keep) =
+                panel.drawer.update(cx, |drawer, cx| {
+                    drawer.open_drawer_file_preview(other_str.clone(), cx);
+                    drawer.open_work_inspector_local(
+                        crate::drawer::InspectedWork::Session {
+                            id: "w-b".into(),
+                            title: "Work B".into(),
+                        },
+                        cx,
+                    );
+                    drawer.open_drawer_file_preview_with_source(
+                        file_a_str.clone(),
+                        crate::drawer::PreviewSourceMeta {
+                            artifact_id: Some("art-a".into()),
+                            source_root_session_id: Some("r-main".into()),
+                            source_work_id: Some("w-a".into()),
+                            source_work_title: Some("Work A".into()),
+                        },
+                        cx,
+                    );
+                    drawer.deliverables =
+                        Some(crate::drawer::DeliverablesSource::Latest(vec![
+                            flowy_agent::FileEntry {
+                                path: other_str.clone(),
+                                change: flowy_agent::FileChangeKind::Add,
+                                added: 1,
+                                removed: 0,
+                                binary: false,
+                            },
+                        ]));
+                    drawer.deliverable_statuses.insert(
+                        crate::ports::canonical_path_key(&other_str),
+                        crate::drawer::FileIndexStatus::MissingOrMoved,
+                    );
+                    drawer.stale_verify_artifact_path = Some(other_str.clone());
+                    drawer.arm_keep_preview_for_revision(
+                        crate::drawer::PreviewKeepTarget {
+                            root_session_id: "r-main".into(),
+                            work_id: "w-a".into(),
+                            artifact_id: Some("art-a".into()),
+                            path: Some(file_a_str.clone()),
+                        },
+                    );
+                    (drawer.generation, drawer.preview_state.generation)
+                });
             assert!(panel.open_work_in_main_stage(
                 "r-main",
                 "w-a",
@@ -825,6 +895,42 @@ mod tests {
             ));
             let drawer = panel.drawer.read(cx);
             assert!(drawer.is_open());
+            assert_ne!(
+                drawer.generation, gen_before_keep,
+                "R-6: keep_preview must still bump generation to fence old work tasks"
+            );
+            assert!(!drawer.is_preview_callback_current(
+                gen_before_keep,
+                pgen_before_keep,
+                &file_a_str,
+                Some("art-a"),
+                None,
+            ));
+            assert!(drawer.inspected_work.is_none());
+            assert!(drawer.inspected_work_cache.is_empty());
+            assert!(drawer.deliverables.is_none());
+            assert!(drawer.deliverable_statuses.is_empty());
+            assert!(drawer.stale_verify_artifact_path.is_none());
+            assert!(
+                !drawer.drawer_deck.contains(
+                    &crate::drawer::DrawerTabId::FilePreview(
+                        std::path::PathBuf::from(&other_str),
+                    )
+                ),
+                "R-6: sibling FilePreview tab must close when keeping matched preview"
+            );
+            assert!(
+                !drawer.drawer_deck.contains(
+                    &crate::drawer::DrawerTabId::WorkInspector("w-b".into())
+                ),
+                "R-6: sibling WorkInspector tab must close when keeping matched preview"
+            );
+            assert_eq!(
+                drawer.drawer_deck.active(),
+                &crate::drawer::DrawerTabId::FilePreview(
+                    std::path::PathBuf::from(&file_a_str),
+                )
+            );
             assert_eq!(
                 drawer.preview_state.file.as_deref(),
                 Some(file_a_str.as_str())
@@ -838,6 +944,13 @@ mod tests {
                 drawer.preview_state.generation,
                 &file_a_str,
                 Some("art-a"),
+                Some("w-a"),
+            ));
+            assert!(!drawer.is_preview_callback_current(
+                drawer.generation,
+                drawer.preview_state.generation,
+                &file_a_str,
+                Some("art-a"),
                 None,
             ));
             assert!(!drawer.is_preview_callback_current(
@@ -845,7 +958,7 @@ mod tests {
                 drawer.preview_state.generation,
                 &file_a_str,
                 Some("art-b"),
-                None,
+                Some("w-a"),
             ));
         });
         vcx.run_until_parked();
@@ -876,6 +989,85 @@ mod tests {
                 "D06: switching work in narrow/overlay mode must close drawer"
             );
             assert_eq!(drawer.active_scope.work_id(), Some("w-b"));
+        });
+
+        // 5. R-5 deliverable_count cache hits under unchanged scope/feed and
+        //    invalidates on scope/session change; R-6 reset_local restores Router
+        //    and resolve_workspace_file_source matches only by full path / task_id.
+        panel.update(vcx, |panel, cx| {
+            let shared_works: std::sync::Arc<[flowy_agent::ChildWorkSummary]> =
+                std::sync::Arc::from(panel.agent.child_works("r-main"));
+            panel.drawer.update(cx, |drawer, cx| {
+                drawer.sync_read_context_quiet(
+                    Some("r-main".into()),
+                    None,
+                    std::sync::Arc::clone(&shared_works),
+                );
+                let got_shared = drawer.active_session_child_works_shared();
+                assert!(std::sync::Arc::ptr_eq(&shared_works, &got_shared));
+
+                let mut delivered = std::collections::HashSet::new();
+                delivered.insert("art-a".to_owned());
+                drawer.active_scope = crate::drawer::DrawerScope::Work(
+                    Box::new(crate::drawer::WorkDrawerScope {
+                        root_session_id: "r-main".into(),
+                        work_id: "w-a".into(),
+                        title: "Work A".into(),
+                        delivered_artifact_ids: delivered,
+                        authorized_artifact_ids:
+                            std::collections::HashSet::new(),
+                        workspace_files: vec![crate::feed::DeliverableItem {
+                            entry: flowy_agent::FileEntry {
+                                path: file_a_str.clone(),
+                                change: flowy_agent::FileChangeKind::Add,
+                                added: 1,
+                                removed: 0,
+                                binary: false,
+                            },
+                            badge: None,
+                        }],
+                    }),
+                );
+                drawer.bump_scope_rev();
+                drawer.deliverable_count_recomputes.set(0);
+
+                assert_eq!(drawer.deliverable_count(cx), 1);
+                assert_eq!(drawer.deliverable_count(cx), 1);
+                assert_eq!(
+                    drawer.deliverable_count_recomputes.get(),
+                    1,
+                    "R-5: repeated deliverable_count calls must hit cache"
+                );
+
+                let resolved =
+                    drawer.resolve_workspace_file_source(&file_a_str, None);
+                assert_eq!(resolved.source_work_id.as_deref(), Some("w-a"));
+                let wrong_dir = root.join("other").join("quote.md");
+                let wrong_resolved = drawer.resolve_workspace_file_source(
+                    &wrong_dir.to_string_lossy(),
+                    None,
+                );
+                assert!(
+                    wrong_resolved.source_work_id.is_none(),
+                    "same filename in a different directory must never match"
+                );
+                let by_task_id = drawer.resolve_workspace_file_source(
+                    &wrong_dir.to_string_lossy(),
+                    Some("w-b"),
+                );
+                assert_eq!(by_task_id.source_work_id.as_deref(), Some("w-b"));
+
+                drawer.bump_scope_rev();
+                assert_eq!(drawer.deliverable_count(cx), 1);
+                assert_eq!(drawer.deliverable_count_recomputes.get(), 2);
+
+                let _ = drawer.reset_local();
+                assert_eq!(
+                    drawer.active_scope,
+                    crate::drawer::DrawerScope::Router,
+                    "R-6: reset_local must explicitly reset active_scope to Router"
+                );
+            });
         });
 
         drop(panel);

@@ -3,6 +3,7 @@
 //! shared drawer motion/icon helpers.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use flowy_agent::FileEntry;
 use flowy_ui as theme;
@@ -207,21 +208,31 @@ impl WorkbenchDrawer {
             .map(|p| crate::ports::display_path_str(&p.to_string_lossy()))
     }
 
+    /// Shared snapshot-backed child works for the active Router conversation
+    /// (`O(1)` `Arc::clone` when synced, avoiding 10k-entry `Vec` copies on
+    /// render frames).
+    #[must_use]
+    pub fn active_session_child_works_shared(
+        &self,
+    ) -> Arc<[flowy_agent::ChildWorkSummary]> {
+        if let Some(cached) = &self.synced_child_works {
+            return Arc::clone(cached);
+        }
+        let Some(sid) = self.agent.active_session_id() else {
+            return Arc::from([]);
+        };
+        if self.agent.session_role(&sid) == flowy_agent::SessionRole::Router {
+            Arc::from(self.agent.child_works(&sid))
+        } else {
+            Arc::from([])
+        }
+    }
+
     /// Delegated child works belonging to the active Router conversation, if any.
     pub fn active_session_child_works(
         &self,
     ) -> Vec<flowy_agent::ChildWorkSummary> {
-        if let Some(cached) = &self.synced_child_works {
-            return cached.clone();
-        }
-        let Some(sid) = self.agent.active_session_id() else {
-            return Vec::new();
-        };
-        if self.agent.session_role(&sid) == flowy_agent::SessionRole::Router {
-            self.agent.child_works(&sid)
-        } else {
-            Vec::new()
-        }
+        self.active_session_child_works_shared().to_vec()
     }
 
     pub fn active_drawer_width(&self) -> f32 {

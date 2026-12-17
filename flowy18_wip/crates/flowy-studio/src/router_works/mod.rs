@@ -20,7 +20,8 @@ pub use snapshot::{
 };
 pub use task_drawer::{
     TASK_DRAWER_DEFAULT_PAGE_SIZE, TaskDrawerAction, TaskDrawerActionHandler,
-    TaskDrawerLabels, project_task_drawer_counts_from_read_snapshot,
+    TaskDrawerCache, TaskDrawerHeightTier, TaskDrawerLabels,
+    project_task_drawer_counts_from_read_snapshot,
     project_task_drawer_from_read_snapshot,
 };
 pub use task_drawer_view::TaskDrawerView;

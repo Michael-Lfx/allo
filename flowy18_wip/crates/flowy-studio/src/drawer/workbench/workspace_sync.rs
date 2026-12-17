@@ -202,7 +202,20 @@ impl WorkbenchDrawer {
             && self.feed.read(cx).failed_verifications().is_empty()
             && self.feed.read(cx).session_artifacts().is_empty())
         .then(|| filtered[0].path.clone());
+        let active_session = self.cached_active_session_id();
+        let preserved_scope = self
+            .active_scope
+            .as_work()
+            .filter(|_| {
+                self.active_scope
+                    .matches_active_session(active_session.as_deref())
+            })
+            .map(|_| self.active_scope.clone());
         let _ = self.reset_local();
+        if let Some(scope) = preserved_scope {
+            self.active_scope = scope;
+            self.bump_scope_rev();
+        }
         self.drawer_open = true;
         self.deliverables = Some(DeliverablesSource::TurnSnapshot(filtered));
         self.deliverables_view_scope = DeliverablesFilterMode::Latest;
@@ -238,7 +251,20 @@ impl WorkbenchDrawer {
                 feed.all_deliverable_items().is_some_and(|v| !v.is_empty()),
             )
         };
+        let active_session = self.cached_active_session_id();
+        let preserved_scope = self
+            .active_scope
+            .as_work()
+            .filter(|_| {
+                self.active_scope
+                    .matches_active_session(active_session.as_deref())
+            })
+            .map(|_| self.active_scope.clone());
         let _ = self.reset_local();
+        if let Some(scope) = preserved_scope {
+            self.active_scope = scope;
+            self.bump_scope_rev();
+        }
         self.drawer_open = true;
         if let Some(files) = latest_files {
             self.deliverables = Some(DeliverablesSource::Latest(files));
@@ -312,7 +338,8 @@ impl WorkbenchDrawer {
             self.deliverables_view_scope = DeliverablesFilterMode::All;
         }
         self.refresh_drawer_metadata(cx);
-        self.set_preview_file(Some(path.to_owned()), cx);
+        let source = self.resolve_workspace_file_source(path, None);
+        self.open_drawer_file_preview_with_source(path.to_owned(), source, cx);
     }
 
     pub fn visible_workspace_deliverables(
@@ -347,6 +374,7 @@ impl WorkbenchDrawer {
     /// Probes safe local file status (`Available { len, modified }` or
     /// `MissingOrMoved`) in one single `symlink_metadata` pass per path.
     pub fn refresh_drawer_metadata(&mut self, cx: &Context<'_, Self>) {
+        self.invalidate_deliverable_count_cache();
         self.drawer_meta_generation =
             self.drawer_meta_generation.wrapping_add(1);
         let meta_gen = self.drawer_meta_generation;

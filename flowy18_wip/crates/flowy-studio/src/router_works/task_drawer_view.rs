@@ -327,6 +327,19 @@ fn render_list_body(
     col.into_any_element()
 }
 
+fn disambiguated_row_title(
+    title: &str,
+    work_id: &str,
+    duplicate_title: bool,
+) -> String {
+    if duplicate_title {
+        let short_id = flowy_studio_ports::short_id(work_id);
+        format!("{title} ({short_id})")
+    } else {
+        title.to_owned()
+    }
+}
+
 fn render_row(
     row: &TaskDrawerRow,
     duplicate_title: bool,
@@ -345,12 +358,8 @@ fn render_row(
     } else {
         i18n.t(row.badge_key)
     };
-    let disambiguated_title = if duplicate_title {
-        let short_id: String = row.work_id.chars().take(6).collect();
-        format!("{} ({short_id})", row.title)
-    } else {
-        row.title.clone()
-    };
+    let disambiguated_title =
+        disambiguated_row_title(&row.title, &row.work_id, duplicate_title);
     let a11y_label = format!("{disambiguated_title} · {state_text}");
     let trailing = render_row_trailing(row.state, state_text, labels, theme);
     let selected = row.is_selected;
@@ -402,7 +411,7 @@ fn render_row(
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .child(row.title.clone()),
+                        .child(disambiguated_title),
                 )
                 .when_some(row.subtitle.clone(), |text_col, sub| {
                     text_col.child(
@@ -635,4 +644,41 @@ fn render_footer(
                 }),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::disambiguated_row_title;
+
+    #[test]
+    fn r9_duplicate_titles_use_suffix_short_id_avoiding_prefix_collision() {
+        let first = disambiguated_row_title(
+            "Quarterly Report",
+            "w-1760000000123000001",
+            true,
+        );
+        let second = disambiguated_row_title(
+            "Quarterly Report",
+            "w-1760000000123000002",
+            true,
+        );
+        assert_ne!(
+            first, second,
+            "same-prefix timestamp work_ids must remain distinct"
+        );
+        assert_eq!(first, "Quarterly Report (23000001)");
+        assert_eq!(second, "Quarterly Report (23000002)");
+        assert_eq!(
+            disambiguated_row_title(
+                "Quarterly Report",
+                "w-1760000000123000001",
+                false
+            ),
+            "Quarterly Report"
+        );
+        assert_eq!(
+            disambiguated_row_title("报表", "任务-甲乙", true),
+            "报表 (任务-甲乙)"
+        );
+    }
 }

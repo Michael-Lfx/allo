@@ -435,6 +435,8 @@ impl WorkbenchDrawer {
         };
 
         let path_preview = file.path.clone();
+        let undo_task_id_preview =
+            undo_target.map(|target| target.task_id.clone());
         let path_reveal = file.path.clone();
         let path_ext = file.path.clone();
         let path_quote = file.path.clone();
@@ -575,7 +577,15 @@ impl WorkbenchDrawer {
         )
         .child(hover_actions)
         .on_click(cx.listener(move |drawer, _, _, cx| {
-            drawer.set_preview_file(Some(path_preview.clone()), cx);
+            let source = drawer.resolve_workspace_file_source(
+                &path_preview,
+                undo_task_id_preview.as_deref(),
+            );
+            drawer.open_drawer_file_preview_with_source(
+                path_preview.clone(),
+                source,
+                cx,
+            );
         }));
 
         if let Some(target) = undo_target {

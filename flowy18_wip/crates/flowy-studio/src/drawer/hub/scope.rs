@@ -61,14 +61,15 @@ impl DrawerScope {
         }
     }
 
-    /// Guards against stale Work scope after an external Router session switch
-    /// that did not pass through `StudioPanel::open_work_in_main_stage`.
+    /// Guards against stale Work scope after sign-out, `clear_active`, or an
+    /// external Router session switch that did not pass through
+    /// `StudioPanel::open_work_in_main_stage`.
     #[must_use]
     pub fn matches_active_session(&self, active_session: Option<&str>) -> bool {
         match self {
             Self::Router => true,
             Self::Work(work) => {
-                active_session.is_none_or(|sid| sid == work.root_session_id)
+                active_session.is_some_and(|sid| sid == work.root_session_id)
             }
         }
     }
@@ -129,6 +130,45 @@ pub fn matches_preview_for_keep(
     }
 }
 
+fn is_work_owned_deliverable(
+    item: &LibraryItem,
+    root_session_id: &str,
+    work_id: &str,
+    delivered_artifact_ids: &HashSet<String>,
+) -> bool {
+    delivered_artifact_ids.contains(&item.id)
+        || (!work_id.is_empty()
+            && work_id != root_session_id
+            && item.source_session_id == work_id)
+}
+
+/// Counts distinct delivered artifacts belonging to a single Work without
+/// cloning [`LibraryItem`] payloads.
+#[must_use]
+pub fn count_work_delivered_artifacts(
+    all_artifacts: &[LibraryItem],
+    root_session_id: &str,
+    work_id: &str,
+    delivered_artifact_ids: &HashSet<String>,
+) -> usize {
+    let mut seen_ids: HashSet<&str> = HashSet::new();
+    let mut count = 0_usize;
+    for item in all_artifacts {
+        if item.id.trim().is_empty() || !seen_ids.insert(item.id.as_str()) {
+            continue;
+        }
+        if is_work_owned_deliverable(
+            item,
+            root_session_id,
+            work_id,
+            delivered_artifact_ids,
+        ) {
+            count += 1;
+        }
+    }
+    count
+}
+
 /// Splits `all_artifacts` into `(deliverables, related_materials)` for a single
 /// Work, matching strictly by `artifact_id` or `source_session_id == work_id`.
 ///
@@ -150,11 +190,12 @@ pub fn filter_work_artifacts(
         if item.id.trim().is_empty() || !seen_ids.insert(item.id.as_str()) {
             continue;
         }
-        let is_owned_deliverable = delivered_artifact_ids.contains(&item.id)
-            || (!work_id.is_empty()
-                && work_id != root_session_id
-                && item.source_session_id == work_id);
-        if is_owned_deliverable {
+        if is_work_owned_deliverable(
+            item,
+            root_session_id,
+            work_id,
+            delivered_artifact_ids,
+        ) {
             deliverables.push(item.clone());
         } else if authorized_artifact_ids.contains(&item.id) {
             related.push(item.clone());
@@ -255,6 +296,10 @@ mod tests {
             related.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(deliv_ids, vec!["art-a", "art-owned"]);
         assert_eq!(related_ids, vec!["art-ref"]);
+        assert_eq!(
+            count_work_delivered_artifacts(&all, "r-main", "w-a", &delivered),
+            2
+        );
 
         let (empty_deliv, empty_related) = filter_work_artifacts(
             &all,
@@ -325,5 +370,22 @@ mod tests {
             None,
             Some("C:/ws/b/quote.xlsx"),
         ));
+    }
+
+    #[test]
+    fn r6_work_scope_rejects_none_and_foreign_active_sessions() {
+        let work_scope = DrawerScope::Work(Box::new(WorkDrawerScope {
+            root_session_id: "r-main".to_owned(),
+            work_id: "w-a".to_owned(),
+            title: "Work A".to_owned(),
+            delivered_artifact_ids: HashSet::new(),
+            authorized_artifact_ids: HashSet::new(),
+            workspace_files: Vec::new(),
+        }));
+        assert!(!work_scope.matches_active_session(None));
+        assert!(!work_scope.matches_active_session(Some("r-other")));
+        assert!(work_scope.matches_active_session(Some("r-main")));
+        assert!(DrawerScope::Router.matches_active_session(None));
+        assert!(DrawerScope::Router.matches_active_session(Some("r-main")));
     }
 }

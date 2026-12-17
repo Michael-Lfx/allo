@@ -5,12 +5,13 @@
 //! caller-supplied [`ChildWorkSummary`] iterator with zero `AgentHandle` lock
 //! scans.
 
+use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use flowy_agent::{ChildWorkState, ChildWorkSummary, SessionRole};
-use flowy_i18n::I18n;
+use flowy_i18n::{I18n, Locale};
 use gpui::{App, Window};
 
 use super::snapshot::clean_public_task_title;
@@ -29,6 +30,48 @@ pub const TASK_DRAWER_VIEWPORT_MARGIN_PX: f32 = 32.0;
 /// workspaces never mount 10k GPUI elements simultaneously.
 pub const TASK_DRAWER_DEFAULT_PAGE_SIZE: usize = 50;
 
+/// Discrete collapsed-height tier for the floating task drawer, decoupled from
+/// the legacy `720` / `860` drawer height thresholds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TaskDrawerHeightTier {
+    /// `H < 740` (or non-finite / unmeasured): `4` rows.
+    Compact,
+    /// `740 <= H < 880`: `5` rows.
+    Medium,
+    /// `H >= 880`: `6` rows.
+    Tall,
+}
+
+impl TaskDrawerHeightTier {
+    #[must_use]
+    pub const fn from_viewport_height(viewport_height_px: f32) -> Self {
+        if !viewport_height_px.is_finite() || viewport_height_px < 740.0 {
+            Self::Compact
+        } else if viewport_height_px < 880.0 {
+            Self::Medium
+        } else {
+            Self::Tall
+        }
+    }
+
+    #[must_use]
+    pub const fn visible_limit(self) -> usize {
+        match self {
+            Self::Compact => 4,
+            Self::Medium => 5,
+            Self::Tall => 6,
+        }
+    }
+
+    const fn representative_height_px(self) -> f32 {
+        match self {
+            Self::Compact => 700.0,
+            Self::Medium => 800.0,
+            Self::Tall => 900.0,
+        }
+    }
+}
+
 /// Returns the collapsed row cap `k` for the floating task drawer.
 ///
 /// Decoupled from the legacy 720/860 drawer height thresholds:
@@ -37,13 +80,8 @@ pub const TASK_DRAWER_DEFAULT_PAGE_SIZE: usize = 50;
 /// - `H >= 880`: `6`
 #[must_use]
 pub const fn task_drawer_visible_limit(viewport_height_px: f32) -> usize {
-    if !viewport_height_px.is_finite() || viewport_height_px < 740.0 {
-        4
-    } else if viewport_height_px < 880.0 {
-        5
-    } else {
-        6
-    }
+    TaskDrawerHeightTier::from_viewport_height(viewport_height_px)
+        .visible_limit()
 }
 
 /// Clamps the floating task drawer width (`304px` preferred) to fit inside the
@@ -120,12 +158,13 @@ pub struct TaskDrawerCounts {
     pub overflow_active: usize,
 }
 
-/// Complete sorted projection for the floating task drawer.
+/// Complete sorted projection for the floating task drawer (`Arc`-backed so
+/// cache hits return in `O(1)` without cloning 10k rows per frame).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TaskDrawerProjection {
     pub visible_limit: usize,
     pub counts: TaskDrawerCounts,
-    pub rows: Vec<TaskDrawerRow>,
+    pub rows: Arc<[TaskDrawerRow]>,
 }
 
 /// Bounded viewport slice returned by [`TaskDrawerProjection::window`].
@@ -356,15 +395,17 @@ struct MergedWork<'a> {
     updated_at: u64,
 }
 
-fn dedup_works<'a>(
+fn dedup_works_with_capacity<'a>(
     works: impl IntoIterator<Item = &'a ChildWorkSummary>,
+    capacity_hint: usize,
     is_visible: impl Fn(&ChildWorkSummary) -> bool,
 ) -> Vec<MergedWork<'a>> {
     let iter = works.into_iter();
     let (lower, _) = iter.size_hint();
+    let initial_cap = capacity_hint.max(lower);
     let mut index_by_id: HashMap<&'a str, usize> =
-        HashMap::with_capacity(lower);
-    let mut merged: Vec<MergedWork<'a>> = Vec::with_capacity(lower);
+        HashMap::with_capacity(initial_cap);
+    let mut merged: Vec<MergedWork<'a>> = Vec::with_capacity(initial_cap);
 
     for work in iter {
         if work.work_id.trim().is_empty()
@@ -468,6 +509,17 @@ fn visible_snapshot_works(
         })
 }
 
+fn snapshot_works_capacity_hint(snapshot: &StudioReadSnapshot) -> usize {
+    snapshot
+        .sessions
+        .iter()
+        .filter(|session| {
+            !session.summary.archived && session.role == SessionRole::Router
+        })
+        .map(|session| session.child_works.len())
+        .sum()
+}
+
 /// Projects any [`ChildWorkSummary`] iterator into a deduplicated, sorted
 /// [`TaskDrawerProjection`], applying `is_visible` to hide internal sub-steps,
 /// deleted rows, or unauthorized works.
@@ -479,8 +531,26 @@ pub fn project_task_drawer_filtered<'a>(
     i18n: &I18n,
     is_visible: impl Fn(&ChildWorkSummary) -> bool,
 ) -> TaskDrawerProjection {
+    project_task_drawer_filtered_with_capacity(
+        works,
+        0,
+        active_work_id,
+        viewport_height_px,
+        i18n,
+        is_visible,
+    )
+}
+
+fn project_task_drawer_filtered_with_capacity<'a>(
+    works: impl IntoIterator<Item = &'a ChildWorkSummary>,
+    capacity_hint: usize,
+    active_work_id: Option<&str>,
+    viewport_height_px: f32,
+    i18n: &I18n,
+    is_visible: impl Fn(&ChildWorkSummary) -> bool,
+) -> TaskDrawerProjection {
     let visible_limit = task_drawer_visible_limit(viewport_height_px);
-    let merged = dedup_works(works, is_visible);
+    let merged = dedup_works_with_capacity(works, capacity_hint, is_visible);
     let counts = summarize_counts(&merged, visible_limit);
 
     let mut rows: Vec<TaskDrawerRow> = merged
@@ -529,7 +599,7 @@ pub fn project_task_drawer_filtered<'a>(
     TaskDrawerProjection {
         visible_limit,
         counts,
-        rows,
+        rows: Arc::from(rows),
     }
 }
 
@@ -542,8 +612,9 @@ pub fn project_task_drawer_from_read_snapshot(
     viewport_height_px: f32,
     i18n: &I18n,
 ) -> TaskDrawerProjection {
-    project_task_drawer_filtered(
+    project_task_drawer_filtered_with_capacity(
         visible_snapshot_works(snapshot),
+        snapshot_works_capacity_hint(snapshot),
         active_work_id,
         viewport_height_px,
         i18n,
@@ -559,8 +630,131 @@ pub fn project_task_drawer_counts_from_read_snapshot(
     viewport_height_px: f32,
 ) -> TaskDrawerCounts {
     let visible_limit = task_drawer_visible_limit(viewport_height_px);
-    let merged = dedup_works(visible_snapshot_works(snapshot), |_| true);
+    let merged = dedup_works_with_capacity(
+        visible_snapshot_works(snapshot),
+        snapshot_works_capacity_hint(snapshot),
+        |_| true,
+    );
     summarize_counts(&merged, visible_limit)
+}
+
+#[derive(Debug)]
+struct CachedBadgeCounts {
+    snapshot_rev: u64,
+    counts: (usize, usize, usize),
+}
+
+#[derive(Debug)]
+struct CachedProjection {
+    snapshot_rev: u64,
+    active_work_id: Option<String>,
+    height_tier: TaskDrawerHeightTier,
+    locale: Locale,
+    projection: TaskDrawerProjection,
+}
+
+#[derive(Debug, Default)]
+struct TaskDrawerCacheInner {
+    badge: Option<CachedBadgeCounts>,
+    projection: Option<CachedProjection>,
+    #[cfg(test)]
+    badge_recomputes: usize,
+    #[cfg(test)]
+    projection_recomputes: usize,
+}
+
+/// Snapshot-revision-keyed cache preventing repeated 10k-row `HashMap`/`Vec`
+/// scans on idle top-bar badge reads (`A2-N2`) and repeated title cleaning /
+/// sorting while the floating task drawer is open (`A2-N3`).
+///
+/// Backed by [`RefCell`] so `&self` host render callers stay `O(1)` without
+/// altering single-threaded GPUI view signatures; no callback is ever invoked
+/// while a borrow is active.
+#[derive(Debug, Default)]
+pub struct TaskDrawerCache {
+    inner: RefCell<TaskDrawerCacheInner>,
+}
+
+impl TaskDrawerCache {
+    /// Returns cached `(running_count, waiting_count, active_total)` for
+    /// `snapshot_rev`, recomputing only when `snapshot_rev` changes.
+    #[must_use]
+    pub fn badge_counts(
+        &self,
+        snapshot_rev: u64,
+        snapshot: &StudioReadSnapshot,
+    ) -> (usize, usize, usize) {
+        if let Some(cached) = self.inner.borrow().badge.as_ref()
+            && cached.snapshot_rev == snapshot_rev
+        {
+            return cached.counts;
+        }
+        let counts =
+            project_task_drawer_counts_from_read_snapshot(snapshot, 0.0);
+        let tuple = (
+            counts.running_count,
+            counts.waiting_count,
+            counts.active_total,
+        );
+        let mut inner = self.inner.borrow_mut();
+        #[cfg(test)]
+        {
+            inner.badge_recomputes += 1;
+        }
+        inner.badge = Some(CachedBadgeCounts {
+            snapshot_rev,
+            counts: tuple,
+        });
+        tuple
+    }
+
+    /// Returns a cached [`TaskDrawerProjection`] (`O(1)` [`Arc`]-backed clone)
+    /// keyed by `(snapshot_rev, active_work_id, height_tier, locale)`.
+    #[must_use]
+    pub fn projection(
+        &self,
+        snapshot_rev: u64,
+        snapshot: &StudioReadSnapshot,
+        active_work_id: Option<&str>,
+        height_tier: TaskDrawerHeightTier,
+        i18n: &I18n,
+    ) -> TaskDrawerProjection {
+        let locale = i18n.locale();
+        if let Some(cached) = self.inner.borrow().projection.as_ref()
+            && cached.snapshot_rev == snapshot_rev
+            && cached.active_work_id.as_deref() == active_work_id
+            && cached.height_tier == height_tier
+            && cached.locale == locale
+        {
+            return cached.projection.clone();
+        }
+        let projection = project_task_drawer_from_read_snapshot(
+            snapshot,
+            active_work_id,
+            height_tier.representative_height_px(),
+            i18n,
+        );
+        let mut inner = self.inner.borrow_mut();
+        #[cfg(test)]
+        {
+            inner.projection_recomputes += 1;
+        }
+        inner.projection = Some(CachedProjection {
+            snapshot_rev,
+            active_work_id: active_work_id.map(str::to_owned),
+            height_tier,
+            locale,
+            projection: projection.clone(),
+        });
+        projection
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn recompute_counts(&self) -> (usize, usize) {
+        let inner = self.inner.borrow();
+        (inner.badge_recomputes, inner.projection_recomputes)
+    }
 }
 
 #[cfg(test)]
@@ -955,5 +1149,128 @@ mod tests {
         let page2 = proj.window(true, 100);
         assert_eq!(page2.rows.len(), 100);
         assert_eq!(page2.remaining, 9_900);
+    }
+
+    #[test]
+    fn task_drawer_cache_hits_same_rev_and_invalidates_on_key_changes() {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(Locale::ZhCn);
+        let cache = TaskDrawerCache::default();
+        let make_snapshot = |works: Vec<ChildWorkSummary>| StudioReadSnapshot {
+            active_session_id: Some("r-main".to_owned()),
+            sessions: vec![StudioSessionSnapshot {
+                summary: SessionSummary {
+                    id: "r-main".to_owned(),
+                    title: "Main".to_owned(),
+                    updated_at: 100,
+                    project_id: None,
+                    workspace_root: None,
+                    pinned: false,
+                    archived: false,
+                },
+                role: SessionRole::Router,
+                status: TurnStatus::Idle,
+                heartbeat: None,
+                preview: None,
+                child_works: works,
+                own_pending_cards: Vec::new(),
+            }],
+            ..StudioReadSnapshot::default()
+        };
+
+        let snap1 = make_snapshot(vec![
+            make_work("w-1", ChildWorkState::Running, 200),
+            make_work("w-2", ChildWorkState::AwaitingApproval, 150),
+        ]);
+        let snap2 = make_snapshot(vec![
+            make_work("w-1", ChildWorkState::Completed, 300),
+            make_work("w-2", ChildWorkState::Running, 250),
+            make_work("w-3", ChildWorkState::Running, 260),
+        ]);
+
+        assert_eq!(snapshot_works_capacity_hint(&snap1), 2);
+        assert_eq!(cache.badge_counts(1, &snap1), (1, 1, 2));
+        // Same snapshot_rev hits cache without recomputing even if a different
+        // snapshot reference is supplied.
+        assert_eq!(cache.badge_counts(1, &snap2), (1, 1, 2));
+        assert_eq!(cache.recompute_counts(), (1, 0));
+
+        assert_eq!(cache.badge_counts(2, &snap2), (2, 0, 2));
+        assert_eq!(cache.recompute_counts(), (2, 0));
+
+        assert_eq!(
+            TaskDrawerHeightTier::from_viewport_height(739.0),
+            TaskDrawerHeightTier::Compact
+        );
+        assert_eq!(
+            TaskDrawerHeightTier::from_viewport_height(740.0),
+            TaskDrawerHeightTier::Medium
+        );
+        assert_eq!(
+            TaskDrawerHeightTier::from_viewport_height(880.0),
+            TaskDrawerHeightTier::Tall
+        );
+
+        let p1 = cache.projection(
+            1,
+            &snap1,
+            None,
+            TaskDrawerHeightTier::Compact,
+            &i18n,
+        );
+        let p2 = cache.projection(
+            1,
+            &snap1,
+            None,
+            TaskDrawerHeightTier::Compact,
+            &i18n,
+        );
+        assert!(Arc::ptr_eq(&p1.rows, &p2.rows));
+        assert_eq!(cache.recompute_counts(), (2, 1));
+
+        let p_selected = cache.projection(
+            1,
+            &snap1,
+            Some("w-1"),
+            TaskDrawerHeightTier::Compact,
+            &i18n,
+        );
+        assert_eq!(cache.recompute_counts(), (2, 2));
+        assert!(
+            p_selected
+                .rows
+                .iter()
+                .any(|r| r.work_id == "w-1" && r.is_selected)
+        );
+
+        let p_tall = cache.projection(
+            1,
+            &snap1,
+            Some("w-1"),
+            TaskDrawerHeightTier::Tall,
+            &i18n,
+        );
+        assert_eq!(p_tall.visible_limit, 6);
+        assert_eq!(cache.recompute_counts(), (2, 3));
+
+        let p_rev2 = cache.projection(
+            2,
+            &snap2,
+            Some("w-1"),
+            TaskDrawerHeightTier::Tall,
+            &i18n,
+        );
+        assert_eq!(p_rev2.counts.total_count, 3);
+        assert_eq!(cache.recompute_counts(), (2, 4));
+
+        i18n.set_locale(Locale::En);
+        let _ = cache.projection(
+            2,
+            &snap2,
+            Some("w-1"),
+            TaskDrawerHeightTier::Tall,
+            &i18n,
+        );
+        assert_eq!(cache.recompute_counts(), (2, 5));
     }
 }
