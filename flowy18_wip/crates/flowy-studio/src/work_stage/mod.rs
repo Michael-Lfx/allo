@@ -331,6 +331,20 @@ pub fn build_member_bar_element(
     i18n: &flowy_i18n::I18n,
     on_action: WorkStageActionHandler,
 ) -> Option<AnyElement> {
+    build_member_bar_element_with_siblings(agent, state, true, i18n, on_action)
+}
+
+/// Builds the main-stage Work header, skipping the `agent.child_works` scan and
+/// sibling pills when `include_siblings` is false (A2 `host_owns_shell_top_bar`
+/// keeps a single floating work entry and stays `O(1)` at 10k works).
+#[must_use]
+pub fn build_member_bar_element_with_siblings(
+    agent: &AgentHandle,
+    state: &WorkStageState,
+    include_siblings: bool,
+    i18n: &flowy_i18n::I18n,
+    on_action: WorkStageActionHandler,
+) -> Option<AnyElement> {
     if state.active_view.is_router() {
         return None;
     }
@@ -340,7 +354,7 @@ pub fn build_member_bar_element(
         .map(str::to_owned)
         .or_else(|| agent.active_session_id())
         .unwrap_or_default();
-    let sibling_works = if root_session_id.is_empty() {
+    let sibling_works = if !include_siblings || root_session_id.is_empty() {
         Vec::new()
     } else {
         agent.child_works(&root_session_id)
@@ -350,6 +364,7 @@ pub fn build_member_bar_element(
             active_view: state.active_view.clone(),
             root_session_id,
             sibling_works,
+            include_siblings,
             i18n: i18n.clone(),
             on_action,
         }

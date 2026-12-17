@@ -19,6 +19,7 @@ use super::controller::{
     Page, Picker, PrefToggle, SettingsController, SettingsEvent,
 };
 use super::local_engine_view::{LocalEngineFields, render_local_engine_body};
+use crate::app::Section;
 use crate::app::runtime::local_engine::dev_surface_enabled;
 use crate::i18n::{I18n, Locale};
 use crate::prefs::{Plan, Preferences};
@@ -256,6 +257,23 @@ fn settings_links(
         column = column
             .child(group_label(props.theme, props.i18n.t(title)))
             .child(link_list(props, pages, active_page, query));
+    }
+    let section_shortcuts = visible_section_shortcuts(props, query);
+    if !section_shortcuts.is_empty() {
+        any_visible = true;
+        let mut list = v_flex().w_full().gap(px(2.));
+        for (id, label, section) in section_shortcuts {
+            list = list.child(section_shortcut_link(
+                props.settings,
+                id,
+                label,
+                section,
+                props.theme,
+            ));
+        }
+        column = column
+            .child(group_label(props.theme, props.i18n.t("dock.more")))
+            .child(list);
     }
     if group_visible(props.i18n, BOTTOM, query) {
         any_visible = true;
@@ -514,6 +532,73 @@ fn toggle_row(
             });
         });
     theme::SettingRow::new(i18n.t(key), switch)
+}
+
+fn visible_section_shortcuts(
+    props: &SettingsLayerProps<'_>,
+    query: &str,
+) -> Vec<(&'static str, String, Section)> {
+    let mut entries = vec![
+        ("automation", "dock.automation", Section::Automation),
+        ("skills", "more.skills", Section::Skills),
+    ];
+    if props.prefs.creation_enabled {
+        entries.push(("creation", "dock.creation", Section::Creation));
+    }
+    entries
+        .into_iter()
+        .filter_map(|(id, key, section)| {
+            let label = props.i18n.t(key);
+            matches_query(&label, query).then_some((id, label, section))
+        })
+        .collect()
+}
+
+fn section_shortcut_link(
+    settings: &Entity<SettingsController>,
+    id: &'static str,
+    label: String,
+    section: Section,
+    theme: ResolvedTheme,
+) -> impl IntoElement {
+    let elem_id = SharedString::from(format!("settings-open-{id}"));
+    let (hover_bg, hover_ink) = (theme.dock_hover(), theme.ink());
+    let target = settings.clone();
+    theme::interactive(elem_id, label.clone(), &theme)
+        .w_full()
+        .h_flex()
+        .h(theme.control_height(theme::ControlSize::Medium))
+        .px(px(10.))
+        .gap(px(6.))
+        .rounded(theme.radius_control())
+        .font(theme::ui_font())
+        .text_size(theme.body_size())
+        .line_height(theme.control_line_height())
+        .text_color(theme.muted())
+        .bg(theme.dock())
+        .hover(move |row| row.bg(hover_bg).text_color(hover_ink))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .whitespace_nowrap()
+                .truncate()
+                .child(label),
+        )
+        .child(
+            theme::icons::arrow_up_right()
+                .size(px(12.))
+                .flex_none()
+                .text_color(theme.muted()),
+        )
+        .on_click(move |_e, _w, cx| {
+            target.update(cx, |_, cx| {
+                SettingsController::emit_event(
+                    SettingsEvent::OpenSection(section),
+                    cx,
+                );
+            });
+        })
 }
 
 fn group_visible(i18n: &I18n, pages: &[Page], query: &str) -> bool {

@@ -123,7 +123,7 @@ impl FlowyApp {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let is_login = self.screen == Screen::Login;
-        let bar = theme::WindowCaptionBar::new(
+        theme::WindowCaptionBar::new(
             "window-caption-bar",
             theme::WindowCaptionLabels {
                 minimize: self.t("titlebar.minimize").into(),
@@ -135,12 +135,7 @@ impl FlowyApp {
         .on_close(move |window, cx| {
             bootstrap::handle_main_window_close(is_login, window, cx);
         })
-        .debug_selector("window-caption-bar");
-        if self.screen == Screen::Main {
-            bar.leading(self.render_caption_shell_nav(cx))
-        } else {
-            bar
-        }
+        .debug_selector("window-caption-bar")
     }
 
     pub(in crate::app) fn dock_top_bar(
@@ -171,12 +166,9 @@ impl FlowyApp {
         id: &'static str,
         title: impl Into<SharedString>,
         center_trailing: Option<AnyElement>,
-        cx: &mut Context<'_, Self>,
+        _cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let title = title.into();
-        let triggers = self
-            .studio
-            .update(cx, |panel, cx| panel.render_global_status_triggers(cx));
         let center = div()
             .flex_1()
             .min_w_0()
@@ -195,39 +187,43 @@ impl FlowyApp {
                 )
             });
 
-        let mut bar = theme::TopBar::new(id)
+        theme::TopBar::new(id)
             .surface(theme::TopBarSurface::Canvas)
             .center(center)
-            .trailing(triggers)
-            .debug_selector(id);
-        if !self.dock_visible && !self.custom_caption_bar {
-            bar = bar.leading(self.render_shell_nav(cx));
-        }
-        #[cfg(target_os = "macos")]
-        {
-            bar = bar
-                .leading_inset(if self.dock_visible {
-                    gpui::px(0.)
-                } else {
-                    gpui::px(theme::MACOS_TRAFFIC_LIGHT_INSET)
-                })
-                .draggable(true);
-        }
-        bar
+            .debug_selector(id)
     }
 
-    pub(in crate::app) fn toggle_dock(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn toggle_tasks_drawer(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.screen != Screen::Main {
             return;
         }
-        self.close_dock_popovers();
-        self.dock_visible = !self.dock_visible;
-        let nav = self.shell_nav_state(cx);
-        self.studio.update(cx, |panel, cx| {
-            panel.close_all_popovers();
-            panel.sync_shell_nav(nav, cx);
-        });
+        let opening = !self.tasks_drawer_open;
+        self.prepare_dock_popover_toggle(cx);
+        self.user_menu = false;
+        self.notifications.set_popover_open(false);
+        self.tasks_drawer_open = opening;
+        if opening && self.shell_width_px > 0.0 && self.shell_width_px < 960.0 {
+            self.studio.update(cx, StudioPanel::close_drawer_from_host);
+        }
         cx.notify();
+    }
+
+    pub(in crate::app) fn close_tasks_drawer(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.tasks_drawer_open {
+            return;
+        }
+        self.tasks_drawer_open = false;
+        cx.notify();
+    }
+
+    pub(in crate::app) fn toggle_dock(&mut self, cx: &mut Context<'_, Self>) {
+        self.toggle_tasks_drawer(cx);
     }
 
     pub(in crate::app) fn open_search(&mut self, cx: &mut Context<'_, Self>) {
@@ -677,8 +673,13 @@ impl FlowyApp {
         cx: &mut Context<'_, Self>,
     ) {
         self.prepare_dock_popover_toggle(cx);
+        self.tasks_drawer_open = false;
         self.notifications.set_popover_open(false);
-        self.user_menu = !self.user_menu;
+        let opening = !self.user_menu;
+        self.user_menu = opening;
+        if opening && self.shell_width_px > 0.0 && self.shell_width_px < 960.0 {
+            self.studio.update(cx, StudioPanel::close_drawer_from_host);
+        }
         cx.notify();
     }
 
@@ -829,10 +830,15 @@ impl FlowyApp {
         cx: &Context<'_, Self>,
     ) -> shell::account_menu_view::AccountMenuPopover {
         let session = self.auth.read(cx).session();
-        let (plan_label_key, credits) = {
+        let (plan_label_key, credits, env_needs_attention) = {
             let studio = self.studio.read(cx);
-            (studio.plan.label_key(), studio.credits_label())
+            (
+                studio.plan.label_key(),
+                studio.credits_label(),
+                studio.host_env_needs_attention(),
+            )
         };
+        let unread_notifications = self.notifications.unread_count();
         let weak = cx.entity().downgrade();
         let on_action: shell::account_menu_view::AccountMenuActionHandler =
             Rc::new(move |action, _window, cx| {
@@ -848,6 +854,7 @@ impl FlowyApp {
             self.ui.clone(),
             on_action,
         )
+        .with_badges(unread_notifications, env_needs_attention)
     }
 
     fn handle_account_menu_action(
@@ -870,6 +877,25 @@ impl FlowyApp {
             }
             A::OpenSettings => {
                 self.open_settings_page(settings::Page::General, cx);
+            }
+            A::OpenPersonalization => {
+                self.select_navigation("personalization", Section::More, cx);
+            }
+            A::OpenNotifications => {
+                self.toggle_notification_popover(cx);
+            }
+            A::OpenUpdates => {
+                self.select_navigation("updates", Section::Updates, cx);
+            }
+            A::OpenBoard => {
+                self.select_navigation("board", Section::Board, cx);
+            }
+            A::OpenEnvStatus => {
+                self.close_dock_popovers();
+                self.prepare_dock_popover_toggle(cx);
+                self.studio
+                    .update(cx, StudioPanel::toggle_env_status_popover);
+                cx.notify();
             }
             A::OpenHome | A::OpenDocs => {
                 self.user_menu = false;

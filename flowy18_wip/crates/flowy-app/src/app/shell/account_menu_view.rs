@@ -17,7 +17,7 @@ use gpui::{
     px,
 };
 
-use super::dock::dock_avatar;
+use super::shell_top_bar::avatar_mark;
 use crate::i18n::I18n;
 use crate::session::Session;
 
@@ -30,6 +30,11 @@ pub(in crate::app) enum AccountMenuAction {
     OpenCredits,
     OpenAccount,
     OpenSettings,
+    OpenPersonalization,
+    OpenNotifications,
+    OpenUpdates,
+    OpenBoard,
+    OpenEnvStatus,
     OpenHome,
     OpenDocs,
     SignOut,
@@ -46,6 +51,8 @@ pub(in crate::app) struct AccountMenuPopover {
     email: Option<String>,
     plan_label_key: &'static str,
     credits: String,
+    unread_notifications: usize,
+    env_needs_attention: bool,
     i18n: I18n,
     ui: UiContext,
     on_action: AccountMenuActionHandler,
@@ -70,10 +77,22 @@ impl AccountMenuPopover {
             email,
             plan_label_key,
             credits,
+            unread_notifications: 0,
+            env_needs_attention: false,
             i18n,
             ui,
             on_action,
         }
+    }
+
+    pub(in crate::app) const fn with_badges(
+        mut self,
+        unread_notifications: usize,
+        env_needs_attention: bool,
+    ) -> Self {
+        self.unread_notifications = unread_notifications;
+        self.env_needs_attention = env_needs_attention;
+        self
     }
 }
 
@@ -131,6 +150,60 @@ impl RenderOnce for AccountMenuPopover {
             self.i18n.t("dock.settings"),
             false,
             AccountMenuAction::OpenSettings,
+            &self.on_action,
+        ))
+        .child(account_menu_row(
+            theme,
+            "user-personalization",
+            theme::icons::book(),
+            self.i18n.t("more.personal"),
+            false,
+            AccountMenuAction::OpenPersonalization,
+            &self.on_action,
+        ))
+        .child(account_menu_divider())
+        .child(account_menu_status_row(
+            theme,
+            "user-notifications",
+            theme::icons::bell(),
+            self.i18n.t("notifications.title"),
+            if self.unread_notifications > 0 {
+                RowStatus::Badge(self.unread_notifications.to_string())
+            } else {
+                RowStatus::None
+            },
+            AccountMenuAction::OpenNotifications,
+            &self.on_action,
+        ))
+        .child(account_menu_row(
+            theme,
+            "user-updates",
+            theme::icons::list(),
+            self.i18n.t("dock.updates"),
+            false,
+            AccountMenuAction::OpenUpdates,
+            &self.on_action,
+        ))
+        .child(account_menu_row(
+            theme,
+            "user-board",
+            theme::icons::layout_grid(),
+            self.i18n.t("dock.board"),
+            false,
+            AccountMenuAction::OpenBoard,
+            &self.on_action,
+        ))
+        .child(account_menu_status_row(
+            theme,
+            "user-env-status",
+            theme::icons::shield_check(),
+            self.i18n.t("env.popover_title"),
+            if self.env_needs_attention {
+                RowStatus::AttentionDot
+            } else {
+                RowStatus::None
+            },
+            AccountMenuAction::OpenEnvStatus,
             &self.on_action,
         ))
         .child(account_menu_divider())
@@ -192,7 +265,7 @@ fn account_menu_header(
         .px(px(8.))
         .py(px(6.))
         .gap(px(10.))
-        .child(dock_avatar(theme, initial))
+        .child(avatar_mark(theme, initial))
         .child(
             v_flex()
                 .flex_fill()
@@ -340,6 +413,56 @@ fn account_menu_row(
                 theme::icons::arrow_up_right()
                     .size(px(13.))
                     .text_color(theme.muted()),
+            )
+        })
+}
+
+enum RowStatus {
+    None,
+    Badge(String),
+    AttentionDot,
+}
+
+fn account_menu_status_row(
+    theme: ResolvedTheme,
+    id: &'static str,
+    icon: theme::icons::Icon,
+    label: String,
+    status: RowStatus,
+    action: AccountMenuAction,
+    on_action: &AccountMenuActionHandler,
+) -> impl IntoElement + use<> {
+    let item_size = menu_item_size(theme);
+    let on_click = Rc::clone(on_action);
+    let (badge, attention_dot) = match status {
+        RowStatus::None => (None, false),
+        RowStatus::Badge(count) => (Some(count), false),
+        RowStatus::AttentionDot => (None, true),
+    };
+    theme::interactive(id, label.clone(), &theme)
+        .w_full()
+        .h(px(34.))
+        .px(px(8.))
+        .rounded(theme.radius_control())
+        .h_flex()
+        .gap(px(10.))
+        .hover(move |row| row.bg(theme.account_menu_hover()))
+        .on_click(move |_event, window, cx| {
+            cx.stop_propagation();
+            on_click(action, window, cx);
+        })
+        .child(icon.size(px(15.)).text_color(theme.muted()))
+        .child(menu_text(item_size, theme.ink()).flex_fill().child(label))
+        .when_some(badge, |row, count| {
+            row.child(theme::top_bar_badge(count, &theme))
+        })
+        .when(attention_dot, |row| {
+            row.child(
+                div()
+                    .size(px(7.))
+                    .flex_none()
+                    .rounded(theme.radius_pill())
+                    .bg(theme.status_attention()),
             )
         })
 }

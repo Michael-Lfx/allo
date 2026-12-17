@@ -97,6 +97,9 @@ pub struct FlowyApp {
     ota: Entity<runtime::ota::OtaController>,
     settings: Entity<settings::SettingsController>,
     pub(crate) tasks_open: bool,
+    pub(in crate::app) tasks_drawer_open: bool,
+    pub(in crate::app) shell_width_px: f32,
+    pub(in crate::app) shell_height_px: f32,
     personalization: Entity<personalization::PersonalizationController>,
     pub user_menu: bool,
     notifications: notifications::NotificationCenter,
@@ -326,6 +329,10 @@ impl FlowyApp {
             settings::SettingsEvent::Notice(key) => self.note(key, cx),
             settings::SettingsEvent::AboutPageOpened => {
                 self.mark_current_ota_notification_read(cx);
+            }
+            settings::SettingsEvent::OpenSection(section) => {
+                self.close_settings(cx);
+                self.push_section(*section, cx);
             }
         }
     }

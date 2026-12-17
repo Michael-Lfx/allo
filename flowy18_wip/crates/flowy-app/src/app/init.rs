@@ -137,6 +137,7 @@ impl FlowyApp {
                     StudioPanel::new_background(config, ui, window, cx)
                 };
                 panel.set_host_owns_global_popovers(true);
+                panel.set_host_owns_shell_top_bar(true, cx);
                 panel.agent.set_creation_enabled(creation_enabled);
                 panel
             })
@@ -500,6 +501,9 @@ impl FlowyApp {
             ota,
             settings: settings_entity,
             tasks_open: true,
+            tasks_drawer_open: false,
+            shell_width_px: 0.0,
+            shell_height_px: 0.0,
             personalization: personalization_entity,
             user_menu: false,
             notifications: notifications::NotificationCenter::default(),

@@ -201,6 +201,10 @@ pub struct StudioPanel {
     /// When true, the outer host renders `Credits` and `EnvStatus` popovers at
     /// the window root instead of inside `StudioPanel::workspace`.
     pub(crate) host_owns_global_popovers: bool,
+    /// When true, the outer host owns the unified A2 top shell bar and floating
+    /// task drawer, so Studio omits duplicate navigation, global status pills,
+    /// deliverables toggle, and chat `bg-tasks-pill` triggers.
+    pub(crate) host_owns_shell_top_bar: bool,
     /// Composer drafts keyed by session, so switching tasks does not leak text.
     drafts: std::collections::HashMap<String, String>,
     /// Single active WeChat-style reply quote shown above the composer.
@@ -259,6 +263,59 @@ impl EventEmitter<StudioEvent> for StudioPanel {}
 impl StudioPanel {
     pub fn credits_label(&self) -> String {
         self.credits.format_label(|key| self.i18n.t(key))
+    }
+
+    pub fn set_host_owns_shell_top_bar(
+        &mut self,
+        owned: bool,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        if self.host_owns_shell_top_bar != owned {
+            self.host_owns_shell_top_bar = owned;
+            cx.notify();
+        }
+    }
+
+    #[must_use]
+    pub const fn host_owns_shell_top_bar(&self) -> bool {
+        self.host_owns_shell_top_bar
+    }
+
+    #[must_use]
+    pub fn is_drawer_open(&self, cx: &gpui::App) -> bool {
+        self.drawer.read(cx).is_open()
+    }
+
+    #[must_use]
+    pub fn host_deliverable_count(&self, cx: &gpui::App) -> usize {
+        self.feed.read(cx).latest_deliverable_count()
+    }
+
+    #[must_use]
+    pub const fn host_env_needs_attention(&self) -> bool {
+        !matches!(self.local_env.overall, crate::ports::EnvSeverity::Ready)
+    }
+
+    pub fn toggle_deliverables_from_host(
+        &mut self,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.toggle_deliverables(cx);
+    }
+
+    pub fn close_drawer_from_host(&mut self, cx: &mut gpui::Context<'_, Self>) {
+        self.reset_drawer(cx);
+        cx.notify();
+    }
+
+    pub fn toggle_env_status_popover(
+        &mut self,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.handle_global_status_action(
+            crate::studio_top_bar::GlobalStatusAction::ToggleEnvStatus,
+            cx,
+        );
     }
 
     /// Label for the selected tier. Model ids stay inside the routing layer;

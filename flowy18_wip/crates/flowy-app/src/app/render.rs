@@ -13,10 +13,6 @@ use super::{
     notifications, personalization, runtime, settings, shell, skills, state,
 };
 
-/// Horizontal offset from the bell trigger's outer edge: clears the 15px dock
-/// footer inset + resize handle + sidebar divider while leaving ~7px breathing room.
-const BELL_POPOVER_GAP: gpui::Pixels = px(22.);
-
 impl FlowyApp {
     fn main_canvas(
         &mut self,
@@ -532,12 +528,48 @@ impl Render for FlowyApp {
             let login_root = login_root.child(self.render_login_view(cx));
             login_root
         } else {
-            div()
+            let weak_app = cx.entity().downgrade();
+            let main_bg = div()
                 .id("main-background")
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .child(self.main_canvas(window, cx))
+                .child(self.main_canvas(window, cx));
+            div()
+                .id("main-background-wrap")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(flowy_ui::PrepaintBounds::new(
+                    main_bg,
+                    move |bounds, cx| {
+                        let next_w = f32::from(bounds.size.width);
+                        let next_h = f32::from(bounds.size.height);
+                        if next_w >= 200.0 || next_h >= 120.0 {
+                            let _ = weak_app.update(cx, |app, cx| {
+                                let w_changed = next_w >= 200.0
+                                && ((app.shell_width_px - next_w).abs() > 2.0
+                                    || shell::shell_top_bar::is_narrow_nav(
+                                        app.shell_width_px,
+                                    ) != shell::shell_top_bar::is_narrow_nav(
+                                        next_w,
+                                    ));
+                                let h_changed = next_h >= 120.0
+                                    && (app.shell_height_px - next_h).abs()
+                                        > 0.5;
+                                if w_changed {
+                                    app.shell_width_px = next_w;
+                                }
+                                if h_changed {
+                                    app.shell_height_px = next_h;
+                                }
+                                if w_changed || h_changed {
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    },
+                ))
         };
         // gpui-pre has no `aria_hidden`; the modal layer still covers the
         // background, it just cannot hide it from the accessibility tree.
@@ -672,13 +704,13 @@ impl Render for FlowyApp {
             } else if self.user_menu {
                 Some((
                     "user-menu",
-                    "dock-user",
+                    shell::shell_top_bar::USER_AVATAR_ANCHOR_ID,
                     self.render_account_menu(cx).into_any_element(),
                 ))
             } else if notification_popover {
                 Some((
                     "notification-popover",
-                    "dock-bell",
+                    shell::shell_top_bar::USER_AVATAR_ANCHOR_ID,
                     self.render_notification_popover(cx).into_any_element(),
                 ))
             } else if skills_create_menu {
@@ -704,24 +736,9 @@ impl Render for FlowyApp {
             menu.is_some() || session_menu.is_some() || library_popup_open;
         let rtl = self.i18n.locale().is_rtl();
         if let Some((id, anchor, content)) = menu {
-            let popover = match id {
-                "user-menu" => flowy_ui::popover_above(
-                    id, anchor, content, &self.ui, window, cx, rtl,
-                ),
-                "notification-popover" => flowy_ui::popover_beside(
-                    id,
-                    anchor,
-                    content,
-                    BELL_POPOVER_GAP,
-                    &self.ui,
-                    window,
-                    cx,
-                    rtl,
-                ),
-                _ => flowy_ui::popover(
-                    id, anchor, content, &self.ui, window, cx, rtl,
-                ),
-            };
+            let popover = flowy_ui::popover(
+                id, anchor, content, &self.ui, window, cx, rtl,
+            );
             root = root.child(popover);
         }
         if let Some(menu) = &session_menu {

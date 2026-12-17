@@ -95,6 +95,7 @@ pub struct StudioTopBarView {
     pub deliverable_count: usize,
     pub drawer_open: bool,
     pub shell_nav: theme::ShellNavState,
+    pub host_owns_shell_top_bar: bool,
     pub env_needs_attention: bool,
     pub credits_label: String,
     pub matter_selector_trigger: Option<AnyElement>,
@@ -265,7 +266,8 @@ impl RenderOnce for StudioTopBarView {
             self.space_breadcrumb(matter_selector_trigger, theme, window, cx)
         });
 
-        let deliverables_trigger = (surface_supports_drawer(self.surface)
+        let deliverables_trigger = (!self.host_owns_shell_top_bar
+            && surface_supports_drawer(self.surface)
             && (in_chat || deliverable_count > 0)
             && !self.drawer_open)
             .then(|| {
@@ -314,13 +316,14 @@ impl RenderOnce for StudioTopBarView {
                 )
             });
 
-        let global_triggers = GlobalStatusTriggersView {
-            env_needs_attention: self.env_needs_attention,
-            credits_label: self.credits_label,
-            ui: self.ui,
-            i18n: self.i18n.clone(),
-            on_action: wrap_global_action(&self.on_action),
-        };
+        let global_triggers =
+            (!self.host_owns_shell_top_bar).then(|| GlobalStatusTriggersView {
+                env_needs_attention: self.env_needs_attention,
+                credits_label: self.credits_label,
+                ui: self.ui,
+                i18n: self.i18n.clone(),
+                on_action: wrap_global_action(&self.on_action),
+            });
 
         let trailing = div()
             .flex()
@@ -328,14 +331,20 @@ impl RenderOnce for StudioTopBarView {
             .items_center()
             .gap(theme.space(8.))
             .occlude()
-            .when(self.can_return_to_chat, |row| {
-                let colors =
-                    theme.control_colors(theme::ControlVariant::Secondary);
-                let caption = theme.text_metrics(theme::TextRole::Caption);
-                let label = self.i18n.t("studio.return_to_chat");
-                let on_return = Arc::clone(&self.on_action);
-                row.child(
-                    theme::interactive("return-to-chat", label.clone(), &theme)
+            .when(
+                !self.host_owns_shell_top_bar && self.can_return_to_chat,
+                |row| {
+                    let colors =
+                        theme.control_colors(theme::ControlVariant::Secondary);
+                    let caption = theme.text_metrics(theme::TextRole::Caption);
+                    let label = self.i18n.t("studio.return_to_chat");
+                    let on_return = Arc::clone(&self.on_action);
+                    row.child(
+                        theme::interactive(
+                            "return-to-chat",
+                            label.clone(),
+                            &theme,
+                        )
                         .h(control_h)
                         .px(theme.control_padding(theme::ControlSize::Small))
                         .rounded(theme.radius_control())
@@ -364,10 +373,11 @@ impl RenderOnce for StudioTopBarView {
                             );
                         })
                         .child(label),
-                )
-            })
+                    )
+                },
+            )
             .when(in_chat, |row| row.children(self.automations_trigger))
-            .child(global_triggers)
+            .children(global_triggers)
             .children(deliverables_trigger);
 
         let mut bar = theme::TopBar::new("studio-top-bar")
@@ -376,12 +386,14 @@ impl RenderOnce for StudioTopBarView {
             .trailing(trailing)
             .debug_selector("studio-top-bar");
 
-        if let Some(nav) = collapsed_shell_nav(
-            self.shell_nav,
-            &self.i18n,
-            theme,
-            wrap_shell_nav_action(self.on_action),
-        ) {
+        if !self.host_owns_shell_top_bar
+            && let Some(nav) = collapsed_shell_nav(
+                self.shell_nav,
+                &self.i18n,
+                theme,
+                wrap_shell_nav_action(self.on_action),
+            )
+        {
             bar = bar.leading(nav);
         }
 
@@ -390,7 +402,7 @@ impl RenderOnce for StudioTopBarView {
         }
 
         #[cfg(target_os = "macos")]
-        {
+        if !self.host_owns_shell_top_bar {
             bar = bar
                 .leading_inset(if self.shell_nav.dock_visible {
                     px(0.)

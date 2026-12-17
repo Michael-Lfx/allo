@@ -65,7 +65,11 @@ impl StudioPanel {
             hero: self.home_hero.clone(),
             composer: self.composer.clone(),
             starter_section: self.starter_section(cx),
-            desk_resume_pill: self.router_bg_pill_summary(),
+            desk_resume_pill: if self.host_owns_shell_top_bar {
+                None
+            } else {
+                self.router_bg_pill_summary()
+            },
             bg_tasks_open: self.popover == ActivePopover::BgTasks,
             ui: self.ui.clone(),
             i18n: self.i18n.clone(),
@@ -93,7 +97,9 @@ impl StudioPanel {
         // Keep the pending-decision capsule uncluttered by omitting the
         // redundant chat `bg-tasks-pill` unless its popover is actively open
         // and needs the `bg-tasks-trigger` anchor.
-        let bg_pill = if pending_cards_slot.is_some() && !bg_tasks_open {
+        let bg_pill = if self.host_owns_shell_top_bar
+            || (pending_cards_slot.is_some() && !bg_tasks_open)
+        {
             None
         } else {
             self.router_bg_pill_summary()
@@ -230,6 +236,7 @@ impl StudioPanel {
             deliverable_count,
             drawer_open: self.drawer.read(cx).is_open(),
             shell_nav: self.shell_nav,
+            host_owns_shell_top_bar: self.host_owns_shell_top_bar,
             env_needs_attention: self.env_needs_attention(),
             credits_label: self.credits_label(),
             matter_selector_trigger,
@@ -414,9 +421,14 @@ impl StudioPanel {
             crate::studio_top_bar::GlobalStatusPopoverKind::from_active_popover(
                 self.popover,
             )?;
+        let anchor_override = self
+            .host_owns_shell_top_bar
+            .then_some("user-avatar-trigger");
         Some(
             crate::studio_top_bar::GlobalStatusPopoverView {
                 kind,
+                env_anchor_override: anchor_override,
+                credits_anchor_override: anchor_override,
                 local_env: self.local_env.clone(),
                 plan: self.plan,
                 credits: self.credits.clone(),
@@ -521,7 +533,9 @@ impl StudioPanel {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        let top_bar = Some(self.studio_top_bar(window, cx).into_any_element());
+        let top_bar = (!(self.host_owns_shell_top_bar
+            && self.surface == StudioSurface::Home))
+            .then(|| self.studio_top_bar(window, cx).into_any_element());
         let notice_banner = self
             .render_notice_banner()
             .map(IntoElement::into_any_element);

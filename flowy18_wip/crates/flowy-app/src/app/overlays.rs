@@ -21,6 +21,7 @@ use crate::notifications::NotificationTab;
 impl FlowyApp {
     pub(super) const fn close_dock_popovers(&mut self) {
         self.user_menu = false;
+        self.tasks_drawer_open = false;
         self.notifications.set_popover_open(false);
     }
 
@@ -120,6 +121,9 @@ impl FlowyApp {
             }
             "user-menu" => {
                 self.close_user_menu(cx);
+            }
+            "a2-tasks-drawer" => {
+                self.close_tasks_drawer(cx);
             }
             "notification-popover" => {
                 self.close_notification_popover(cx);
@@ -238,6 +242,7 @@ impl FlowyApp {
     ) {
         self.prepare_dock_popover_toggle(cx);
         self.user_menu = false;
+        self.tasks_drawer_open = false;
         let _ = self.notifications.toggle_popover();
         cx.notify();
     }

@@ -124,6 +124,8 @@ pub enum StudioEvent {
     },
     /// Requests the host shell to open the shared local Memory Management page.
     OpenMemoryManagement,
+    /// Requests the host shell to navigate to the Artifact Library section.
+    OpenLibrary,
     /// Requests the host shell to open the reused Create Memory modal from a user bubble.
     /// `None` means the message lacks live direct-submission provenance (blank manual form only).
     SaveMessageAsMemory(Option<flowy_agent::VerifiedDirectUserMessage>),
