@@ -371,6 +371,17 @@ impl<T: crate::CatalogTransport + InstallTransport> SkillInstaller<T> {
         previous: Option<&InstallRecord>,
         progress: &mut dyn FnMut(InstallProgress),
     ) -> Result<InstallOutcome, InstallError> {
+        if previous.is_some_and(|r| r.origin == InstallOrigin::Official)
+            || Store::open(&self.db_path())?.installed()?.iter().any(|r| {
+                r.origin == InstallOrigin::Official
+                    && r.id.owner_handle == requested.owner_handle
+                    && r.id.slug == requested.slug
+            })
+        {
+            return Err(InstallError::Rejected(
+                "Built-in skills are updated only with Flowy".into(),
+            ));
+        }
         progress(InstallProgress::Downloading);
         let id = if requested.version == UNVERSIONED {
             self.fetch_latest_id(requested)?
@@ -455,6 +466,11 @@ impl<T: crate::CatalogTransport + InstallTransport> SkillInstaller<T> {
         &self,
         record: &InstallRecord,
     ) -> Result<UpdateCheck, InstallError> {
+        if record.origin != InstallOrigin::Community {
+            return Err(InstallError::Rejected(
+                "Only community skills support online updates".into(),
+            ));
+        }
         let latest = self.fetch_latest_id(&record.id)?;
         Ok(UpdateCheck {
             current: record.id.clone(),

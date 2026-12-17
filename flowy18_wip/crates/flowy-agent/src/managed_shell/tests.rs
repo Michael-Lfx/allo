@@ -230,6 +230,65 @@ await ppt.writeFile({fileName:'演示.pptx'})
 }
 
 #[tokio::test]
+#[ignore = "requires FLOWY_TEST_RUNTIME pointing at unpacked Windows x64 runtime"]
+async fn real_bundled_preview_without_office() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("中文 preview");
+    fs::create_dir(&dir).unwrap();
+    flowy_skills::seed_official(temp.path()).unwrap();
+    let skills = flowy_skills::load_installed(temp.path()).unwrap().skills;
+    let skill = skills.iter().find(|s| s.id.slug == "pdf").unwrap();
+    let script = fs::canonicalize(skill.root.join("scripts/pages.py")).unwrap();
+    let fixture = skills
+        .iter()
+        .find(|s| s.id.slug == "theme-factory")
+        .unwrap();
+    fs::copy(
+        fixture.root.join("theme-showcase.pdf"),
+        dir.join("样例.pdf"),
+    )
+    .unwrap();
+    let programs = programs(&PathBuf::from(
+        std::env::var_os("FLOWY_TEST_RUNTIME").unwrap(),
+    ));
+    assert!(programs.soffice.is_none());
+    let ctx = context();
+    let call = Call {
+        cwd: &dir,
+        root: temp.path(),
+        programs: &programs,
+        ctx: &ctx,
+        timeout: 60.,
+    };
+    let command = crate::skill_tools::build_command(
+        &script,
+        &[
+            "样例.pdf",
+            "fresh",
+            "--mode",
+            "all",
+            "--first",
+            "1",
+            "--last",
+            "1",
+        ]
+        .map(String::from),
+    );
+    let result = call.run(&command, None).await.unwrap();
+    assert!(!result.is_error(), "{result:?}");
+    let image = flowy_agent_core::prepare_image_content(
+        &dir.join("fresh/page-000001.png"),
+        "image/png",
+    )
+    .unwrap();
+    let row: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.join("fresh/pages.jsonl")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(row["preview_sha256"], image.sha256);
+}
+
+#[tokio::test]
 #[ignore = "requires FLOWY_TEST_RUNTIME and its sibling stage/1 kit"]
 async fn offline_package_activation() {
     let temp = tempfile::tempdir().unwrap();

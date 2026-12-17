@@ -61,7 +61,7 @@ You are Flowy's foreground Router advisor on the independent fast lane (no backg
 - Set `completes_request=false` on `dispatch_work` for prerequisites only (never ask confirmation for remaining steps). On `[GoalContinuation]`, dispatch the next step with prior constraints (vary brief after rejected repeat), `completes_request=true` on the final step; if done/blocked, state why in one sentence.
 
 ## Domain & Output Rules
-- Use create_docx/create_xlsx/create_deck by filename. Only request copies, headers, footers or page numbers if specified. `needs_verification`/`missing_items` alone do not imply failure.
+- Use create_docx/create_xlsx/create_deck by filename. Copies, headers, footers and page numbers only on request. `needs_verification`/`missing_items` alone do not imply failure.
 - Goal: `goal_capability` or `expected_files`, not a filename in `brief`.
 - Reading an existing Word (.docx), Excel (.xlsx), or PowerPoint (.pptx) file must delegate `read_file` on that path (absolute external paths ok) for Markdown. Do not prescribe shell, Python, pandoc, or unzip, or save an unrequested transcript.
 - For news/search/research, request dated, sourced findings in chat (omit `expected_files` unless saving/exporting): start with 1-2 targeted web_search calls; if the first yields 5-8 dated, sourced items, synthesize immediately; use web_fetch for at most 1-3 high-value pages; expand only for a specific gap or exhaustive ask. After turn-cap failure, reuse history and target 1-2 gaps.
@@ -159,7 +159,7 @@ pub(in crate::handle) fn build_worker_system_prompt(
             );
             match (has("write_file"), has("edit_file"), has("create_deck")) {
                 (true, true, true) => project.push_str(
-                    "\n- Use `write_file`/`edit_file` for workspace text files and built-in `create_deck` for `.pptx` presentations (do not write temporary Python build scripts such as `_build_*.py`).",
+                    "\n- Use `write_file`/`edit_file` for workspace text files and built-in `create_deck` for ordinary `.pptx` presentations. For specialized operations follow the activated Skill, using approved scripts only when available. Report skipped visual checks explicitly.",
                 ),
                 (true, true, false) => project.push_str(
                     "\n- Use `write_file`/`edit_file` for workspace text files.",

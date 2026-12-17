@@ -1,5 +1,7 @@
 //! Executable Skill capability provider.
 
+mod previews;
+pub use previews::guard_vision;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -55,6 +57,10 @@ struct RunScriptArgs {
     arguments: Vec<String>,
     #[serde(default)]
     requires_office: bool,
+    #[serde(default)]
+    share_previews: bool,
+    #[serde(default)]
+    source_sha256: String,
 }
 
 impl ToolProvider for SkillToolProvider {
@@ -63,7 +69,7 @@ impl ToolProvider for SkillToolProvider {
     }
 
     fn version(&self) -> Option<&str> {
-        Some("skill-run-script-v1")
+        Some("skill-run-script-v2")
     }
 
     fn register_tools(
@@ -71,6 +77,9 @@ impl ToolProvider for SkillToolProvider {
         ctx: &ToolProviderContext<'_>,
         registry: &ToolRegistry,
     ) {
+        if ctx.access_mode != flowy_agent_core::WorkAccessMode::ReadWrite {
+            return;
+        }
         let active_skills: Vec<InstalledSkill> = {
             let catalog = lock_catalog(&self.catalog);
             catalog
@@ -101,12 +110,15 @@ impl ToolProvider for SkillToolProvider {
                     "properties": {
                         "skill_id": {
                             "type": "string",
+                            "enum":active_skills.iter().map(|s|skill_id_key(&s.id)).collect::<Vec<_>>(),
                             "description": "Exact owner/slug@version Skill identifier."
                         },
                         "script": {
                             "type": "string",
                             "description": "Script filename or path under the Skill scripts/ directory."
                         },
+                        "share_previews":{"type":"boolean","description":"Request approval to send up to four built-in pages.py previews to the vision model."},
+                        "source_sha256":{"type":"string","description":"PDF SHA-256 required for share_previews."},
                         "requires_office": {"type":"boolean","description":"Wait for LibreOffice before executing this script."},
                         "arguments": {
                             "type": "array",
@@ -173,6 +185,33 @@ impl ToolProvider for SkillToolProvider {
         if let Err(error) = resolve_script(&skill, script) {
             return Some(deny(error));
         }
+        if args["share_previews"] == true {
+            if self.managed.as_ref().and_then(|s| s.get()).is_none() {
+                return Some(deny("Managed runtime unavailable"));
+            }
+            let request = serde_json::from_value(args.clone())
+                .map_err(|e| e.to_string())
+                .and_then(|parsed| {
+                    previews::Batch::check(&skill, &parsed, ctx.cwd)
+                });
+            let batch = match request {
+                Ok(batch) => batch,
+                Err(e) => return Some(deny(e)),
+            };
+            return Some(PreToolDecision::Ask {
+                target_summary: batch.warning(),
+                risk_reason: format!(
+                    "{}. {}",
+                    batch.warning(),
+                    script_risk_reason(&detect_sandbox_availability())
+                ),
+                args_hash: String::new(),
+                command_preview: format!(
+                    "{skill_id}/{script} {}",
+                    args["arguments"]
+                ),
+            });
+        }
         Some(PreToolDecision::Ask {
             target_summary: format!("{skill_id}/{script}"),
             args_hash: String::new(),
@@ -184,7 +223,7 @@ impl ToolProvider for SkillToolProvider {
     }
 
     fn router_capability_hint(&self) -> Option<String> {
-        Some("ReadWrite Workers can run scripts from activated Skills after approval.".into())
+        Some("ReadWrite: activated Skill scripts and page sharing require approval.".into())
     }
 
     fn worker_prompt_hint(
@@ -240,6 +279,30 @@ async fn execute_script(
         .cwd
         .as_deref()
         .map_or_else(|| skill.root.clone(), PathBuf::from);
+    let batch = if parsed.share_previews {
+        if managed.is_none() || run_ctx.cwd.is_none() {
+            return ToolExecutionResult::error(
+                "PREVIEW_DENIED",
+                "Managed workspace required",
+            );
+        }
+        match previews::Batch::check(skill, &parsed, &cwd) {
+            Ok(batch) => Some(batch),
+            Err(e) => return ToolExecutionResult::error("PREVIEW_DENIED", e),
+        }
+    } else {
+        None
+    };
+    let office = previews::bundled(skill)
+        && matches!(
+            script.file_name().and_then(|s| s.to_str()),
+            Some(
+                "convert.py"
+                    | "accept_changes.py"
+                    | "thumbnail.py"
+                    | "recalc.py"
+            )
+        );
     let command = build_command(&script, &parsed.arguments);
     #[cfg(all(windows, target_arch = "x86_64"))]
     let shell = managed.map_or_else(
@@ -260,10 +323,25 @@ async fn execute_script(
             "description": format!("Run {} Skill script", skill.name)
         }),
     };
-    if managed.is_some() && parsed.requires_office {
+    if managed.is_some() && (parsed.requires_office || office) {
+        shell_args.arguments["timeout"] = json!(480);
         shell_args.arguments["requires_office"] = json!(true);
     }
-    (shell.execute)(shell_args, run_ctx).await
+    let mut result = (shell.execute)(shell_args, run_ctx).await;
+    if let (Some(batch), ToolExecutionResult::Success { meta, .. }) =
+        (batch, &mut result)
+    {
+        match batch.images() {
+            Ok(images) => {
+                meta.get_or_insert_with(|| json!({}))["approved_pages"] =
+                    images;
+            }
+            Err(e) => {
+                return ToolExecutionResult::error("PREVIEW_INCOMPLETE", e);
+            }
+        }
+    }
+    result
 }
 
 fn resolve_script(
@@ -297,7 +375,7 @@ fn resolve_script(
     Ok(resolved)
 }
 
-fn build_command(script: &Path, arguments: &[String]) -> String {
+pub fn build_command(script: &Path, arguments: &[String]) -> String {
     let quoted_script = shell_quote(script.to_string_lossy().as_ref());
     let interpreter = match script.extension().and_then(|ext| ext.to_str()) {
         Some(ext) if ext.eq_ignore_ascii_case("py") => {
@@ -401,6 +479,35 @@ mod tests {
             origin: InstallOrigin::Official,
             latest_version: Some("1.0.0".into()),
         }
+    }
+
+    #[test]
+    fn preview_batch_checks_origin_freshness_and_source() {
+        let root = std::env::temp_dir()
+            .join(format!("flowy-preview-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("test.pdf");
+        fs::write(&source, b"abc").unwrap();
+        let mut pdf = skill(&root, true);
+        pdf.id = parse_skill_id("flowy", "pdf", "2.0.0").unwrap();
+        let hash =
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let args:RunScriptArgs=serde_json::from_value(json!({
+            "skill_id":"flowy/pdf@2.0.0","script":"pages.py","share_previews":true,"source_sha256":hash,
+            "arguments":["test.pdf","fresh","--mode","mixed","--first","1","--last","1"]
+        })).unwrap();
+        pdf.origin = InstallOrigin::Community;
+        assert!(previews::Batch::check(&pdf, &args, &root).is_err());
+        pdf.origin = InstallOrigin::Official;
+        let batch = previews::Batch::check(&pdf, &args, &root).unwrap();
+        fs::create_dir(root.join("fresh")).unwrap();
+        assert!(previews::Batch::check(&pdf, &args, &root).is_err());
+        let row = json!({"page":1,"source_sha256":hash,"has_text":true});
+        fs::write(root.join("fresh/pages.jsonl"), row.to_string()).unwrap();
+        assert_eq!(batch.images().unwrap(), json!([]));
+        fs::write(source, b"changed").unwrap();
+        assert!(batch.images().is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

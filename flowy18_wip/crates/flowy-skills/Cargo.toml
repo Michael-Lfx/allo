@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+rust-embed.workspace = true
 flate2 = { workspace = true }
 flowy-core = { workspace = true }
 flowy-net = { workspace = true }

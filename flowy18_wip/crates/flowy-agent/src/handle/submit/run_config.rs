@@ -635,8 +635,9 @@ impl AgentRuntime {
                         })
                 })
                 .or(core_session.active_task_version);
-            run_config.pre_tool_hook =
-                Some(build_pre_tool_hook(PreToolHookSpec {
+            run_config.pre_tool_hook = Some(crate::skill_tools::guard_vision(
+                config.effective_supports_vision(),
+                build_pre_tool_hook(PreToolHookSpec {
                     session_id: id,
                     submission_id: submission
                         .map(|s| format!("submission-{s:032x}")),
@@ -661,7 +662,8 @@ impl AgentRuntime {
                         workspace_lock_scope.target_files().cloned()
                     },
                     has_scoped_target_lock: scoped_target_lock.is_some(),
-                }));
+                }),
+            ));
         }
         if core_session.role == SessionRole::Worker
             && let Some(dep_ctx) = effective_dep_ctx.as_ref()

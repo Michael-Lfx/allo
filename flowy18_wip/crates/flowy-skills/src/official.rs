@@ -1,6 +1,6 @@
 use crate::{
     IdError, InstallOrigin, InstallRecord, InstallStep, SkillId, Store,
-    StoreError, install_dir, parse_skill_id, sha256_hex,
+    StoreError, install_dir, parse_skill_id,
 };
 use flowy_core::fs;
 use serde::Deserialize;
@@ -46,8 +46,22 @@ pub fn bundled_markdown(slug: &str) -> Option<&'static str> {
     match slug {
         "excel" => Some(include_str!("../assets/official/excel/SKILL.md")),
         "pdf" => Some(include_str!("../assets/official/pdf/SKILL.md")),
-        "skill-creator" => {
-            Some(include_str!("../assets/official/skill-creator/SKILL.md"))
+        "docx" => Some(include_str!("../assets/official/docx/SKILL.md")),
+        "pptx" => Some(include_str!("../assets/official/pptx/SKILL.md")),
+        "theme-factory" => {
+            Some(include_str!("../assets/official/theme-factory/SKILL.md"))
+        }
+        "doc-coauthoring" => {
+            Some(include_str!("../assets/official/doc-coauthoring/SKILL.md"))
+        }
+        "canvas-design" => {
+            Some(include_str!("../assets/official/canvas-design/SKILL.md"))
+        }
+        "frontend-design" => {
+            Some(include_str!("../assets/official/frontend-design/SKILL.md"))
+        }
+        "internal-comms" => {
+            Some(include_str!("../assets/official/internal-comms/SKILL.md"))
         }
         "find-skills" => {
             Some(include_str!("../assets/official/find-skills/SKILL.md"))
@@ -68,54 +82,66 @@ pub fn bundled_markdown(slug: &str) -> Option<&'static str> {
     }
 }
 
-/// Files shipped next to `SKILL.md` (relative path, content). Paths use `/`.
-#[must_use]
-pub fn bundled_resources(
-    slug: &str,
-) -> &'static [(&'static str, &'static str)] {
-    match slug {
-        "skill-creator" => &[
-            (
-                "LICENSE.txt",
-                include_str!("../assets/official/skill-creator/LICENSE.txt"),
-            ),
-            (
-                "references/output-patterns.md",
-                include_str!(
-                    "../assets/official/skill-creator/references/output-patterns.md"
-                ),
-            ),
-            (
-                "references/workflows.md",
-                include_str!(
-                    "../assets/official/skill-creator/references/workflows.md"
-                ),
-            ),
-            (
-                "scripts/init_skill.py",
-                include_str!(
-                    "../assets/official/skill-creator/scripts/init_skill.py"
-                ),
-            ),
-            (
-                "scripts/package_skill.py",
-                include_str!(
-                    "../assets/official/skill-creator/scripts/package_skill.py"
-                ),
-            ),
-            (
-                "scripts/quick_validate.py",
-                include_str!(
-                    "../assets/official/skill-creator/scripts/quick_validate.py"
-                ),
-            ),
-        ],
-        "find-skills" => &[(
-            "LICENSE.txt",
-            include_str!("../assets/official/find-skills/LICENSE.txt"),
-        )],
-        _ => &[],
+type Files =
+    std::collections::BTreeMap<String, std::borrow::Cow<'static, [u8]>>;
+
+fn bundle(slug: &str, markdown: &'static str) -> Files {
+    macro_rules! resources {
+        ($dir:literal) => {{
+            #[derive(rust_embed::RustEmbed)]
+            #[folder = $dir]
+            struct Assets;
+            Assets::iter()
+                .filter_map(|path| {
+                    let file = Assets::get(&path)?;
+                    Some((path.into_owned(), file.data))
+                })
+                .collect::<Files>()
+        }};
     }
+    let mut files = match slug {
+        "excel" => resources!("assets/official/excel/"),
+        "pdf" => resources!("assets/official/pdf/"),
+        "find-skills" => resources!("assets/official/find-skills/"),
+        "docx" => resources!("assets/official/docx/"),
+        "pptx" => resources!("assets/official/pptx/"),
+        "theme-factory" => resources!("assets/official/theme-factory/"),
+        "doc-coauthoring" => resources!("assets/official/doc-coauthoring/"),
+        "canvas-design" => resources!("assets/official/canvas-design/"),
+        "frontend-design" => resources!("assets/official/frontend-design/"),
+        "internal-comms" => resources!("assets/official/internal-comms/"),
+        _ => Files::new(),
+    };
+    files.insert(
+        "SKILL.md".into(),
+        std::borrow::Cow::Borrowed(markdown.as_bytes()),
+    );
+    files
+}
+
+fn install_bundle(dir: &Path, files: &Files) -> Result<String, OfficialError> {
+    use flowy_core::persistence::{
+        atomic_write_durable, ensure_no_symlink_components,
+    };
+    use sha2::{Digest, Sha256};
+    ensure_no_symlink_components(dir)?;
+    fs::create_dir_all_private(dir)?;
+    let mut digest = Sha256::new();
+    for (path, bytes) in files {
+        digest.update(path.as_bytes());
+        digest.update([0]);
+        digest.update(Sha256::digest(bytes));
+        let target = dir.join(path);
+        ensure_no_symlink_components(&target)?;
+        if fs::read(&target).is_ok_and(|existing| existing == bytes.as_ref()) {
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all_private(parent)?;
+        }
+        atomic_write_durable(&target, bytes)?;
+    }
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 /// Materialize bundled official skills and keep their install records current.
@@ -137,33 +163,19 @@ fn seed_official_catalog(
                 format!("missing bundled skill {}", skill.id.slug),
             ))
         })?;
-        let content_hash = sha256_hex(markdown.as_bytes());
-        let dir = install_dir(root, &skill.id);
-        let resources = bundled_resources(&skill.id.slug);
-        let skill_md = dir.join("SKILL.md");
-        let should_write =
-            fs::read_to_string(&skill_md).map_or(true, |existing| {
-                sha256_hex(existing.as_bytes()) != content_hash
-            }) || resources.iter().any(|(relative, body)| {
-                fs::read_to_string(dir.join(relative))
-                    .map_or(true, |existing| existing != *body)
-            });
-        if should_write {
-            if fs::symlink_metadata(&dir).is_ok() {
-                fs::remove_dir_all(&dir)?;
-            }
-            fs::create_dir_all(&dir)?;
-            fs::write(&skill_md, markdown)?;
-            for (relative, body) in resources {
-                let target = dir.join(relative);
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                fs::write(&target, body)?;
-            }
-        }
         let existing =
             store.find_install(&skill.id.owner_handle, &skill.id.slug)?;
+        if existing
+            .as_ref()
+            .is_some_and(|r| r.origin != InstallOrigin::Official)
+        {
+            // Never replace a local import or a community install with a bundled identity.
+            continue;
+        }
+        let content_hash = install_bundle(
+            &install_dir(root, &skill.id),
+            &bundle(&skill.id.slug, markdown),
+        )?;
         let mut record = existing.unwrap_or_else(|| {
             InstallRecord::official(
                 skill.id.clone(),
@@ -324,19 +336,50 @@ mod tests {
     }
 
     #[test]
+    fn seed_preserves_user_skill_identity() {
+        let dir = TestDir::new("collision");
+        let store = Store::open(&dir.0.join("skills/market.sqlite3")).unwrap();
+        let pdf = bundled_official()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id.slug == "pdf")
+            .unwrap();
+        let mut record = InstallRecord::community(pdf.id.clone());
+        record.step = InstallStep::Commit;
+        record.origin = InstallOrigin::Local;
+        store.upsert_install(&record).unwrap();
+        assert_eq!(
+            seed_official_catalog(&dir.0, vec![pdf.clone()])
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            store.find_install("flowy", "pdf").unwrap().unwrap().origin,
+            InstallOrigin::Local
+        );
+        store.remove_install(&record.id).unwrap();
+        record.id.owner_handle = "alice".into();
+        store.upsert_install(&record).unwrap();
+        assert_eq!(seed_official_catalog(&dir.0, vec![pdf]).unwrap().len(), 1);
+        assert_eq!(store.installed().unwrap().len(), 2);
+    }
+
+    #[test]
     fn seed_is_idempotent_and_preserves_user_toggles() {
         let dir = TestDir::new("seed");
         let records = seed_official(&dir.0).unwrap();
-        assert_eq!(records.len(), 8);
-        let creator = records
+        assert_eq!(records.len(), 14);
+        assert!(!records.iter().any(|r| r.id.slug == "skill-creator"));
+        let canvas = records
             .iter()
-            .find(|record| record.id.slug == "skill-creator")
+            .find(|r| r.id.slug == "canvas-design")
             .unwrap();
-        let creator_dir = install_dir(&dir.0, &creator.id);
-        assert!(fs::is_file(creator_dir.join("SKILL.md")));
-        assert!(fs::is_file(creator_dir.join("scripts/init_skill.py")));
-        assert!(fs::is_file(creator_dir.join("references/workflows.md")));
-        assert!(fs::is_file(creator_dir.join("LICENSE.txt")));
+        let font = install_dir(&dir.0, &canvas.id)
+            .join("canvas-fonts/WorkSans-Regular.ttf");
+        let original = fs::read(&font).unwrap();
+        assert!(original.len() > 1000);
+        fs::write(&font, b"damaged").unwrap();
         let find_skills = records
             .iter()
             .find(|record| record.id.slug == "find-skills")
@@ -354,7 +397,10 @@ mod tests {
         store.set_auto_invoke(&excel.id, false).unwrap();
         store.set_scripts_enabled(&excel.id, false).unwrap();
         seed_official(&dir.0).unwrap();
+        assert_eq!(fs::read(&font).unwrap(), original);
         let catalog = crate::load_installed(&dir.0).unwrap();
+        assert!(catalog.failures.is_empty(), "{:?}", catalog.failures);
+        assert_eq!(catalog.skills.len(), 14);
         let excel = catalog
             .skills
             .iter()

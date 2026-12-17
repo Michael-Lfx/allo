@@ -80,6 +80,7 @@ license = "MIT"
 repository = "https://github.com/flowy-app/flowy"
 
 [workspace.dependencies]
+rust-embed = { version = "8.14", features = ["debug-embed"] }
 flowy-runtime = { path = "crates/flowy-runtime" }
 fs2 = "0.4"
 ring = "0.17"

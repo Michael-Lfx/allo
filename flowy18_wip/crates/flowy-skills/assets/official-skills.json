@@ -2,25 +2,73 @@
   {
     "owner_handle": "flowy",
     "slug": "excel",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "title": "Excel",
-    "summary": "Spreadsheets",
+    "summary": "Analyze XLSX and CSV, build workbooks, charts and formulas, and verify recalculated values.",
+    "auto_invoke": true
+  },
+  {
+    "owner_handle": "flowy",
+    "slug": "docx",
+    "version": "2.0.0",
+    "title": "Word",
+    "summary": "Create Word reports, convert .doc and .docx, review revisions, tables, images and pagination.",
+    "auto_invoke": true
+  },
+  {
+    "owner_handle": "flowy",
+    "slug": "pptx",
+    "version": "2.0.0",
+    "title": "PowerPoint",
+    "summary": "Design, edit and visually review slide decks, business presentations and PPTX templates.",
     "auto_invoke": true
   },
   {
     "owner_handle": "flowy",
     "slug": "pdf",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "title": "PDF",
-    "summary": "Read and edit PDF documents",
+    "summary": "Extract, merge, split and fill PDFs, inspect page images and transcribe scanned pages with permission.",
     "auto_invoke": true
   },
   {
     "owner_handle": "flowy",
-    "slug": "skill-creator",
-    "version": "1.0.0",
-    "title": "Skill Creator",
-    "summary": "Guide for creating effective skills",
+    "slug": "theme-factory",
+    "version": "2.0.0",
+    "title": "Theme Factory",
+    "summary": "Apply a reusable design theme with consistent typography, colors and hierarchy across deliverables.",
+    "auto_invoke": true
+  },
+  {
+    "owner_handle": "flowy",
+    "slug": "doc-coauthoring",
+    "version": "2.0.0",
+    "title": "Document Coauthoring",
+    "summary": "Draft and iteratively refine proposals, specifications and decision documents with the user.",
+    "auto_invoke": true
+  },
+  {
+    "owner_handle": "flowy",
+    "slug": "frontend-design",
+    "version": "2.0.0",
+    "title": "Frontend Design",
+    "summary": "Design and implement accessible, polished web pages and interfaces in HTML, CSS and JavaScript.",
+    "auto_invoke": true
+  },
+  {
+    "owner_handle": "flowy",
+    "slug": "canvas-design",
+    "version": "2.0.0",
+    "title": "Canvas Design",
+    "summary": "Create original posters, brochures and static visual designs as PNG or PDF.",
+    "auto_invoke": true
+  },
+  {
+    "owner_handle": "flowy",
+    "slug": "internal-comms",
+    "version": "2.0.0",
+    "title": "Internal Communications",
+    "summary": "Turn verified notes into team updates, newsletters, FAQs and weekly status reports.",
     "auto_invoke": true
   },
   {
