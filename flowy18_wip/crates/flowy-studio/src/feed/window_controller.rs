@@ -36,6 +36,9 @@ pub enum HistoryPageRequest {
         source_message_id: String,
         return_anchor: Option<QuoteReturnAnchor>,
     },
+    LocateTurn {
+        turn_index: usize,
+    },
     LocateVerification {
         report_id: String,
         artifact_path: String,

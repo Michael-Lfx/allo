@@ -401,7 +401,14 @@ impl StudioPanel {
                         );
                     }
                     ComposerEvent::NewTask => {
-                        panel.new_task(cx);
+                        if panel.host_owns_shell_top_bar {
+                            if panel.is_work_stage_active() {
+                                panel.open_primary_router(cx);
+                            }
+                            let _ = panel.fold_current_section(cx);
+                        } else {
+                            panel.new_task(cx);
+                        }
                     }
                     ComposerEvent::TokenActivated(action) => {
                         panel.handle_context_chip_action(action, cx);
@@ -617,6 +624,9 @@ impl StudioPanel {
             credits_close: None,
             board_snapshot: crate::ports::WorkBoardSnapshot::default(),
             read_snapshot: crate::board_projection::StudioReadSnapshot::default(),
+            read_snapshot_rev: 0,
+            last_synced_drawer_snapshot_rev: std::cell::Cell::new(u64::MAX),
+            task_drawer_cache: crate::router_works::TaskDrawerCache::default(),
             popover_works: crate::router_works::PopoverWorksSnapshot::default(),
             local_env: crate::ports::LocalEnvSnapshot::default(),
             workspace_width_px: 0.0,
@@ -664,6 +674,12 @@ impl StudioPanel {
                 hosted_in_caption_bar: false,
             },
             host_owns_global_popovers: false,
+            host_owns_shell_top_bar: false,
+            shell_content_size_px: (0.0, 0.0),
+            cached_can_fold: false,
+            last_fold_sync_session: None,
+            pending_fold_active: false,
+            fold_state_dirty: true,
             drafts: std::collections::HashMap::new(),
             active_quote: None,
             revision_target: None,

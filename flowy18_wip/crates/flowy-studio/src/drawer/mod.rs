@@ -24,7 +24,10 @@ pub use file_preview::{
     PreviewBody, PreviewMode, PreviewState, format_file_size,
     load_file_preview_with_fingerprint, probe_file_fingerprint,
 };
-pub use hub::{FileIndexStatus, probe_file_index_status};
+pub use hub::{
+    DrawerHubLabels, DrawerScope, FileIndexStatus, PreviewKeepTarget,
+    PreviewSourceMeta, WorkDrawerScope, probe_file_index_status,
+};
 pub use inspector::InspectedWork;
 #[cfg(test)]
 pub use inspector::InspectorBadgeInput;

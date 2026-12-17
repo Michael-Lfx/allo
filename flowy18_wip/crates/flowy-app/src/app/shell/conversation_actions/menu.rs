@@ -24,18 +24,6 @@ pub(in crate::app) struct SessionMenuProps<'a> {
 }
 
 impl ConversationActionController {
-    pub(in crate::app) fn toggle_session_menu(
-        &mut self,
-        session_id: &str,
-        cx: &mut Context<'_, Self>,
-    ) -> Vec<ConversationActionEvent> {
-        self.toggle_session_menu_anchored(
-            session_id,
-            format!("task-menu-trigger-{session_id}"),
-            cx,
-        )
-    }
-
     pub(in crate::app) fn toggle_session_menu_anchored(
         &mut self,
         session_id: &str,

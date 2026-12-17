@@ -57,6 +57,9 @@ enum PendingJumpCompletion {
         source_message_id: String,
         return_anchor: Option<QuoteReturnAnchor>,
     },
+    Turn {
+        turn_index: usize,
+    },
     Verification {
         report_id: String,
         artifact_path: String,
@@ -314,6 +317,18 @@ pub(super) fn handle_history_page_request<P: HistoryPagingHost>(
                 }),
             )
         }
+        HistoryPageRequest::LocateTurn { turn_index } => {
+            let (vi, seq) = host.history_window_mut().begin_around();
+            (
+                HistoryPageKind::Around,
+                vi,
+                seq,
+                ChatHistoryDirection::Around(ChatHistoryAnchor::TurnIndex(
+                    turn_index,
+                )),
+                Some(PendingJumpCompletion::Turn { turn_index }),
+            )
+        }
         HistoryPageRequest::LocateVerification {
             report_id,
             artifact_path,
@@ -565,6 +580,11 @@ fn apply_jump_completion<P: HistoryPagingHost>(
                     return_anchor,
                     cx,
                 );
+            });
+        }
+        Some(PendingJumpCompletion::Turn { turn_index }) => {
+            feed.clone().update(cx, |feed, cx| {
+                let _ = feed.focus_loaded_turn(turn_index, cx);
             });
         }
         Some(PendingJumpCompletion::Verification {

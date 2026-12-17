@@ -173,6 +173,10 @@ impl std::fmt::Debug for PreviewBody {
 #[derive(Default)]
 pub struct PreviewState {
     pub file: Option<String>,
+    pub artifact_id: Option<String>,
+    pub source_root_session_id: Option<String>,
+    pub source_work_id: Option<String>,
+    pub source_work_title: Option<String>,
     pub mode: PreviewMode,
     pub active_sheet: usize,
     body: Option<PreviewBody>,
@@ -220,6 +224,10 @@ impl PreviewState {
     pub fn clear(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.file = None;
+        self.artifact_id = None;
+        self.source_root_session_id = None;
+        self.source_work_id = None;
+        self.source_work_title = None;
         self.mode = PreviewMode::Rendered;
         self.active_sheet = 0;
         self.set_body(None);

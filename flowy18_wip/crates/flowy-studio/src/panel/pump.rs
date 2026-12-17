@@ -420,6 +420,28 @@ impl StudioPanel {
             session.as_deref(),
             cx,
         );
+        if let Some(sid) = session.as_deref() {
+            let needs_fold_sync = refresh_attention
+                || status != self.status
+                || self.fold_state_dirty
+                || self.last_fold_sync_session.as_deref() != Some(sid)
+                || (!status.is_busy() && self.pending_fold_active);
+            if needs_fold_sync {
+                self.sync_feed_fold_state(sid, cx);
+            }
+        } else if self.cached_can_fold
+            || self.last_fold_sync_session.is_some()
+            || self.pending_fold_active
+            || self.fold_state_dirty
+        {
+            self.cached_can_fold = false;
+            self.last_fold_sync_session = None;
+            self.pending_fold_active = false;
+            self.fold_state_dirty = false;
+            self.feed.update(cx, |feed, cx| {
+                feed.set_fold_state(None, Vec::new(), None, cx);
+            });
+        }
         let queued_changed =
             self.refresh_queued_followups_cache(session.as_deref());
         let turn_attentions = if refresh_attention
@@ -657,6 +679,14 @@ impl StudioPanel {
         }
         self.invalidate_submission(cx);
         self.history_window.invalidate_view();
+        self.cached_can_fold = false;
+        self.last_fold_sync_session = None;
+        self.pending_fold_active = false;
+        self.fold_state_dirty = true;
+        self.last_synced_drawer_snapshot_rev.set(u64::MAX);
+        self.feed.update(cx, |feed, cx| {
+            feed.set_fold_state(None, Vec::new(), None, cx);
+        });
         self.cloud_ready = false;
         self.catalog_loading = false;
         self.catalog = flowy_agent::ProviderCatalog::new();
@@ -761,12 +791,12 @@ impl StudioPanel {
                 let title = self
                     .drawer
                     .read(cx)
-                    .active_session_child_works()
-                    .into_iter()
+                    .active_session_child_works_shared()
+                    .iter()
                     .find(|w| w.work_id == work_id)
                     .map_or_else(
                         || self.t("chat.bg_task_fallback"),
-                        |w| w.title,
+                        |w| w.title.clone(),
                     );
                 self.open_work_inspector(
                     crate::drawer::InspectedWork::Session {

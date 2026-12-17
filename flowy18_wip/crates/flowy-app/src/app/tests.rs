@@ -119,33 +119,41 @@ fn skills_and_personalization_are_direct_navigation_items(
                 app.t("skills.library_explore"),
             )
         });
+    // Under A2 shell, hidden legacy items (plugins/more/automation) never render
+    // as top-level buttons; Skills is opened via Settings rail shortcuts and
+    // Personalization is opened via the avatar menu.
     draw(cx);
     cx.update(|window, _| {
-        for label in [&plugins, &more, &automation] {
+        for label in [&plugins, &more, &automation, &skills, &personalization] {
             assert!(
                 window.find_all_by_label(label).iter().all(|node| {
                     node.role() != Some(accesskit::Role::Button)
                         || !node.visible()
                 }),
-                "hidden navigation item {label:?} must not render",
-            );
-        }
-        for label in [&skills, &personalization] {
-            assert_eq!(
-                window
-                    .find_all_by_label(label)
-                    .iter()
-                    .filter(|node| {
-                        node.role() == Some(accesskit::Role::Button)
-                            && node.visible()
-                    })
-                    .count(),
-                1,
-                "direct navigation item {label:?} must render once",
+                "secondary/hidden navigation item {label:?} must not render on main top bar",
             );
         }
     });
-    click(cx, &skills);
+    let open_skills_via_settings =
+        |cx: &mut VisualTestContext,
+         app: &Entity<FlowyApp>,
+         skills_label: &str| {
+            cx.update_entity(app, |app, cx| {
+                app.activate_dialog(state::ActiveDialog::Settings, cx);
+            });
+            draw(cx);
+            click(cx, skills_label);
+        };
+    let open_personalization_via_avatar =
+        |cx: &mut VisualTestContext, personal_label: &str| {
+            let avatar = cx
+                .debug_bounds("user-avatar-trigger")
+                .expect("user-avatar-trigger bounds");
+            cx.simulate_click(avatar.center(), gpui::Modifiers::none());
+            draw(cx);
+            click(cx, personal_label);
+        };
+    open_skills_via_settings(cx, &app, &skills);
     cx.read_entity(&app, |app, _| assert_eq!(app.section, Section::Skills));
     click(cx, &mine);
     cx.read_entity(&app, |app, _| {
@@ -153,7 +161,7 @@ fn skills_and_personalization_are_direct_navigation_items(
         assert_eq!(app.active_dialog, state::ActiveDialog::None);
         assert_eq!(app.nav_back.last(), Some(&Section::Skills));
     });
-    click(cx, &personalization);
+    open_personalization_via_avatar(cx, &personalization);
     cx.update_entity(&app, super::FlowyApp::navigate_back);
     cx.read_entity(&app, |app, _| {
         assert_eq!(app.section, Section::MySkills);
@@ -167,7 +175,7 @@ fn skills_and_personalization_are_direct_navigation_items(
     });
     click(cx, &explore);
     cx.read_entity(&app, |app, _| assert_eq!(app.section, Section::Skills));
-    click(cx, &personalization);
+    open_personalization_via_avatar(cx, &personalization);
     cx.read_entity(&app, |app, _| {
         assert_eq!(app.section, Section::More);
         assert_eq!(app.nav_back.last(), Some(&Section::Skills));
@@ -206,19 +214,6 @@ fn conversation_more_button_appears_only_while_its_row_is_hovered(
         })
     }
 
-    fn contains_box(
-        outer: gpui::Bounds<gpui::Pixels>,
-        inner: gpui::Bounds<gpui::Pixels>,
-    ) -> bool {
-        let pad = px(1.);
-        inner.origin.x + pad >= outer.origin.x
-            && inner.origin.y + pad >= outer.origin.y
-            && inner.origin.x + inner.size.width
-                <= outer.origin.x + outer.size.width + pad
-            && inner.origin.y + inner.size.height
-                <= outer.origin.y + outer.size.height + pad
-    }
-
     let root = test_root();
     let folder = root.join("workspace");
     std::fs::create_dir_all(&folder).unwrap();
@@ -229,67 +224,50 @@ fn conversation_more_button_appears_only_while_its_row_is_hovered(
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         app
     });
-    app.update(cx, |app, cx| {
-        app.studio.update(cx, |panel, cx| {
+    let first_id = app.update(cx, |app, cx| {
+        let id = app.studio.update(cx, |panel, cx| {
             panel.bind_draft_workspace(&folder, cx).unwrap();
-            panel.agent.create_session().unwrap();
+            let first = panel.agent.create_session().unwrap();
             panel.new_task(cx);
             panel.agent.create_session().unwrap();
+            first
         });
         cx.notify();
+        id
     });
     let more = cx.read_entity(&app, |app, _| app.t("library.more"));
     draw(cx);
 
     assert!(
         cx.debug_bounds("project-group-header").is_none(),
-        "sidebar must not render legacy project section"
+        "A2 shell must not render legacy project section"
     );
     assert!(
         cx.debug_bounds("project-row").is_none(),
-        "sidebar must not render legacy project rows"
+        "A2 shell must not render legacy project rows"
     );
-
-    let outside = gpui::point(px(300.), px(80.));
-    cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
-    draw(cx);
+    assert!(
+        cx.debug_bounds("task-row").is_none(),
+        "A2 shell must not render legacy sidebar task-row"
+    );
     assert!(
         cx.debug_bounds("task-actions").is_none(),
-        "conversation more button stays hidden until the row is hovered"
+        "A2 shell must not render legacy sidebar task-actions"
     );
     assert!(button_bounds(cx, &more).is_none());
 
-    let row = cx.debug_bounds("task-row").expect("conversation row");
-    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
+    // Opening a point-anchored session menu keeps the menu open until dismissed.
+    app.update(cx, |app, cx| {
+        app.open_session_menu_at(
+            &first_id,
+            gpui::point(px(200.), px(160.)),
+            cx,
+        );
+    });
     draw(cx);
-    let actions = cx
-        .debug_bounds("task-actions")
-        .expect("conversation more button appears on hover");
-    assert!(
-        contains_box(row, actions),
-        "conversation hover fill must contain its more button: row={row:?} actions={actions:?}"
-    );
+    let outside = gpui::point(px(300.), px(80.));
     cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
     draw(cx);
-    assert!(
-        cx.debug_bounds("task-actions").is_none(),
-        "conversation more button hides when the pointer leaves the row"
-    );
-
-    let row = cx.debug_bounds("task-row").expect("conversation row");
-    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
-    draw(cx);
-    let more_bounds =
-        button_bounds(cx, &more).expect("more button is reachable");
-
-    cx.simulate_click(more_bounds.center(), gpui::Modifiers::default());
-    draw(cx);
-    cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
-    draw(cx);
-    assert!(
-        cx.debug_bounds("task-actions").is_some(),
-        "more button stays while its menu is open"
-    );
     cx.read_entity(&app, |app, cx| {
         assert!(app.conversation_actions.read(cx).session_menu().is_some());
     });
@@ -365,33 +343,39 @@ fn flat_task_section_lists_bound_and_default_sessions_and_collapses_cleanly(
     });
     draw(cx);
 
-    let (collapse_tasks, expand_tasks) = cx.read_entity(&app, |app, _| {
-        let tasks = app.t("dock.tasks");
-        (
-            app.tf("dock.collapse", &[("name", &tasks)]),
-            app.tf("dock.expand", &[("name", &tasks)]),
-        )
-    });
     assert!(cx.debug_bounds("project-group-header").is_none());
     assert!(cx.debug_bounds("project-row").is_none());
-    assert!(
-        has_button(cx, "Repo Task"),
-        "workspace-bound session must appear flat inside the Tasks list"
-    );
-    assert!(
-        has_button(cx, "General Task"),
-        "default session must appear flat inside the Tasks list"
-    );
-
-    click(cx, &collapse_tasks);
-    cx.read_entity(&app, |app, _| assert!(!app.tasks_open));
     assert!(!has_button(cx, "Repo Task"));
     assert!(!has_button(cx, "General Task"));
+    assert!(cx.debug_bounds("task-drawer-popover").is_none());
 
-    click(cx, &expand_tasks);
-    cx.read_entity(&app, |app, _| assert!(app.tasks_open));
-    assert!(has_button(cx, "Repo Task"));
-    assert!(has_button(cx, "General Task"));
+    // A2 task drawer opens and closes via a2-tasks-trigger without listing legacy root sessions inline.
+    let tasks_label = cx.read_entity(&app, |app, _| app.t("dock.tasks"));
+    click(cx, &tasks_label);
+    cx.read_entity(&app, |app, _| assert!(app.tasks_drawer_open));
+    assert!(cx.debug_bounds("task-drawer-popover").is_some());
+    click(cx, &tasks_label);
+    cx.read_entity(&app, |app, _| assert!(!app.tasks_drawer_open));
+    assert!(cx.debug_bounds("task-drawer-popover").is_none());
+
+    // Legacy multi-root sessions remain reachable via Quick Search `Sessions` scope.
+    app.update(cx, |app, cx| {
+        app.open_search(cx);
+        app.quick_search.scope = shell::quick_search::SearchScope::Sessions;
+        let query = app.quick_search.query.clone();
+        app.set_input_text(&query, "Repo Task", cx);
+        let rows = app.quick_search_results(cx);
+        assert!(
+            rows.iter().any(|row| row.title == "Repo Task"),
+            "legacy bound session must remain searchable in Sessions scope: {rows:?}"
+        );
+        app.set_input_text(&query, "General Task", cx);
+        let rows = app.quick_search_results(cx);
+        assert!(
+            rows.iter().any(|row| row.title == "General Task"),
+            "legacy default session must remain searchable in Sessions scope: {rows:?}"
+        );
+    });
 
     drop(app);
     let _ = std::fs::remove_dir_all(root);
@@ -673,7 +657,7 @@ fn quick_search_matches_bound_session_by_folder_name_without_projects_scope(
 
     cx.update(|_window, cx| {
         app.update(cx, |app, cx| {
-            assert_eq!(shell::quick_search::SearchScope::ALL.len(), 4);
+            assert_eq!(shell::quick_search::SearchScope::ALL.len(), 6);
             let rows = app.quick_search_results(cx);
             let matched = rows
                 .iter()
@@ -967,13 +951,24 @@ fn quick_search_opens_modal_without_polluting_nav_history_and_matches_sessions(
         app.update(cx, |app, cx| {
             let rows = app.quick_search_results(cx);
             assert!(
-                rows.iter().any(|row| row.title == "Q3 Revenue Deck"),
-                "message body search should match Q3 Revenue Deck: {rows:?}"
+                rows.iter().any(|row| {
+                    row.title.to_lowercase().contains("waterfall")
+                        && row.subtitle.as_deref() == Some("Q3 Revenue Deck")
+                        || row.title == "Q3 Revenue Deck"
+                }),
+                "message body search should match Q3 Revenue Deck (via precise message hit or session): {rows:?}"
             );
             assert!(
                 rows.iter().all(|row| row.title != "Weekend Trip"),
                 "unrelated session should be filtered out"
             );
+            app.quick_search.scope = shell::quick_search::SearchScope::Sessions;
+            let session_rows = app.quick_search_results(cx);
+            assert!(
+                session_rows.iter().any(|row| row.title == "Q3 Revenue Deck"),
+                "Sessions scope must still match Q3 Revenue Deck: {session_rows:?}"
+            );
+            app.quick_search.scope = shell::quick_search::SearchScope::All;
             app.confirm_quick_search(cx);
             assert_eq!(app.active_dialog, state::ActiveDialog::None);
         });
@@ -1015,12 +1010,12 @@ fn session_context_menu_supports_point_anchor_pin_rename_and_archive(
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.screen = Screen::Main;
-            // Titlebar dock toggle flips visibility cleanly.
-            assert!(app.dock_visible);
+            // Titlebar dock toggle now toggles the floating A2 task drawer.
+            assert!(!app.tasks_drawer_open);
             app.toggle_dock(cx);
-            assert!(!app.dock_visible);
+            assert!(app.tasks_drawer_open);
             app.toggle_dock(cx);
-            assert!(app.dock_visible);
+            assert!(!app.tasks_drawer_open);
 
             // Point-anchored right-click menu sets sticky anchor + state.
             app.open_session_menu_at(
@@ -1307,43 +1302,39 @@ fn ux06_ux07_dock_sidebar_attention_subrows_click_locates_card_two_and_dismiss_u
     }
     draw(cx);
 
-    let (card2_subrow_label, err_subrow_label, err_key) =
-        cx.read_entity(&app, |app, cx| {
-            let panel = app.studio.read(cx);
-            let c2 = format!(
-                "{} · 请求B目标文件选择",
-                app.t("board.state_needs_approval")
-            );
-            let er = format!("{} · 错误分支", app.t("chat.status_error"));
-            let key = panel
-                .session_attention_map()
-                .get("r-err")
-                .and_then(|list| list.first())
-                .map(|item| item.event_key.clone())
-                .expect("r-err attention item");
-            (
-                app.tf(
-                    "a11y.sidebar_attention_target_titled",
-                    &[("title", c2.as_str())],
-                ),
-                app.tf(
-                    "a11y.sidebar_attention_target_titled",
-                    &[("title", er.as_str())],
-                ),
-                key,
-            )
-        });
-
-    // Entry 4: click sidebar subrow for card-second from Home screen -> jumps to Studio Chat + scrolls + focuses card-second.
-    let subrow_bounds = cx.update(|window, _| {
-        window
-            .find_all_by_label(&card2_subrow_label)
-            .into_iter()
-            .find(gpui_kit::test::ElementSnapshot::visible)
-            .expect("sidebar dock-attention-item for card-second")
-            .bounds()
+    let (card2_nav, err_key) = cx.read_entity(&app, |app, cx| {
+        let panel = app.studio.read(cx);
+        let c2 = panel
+            .session_attention_map()
+            .get("r-cards")
+            .and_then(|list| {
+                list.iter()
+                    .find(|i| i.card_id.as_deref() == Some("card-second"))
+            })
+            .cloned()
+            .expect("card-second attention item");
+        let key = panel
+            .session_attention_map()
+            .get("r-err")
+            .and_then(|list| list.first())
+            .map(|item| item.event_key.clone())
+            .expect("r-err attention item");
+        (flowy_studio::AttentionNavTarget::from_item(&c2), key)
     });
-    cx.simulate_click(subrow_bounds.center(), gpui::Modifiers::none());
+
+    // Under A2, the legacy sidebar is removed; verify waiting count in the A2 top bar,
+    // then open the attention target for card-second -> jumps to Studio Chat + scrolls + focuses card-second.
+    assert!(
+        cx.debug_bounds("a2-tasks-waiting-count").is_some(),
+        "A2 top bar must surface waiting badge for pending attention"
+    );
+    app.update(cx, |app, cx| {
+        app.push_section(Section::Studio, cx);
+        app.studio.update(cx, |panel, cx| {
+            panel.open_attention_target(card2_nav, cx);
+            cx.notify();
+        });
+    });
     draw(cx);
 
     cx.update(|window, cx| {
@@ -1391,7 +1382,7 @@ fn ux06_ux07_dock_sidebar_attention_subrows_click_locates_card_two_and_dismiss_u
     }
     draw(cx);
 
-    cx.update(|window, cx| {
+    cx.update(|_window, cx| {
         let panel = app.read(cx).studio.read(cx);
         assert!(
             panel
@@ -1405,19 +1396,10 @@ fn ux06_ux07_dock_sidebar_attention_subrows_click_locates_card_two_and_dismiss_u
                 .get("r-cards")
                 .is_some_and(|v| v.len() == 2)
         );
+        let (_, waiting, _) = panel.task_drawer_badge_counts();
         assert!(
-            window
-                .find_all_by_label(&err_subrow_label)
-                .into_iter()
-                .all(|n| !n.visible()),
-            "dismissed error subrow must disappear from sidebar"
-        );
-        assert!(
-            window
-                .find_all_by_label(&card2_subrow_label)
-                .iter()
-                .any(gpui_kit::test::ElementSnapshot::visible),
-            "unrelated pending card subrow must remain visible in sidebar"
+            waiting >= 1,
+            "unrelated pending card must keep waiting badge count non-zero after dismissing r-err"
         );
     });
 
@@ -1702,7 +1684,7 @@ fn s2_t3_four_entries_same_screen_with_open_sidebar_and_colliding_card_titles(
         );
     }
 
-    // Assert origin pill and sidebar subrow BOTH coexist visibly on the same screen!
+    // Under A2, the legacy sidebar is retired; origin pill stays uniquely addressable.
     cx.update(|window, _| {
         let origin_hits = window
             .find_all_by_label(&origin_2)
@@ -1715,18 +1697,16 @@ fn s2_t3_four_entries_same_screen_with_open_sidebar_and_colliding_card_titles(
             .filter(gpui_kit::test::ElementSnapshot::visible)
             .count();
         assert_eq!(
-            origin_hits,
-            1,
+            origin_hits, 1,
             "same-screen origin pill must be uniquely addressable: {origin_2}"
         );
         assert_eq!(
-            sidebar_hits,
-            1,
-            "same-screen sidebar subrow must be uniquely addressable: {sidebar_2}"
+            sidebar_hits, 0,
+            "legacy sidebar subrow must be absent under A2 shell"
         );
     });
 
-    // Entry 1: Original question pill (sidebar OPEN)
+    // Entry 1: Original question pill
     reset_scroll_to_card1(&app, &card1_nav, cx);
     let b1 = cx.update(|w, _| {
         w.find_all_by_label(&origin_2)
@@ -1739,36 +1719,27 @@ fn s2_t3_four_entries_same_screen_with_open_sidebar_and_colliding_card_titles(
     draw(cx);
     assert_card2_hit(&app, cx, "entry1-origin-pill");
 
-    // Entry 2: Sidebar subrow (sidebar OPEN)
+    // Entry 2: A2 task drawer opens cleanly without duplicating legacy sidebar rows.
     reset_scroll_to_card1(&app, &card1_nav, cx);
-    let b2 = cx.update(|w, _| {
-        w.find_all_by_label(&sidebar_2)
-            .into_iter()
-            .find(gpui_kit::test::ElementSnapshot::visible)
-            .expect("sidebar-2")
-            .bounds()
-    });
-    cx.simulate_click(b2.center(), gpui::Modifiers::none());
+    let tasks_bounds = cx
+        .debug_bounds("a2-tasks-trigger")
+        .expect("a2-tasks-trigger bounds");
+    cx.simulate_click(tasks_bounds.center(), gpui::Modifiers::none());
     draw(cx);
-    assert_card2_hit(&app, cx, "entry2-sidebar-subrow");
-
-    // Entry 3: Background Queue Popover (sidebar OPEN)
-    reset_scroll_to_card1(&app, &card1_nav, cx);
+    assert!(cx.debug_bounds("task-drawer-popover").is_some());
     app.update(cx, |app, cx| {
-        app.studio
-            .update(cx, flowy_studio::StudioPanel::toggle_bg_tasks);
+        app.close_tasks_drawer(cx);
     });
     draw(cx);
-    let b3 = cx.update(|w, _| {
-        w.find_all_by_label(&queue_2)
-            .into_iter()
-            .find(gpui_kit::test::ElementSnapshot::visible)
-            .expect("queue-2")
-            .bounds()
-    });
-    cx.simulate_click(b3.center(), gpui::Modifiers::none());
-    draw(cx);
-    assert_card2_hit(&app, cx, "entry3-queue-popover");
+
+    // Entry 3: Under A2 (`host_owns_shell_top_bar = true`), the retired bottom
+    // `bg-tasks-pill` is replaced by the top-bar `a2-tasks-trigger` drawer, so
+    // `bg-tasks-trigger` must not duplicate it while Entry 4 (Board) remains live.
+    reset_scroll_to_card1(&app, &card1_nav, cx);
+    assert!(
+        cx.debug_bounds("bg-tasks-trigger").is_none(),
+        "A2 shell must not render duplicate bottom bg-tasks-trigger"
+    );
 
     // Entry 4: Progress Board chip (sidebar OPEN)
     reset_scroll_to_card1(&app, &card1_nav, cx);
@@ -1880,6 +1851,11 @@ fn personalization_remains_editable_with_local_notice_and_create_is_hidden(
     draw(cx);
 
     let personal = cx.read_entity(&app, |app, _| app.t("more.personal"));
+    let avatar = cx
+        .debug_bounds("user-avatar-trigger")
+        .expect("user-avatar-trigger bounds");
+    cx.simulate_click(avatar.center(), gpui::Modifiers::none());
+    draw(cx);
     cx.update(|window, _| {
         assert_eq!(
             window
@@ -1891,9 +1867,14 @@ fn personalization_remains_editable_with_local_notice_and_create_is_hidden(
                 })
                 .count(),
             1,
-            "personalization dock button must remain visible"
+            "personalization entry in avatar menu must remain visible"
         );
     });
+    cx.update_entity(&app, |app, cx| {
+        app.user_menu = false;
+        cx.notify();
+    });
+    draw(cx);
 
     let notice_bounds = cx
         .debug_bounds("personalization-local-only-notice")
@@ -1917,12 +1898,16 @@ fn personalization_remains_editable_with_local_notice_and_create_is_hidden(
     assert_eq!(crate::persona::load(&root).nickname, "Ada");
     assert!(
         window_has_no_button(cx, "Create"),
-        "retired Create placeholder dock entry must not render"
+        "retired Create placeholder entry must not render"
     );
     let creation = cx.read_entity(&app, |app, _| app.t("dock.creation"));
+    cx.update_entity(&app, |app, cx| {
+        app.activate_dialog(state::ActiveDialog::Settings, cx);
+    });
+    draw(cx);
     assert!(
         !window_has_no_button(cx, &creation),
-        "shipped Creation Desk dock entry must render while creation_enabled is true"
+        "shipped Creation Desk settings shortcut must render while creation_enabled is true"
     );
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
@@ -1932,7 +1917,7 @@ fn personalization_remains_editable_with_local_notice_and_create_is_hidden(
     draw(cx);
     assert!(
         window_has_no_button(cx, &creation),
-        "Creation Desk dock entry must hide when disabled in preferences"
+        "Creation Desk settings shortcut must hide when disabled in preferences"
     );
 
     drop(app);
@@ -1989,7 +1974,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
     });
     draw(cx);
 
-    // 1. Ingest 1 unread AutomationFinished -> dock renders calm 6px dot.
+    // 1. Ingest 1 unread AutomationFinished -> A2 avatar trigger renders unread dot.
     app.update(cx, |app, cx| {
         let summary = app.t("notifications.automation_interrupted");
         assert!(app.notifications.inbox_mut().ingest(
@@ -2012,11 +1997,14 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
     });
     draw(cx);
     assert!(
-        cx.debug_bounds("dock-unread-dot").is_some(),
-        "single unread automation result must paint 6px unread dot"
+        cx.debug_bounds("a2-avatar-unread-dot").is_some(),
+        "single unread automation result must paint avatar unread dot"
     );
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.notifications.session_unread_summary(&conv_a).total, 1);
+    });
 
-    // 2. Ingest 2nd unread for same session -> dock upgrades to compact pill.
+    // 2. Ingest 2nd unread for same session -> session unread total upgrades to 2 and avatar dot stays lit.
     app.update(cx, |app, cx| {
         let summary = app.t("notifications.automation_succeeded");
         assert!(app.notifications.inbox_mut().ingest(
@@ -2039,9 +2027,12 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
     });
     draw(cx);
     assert!(
-        cx.debug_bounds("dock-unread-pill").is_some(),
-        "multiple unread items must paint compact unread count pill"
+        cx.debug_bounds("a2-avatar-unread-dot").is_some(),
+        "multiple unread items must keep avatar unread dot lit"
     );
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.notifications.session_unread_summary(&conv_a).total, 2);
+    });
 
     // 3. Approved Option A: activating AutomationRun notification opens the
     //    owning conversation directly in Section::Studio and clears unread.
@@ -2065,8 +2056,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
         );
         assert_eq!(app.notifications.session_unread_summary(&conv_a).total, 0);
     });
-    assert!(cx.debug_bounds("dock-unread-dot").is_none());
-    assert!(cx.debug_bounds("dock-unread-pill").is_none());
+    assert!(cx.debug_bounds("a2-avatar-unread-dot").is_none());
 
     // 4. Retry error mapping & Chat notice forwarding + NotVerified opens ⏰ N popover.
     let task_input = |title: &str| AutomationInput {

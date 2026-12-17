@@ -14,7 +14,7 @@ use crate::disk::account_storage_key;
 use crate::i18n::I18n;
 use crate::notifications::{
     NotificationAction, NotificationInbox, NotificationItem, NotificationKind,
-    NotificationStore, NotificationTab, SessionUnreadSummary,
+    NotificationStore, NotificationTab,
 };
 use crate::session::Session;
 
@@ -79,10 +79,11 @@ impl NotificationCenter {
     ) -> usize {
         self.inbox.unread_count_for(tab)
     }
+    #[cfg(test)]
     pub(in crate::app) fn session_unread_summary(
         &self,
         session_id: &str,
-    ) -> SessionUnreadSummary {
+    ) -> crate::notifications::SessionUnreadSummary {
         self.inbox.session_unread_summary(session_id)
     }
     pub(in crate::app) fn items(

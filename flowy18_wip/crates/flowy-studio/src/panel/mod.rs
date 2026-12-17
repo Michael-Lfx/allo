@@ -137,6 +137,13 @@ pub struct StudioPanel {
     /// board/popover refresh so Dock and Popover read the exact same instant
     /// without per-getter locks during `Render::render`.
     pub(crate) read_snapshot: crate::board_projection::StudioReadSnapshot,
+    /// Monotonic revision bumped whenever `read_snapshot` is replaced so
+    /// render-time drawer context/count projections skip unchanged copies.
+    pub(crate) read_snapshot_rev: u64,
+    /// Last `read_snapshot_rev` pushed to `WorkbenchDrawer::sync_read_context_quiet`.
+    pub(crate) last_synced_drawer_snapshot_rev: std::cell::Cell<u64>,
+    /// Revision-keyed cache for the floating A2 task drawer badge and projection (`R09`).
+    pub(crate) task_drawer_cache: crate::router_works::TaskDrawerCache,
     /// Event-driven cached Router child-Works / background-tasks snapshot so
     /// `Render::render` never scans `AgentHandle` locks per frame.
     pub(crate) popover_works: crate::router_works::PopoverWorksSnapshot,
@@ -201,6 +208,23 @@ pub struct StudioPanel {
     /// When true, the outer host renders `Credits` and `EnvStatus` popovers at
     /// the window root instead of inside `StudioPanel::workspace`.
     pub(crate) host_owns_global_popovers: bool,
+    /// When true, the outer host owns the unified A2 top shell bar and floating
+    /// task drawer, so Studio omits duplicate navigation, global status pills,
+    /// deliverables toggle, and chat `bg-tasks-pill` triggers.
+    pub(crate) host_owns_shell_top_bar: bool,
+    /// Outer shell content dimensions (logical px) supplied by the host's
+    /// `PrepaintBounds` so the A2 task drawer height tier `K` (`740`/`880`) and
+    /// width clamping stay accurate even while Studio is unmounted on another tab.
+    pub(crate) shell_content_size_px: (f32, f32),
+    /// Event-driven cached `FoldState::can_fold` for the active session so the
+    /// A2 top bar `Fold section` button performs zero disk I/O per render frame (`R09`).
+    pub(crate) cached_can_fold: bool,
+    /// Session id last synchronized into `ChatFeed::set_fold_state`.
+    pub(crate) last_fold_sync_session: Option<String>,
+    /// True while the last synchronized fold state had an unsettled pending intent.
+    pub(crate) pending_fold_active: bool,
+    /// Forces the next pump refresh to re-read fold state (e.g. after sign-out).
+    pub(crate) fold_state_dirty: bool,
     /// Composer drafts keyed by session, so switching tasks does not leak text.
     drafts: std::collections::HashMap<String, String>,
     /// Single active WeChat-style reply quote shown above the composer.
@@ -259,6 +283,80 @@ impl EventEmitter<StudioEvent> for StudioPanel {}
 impl StudioPanel {
     pub fn credits_label(&self) -> String {
         self.credits.format_label(|key| self.i18n.t(key))
+    }
+
+    pub fn set_host_owns_shell_top_bar(
+        &mut self,
+        owned: bool,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        if self.host_owns_shell_top_bar != owned {
+            self.host_owns_shell_top_bar = owned;
+            cx.notify();
+        }
+    }
+
+    #[must_use]
+    pub const fn host_owns_shell_top_bar(&self) -> bool {
+        self.host_owns_shell_top_bar
+    }
+
+    pub const fn set_shell_content_size_px(&mut self, width: f32, height: f32) {
+        self.shell_content_size_px = (width, height);
+    }
+
+    #[must_use]
+    pub fn is_drawer_overlay(&self) -> bool {
+        let w = if self.shell_content_size_px.0 > 0.0 {
+            self.shell_content_size_px.0
+        } else {
+            self.workspace_width_px
+        };
+        crate::drawer::should_drawer_overlay(w)
+    }
+
+    pub fn return_to_router_from_host(
+        &mut self,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.return_to_router_stage(cx);
+    }
+
+    #[must_use]
+    pub fn is_drawer_open(&self, cx: &gpui::App) -> bool {
+        self.drawer.read(cx).is_open()
+    }
+
+    #[must_use]
+    pub fn host_deliverable_count(&self, cx: &gpui::App) -> usize {
+        self.drawer.read(cx).deliverable_count(cx)
+    }
+
+    #[must_use]
+    pub const fn host_env_needs_attention(&self) -> bool {
+        !matches!(self.local_env.overall, crate::ports::EnvSeverity::Ready)
+    }
+
+    pub fn toggle_deliverables_from_host(
+        &mut self,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.toggle_deliverables(cx);
+    }
+
+    pub fn close_drawer_from_host(&mut self, cx: &mut gpui::Context<'_, Self>) {
+        self.reset_drawer(cx);
+        cx.notify();
+    }
+
+    pub fn toggle_env_status_popover(
+        &mut self,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.handle_global_status_action(
+            crate::studio_top_bar::GlobalStatusAction::ToggleEnvStatus,
+            cx,
+        );
     }
 
     /// Label for the selected tier. Model ids stay inside the routing layer;
@@ -375,6 +473,11 @@ impl StudioPanel {
         }
     }
 
+    #[must_use]
+    pub const fn cached_can_fold_current_section(&self) -> bool {
+        !self.work_stage.is_active() && self.cached_can_fold
+    }
+
     /// Leaves the current task so a new work can start from Home.
     ///
     /// An empty Home composer receives `starter`. A draft the user already
@@ -384,6 +487,13 @@ impl StudioPanel {
         starter: &str,
         cx: &mut gpui::Context<'_, Self>,
     ) {
+        if self.host_owns_shell_top_bar {
+            self.open_primary_router(cx);
+            if self.prompt_text(cx).trim().is_empty() && !starter.is_empty() {
+                self.fill_prompt(starter, cx);
+            }
+            return;
+        }
         let idle_home = self.agent.active_session_id().is_none()
             && self.surface != StudioSurface::Chat;
         self.bind_default_workspace(cx);
@@ -398,6 +508,20 @@ impl StudioPanel {
         &mut self,
         cx: &mut gpui::Context<'_, Self>,
     ) {
+        if self.host_owns_shell_top_bar {
+            if self.work_stage.is_active() {
+                self.return_to_router_stage(cx);
+            }
+            self.revision_target = None;
+            self.close_board_modal_state(cx);
+            self.apply_draft_workspace(None);
+            self.sync_dialogue_memory_context(false, cx);
+            self.sync_dialogue_memory_popovers(cx);
+            self.refresh_popover_works();
+            self.refresh_local_env();
+            cx.notify();
+            return;
+        }
         if self.draft_workspace.is_none()
             && self.agent.active_session_id().is_none()
             && !self.work_stage.is_active()
@@ -741,7 +865,14 @@ impl StudioPanel {
             cx,
         ) {
             A::None => {}
-            A::NewChat => self.new_task(cx),
+            A::NewChat => {
+                if self.host_owns_shell_top_bar {
+                    self.open_primary_router(cx);
+                    let _ = self.fold_current_section(cx);
+                } else {
+                    self.new_task(cx);
+                }
+            }
             A::OpenMemoryManagement => {
                 self.close_all_popovers();
                 self.sync_dialogue_memory_popovers(cx);
@@ -800,6 +931,7 @@ impl StudioPanel {
         self.drawer.update(cx, |drawer, _| {
             drawer.sync_host_quiet(snapshot);
         });
+        self.sync_drawer_read_context_quiet(cx);
     }
 
     pub(crate) fn clear_preview_state(&self, cx: &mut gpui::Context<'_, Self>) {
@@ -833,7 +965,7 @@ impl StudioPanel {
         &self,
         cx: &gpui::Context<'_, Self>,
     ) -> usize {
-        self.feed.read(cx).latest_deliverable_count()
+        self.drawer.read(cx).deliverable_count(cx)
     }
 
     pub(crate) fn sync_drawer_files(
@@ -872,6 +1004,7 @@ impl StudioPanel {
             .drawer
             .update(cx, |d, cx| d.open_deliverables_local(files, cx));
         if opened {
+            self.sync_drawer_for_active_work_stage(cx);
             self.close_all_popovers();
             self.refresh_trace_cache(cx);
             self.sync_drawer_undo_on_open(cx);
@@ -894,6 +1027,7 @@ impl StudioPanel {
         }
         self.refresh_trace_cache(cx);
         if opened {
+            self.sync_drawer_for_active_work_stage(cx);
             self.sync_drawer_undo_on_open(cx);
         }
         cx.notify();
@@ -936,18 +1070,6 @@ impl StudioPanel {
             }
             E::OpenSession(sid) => self.open_session(&sid, cx),
             E::OpenAttentionTarget(t) => self.open_attention_target(t, cx),
-            E::OpenWorkInMainStage {
-                root_session_id,
-                work_id,
-                title,
-            } => {
-                let _ = self.open_work_in_main_stage(
-                    &root_session_id,
-                    &work_id,
-                    title,
-                    cx,
-                );
-            }
             E::BeginWorkRevision {
                 root_session_id,
                 work_id,
@@ -980,7 +1102,13 @@ impl StudioPanel {
             E::RequestFixInChat { summary, path } => {
                 self.request_fix_in_chat(summary, path, None, cx);
             }
-            E::PreviewArtifact(id) => cx.emit(StudioEvent::PreviewArtifact(id)),
+            E::PreviewArtifact(id) => {
+                if !self.host_owns_shell_top_bar
+                    || !self.try_open_drawer_artifact_preview(&id, cx)
+                {
+                    cx.emit(StudioEvent::PreviewArtifact(id));
+                }
+            }
             E::PreviewLocalFile(req) => {
                 cx.emit(StudioEvent::PreviewLocalFile(req));
             }

@@ -387,7 +387,10 @@ impl Engine {
                 ticket.finish();
                 return Err(RunError::NotFound(session_id.to_owned()));
             };
-            let history = record.messages.clone();
+            let history = slice_history_after_fold_boundary(
+                &record.messages,
+                config.folded_through_user_message_id.as_deref(),
+            );
             let origin = record.origin.clone();
             let session_role = record.role;
             let submission_id =
@@ -1407,5 +1410,202 @@ fn status_for(outcome: LoopOutcome, error: Option<&str>) -> TurnState {
                 .unwrap_or("model reported an error")
                 .to_owned(),
         },
+    }
+}
+
+fn is_tool_result_message(message: &Message) -> bool {
+    matches!(message.source, MessageSource::Tool { .. })
+        || message
+            .content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
+}
+
+fn is_synthetic_turn_boundary_id(id: &str) -> bool {
+    id.strip_prefix("turn:").is_some_and(|rest| {
+        !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+/// Drops the entire user turn identified by `folded_through_user_message_id`
+/// (including its assistant replies and `ToolCall`/`ToolResult` pairs) from
+/// the outbound history slice without mutating `SessionRecord::messages`.
+///
+/// Always starts the returned slice at a subsequent non-tool-result
+/// `Role::User` message (so post-fold `CardResume` / `SystemEvent` /
+/// `AutomationResult` / `Reminder` survive), or returns an empty `Vec` if no
+/// newer user turn exists yet, so an orphaned `ToolResult` can never leak into
+/// the model context. Returns `messages.to_vec()` ONLY when the boundary is
+/// `None`; any `Some(...)` boundary that is blank, synthetic (`turn:N`), or
+/// missing from `messages` fails closed by returning `Vec::new()`.
+fn slice_history_after_fold_boundary(
+    messages: &[Message],
+    folded_through_user_message_id: Option<&str>,
+) -> Vec<Message> {
+    let Some(raw_boundary) = folded_through_user_message_id else {
+        return messages.to_vec();
+    };
+    let boundary_id = raw_boundary.trim();
+    if boundary_id.is_empty() || is_synthetic_turn_boundary_id(boundary_id) {
+        return Vec::new();
+    }
+    let Some(boundary_idx) = messages.iter().position(|msg| {
+        msg.id == boundary_id
+            && msg.role == Role::User
+            && !is_tool_result_message(msg)
+    }) else {
+        return Vec::new();
+    };
+    let Some(next_rel) = messages[boundary_idx + 1..]
+        .iter()
+        .position(|msg| msg.role == Role::User && !is_tool_result_message(msg))
+    else {
+        return Vec::new();
+    };
+    messages[boundary_idx + 1 + next_rel..].to_vec()
+}
+
+#[cfg(test)]
+mod fold_slice_tests {
+    use super::slice_history_after_fold_boundary;
+    use crate::types::{ContentBlock, Message, MessageSource, Role};
+
+    fn msg(
+        id: &str,
+        role: Role,
+        source: MessageSource,
+        content: Vec<ContentBlock>,
+    ) -> Message {
+        Message {
+            id: id.to_owned(),
+            role,
+            content,
+            source,
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        }
+    }
+
+    #[test]
+    fn r07_fold_slice_drops_entire_turn_including_tool_pairs() {
+        let messages = vec![
+            msg(
+                "u1",
+                Role::User,
+                MessageSource::User,
+                vec![ContentBlock::text("secret old prompt")],
+            ),
+            msg(
+                "a1",
+                Role::Assistant,
+                MessageSource::Model {
+                    provider: "p".to_owned(),
+                    model: "m".to_owned(),
+                },
+                vec![ContentBlock::ToolCall {
+                    id: "c1".to_owned(),
+                    name: "read".to_owned(),
+                    arguments: "{}".to_owned(),
+                }],
+            ),
+            msg(
+                "t1",
+                Role::User,
+                MessageSource::Tool {
+                    tool: "read".to_owned(),
+                },
+                vec![ContentBlock::ToolResult {
+                    tool_call_id: "c1".to_owned(),
+                    content: vec![ContentBlock::text("tool payload")],
+                    is_error: None,
+                    artifact: None,
+                }],
+            ),
+            msg(
+                "a2",
+                Role::Assistant,
+                MessageSource::Model {
+                    provider: "p".to_owned(),
+                    model: "m".to_owned(),
+                },
+                vec![ContentBlock::text("old final reply")],
+            ),
+            msg(
+                "u2",
+                Role::User,
+                MessageSource::User,
+                vec![ContentBlock::text("fresh prompt")],
+            ),
+            msg(
+                "a3",
+                Role::Assistant,
+                MessageSource::Model {
+                    provider: "p".to_owned(),
+                    model: "m".to_owned(),
+                },
+                vec![ContentBlock::text("fresh reply")],
+            ),
+        ];
+
+        // None keeps full history.
+        assert_eq!(slice_history_after_fold_boundary(&messages, None).len(), 6);
+
+        // Folding through u1 drops u1, a1 (ToolCall), t1 (ToolResult), and a2.
+        let sliced = slice_history_after_fold_boundary(&messages, Some("u1"));
+        let ids: Vec<&str> = sliced.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["u2", "a3"]);
+
+        // Folding through the latest turn u2 returns empty history.
+        let empty = slice_history_after_fold_boundary(&messages, Some("u2"));
+        assert!(empty.is_empty(), "expected empty slice, got {empty:?}");
+
+        // Unknown, blank, synthetic, or cropped boundaries fail closed (empty).
+        for boundary in ["missing", "", "   ", "turn:0", "t1"] {
+            let res =
+                slice_history_after_fold_boundary(&messages, Some(boundary));
+            assert!(
+                res.is_empty(),
+                "boundary {boundary:?} must fail closed, got {res:?}"
+            );
+        }
+        // History cropped so u1 is gone leaving only [u2, a3]: still fails closed.
+        let cropped = messages[4..].to_vec();
+        let cropped_res =
+            slice_history_after_fold_boundary(&cropped, Some("u1"));
+        assert!(
+            cropped_res.is_empty(),
+            "cropped history missing boundary must fail closed, got {cropped_res:?}"
+        );
+
+        // Post-fold SystemEvent / CardResume (Role::User, non-ToolResult)
+        // survives after u1's assistant/tool tail is stripped (R-2 #6).
+        let with_post_event = vec![
+            messages[0].clone(),
+            messages[1].clone(),
+            messages[2].clone(),
+            messages[3].clone(),
+            msg(
+                "evt1",
+                Role::User,
+                MessageSource::SystemEvent {
+                    event_kind: "batch".to_owned(),
+                },
+                vec![ContentBlock::text("[WorkEventBatch] done")],
+            ),
+            msg(
+                "cr1",
+                Role::User,
+                MessageSource::CardResume,
+                vec![ContentBlock::text("[CardChoiceConfirmed]")],
+            ),
+            messages[4].clone(),
+        ];
+        let sliced_evt =
+            slice_history_after_fold_boundary(&with_post_event, Some("u1"));
+        let evt_ids: Vec<&str> =
+            sliced_evt.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(evt_ids, vec!["evt1", "cr1", "u2"]);
     }
 }

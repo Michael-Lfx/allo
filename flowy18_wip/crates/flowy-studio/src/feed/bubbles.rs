@@ -164,6 +164,35 @@ impl ChatFeed {
         cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
         let line = &self.lines[index];
+        if let Some(bar) = self.section_bars.get(&index) {
+            let header = super::section_fold::render_section_bar(
+                self.row_ids[index],
+                bar,
+                &self.fold_labels,
+                self.theme,
+                cx,
+            );
+            if !bar.expanded {
+                return header;
+            }
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(self.theme.space(4.))
+                .child(header)
+                .child(self.history_line_body(index, line, cx))
+                .into_any_element();
+        }
+        self.history_line_body(index, line, cx)
+    }
+
+    fn history_line_body(
+        &self,
+        index: usize,
+        line: &ChatLine,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::AnyElement {
         if let Some(fold) = self.projection.folds.get(&index).copied() {
             return self.turn_fold_capsule(index, fold, line, cx);
         }

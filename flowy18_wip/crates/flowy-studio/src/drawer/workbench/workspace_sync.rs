@@ -202,7 +202,20 @@ impl WorkbenchDrawer {
             && self.feed.read(cx).failed_verifications().is_empty()
             && self.feed.read(cx).session_artifacts().is_empty())
         .then(|| filtered[0].path.clone());
+        let active_session = self.cached_active_session_id();
+        let preserved_scope = self
+            .active_scope
+            .as_work()
+            .filter(|_| {
+                self.active_scope
+                    .matches_active_session(active_session.as_deref())
+            })
+            .map(|_| self.active_scope.clone());
         let _ = self.reset_local();
+        if let Some(scope) = preserved_scope {
+            self.active_scope = scope;
+            self.bump_scope_rev();
+        }
         self.drawer_open = true;
         self.deliverables = Some(DeliverablesSource::TurnSnapshot(filtered));
         self.deliverables_view_scope = DeliverablesFilterMode::Latest;
@@ -238,7 +251,20 @@ impl WorkbenchDrawer {
                 feed.all_deliverable_items().is_some_and(|v| !v.is_empty()),
             )
         };
+        let active_session = self.cached_active_session_id();
+        let preserved_scope = self
+            .active_scope
+            .as_work()
+            .filter(|_| {
+                self.active_scope
+                    .matches_active_session(active_session.as_deref())
+            })
+            .map(|_| self.active_scope.clone());
         let _ = self.reset_local();
+        if let Some(scope) = preserved_scope {
+            self.active_scope = scope;
+            self.bump_scope_rev();
+        }
         self.drawer_open = true;
         if let Some(files) = latest_files {
             self.deliverables = Some(DeliverablesSource::Latest(files));
@@ -312,13 +338,22 @@ impl WorkbenchDrawer {
             self.deliverables_view_scope = DeliverablesFilterMode::All;
         }
         self.refresh_drawer_metadata(cx);
-        self.set_preview_file(Some(path.to_owned()), cx);
+        let source = self.resolve_workspace_file_source(path, None);
+        self.open_drawer_file_preview_with_source(path.to_owned(), source, cx);
     }
 
     pub fn visible_workspace_deliverables(
         &self,
         cx: &gpui::App,
     ) -> Vec<crate::feed::DeliverableItem> {
+        let active_session = self.cached_active_session_id();
+        if let Some(work) = self.active_scope.as_work()
+            && self
+                .active_scope
+                .matches_active_session(active_session.as_deref())
+        {
+            return work.workspace_files.clone();
+        }
         let feed = self.feed.read(cx);
         match &self.deliverables {
             Some(DeliverablesSource::TurnSnapshot(files)) => {
@@ -339,6 +374,7 @@ impl WorkbenchDrawer {
     /// Probes safe local file status (`Available { len, modified }` or
     /// `MissingOrMoved`) in one single `symlink_metadata` pass per path.
     pub fn refresh_drawer_metadata(&mut self, cx: &Context<'_, Self>) {
+        self.invalidate_deliverable_count_cache();
         self.drawer_meta_generation =
             self.drawer_meta_generation.wrapping_add(1);
         let meta_gen = self.drawer_meta_generation;
@@ -355,6 +391,7 @@ impl WorkbenchDrawer {
         let agent_bg = self.agent.clone();
         let active_sid = self.agent.active_session_id();
         let expected_sid = active_sid.clone();
+        let expected_work_id = self.active_scope.work_id().map(str::to_owned);
         let job = cx.background_executor().spawn(async move {
             let mut statuses =
                 std::collections::HashMap::with_capacity(paths.len());
@@ -379,6 +416,8 @@ impl WorkbenchDrawer {
                 if drawer.generation != drawer_gen
                     || drawer.drawer_meta_generation != meta_gen
                     || drawer.agent.active_session_id() != expected_sid
+                    || drawer.active_scope.work_id()
+                        != expected_work_id.as_deref()
                 {
                     return;
                 }

@@ -21,6 +21,9 @@ use crate::notifications::NotificationTab;
 impl FlowyApp {
     pub(super) const fn close_dock_popovers(&mut self) {
         self.user_menu = false;
+        self.tasks_drawer_open = false;
+        self.tasks_drawer_show_all = false;
+        self.tasks_drawer_page_limit = 50;
         self.notifications.set_popover_open(false);
     }
 
@@ -120,6 +123,9 @@ impl FlowyApp {
             }
             "user-menu" => {
                 self.close_user_menu(cx);
+            }
+            "a2-tasks-drawer" => {
+                self.close_tasks_drawer(cx);
             }
             "notification-popover" => {
                 self.close_notification_popover(cx);
@@ -238,7 +244,14 @@ impl FlowyApp {
     ) {
         self.prepare_dock_popover_toggle(cx);
         self.user_menu = false;
-        let _ = self.notifications.toggle_popover();
+        self.tasks_drawer_open = false;
+        self.tasks_drawer_show_all = false;
+        self.tasks_drawer_page_limit = 50;
+        let opening = self.notifications.toggle_popover();
+        if opening && self.studio.read(cx).is_drawer_overlay() {
+            self.studio
+                .update(cx, flowy_studio::StudioPanel::close_drawer_from_host);
+        }
         cx.notify();
     }
 
@@ -422,17 +435,6 @@ impl FlowyApp {
 
     pub(in crate::app) fn clear_notifications_for_sign_out(&mut self) {
         self.notifications.clear_for_sign_out();
-    }
-
-    pub(in crate::app) fn toggle_session_menu(
-        &mut self,
-        session_id: &str,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let events = self
-            .conversation_actions
-            .update(cx, |ctrl, cx| ctrl.toggle_session_menu(session_id, cx));
-        self.apply_conversation_action_events(&events, cx);
     }
 
     pub(in crate::app) fn toggle_session_menu_anchored(
@@ -704,8 +706,14 @@ impl FlowyApp {
         };
         if matches!(
             event,
+            flowy_library::LibraryEvent::StartConversationRequested
+        ) {
+            self.start_library_conversation(cx);
+            return;
+        }
+        if matches!(
+            event,
             flowy_library::LibraryEvent::LocateSourceRequested { .. }
-                | flowy_library::LibraryEvent::StartConversationRequested
         ) && self.studio.read(cx).agent.active_session_id().is_some()
         {
             self.studio.update(cx, |panel, cx| {
@@ -769,18 +777,15 @@ impl FlowyApp {
     }
 
     pub(in crate::app) fn start_library_conversation(
-        &self,
+        &mut self,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.studio.read(cx).agent.active_session_id().is_some() {
-            self.studio.update(cx, |panel, cx| {
-                panel.stash_current_session_draft(cx);
-            });
-        }
-        let section = self.section;
-        self.artifact_library.update(cx, |coord, cx| {
-            coord.start_library_conversation(section, cx);
-        });
+        self.close_dock_popovers();
+        self.updates.return_snapshot = None;
+        self.push_section(Section::Studio, cx);
+        self.studio
+            .update(cx, flowy_studio::StudioPanel::open_primary_router);
+        cx.notify();
     }
 
     pub(in crate::app) fn apply_artifact_library_events(

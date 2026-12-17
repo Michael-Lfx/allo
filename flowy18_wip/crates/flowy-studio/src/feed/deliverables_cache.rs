@@ -117,6 +117,18 @@ impl ChatFeed {
         self.cached_latest_deliverables.as_ref().map_or(0, Vec::len)
     }
 
+    /// Collects all settled workspace deliverable items (with verification
+    /// badges) from an arbitrary session's chat lines without borrowing the
+    /// active Router feed (used to populate strictly scoped child Work drawers).
+    #[must_use]
+    pub(crate) fn collect_all_deliverable_items(
+        lines: &[ChatLine],
+    ) -> Vec<DeliverableItem> {
+        let (settled, badges, _) = analyze_session_verifications(lines);
+        collect_settled_entries(lines, &settled, false)
+            .map_or_else(Vec::new, |entries| attach_badges(entries, &badges))
+    }
+
     /// Returns `true` when `path` has an unsettled failed verification as its
     /// latest chronological verdict in the active session (§8.3).
     #[must_use]

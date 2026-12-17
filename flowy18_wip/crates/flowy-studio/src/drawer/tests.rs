@@ -9,7 +9,6 @@ use gpui::prelude::*;
 
 use crate::drawer::hub::{
     can_open_deliverable_externally, deliverable_matches_query,
-    work_matches_query,
 };
 use crate::drawer::shell_view::MIN_CHAT_W;
 use crate::drawer::{
@@ -1022,7 +1021,7 @@ fn evicting_failed_file_preview_falls_back_and_loads_previous_preview(
 // --- Wave 2 Regression Test 2: Hub Live Search + Single Progress Board Entry ---
 
 #[gpui::test]
-fn hub_live_search_filters_deliverables_and_works_with_single_board_entry(
+fn hub_live_search_filters_deliverables_with_single_board_entry(
     cx: &mut gpui::TestAppContext,
 ) {
     assert!(deliverable_matches_query(
@@ -1040,8 +1039,6 @@ fn hub_live_search_filters_deliverables_and_works_with_single_board_entry(
         "Markdown",
         "invoice"
     ));
-    assert!(work_matches_query("Analyze Sales CSV", "Running", "sales"));
-    assert!(!work_matches_query("Analyze Sales CSV", "Running", "legal"));
 
     let (panel, root, cx) = build_harness(cx, "hub-search-board", true);
     let work_dir = root.join("files");

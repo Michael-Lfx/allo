@@ -174,12 +174,28 @@ impl ChatFeed {
             if oldest != self.session {
                 self.reading_states.remove(&oldest);
                 self.expanded_turn_keys.remove(&oldest);
+                self.expanded_fold_sections.remove(&oldest);
             }
         }
     }
 
     pub(in crate::feed) fn rebuild_user_turn_ordinals(&mut self) {
         self.user_turn_ordinals.clear();
+        if !self.section_row_turns.is_empty() {
+            for (idx, line) in self.lines.iter().enumerate() {
+                let is_collapsed_bar = self
+                    .section_bars
+                    .get(&idx)
+                    .is_some_and(|bar| !bar.expanded);
+                if matches!(line, ChatLine::User { .. })
+                    && !is_collapsed_bar
+                    && let Some(Some(ord)) = self.section_row_turns.get(idx)
+                {
+                    self.user_turn_ordinals.insert(idx, *ord);
+                }
+            }
+            return;
+        }
         let mut ord = self.window_first_turn;
         for (idx, line) in self.lines.iter().enumerate() {
             if matches!(line, ChatLine::User { .. }) {
@@ -413,7 +429,7 @@ impl ChatFeed {
         }
     }
 
-    fn apply_projection(
+    pub(in crate::feed) fn apply_projection(
         &mut self,
         session: Option<String>,
         hidden_anchor: Option<usize>,
@@ -446,7 +462,32 @@ impl ChatFeed {
         {
             projection.source_rows.pop();
         }
-        let changed = projection != self.projection;
+        let boundaries = if self.fold_session == name {
+            self.fold_boundaries.as_slice()
+        } else {
+            &[]
+        };
+        let next_layout = super::section_fold::apply_section_folds(
+            &mut projection,
+            &self.history.rows,
+            self.window_first_turn,
+            boundaries,
+            self.expanded_fold_sections.get(name),
+        );
+        let bars_changed = next_layout.bars != self.section_bars;
+        let bar_remeasure: Vec<usize> = if bars_changed {
+            self.section_bars
+                .keys()
+                .chain(next_layout.bars.keys())
+                .filter(|row| {
+                    self.section_bars.get(row) != next_layout.bars.get(row)
+                })
+                .copied()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let changed = projection != self.projection || bars_changed;
         let remeasure: Vec<_> = self
             .projection
             .streaming
@@ -486,6 +527,7 @@ impl ChatFeed {
                     .symmetric_difference(&projection.process_rows)
                     .copied(),
             )
+            .chain(bar_remeasure)
             .collect();
         let rows = projection
             .source_rows
@@ -493,6 +535,8 @@ impl ChatFeed {
             .map(|&index| self.history.rows[index].clone())
             .collect();
         self.projection = projection;
+        self.section_bars = next_layout.bars;
+        self.section_row_turns = next_layout.row_turns;
         self.sync_rows(session, rows, cx);
         if let Some(&row) =
             hidden_anchor.and_then(|source| self.projection.hidden.get(&source))

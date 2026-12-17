@@ -86,6 +86,8 @@ impl RenderOnce for GlobalStatusTriggersView {
 #[derive(IntoElement)]
 pub struct GlobalStatusPopoverView {
     pub kind: GlobalStatusPopoverKind,
+    pub env_anchor_override: Option<&'static str>,
+    pub credits_anchor_override: Option<&'static str>,
     pub local_env: crate::ports::LocalEnvSnapshot,
     pub plan: Plan,
     pub credits: crate::CreditsViewState,
@@ -114,7 +116,7 @@ impl RenderOnce for GlobalStatusPopoverView {
                 };
                 theme::popover(
                     "env-status-popover",
-                    "env-status-trigger",
+                    self.env_anchor_override.unwrap_or("env-status-trigger"),
                     card,
                     &self.ui,
                     window,
@@ -135,7 +137,8 @@ impl RenderOnce for GlobalStatusPopoverView {
                 );
                 theme::popover(
                     "credit-card",
-                    "credit-pill-trigger",
+                    self.credits_anchor_override
+                        .unwrap_or("credit-pill-trigger"),
                     card,
                     &self.ui,
                     window,

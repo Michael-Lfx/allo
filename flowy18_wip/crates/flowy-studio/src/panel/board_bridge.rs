@@ -334,7 +334,14 @@ impl StudioPanel {
                 );
             }
             BoardEvent::CloseModal => self.close_board_modal(cx),
-            BoardEvent::NewTask => self.new_task(cx),
+            BoardEvent::NewTask => {
+                if self.host_owns_shell_top_bar {
+                    self.open_primary_router(cx);
+                    let _ = self.fold_current_section(cx);
+                } else {
+                    self.new_task(cx);
+                }
+            }
             BoardEvent::RetryDeadReceipt(receipt_id) => {
                 self.retry_dead_receipt(&receipt_id, cx);
             }
@@ -576,6 +583,7 @@ impl StudioPanel {
             );
         self.board_snapshot = projection.snapshot;
         self.read_snapshot = projection.read_snapshot;
+        self.read_snapshot_rev = self.read_snapshot_rev.wrapping_add(1);
         self.all_attentions_map = projection.all_attentions_map;
         self.board_work_progress = projection.work_progress;
         let surface = self.surface;

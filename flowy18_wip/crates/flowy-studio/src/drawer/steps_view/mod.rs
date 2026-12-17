@@ -24,6 +24,9 @@ pub use crate::ports::execution_steps::{
 
 const STEP_SNIPPET_CHARS: usize = 56;
 const STEP_DETAIL_MAX_CHARS: usize = 1600;
+/// Upper bound on child-work rows mounted inside the Steps tab so 10k-work
+/// workspaces never render unbounded DOM rows on a single frame.
+const STEPS_TAB_MAX_CHILD_WORKS: usize = 50;
 
 enum StepDetailSlot {
     /// Step has no expandable detail body.
@@ -97,7 +100,7 @@ impl WorkbenchDrawer {
                 .into_any_element();
         };
 
-        let child_works = self.active_session_child_works();
+        let child_works = self.active_session_child_works_shared();
         let title = self.agent.session_title();
         let inspector = self.work_inspector_view(
             &InspectedWork::Session {
@@ -113,6 +116,15 @@ impl WorkbenchDrawer {
             return inspector;
         }
 
+        let section_heading = if child_works.len() > STEPS_TAB_MAX_CHILD_WORKS {
+            format!(
+                "{} ({STEPS_TAB_MAX_CHILD_WORKS}/{})",
+                self.t("drawer.section_works"),
+                child_works.len()
+            )
+        } else {
+            self.t("drawer.section_works")
+        };
         let mut works_card = div()
             .w_full()
             .px(self.theme.space(12.))
@@ -125,9 +137,13 @@ impl WorkbenchDrawer {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.theme.muted())
-                    .child(self.t("drawer.section_works")),
+                    .child(section_heading),
             );
-        for (ix, work) in child_works.iter().enumerate() {
+        for (ix, work) in child_works
+            .iter()
+            .take(STEPS_TAB_MAX_CHILD_WORKS)
+            .enumerate()
+        {
             works_card = works_card.child(self.render_child_work_row(
                 ("drawer-child-work", ix as u64),
                 work,

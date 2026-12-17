@@ -3,6 +3,7 @@
 //! shared drawer motion/icon helpers.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use flowy_agent::FileEntry;
 use flowy_ui as theme;
@@ -181,17 +182,49 @@ impl WorkbenchDrawer {
             .into_any_element()
     }
 
-    /// Delegated child works belonging to the active Router conversation, if any.
-    pub fn active_session_child_works(
+    /// Returns the snapshot-synced active session ID without acquiring an
+    /// `AgentHandle` lock on render frames; falls back to `self.agent` only
+    /// before the first host context sync.
+    #[must_use]
+    pub fn cached_active_session_id(&self) -> Option<String> {
+        match &self.synced_read_context {
+            Some(ctx) => ctx.active_session_id.clone(),
+            None => self.agent.active_session_id(),
+        }
+    }
+
+    /// Returns the snapshot-synced workspace root display string without
+    /// acquiring an `AgentHandle` lock on render frames.
+    #[must_use]
+    pub fn cached_workspace_root(
         &self,
-    ) -> Vec<flowy_agent::ChildWorkSummary> {
+        active_session: Option<&str>,
+    ) -> Option<String> {
+        if let Some(ctx) = &self.synced_read_context {
+            return ctx.workspace_root.clone();
+        }
+        active_session
+            .and_then(|sid| self.agent.session_bound_workspace(sid))
+            .map(|p| crate::ports::display_path_str(&p.to_string_lossy()))
+    }
+
+    /// Shared snapshot-backed child works for the active Router conversation
+    /// (`O(1)` `Arc::clone` when synced, avoiding 10k-entry `Vec` copies on
+    /// render frames).
+    #[must_use]
+    pub fn active_session_child_works_shared(
+        &self,
+    ) -> Arc<[flowy_agent::ChildWorkSummary]> {
+        if let Some(ctx) = &self.synced_read_context {
+            return Arc::clone(&ctx.child_works);
+        }
         let Some(sid) = self.agent.active_session_id() else {
-            return Vec::new();
+            return Arc::from([]);
         };
         if self.agent.session_role(&sid) == flowy_agent::SessionRole::Router {
-            self.agent.child_works(&sid)
+            Arc::from(self.agent.child_works(&sid))
         } else {
-            Vec::new()
+            Arc::from([])
         }
     }
 
@@ -223,7 +256,7 @@ impl WorkbenchDrawer {
         let policy = effective_motion_policy(self.theme.motion_policy(), cx);
         let scale = crate::motion::travel_scale(policy);
         let resize_a11y = self.t("a11y.resize_drawer");
-        let active_session = self.agent.active_session_id();
+        let active_session = self.cached_active_session_id();
         let deliverable_badge_count = self.deliverable_count(cx);
 
         let raw_body = match self.drawer_deck.active() {

@@ -2086,7 +2086,7 @@ fn global_sticky_header_omits_redundant_credits_pill_and_keeps_granularity_and_n
                     panel.t("board.gran_day"),
                     panel.t("board.gran_week"),
                     panel.t("board.gran_month"),
-                    panel.t("dock.new_task"),
+                    panel.t("chat.fold_section"),
                 )
             });
         vcx.update(|window, cx| window.draw(cx).clear(cx));

@@ -6,6 +6,7 @@
 
 mod engine;
 mod modal;
+mod row_projection;
 
 use std::rc::Rc;
 

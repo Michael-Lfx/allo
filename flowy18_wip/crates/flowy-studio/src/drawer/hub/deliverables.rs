@@ -21,6 +21,29 @@ use crate::library::{ArtifactAvailability, LibraryItem};
 
 const HUB_VISIBLE_FILES: usize = 4;
 
+pub(super) struct ArtifactSectionIds {
+    pub(super) row: &'static str,
+    pub(super) save: &'static str,
+    pub(super) undo: &'static str,
+    pub(super) group: &'static str,
+}
+
+impl ArtifactSectionIds {
+    pub(super) const PUBLISHED: Self = Self {
+        row: "drawer-artifact",
+        save: "drawer-artifact-save",
+        undo: "drawer-art-undo",
+        group: "drawer-art",
+    };
+
+    pub(super) const RELATED: Self = Self {
+        row: "drawer-related",
+        save: "drawer-related-save",
+        undo: "drawer-rel-undo",
+        group: "drawer-rel",
+    };
+}
+
 pub(super) struct HubDeliverablesInput<'a> {
     pub(super) items: &'a [DeliverableItem],
     pub(super) matched_undo: &'a [Option<&'a UndoTargetSummary>],
@@ -412,6 +435,8 @@ impl WorkbenchDrawer {
         };
 
         let path_preview = file.path.clone();
+        let undo_task_id_preview =
+            undo_target.map(|target| target.task_id.clone());
         let path_reveal = file.path.clone();
         let path_ext = file.path.clone();
         let path_quote = file.path.clone();
@@ -552,7 +577,15 @@ impl WorkbenchDrawer {
         )
         .child(hover_actions)
         .on_click(cx.listener(move |drawer, _, _, cx| {
-            drawer.set_preview_file(Some(path_preview.clone()), cx);
+            let source = drawer.resolve_workspace_file_source(
+                &path_preview,
+                undo_task_id_preview.as_deref(),
+            );
+            drawer.open_drawer_file_preview_with_source(
+                path_preview.clone(),
+                source,
+                cx,
+            );
         }));
 
         if let Some(target) = undo_target {
@@ -577,8 +610,10 @@ impl WorkbenchDrawer {
         }
     }
 
-    pub(super) fn published_artifacts_section(
+    pub(super) fn artifacts_list_section(
         &self,
+        ids: &ArtifactSectionIds,
+        section_title: String,
         items: &[LibraryItem],
         matched_undo: &[Option<&UndoTargetSummary>],
         cx: &Context<'_, Self>,
@@ -596,9 +631,7 @@ impl WorkbenchDrawer {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.theme.muted())
-                    .child(crate::selectable::label(
-                        self.t("drawer.section_published"),
-                    )),
+                    .child(crate::selectable::label(section_title)),
             );
 
         for (index, item) in items.iter().enumerate() {
@@ -626,10 +659,10 @@ impl WorkbenchDrawer {
                 item.availability != ArtifactAvailability::Available;
 
             let row_group =
-                SharedString::from(format!("drawer-art-row-{index}"));
+                SharedString::from(format!("{}-row-{index}", ids.group));
             let save_overlay = (!unavailable).then(|| {
                 let save_btn = theme::IconButton::new(
-                    ("drawer-artifact-save", index as u64),
+                    (ids.save, index as u64),
                     format!("{} | {}", self.t("library.save_as"), item.title),
                     theme::icons::download(),
                 )
@@ -660,7 +693,7 @@ impl WorkbenchDrawer {
             });
 
             let row = theme::interactive(
-                ("drawer-artifact", index as u64),
+                (ids.row, index as u64),
                 SharedString::from(item.title.clone()),
                 &self.theme,
             )
@@ -725,8 +758,8 @@ impl WorkbenchDrawer {
                 matched_undo.get(index).copied().flatten()
             {
                 let undo_btn = self.render_undo_button(
-                    ("drawer-art-undo", index as u64),
-                    format!("drawer-art-undo-{index}"),
+                    (ids.undo, index as u64),
+                    format!("{}-undo-{index}", ids.group),
                     &item.title,
                     target,
                     cx,

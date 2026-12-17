@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 use flowy_agent_core::{ReceiptState, RequiredDeliverable, SubmissionOutcome};
 
+use super::{ChatHistoryAnchor, ChatHistoryRowKind, ChildWorkState};
+
 #[derive(Clone, Debug)]
 pub struct SessionSummary {
     pub id: String,
@@ -33,6 +35,106 @@ pub struct SessionSearchHit {
     pub archived: bool,
     pub snippet: Option<String>,
     pub score: u32,
+}
+
+/// Separate work- and message-level matches returned by
+/// [`super::AgentHandle::search_precise`] without collapsing distinct targets
+/// onto their `root_session_id`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PreciseSearchResults {
+    pub works: Vec<WorkSearchHit>,
+    pub messages: Vec<MessageSearchHit>,
+}
+
+/// One scored child-Worker match returned by
+/// [`super::AgentHandle::search_precise`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkSearchHit {
+    pub work_id: String,
+    pub root_session_id: String,
+    pub title: String,
+    pub state: ChildWorkState,
+    pub updated_at: u64,
+    /// Explicitly bound external workspace root, never an internal `Home`
+    /// sandbox path.
+    pub workspace_root: Option<PathBuf>,
+    pub snippet: Option<String>,
+    pub score: u32,
+}
+
+/// One scored message-row match returned by
+/// [`super::AgentHandle::search_precise`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageSearchHit {
+    pub session_id: String,
+    pub root_session_id: String,
+    pub work_id: Option<String>,
+    pub session_title: String,
+    pub message_id: String,
+    pub row_kind: ChatHistoryRowKind,
+    pub turn_index: usize,
+    pub anchor: ChatHistoryAnchor,
+    pub in_folded_section: bool,
+    pub fold_boundary_id: Option<String>,
+    pub updated_at: u64,
+    pub snippet: String,
+    pub score: u32,
+}
+
+/// Resolution status of the single persistent personal-space primary Router.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrimaryRouterStatus {
+    Unbound,
+    Bound {
+        router_id: String,
+    },
+    /// Two or more legacy non-Worker roots exist without a primary binding.
+    /// They are preserved untouched (never spliced, deleted, or silently claimed).
+    LegacyMultiRoot {
+        root_ids: Vec<String>,
+    },
+}
+
+/// One durable section-fold boundary ending inclusively at `end_turn_id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoldBoundary {
+    pub end_turn_id: String,
+    pub end_turn_index: usize,
+    pub created_at_ms: u64,
+}
+
+/// Fold intent registered while the Router's own user turn is still streaming.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingFoldIntent {
+    pub target_turn_id: String,
+    pub target_turn_index: usize,
+    pub requested_at_ms: u64,
+}
+
+/// Terminal disposition of a previously recorded [`PendingFoldIntent`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PendingFoldResolution {
+    Folded { target_turn_id: String },
+    Cancelled { target_turn_id: String },
+    Failed { target_turn_id: String },
+    Missing { target_turn_id: String },
+}
+
+/// Read-only snapshot of a Router conversation's durable fold boundaries.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FoldState {
+    pub boundaries: Vec<FoldBoundary>,
+    pub pending: Option<PendingFoldIntent>,
+    pub last_resolution: Option<PendingFoldResolution>,
+    pub can_fold: bool,
+}
+
+/// Outcome of calling [`super::AgentHandle::request_fold_section`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FoldSectionOutcome {
+    Folded { boundary: FoldBoundary },
+    ScheduledForActiveTurn { intent: PendingFoldIntent },
+    EmptySection,
 }
 
 #[derive(Clone, Debug)]

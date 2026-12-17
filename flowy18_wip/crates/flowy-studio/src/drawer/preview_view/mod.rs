@@ -185,6 +185,62 @@ impl WorkbenchDrawer {
 
         let rendered_body =
             self.render_preview_state_body(path, body, mode, cx);
+        let continue_editing_footer = if matches!(body, PreviewBody::Notice(_))
+        {
+            None
+        } else if let (Some(root_id), Some(work_id)) = (
+            self.preview_state.source_root_session_id.clone(),
+            self.preview_state.source_work_id.clone(),
+        ) {
+            let title = self
+                .preview_state
+                .source_work_title
+                .clone()
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| name.clone());
+            let artifact_id = self.preview_state.artifact_id.clone();
+            let keep_path = Some(path.to_owned());
+            let label = self.hub_labels.continue_editing.clone();
+            Some(
+                div()
+                    .w_full()
+                    .px(self.theme.space(12.))
+                    .py(self.theme.space(10.))
+                    .debug_selector(|| {
+                        "drawer-preview-continue-editing".to_owned()
+                    })
+                    .child(
+                        theme::Button::new(
+                            "drawer-preview-continue-editing",
+                            label,
+                        )
+                        .variant(theme::ControlVariant::Primary)
+                        .size(theme::ControlSize::Medium)
+                        .full_width()
+                        .on_click(cx.listener(
+                            move |drawer, _, _, cx| {
+                                drawer.arm_keep_preview_for_revision(
+                                    crate::drawer::PreviewKeepTarget {
+                                        root_session_id: root_id.clone(),
+                                        work_id: work_id.clone(),
+                                        artifact_id: artifact_id.clone(),
+                                        path: keep_path.clone(),
+                                    },
+                                );
+                                cx.emit(
+                                crate::drawer::DrawerEvent::BeginWorkRevision {
+                                    root_session_id: root_id.clone(),
+                                    work_id: work_id.clone(),
+                                    title: title.clone(),
+                                },
+                            );
+                            },
+                        )),
+                    ),
+            )
+        } else {
+            None
+        };
 
         div()
             .w_full()
@@ -256,6 +312,9 @@ impl WorkbenchDrawer {
             })
             .child(theme::h_divider())
             .child(rendered_body)
+            .when_some(continue_editing_footer, |col, footer| {
+                col.child(theme::h_divider()).child(footer)
+            })
             .into_any_element()
     }
 

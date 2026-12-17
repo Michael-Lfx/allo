@@ -1423,6 +1423,7 @@ async fn dm03_non_human_sources_and_restarted_worker_never_enter_human_directive
         ledger_seq: None,
         project_session_id: None,
         dynamic_context_tail: None,
+        folded_through_user_message_id: None,
     };
     let engine =
         Engine::open(scratch.0.clone(), cfg, Arc::new(NoopObserver)).unwrap();

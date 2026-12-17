@@ -20,7 +20,6 @@ fn notification_popover_stays_fixed_372x440_across_tabs_and_narrow_max_dock(
     app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
-        app.prefs.dock_width = flowy_ui::DOCK_MAX_WIDTH;
         app.notifications.inbox_mut().ingest(
             NotificationItem {
                 event_key: NotificationItem::session_result_key("s1", "m1"),
@@ -47,15 +46,19 @@ fn notification_popover_stays_fixed_372x440_across_tabs_and_narrow_max_dock(
     let all_header = vcx
         .debug_bounds("notification-popover-header")
         .expect("header bounds on All tab");
+    let avatar = vcx
+        .debug_bounds("user-avatar-trigger")
+        .expect("user-avatar-trigger must render");
     assert_eq!(all_bounds.size.width, px(NOTIFICATION_POPOVER_WIDTH));
     assert_eq!(all_bounds.size.height, px(NOTIFICATION_POPOVER_HEIGHT));
     assert!(
-        all_bounds.right() <= px(900.),
-        "372px popover beside 360px dock must stay inside 900px viewport: {all_bounds:?}"
+        all_bounds.left() >= px(0.) && all_bounds.right() <= px(900.),
+        "372px popover anchored to right avatar must stay inside 900px viewport: {all_bounds:?}"
     );
     assert!(
-        all_bounds.top() >= px(0.) && all_bounds.bottom() <= px(640.),
-        "440px popover must stay vertically inside 640px viewport: {all_bounds:?}"
+        all_bounds.top() >= avatar.bottom() - px(1.)
+            && all_bounds.bottom() <= px(640.),
+        "440px popover must sit below user-avatar-trigger and inside 640px viewport: {all_bounds:?} vs {avatar:?}"
     );
 
     // Switch to empty SystemNotices tab: outer dimensions & header Y must not shift.
@@ -74,20 +77,42 @@ fn notification_popover_stays_fixed_372x440_across_tabs_and_narrow_max_dock(
     assert_eq!(empty_header.origin, all_header.origin);
     assert_eq!(empty_header.size, all_header.size);
 
-    // Collapsing the dock immediately closes the popover.
+    // Opening the floating A2 task drawer immediately closes the popover.
     app.update(&mut vcx, |app, cx| {
-        app.toggle_dock(cx);
+        app.toggle_tasks_drawer(cx);
     });
     settle_frames(&mut vcx);
     app.read_with(&vcx, |app, _| {
         assert!(!app.notifications.popover_open());
         assert!(!app.user_menu);
+        assert!(app.tasks_drawer_open);
     });
 
-    // Reopen dock + popover, then navigate via section switch: popover must close.
+    // At 900px overlay width, opening notifications closes the right-hand drawer (R-11).
     app.update(&mut vcx, |app, cx| {
-        app.toggle_dock(cx);
-        app.notifications.set_popover_open(true);
+        app.close_tasks_drawer(cx);
+        app.studio
+            .update(cx, flowy_studio::StudioPanel::open_workbench_drawer);
+    });
+    settle_frames(&mut vcx);
+    let was_overlay =
+        app.read_with(&vcx, |app, cx| app.studio.read(cx).is_drawer_overlay());
+    app.update(&mut vcx, |app, cx| {
+        app.toggle_notification_popover(cx);
+    });
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |app, cx| {
+        assert!(app.notifications.popover_open());
+        if was_overlay {
+            assert!(
+                !app.studio.read(cx).is_drawer_open(cx),
+                "opening notification popover in narrow overlay mode must close the right-hand drawer"
+            );
+        }
+    });
+
+    // Navigate via section switch: popover must close.
+    app.update(&mut vcx, |app, cx| {
         app.select_navigation("library", crate::app::Section::Library, cx);
     });
     settle_frames(&mut vcx);

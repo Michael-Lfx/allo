@@ -202,6 +202,17 @@ impl AgentRuntime {
         } = input;
         let state = &self.state;
         let mut run_config = engine_config(config, &cwd, &state.root);
+        if core_session.role != SessionRole::Worker {
+            run_config.folded_through_user_message_id =
+                router::space_state::resolve_outbound_fold_boundary(
+                    &state.root,
+                    &id,
+                )
+                .map_err(|_| {
+                    state.report_storage_error();
+                    "notice.session_storage_failed"
+                })?;
+        }
         let mut dependency_staging_output = None;
         let mut staged_intents_for_turn: Option<
             crate::publish_tool::StagedIntentLog,

@@ -1,5 +1,8 @@
 use super::{ActivePopover, StudioEvent, StudioPanel, StudioSurface};
-use flowy_agent::{CardAction, ReceiptState};
+use flowy_agent::{
+    CardAction, ChatHistoryAnchor, FoldSectionOutcome, ReceiptState,
+    SessionRole,
+};
 use gpui::Context;
 
 impl StudioPanel {
@@ -95,6 +98,19 @@ impl StudioPanel {
             .find(|chip| chip.id == id)
             .cloned()
         {
+            if self.host_owns_shell_top_bar {
+                self.close_all_popovers();
+                self.close_board_drawer_state(cx);
+                self.open_primary_router(cx);
+                self.revision_target = None;
+                let content = self.composer.update(cx, |composer, _| {
+                    composer.prepare_skill_prefill_content(&skill, "")
+                });
+                self.set_prompt_content(content, cx);
+                self.emit_notice(None, cx);
+                cx.notify();
+                return;
+            }
             self.start_new_task(Some(skill), cx);
         }
     }
@@ -195,6 +211,20 @@ impl StudioPanel {
             self.emit_notice(Some(key), cx);
             key
         })?;
+        if self.host_owns_shell_top_bar {
+            if self.work_stage.is_active() {
+                self.return_to_router_stage(cx);
+            }
+            self.revision_target = None;
+            self.close_board_modal_state(cx);
+            self.apply_draft_workspace(Some(entry.root.clone()));
+            self.sync_dialogue_memory_context(false, cx);
+            self.sync_dialogue_memory_popovers(cx);
+            self.refresh_local_env();
+            self.emit_notice(None, cx);
+            cx.notify();
+            return Ok(entry.root);
+        }
         let _ = self.exit_work_stage_for_home(cx);
         if self.agent.active_session_id().is_some() {
             let _ = self.agent.clear_active();
@@ -615,6 +645,9 @@ impl StudioPanel {
                 self.sync_dialogue_memory_popovers(cx);
                 self.refresh_active_workspace_availability();
                 self.refresh_chat(cx);
+                if !same {
+                    self.sync_drawer_for_active_work_stage(cx);
+                }
                 self.refresh_active_context_reports();
                 self.refresh_trace_cache(cx);
                 self.refresh_mention_threads();
@@ -1004,5 +1037,154 @@ impl StudioPanel {
     /// and `EnvStatus`) at the window root instead of inside `StudioPanel`.
     pub const fn set_host_owns_global_popovers(&mut self, owned: bool) {
         self.host_owns_global_popovers = owned;
+    }
+
+    /// Whether the active main-stage Router conversation has an unfolded tail
+    /// that can be folded via [`Self::fold_current_section`].
+    #[must_use]
+    pub fn can_fold_current_section(&self) -> bool {
+        if self.work_stage.is_active() {
+            return false;
+        }
+        let Some(sid) = self.agent.active_session_id() else {
+            return false;
+        };
+        if self.agent.session_role(&sid) == SessionRole::Worker {
+            return false;
+        }
+        self.agent.fold_state(&sid).can_fold
+    }
+
+    /// Persists a section-fold boundary (or pending intent if the Router's own
+    /// user turn is streaming) for the active main-stage conversation (`R04`).
+    ///
+    /// Never calls `clear_active`, never clears composer draft/attachments/quote,
+    /// and never creates a new root session.
+    pub fn fold_current_section(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<FoldSectionOutcome, &'static str> {
+        if self.work_stage.is_active() {
+            return Err("notice.agent_failed");
+        }
+        let Some(sid) = self.agent.active_session_id() else {
+            return Ok(FoldSectionOutcome::EmptySection);
+        };
+        match self.agent.request_fold_section(&sid) {
+            Ok(outcome) => {
+                self.sync_feed_fold_state(&sid, cx);
+                cx.notify();
+                Ok(outcome)
+            }
+            Err(err) => {
+                self.emit_notice(Some(err), cx);
+                Err(err)
+            }
+        }
+    }
+
+    /// Returns to the bound personal-space primary Router if one exists,
+    /// without creating a ghost Router or claiming legacy multi-root fixtures.
+    pub fn open_primary_router(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(router_id) = self.agent.primary_router_id() {
+            self.open_session(&router_id, cx);
+            self.sync_feed_fold_state(&router_id, cx);
+            return;
+        }
+        if self.work_stage.is_active() {
+            self.return_to_router_stage(cx);
+        } else if self.agent.active_session_id().is_none() {
+            self.set_surface(StudioSurface::Home, cx);
+        } else if self.agent.has_messages() {
+            self.set_surface(StudioSurface::Chat, cx);
+        }
+    }
+
+    /// Navigates directly to a message anchor inside a Router or Worker
+    /// session (`D08` / `R06`), auto-expanding `fold_boundary_id` when the
+    /// target resides inside a collapsed section.
+    pub fn open_message_in_session(
+        &mut self,
+        session_id: &str,
+        anchor: ChatHistoryAnchor,
+        fold_boundary_id: Option<&str>,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), &'static str> {
+        let target_root = self.agent.root_session_id(session_id);
+        let root_exists = self
+            .agent
+            .list_sessions()
+            .iter()
+            .any(|session| session.id == target_root);
+        if !root_exists {
+            return Err("library.source.unavailable");
+        }
+        if session_id != target_root
+            && self.agent.session_role(session_id) == SessionRole::Worker
+        {
+            let work = self
+                .agent
+                .child_works(&target_root)
+                .into_iter()
+                .find(|item| item.work_id == session_id)
+                .ok_or("library.source.unavailable")?;
+            if self.open_work_in_main_stage(
+                &target_root,
+                session_id,
+                work.title,
+                cx,
+            ) {
+                // Capability boundary: `ActiveWorkView::WorkSession` currently
+                // renders a single-scroll `WorkStage` with no per-message or
+                // per-turn anchor index; keep `anchor` in the signature so
+                // future Worker-stage anchoring can scroll without changing
+                // callers, without fabricating an approximate scroll position.
+                let _ = &anchor;
+                return Ok(());
+            }
+            return Err("library.source.unavailable");
+        }
+        if let Some(boundary_id) = fold_boundary_id {
+            self.feed.update(cx, |feed, cx| {
+                feed.expand_fold_section_for_session(
+                    &target_root,
+                    boundary_id,
+                    cx,
+                );
+            });
+        }
+        self.open_session(&target_root, cx);
+        self.sync_feed_fold_state(&target_root, cx);
+        if self.surface != StudioSurface::Chat {
+            self.surface = StudioSurface::Chat;
+        }
+        self.feed.update(cx, |feed, cx| {
+            let _ = feed.focus_message_anchor(&anchor, cx);
+        });
+        cx.notify();
+        Ok(())
+    }
+
+    pub(super) fn sync_feed_fold_state(
+        &mut self,
+        session_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let state = self.agent.fold_state(session_id);
+        let is_worker =
+            self.agent.session_role(session_id) == SessionRole::Worker;
+        self.cached_can_fold = !is_worker && state.can_fold;
+        let pending = state.pending.map(|intent| intent.target_turn_id);
+        self.last_fold_sync_session = Some(session_id.to_owned());
+        self.pending_fold_active = pending.is_some();
+        self.fold_state_dirty = false;
+        self.feed.update(cx, |feed, cx| {
+            feed.set_fold_state(
+                Some(session_id),
+                state.boundaries,
+                pending,
+                cx,
+            );
+        });
     }
 }

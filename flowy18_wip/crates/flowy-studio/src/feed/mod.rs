@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 #[cfg(test)]
 use flowy_agent::TurnStatus;
 use flowy_agent::{
-    ChatHistory, ChatHistoryAnchor, ChatLine, QuestionTurnStatus,
+    ChatHistory, ChatHistoryAnchor, ChatLine, FoldBoundary, QuestionTurnStatus,
 };
 use flowy_i18n::I18n;
 use flowy_ui::{ResolvedTheme, UiContext};
@@ -27,6 +27,7 @@ mod navigation;
 mod process_blocks;
 mod projection_sync;
 mod reading_anchor;
+mod section_fold;
 mod settlement;
 #[cfg(test)]
 mod tests;
@@ -104,6 +105,16 @@ pub struct ChatFeed {
     /// Per-session expanded process-fold turns keyed by stable `msg:<id>` or
     /// `turn:<global_turn>` so prepending older pages never collapses folds.
     pub(in crate::feed) expanded_turn_keys: HashMap<String, HashSet<String>>,
+    /// Session ID owning `fold_boundaries` and `pending_fold_turn_id`.
+    pub(in crate::feed) fold_session: String,
+    pub(in crate::feed) fold_boundaries: Vec<FoldBoundary>,
+    pub(in crate::feed) pending_fold_turn_id: Option<String>,
+    /// Per-session transient UI-only expanded folded section `end_turn_id`s.
+    pub(in crate::feed) expanded_fold_sections:
+        HashMap<String, HashSet<String>>,
+    pub(in crate::feed) section_bars: HashMap<usize, section_fold::SectionBar>,
+    pub(in crate::feed) section_row_turns: Vec<Option<usize>>,
+    pub(in crate::feed) fold_labels: section_fold::FoldSectionLabels,
     /// Global 0-based turn index of the first user turn in the active window.
     pub(in crate::feed) window_first_turn: usize,
     pub(in crate::feed) window_end_turn: usize,
@@ -196,6 +207,13 @@ impl ChatFeed {
             suppress_trailing_stopped: false,
             projection: Projection::default(),
             expanded_turn_keys: HashMap::new(),
+            fold_session: String::new(),
+            fold_boundaries: Vec::new(),
+            pending_fold_turn_id: None,
+            expanded_fold_sections: HashMap::new(),
+            section_bars: HashMap::new(),
+            section_row_turns: Vec::new(),
+            fold_labels: section_fold::FoldSectionLabels::from_i18n(&i18n),
             window_first_turn: 0,
             window_end_turn: 0,
             window_total_turns: 0,
@@ -341,6 +359,7 @@ impl ChatFeed {
     pub(crate) fn forget_session_state(&mut self, session_id: &str) {
         self.reading_states.remove(session_id);
         self.expanded_turn_keys.remove(session_id);
+        self.expanded_fold_sections.remove(session_id);
         self.session_lru.retain(|s| s != session_id);
     }
 
@@ -348,6 +367,8 @@ impl ChatFeed {
         self.reading_states
             .retain(|sid, _| sid.is_empty() || live_ids.contains(sid.as_str()));
         self.expanded_turn_keys
+            .retain(|sid, _| sid.is_empty() || live_ids.contains(sid.as_str()));
+        self.expanded_fold_sections
             .retain(|sid, _| sid.is_empty() || live_ids.contains(sid.as_str()));
         self.session_lru
             .retain(|sid| live_ids.contains(sid.as_str()));
@@ -358,6 +379,9 @@ impl ChatFeed {
         &self,
         index: usize,
     ) -> Option<usize> {
+        if !self.section_row_turns.is_empty() {
+            return self.section_row_turns.get(index).copied().flatten();
+        }
         let end = (index + 1).min(self.lines.len());
         let user_count = self.lines[..end]
             .iter()
@@ -662,6 +686,95 @@ impl ChatFeed {
         self.suppress_trailing_stopped = suppress;
     }
 
+    /// Updates durable section-fold boundaries for `session_id`. Recomputes
+    /// visible rows only when the boundary set actually changed for the active
+    /// session (zero per-paint projection, zero model/memory side effects).
+    pub(crate) fn set_fold_state(
+        &mut self,
+        session_id: Option<&str>,
+        boundaries: Vec<FoldBoundary>,
+        pending_turn_id: Option<String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let next_session = session_id.unwrap_or_default();
+        let same_session = self.fold_session == next_session;
+        let boundaries_changed =
+            !same_session || self.fold_boundaries != boundaries;
+        let pending_changed =
+            !same_session || self.pending_fold_turn_id != pending_turn_id;
+        if !boundaries_changed && !pending_changed {
+            return;
+        }
+        self.fold_session.clear();
+        self.fold_session.push_str(next_session);
+        self.fold_boundaries = boundaries;
+        self.pending_fold_turn_id = pending_turn_id;
+        if boundaries_changed && self.session == next_session {
+            self.apply_projection(Some(self.session.clone()), None, cx);
+        } else if pending_changed && self.session == next_session {
+            cx.notify();
+        }
+    }
+
+    /// Toggles the transient UI-only expansion of one folded section.
+    pub(crate) fn toggle_fold_section(
+        &mut self,
+        end_turn_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let session_name = self.session.clone();
+        self.touch_session_lru(&session_name);
+        let expanded =
+            self.expanded_fold_sections.entry(session_name).or_default();
+        if !expanded.remove(end_turn_id) {
+            expanded.insert(end_turn_id.to_owned());
+        }
+        self.apply_projection(Some(self.session.clone()), None, cx);
+    }
+
+    /// Ensures the folded section ending at `end_turn_id` is expanded in the
+    /// active session (e.g. before scrolling to a search-anchor match).
+    pub(crate) fn expand_fold_section_for(
+        &mut self,
+        end_turn_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let session_name = self.session.clone();
+        self.expand_fold_section_for_session(&session_name, end_turn_id, cx)
+    }
+
+    /// Ensures the folded section ending at `end_turn_id` is expanded for
+    /// `session_id`, immediately re-projecting if `session_id` is active.
+    pub(crate) fn expand_fold_section_for_session(
+        &mut self,
+        session_id: &str,
+        end_turn_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if end_turn_id.trim().is_empty() {
+            return false;
+        }
+        self.touch_session_lru(session_id);
+        let inserted = self
+            .expanded_fold_sections
+            .entry(session_id.to_owned())
+            .or_default()
+            .insert(end_turn_id.to_owned());
+        if inserted && self.session == session_id {
+            self.apply_projection(Some(self.session.clone()), None, cx);
+        }
+        inserted
+    }
+
+    #[must_use]
+    pub(in crate::feed) fn active_fold_boundaries(&self) -> &[FoldBoundary] {
+        if self.fold_session == self.session {
+            &self.fold_boundaries
+        } else {
+            &[]
+        }
+    }
+
     pub(crate) fn set_turn_attentions(
         &mut self,
         items: Vec<(usize, flowy_agent::AttentionItem)>,
@@ -764,6 +877,8 @@ impl ChatFeed {
 
     pub(crate) fn sync_i18n(&mut self, i18n: I18n, cx: &mut Context<'_, Self>) {
         self.i18n = i18n;
+        self.fold_labels =
+            section_fold::FoldSectionLabels::from_i18n(&self.i18n);
         self.list.remeasure_items(0..self.lines.len());
         cx.notify();
     }
@@ -1041,7 +1156,27 @@ impl Render for ChatFeed {
             .child(scroll_host)
             .children(older_banner)
             .children(floating_pills);
+        let pending_fold_banner = (self.fold_session == self.session
+            && self.pending_fold_turn_id.is_some())
+        .then(|| {
+            section_fold::render_pending_fold_banner(
+                &self.fold_labels,
+                self.theme,
+            )
+        });
         let Some(summary) = self.verify_summary.clone() else {
+            if let Some(pending_banner) = pending_fold_banner {
+                return div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(feed_host)
+                    .child(pending_banner)
+                    .into_any_element();
+            }
             return feed_host.into_any_element();
         };
         let undo_weak = cx.weak_entity();
@@ -1067,6 +1202,7 @@ impl Render for ChatFeed {
             .flex()
             .flex_col()
             .child(feed_host)
+            .children(pending_fold_banner)
             .child(
                 div()
                     .flex_none()

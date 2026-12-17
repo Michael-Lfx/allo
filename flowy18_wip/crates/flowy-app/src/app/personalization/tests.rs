@@ -122,7 +122,9 @@ fn personalization_canvas_pure_flex_and_more_dialogs_use_medium_modal_shell(
 #[gpui::test]
 fn personalization_identity_wraps_cleanly_in_narrow_stage(cx: &TestAppContext) {
     let root = test_root("narrow-wrap");
-    let (app, mut vcx) = open_sized_app(cx, &root, 680., 640.);
+    // Without the retired 248px permanent dock, 460px matches the prior narrow
+    // stage width (~432px) so identity inputs must wrap cleanly onto two rows.
+    let (app, mut vcx) = open_sized_app(cx, &root, 460., 640.);
     let (nickname_label, occupation_label) = app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
         app.section = Section::More;

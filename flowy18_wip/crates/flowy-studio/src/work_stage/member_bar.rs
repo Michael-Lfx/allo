@@ -18,6 +18,7 @@ pub struct WorkMemberBarView {
     pub active_view: ActiveWorkView,
     pub root_session_id: String,
     pub sibling_works: Vec<ChildWorkSummary>,
+    pub include_siblings: bool,
     pub i18n: I18n,
     pub on_action: WorkStageActionHandler,
 }
@@ -75,6 +76,43 @@ impl RenderOnce for WorkMemberBarView {
             .items_center()
             .gap(px(6.))
             .child(router_pill);
+
+        if !self.include_siblings
+            && let ActiveWorkView::WorkSession { work_id, title, .. } =
+                &self.active_view
+        {
+            let clean_title = crate::router_works::clean_public_task_title(
+                &self.i18n,
+                title,
+                "chat.bg_task_fallback",
+            );
+            let selector = format!("work-member-{work_id}");
+            pills = pills.child(
+                div()
+                    .id("work-member-active-title")
+                    .debug_selector(move || selector)
+                    .h(px(28.))
+                    .px(theme.space(10.))
+                    .rounded(theme.radius_pill())
+                    .border_1()
+                    .border_color(theme.ink().opacity(0.35))
+                    .bg(theme.soft())
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .max_w(px(280.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.ink())
+                            .child(clean_title),
+                    ),
+            );
+        }
 
         for (ix, work) in self.sibling_works.iter().enumerate() {
             // Strictly belong to the same root_session_id (never cross-root).

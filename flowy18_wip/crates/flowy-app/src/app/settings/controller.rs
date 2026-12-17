@@ -69,6 +69,7 @@ pub(in crate::app) enum SettingsEvent {
     SetFontSize(u8),
     LocalEngineChanged(LocalEngineSettings),
     SignOutRequested,
+    OpenSection(crate::app::Section),
     Notice(&'static str),
     AboutPageOpened,
 }

@@ -338,6 +338,9 @@ impl FlowyApp {
             StudioEvent::OpenMemoryManagement => {
                 self.open_memory_management_from_studio(cx);
             }
+            StudioEvent::OpenLibrary => {
+                self.push_section(Section::Library, cx);
+            }
             StudioEvent::SaveMessageAsMemory(source) => {
                 if self.screen == Screen::Main {
                     let agent = self.studio.read(cx).agent.clone();
