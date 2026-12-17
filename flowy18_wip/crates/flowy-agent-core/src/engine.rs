@@ -126,6 +126,11 @@ pub struct EngineConfig {
     /// Volatile per-turn context appended strictly after Breakpoint #2 so the
     /// L0 `system` prompt stays byte-stable for KV cache hits.
     pub dynamic_context_tail: Option<String>,
+    /// Optional stable user-message ID marking the inclusive end of the latest
+    /// durable folded section; `Engine::prepare` omits that entire turn
+    /// (including assistant replies and `ToolCall`/`ToolResult` pairs) from
+    /// the outbound `history` slice without mutating `SessionRecord::messages`.
+    pub folded_through_user_message_id: Option<String>,
 }
 
 impl std::fmt::Debug for EngineConfig {

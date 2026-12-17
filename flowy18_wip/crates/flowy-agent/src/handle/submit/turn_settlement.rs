@@ -802,6 +802,11 @@ pub(in crate::handle) fn spawn_turn_settlement<F>(
             // and WorkEventBatch announcement reconciliation, and BEFORE syncing
             // pending WaitingForUser cards or waking inbox/drain queues.
             drop(deferred_guard);
+            if session_role == SessionRole::Router {
+                let _ = crate::handle::router::space_state::reconcile_pending_fold(
+                    &state, &engine, &id,
+                );
+            }
             if session_role == SessionRole::Router
                 && !matches!(outcome, Ok(LoopOutcome::WaitingForUser))
                 && engine

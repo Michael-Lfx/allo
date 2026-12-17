@@ -1177,6 +1177,7 @@ fn legacy_history_migrates_once_and_single_session_append_touches_only_its_jsonl
         ledger_seq: None,
         project_session_id: None,
         dynamic_context_tail: None,
+        folded_through_user_message_id: None,
     };
     let engine =
         Engine::open(scratch.0.clone(), cfg.clone(), Arc::new(NoopObserver))
@@ -1854,6 +1855,7 @@ fn engine_incremental_delta_prevents_quadratic_growth_and_wires_archive_gc_and_q
         ledger_seq: None,
         project_session_id: None,
         dynamic_context_tail: None,
+        folded_through_user_message_id: None,
     };
     let engine =
         Engine::open(scratch.0.clone(), cfg, Arc::new(NoopObserver)).unwrap();
@@ -2068,6 +2070,7 @@ async fn openai_provider_stream_eof_parse_retry_after_and_engine_truncation_tele
         ledger_seq: None,
         project_session_id: None,
         dynamic_context_tail: None,
+        folded_through_user_message_id: None,
     };
     let engine =
         Engine::open(scratch.0.clone(), cfg, Arc::new(NoopObserver)).unwrap();

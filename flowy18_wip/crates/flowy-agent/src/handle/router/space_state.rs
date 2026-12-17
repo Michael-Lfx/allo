@@ -561,6 +561,18 @@ pub(in crate::handle) fn fold_boundary_for_turn<'a>(
         .map(|b| b.end_turn_id.as_str())
 }
 
+pub(in crate::handle) fn latest_folded_turn_id(
+    root: &Path,
+    router_id: &str,
+) -> Option<String> {
+    let doc = load_space_doc(root).ok()?;
+    doc.folds
+        .get(router_id)?
+        .boundaries
+        .last()
+        .map(|b| b.end_turn_id.clone())
+}
+
 pub(in crate::handle) fn folded_section_count(
     root: &Path,
     router_id: &str,

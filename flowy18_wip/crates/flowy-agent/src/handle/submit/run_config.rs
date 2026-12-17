@@ -250,6 +250,8 @@ impl AgentRuntime {
                     is_router_announcement,
                     &router_turn_context,
                 );
+            run_config.folded_through_user_message_id =
+                router::space_state::latest_folded_turn_id(&state.root, &id);
             if !is_internal_event_turn
                 && !router_turn_context.is_empty()
                 && let Some(sub) = submission
