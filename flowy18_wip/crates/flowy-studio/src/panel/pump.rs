@@ -236,9 +236,13 @@ impl StudioPanel {
             self.refresh_chat_using_state(cx, structural_update, false);
         }
         let status_changed = self.status != prev_status;
-        let telemetry_changed = self.agent.telemetry_revision()
+        let telemetry_revision = self.agent.telemetry_revision();
+        let telemetry_changed = telemetry_revision
             != self.diagnostics_cache.last_context_telemetry_revision;
-        if structural_update || status_changed || telemetry_changed {
+
+        if structural_update || status_changed {
+            // Structural changes and lifecycle transitions can change the
+            // global Board projection. Telemetry-only changes cannot.
             self.refresh_board_snapshot(cx);
             if structural_update || status_changed {
                 self.refresh_mention_threads();
@@ -248,6 +252,51 @@ impl StudioPanel {
                 cx.notify();
             }
         } else {
+            if telemetry_changed {
+                // Consume the global revision without treating it as a reason
+                // to rebuild every session. Live telemetry updates also queue
+                // Session updates; resolve those to the active root so only
+                // the active Router + its owned Workers are re-projected.
+                self.diagnostics_cache.last_context_telemetry_revision =
+                    telemetry_revision;
+                let active_root = self
+                    .agent
+                    .active_session_id()
+                    .map(|sid| self.agent.root_session_id(&sid));
+                let active_context_updated =
+                    active_root.as_deref().is_some_and(|root_id| {
+                        updates.iter().any(|update| match update {
+                            flowy_agent::AgentUpdate::Session { id } => {
+                                self.agent.root_session_id(id) == root_id
+                            }
+                            _ => false,
+                        })
+                    });
+                if active_context_updated {
+                    self.refresh_active_context_reports();
+                    cx.notify();
+                }
+
+                // A trace modal may be focused on a non-active session. Keep
+                // that cache fresh only when that exact session changed.
+                if let Some(trace_sid) = self.active_trace_session_id(cx)
+                    && updates.iter().any(|update| {
+                        matches!(
+                            update,
+                            flowy_agent::AgentUpdate::Session { id }
+                                if id == &trace_sid
+                        )
+                    })
+                    && self.last_trace_refresh.is_none_or(|last| {
+                        last.elapsed() >= Duration::from_millis(300)
+                    })
+                {
+                    self.refresh_trace_cache(cx);
+                    self.last_trace_refresh = Some(std::time::Instant::now());
+                    cx.notify();
+                }
+            }
+
             let active_sid = self.agent.active_session_id();
             let background_session_updated = updates.iter().any(|update| {
                 matches!(
@@ -264,47 +313,53 @@ impl StudioPanel {
                 self.refresh_popover_works();
                 cx.notify();
             }
-            let board_throttle = if self.surface == StudioSurface::Board
-                && self.board_state(cx).selected_session_id().is_some_and(
-                    |sid| {
-                        self.active_board_session_group(cx)
-                            .is_some_and(|group| group.is_running)
-                            || self
-                                .agent
-                                .busy_session_ids()
-                                .iter()
-                                .any(|b| b == sid)
-                    },
-                ) {
-                Duration::from_millis(400)
-            } else {
-                Duration::from_millis(1200)
-            };
-            if self.surface == StudioSurface::Board
-                && self
-                    .last_board_refresh
-                    .is_none_or(|last| last.elapsed() >= board_throttle)
-            {
-                // While streaming deltas, refresh an active single-session
-                // board every 400ms (and global board every 1.2s) to stay
-                // responsive without per-token rebuilds; idle sessions do 0.
-                self.refresh_board_snapshot(cx);
-                self.last_trace_refresh = Some(std::time::Instant::now());
-            } else if let Some(trace_sid) = self.active_trace_session_id(cx)
-                && updates.iter().any(|update| {
-                    matches!(
-                        update,
-                        flowy_agent::AgentUpdate::Session { id }
-                            if id == &trace_sid
-                    )
-                })
-                && self.last_trace_refresh.is_none_or(|last| {
-                    last.elapsed() >= Duration::from_millis(300)
-                })
-            {
-                self.refresh_trace_cache(cx);
-                self.last_trace_refresh = Some(std::time::Instant::now());
-                cx.notify();
+
+            // A telemetry revision is a high-frequency signal. In particular,
+            // do not let the Board's streaming throttle turn each telemetry
+            // batch back into a full all-session snapshot. Non-telemetry
+            // session updates retain the existing eventual-refresh behavior.
+            if !telemetry_changed {
+                let board_throttle = if self.surface == StudioSurface::Board
+                    && self.board_state(cx).selected_session_id().is_some_and(
+                        |sid| {
+                            self.active_board_session_group(cx)
+                                .is_some_and(|group| group.is_running)
+                                || self
+                                    .agent
+                                    .busy_session_ids()
+                                    .iter()
+                                    .any(|b| b == sid)
+                        },
+                    ) {
+                    Duration::from_millis(400)
+                } else {
+                    Duration::from_millis(1200)
+                };
+                if self.surface == StudioSurface::Board
+                    && self
+                        .last_board_refresh
+                        .is_none_or(|last| last.elapsed() >= board_throttle)
+                {
+                    // Keep the existing bounded refresh for ordinary session
+                    // updates while avoiding telemetry-triggered projections.
+                    self.refresh_board_snapshot(cx);
+                    self.last_trace_refresh = Some(std::time::Instant::now());
+                } else if let Some(trace_sid) = self.active_trace_session_id(cx)
+                    && updates.iter().any(|update| {
+                        matches!(
+                            update,
+                            flowy_agent::AgentUpdate::Session { id }
+                                if id == &trace_sid
+                        )
+                    })
+                    && self.last_trace_refresh.is_none_or(|last| {
+                        last.elapsed() >= Duration::from_millis(300)
+                    })
+                {
+                    self.refresh_trace_cache(cx);
+                    self.last_trace_refresh = Some(std::time::Instant::now());
+                    cx.notify();
+                }
             }
         }
         if !self.agent.autonomous_drain() {

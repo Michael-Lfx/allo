@@ -111,9 +111,6 @@ pub use self::attention::{
 pub use self::board_snapshot::{
     BoardSessionInput, BoardSnapshotInputs, SessionInspectorSnapshot,
 };
-pub use self::live_snapshot::{
-    LiveSessionProgress, LiveSessionProgressSnapshot,
-};
 use self::chat_projection::{
     ArtifactLookup, append_pending_router_followups_for_record,
     append_projected_question_results_for_record, artifact_receipt_key,
@@ -155,6 +152,9 @@ pub use self::isolated_memory_qa::{
     MAX_ISOLATED_QA_MEMORY_CHARS, check_isolated_qa_destination_budget,
     compose_isolated_qa_prompts, count_isolated_qa_memory_chars,
     render_isolated_qa_memory_block,
+};
+pub use self::live_snapshot::{
+    LiveSessionProgress, LiveSessionProgressSnapshot,
 };
 use self::observer::{
     apply_delivery_commit_to_live, clear_live_heartbeat, confirm_commit_audit,

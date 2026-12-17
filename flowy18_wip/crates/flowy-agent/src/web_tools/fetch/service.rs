@@ -36,6 +36,11 @@ pub const MAX_HOPS: usize = 5;
 /// Longest meta refresh delay that is followed.
 pub const MAX_REFRESH_DELAY_SECS: u64 = 5;
 
+/// How long a task remains blocked after its DNS resolver returns fake-IP space.
+const FAKE_IP_CIRCUIT_TTL: Duration = Duration::from_mins(30);
+/// Bound the number of remembered task IDs in the circuit breaker.
+const FAKE_IP_CIRCUIT_CAPACITY: usize = 1_024;
+
 /// Tunables of [`FetchService`].
 #[derive(Debug, Clone)]
 pub struct FetchConfig {
@@ -184,6 +189,12 @@ pub struct FetchService {
     parsing: Arc<Semaphore>,
     hosts: Arc<HostLimiter>,
     cache: TtlCache<(String, String), Arc<FetchedPage>>,
+    /// Session/task IDs whose DNS lookup hit the fake-IP range.
+    ///
+    /// This is deliberately separate from the page cache: a cached page can
+    /// still be served without network access, but no new network fetch is
+    /// started for a tripped task until the entry expires.
+    fake_ip_blocked_sessions: TtlCache<String, ()>,
 }
 
 impl fmt::Debug for FetchService {
@@ -203,6 +214,10 @@ impl FetchService {
             parsing: Arc::new(Semaphore::new(config.max_parsing.max(1))),
             hosts,
             cache: TtlCache::new(config.cache_capacity, config.cache_ttl),
+            fake_ip_blocked_sessions: TtlCache::new(
+                FAKE_IP_CIRCUIT_CAPACITY,
+                FAKE_IP_CIRCUIT_TTL,
+            ),
             client,
             config,
         }
@@ -229,9 +244,28 @@ impl FetchService {
         }
         let cache_key =
             (request.session_id.clone(), normalize_url(&request.url));
+
+        // A cache hit does not perform network I/O, so it remains safe to
+        // return a previously fetched page even while this task's circuit is
+        // open.
         if let Some(page) = self.cache.get(&cache_key) {
             return FetchOutcome::Page(page);
         }
+
+        // Fake-IP DNS answers indicate a local proxy/TUN interception mode,
+        // not a bad individual URL. Stop all subsequent URL attempts for this
+        // task/session rather than letting a model retry different domains.
+        if self
+            .fake_ip_blocked_sessions
+            .get(&request.session_id)
+            .is_some()
+        {
+            return FetchOutcome::Failed(FetchFailure {
+                error_kind: Some("fake_ip_circuit_open"),
+                ..FetchFailure::blocked(BlockReason::FakeIpDetected)
+            });
+        }
+
         let _slot = match acquire(&self.global, cancel).await {
             Ok(permit) => permit,
             Err(failure) => return FetchOutcome::Failed(failure),
@@ -252,8 +286,16 @@ impl FetchService {
                 ))
             }
         };
+
         if let FetchOutcome::Page(page) = &outcome {
             self.cache.insert(cache_key, Arc::clone(page));
+        } else if matches!(
+            &outcome,
+            FetchOutcome::Failed(failure)
+                if failure.block == Some(BlockReason::FakeIpDetected)
+        ) {
+            self.fake_ip_blocked_sessions
+                .insert(request.session_id.clone(), ());
         }
         outcome
     }

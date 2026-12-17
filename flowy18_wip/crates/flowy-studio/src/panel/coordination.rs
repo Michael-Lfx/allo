@@ -357,8 +357,62 @@ impl StudioPanel {
         &self.read_snapshot
     }
 
+    /// Refreshes the Popover's source snapshot cheaply for progress-only updates.
+    ///
+    /// If topology or an attention/delivery boundary changed, it falls back to one
+    /// authoritative full input collection. It never performs that collection for
+    /// ordinary heartbeat/title/status progress while work remains in-flight.
     pub(crate) fn refresh_popover_works(&mut self) {
-        super::popover_snapshot::refresh_popover_works(self);
+        let started = std::time::Instant::now();
+        let progress = self.agent.live_session_progress_snapshot();
+        let mut next_snapshot = self.read_snapshot.clone();
+        let overlay = super::popover_snapshot::apply_live_progress(
+            &mut next_snapshot,
+            &progress,
+        );
+        let used_full_snapshot = overlay
+            == super::popover_snapshot::LiveOverlayResult::RequiresFullSnapshot;
+
+        match overlay {
+            super::popover_snapshot::LiveOverlayResult::RequiresFullSnapshot => {
+                let inputs = self
+                    .agent
+                    .board_snapshot_inputs(&self.visible_receipts);
+                let refreshed =
+                    crate::board_projection::StudioReadSnapshot::from_board_inputs(
+                        &inputs,
+                    );
+                self.all_attentions_map =
+                    Arc::new(refreshed.session_attentions.clone());
+                self.read_snapshot = refreshed;
+                self.read_snapshot_rev =
+                    self.read_snapshot_rev.wrapping_add(1);
+            }
+            super::popover_snapshot::LiveOverlayResult::Updated => {
+                self.read_snapshot = next_snapshot;
+                self.read_snapshot_rev =
+                    self.read_snapshot_rev.wrapping_add(1);
+            }
+            super::popover_snapshot::LiveOverlayResult::Unchanged => {}
+        }
+
+        self.refresh_popover_snapshot();
+
+        tracing::debug!(
+            target: "flowy_studio::snapshot",
+            refresh_kind = if used_full_snapshot {
+                "full_boundary"
+            } else {
+                "live_progress"
+            },
+            current_works = self.popover_works.current_works.len(),
+            other_works = self.popover_works.other_works.len(),
+            current_receipts = self.popover_works.current_receipts.len(),
+            other_receipts = self.popover_works.other_receipts.len(),
+            read_snapshot_rev = self.read_snapshot_rev,
+            duration_ms = started.elapsed().as_millis(),
+            "refreshed background-work popover snapshot"
+        );
     }
 
     pub(crate) fn refresh_popover_snapshot(&mut self) {

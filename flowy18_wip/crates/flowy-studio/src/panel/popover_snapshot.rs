@@ -7,19 +7,16 @@
 //! other structural boundaries.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-use std::time::Instant;
 
 use flowy_agent::{
     ChildWorkState, LiveSessionProgress, LiveSessionProgressSnapshot,
     SessionRole, TurnStatus,
 };
 
-use super::StudioPanel;
 use crate::board_projection::{StudioReadSnapshot, StudioSessionSnapshot};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LiveOverlayResult {
+pub(super) enum LiveOverlayResult {
     Unchanged,
     Updated,
     RequiresFullSnapshot,
@@ -52,7 +49,7 @@ fn status_transition_requires_full_snapshot(
     )
 }
 
-fn progress_work_state(status: &TurnStatus) -> Option<ChildWorkState> {
+const fn progress_work_state(status: &TurnStatus) -> Option<ChildWorkState> {
     match status {
         TurnStatus::Running => Some(ChildWorkState::Running),
         TurnStatus::Stopping => Some(ChildWorkState::Stopping),
@@ -66,7 +63,7 @@ fn progress_work_state(status: &TurnStatus) -> Option<ChildWorkState> {
 /// `RequiresFullSnapshot` is returned before mutating `read_snapshot` whenever
 /// the live topology or semantic state may have changed. Callers must then
 /// rebuild from `board_snapshot_inputs` exactly once.
-fn apply_live_progress(
+pub(super) fn apply_live_progress(
     read_snapshot: &mut StudioReadSnapshot,
     live: &LiveSessionProgressSnapshot,
 ) -> LiveOverlayResult {
@@ -81,12 +78,7 @@ fn apply_live_progress(
         .iter()
         .map(|session| session.summary.id.as_str())
         .collect();
-    known_ids.extend(
-        read_snapshot
-            .worker_root_ids
-            .keys()
-            .map(String::as_str),
-    );
+    known_ids.extend(read_snapshot.worker_root_ids.keys().map(String::as_str));
 
     // A newly-created session or an unexpected role/root change is structural.
     if live
@@ -123,7 +115,8 @@ fn apply_live_progress(
             else {
                 return LiveOverlayResult::RequiresFullSnapshot;
             };
-            if session.role != progress.role || progress.root_session_id.is_some()
+            if session.role != progress.role
+                || progress.root_session_id.is_some()
             {
                 return LiveOverlayResult::RequiresFullSnapshot;
             }
@@ -181,13 +174,11 @@ fn apply_live_progress(
     // only update membership for IDs included in this consistent live capture.
     for progress in &live.sessions {
         if progress.status.is_busy() {
-            changed |= read_snapshot
-                .busy_session_ids
-                .insert(progress.id.clone());
+            changed |=
+                read_snapshot.busy_session_ids.insert(progress.id.clone());
         } else {
-            changed |= read_snapshot
-                .busy_session_ids
-                .remove(progress.id.as_str());
+            changed |=
+                read_snapshot.busy_session_ids.remove(progress.id.as_str());
         }
     }
 
@@ -202,110 +193,81 @@ fn apply_session_progress(
     session: &mut StudioSessionSnapshot,
     progress: &LiveSessionProgress,
 ) -> bool {
-    let mut changed = false;
-
-    if session.summary.title != progress.title {
+    let title_changed = if session.summary.title == progress.title {
+        false
+    } else {
         session.summary.title.clone_from(&progress.title);
-        changed = true;
-    }
-    if session.summary.updated_at != progress.updated_at {
-        session.summary.updated_at = progress.updated_at;
-        changed = true;
-    }
-    if session.status != progress.status {
+        true
+    };
+    let updated_at_changed =
+        if session.summary.updated_at == progress.updated_at {
+            false
+        } else {
+            session.summary.updated_at = progress.updated_at;
+            true
+        };
+    let status_changed = if session.status == progress.status {
+        false
+    } else {
         session.status.clone_from(&progress.status);
-        changed = true;
-    }
-    if session.heartbeat != progress.heartbeat {
+        true
+    };
+    let heartbeat_changed = if session.heartbeat == progress.heartbeat {
+        false
+    } else {
         session.heartbeat.clone_from(&progress.heartbeat);
-        changed = true;
-    }
-    changed
+        true
+    };
+    title_changed || updated_at_changed || status_changed || heartbeat_changed
 }
 
 fn apply_work_progress(
     work: &mut flowy_agent::ChildWorkSummary,
     progress: &LiveSessionProgress,
 ) -> bool {
-    let mut changed = false;
-
     // Match `build_child_works_from_records`: an empty live title must not
     // erase the durable record title already present in the read snapshot.
-    if !progress.title.trim().is_empty() && work.title != progress.title {
-        work.title.clone_from(&progress.title);
-        changed = true;
-    }
-    if progress.updated_at > work.updated_at {
-        work.updated_at = progress.updated_at;
-        changed = true;
-    }
-    if work.turn_status != progress.status {
-        work.turn_status.clone_from(&progress.status);
-        changed = true;
-    }
-    if work.heartbeat != progress.heartbeat {
-        work.heartbeat.clone_from(&progress.heartbeat);
-        changed = true;
-    }
-    if let Some(next_state) = progress_work_state(&progress.status)
-        && work.state != next_state
-    {
-        work.state = next_state;
-        changed = true;
-    }
-
-    changed
-}
-
-/// Refreshes the Popover's source snapshot cheaply for progress-only updates.
-///
-/// If topology or an attention/delivery boundary changed, it falls back to one
-/// authoritative full input collection. It never performs that collection for
-/// ordinary heartbeat/title/status progress while work remains in-flight.
-pub(super) fn refresh_popover_works(panel: &mut StudioPanel) {
-    let started = Instant::now();
-    let progress = panel.agent.live_session_progress_snapshot();
-    let mut next_snapshot = panel.read_snapshot.clone();
-    let overlay = apply_live_progress(&mut next_snapshot, &progress);
-    let used_full_snapshot = overlay == LiveOverlayResult::RequiresFullSnapshot;
-
-    match overlay {
-        LiveOverlayResult::RequiresFullSnapshot => {
-            let inputs = panel
-                .agent
-                .board_snapshot_inputs(&panel.visible_receipts);
-            let refreshed = StudioReadSnapshot::from_board_inputs(&inputs);
-            panel.all_attentions_map =
-                Arc::new(refreshed.session_attentions.clone());
-            panel.read_snapshot = refreshed;
-            panel.read_snapshot_rev =
-                panel.read_snapshot_rev.wrapping_add(1);
-        }
-        LiveOverlayResult::Updated => {
-            panel.read_snapshot = next_snapshot;
-            panel.read_snapshot_rev =
-                panel.read_snapshot_rev.wrapping_add(1);
-        }
-        LiveOverlayResult::Unchanged => {}
-    }
-
-    panel.refresh_popover_snapshot();
-
-    tracing::debug!(
-        target: "flowy_studio::snapshot",
-        refresh_kind = if used_full_snapshot {
-            "full_boundary"
+    let title_changed =
+        if progress.title.trim().is_empty() || work.title == progress.title {
+            false
         } else {
-            "live_progress"
-        },
-        current_works = panel.popover_works.current_works.len(),
-        other_works = panel.popover_works.other_works.len(),
-        current_receipts = panel.popover_works.current_receipts.len(),
-        other_receipts = panel.popover_works.other_receipts.len(),
-        read_snapshot_rev = panel.read_snapshot_rev,
-        duration_ms = started.elapsed().as_millis(),
-        "refreshed background-work popover snapshot"
-    );
+            work.title.clone_from(&progress.title);
+            true
+        };
+    let updated_at_changed = if progress.updated_at <= work.updated_at {
+        false
+    } else {
+        work.updated_at = progress.updated_at;
+        true
+    };
+    let turn_status_changed = if work.turn_status == progress.status {
+        false
+    } else {
+        work.turn_status.clone_from(&progress.status);
+        true
+    };
+    let heartbeat_changed = if work.heartbeat == progress.heartbeat {
+        false
+    } else {
+        work.heartbeat.clone_from(&progress.heartbeat);
+        true
+    };
+    let state_changed =
+        if let Some(next_state) = progress_work_state(&progress.status) {
+            if work.state == next_state {
+                false
+            } else {
+                work.state = next_state;
+                true
+            }
+        } else {
+            false
+        };
+    title_changed
+        || updated_at_changed
+        || turn_status_changed
+        || heartbeat_changed
+        || state_changed
 }
 
 #[cfg(test)]

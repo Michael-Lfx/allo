@@ -24,6 +24,8 @@ pub mod tool;
 pub mod types;
 
 #[cfg(test)]
+mod circuit_breaker_tests;
+#[cfg(test)]
 mod provider_tests;
 #[cfg(test)]
 mod service_tests;

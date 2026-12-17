@@ -40,6 +40,7 @@ impl AgentHandle {
     ) -> LiveSessionProgressSnapshot {
         let live = lock(&self.inner.state.live);
         let mut sessions = Vec::with_capacity(live.len());
+
         for (id, session) in live.iter() {
             sessions.push(LiveSessionProgress {
                 id: id.clone(),
@@ -52,6 +53,8 @@ impl AgentHandle {
             });
         }
         sessions.sort_by(|a, b| a.id.cmp(&b.id));
+        drop(live);
+
         LiveSessionProgressSnapshot { sessions }
     }
 }
