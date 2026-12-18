@@ -15,7 +15,7 @@ use flowy_agent_core::{
 use crate::artifact_store::{ArtifactStore, PublicationState};
 
 use super::attention::clip_attention_summary;
-use super::automation::is_run_worker_record;
+use super::automation::is_non_interactive_worker_record;
 use super::{AgentHandle, lock};
 
 const SUMMARY_MAX_CHARS: usize = 96;
@@ -68,7 +68,7 @@ impl AgentHandle {
             let user_children: Vec<&SessionRecord> = all_children
                 .iter()
                 .copied()
-                .filter(|child| !is_run_worker_record(rec, &child.id))
+                .filter(|child| !is_non_interactive_worker_record(child))
                 .collect();
             let family_ids = build_family_ids(&rec.id, &user_children);
             if self.session_family_has_inflight_work(
@@ -112,7 +112,10 @@ impl AgentHandle {
         let sessions = engine.sessions();
         let root = sessions.iter().find(|rec| rec.id == root_id)?;
         if completed_session_id != root_id
-            && is_run_worker_record(root, completed_session_id)
+            && sessions
+                .iter()
+                .find(|rec| rec.id == completed_session_id)
+                .is_some_and(is_non_interactive_worker_record)
         {
             return None;
         }
@@ -123,7 +126,7 @@ impl AgentHandle {
             .iter()
             .filter(|rec| {
                 rec.root_session_id.as_deref() == Some(&root_id)
-                    && !is_run_worker_record(root, &rec.id)
+                    && !is_non_interactive_worker_record(rec)
             })
             .collect();
         let family_ids = build_family_ids(&root_id, &user_children);
@@ -187,7 +190,7 @@ pub(super) fn settled_result_for_root(
     let user_children: Vec<&SessionRecord> = children
         .iter()
         .copied()
-        .filter(|child| !is_run_worker_record(root, &child.id))
+        .filter(|child| !is_non_interactive_worker_record(child))
         .collect();
     if user_children.iter().any(|child| {
         child.status.is_busy()

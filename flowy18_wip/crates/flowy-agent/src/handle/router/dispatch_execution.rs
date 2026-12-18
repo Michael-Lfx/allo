@@ -101,7 +101,11 @@ impl AgentRuntime {
             {
                 return Err("ROUTER_DELETING");
             }
-            self.validate_session_workspace_by_record(router_id, &parent)?;
+            if req.automation_turn_scope.is_none()
+                && req.explicit_dispatch_turn_scope.is_none()
+            {
+                self.validate_session_workspace_by_record(router_id, &parent)?;
+            }
             let origin_message_id =
                 req.caller_submission_id.as_deref().and_then(|sub| {
                     engine.origin_message_id_for_submission(router_id, sub)
@@ -151,10 +155,12 @@ impl AgentRuntime {
             };
             let expected_deliverables = match intent {
                 DispatchIntent::Standard => {
-                    if self.is_creation_desk_context(
-                        &parent,
-                        req.goal_capability.as_deref(),
-                    ) {
+                    if req.automation_turn_scope.is_some()
+                        || self.is_creation_desk_context(
+                            &parent,
+                            req.goal_capability.as_deref(),
+                        )
+                    {
                         resolve_dispatch_expected_deliverables(&req)
                     } else {
                         let live_assistant_texts: Vec<String> =
@@ -306,7 +312,11 @@ impl AgentRuntime {
                         );
                     }
                     let worker_id = format!("w-{}", next_stamp());
-                    let turn_scope = req.automation_turn_scope.clone().map(
+                    let explicit_scope = req
+                        .automation_turn_scope
+                        .clone()
+                        .or_else(|| req.explicit_dispatch_turn_scope.clone());
+                    let turn_scope = explicit_scope.map(
                         |scope| {
                             let project_id = match &scope.origin {
                                 flowy_agent_core::SessionOrigin::Project {
@@ -421,6 +431,14 @@ impl AgentRuntime {
                             role: SessionRole::Worker,
                             root_session_id: Some(router_id.to_owned()),
                             access_mode: mode,
+                            worker_provenance: if req
+                                .automation_turn_scope
+                                .is_some()
+                            {
+                                flowy_agent_core::WorkerProvenance::Automation
+                            } else {
+                                flowy_agent_core::WorkerProvenance::Interactive
+                            },
                             xlsx_preflight: intent
                                 == DispatchIntent::ProjectXlsxPreflight,
                             last_route_key: parent.last_route_key.clone(),

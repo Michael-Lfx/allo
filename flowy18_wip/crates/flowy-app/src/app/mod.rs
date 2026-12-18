@@ -602,12 +602,15 @@ impl FlowyApp {
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
-        let active_session = self.studio.read(cx).agent.active_session_id();
+        let agent = self.studio.read(cx).agent.clone();
+        let active_session = agent.active_session_id();
+        let active_scope = agent.active_context_scope_key();
         let on_automation = self.section == Section::Automation;
-        let events = self
-            .automations
-            .read(cx)
-            .refresh(active_session.as_deref(), on_automation);
+        let events = self.automations.read(cx).refresh(
+            active_session.as_deref(),
+            active_scope.as_deref(),
+            on_automation,
+        );
         self.apply_automation_events(&events, cx);
     }
 
@@ -616,12 +619,15 @@ impl FlowyApp {
         action: &flowy_studio::AutomationUiAction,
         cx: &mut Context<'_, Self>,
     ) {
-        let active_session = self.studio.read(cx).agent.active_session_id();
+        let agent = self.studio.read(cx).agent.clone();
+        let active_session = agent.active_session_id();
+        let active_scope = agent.active_context_scope_key();
         let on_automation = self.section == Section::Automation;
         let events = self.automations.update(cx, |rt, _| {
             rt.handle_automation_action(
                 action,
                 active_session.as_deref(),
+                active_scope.as_deref(),
                 on_automation,
             )
         });

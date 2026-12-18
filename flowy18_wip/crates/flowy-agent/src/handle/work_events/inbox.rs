@@ -513,7 +513,7 @@ fn finish_announcement_fallback(
         {
             return;
         }
-        match result {
+        let outcome = match result {
             Ok(()) => {
                 let batch = std::mem::take(&mut inbox.in_flight);
                 inbox.announcement_in_flight = false;
@@ -541,7 +541,9 @@ fn finish_announcement_fallback(
                 );
                 Some(Some(delay))
             }
-        }
+        };
+        drop(inboxes);
+        outcome
     };
     match next {
         Some(None) => schedule_router_inbox_flush(harness, router_id),
@@ -580,7 +582,9 @@ fn schedule_fallback_retry(
             {
                 return;
             }
-            inbox.in_flight.clone()
+            let batch = inbox.in_flight.clone();
+            drop(inboxes);
+            batch
         };
         if batch.is_empty() {
             return;
@@ -595,7 +599,9 @@ fn arm_busy_retry(harness: &Arc<AgentRuntime>, router_id: &str) {
         let inbox = inboxes.entry(router_id.to_owned()).or_default();
         let attempt = inbox.busy_attempts;
         inbox.busy_attempts = inbox.busy_attempts.saturating_add(1);
-        busy_backoff(attempt)
+        let delay = busy_backoff(attempt);
+        drop(inboxes);
+        delay
     };
     schedule_router_inbox_flush_after(harness, router_id, delay);
 }
@@ -606,7 +612,9 @@ fn arm_retry_not_before(harness: &Arc<AgentRuntime>, router_id: &str) {
         let Some(inbox) = inboxes.get(router_id) else {
             return;
         };
-        inbox.retry_not_before_ms.saturating_sub(now_ms()).max(1)
+        let delay = inbox.retry_not_before_ms.saturating_sub(now_ms()).max(1);
+        drop(inboxes);
+        delay
     };
     schedule_router_inbox_flush_after(
         harness,
@@ -932,7 +940,7 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
             let Some(inbox) = inboxes.get(&router_id) else {
                 return;
             };
-            drained
+            let scopes: HashMap<EventKey, FrozenScope> = drained
                 .iter()
                 .filter_map(|event| {
                     inbox
@@ -941,7 +949,9 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
                         .cloned()
                         .map(|scope| (EventKey::from_event(event), scope))
                 })
-                .collect()
+                .collect();
+            drop(inboxes);
+            scopes
         };
         park_readonly_file_disambiguations(&harness, &router_id, &mut drained);
         let engine_opt = lock(&harness.engine).clone();
@@ -998,6 +1008,33 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
                 inbox.requeue(deferred_other_scope);
                 inbox.in_flight.clone_from(&drained);
             }
+        }
+        if !drained.is_empty()
+            && (matches!(batch_scope, OutboundContextScope::UnknownFailClosed)
+                || batch_turn_scope.is_none())
+        {
+            // An unattributed legacy/removed Worker has no model-visible
+            // owner. Keep it out of every Router prompt and result evidence;
+            // diagnose host-side and release inbox ownership for later scopes.
+            {
+                let mut inboxes = lock(&harness.state.router_inboxes);
+                if let Some(inbox) = inboxes.get_mut(&router_id) {
+                    inbox.announcement_in_flight = false;
+                    inbox.in_flight.clear();
+                    inbox.failed_attempts = 0;
+                    inbox.fallback_attempts = 0;
+                    inbox.retry_not_before_ms = 0;
+                    inbox.remove_scopes_for(&drained);
+                }
+            }
+            tracing::warn!(
+                target: "flowy.router",
+                router_id = %router_id,
+                events = drained.len(),
+                "refused to submit unattributed WorkEventBatch to the model"
+            );
+            schedule_router_inbox_flush(&harness, &router_id);
+            return;
         }
         let mut works_snapshot = harness.child_works(&router_id);
         works_snapshot
@@ -1097,7 +1134,7 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
                 },
                 is_router_announcement: true,
                 bypass_busy_queue: true,
-                turn_scope: batch_turn_scope.clone(),
+                turn_scope: batch_turn_scope,
                 ..ResumedSubmission::default()
             }),
         );
@@ -1207,6 +1244,7 @@ fn legacy_resolve_work_event_scope(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Instant;
 
@@ -1283,6 +1321,7 @@ mod tests {
             let inbox = inboxes.get_mut("router").unwrap();
             inbox.in_flight = inbox.events.drain(..).collect();
             inbox.announcement_in_flight = true;
+            drop(inboxes);
         }
         clear_announcement_in_flight(&state, "router");
         let inboxes = lock(&state.router_inboxes);
@@ -1295,7 +1334,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["w-0", "w-1", "w-2"]
         );
-        assert!(inbox.in_flight.is_empty());
+        assert_eq!(inbox.in_flight.len(), 0);
         assert!(!inbox.announcement_in_flight);
         assert_eq!(inbox.scopes.len(), 3);
         drop(inboxes);
@@ -1330,6 +1369,7 @@ mod tests {
             inbox.in_flight = inbox.events.drain(..).collect();
             inbox.announcement_in_flight = true;
             inbox.failed_attempts = ANNOUNCEMENT_RETRY_DELAYS.len();
+            drop(inboxes);
         }
         harness
             .state
@@ -1358,11 +1398,11 @@ mod tests {
         let inboxes = lock(&harness.state.router_inboxes);
         let inbox = inboxes.get(&router_id).unwrap();
         assert!(!inbox.announcement_in_flight);
-        assert!(inbox.in_flight.is_empty());
-        assert!(inbox.events.is_empty());
+        assert_eq!(inbox.in_flight.len(), 0);
+        assert_eq!(inbox.events.len(), 0);
         assert_eq!(inbox.fallback_attempts, 0);
         assert!(inbox.fallback_generation >= 1);
-        assert!(inbox.scopes.is_empty());
+        assert_eq!(inbox.scopes.len(), 0);
         drop(inboxes);
         drop(handle);
         let _ = std::fs::remove_dir_all(root);

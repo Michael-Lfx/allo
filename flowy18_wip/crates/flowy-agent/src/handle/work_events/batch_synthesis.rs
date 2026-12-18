@@ -312,15 +312,17 @@ pub(super) fn format_work_event_batch(
     // Only the evidence for this batch enters the Router prompt.
     let per_result_chars = (12_000 / events.len().max(1)).min(4_000);
     for event in events {
-        let stale = works
-            .iter()
-            .find(|work| work.work_id == event.worker_id)
-            .is_some_and(|work| {
-                matches!(
-                    (event.contract_revision, work.contract_revision),
-                    (Some(event_rev), Some(work_rev)) if event_rev < work_rev
-                )
-            });
+        // Evidence is emitted only for an authoritative Worker still present
+        // in the already scope-filtered snapshot for this batch.
+        let Some(work) =
+            works.iter().find(|work| work.work_id == event.worker_id)
+        else {
+            continue;
+        };
+        let stale = matches!(
+            (event.contract_revision, work.contract_revision),
+            (Some(event_rev), Some(work_rev)) if event_rev < work_rev
+        );
         if !stale
             && let Some(rec) = router_rec
                 .as_ref()

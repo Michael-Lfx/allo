@@ -71,7 +71,6 @@ UPDATE automations SET paused_reason =
     CASE WHEN enabled = 1 THEN NULL ELSE 'user' END;
 UPDATE runs SET delivered_at_ms = finished_at_ms
     WHERE finished_at_ms IS NOT NULL;
-PRAGMA user_version = 3;
 ";
 
 /// v3 -> v4. Legacy automations keep NULL scope and are hidden/denied by the
@@ -124,15 +123,19 @@ impl AutomationStore {
         }
         let mut conn = open_sqlite(path)?;
         let version = user_version(&conn).ok();
-        let migrated = match version {
-            Some(LEGACY_SCHEMA_VERSION) => migrate_v2_to_v3(&mut conn)
-                .and_then(|()| migrate_v3_to_v4(&mut conn))
-                .is_ok(),
-            Some(3) => migrate_v3_to_v4(&mut conn).is_ok(),
-            _ => false,
-        };
-        if migrated {
-            return Self::init(conn);
+        match version {
+            Some(LEGACY_SCHEMA_VERSION) => {
+                // One transaction across both steps: a transient failure
+                // leaves the valid v2 file untouched and is surfaced, never
+                // mistaken for an unknown database that should be replaced.
+                migrate_v2_to_v4(&mut conn)?;
+                return Self::init(conn);
+            }
+            Some(3) => {
+                migrate_v3_to_v4(&mut conn)?;
+                return Self::init(conn);
+            }
+            _ => {}
         }
         // An unreadable file counts as unknown and is kept as a backup.
         if !is_current_or_empty(&conn).unwrap_or(false) {
@@ -474,9 +477,9 @@ fn is_current_or_empty(conn: &Connection) -> rusqlite::Result<bool> {
     Ok(version == 0 && objects == 0)
 }
 
-/// Upgrades a version 2 database in one transaction. On any failure nothing
-/// is changed and the caller falls back to the backup path.
-fn migrate_v2_to_v3(conn: &mut Connection) -> Result<(), StoreError> {
+/// Upgrades a version 2 database directly to v4 in one transaction. On any
+/// failure nothing is changed and the error is propagated to the caller.
+fn migrate_v2_to_v4(conn: &mut Connection) -> Result<(), StoreError> {
     let tx = conn.transaction()?;
     tx.execute_batch(MIGRATE_V2_TO_V3)?;
     let rows = {
@@ -507,7 +510,8 @@ fn migrate_v2_to_v3(conn: &mut Connection) -> Result<(), StoreError> {
             params![grant, id],
         )?;
     }
-    tx.execute_batch("PRAGMA user_version = 3;")?;
+    tx.execute_batch(MIGRATE_V3_TO_V4)?;
+    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
     tx.commit()?;
     Ok(())
 }

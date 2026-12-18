@@ -859,7 +859,7 @@ pub(in crate::handle) fn lookup_turn_workspace_scope_with_record(
 ///   `None` when both are absent.
 /// - `SessionOrigin::Unknown` -> `None` (fail-closed; never guesses ownership).
 #[must_use]
-pub(crate) fn canonical_context_scope_key(
+pub fn canonical_context_scope_key(
     origin: &SessionOrigin,
     workspace_root: Option<&Path>,
 ) -> Option<String> {
@@ -980,17 +980,12 @@ pub(in crate::handle) struct RouterTurnScopeQuery<'a> {
     pub(in crate::handle) origin_message_id: Option<&'a str>,
 }
 
-/// Resolves the confirmed submission-time `(OutboundContextScope, workspace_root)`
-/// for an internal Router turn that did not arrive with an admitted TurnScope
-/// (for example a card resume or goal continuation).
-///
-/// Priority:
-/// 1. B1 durable submission/origin `TurnScope` (and its in-memory mirror).
-/// 2. Persisted scope of `origin_message_id` in `core_session.turn_context_scopes`
-///    (for `CardResume` and `[GoalContinuation]`, failing closed if the origin
-///    exists without a recorded scope).
-/// Anything else fails closed; Router record origin/workspace and the active
-/// window are never guessed as a fallback owner.
+/// Resolves the confirmed `(OutboundContextScope, workspace_root)` for an
+/// internal Router turn that did not arrive with an admitted `TurnScope`.
+/// First uses the durable B1 submission/origin scope and its in-memory mirror,
+/// then the recorded `origin_message_id` scope for card resume or goal
+/// continuation. Anything else fails closed; Router record origin/workspace
+/// and the active window are never guessed as a fallback owner.
 #[must_use]
 pub(in crate::handle) fn resolve_router_turn_scope(
     query: &RouterTurnScopeQuery<'_>,

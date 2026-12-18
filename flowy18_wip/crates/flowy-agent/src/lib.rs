@@ -80,6 +80,7 @@ pub use flowy_agent_store::{
     VerifyReportRecord,
 };
 pub use flowy_skills::{InstallOrigin, InstalledSkill};
+pub use handle::automation::stored_context_scope_key as automation_context_scope_key;
 pub use handle::{
     AcceptedRun, AgentHandle, AgentUpdate, AgentWorkspace,
     ArmedIsolatedQaPermit, AttentionCapabilities, AttentionItem, AttentionKind,

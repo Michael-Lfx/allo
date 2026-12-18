@@ -77,7 +77,7 @@ pub(super) struct RunConfigBuildInput<'a> {
     pub(super) pool_task_id: String,
     pub(super) workspace_lock_scope:
         &'a crate::handle::workspace_lock::WorkspaceLockScope,
-    /// The already verified submission-time TurnScope from admission. This is
+    /// The already verified submission-time `TurnScope` from admission. This is
     /// the single source of truth for outbound context, tools and plan roots.
     pub(super) confirmed_turn_scope: Option<&'a flowy_agent_core::TurnScope>,
     pub(super) pending_claim: &'a mut Option<AcceptedClaim>,
@@ -272,9 +272,18 @@ impl AgentRuntime {
             run_config.outbound_context_scope = Some(turn_scope.clone());
             // Router keeps thinking on, capped at low effort to bound latency.
             run_config.route.thinking = Some(ThinkingLevel::Low);
+            let dispatch_turn_scope =
+                confirmed_turn_scope.cloned().or_else(|| match &turn_scope {
+                    flowy_agent_core::OutboundContextScope::Scoped(key) if key == "home" => {
+                        Some(flowy_agent_core::TurnScope::home())
+                    }
+                    flowy_agent_core::OutboundContextScope::Scoped(_)
+                    | flowy_agent_core::OutboundContextScope::UnknownFailClosed => None,
+                });
             let inspect_scope = router::collect_router_inspect_scope(
                 turn_scope.clone(),
                 turn_workspace_root,
+                dispatch_turn_scope,
                 authorized_attachments,
                 effective_submission.as_ref(),
             );

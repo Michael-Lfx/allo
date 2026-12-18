@@ -1042,7 +1042,7 @@ fn persisted_project_scope_executes_in_a_after_window_switches_to_b() {
     // Router's current origin/workspace is no longer evidence of the task's
     // owner. Only the automation's persisted creation scope may decide.
     handle.set_workspace_for_new_sessions(Some(
-        crate::AgentWorkspace::for_root(project_b.clone()),
+        crate::AgentWorkspace::for_root(project_b),
     ));
     let work_id = handle
         .inner
@@ -1071,4 +1071,289 @@ fn persisted_project_scope_executes_in_a_after_window_switches_to_b() {
     assert_eq!(global_run.automation_id, task.id);
     let persisted = global_owner.get(task.id).unwrap();
     assert_eq!(stored_context_scope_key(&persisted), Some(expected_key));
+}
+
+fn evict_dispatch_index(
+    handle: &AgentHandle,
+    router_id: &str,
+    workers: &[&str],
+) {
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+    let base = u64::try_from(now_ms())
+        .unwrap_or(0)
+        .saturating_add(10_000_000);
+    for index in 0..128_u64 {
+        engine
+            .record_dispatch_request(
+                router_id,
+                flowy_agent_core::DispatchRecord {
+                    request_id: format!("eviction-{index}"),
+                    fingerprint: format!("fp-{index}"),
+                    worker_id: format!("synthetic-{index}"),
+                    receipt_id: String::new(),
+                    origin_message_id: None,
+                    dispatch_identity: None,
+                    created_at_ms: base + index,
+                },
+            )
+            .unwrap();
+    }
+    let router = engine.session(router_id).unwrap();
+    assert!(router.dispatch_requests.len() <= 128);
+    for worker in workers {
+        assert!(
+            !router
+                .dispatch_requests
+                .values()
+                .any(|record| record.worker_id == *worker),
+            "worker {worker} must have been genuinely evicted"
+        );
+    }
+}
+
+#[test]
+fn b2_128_evicted_automation_worker_keeps_identity_and_no_tools_while_normal_worker_keeps_tools()
+ {
+    use flowy_agent_core::WorkerProvenance;
+    let root = Scratch::new("eviction-tools");
+    let handle = echo_handle(&root.0);
+    install_service(&handle);
+    let router_id = handle.ensure_primary_router_session().unwrap();
+    let normal =
+        dispatch_user_work(&handle, &router_id, WorkAccessMode::ReadWrite);
+    let task = automation(&router_id, Access::Write);
+    let automated = handle
+        .inner
+        .dispatch_run(&task, RunId::generate(), "scheduled run")
+        .unwrap();
+    evict_dispatch_index(&handle, &router_id, &[&normal, &automated]);
+    let normal_record = record(&handle, &normal);
+    let auto_record = record(&handle, &automated);
+    assert_eq!(
+        normal_record.worker_provenance,
+        WorkerProvenance::Interactive
+    );
+    assert_eq!(auto_record.worker_provenance, WorkerProvenance::Automation);
+    assert!(handle.inner.automation_tools_for(&normal_record).is_some());
+    assert!(handle.inner.automation_tools_for(&auto_record).is_none());
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+    assert!(!AgentRuntime::is_run_worker(&engine, &router_id, &normal));
+    assert!(AgentRuntime::is_run_worker(&engine, &router_id, &automated));
+    let mut legacy = normal_record;
+    legacy.id = "w-legacy-unknown".into();
+    legacy.worker_provenance = WorkerProvenance::Unknown;
+    assert!(
+        handle.inner.automation_tools_for(&legacy).is_none(),
+        "unknown provenance must not receive automation tools"
+    );
+    engine.insert_session(legacy).unwrap();
+    assert!(AgentRuntime::is_run_worker(
+        &engine,
+        &router_id,
+        "w-legacy-unknown"
+    ));
+    let reopened = serde_json::to_value(auto_record).unwrap();
+    assert!(reopened.get("worker_provenance").is_some());
+}
+
+#[test]
+fn r1_automation_ignores_stale_parent_project_but_rejects_its_own_revoked_directory()
+ {
+    use flowy_agent_core::{SessionOrigin, SessionWorkspace, TurnScope};
+    let root = Scratch::new("automation-parent-stale");
+    let project_a = root.0.join("project-a");
+    let project_b = root.0.join("project-b");
+    std::fs::create_dir_all(&project_a).unwrap();
+    std::fs::create_dir_all(&project_b).unwrap();
+    let handle = echo_handle(&root.0);
+    install_service(&handle);
+    let router_id = handle.ensure_primary_router_session().unwrap();
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+    engine
+        .set_session_origin_workspace(
+            &router_id,
+            SessionOrigin::Project {
+                project_id: Some("beta".into()),
+            },
+            Some(SessionWorkspace {
+                root: project_b.clone(),
+            }),
+        )
+        .unwrap();
+    std::fs::remove_dir_all(&project_b).unwrap();
+    let scope_a = serde_json::to_string(&TurnScope::project(
+        Some("alpha".into()),
+        project_a.clone(),
+    ))
+    .unwrap();
+    let project_task = Automation {
+        access: Access::Read,
+        context_scope_json: Some(scope_a.clone()),
+        ..automation(&router_id, Access::Read)
+    };
+    let work_id = handle
+        .inner
+        .dispatch_run(&project_task, RunId::generate(), "healthy alpha run")
+        .expect("stale parent project B must not block healthy automation A");
+    let worker = record(&handle, &work_id);
+    assert!(matches!(
+        worker.origin,
+        SessionOrigin::Project { ref project_id } if project_id.as_deref() == Some("alpha")
+    ));
+    let home_work = handle
+        .inner
+        .dispatch_run(
+            &automation(&router_id, Access::Read),
+            RunId::generate(),
+            "healthy home run",
+        )
+        .expect("stale parent project B must not block Home automation");
+    assert_eq!(record(&handle, &home_work).origin, SessionOrigin::Home);
+    std::fs::remove_dir_all(&project_a).unwrap();
+    let denied = handle
+        .inner
+        .dispatch_run(&project_task, RunId::generate(), "revoked alpha")
+        .expect_err("invalid own scope must fail closed");
+    assert_eq!(denied, "WORK_SCOPE_DENIED");
+    let executor = handle.automation_executor();
+    assert!(!executor.is_ready(&project_task));
+}
+
+#[test]
+fn r2_automation_ignores_parent_active_reply_and_parent_target_workspace() {
+    use flowy_agent_core::{SessionOrigin, SessionWorkspace, TurnScope};
+    let root = Scratch::new("automation-parent-r2");
+    let project_a = root.0.join("project-a");
+    let project_b = root.0.join("project-b");
+    for dir in [
+        project_a.join("only"),
+        project_b.join("dir1"),
+        project_b.join("dir2"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(project_a.join("report.md"), "alpha").unwrap();
+    std::fs::write(project_b.join("dir1").join("report.md"), "b1").unwrap();
+    std::fs::write(project_b.join("dir2").join("report.md"), "b2").unwrap();
+    let handle = echo_handle(&root.0);
+    install_service(&handle);
+    let router_id = handle.ensure_primary_router_session().unwrap();
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+    engine
+        .set_session_origin_workspace(
+            &router_id,
+            SessionOrigin::Project {
+                project_id: Some("beta".into()),
+            },
+            Some(SessionWorkspace {
+                root: project_b.clone(),
+            }),
+        )
+        .unwrap();
+    lock(&handle.inner.state.live)
+        .get_mut(&router_id)
+        .unwrap()
+        .projection
+        .lines
+        .push(ChatLine::Assistant {
+            text: "正在生成 secret_b_q4.xlsx".into(),
+            message_id: None,
+        });
+    let scope_a = serde_json::to_string(&TurnScope::project(
+        Some("alpha".into()),
+        project_a.clone(),
+    ))
+    .unwrap();
+    let read_task = Automation {
+        access: Access::Read,
+        context_scope_json: Some(scope_a.clone()),
+        ..automation(&router_id, Access::Read)
+    };
+    let read_worker = handle
+        .inner
+        .dispatch_run(&read_task, RunId::generate(), "summarise alpha notes")
+        .expect("B reply promise must not make A read automation fail");
+    assert_eq!(
+        record(&handle, &read_worker).access_mode,
+        WorkAccessMode::ReadOnly
+    );
+    let write_task = Automation {
+        access: Access::Write,
+        context_scope_json: Some(scope_a),
+        ..automation(&router_id, Access::Write)
+    };
+    let write_worker = handle
+        .inner
+        .dispatch_run(&write_task, RunId::generate(), "summarise alpha notes")
+        .expect("B reply promise must not contaminate A write contract");
+    let serialized =
+        serde_json::to_string(&record(&handle, &write_worker)).unwrap();
+    assert!(!serialized.contains("secret_b_q4.xlsx"));
+    let ambiguous_worker = handle
+        .inner
+        .dispatch_run(&write_task, RunId::generate(), "update report.md")
+        .expect(
+            "A has one report.md; B's duplicate names must not block or leak",
+        );
+    assert!(record(&handle, &ambiguous_worker).workspace.is_some());
+    let router_after = engine.session(&router_id).unwrap();
+    assert!(
+        router_after
+            .target_candidates
+            .values()
+            .all(|candidate| !candidate.rel_path.contains("report.md")),
+        "automation scan must not write B candidates back to Router"
+    );
+}
+
+#[test]
+fn r5_invalid_scope_never_confirms_or_enables_unconfirmed_automation() {
+    use flowy_agent_core::TurnScope;
+    let root = Scratch::new("r5-no-confirm");
+    let project_a = root.0.join("project-a");
+    std::fs::create_dir_all(&project_a).unwrap();
+    let handle = echo_handle(&root.0);
+    install_service(&handle);
+    let service = lock(&handle.inner.state.automation).clone().unwrap();
+    service.set_signed_in(true);
+    let router_id = handle.ensure_primary_router_session().unwrap();
+    let scope_json = serde_json::to_string(&TurnScope::project(
+        Some("alpha".into()),
+        project_a.clone(),
+    ))
+    .unwrap();
+    let task = service
+        .create_pending_in_scope(
+            &router_id,
+            flowy_automation::AutomationInput {
+                title: "Unconfirmed".into(),
+                action: Action::AgentTask {
+                    prompt: "check".into(),
+                },
+                trigger: TriggerSpec::Once {
+                    scheduled_at_ms: now_ms() + 3_600_000,
+                },
+                access: Access::Read,
+            },
+            &scope_json,
+        )
+        .unwrap();
+    let run = Run {
+        status: RunStatus::Succeeded,
+        output: Some("verified".into()),
+        finished_at_ms: Some(now_ms()),
+        ..Run::started(task.id, now_ms())
+    };
+    std::fs::remove_dir_all(&project_a).unwrap();
+    let delivered = handle
+        .runtime_handle()
+        .block_on(handle.automation_executor().deliver(&task, &run));
+    assert!(!delivered);
+    let after = service.get(task.id).unwrap();
+    assert!(!after.enabled);
+    assert!(after.grant.is_none());
+    assert_eq!(
+        after.paused_reason,
+        Some(flowy_automation::PausedReason::Unconfirmed)
+    );
 }

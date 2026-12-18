@@ -196,7 +196,7 @@ pub struct Automation {
     pub next_run_at_ms: Option<i64>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
-    /// Durable opaque host TurnScope serialized at creation. The automation
+    /// Durable opaque host `TurnScope` serialized at creation. The automation
     /// library does not interpret it; the agent validates it before execution.
     #[serde(default, skip_serializing)]
     pub context_scope_json: Option<String>,

@@ -982,14 +982,20 @@ fn scoped_managed_plan_roots_isolate_a_b_home_and_reject_unknown() {
         .0,
         "WORK_SCOPE_DENIED"
     );
-    assert!(
-        !data_root.join("managed_plans").join("r-one").exists()
-            || root_a.exists()
-    );
+    let mut scope_dirs: Vec<String> =
+        std::fs::read_dir(data_root.join("managed_plans").join("r-one"))
+            .unwrap()
+            .map(|entry| {
+                entry.unwrap().file_name().to_string_lossy().into_owned()
+            })
+            .collect();
+    scope_dirs.sort();
+    assert_eq!(scope_dirs.len(), 3, "Unknown must not create a scope root");
     let inspect = |scope: &OutboundContextScope, allowed: Vec<PathBuf>| {
         super::managed_plan::RouterInspectScope {
             turn_scope: scope.clone(),
             workspace_root: None,
+            confirmed_turn_scope: None,
             authorized_attachments: AuthorizedReadAttachments::default(),
             authorized_files: allowed,
             authorized_dirs: Vec::new(),
@@ -1077,6 +1083,7 @@ fn fast_read_unauthorized_existing_missing_directory_unc_and_traversal_are_indis
             "a".repeat(64)
         )),
         workspace_root: Some(ws.clone()),
+        confirmed_turn_scope: None,
         authorized_attachments: AuthorizedReadAttachments::default(),
         authorized_files: Vec::new(),
         authorized_dirs: Vec::new(),

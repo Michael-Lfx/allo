@@ -173,6 +173,9 @@ pub(super) struct DispatchWorkRequest {
     /// Host-only scope override for automation runs. Never populated from
     /// model tool arguments.
     pub(super) automation_turn_scope: Option<flowy_agent_core::TurnScope>,
+    /// Host-only scope binding for ordinary model-initiated `dispatch_work`.
+    pub(super) explicit_dispatch_turn_scope:
+        Option<flowy_agent_core::TurnScope>,
 }
 
 impl Default for DispatchWorkRequest {
@@ -194,6 +197,7 @@ impl Default for DispatchWorkRequest {
             context_references: Vec::new(),
             authorized_attachments: Vec::new(),
             automation_turn_scope: None,
+            explicit_dispatch_turn_scope: None,
         }
     }
 }

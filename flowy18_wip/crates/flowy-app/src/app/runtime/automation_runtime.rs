@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flowy_agent::AgentHandle;
+use flowy_agent::{AgentHandle, automation_context_scope_key};
 use flowy_automation::{
     Automation, AutomationId, AutomationService, AutomationStore, Run,
     RunExecutor, ServiceError, Worker, WorkerConfig, now_ms,
@@ -216,6 +216,7 @@ impl AutomationRuntime {
     fn conversation_automations(
         &self,
         conversation: Option<&str>,
+        active_scope_key: Option<&str>,
     ) -> Vec<ConversationAutomation> {
         let Some(service) = &self.service else {
             return Vec::new();
@@ -223,10 +224,17 @@ impl AutomationRuntime {
         let Some(conversation) = conversation else {
             return Vec::new();
         };
+        let Some(active_scope_key) = active_scope_key else {
+            return Vec::new();
+        };
         service
             .list_for(conversation)
             .unwrap_or_default()
             .into_iter()
+            .filter(|automation| {
+                automation_context_scope_key(automation).as_deref()
+                    == Some(active_scope_key)
+            })
             .map(|automation| {
                 let last_run = service
                     .history(automation.id, 1)
@@ -329,12 +337,13 @@ impl AutomationRuntime {
     pub(in crate::app) fn refresh(
         &self,
         active_session_id: Option<&str>,
+        active_scope_key: Option<&str>,
         on_automation_section: bool,
     ) -> Vec<AutomationRuntimeEvent> {
         let mut events = Vec::with_capacity(3);
         events.push(AutomationRuntimeEvent::RunsChanged);
         events.push(AutomationRuntimeEvent::ConversationAutomationsUpdated(
-            self.conversation_automations(active_session_id),
+            self.conversation_automations(active_session_id, active_scope_key),
         ));
         if on_automation_section {
             events.push(AutomationRuntimeEvent::PageUpdated(
@@ -350,6 +359,7 @@ impl AutomationRuntime {
         &mut self,
         action: &AutomationUiAction,
         active_session_id: Option<&str>,
+        active_scope_key: Option<&str>,
         on_automation_section: bool,
     ) -> Vec<AutomationRuntimeEvent> {
         use AutomationUiAction as A;
@@ -357,7 +367,11 @@ impl AutomationRuntime {
             A::Navigate(view) => {
                 self.view = *view;
                 self.feedback = None;
-                return self.refresh(active_session_id, on_automation_section);
+                return self.refresh(
+                    active_session_id,
+                    active_scope_key,
+                    on_automation_section,
+                );
             }
             A::OpenConversation(conversation) => {
                 return vec![AutomationRuntimeEvent::OpenConversation(
@@ -449,7 +463,11 @@ impl AutomationRuntime {
         if saved {
             events.push(AutomationRuntimeEvent::CloseEditor);
         }
-        events.extend(self.refresh(active_session_id, on_automation_section));
+        events.extend(self.refresh(
+            active_session_id,
+            active_scope_key,
+            on_automation_section,
+        ));
         if !on_automation_section && chat_action {
             events.push(AutomationRuntimeEvent::Notice(feedback_key));
             if let (Some(target_id), Some(sid)) =
@@ -548,16 +566,20 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use flowy_agent::{AgentHandle, LlmConfig, TurnScope};
     use flowy_automation::schedule::{
         CalendarFrequency, CalendarRule, TriggerSpec,
     };
     use flowy_automation::{
         Access, Action, Automation, AutomationId, AutomationStore, CancelToken,
         DeliverFuture, Run, RunExecutor, RunFuture, RunId, RunOutcome,
-        RunReport, RunStatus,
+        RunReport, RunStatus, Worker, WorkerConfig,
     };
 
-    use super::{collect_interrupted_deliveries, deliver_interrupted_runs};
+    use super::{
+        AutomationRuntime, AutomationService, AutomationView,
+        collect_interrupted_deliveries, deliver_interrupted_runs,
+    };
 
     #[derive(Default)]
     struct CountingExecutor {
@@ -661,5 +683,98 @@ mod tests {
             saved.delivered_at_ms.is_some(),
             "delivered_at_ms must be recorded after delivery"
         );
+    }
+
+    #[test]
+    fn conversation_topbar_filters_by_active_scope_and_hides_legacy_rows() {
+        let store = Arc::new(AutomationStore::open_in_memory().unwrap());
+        let make = |scope: Option<&TurnScope>| Automation {
+            id: AutomationId::generate(),
+            conversation_id: "r-main".into(),
+            title: "task".into(),
+            action: Action::Reminder {
+                text: "hello".into(),
+            },
+            trigger: TriggerSpec::Once {
+                scheduled_at_ms: flowy_automation::now_ms() + 3_600_000,
+            },
+            access: Access::Read,
+            enabled: true,
+            paused_reason: None,
+            grant: None,
+            next_run_at_ms: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            context_scope_json: scope
+                .map(|scope| serde_json::to_string(scope).unwrap()),
+        };
+        let scope_a = TurnScope::project(
+            Some("alpha".into()),
+            std::path::PathBuf::from("C:/flowy-fixture-alpha"),
+        );
+        let scope_b = TurnScope::project(
+            Some("beta".into()),
+            std::path::PathBuf::from("C:/flowy-fixture-beta"),
+        );
+        let home = TurnScope::home();
+        let task_a = make(Some(&scope_a));
+        let task_b = make(Some(&scope_b));
+        let task_home = make(Some(&home));
+        let legacy = make(None);
+        for task in [&task_a, &task_b, &task_home, &legacy] {
+            store.save(task).unwrap();
+        }
+        let key_a = flowy_agent::automation_context_scope_key(&task_a).unwrap();
+        let key_b = flowy_agent::automation_context_scope_key(&task_b).unwrap();
+        let key_home =
+            flowy_agent::automation_context_scope_key(&task_home).unwrap();
+        let helper_root = std::env::temp_dir().join(format!(
+            "flowy-app-auto-scope-{}-{}",
+            std::process::id(),
+            flowy_automation::now_ms()
+        ));
+        std::fs::create_dir_all(&helper_root).unwrap();
+        let handle = AgentHandle::with_config(
+            helper_root.clone(),
+            LlmConfig {
+                api_key: None,
+                base_url: String::new(),
+                model: String::new(),
+                provider: String::new(),
+                ..LlmConfig::default()
+            },
+        );
+        let worker = Worker::start(
+            Arc::clone(&store),
+            Arc::new(CountingExecutor::default()),
+            WorkerConfig {
+                tick: std::time::Duration::from_secs(3600),
+                run_timeout: std::time::Duration::from_secs(60),
+            },
+            handle.runtime_handle(),
+        );
+        let runtime = AutomationRuntime {
+            service: Some(Arc::new(AutomationService::new(store, worker))),
+            view: AutomationView::List,
+            feedback: None,
+            poll_task: None,
+            generation: 0,
+            store_root: std::path::PathBuf::new(),
+        };
+        let ids = |key: Option<&str>| {
+            runtime
+                .conversation_automations(Some("r-main"), key)
+                .into_iter()
+                .map(|item| item.automation.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(Some(&key_a)), vec![task_a.id]);
+        assert_eq!(ids(Some(&key_b)), vec![task_b.id]);
+        assert_eq!(ids(Some(&key_home)), vec![task_home.id]);
+        assert_eq!(ids(None), Vec::<AutomationId>::new());
+        assert_eq!(ids(Some("unknown-scope")), Vec::<AutomationId>::new());
+        drop(runtime);
+        drop(handle);
+        let _ = std::fs::remove_dir_all(helper_root);
     }
 }

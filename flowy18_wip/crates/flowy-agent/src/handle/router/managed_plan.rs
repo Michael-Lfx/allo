@@ -65,9 +65,11 @@ fn pure_normalize_absolute(path: &Path) -> Option<PathBuf> {
     }
     let stripped = crate::local_path::strip_verbatim_prefix(path);
     let stripped_text = stripped.to_string_lossy();
+    let invalid_colon = stripped_text
+        .match_indices(':')
+        .any(|(index, _)| index != 1);
     if stripped_text.contains('\0')
-        || stripped_text.contains(':')
-            && !stripped_text.as_bytes().get(1).is_some_and(|b| *b == b':')
+        || invalid_colon
         || crate::local_path::has_unc_or_device_prefix(&stripped_text)
     {
         return None;
@@ -219,12 +221,14 @@ pub fn issue_router_managed_plan_write(
     }
     let session = SessionId::new(trimmed)
         .map_err(|err| ("INVALID_ROUTER_ID", err.to_string()))?;
-    let plan_root =
-        scoped_managed_plan_root(data_root, trimmed, scope).ok_or((
-            "WORK_SCOPE_DENIED",
-            "managed plan writes require a confirmed project or Home scope"
-                .to_owned(),
-        ))?;
+    let plan_root = scoped_managed_plan_root(data_root, trimmed, scope)
+        .ok_or_else(|| {
+            (
+                "WORK_SCOPE_DENIED",
+                "managed plan writes require a confirmed project or Home scope"
+                    .to_owned(),
+            )
+        })?;
     ensure_no_symlink_components(&plan_root)
         .map_err(|err| ("BUSINESS_WRITE_FORBIDDEN", err.to_string()))?;
     flowy_core::fs::create_dir_all(&plan_root)
@@ -507,6 +511,10 @@ fn is_sensitive_read_path_for_router(
 pub(in crate::handle) struct RouterInspectScope {
     pub(in crate::handle) turn_scope: OutboundContextScope,
     pub(in crate::handle) workspace_root: Option<PathBuf>,
+    /// Full admission-confirmed scope used to bind `dispatch_work`; `None` for
+    /// legacy/test scopes that could only recover a hashed key.
+    pub(in crate::handle) confirmed_turn_scope:
+        Option<flowy_agent_core::TurnScope>,
     pub(in crate::handle) authorized_attachments: AuthorizedReadAttachments,
     pub(in crate::handle) authorized_files: Vec<PathBuf>,
     pub(in crate::handle) authorized_dirs: Vec<PathBuf>,
@@ -518,6 +526,7 @@ pub(in crate::handle) struct RouterInspectScope {
 pub(in crate::handle) fn collect_router_inspect_scope(
     turn_scope: OutboundContextScope,
     workspace_root: Option<PathBuf>,
+    confirmed_turn_scope: Option<flowy_agent_core::TurnScope>,
     authorized_attachments: AuthorizedReadAttachments,
     submission: Option<&PromptSubmission>,
 ) -> RouterInspectScope {
@@ -553,6 +562,7 @@ pub(in crate::handle) fn collect_router_inspect_scope(
     RouterInspectScope {
         turn_scope,
         workspace_root: effective_ws,
+        confirmed_turn_scope,
         authorized_attachments,
         authorized_files,
         authorized_dirs,

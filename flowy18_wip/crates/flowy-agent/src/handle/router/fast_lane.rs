@@ -12,7 +12,7 @@ use serde_json::json;
 
 use super::card_routing::ask_user_choice_tool;
 use super::dispatch_planner::{arg_opt_str, arg_str};
-use super::dispatch_tool::dispatch_work_tool;
+use super::dispatch_tool::dispatch_work_tool_bound;
 use super::managed_plan::{
     RouterInspectScope, router_inspect_file_tool, router_write_plan_tool,
 };
@@ -49,6 +49,7 @@ pub(in crate::handle) fn router_tool_registry(
         || RouterInspectScope {
             turn_scope: OutboundContextScope::UnknownFailClosed,
             workspace_root: None,
+            confirmed_turn_scope: None,
             authorized_attachments: AuthorizedReadAttachments::default(),
             authorized_files: Vec::new(),
             authorized_dirs: Vec::new(),
@@ -95,6 +96,7 @@ pub(in crate::handle) fn router_tool_registry(
             RouterInspectScope {
                 turn_scope,
                 workspace_root,
+                confirmed_turn_scope: None,
                 authorized_attachments: AuthorizedReadAttachments::default(),
                 authorized_files: Vec::new(),
                 authorized_dirs: Vec::new(),
@@ -124,8 +126,12 @@ pub(in crate::handle) fn router_tool_registry_for_scope(
         is_announcement,
         inspect_scope.turn_scope.clone(),
     ));
-    registry
-        .register(dispatch_work_tool(Weak::clone(&harness), router_id.clone()));
+    registry.register(dispatch_work_tool_bound(
+        Weak::clone(&harness),
+        router_id.clone(),
+        inspect_scope.turn_scope.clone(),
+        inspect_scope.confirmed_turn_scope.clone(),
+    ));
     registry.register(control_work_tool(
         Weak::clone(&harness),
         router_id.clone(),

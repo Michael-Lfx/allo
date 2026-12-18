@@ -44,11 +44,10 @@ const CANCEL_SETTLE: Duration = Duration::from_secs(30);
 const RUN_REQUEST_PREFIX: &str = "automation-run-";
 
 /// Canonical outbound-context key for an automation's persisted owner scope.
+///
 /// Missing, malformed, or unknown scopes deliberately yield `None` so legacy
 /// records are never adopted by Home or whichever project happens to be active.
-pub(crate) fn stored_context_scope_key(
-    automation: &Automation,
-) -> Option<String> {
+pub fn stored_context_scope_key(automation: &Automation) -> Option<String> {
     let raw = automation.context_scope_json.as_deref()?.trim();
     let scope: TurnScope = serde_json::from_str(raw).ok()?;
     context_scope_key(&scope)
@@ -56,7 +55,7 @@ pub(crate) fn stored_context_scope_key(
 
 /// Canonical key shared by tool principals, persisted automations, query/status
 /// filtering, dispatch, delivery, and reminder attribution.
-pub(crate) fn context_scope_key(scope: &TurnScope) -> Option<String> {
+pub fn context_scope_key(scope: &TurnScope) -> Option<String> {
     super::router::space_state::canonical_context_scope_key(
         &scope.origin,
         scope.workspace.as_ref().map(|ws| ws.root.as_path()),
@@ -103,15 +102,11 @@ impl AgentHandle {
     }
 }
 
-/// Whether `worker_id` was dispatched by an automation run on `router`.
-pub(super) fn is_run_worker_record(
-    router: &SessionRecord,
-    worker_id: &str,
-) -> bool {
-    router.dispatch_requests.values().any(|record| {
-        record.worker_id == worker_id
-            && record.request_id.starts_with(RUN_REQUEST_PREFIX)
-    })
+/// Whether a durable Worker record says it must not be treated as an ordinary
+/// interactive Worker. Automation members and unknown/legacy provenance both
+/// fail closed here; the bounded Router dispatch index is never consulted.
+pub(super) fn is_non_interactive_worker_record(worker: &SessionRecord) -> bool {
+    worker.worker_provenance != flowy_agent_core::WorkerProvenance::Interactive
 }
 
 impl AgentRuntime {
@@ -124,13 +119,11 @@ impl AgentRuntime {
     ) -> Option<(Arc<AutomationService>, String, TurnScope)> {
         if session.role != SessionRole::Worker
             || session.access_mode != WorkAccessMode::ReadWrite
+            || is_non_interactive_worker_record(session)
         {
             return None;
         }
         let conversation = session.root_session_id.clone()?;
-        if self.started_by_run(&conversation, &session.id) {
-            return None;
-        }
         let raw_scope = match &session.origin {
             SessionOrigin::Home => TurnScope::home(),
             SessionOrigin::Project { project_id } => TurnScope::project(
@@ -144,25 +137,17 @@ impl AgentRuntime {
         Some((service, conversation, scope))
     }
 
-    fn started_by_run(&self, conversation: &str, worker_id: &str) -> bool {
-        lock(&self.engine).clone().is_some_and(|engine| {
-            Self::is_run_worker(&engine, conversation, worker_id)
-        })
-    }
-
-    /// Whether `worker_id` was dispatched by an automation run in
-    /// `conversation`. Such a Worker reports through the run, not through the
-    /// Router's usual announcement.
+    /// Whether the effective durable Worker record is non-interactive
+    /// (automation or unknown provenance) under `conversation`.
     pub(super) fn is_run_worker(
         engine: &Engine,
         conversation: &str,
         worker_id: &str,
     ) -> bool {
-        engine
-            .with_session(conversation, |router| {
-                is_run_worker_record(router, worker_id)
-            })
-            .unwrap_or(false)
+        engine.session(worker_id).is_some_and(|worker| {
+            is_non_interactive_worker_record(&worker)
+                && worker.root_session_id.as_deref() == Some(conversation)
+        })
     }
 
     /// Dispatches the run's Worker in the owning conversation.
@@ -473,10 +458,12 @@ impl AgentRuntime {
         persist_index(&self.state).map_err(std::io::Error::other)?;
         self.state.stream_changed(conversation);
         if deferred_history {
+            let expected_epoch = self.service_epoch();
             self.spawn_deferred_reminder_history_persist(
                 conversation.clone(),
                 message,
                 scope_key,
+                expected_epoch,
             );
         }
         Ok(true)
@@ -487,6 +474,7 @@ impl AgentRuntime {
         conversation: String,
         message: Message,
         scope_key: String,
+        expected_epoch: u64,
     ) {
         const FAST_RETRIES: u32 = 20;
         const FAST_POLL: Duration = Duration::from_millis(50);
@@ -502,6 +490,9 @@ impl AgentRuntime {
                 let Some(harness) = weak.upgrade() else {
                     return;
                 };
+                if harness.service_epoch() != expected_epoch {
+                    return;
+                }
                 let conv = conversation.clone();
                 let msg = message.clone();
                 let scope_key = scope_key.clone();
@@ -595,6 +586,11 @@ impl RunExecutor for AgentRunExecutor {
             if matches!(automation.action, Action::Reminder { .. })
                 || run.status == RunStatus::Running
             {
+                return false;
+            }
+            if validated_automation_scope(automation).is_none() {
+                // Never promote/confirm a task whose own workspace or scope
+                // became invalid before the verification result is delivered.
                 return false;
             }
             // Drop delivery and verification-confirm if the service epoch

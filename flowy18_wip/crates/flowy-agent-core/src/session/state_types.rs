@@ -315,6 +315,10 @@ pub struct SessionRecord {
     pub role: SessionRole,
     #[serde(default, skip_serializing_if = "WorkAccessMode::is_default")]
     pub access_mode: WorkAccessMode,
+    /// Host-stamped at Worker creation; never derived from model arguments or
+    /// the bounded Router dispatch index.
+    #[serde(default)]
+    pub worker_provenance: super::coordination_types::WorkerProvenance,
     /// Explicit validation-only dispatch. Ordinary read-only workers and
     /// sessions created before this flag must retain their original toolset.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -400,6 +404,7 @@ impl SessionRecord {
             archived: self.archived,
             role: self.role,
             access_mode: self.access_mode,
+            worker_provenance: self.worker_provenance,
             xlsx_preflight: self.xlsx_preflight,
             pending_router_followups: self.pending_router_followups.clone(),
             dispatch_requests: self.dispatch_requests.clone(),

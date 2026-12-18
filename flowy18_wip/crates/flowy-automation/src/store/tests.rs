@@ -347,3 +347,62 @@ fn automation_store_open_supports_windows_extended_deep_paths() {
         &base,
     ));
 }
+
+#[test]
+fn v3_migrates_to_v4_with_scoped_rows_immutable_across_updates_and_reopen() {
+    let path = temp_db();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let old_id = AutomationId::generate();
+    {
+        let old = open_sqlite(&path).unwrap();
+        old.execute_batch(SCHEMA_V2).unwrap();
+        old.execute_batch(
+            "ALTER TABLE automations ADD COLUMN paused_reason TEXT;\
+             ALTER TABLE automations ADD COLUMN grant_json TEXT;\
+             ALTER TABLE runs ADD COLUMN output TEXT;\
+             ALTER TABLE runs ADD COLUMN delivered_at_ms INTEGER;\
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+        let action = serde_json::to_string(&Action::AgentTask {
+            prompt: "legacy".to_owned(),
+        })
+        .unwrap();
+        let trigger = serde_json::to_string(&TriggerSpec::Once {
+            scheduled_at_ms: 1_000,
+        })
+        .unwrap();
+        old.execute(
+            "INSERT INTO automations (automation_id, conversation_id, title, \
+             action, trigger, access, enabled, next_run_at_ms, created_at_ms, \
+             updated_at_ms, paused_reason, grant_json) \
+             VALUES (?1, 'r-1', 'old', ?2, ?3, 'read', 1, NULL, 1, 1, NULL, NULL)",
+            params![old_id.to_string(), action, trigger],
+        )
+        .unwrap();
+    }
+    let store = AutomationStore::open(&path).unwrap();
+    assert_eq!(user_version(&store.lock()).unwrap(), 4);
+    assert_eq!(store.get(old_id).unwrap().unwrap().context_scope_json, None);
+    let scope_a = "{\"origin\":{\"kind\":\"home\"}}".to_owned();
+    let scoped = Automation {
+        context_scope_json: Some(scope_a.clone()),
+        ..automation("scoped", "r-1", 20)
+    };
+    store.save(&scoped).unwrap();
+    drop(store);
+    let reopened = AutomationStore::open(&path).unwrap();
+    assert_eq!(
+        reopened.get(scoped.id).unwrap().unwrap().context_scope_json,
+        Some(scope_a.clone())
+    );
+    let mut forged = scoped.clone();
+    forged.context_scope_json =
+        Some("{\"origin\":{\"kind\":\"home\"},\"forged\":true}".into());
+    forged.title = "renamed".into();
+    reopened.save(&forged).unwrap();
+    let kept = reopened.get(scoped.id).unwrap().unwrap();
+    assert_eq!(kept.title, "renamed");
+    assert_eq!(kept.context_scope_json, Some(scope_a));
+    let _ = fs::remove_dir_all(path.parent().unwrap());
+}
