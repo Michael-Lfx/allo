@@ -816,14 +816,70 @@ fn resolve_card_action_rolls_back_card_status_and_grants_when_resume_fails() {
     );
     let sid = handle.create_home_session().unwrap();
     let engine = lock(&handle.inner.engine).clone().expect("engine");
+    // Approval replays the blocked call from this turn, never the preview.
+    let command = "echo rollback";
+    let args = serde_json::json!({ "command": command });
+    let args_hash = super::canonical_tool_args_hash("bash", &args);
+    for (id, role, source, block) in [
+        (
+            "submission-1",
+            Role::User,
+            MessageSource::User,
+            ContentBlock::text("Run a command"),
+        ),
+        (
+            "assistant-1",
+            Role::Assistant,
+            MessageSource::Model {
+                provider: "test".into(),
+                model: "test".into(),
+            },
+            ContentBlock::ToolCall {
+                id: "call-1".into(),
+                name: "bash".into(),
+                arguments: args.to_string(),
+            },
+        ),
+        (
+            "result-1",
+            Role::User,
+            MessageSource::Tool {
+                tool: "bash".into(),
+            },
+            ContentBlock::ToolResult {
+                tool_call_id: "call-1".into(),
+                content: vec![ContentBlock::text(
+                    "TOOL_APPROVAL_REQUIRED: awaiting explicit user confirmation",
+                )],
+                is_error: Some(true),
+                artifact: None,
+            },
+        ),
+    ] {
+        engine
+            .append_message(
+                &sid,
+                Message {
+                    id: id.into(),
+                    role,
+                    source,
+                    content: vec![block],
+                    display_text: None,
+                    dispatch_receipt_id: None,
+                    turn_id: None,
+                    submission: None,
+                },
+            )
+            .unwrap();
+    }
     let card = super::PendingCard::ToolApproval {
         card_id: "approval-rollback-1".into(),
         created_at_ms: 100,
         tool_name: "bash".into(),
         target_summary: "bash".into(),
-        args_hash: "a".repeat(64),
+        args_hash: args_hash.clone(),
         risk_reason: "destructive".into(),
-        command_preview: "rm -rf ./deliverables".into(),
+        command_preview: command.into(),
     };
     engine.park_pending_card(&sid, card, None).unwrap();
     lock(&handle.inner.state.live).get_mut(&sid).unwrap().status =
@@ -836,9 +892,7 @@ fn resolve_card_action_rolls_back_card_status_and_grants_when_resume_fails() {
         handle.apply_card_action(super::CardAction::ResolveCard {
             session_id: sid.clone(),
             card_id: "approval-rollback-1".into(),
-            selection: super::CardSelection::ApproveTool {
-                args_hash: "a".repeat(64),
-            },
+            selection: super::CardSelection::ApproveTool { args_hash },
         }),
         Err("notice.session_storage_failed")
     );

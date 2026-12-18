@@ -1288,16 +1288,25 @@ fn ux06_ux07_dock_sidebar_attention_subrows_click_locates_card_two_and_dismiss_u
     let deadline = std::time::Instant::now()
         + flowy_core::test_wait_timeout(std::time::Duration::from_secs(3));
     loop {
+        // Attention is seeded synchronously. Tick the Studio pump so the
+        // asynchronous board snapshot can populate the task drawer too.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(33));
         draw(cx);
         let ready = cx.read_entity(&app, |app, cx| {
             let panel = app.studio.read(cx);
             !panel.agent.is_initializing()
                 && panel.session_attention_map().contains_key("r-err")
                 && panel.session_attention_map().contains_key("r-cards")
+                && panel.task_drawer_badge_counts().1 > 0
         });
-        if ready || std::time::Instant::now() >= deadline {
+        if ready {
             break;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for attention and the task drawer snapshot"
+        );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     draw(cx);
