@@ -998,3 +998,77 @@ fn deliver_run_maps_interrupted_with_fallback_body_no_middle_dots_and_waits_for_
         "empty interrupted run must leave raw body empty for typed UI localization: {text}"
     );
 }
+
+#[test]
+fn persisted_project_scope_executes_in_a_after_window_switches_to_b() {
+    use flowy_agent_core::{SessionOrigin, TurnScope};
+
+    let scratch = Scratch::new("persisted-project-scope");
+    let project_a = scratch.0.join("project-a");
+    let project_b = scratch.0.join("project-b");
+    std::fs::create_dir_all(&project_a).unwrap();
+    std::fs::create_dir_all(&project_b).unwrap();
+    let handle = echo_handle(&scratch.0);
+    install_service(&handle);
+    lock(&handle.inner.state.automation)
+        .clone()
+        .unwrap()
+        .set_signed_in(true);
+    let router_id = handle.ensure_primary_router_session().unwrap();
+    let scope_a = TurnScope::project(Some("alpha".into()), project_a);
+    let scope_json = serde_json::to_string(&scope_a).unwrap();
+    let task = {
+        let service = lock(&handle.inner.state.automation).clone().unwrap();
+        service
+            .create_in_scope(
+                &router_id,
+                flowy_automation::AutomationInput {
+                    title: "Alpha scheduled task".into(),
+                    action: Action::AgentTask {
+                        prompt: "inspect alpha only".into(),
+                    },
+                    trigger: TriggerSpec::Once {
+                        scheduled_at_ms: now_ms() + 3_600_000,
+                    },
+                    access: Access::Read,
+                },
+                &scope_json,
+            )
+            .unwrap()
+    };
+    let expected_key = stored_context_scope_key(&task).unwrap();
+
+    // The UI window's active draft workspace now points at project B; the
+    // Router's current origin/workspace is no longer evidence of the task's
+    // owner. Only the automation's persisted creation scope may decide.
+    handle.set_workspace_for_new_sessions(Some(
+        crate::AgentWorkspace::for_root(project_b.clone()),
+    ));
+    let work_id = handle
+        .inner
+        .dispatch_run(&task, RunId::generate(), "scheduled alpha run")
+        .expect("persisted project scope remains dispatchable");
+    let worker = record(&handle, &work_id);
+    assert_eq!(
+        worker.origin,
+        SessionOrigin::Project {
+            project_id: Some("alpha".into())
+        }
+    );
+    let worker_scope =
+        super::super::router::space_state::canonical_context_scope_key(
+            &worker.origin,
+            worker.workspace.as_ref().map(|ws| ws.root.as_path()),
+        )
+        .unwrap();
+    assert_eq!(worker_scope, expected_key);
+    assert_eq!(worker.root_session_id.as_deref(), Some(router_id.as_str()));
+
+    // Host global management actions call the same service; they must keep
+    // operating on the persisted task rather than the active window context.
+    let global_owner = lock(&handle.inner.state.automation).clone().unwrap();
+    let global_run = global_owner.run_now(task.id).expect("global run_now");
+    assert_eq!(global_run.automation_id, task.id);
+    let persisted = global_owner.get(task.id).unwrap();
+    assert_eq!(stored_context_scope_key(&persisted), Some(expected_key));
+}

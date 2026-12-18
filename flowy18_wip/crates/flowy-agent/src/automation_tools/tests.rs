@@ -306,6 +306,7 @@ async fn invalid_arguments_are_reported_to_the_model() {
 #[tokio::test(flavor = "multi_thread")]
 async fn same_conversation_scopes_isolate_all_management_tools() {
     let service = service();
+    service.set_signed_in(true);
     let scope_a = TurnScope::project(
         Some("alpha".to_owned()),
         std::env::temp_dir().join("flowy-auto-scope-alpha"),
@@ -328,6 +329,24 @@ async fn same_conversation_scopes_isolate_all_management_tools() {
     .await;
     let id = created["id"].clone();
     assert!(id.is_string(), "{created:?}");
+    let started = call(
+        &registry_a,
+        "automation_run_now",
+        json!({ "automation_id": id }),
+    )
+    .await;
+    let owner_run_id = started["run"]["id"].clone();
+    assert!(owner_run_id.is_string(), "{started:?}");
+    let foreign_cancel = call(
+        &registry_b,
+        "automation_cancel_run",
+        json!({ "run_id": owner_run_id }),
+    )
+    .await;
+    assert_eq!(
+        foreign_cancel["error"], "not_found",
+        "B must not cancel A's actual run: {foreign_cancel:?}"
+    );
     assert_eq!(
         call(&registry_b, "automation_list", json!({})).await["automations"],
         json!([])
