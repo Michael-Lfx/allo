@@ -39,7 +39,9 @@ pub(super) use self::child_projection::{
 };
 pub(super) use self::dispatch_planner::dispatch_fingerprint;
 #[cfg(test)]
-pub(super) use self::dispatch_tool::dispatch_work_tool;
+pub(super) use self::dispatch_tool::{
+    dispatch_work_tool, dispatch_work_tool_bound,
+};
 #[cfg(test)]
 pub(super) use self::fast_lane::router_tool_registry;
 pub(super) use self::fast_lane::{

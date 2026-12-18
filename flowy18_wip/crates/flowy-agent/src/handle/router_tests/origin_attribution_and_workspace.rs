@@ -3163,3 +3163,198 @@ fn w30a_inspect_file_duplicate_basenames_do_not_trigger_false_ambiguity_and_skip
     );
     assert_eq!(handle.child_works(&router_id).len(), 1);
 }
+
+#[test]
+fn bound_dispatch_tool_denies_unknown_and_key_only_but_dispatches_home_and_project_a()
+ {
+    let root = temp_dir("b2-evidence-a-bound-dispatch").0.clone();
+    let project_a = root.join("project-a");
+    std::fs::create_dir_all(&project_a).unwrap();
+    let server = RouterMockServer::start(
+        PromptGate::new(),
+        Arc::new(|_req, _gate| MockReply::Text("completed".into())),
+    );
+    let handle = AgentHandle::with_config(root.clone(), server.config());
+    let project_router = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "alpha".into(),
+            root: project_a.clone(),
+        })
+        .unwrap();
+    let home_router = handle.create_router_session().unwrap();
+    let scope_a = flowy_agent_core::TurnScope::project(
+        Some("alpha".into()),
+        project_a.clone(),
+    );
+    let key_a =
+        crate::handle::router::space_state::canonical_context_scope_key(
+            &scope_a.origin,
+            Some(project_a.as_path()),
+        )
+        .unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let ctx =
+        |router: &str, submission: &str| flowy_agent_core::ToolRunContext {
+            project_session_id: None,
+            signal: flowy_agent_core::types::CancelToken::new(),
+            agent_id: Some(router.to_owned()),
+            cwd: None,
+            todos: None,
+            submission_id: Some(submission.to_owned()),
+            session_origin: flowy_agent_core::SessionOrigin::Project {
+                project_id: Some("alpha".into()),
+            },
+            output_root: None,
+            artifact_delivery_available: false,
+        };
+    let call = |tool: &flowy_agent_core::ToolDefinition,
+                request_id: &str,
+                ctx: flowy_agent_core::ToolRunContext| {
+        rt.block_on((tool.execute)(
+            flowy_agent_core::ToolCallArgs {
+                call_id: format!("call-{request_id}"),
+                name: "dispatch_work".into(),
+                arguments: json!({
+                    "brief": format!("brief-{request_id}"),
+                    "mode": "read_write",
+                    "request_id": request_id
+                }),
+            },
+            ctx,
+        ))
+    };
+    let worker_count = |router: &str| {
+        let engine = lock(&handle.inner.engine).clone().unwrap();
+        engine
+            .sessions()
+            .into_iter()
+            .filter(|rec| {
+                rec.role == SessionRole::Worker
+                    && rec.root_session_id.as_deref() == Some(router)
+            })
+            .count()
+    };
+    let unknown_tool = super::router::dispatch_work_tool_bound(
+        Arc::downgrade(&handle.inner),
+        project_router.clone(),
+        flowy_agent_core::OutboundContextScope::UnknownFailClosed,
+        None,
+    );
+    let unknown = call(
+        &unknown_tool,
+        "req-a-unknown",
+        ctx(&project_router, "sub-a-unknown"),
+    );
+    assert!(matches!(
+        unknown,
+        flowy_agent_core::ToolExecutionResult::Error { ref code, .. }
+            if code == "WORK_SCOPE_DENIED"
+    ));
+    let key_only_tool = super::router::dispatch_work_tool_bound(
+        Arc::downgrade(&handle.inner),
+        project_router.clone(),
+        flowy_agent_core::OutboundContextScope::Scoped(key_a),
+        None,
+    );
+    let key_only = call(
+        &key_only_tool,
+        "req-a-key-only",
+        ctx(&project_router, "sub-a-key-only"),
+    );
+    assert!(matches!(
+        key_only,
+        flowy_agent_core::ToolExecutionResult::Error { ref code, .. }
+            if code == "WORK_SCOPE_DENIED"
+    ));
+    assert_eq!(worker_count(&project_router), 0);
+    {
+        let inboxes = lock(&handle.inner.state.router_inboxes);
+        assert!(inboxes.get(&project_router).is_none_or(|inbox| {
+            inbox.events.is_empty() && inbox.in_flight.is_empty()
+        }));
+        drop(inboxes);
+    }
+    let project_tool = super::router::dispatch_work_tool_bound(
+        Arc::downgrade(&handle.inner),
+        project_router.clone(),
+        flowy_agent_core::OutboundContextScope::Scoped(
+            crate::handle::router::space_state::canonical_context_scope_key(
+                &scope_a.origin,
+                Some(project_a.as_path()),
+            )
+            .unwrap(),
+        ),
+        Some(scope_a),
+    );
+    let project_started = call(
+        &project_tool,
+        "req-a-project",
+        ctx(&project_router, "sub-a-project"),
+    );
+    assert!(
+        matches!(
+            project_started,
+            flowy_agent_core::ToolExecutionResult::Success { .. }
+        ),
+        "{project_started:?}"
+    );
+    let home_tool = super::router::dispatch_work_tool_bound(
+        Arc::downgrade(&handle.inner),
+        home_router.clone(),
+        flowy_agent_core::OutboundContextScope::Scoped("home".into()),
+        Some(flowy_agent_core::TurnScope::home()),
+    );
+    let home_started =
+        call(&home_tool, "req-a-home", ctx(&home_router, "sub-a-home"));
+    assert!(
+        matches!(
+            home_started,
+            flowy_agent_core::ToolExecutionResult::Success { .. }
+        ),
+        "{home_started:?}"
+    );
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+    let workers = engine.sessions();
+    let project_worker = workers
+        .iter()
+        .find(|rec| {
+            rec.role == SessionRole::Worker
+                && rec.root_session_id.as_deref()
+                    == Some(project_router.as_str())
+        })
+        .expect("valid A dispatch creates a Worker");
+    assert_eq!(
+        project_worker.workspace.as_ref().unwrap().root,
+        crate::resolve_safe_local_dir(&project_a).unwrap()
+    );
+    assert!(matches!(
+        project_worker.origin,
+        flowy_agent_core::SessionOrigin::Project { ref project_id }
+            if project_id.as_deref() == Some("alpha")
+    ));
+    let home_worker = workers
+        .iter()
+        .find(|rec| {
+            rec.role == SessionRole::Worker
+                && rec.root_session_id.as_deref() == Some(home_router.as_str())
+        })
+        .expect("valid Home dispatch creates a Worker");
+    assert_eq!(home_worker.origin, flowy_agent_core::SessionOrigin::Home);
+    assert_ne!(
+        home_worker.workspace.as_ref().unwrap().root,
+        crate::resolve_safe_local_dir(&project_a).unwrap()
+    );
+    assert_eq!(
+        workers
+            .iter()
+            .filter(|rec| rec.role == SessionRole::Worker)
+            .count(),
+        2
+    );
+    drop(engine);
+    drop(handle);
+    let _ = std::fs::remove_dir_all(root);
+}
