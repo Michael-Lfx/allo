@@ -28,15 +28,13 @@ fn card(owner: &str, slug: &str, official: bool) -> ShelfCard {
 }
 
 #[test]
-fn trending_keeps_official_ahead_of_remote_duplicates() {
+fn shelf_hides_bundled_skills_and_keeps_other_owners() {
     let merged = merge_shelf(
-        vec![card("flowy", "excel", true)],
-        vec![card("flowy", "excel", false), card("awspace", "pdf", false)],
+        vec![card("flowy", "excel", true), card("alice", "excel", false)],
+        vec![card("flowy", "pdf", false), card("alice", "excel", false)],
     );
-    assert_eq!(merged.len(), 2);
-    assert!(merged[0].official);
-    assert_eq!(merged[0].slug, "excel");
-    assert_eq!(merged[1].slug, "pdf");
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].owner, "alice");
 }
 
 #[test]
@@ -163,17 +161,24 @@ fn installed_skill_chips_only_include_real_installed_skills_with_canonical_ids()
         latest_version: None,
     };
 
+    assert_eq!(
+        installed_skill_chips(std::slice::from_ref(&official)),
+        Vec::<flowy_studio::SkillChip>::new()
+    );
     let chips = installed_skill_chips(&[
-        official.clone(),
-        official,
+        flowy_skills::InstalledSkill {
+            origin: flowy_skills::InstallOrigin::Local,
+            ..official
+        },
         internal_only,
+        community.clone(),
         community,
     ]);
     assert_eq!(chips.len(), 2);
     assert_eq!(chips[0].id, "flowy/xlsx-summary");
     assert_eq!(chips[0].title, "Excel Summary");
     assert_eq!(chips[0].argument_hint.as_deref(), Some("<sheet.xlsx>"));
-    assert!(chips[0].official);
+    assert!(!chips[0].official);
     assert_eq!(chips[1].id, "alice/notes-digest");
     assert_eq!(chips[1].title, "notes-digest");
     assert_eq!(chips[1].argument_hint, None);
@@ -361,6 +366,7 @@ fn my_saved_cards_keep_actions_in_full_width_footer_without_clipping_in_3_col_gr
             });
         });
         app.prefs.skills = vec![
+            "flowy/excel".into(),
             "community/very-long-skill-name-alpha".into(),
             "community/second-saved-skill-beta".into(),
             "community/third-saved-skill-gamma".into(),

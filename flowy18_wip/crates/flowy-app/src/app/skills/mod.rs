@@ -23,3 +23,17 @@ pub(in crate::app) use mine_view::{
 pub(in crate::app) use shelf_modal::{
     ShelfModalProps, render_skill_shelf_layer,
 };
+
+// Keep the full catalog available to the agent, including auto-invoked skills.
+pub(in crate::app) fn visible_installed(
+    catalog: &[flowy_skills::InstalledSkill],
+) -> impl Iterator<Item = &flowy_skills::InstalledSkill> {
+    catalog
+        .iter()
+        .filter(|s| s.origin != flowy_skills::InstallOrigin::Official)
+}
+
+// Remote cards and saved keys only carry the owner and slug.
+fn is_bundled(owner: &str, slug: &str) -> bool {
+    owner == "flowy" && flowy_skills::bundled_markdown(slug).is_some()
+}

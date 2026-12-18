@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use flowy_skills::{
     Card, InstallProgress, InstalledSkill, MarketError, NetTransport,
-    OfficialSkill, ShelfWindow, SkillId, SkillInstaller, SkillMarket, Store,
+    ShelfWindow, SkillId, SkillInstaller, SkillMarket, Store,
     category_cache_reusable, trending_cache_reusable,
 };
 use flowy_ui as theme;
@@ -401,19 +401,18 @@ fn publish_shelf_inner(
         ShelfKind::Category(slug) => market.cached_category(slug, now)?,
         ShelfKind::Trending => market.cached_trending(now)?,
     };
-    let official = official_cards(&market);
     let reusable = cached.as_ref().is_some_and(|hit| match kind {
         ShelfKind::Search => hit.fresh,
         ShelfKind::Trending => trending_cache_reusable(hit),
         ShelfKind::Category(_) => category_cache_reusable(hit),
     });
     if reusable && let Some(hit) = cached {
-        let shelf = present_shelf(kind, hit.window, &official);
+        let shelf = present_shelf(hit.window);
         push_note(notes, ShelfDelivery::Done(Ok(shelf)));
         return Ok(());
     }
     if let Some(hit) = cached {
-        let shelf = present_shelf(kind, hit.window, &official);
+        let shelf = present_shelf(hit.window);
         push_note(notes, ShelfDelivery::Preview(shelf));
     }
     let refreshed = match kind {
@@ -421,23 +420,7 @@ fn publish_shelf_inner(
         ShelfKind::Category(slug) => market.refresh_category(slug, now),
         ShelfKind::Trending => market.refresh_trending(now),
     };
-    let settled = match refreshed {
-        Ok(window) => Ok(present_shelf(kind, window, &official)),
-        Err(error)
-            if matches!(kind, ShelfKind::Trending) && !official.is_empty() =>
-        {
-            tracing::warn!(
-                target: "flowy.skills", %error,
-                "trending failed; showing official"
-            );
-            Ok(SkillShelf {
-                cards: official,
-                next_cursor: None,
-                complete: true,
-            })
-        }
-        Err(error) => Err(error),
-    };
+    let settled = refreshed.map(present_shelf);
     push_note(notes, ShelfDelivery::Done(settled));
     Ok(())
 }
@@ -454,34 +437,18 @@ fn load_more_shelf(
         ShelfKind::Category(s) => market.continue_category(s, cursor, now)?,
         ShelfKind::Trending => market.continue_trending(cursor, now)?,
     };
-    let off = if matches!(kind, ShelfKind::Trending) {
-        official_cards(&market)
-    } else {
-        Vec::new()
-    };
-    Ok(present_shelf(kind, win, &off))
+    Ok(present_shelf(win))
 }
 fn open_market(root: &Path) -> Result<SkillMarket<NetTransport>, MarketError> {
     let transport = NetTransport::new().map_err(MarketError::Transport)?;
     let store = Store::open(&root.join("skills").join("market.sqlite3"))?;
     Ok(SkillMarket::new(transport, store))
 }
-fn official_cards(market: &SkillMarket<NetTransport>) -> Vec<ShelfCard> {
-    market.official().map_or_else(
-        |_| Vec::new(),
-        |skills| skills.into_iter().map(ShelfCard::from_official).collect(),
-    )
-}
-fn present_shelf(
-    kind: ShelfKind<'_>,
-    win: ShelfWindow,
-    official: &[ShelfCard],
-) -> SkillShelf {
-    let remote = win.cards.into_iter().map(ShelfCard::from_remote).collect();
-    let cards = match kind {
-        ShelfKind::Trending => merge_shelf(official.to_vec(), remote),
-        ShelfKind::Category(_) | ShelfKind::Search => remote,
-    };
+fn present_shelf(win: ShelfWindow) -> SkillShelf {
+    let cards = merge_shelf(
+        win.cards.into_iter().map(ShelfCard::from_remote),
+        Vec::new(),
+    );
     SkillShelf {
         cards,
         next_cursor: win.next_cursor,
@@ -490,17 +457,6 @@ fn present_shelf(
 }
 
 impl ShelfCard {
-    fn from_official(s: OfficialSkill) -> Self {
-        Self {
-            owner: s.id.owner_handle,
-            slug: s.id.slug,
-            version: s.id.version,
-            title: s.title,
-            summary: s.summary,
-            official: true,
-            ..Self::default()
-        }
-    }
     fn from_remote(c: Card) -> Self {
         let t = c.title.trim();
         let title = if t.is_empty() {
@@ -529,12 +485,15 @@ impl ShelfCard {
 }
 
 pub(super) fn merge_shelf(
-    official: Vec<ShelfCard>,
-    remote: Vec<ShelfCard>,
+    incoming: impl IntoIterator<Item = ShelfCard>,
+    existing: Vec<ShelfCard>,
 ) -> Vec<ShelfCard> {
     let mut seen = HashSet::new();
     let mut cards = Vec::new();
-    for card in official.into_iter().chain(remote) {
+    for card in incoming.into_iter().chain(existing) {
+        if card.official || super::is_bundled(&card.owner, &card.slug) {
+            continue;
+        }
         if seen.insert(format!("{}\u{0}{}", card.owner, card.slug)) {
             cards.push(card);
         }

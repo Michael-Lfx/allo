@@ -182,6 +182,7 @@ impl SkillsController {
     pub(super) fn selected_mine_skill(&self) -> Option<&InstalledSkill> {
         let (o, s) = self.mine_selected.as_ref()?;
         self.installed_skill_for(o, s)
+            .filter(|skill| skill.origin != InstallOrigin::Official)
     }
     pub(super) fn is_install_busy(&self) -> bool {
         let on = |u: &InstallUi| !matches!(u.phase, InstallPhase::Failed(_));
@@ -536,7 +537,7 @@ pub(super) fn installed_skill_chips(
     let mut seen = HashSet::new();
     let mut chips = Vec::with_capacity(installed.len());
     let mut counts: HashMap<String, usize> = HashMap::new();
-    for s in installed.iter().filter(|s| s.user_invocable) {
+    for s in super::visible_installed(installed).filter(|s| s.user_invocable) {
         let id = format!("{}/{}", s.id.owner_handle, s.id.slug);
         if !seen.insert(id.clone()) {
             continue;
@@ -549,7 +550,7 @@ pub(super) fn installed_skill_chips(
             title,
             summary: s.description.trim().to_owned(),
             argument_hint: s.argument_hint.clone(),
-            official: matches!(s.origin, InstallOrigin::Official),
+            official: false,
         });
     }
     for chip in &mut chips {
