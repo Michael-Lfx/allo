@@ -294,17 +294,17 @@ const PRODUCTION_TOOLS: &[(&str, &str, bool)] = &[
     ),
     (
         "asset_extract",
-        "Read the episode script and store character and scene names.",
+        "Save this episode's characters, scenes, and props. Pass appearance, the default styling, extra stylings, scene time and light, and at most three plot-critical props. Do not invent ids.",
         false,
     ),
     (
         "segment_save",
-        "Save one storyboard segment. The result does not echo the prompt.",
+        "Save one 8-15s storyboard segment, including atmosphere, video_prompt, scene, characters, and props.",
         false,
     ),
     (
         "image_submit",
-        "Queue a reference image. Approval is required first.",
+        "Queue a reference image. A stored picture prompt is used when the card has one. Approval is required first.",
         false,
     ),
     (

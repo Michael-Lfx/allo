@@ -60,7 +60,7 @@ pub use flowy_studio_ports::{
     WorkBoardSnapshot,
 };
 pub use panel::{
-    StudioConfig, StudioEvent, StudioPanel, StudioSurface, TierView,
+    StudioConfig, StudioEvent, StudioPanel, StudioSurface, TierPick, TierView,
     TurnUsageSyncItem, TurnUsageSyncPriority, TurnUsageSyncRequest,
 };
 pub use popover_layout::render_notice_banner;

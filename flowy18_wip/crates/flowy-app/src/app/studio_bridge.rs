@@ -221,8 +221,8 @@ impl FlowyApp {
                 // Legacy model-info events must not restore BYOK/environment configuration.
                 cx.notify();
             }
-            StudioEvent::TierSelected(tier) => {
-                self.select_tier(*tier, cx);
+            StudioEvent::TierSelected(pick) => {
+                self.select_tier(pick, cx);
             }
             StudioEvent::RefreshModels => {
                 self.refresh_models(cx);
@@ -231,6 +231,7 @@ impl FlowyApp {
             StudioEvent::TurnFinished => {
                 self.refresh_credits(cx);
                 self.load_library(cx);
+                self.on_herdsman_event(cx);
             }
             StudioEvent::PendingCardRaised {
                 session_id,
@@ -568,27 +569,90 @@ impl FlowyApp {
         cx: &mut Context<'_, Self>,
     ) {
         let models = self.studio.read(cx).catalog.models.clone();
-        let (views, plan) = {
+        let (mut views, plan) = {
             let rt = self.cloud_sync.read(cx);
             (rt.tier_views(&models, self.prefs.model), rt.current_plan())
         };
+        let selected_local = self.prefs.herdsman_model.clone();
+        if !selected_local.is_empty() {
+            for view in &mut views {
+                if view.tier == flowy_agent::Model::Local
+                    && view.local_model.is_none()
+                {
+                    view.selected = false;
+                }
+            }
+        }
+        let snapshot = self.herdsman.read(cx).snapshot();
+        for model in snapshot.models {
+            let selected = self.prefs.model == flowy_agent::Model::Local
+                && selected_local == model.id;
+            let subtitle = match model.context_limit {
+                Some(limit) => self.tf(
+                    "model.local_context",
+                    &[("count", &limit.to_string())],
+                ),
+                None => self.t("model.local_running"),
+            };
+            let mut view = flowy_studio::TierView {
+                tier: flowy_agent::Model::Local,
+                selected,
+                ..flowy_studio::TierView::blank()
+            };
+            view.title = Some(model.id.clone());
+            view.subtitle = Some(subtitle);
+            view.local_model = Some(model.id);
+            views.push(view);
+        }
+        let label = if self.prefs.model == flowy_agent::Model::Local {
+            selected_local
+        } else {
+            String::new()
+        };
         self.studio.update(cx, |panel, cx| {
+            let label_changed = panel.local_model_name != label;
+            panel.local_model_name = label;
             panel.set_tiers(views, cx);
             panel.plan = plan;
             panel.model = self.prefs.model;
-            cx.notify();
+            if label_changed {
+                cx.notify();
+            }
         });
     }
 
-    pub(in crate::app) fn select_tier(
+    pub(in crate::app) fn select_cloud_tier(
         &mut self,
         tier: flowy_agent::Model,
         cx: &mut Context<'_, Self>,
     ) {
-        if tier == flowy_agent::Model::Local {
-            self.select_local_engine(cx);
+        self.select_tier(
+            &flowy_studio::TierPick {
+                tier,
+                local_model: None,
+            },
+            cx,
+        );
+    }
+
+    pub(in crate::app) fn select_tier(
+        &mut self,
+        pick: &flowy_studio::TierPick,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(id) = pick.local_model.as_deref() {
+            let _ = self.use_herdsman_model(id, true, cx);
+            self.publish_tier_state(cx);
             return;
         }
+        if pick.tier == flowy_agent::Model::Local {
+            self.prefs.herdsman_model.clear();
+            self.prefs.save(self.store.root());
+            self.select_local_engine(cx);
+            self.publish_tier_state(cx);
+            return;
+        }
+        let tier = pick.tier;
         let session = self.auth.read(cx).session().cloned();
         let (agent, models) = {
             let panel = self.studio.read(cx);
@@ -603,13 +667,149 @@ impl FlowyApp {
         let events = self
             .cloud_sync
             .update(cx, |rt, cx| rt.select_tier(tier, &input, cx));
-        if events
+        let applied = events
             .iter()
-            .any(|event| matches!(event, CloudSyncEvent::TierApplied { .. }))
-        {
-            self.local_engine.update(cx, |rt, _| rt.stop());
-        }
+            .any(|event| matches!(event, CloudSyncEvent::TierApplied { .. }));
         self.apply_cloud_sync_events(&events, cx);
+        if applied {
+            self.prefs.herdsman_model.clear();
+            self.prefs.save(self.store.root());
+            self.local_engine.update(cx, |rt, _| rt.stop());
+            self.publish_tier_state(cx);
+        }
+    }
+
+    /// Point chat at one running Herdsman model. Returns false when that
+    /// model is not in the latest successful poll, or a turn is in progress
+    /// and the route would have to change.
+    fn use_herdsman_model(
+        &mut self,
+        id: &str,
+        announce: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let busy = self.studio.read(cx).agent.turn_status().is_busy();
+        if busy {
+            return self.prefs.model == flowy_agent::Model::Local
+                && self.prefs.herdsman_model == id;
+        }
+        let snapshot = self.herdsman.read(cx).snapshot();
+        let Some(link) = snapshot.link.clone() else {
+            return false;
+        };
+        let Some(model) =
+            snapshot.models.iter().find(|model| model.id == id).cloned()
+        else {
+            return false;
+        };
+        let config = super::runtime::herdsman::herdsman_config(&link, &model);
+        let current = self.studio.read(cx).agent.current_config();
+        if self.prefs.model == flowy_agent::Model::Local
+            && self.prefs.herdsman_model == id
+            && current.base_url == config.base_url
+            && current.model == config.model
+            && current.api_key == config.api_key
+            && current.context_window == config.context_window
+            && current.supports_vision == config.supports_vision
+        {
+            if announce {
+                self.accept_open_chat_on_herdsman_route(cx);
+            }
+            return true;
+        }
+        let agent = self.studio.read(cx).agent.clone();
+        if agent
+            .apply_config_with_route(
+                config.clone(),
+                Some(herdsman_service_route(&config)),
+            )
+            .is_err()
+        {
+            if announce {
+                self.note("notice.model_unavailable", cx);
+            }
+            return false;
+        }
+        self.local_engine.update(cx, |runtime, _| runtime.stop());
+        self.prefs.model = flowy_agent::Model::Local;
+        id.clone_into(&mut self.prefs.herdsman_model);
+        self.prefs.save(self.store.root());
+        self.studio
+            .update(cx, flowy_studio::StudioPanel::notify_cloud_ready);
+        self.sync_billing_mode(cx);
+        // The open conversation follows this route. Other conversations stay gated.
+        self.accept_open_chat_on_herdsman_route(cx);
+        if announce {
+            self.note("notice.herdsman_ready", cx);
+        }
+        true
+    }
+
+    /// Records DM-08 confirmation for the open conversation under the Herdsman
+    /// route that was just applied. The model menu choice is that confirmation;
+    /// the shell only asks again when a different conversation is opened.
+    fn accept_open_chat_on_herdsman_route(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(session_id) = self.studio.read(cx).agent.active_session_id()
+        else {
+            return;
+        };
+        let agent = self.studio.read(cx).agent.clone();
+        let flowy_agent::SessionRouteStatus::ConfirmationRequired {
+            confirmation,
+            ..
+        } = agent.session_route_status(&session_id)
+        else {
+            return;
+        };
+        if agent.confirm_session_route(&confirmation).is_err() {
+            return;
+        }
+        if self.notice == Some("notice.route_confirmation_required") {
+            self.notice = None;
+        }
+        self.studio.update(cx, |panel, cx| {
+            if panel.notice == Some("notice.route_confirmation_required") {
+                panel.set_notice(None, cx);
+            }
+        });
+    }
+
+    fn reconcile_herdsman(&mut self, cx: &mut Context<'_, Self>) {
+        let wanted = self.prefs.herdsman_model.clone();
+        if wanted.is_empty() {
+            return;
+        }
+        let snapshot = self.herdsman.read(cx).snapshot();
+        if !snapshot.models_known {
+            return;
+        }
+        if snapshot.models.iter().any(|model| model.id == wanted) {
+            let _ = self.use_herdsman_model(&wanted, false, cx);
+            return;
+        }
+        if self.studio.read(cx).agent.turn_status().is_busy() {
+            return;
+        }
+        let was_selected = self.prefs.model == flowy_agent::Model::Local;
+        self.prefs.herdsman_model.clear();
+        if was_selected {
+            self.prefs.model = flowy_agent::Model::Lite;
+            self.prefs.save(self.store.root());
+            self.apply_selected_tier(cx);
+            self.note("notice.herdsman_lost", cx);
+        } else {
+            self.prefs.save(self.store.root());
+        }
+    }
+
+    pub(super) fn on_herdsman_event(&mut self, cx: &mut Context<'_, Self>) {
+        if self.screen == Screen::Main {
+            self.reconcile_herdsman(cx);
+        }
+        self.publish_tier_state(cx);
     }
 
     fn select_local_engine(&mut self, cx: &mut Context<'_, Self>) {
@@ -668,6 +868,14 @@ impl FlowyApp {
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.prefs.model == flowy_agent::Model::Local
+            && !self.prefs.herdsman_model.is_empty()
+        {
+            let id = self.prefs.herdsman_model.clone();
+            let _ = self.use_herdsman_model(&id, false, cx);
+            self.publish_tier_state(cx);
+            return;
+        }
         if self.prefs.model == flowy_agent::Model::Local {
             let route = self.local_engine.read(cx).ready_route().cloned();
             if let Some(route) = route {
@@ -867,22 +1075,81 @@ impl FlowyApp {
                 self.poll_credits_if_capable(cx);
             }
         }
+        if matches!(
+            event,
+            CloudSyncEvent::PublishTiers { .. }
+                | CloudSyncEvent::TierApplied { .. }
+                | CloudSyncEvent::TierApplyFailed { .. }
+        ) {
+            self.publish_tier_state(cx);
+        }
     }
 }
 
 fn local_engine_service_route(
     config: &flowy_agent::LlmConfig,
 ) -> flowy_agent::ServiceRouteDescriptor {
+    device_service_route(config, "local_engine")
+}
+
+fn herdsman_service_route(
+    config: &flowy_agent::LlmConfig,
+) -> flowy_agent::ServiceRouteDescriptor {
+    let mut route = device_service_route(config, "herdsman");
+    // The local bearer authenticates the loopback endpoint and can rotate on
+    // each status frame. It is not a different account. Fingerprint the
+    // endpoint so a refresh does not bump the service epoch and wipe the
+    // confirmation for the open conversation.
+    route.credential_ref_version =
+        flowy_agent::CredentialRefVersion::from_secret(&config.base_url);
+    route
+}
+
+fn device_service_route(
+    config: &flowy_agent::LlmConfig,
+    channel: &str,
+) -> flowy_agent::ServiceRouteDescriptor {
     flowy_agent::ServiceRouteDescriptor {
-        channel: "local_engine".to_owned(),
+        channel: channel.to_owned(),
         issuer: "local-device".to_owned(),
         service: config.provider.clone(),
         endpoint: config.base_url.clone(),
         verified_subject: Some("local-device".to_owned()),
-        billing_identity: "local_engine".to_owned(),
+        billing_identity: channel.to_owned(),
         credential_ref_version: config
             .api_key
             .as_deref()
             .and_then(flowy_agent::CredentialRefVersion::from_secret),
+    }
+}
+
+#[cfg(test)]
+mod herdsman_route_tests {
+    use super::herdsman_service_route;
+    use flowy_agent::LlmConfig;
+
+    #[test]
+    fn herdsman_route_stays_put_when_the_local_bearer_changes() {
+        let first = herdsman_service_route(&LlmConfig::for_local_engine(
+            "http://127.0.0.1:18080/v1",
+            "bearer-a",
+            "Qwen",
+        ));
+        let rotated = herdsman_service_route(&LlmConfig::for_local_engine(
+            "http://127.0.0.1:18080/v1",
+            "bearer-b",
+            "Qwen",
+        ));
+        let moved = herdsman_service_route(&LlmConfig::for_local_engine(
+            "http://127.0.0.1:18081/v1",
+            "bearer-a",
+            "Qwen",
+        ));
+        let first_key = first.canonical_route_key().ok();
+        let rotated_key = rotated.canonical_route_key().ok();
+        let moved_key = moved.canonical_route_key().ok();
+        assert!(first_key.is_some());
+        assert_eq!(first_key, rotated_key);
+        assert_ne!(first_key, moved_key);
     }
 }

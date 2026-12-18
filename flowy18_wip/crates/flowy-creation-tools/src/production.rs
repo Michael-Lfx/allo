@@ -69,7 +69,7 @@ pub fn run_production(
     match name {
         "studio_status" => status(&store, &opus_id),
         "episode_upsert" => episode_upsert(&store, &folder, args),
-        "asset_extract" => extract(&store, &folder, args),
+        "asset_extract" => extract(&store, args),
         "segment_save" => segment_save(&store, args),
         "image_submit" => image_submit(&store, args),
         "video_submit" => video_submit(&store, args),
@@ -82,15 +82,39 @@ pub fn run_production(
 pub fn parameters(name: &str) -> Value {
     match name {
         "episode_upsert" => object(&["number", "title", "script_rel"]),
-        "asset_extract" | "export_submit" => object(&["episode_number"]),
-        "segment_save" => object(&[
-            "episode_number",
-            "number",
-            "title",
-            "description",
-            "prompt",
-            "duration",
-        ]),
+        "asset_extract" => json!({
+            "type": "object",
+            "properties": {
+                "episode_number": { "type": "integer" },
+                "characters": { "type": "array" },
+                "scenes": { "type": "array" },
+                "props": { "type": "array" }
+            },
+            "required": ["episode_number"],
+            "additionalProperties": true
+        }),
+        "export_submit" => object(&["episode_number"]),
+        "segment_save" => json!({
+            "type": "object",
+            "properties": {
+                "episode_number": { "type": "integer" },
+                "number": { "type": "integer" },
+                "title": { "type": "string" },
+                "description": { "type": "string" },
+                "atmosphere": { "type": "string" },
+                "video_prompt": { "type": "string" },
+                "prompt": { "type": "string" },
+                "duration": { "type": "integer" },
+                "shot_type": { "type": "string" },
+                "angle": { "type": "string" },
+                "movement": { "type": "string" },
+                "scene": { "type": "string" },
+                "characters": { "type": "array" },
+                "props": { "type": "array" }
+            },
+            "required": ["episode_number", "number", "description"],
+            "additionalProperties": true
+        }),
         "image_submit" => object(&["name", "kind"]),
         "video_submit" => object(&["episode_number", "segment_number"]),
         "take_adopt" => object(&["take_id"]),
@@ -149,54 +173,36 @@ fn episode_upsert(
     }
 }
 
-fn extract(
-    store: &ProductionStore,
-    folder: &Path,
-    args: &Value,
-) -> ToolExecutionResult {
+fn extract(store: &ProductionStore, args: &Value) -> ToolExecutionResult {
     let Some(number) = number_field(args, "episode_number") else {
         return ToolExecutionResult::error("missing", "episode_number");
     };
     let Ok(episodes) = store.episodes() else {
         return ToolExecutionResult::error("store", "episodes");
     };
-    let Some(episode) = episodes
-        .into_iter()
-        .find(|episode| episode.episode_number == i64::from(number))
-    else {
+    if !episodes
+        .iter()
+        .any(|episode| episode.episode_number == i64::from(number))
+    {
         return ToolExecutionResult::error("missing", "episode");
-    };
-    let Ok(script) = fs::read_to_string(folder.join(&episode.script_rel))
-    else {
-        return ToolExecutionResult::error("script", "unreadable");
-    };
-    if flowy_production::script_blocks_extract(&script) {
+    }
+    if args.get("characters").is_none()
+        && args.get("scenes").is_none()
+        && args.get("props").is_none()
+    {
         return ToolExecutionResult::error(
-            "script",
-            "script has error-level issues",
+            "missing",
+            "characters, scenes, or props",
         );
     }
-    let drafted = flowy_production::draft_segments(&script);
-    for segment in &drafted {
-        if let Some(scene) = segment.scene_name.as_deref() {
-            let _ = store.upsert_bible(
-                "scene",
-                scene,
-                &format!("设定集/地点/{scene}.md"),
-            );
-        }
-        for name in &segment.character_names {
-            let _ = store.upsert_bible(
-                "character",
-                name,
-                &format!("设定集/角色/{name}.md"),
-            );
-        }
+    let sheet = flowy_production::parse_cast(args);
+    match flowy_production::save_cast(store, &sheet) {
+        Ok(count) => ToolExecutionResult::success_text(
+            format!("assets={count}"),
+            json!({ "assets": count }),
+        ),
+        Err(error) => ToolExecutionResult::error("store", error.to_string()),
     }
-    ToolExecutionResult::success_text(
-        format!("assets={}", drafted.len()),
-        json!({ "segments": drafted.len() }),
-    )
 }
 
 fn segment_save(store: &ProductionStore, args: &Value) -> ToolExecutionResult {
@@ -218,29 +224,72 @@ fn segment_save(store: &ProductionStore, args: &Value) -> ToolExecutionResult {
     let title =
         text_field(args, "title").unwrap_or_else(|| format!("段落 {number}"));
     let description = text_field(args, "description").unwrap_or_default();
-    let prompt =
-        text_field(args, "prompt").unwrap_or_else(|| description.clone());
-    let duration = number_field(args, "duration").unwrap_or(8);
-    match store.insert_segment(&SegmentDraft {
+    let prompt = text_field(args, "video_prompt")
+        .or_else(|| text_field(args, "prompt"))
+        .unwrap_or_else(|| description.clone());
+    let duration = number_field(args, "duration").unwrap_or(12).clamp(8, 15);
+    let shot_type =
+        text_field(args, "shot_type").unwrap_or_else(|| "中景".to_string());
+    let angle = text_field(args, "angle").unwrap_or_else(|| "平视".to_string());
+    let movement =
+        text_field(args, "movement").unwrap_or_else(|| "固定".to_string());
+    let atmosphere = text_field(args, "atmosphere").unwrap_or_default();
+    let assets = store.assets().unwrap_or_default();
+    let scene_id = text_field(args, "scene").and_then(|name| {
+        assets
+            .iter()
+            .find(|asset| {
+                asset.kind == "scene"
+                    && (asset.name == name || asset.name.starts_with(&name))
+            })
+            .map(|asset| asset.bible_id.clone())
+    });
+    let previous = store.segments(&episode.id).unwrap_or_default();
+    let continues = previous.iter().any(|segment| {
+        segment.segment_number == i64::from(number.saturating_sub(1))
+            && segment.scene_bible_id == scene_id
+            && scene_id.is_some()
+    });
+    let saved = store.insert_segment(&SegmentDraft {
         episode_id: &episode.id,
         number,
         title: &title,
-        shot_type: "中景",
-        angle: "平视",
-        movement: "固定",
+        shot_type: &shot_type,
+        angle: &angle,
+        movement: &movement,
         description: &description,
-        atmosphere: "",
+        atmosphere: &atmosphere,
         video_prompt: &prompt,
         duration_secs: duration,
-        scene_bible_id: None,
-        join_mode: "independent",
-    }) {
-        Ok(id) => ToolExecutionResult::success_text(
-            format!("segment={id}"),
-            json!({ "segment_id": id }),
-        ),
-        Err(error) => ToolExecutionResult::error("store", error.to_string()),
+        scene_bible_id: scene_id.as_deref(),
+        join_mode: if continues { "continue" } else { "independent" },
+    });
+    let Ok(id) = saved else {
+        return ToolExecutionResult::error("store", "segment");
+    };
+    if let Some(scene_id) = scene_id.as_deref() {
+        let _ = store.bind_segment(&id, scene_id, "scene");
     }
+    for name in flowy_production::name_list(args.get("characters")) {
+        if let Some(asset) = assets
+            .iter()
+            .find(|asset| asset.kind == "character" && asset.name == name)
+        {
+            let _ = store.bind_segment(&id, &asset.bible_id, "character");
+        }
+    }
+    for name in flowy_production::name_list(args.get("props")) {
+        if let Some(asset) = assets
+            .iter()
+            .find(|asset| asset.kind == "prop" && asset.name == name)
+        {
+            let _ = store.bind_segment(&id, &asset.bible_id, "prop");
+        }
+    }
+    ToolExecutionResult::success_text(
+        format!("segment={id}"),
+        json!({ "segment_id": id }),
+    )
 }
 
 fn image_submit(store: &ProductionStore, args: &Value) -> ToolExecutionResult {
@@ -249,12 +298,23 @@ fn image_submit(store: &ProductionStore, args: &Value) -> ToolExecutionResult {
     };
     let kind =
         text_field(args, "kind").unwrap_or_else(|| "character".to_string());
-    let Ok(bible_id) =
-        store.upsert_bible(&kind, &name, &format!("设定集/{kind}/{name}.md"))
-    else {
-        return ToolExecutionResult::error("store", "bible");
+    let assets = store.assets().unwrap_or_default();
+    let existing = assets
+        .iter()
+        .find(|asset| asset.kind == kind && asset.name == name);
+    let (bible_id, rel) = if let Some(asset) = existing {
+        (asset.bible_id.clone(), asset.file_rel.clone())
+    } else {
+        let rel = flowy_production::bible_rel(&kind, &name);
+        let Ok(bible_id) = store.upsert_bible(&kind, &name, &rel) else {
+            return ToolExecutionResult::error("store", "bible");
+        };
+        (bible_id, rel)
     };
-    let prompt = flowy_production::reference_prompt(&kind, &name, "", "");
+    let markdown = store.read_rel(&rel).map_or(String::new(), |bytes| {
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    let prompt = flowy_production::image_prompt(&kind, &name, &markdown, "");
     let payload = json!({ "model": "image", "prompt": prompt }).to_string();
     match store.enqueue_payload(
         "image",

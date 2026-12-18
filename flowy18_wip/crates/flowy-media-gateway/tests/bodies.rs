@@ -9,6 +9,7 @@ fn image(model: &str, prompt: &str, urls: &[&str]) -> ImageRequest {
         model: model.to_string(),
         prompt: prompt.to_string(),
         image_urls: urls.iter().map(|url| (*url).to_string()).collect(),
+        size: String::new(),
         extra: json!({}),
     }
 }
@@ -37,6 +38,27 @@ fn seedream_pro_omits_sequential_generation() {
         build_image_body(&image("flowy/seedream-5.0-pro", "poster", &[]));
     assert!(body.get("sequential_image_generation").is_none());
     assert_eq!(body["watermark"], false);
+}
+
+#[test]
+fn seedream_flash_omits_sequential_generation() {
+    let body = build_image_body(&image(
+        "AIPC-doubao-seedream-5-0-flash-260915",
+        "poster",
+        &[],
+    ));
+    assert!(body.get("sequential_image_generation").is_none());
+    assert_eq!(body["size"], "2K");
+}
+
+#[test]
+fn seedream_lite_keeps_sequential_generation() {
+    let body = build_image_body(&image(
+        "AIPC-doubao-seedream-5-0-lite-260128",
+        "poster",
+        &[],
+    ));
+    assert_eq!(body["sequential_image_generation"], "disabled");
 }
 
 #[test]

@@ -11,7 +11,7 @@ use gpui::{
     App, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px,
 };
 
-use crate::panel::TierView;
+use crate::panel::{TierPick, TierView};
 
 /// Callback invoked when the user activates an action button inside a model
 /// popover.
@@ -21,7 +21,7 @@ pub type ModelPopoverActionCallback =
 /// Callback invoked when the user clicks a model tier row in
 /// [`ModelMenuPopover`].
 pub type ModelTierSelectCallback =
-    Arc<dyn Fn(Model, &mut Window, &mut App) + Send + Sync + 'static>;
+    Arc<dyn Fn(TierPick, &mut Window, &mut App) + Send + Sync + 'static>;
 
 /// Introductory info popover explaining model tiers and upgrade options.
 #[derive(IntoElement)]
@@ -148,26 +148,48 @@ impl RenderOnce for ModelMenuPopover {
             .viewport_style(move |s| s.p(pad).flex().flex_col().gap(gap));
 
         let mut dev_section_started = false;
+        let mut local_section_started = false;
         for row in &self.tiers {
             let tier = row.tier;
             let selected = row.selected;
             let locked = row.locked || row.unavailable;
             let pro_badge = row.pro_badge;
             let unavailable = row.unavailable;
-            let dev_badge = tier == Model::Local;
+            let herdsman = row.local_model.is_some();
+            let dev_badge = tier == Model::Local && !herdsman;
             if dev_badge && !dev_section_started {
                 dev_section_started = true;
                 menu = menu.child(theme::h_divider());
             }
+            if herdsman && !local_section_started {
+                local_section_started = true;
+                menu = menu.child(theme::h_divider());
+            }
             // Resolve labels from `self.i18n` at render time so locale
-            // switches update menu rows immediately.
-            let label = self.i18n.t(tier.name_key());
+            // switches update menu rows immediately. A Herdsman row carries
+            // the engine's model name instead of a product tier.
+            let label = match row.title.as_deref() {
+                Some(title) if !title.is_empty() => title.to_owned(),
+                _ => self.i18n.t(tier.name_key()),
+            };
             let detail = if unavailable {
                 self.i18n.t("model.unavailable")
             } else {
-                self.i18n.t(tier.detail_key())
+                match row.subtitle.as_deref() {
+                    Some(subtitle) if !subtitle.is_empty() => {
+                        subtitle.to_owned()
+                    }
+                    _ => self.i18n.t(tier.detail_key()),
+                }
             };
-            let row_id = SharedString::from(format!("tier-{}", tier_key(tier)));
+            let row_id = match row.local_model.as_deref() {
+                Some(id) => SharedString::from(format!(
+                    "tier-herdsman-{}",
+                    row_token(id)
+                )),
+                None => SharedString::from(format!("tier-{}", tier_key(tier))),
+            };
+            let local_model = row.local_model.clone();
             let on_select_tier = Arc::clone(&self.on_select_tier);
             let soft_bg = theme.soft();
             let title = div()
@@ -202,6 +224,12 @@ impl RenderOnce for ModelMenuPopover {
                 .when(dev_badge, |title| {
                     title.child(tier_badge(
                         self.i18n.t("model.dev_badge"),
+                        &theme,
+                    ))
+                })
+                .when(herdsman, |title| {
+                    title.child(tier_badge(
+                        self.i18n.t("model.local_badge"),
                         &theme,
                     ))
                 });
@@ -245,7 +273,14 @@ impl RenderOnce for ModelMenuPopover {
                             .child(detail),
                     )
                     .on_click(move |_, window, cx| {
-                        on_select_tier(tier, window, cx);
+                        on_select_tier(
+                            TierPick {
+                                tier,
+                                local_model: local_model.clone(),
+                            },
+                            window,
+                            cx,
+                        );
                     }),
             );
         }
@@ -294,6 +329,18 @@ fn tier_badge(text: String, theme: &theme::ResolvedTheme) -> impl IntoElement {
         .text_size(theme.caption_size())
         .text_color(theme.muted())
         .child(crate::selectable::label(text))
+}
+
+fn row_token(id: &str) -> String {
+    id.chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect()
 }
 
 const fn tier_key(tier: Model) -> &'static str {

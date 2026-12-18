@@ -54,6 +54,9 @@ impl HomeHeroState {
 pub struct HomeStageView {
     pub hero: HomeHeroState,
     pub composer: Entity<crate::composer::ComposerView>,
+    /// Shown when the open draft is still on Home and must confirm its
+    /// service path before the first send. Chat mounts the same banner itself.
+    pub route_banner: Option<AnyElement>,
     pub starter_section: AnyElement,
     pub desk_resume_pill: Option<crate::router_works::BgPillSummary>,
     pub bg_tasks_open: bool,
@@ -300,6 +303,7 @@ impl RenderOnce for HomeStageView {
                             .justify_center()
                             .child(hero),
                     )
+                    .children(self.route_banner)
                     .child(self.composer)
                     .child(
                         div()

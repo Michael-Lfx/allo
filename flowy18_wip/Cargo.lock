@@ -2690,6 +2690,7 @@ dependencies = [
  "flowy-media-gateway",
  "flowy-media-jobs",
  "flowy-memory",
+ "flowy-net",
  "flowy-obs",
  "flowy-ota",
  "flowy-production",
@@ -2702,6 +2703,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "open",
+ "reqwest",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2985,6 +2987,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
+ "url",
 ]
 
 [[package]]

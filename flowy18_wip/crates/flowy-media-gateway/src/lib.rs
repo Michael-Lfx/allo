@@ -13,7 +13,7 @@ mod speech;
 mod transport;
 mod video_body;
 
-pub use image_body::{ImageRequest, build_image_body};
+pub use image_body::{ImageRequest, build_image_body, image_size_token};
 pub use oss::{
     OSS_PRESIGN_PATH, PresignGrant, PresignRequest, build_presign_body,
     parse_presign,
@@ -31,8 +31,11 @@ pub use transport::{
 };
 pub use video_body::{
     VideoCaps, VideoImage, VideoRequest, build_video_body, fit_duration,
-    fit_resolution, video_caps,
+    fit_resolution, resolution_choices, video_caps,
 };
 
-pub const IMAGE_GENERATIONS_PATH: &str = "/images/generations";
+/// `POST {LLM根}/images/generations`. The signed-in client root is the
+/// business host, so the OpenAI-style prefix stays on the path. Speech uses
+/// the same root. Video tasks stay on the business root.
+pub const IMAGE_GENERATIONS_PATH: &str = "/v1/images/generations";
 pub const VIDEO_TASKS_PATH: &str = "/video/generations/tasks";

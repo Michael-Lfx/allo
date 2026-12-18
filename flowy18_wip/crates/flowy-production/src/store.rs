@@ -320,6 +320,12 @@ impl ProductionStore {
         Ok(())
     }
 
+    pub fn set_aspect(&self, aspect: &str) -> Result<(), StoreError> {
+        self.conn
+            .execute("UPDATE project SET aspect_ratio = ?1", params![aspect])?;
+        Ok(())
+    }
+
     pub fn project(&self) -> Result<Option<ProjectRow>, StoreError> {
         let row = self
             .conn
@@ -440,6 +446,56 @@ impl ProductionStore {
             params![id, kind, name, file_rel],
         )?;
         Ok(id)
+    }
+
+    /// Drops character rows that came from speech-verb fragments.
+    ///
+    /// A row with a picture, a voice, or a storyboard binding stays, even when
+    /// the name would no longer be extracted.
+    pub fn discard_rejected_characters(&self) -> Result<usize, StoreError> {
+        let assets = self.assets()?;
+        let mut removed = 0_usize;
+        for asset in assets {
+            if asset.kind != "character"
+                || crate::draft::is_character_name(&asset.name)
+            {
+                continue;
+            }
+            if self.bible_backed(&asset.bible_id)? {
+                continue;
+            }
+            self.delete_bible(&asset.bible_id)?;
+            removed = removed.saturating_add(1);
+        }
+        Ok(removed)
+    }
+
+    pub fn delete_bible(&self, bible_id: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM bible_link WHERE id = ?1",
+            params![bible_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn bible_backed(&self, bible_id: &str) -> Result<bool, StoreError> {
+        Ok(self.linked(
+            "SELECT 1 FROM asset_image WHERE bible_id = ?1",
+            bible_id,
+        )? || self
+            .linked("SELECT 1 FROM voice_ref WHERE bible_id = ?1", bible_id)?
+            || self.linked(
+                "SELECT 1 FROM segment_bind WHERE bible_id = ?1",
+                bible_id,
+            )?)
+    }
+
+    fn linked(&self, sql: &str, bible_id: &str) -> Result<bool, StoreError> {
+        let row = self
+            .conn
+            .query_row(sql, params![bible_id], |_| Ok(()))
+            .optional()?;
+        Ok(row.is_some())
     }
 
     pub fn assets(&self) -> Result<Vec<AssetRow>, StoreError> {
@@ -593,6 +649,44 @@ impl ProductionStore {
         Ok(segments)
     }
 
+    pub fn clear_board(&self, episode_id: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM take WHERE segment_id IN (
+                SELECT id FROM segment WHERE episode_id = ?1
+             )",
+            params![episode_id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM segment_bind WHERE segment_id IN (
+                SELECT id FROM segment WHERE episode_id = ?1
+             )",
+            params![episode_id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM segment WHERE episode_id = ?1",
+            params![episode_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn point_script(
+        &self,
+        episode_id: &str,
+        script_rel: &str,
+    ) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE episode
+             SET source_rel = COALESCE(source_rel, script_rel), script_rel = ?1
+             WHERE id = ?2",
+            params![script_rel, episode_id],
+        )?;
+        if changed == 0 {
+            Err(StoreError::Missing)
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn bind_segment(
         &self,
         segment_id: &str,
@@ -691,8 +785,20 @@ impl ProductionStore {
         url: &str,
     ) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE media_task SET stage = 'downloading', result_url = ?2 WHERE id = ?1",
+            "UPDATE media_task SET stage = 'downloading', result_url = ?2, error_text = NULL WHERE id = ?1",
             params![task_id, url],
+        )?;
+        Ok(())
+    }
+
+    pub fn note_progress(
+        &self,
+        task_id: &str,
+        message: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE media_task SET error_text = ?2 WHERE id = ?1 AND stage = 'polling'",
+            params![task_id, message],
         )?;
         Ok(())
     }

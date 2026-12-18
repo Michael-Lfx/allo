@@ -12,9 +12,9 @@ use flowy_media_gateway::{fit_duration, fit_resolution, video_caps};
 use flowy_media_jobs::cancel_task;
 use flowy_production::{
     EpisodeRow, MentionSlot, ProductionStore, ProjectRow, SegmentDraft,
-    StoreError, TaskFault, TaskStage, bind_mentions, draft_segments,
-    import_legacy_json, manuscript_is_usable, prose_preview, reference_prompt,
-    script_blocks_extract, studios_dir, style_presets,
+    StoreError, TaskFault, TaskRow, TaskStage, bind_mentions, image_prompt,
+    import_legacy_json, manuscript_is_usable, prose_preview, stored_picture,
+    studios_dir, style_presets, visual_notes,
 };
 use serde_json::{Value, json};
 
@@ -180,107 +180,12 @@ pub(super) fn read_script(folder: &Path, script_rel: &str) -> String {
     fs::read_to_string(folder.join(script_rel)).unwrap_or_default()
 }
 
-pub(super) fn extract_assets(
-    store: &ProductionStore,
-    script: &str,
-) -> Result<usize, String> {
-    if script.trim().is_empty() || script_blocks_extract(script) {
-        return Err("script".to_string());
-    }
-    let drafted = draft_segments(script);
-    let mut count = 0_usize;
-    for segment in &drafted {
-        if let Some(scene) = segment.scene_name.as_deref() {
-            store
-                .upsert_bible(
-                    "scene",
-                    scene,
-                    &format!("设定集/地点/{scene}.md"),
-                )
-                .map_err(|_| "store".to_string())?;
-            count = count.saturating_add(1);
-        }
-        for name in &segment.character_names {
-            store
-                .upsert_bible(
-                    "character",
-                    name,
-                    &format!("设定集/角色/{name}.md"),
-                )
-                .map_err(|_| "store".to_string())?;
-            count = count.saturating_add(1);
-        }
-    }
-    Ok(count)
-}
-
-pub(super) fn break_storyboard(
-    store: &ProductionStore,
-    episode_id: &str,
-    script: &str,
-) -> Result<usize, String> {
-    if script.trim().is_empty() || script_blocks_extract(script) {
-        return Err("script".to_string());
-    }
-    let drafted = draft_segments(script);
-    for (index, segment) in drafted.iter().enumerate() {
-        let number = u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX);
-        let scene_id = segment.scene_name.as_deref().and_then(|name| {
-            store.assets().ok().and_then(|assets| {
-                assets
-                    .into_iter()
-                    .find(|asset| asset.kind == "scene" && asset.name == name)
-                    .map(|asset| asset.bible_id)
-            })
-        });
-        let segment_id = store
-            .insert_segment(&SegmentDraft {
-                episode_id,
-                number,
-                title: &segment.title,
-                shot_type: "中景",
-                angle: "平视",
-                movement: "固定",
-                description: &segment.description,
-                atmosphere: "",
-                video_prompt: &segment.description,
-                duration_secs: segment.duration_secs,
-                scene_bible_id: scene_id.as_deref(),
-                join_mode: if segment.continues {
-                    "continue"
-                } else {
-                    "independent"
-                },
-            })
-            .map_err(|_| "store".to_string())?;
-        if let Some(scene_id) = scene_id.as_deref() {
-            store
-                .bind_segment(&segment_id, scene_id, "scene")
-                .map_err(|_| "store".to_string())?;
-        }
-        for name in &segment.character_names {
-            if let Some(bible_id) = store.assets().ok().and_then(|assets| {
-                assets
-                    .into_iter()
-                    .find(|asset| {
-                        asset.kind == "character" && asset.name == *name
-                    })
-                    .map(|asset| asset.bible_id)
-            }) {
-                store
-                    .bind_segment(&segment_id, &bible_id, "character")
-                    .map_err(|_| "store".to_string())?;
-            }
-        }
-    }
-    Ok(drafted.len())
-}
-
 pub(super) fn enqueue_image(
     store: &ProductionStore,
     bible_id: &str,
     model: &str,
     style_id: &str,
+    size: &str,
 ) -> Result<(), String> {
     let assets = store.assets().map_err(|_| "store".to_string())?;
     let asset = assets
@@ -291,10 +196,16 @@ pub(super) fn enqueue_image(
         .iter()
         .find(|preset| preset.id == style_id)
         .map_or("", |preset| preset.prompt);
-    let prompt = reference_prompt(&asset.kind, &asset.name, "", style);
+    let markdown = store
+        .read_rel(&asset.file_rel)
+        .map_or(String::new(), |bytes| {
+            String::from_utf8_lossy(&bytes).into_owned()
+        });
+    let prompt = image_prompt(&asset.kind, &asset.name, &markdown, style);
     let payload = json!({
         "model": model,
-        "prompt": prompt
+        "prompt": prompt,
+        "size": size
     })
     .to_string();
     store
@@ -325,6 +236,7 @@ pub(super) fn enqueue_video(
     segment_id: &str,
     model: &str,
     aspect: &str,
+    resolution: &str,
     force: bool,
 ) -> Result<(), String> {
     let segment = store
@@ -399,7 +311,7 @@ pub(super) fn enqueue_video(
         "prompt": prompt,
         "duration": duration,
         "aspect_ratio": aspect,
-        "resolution": fit_resolution(model, "720p"),
+        "resolution": fit_resolution(model, resolution),
         "generate_audio": true,
         "return_last_frame": segment.join_mode == "continue",
         "images": images
@@ -423,6 +335,7 @@ pub(super) fn enqueue_batch(
     episode_id: &str,
     model: &str,
     aspect: &str,
+    resolution: &str,
 ) -> Result<usize, String> {
     let segments = store
         .segments(episode_id)
@@ -436,7 +349,15 @@ pub(super) fn enqueue_batch(
         {
             continue;
         }
-        enqueue_video(store, episode_id, &segment.id, model, aspect, false)?;
+        enqueue_video(
+            store,
+            episode_id,
+            &segment.id,
+            model,
+            aspect,
+            resolution,
+            false,
+        )?;
         count = count.saturating_add(1);
     }
     Ok(count)
@@ -470,6 +391,7 @@ pub(super) fn force_task(
     task_id: &str,
     model: &str,
     aspect: &str,
+    resolution: &str,
 ) -> Result<(), String> {
     let task = store.task(task_id).map_err(|_| "task".to_string())?;
     if task.kind == "video" {
@@ -485,6 +407,7 @@ pub(super) fn force_task(
             &segment_id,
             model,
             aspect,
+            resolution,
             true,
         );
     }
@@ -644,25 +567,39 @@ pub(super) fn asset_cards(
         .unwrap_or_default()
         .into_iter()
         .map(|asset| {
-            let state = if asset.image_rel.is_some() {
-                "ready"
-            } else if let Some(task) = tasks.iter().rev().find(|task| {
+            let task = tasks.iter().rev().find(|task| {
                 task.bible_id.as_deref() == Some(asset.bible_id.as_str())
-            }) {
-                if task.stage == TaskStage::Failed {
-                    "failed"
-                } else {
-                    task.stage.as_str()
-                }
+            });
+            let generating = task.is_some_and(|task| {
+                task.stage != TaskStage::Failed
+                    && task.stage != TaskStage::Completed
+            });
+            let state = if generating {
+                task.map_or("waiting", |task| task.stage.as_str())
+            } else if asset.image_rel.is_some() {
+                "ready"
+            } else if task.is_some_and(|task| task.stage == TaskStage::Failed) {
+                "failed"
             } else {
                 "waiting"
             };
+            let markdown =
+                manuscript_text(store, &asset.file_rel).unwrap_or_default();
+            let error = task
+                .filter(|task| task.stage == TaskStage::Failed)
+                .and_then(|task| task.error_text.clone())
+                .unwrap_or_default();
             flowy_create::AssetCard {
                 id: asset.bible_id.into(),
                 kind: asset.kind.into(),
                 name: asset.name.into(),
                 image_rel: asset.image_rel,
                 state: state.into(),
+                picture_prompt: stored_picture(&markdown)
+                    .unwrap_or_default()
+                    .into(),
+                appearance: clip_text(&visual_notes(&markdown), 48).into(),
+                error: error.into(),
             }
         })
         .collect()
@@ -680,6 +617,7 @@ pub(super) fn segment_cards(
         .map(|segment| {
             let takes = store.takes(&segment.id).unwrap_or_default();
             let state = segment_state(store, &segment.id);
+            let error = segment_error(store, &segment.id);
             let mentions = store
                 .bindings(&segment.id)
                 .unwrap_or_default()
@@ -690,9 +628,12 @@ pub(super) fn segment_cards(
                 id: segment.id.into(),
                 title: segment.title.into(),
                 prompt: segment.video_prompt.into(),
+                story: segment.description.into(),
+                mood: segment.atmosphere.into(),
                 duration: segment.duration_secs.to_string().into(),
                 state: state.into(),
                 join: segment.join_mode.into(),
+                error: error.into(),
                 mentions,
                 takes: takes
                     .into_iter()
@@ -746,31 +687,100 @@ fn segment_state(store: &ProductionStore, segment_id: &str) -> String {
     }
 }
 
-pub(super) fn task_cards(
-    store: &ProductionStore,
-) -> Vec<flowy_create::TaskCard> {
+fn segment_error(store: &ProductionStore, segment_id: &str) -> String {
     store
         .open_tasks()
         .unwrap_or_default()
         .into_iter()
-        .map(|task| flowy_create::TaskCard {
-            id: task.id.into(),
-            label: task.kind.into(),
-            stage: task
-                .error_text
-                .clone()
-                .unwrap_or_else(|| task.stage.as_str().to_string())
-                .into(),
-            can_recover: task.result_url.is_some()
-                || task.upstream_id.is_some(),
-            can_force: task.fault == Some(TaskFault::SubmissionUnknown)
-                || task.fault == Some(TaskFault::GenerationFailed),
-            can_cancel: matches!(
-                task.stage,
-                TaskStage::Queued | TaskStage::Submitting | TaskStage::Polling
-            ),
+        .rev()
+        .find(|task| {
+            task.segment_id.as_deref() == Some(segment_id)
+                && task.stage == TaskStage::Failed
+        })
+        .and_then(|task| task.error_text)
+        .unwrap_or_default()
+}
+
+pub(super) fn task_cards(
+    store: &ProductionStore,
+) -> Vec<flowy_create::TaskCard> {
+    let assets = store.assets().unwrap_or_default();
+    store
+        .open_tasks()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|task| {
+            let title = work_title(store, &assets, &task);
+            let prompt = payload_prompt(&task.payload_json);
+            flowy_create::TaskCard {
+                id: task.id.into(),
+                title: title.into(),
+                kind: task.kind.clone().into(),
+                stage: task.stage.as_str().into(),
+                error: task.error_text.clone().unwrap_or_default().into(),
+                prompt_preview: clip_text(&prompt, 80).into(),
+                asset_id: task.bible_id.clone().unwrap_or_default().into(),
+                segment_id: task.segment_id.clone().unwrap_or_default().into(),
+                can_recover: task.result_url.is_some()
+                    || task.upstream_id.is_some(),
+                can_force: task.fault == Some(TaskFault::SubmissionUnknown)
+                    || task.fault == Some(TaskFault::GenerationFailed),
+                can_cancel: matches!(
+                    task.stage,
+                    TaskStage::Queued
+                        | TaskStage::Submitting
+                        | TaskStage::Polling
+                ),
+            }
         })
         .collect()
+}
+
+fn work_title(
+    store: &ProductionStore,
+    assets: &[flowy_production::AssetRow],
+    task: &TaskRow,
+) -> String {
+    if let Some(bible_id) = task.bible_id.as_deref()
+        && let Some(asset) =
+            assets.iter().find(|asset| asset.bible_id == bible_id)
+    {
+        return asset.name.clone();
+    }
+    if let Some(segment_id) = task.segment_id.as_deref() {
+        for episode in store.episodes().unwrap_or_default() {
+            if let Ok(segments) = store.segments(&episode.id)
+                && let Some(segment) =
+                    segments.into_iter().find(|row| row.id == segment_id)
+            {
+                return segment.title;
+            }
+        }
+    }
+    String::new()
+}
+
+fn payload_prompt(json: &str) -> String {
+    serde_json::from_str::<Value>(json)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("prompt")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_default()
+}
+
+fn clip_text(text: &str, limit: usize) -> String {
+    let trimmed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = trimmed.chars();
+    let head: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
 }
 
 pub(super) fn insert_mention(
@@ -850,7 +860,7 @@ fn previous_poster(
 
 fn store_message(error: StoreError) -> String {
     match error {
-        StoreError::UnknownSubmit => "unknown".to_string(),
+        StoreError::UnknownSubmit => "unknown_submit".to_string(),
         _ => "store".to_string(),
     }
 }

@@ -78,6 +78,19 @@ pub fn fit_duration(model: &str, duration: u32) -> u32 {
 }
 
 #[must_use]
+pub fn resolution_choices(model: &str) -> &'static [&'static str] {
+    if is_minimax_h3(model) {
+        &["768P", "2K"]
+    } else if is_wan3(model) {
+        &["480P", "720P", "1080P"]
+    } else if is_seedance_limited(model) {
+        &["480p", "720p"]
+    } else {
+        &["480p", "720p", "1080p"]
+    }
+}
+
+#[must_use]
 pub fn fit_resolution(model: &str, resolution: &str) -> String {
     if is_minimax_h3(model) {
         normalize_minimax(resolution).to_string()
@@ -314,6 +327,12 @@ fn is_wan3(model: &str) -> bool {
     blob.contains("wan3") || blob.contains("wan-3-0")
 }
 
+fn is_seedance_limited(model: &str) -> bool {
+    let blob = fold_model(model);
+    blob.contains("seedance")
+        && (blob.contains("fast") || blob.contains("mini"))
+}
+
 fn fold_model(model: &str) -> String {
     model
         .trim()
@@ -323,7 +342,7 @@ fn fold_model(model: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{fit_duration, fit_resolution};
+    use super::{fit_duration, fit_resolution, resolution_choices};
 
     #[test]
     fn duration_and_resolution_follow_the_model_family() {
@@ -335,5 +354,7 @@ mod tests {
         assert_eq!(fit_resolution("seedance", "4k"), "1080p");
         assert_eq!(fit_resolution("minimax-h3", "720p"), "768P");
         assert_eq!(fit_resolution("minimax-h3", "1080p"), "2K");
+        assert_eq!(resolution_choices("wan-3-0"), ["480P", "720P", "1080P"]);
+        assert_eq!(resolution_choices("seedance-2-0-fast"), ["480p", "720p"]);
     }
 }

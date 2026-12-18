@@ -1,7 +1,10 @@
 use flowy_production::{
     MentionSlot, ProductionStore, ProjectRow, SegmentDraft, TaskFault,
-    TaskStage, bind_mentions, draft_segments, import_legacy_json,
-    is_placeholder_screenplay, reference_prompt, script_blocks_extract,
+    TaskStage, apply_video_prompts, bind_mentions, character_names,
+    draft_segments, image_prompt, import_legacy_json,
+    is_placeholder_screenplay, json_object, parse_board, parse_cast,
+    reference_prompt, save_board, save_cast, screenplay_text,
+    script_blocks_extract, stored_picture, visual_notes, write_picture,
 };
 
 #[expect(clippy::expect_used, reason = "test helper opens an in-memory studio")]
@@ -237,6 +240,148 @@ title: \"第一章 雨夜\"
     assert!(!script_blocks_extract(chapter));
     drop(store);
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn cast_names_keep_people_and_drop_speech_fragments() {
+    let chapter = "\
+父亲苏敬之抱着酒坛。嫡兄苏承业带着家丁。
+管家周福把粥放下。青州牧韩彻要清丈田亩。
+是扫院子的阿棠，手里有一张油纸。
+柳氏在旁边。柳氏的文书已经写好。
+苏敬堂问：「你签不签。」
+苏牧问：「玉呢。」
+城里人还不知道米价。内库的人知道。有人等着您说。
+他极轻地说了一句。苏承业随即大声道：「我接。」
+我当着祖宗说出来。
+父亲苏敬之。
+";
+    let names = character_names(chapter);
+    for person in [
+        "苏敬之",
+        "苏承业",
+        "周福",
+        "韩彻",
+        "阿棠",
+        "柳氏",
+        "苏敬堂",
+        "苏牧",
+    ] {
+        assert!(
+            names.iter().any(|name| name == person),
+            "{person} missing in {names:?}"
+        );
+    }
+    for fragment in [
+        "极轻地",
+        "随即大声",
+        "祖宗",
+        "人还不知",
+        "您知",
+        "人等着您",
+        "库的人知",
+    ] {
+        assert!(
+            names.iter().all(|name| name != fragment),
+            "{fragment} extracted from {names:?}"
+        );
+    }
+}
+
+#[test]
+fn rejected_character_fragments_are_removed_on_the_next_extract() {
+    let store = memory();
+    store
+        .upsert_bible("character", "极轻地", "设定集/角色/极轻地.md")
+        .expect("fragment");
+    store
+        .upsert_bible("character", "苏牧", "设定集/角色/苏牧.md")
+        .expect("person");
+    assert_eq!(store.discard_rejected_characters().expect("discard"), 1);
+    let names: Vec<String> = store
+        .assets()
+        .expect("assets")
+        .into_iter()
+        .map(|asset| asset.name)
+        .collect();
+    assert_eq!(names, vec!["苏牧".to_string()]);
+}
+
+#[test]
+fn semantic_cast_writes_cards_and_a_timed_board() {
+    let raw = r#"{
+        "characters": [
+            {"name": "苏牧（庶子）", "role": "主角", "appearance": "十六岁，瘦", "styling": "短衣", "stylings": [{"name": "战损", "styling": "衣襟裂开"}]},
+            {"name": "苏牧", "appearance": ""}
+        ],
+        "scenes": [{"location": "祠堂", "time": "白天", "prompt": "长案与牌位", "lighting": "香烟"}],
+        "props": [
+            {"name": "青玉", "type": "信物", "description": "四字刻纹"},
+            {"name": "木盆", "type": "日常", "description": "空木"},
+            {"name": "油纸", "type": "文件", "description": "沾泥"},
+            {"name": "斧", "type": "武器", "description": "旧斧"}
+        ]
+    }"#;
+    let sheet = parse_cast(&json_object(raw).expect("cast json"));
+    assert_eq!(sheet.people.len(), 1);
+    assert_eq!(sheet.people[0].name, "苏牧");
+    assert_eq!(sheet.people[0].styling, "短衣");
+    assert_eq!(sheet.props.len(), 3);
+    assert!(screenplay_text("太短").is_none());
+    let root =
+        std::env::temp_dir().join(format!("flowy-cast-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("temp");
+    let store = ProductionStore::open_memory(&root).expect("store");
+    store
+        .upsert_bible("character", "极轻地", "设定集/角色/极轻地.md")
+        .expect("fragment");
+    save_cast(&store, &sheet).expect("save");
+    let names: Vec<String> = store
+        .assets()
+        .expect("assets")
+        .into_iter()
+        .map(|asset| asset.name)
+        .collect();
+    assert!(names.iter().any(|name| name == "苏牧"));
+    assert!(names.iter().all(|name| name != "极轻地"));
+    assert!(names.iter().any(|name| name.contains("祠堂")));
+    let card = store.read_rel("设定集/角色/苏牧.md").expect("card");
+    let text = String::from_utf8(card).expect("utf8");
+    assert!(visual_notes(&text).contains("十六岁"));
+    assert!(text.contains("战损"));
+    assert!(!visual_notes(&text).contains("战损"));
+    let pictured = write_picture(&text, "正面特写，短衣，瘦。");
+    assert_eq!(
+        stored_picture(&pictured).as_deref(),
+        Some("正面特写，短衣，瘦。")
+    );
+    assert!(
+        image_prompt("character", "苏牧", &pictured, "ink")
+            .contains("正面特写")
+    );
+    let mut board = parse_board(
+        &json_object(
+            r#"{"segments":[{"title":"堂审","description":"【镜头1】苏牧站着","atmosphere":"冷","video_prompt":"0-3秒：@苏牧","duration":9,"scene":"祠堂","characters":["苏牧"],"props":["青玉"]}]}"#,
+        )
+        .expect("board json"),
+    );
+    apply_video_prompts(
+        &mut board,
+        &json_object(
+            r#"{"prompts":[{"number":1,"video_prompt":"0-3秒：@苏牧 抬头"}]}"#,
+        )
+        .expect("prompt json"),
+    );
+    assert!(board[0].video_prompt.contains("抬头"));
+    let episode = store.ensure_episode(1, "一", "小说/a.md").expect("episode");
+    save_board(&store, &episode, &board).expect("board");
+    let segments = store.segments(&episode).expect("segments");
+    assert_eq!(segments.len(), 1);
+    assert_eq!(segments[0].duration_secs, 9);
+    assert!(segments[0].video_prompt.contains("@苏牧"));
+    assert!(segments[0].scene_bible_id.is_some());
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

@@ -668,6 +668,7 @@ impl StudioPanel {
             tiers: Vec::new(),
             i18n,
             model,
+            local_model_name: String::new(),
             catalog: ProviderCatalog::new(),
             cloud_ready: false,
             catalog_loading: false,

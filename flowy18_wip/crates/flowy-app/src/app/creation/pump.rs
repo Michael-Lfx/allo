@@ -43,46 +43,122 @@ pub(super) fn session_token(catalog: &Path) -> Option<String> {
 pub(super) struct CatalogModel {
     pub id: String,
     pub name: String,
+    pub min_tier: i32,
+    pub locked: bool,
 }
 
-pub(super) fn account_snapshot(
-    catalog: &Path,
-) -> (bool, Option<i64>, Vec<CatalogModel>, Vec<CatalogModel>) {
+pub(super) struct AccountView {
+    pub signed_in: bool,
+    pub balance: Option<i64>,
+    pub image: Vec<CatalogModel>,
+    pub video: Vec<CatalogModel>,
+    pub media_tier: i32,
+    /// `false` means this catalog request failed, so the previous list stays.
+    pub image_ready: bool,
+    pub video_ready: bool,
+}
+
+pub(super) fn account_snapshot(catalog: &Path) -> AccountView {
     let Some(token) = session_token(catalog) else {
-        return (false, None, Vec::new(), Vec::new());
+        return AccountView {
+            signed_in: false,
+            balance: None,
+            image: Vec::new(),
+            video: Vec::new(),
+            media_tier: 0,
+            image_ready: true,
+            video_ready: true,
+        };
     };
     let client = AuthClient::from_env();
     let balance = client.credits_balance(&token).ok();
     let image = model_choices(&client, &token, 6);
     let video = model_choices(&client, &token, 4);
-    (true, balance, image, video)
+    let image_tier = image.as_ref().map_or(0, |loaded| loaded.1);
+    let video_tier = video.as_ref().map_or(0, |loaded| loaded.1);
+    let image_ready = image.is_some();
+    let video_ready = video.is_some();
+    AccountView {
+        signed_in: true,
+        balance,
+        image: image
+            .as_ref()
+            .map_or_else(Vec::new, |loaded| filter_image_models(&loaded.0)),
+        video: video.map_or_else(Vec::new, |loaded| loaded.0),
+        media_tier: image_tier.max(video_tier),
+        image_ready,
+        video_ready,
+    }
 }
 
 fn model_choices(
     client: &AuthClient,
     token: &str,
     category: u8,
+) -> Option<(Vec<CatalogModel>, i32)> {
+    for attempt in 1u8..=3 {
+        match client.available_models_category(token, category) {
+            Ok(models) => {
+                let tier = models.effective_model_tier;
+                let choices = models
+                    .cloud
+                    .into_iter()
+                    .filter_map(|model| {
+                        let id = model.id.trim();
+                        if id.is_empty() {
+                            None
+                        } else {
+                            Some(CatalogModel {
+                                name: present_name(&model.name, id),
+                                id: id.to_string(),
+                                min_tier: model.min_tier_level,
+                                locked: false,
+                            })
+                        }
+                    })
+                    .collect();
+                return Some((choices, tier));
+            }
+            Err(_) if attempt < 3 => {
+                std::thread::sleep(std::time::Duration::from_millis(
+                    200 * u64::from(attempt),
+                ));
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// Keep Seedream 5.0 Flash, Lite, and Pro. Other image families stay out of the picker.
+pub(super) fn filter_image_models(
+    models: &[CatalogModel],
 ) -> Vec<CatalogModel> {
-    client
-        .available_models_category(token, category)
-        .ok()
-        .map_or_default(|models| {
-            models
-                .cloud
-                .into_iter()
-                .filter_map(|model| {
-                    let id = model.id.trim();
-                    if id.is_empty() {
-                        None
-                    } else {
-                        Some(CatalogModel {
-                            name: present_name(&model.name, id),
-                            id: id.to_string(),
-                        })
-                    }
-                })
-                .collect()
+    const NEEDLES: &[&str] = &[
+        "doubaoseedream50flash",
+        "doubaoseedream50lite",
+        "doubaoseedream50pro",
+        "seedream50flash",
+        "seedream50lite",
+        "seedream50pro",
+        "seedream5flash",
+    ];
+    models
+        .iter()
+        .filter(|model| {
+            let name = fold_key(model);
+            NEEDLES.iter().any(|needle| name.contains(needle))
         })
+        .cloned()
+        .collect()
+}
+
+/// Mark rows the account cannot call, and list the open ones first.
+pub(super) fn apply_access(models: &mut [CatalogModel], effective: i32) {
+    for model in models.iter_mut() {
+        model.locked = model.min_tier > effective;
+    }
+    models.sort_by_key(|model| model.locked);
 }
 
 pub(super) fn resolve_model(
@@ -90,13 +166,21 @@ pub(super) fn resolve_model(
     choices: &[CatalogModel],
     video: bool,
 ) -> String {
-    if choices.iter().any(|model| model.id == current) {
+    if choices
+        .iter()
+        .any(|model| model.id == current && !model.locked)
+    {
         return current.to_string();
     }
+    let open: Vec<CatalogModel> = choices
+        .iter()
+        .filter(|model| !model.locked)
+        .cloned()
+        .collect();
     if video {
-        prefer_video(choices)
+        prefer_video(&open)
     } else {
-        prefer_image(choices)
+        prefer_image(&open)
     }
     .unwrap_or_default()
 }
@@ -198,7 +282,30 @@ mod tests {
         CatalogModel {
             id: id.to_string(),
             name: name.to_string(),
+            min_tier: 0,
+            locked: false,
         }
+    }
+
+    #[test]
+    fn image_picker_keeps_seedream_5_and_locks_the_higher_tier() {
+        use super::{apply_access, filter_image_models, resolve_model};
+        let models = [
+            model("flux", "Flux"),
+            CatalogModel {
+                min_tier: 1,
+                ..model("seedream-5-0-pro", "Doubao-seedream-5-0-pro")
+            },
+            model("seedream-5-0-flash", "Doubao-seedream-5-0-flash"),
+        ];
+        let mut kept = filter_image_models(&models);
+        assert_eq!(kept.len(), 2);
+        apply_access(&mut kept, 0);
+        assert!(
+            kept.iter()
+                .any(|item| { item.id == "seedream-5-0-pro" && item.locked })
+        );
+        assert_eq!(resolve_model("", &kept, false), "seedream-5-0-flash");
     }
 
     #[test]

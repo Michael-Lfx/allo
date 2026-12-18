@@ -245,7 +245,7 @@ pub(in crate::handle) fn build_worker_system_prompt(
 /// static system prompt keeps its byte budget.
 #[must_use]
 pub(in crate::handle) const fn production_dispatch_note() -> &'static str {
-    "[ProductionSteps]\nOne studio step per dispatch, in order: episode_upsert, asset_extract, segment_save, video_submit, export_submit. Set that tool as goal_capability. The brief carries the opus id and the user's latest change, not the manuscript. studio_status lists episodes and open tasks. After dispatch_work succeeds, stop. On [GoalContinuation], dispatch the next step when that tool succeeded; on failure, retry the same goal once with its error, then ask the user. Set completes_request true only for export_submit. video_submit, image_submit, and export_submit wait for the user."
+    "[ProductionSteps]\nOne studio step per dispatch, in order: episode_upsert, asset_extract, segment_save, video_submit, export_submit. asset_extract takes characters, scenes, and props read from the manuscript. segment_save takes description, atmosphere, video_prompt, duration, scene, characters, and props. Set that tool as goal_capability. The brief carries the opus id and the user's latest change, not the manuscript. studio_status lists episodes and open tasks. After dispatch_work succeeds, stop. On [GoalContinuation], dispatch the next step when that tool succeeded; on failure, retry the same goal once with its error, then ask the user. Set completes_request true only for export_submit. video_submit, image_submit, and export_submit wait for the user."
 }
 
 /// One sentence telling a worker which tool finishes this step.

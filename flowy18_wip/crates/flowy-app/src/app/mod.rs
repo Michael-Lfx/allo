@@ -110,6 +110,7 @@ pub struct FlowyApp {
     pub i18n: I18n,
     cloud_sync: Entity<runtime::cloud_sync::CloudSyncRuntime>,
     local_engine: Entity<runtime::local_engine::LocalEngineRuntime>,
+    herdsman: Entity<runtime::herdsman::HerdsmanRuntime>,
     service_epoch: u64,
     workspace_picker_generation: u64,
     opus_watch: u64,
@@ -255,6 +256,7 @@ impl FlowyApp {
                 self.refresh_models(cx);
                 self.refresh_credits(cx);
                 self.trigger_daily_checkin(false, cx);
+                self.on_herdsman_event(cx);
                 self.studio.update(cx, |panel, cx| {
                     panel.dismiss_overlay("model-info", cx);
                 });
