@@ -592,7 +592,7 @@ pub(super) fn install_shell(cx: &mut App) {
                 && let Some(window) = existing_main_window(cx)
             {
                 let _ = window.update(cx, |app, _, cx| {
-                    app.open_task_notification(tag, cx)
+                    app.open_task_notification(tag, cx);
                 });
             }
         },

@@ -239,7 +239,7 @@ impl FlowyApp {
                 self.maybe_notify_card(session_id, card_id, cx);
             }
             StudioEvent::TurnFailed => {
-                self.maybe_notify_turn_finished(true, None, cx)
+                self.maybe_notify_turn_finished(true, None, cx);
             }
             StudioEvent::SessionResultSettled(result) => {
                 self.maybe_notify_turn_finished(false, Some(&result.title), cx);

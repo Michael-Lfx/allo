@@ -941,7 +941,7 @@ fn unconsumed_tool_approval_expires_and_user_denied_blocks_all_non_readonly_tool
         if event == 2 {
             assert_eq!(waiting, vec![(sid.clone(), "c-exp".to_owned())]);
         } else {
-            assert!(waiting.is_empty());
+            assert_eq!(waiting, Vec::new());
         }
         assert!(
             !state.approvals.has_grants(&sid),
