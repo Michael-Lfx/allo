@@ -859,7 +859,7 @@ pub(in crate::handle) fn lookup_turn_workspace_scope_with_record(
 ///   `None` when both are absent.
 /// - `SessionOrigin::Unknown` -> `None` (fail-closed; never guesses ownership).
 #[must_use]
-pub(in crate::handle) fn canonical_context_scope_key(
+pub(crate) fn canonical_context_scope_key(
     origin: &SessionOrigin,
     workspace_root: Option<&Path>,
 ) -> Option<String> {

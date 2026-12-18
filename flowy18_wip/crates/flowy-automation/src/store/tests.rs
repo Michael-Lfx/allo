@@ -23,6 +23,7 @@ fn automation(
         next_run_at_ms: None,
         created_at_ms,
         updated_at_ms: created_at_ms,
+        context_scope_json: None,
     }
 }
 

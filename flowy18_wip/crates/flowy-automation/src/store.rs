@@ -18,8 +18,8 @@ use crate::model::{
     RunStatus, now_ms,
 };
 
-const SCHEMA_VERSION: i32 = 3;
-const PREVIOUS_SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 4;
+const LEGACY_SCHEMA_VERSION: i32 = 2;
 const SCHEMA: &str = "
 BEGIN;
 CREATE TABLE automations (
@@ -35,7 +35,8 @@ CREATE TABLE automations (
     grant_json TEXT,
     next_run_at_ms INTEGER,
     created_at_ms INTEGER NOT NULL,
-    updated_at_ms INTEGER NOT NULL
+    updated_at_ms INTEGER NOT NULL,
+    context_scope_json TEXT
 );
 CREATE INDEX automations_due ON automations (enabled, next_run_at_ms);
 CREATE INDEX automations_by_conversation ON automations (conversation_id);
@@ -53,7 +54,7 @@ CREATE TABLE runs (
     delivered_at_ms INTEGER
 );
 CREATE INDEX runs_by_automation ON runs (automation_id, created_at_ms);
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;
 COMMIT;
 ";
 
@@ -70,11 +71,18 @@ UPDATE automations SET paused_reason =
     CASE WHEN enabled = 1 THEN NULL ELSE 'user' END;
 UPDATE runs SET delivered_at_ms = finished_at_ms
     WHERE finished_at_ms IS NOT NULL;
+PRAGMA user_version = 3;
 ";
+
+/// v3 -> v4. Legacy automations keep NULL scope and are hidden/denied by the
+/// host until explicitly replaced; ownership is never guessed from the
+/// current Router directory.
+const MIGRATE_V3_TO_V4: &str =
+    "ALTER TABLE automations ADD COLUMN context_scope_json TEXT;";
 
 const AUTOMATION_COLUMNS: &str = "automation_id, conversation_id, title, action, \
     trigger, access, enabled, paused_reason, grant_json, next_run_at_ms, \
-    created_at_ms, updated_at_ms";
+    created_at_ms, updated_at_ms, context_scope_json";
 const RUN_COLUMNS: &str = "run_id, automation_id, status, work_id, \
     created_at_ms, started_at_ms, finished_at_ms, error, output, \
     delivered_at_ms";
@@ -115,9 +123,15 @@ impl AutomationStore {
             fs::create_dir_all(parent)?;
         }
         let mut conn = open_sqlite(path)?;
-        if user_version(&conn).ok() == Some(PREVIOUS_SCHEMA_VERSION)
-            && migrate_v2_to_v3(&mut conn).is_ok()
-        {
+        let version = user_version(&conn).ok();
+        let migrated = match version {
+            Some(LEGACY_SCHEMA_VERSION) => migrate_v2_to_v3(&mut conn)
+                .and_then(|()| migrate_v3_to_v4(&mut conn))
+                .is_ok(),
+            Some(3) => migrate_v3_to_v4(&mut conn).is_ok(),
+            _ => false,
+        };
+        if migrated {
             return Self::init(conn);
         }
         // An unreadable file counts as unknown and is kept as a backup.
@@ -172,7 +186,7 @@ impl AutomationStore {
         self.lock().execute(
             &format!(
                 "INSERT INTO automations ({AUTOMATION_COLUMNS}) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
                  ON CONFLICT (automation_id) DO UPDATE SET title = excluded.title, \
                  action = excluded.action, trigger = excluded.trigger, \
                  access = excluded.access, enabled = excluded.enabled, \
@@ -194,6 +208,7 @@ impl AutomationStore {
                 automation.next_run_at_ms,
                 automation.created_at_ms,
                 automation.updated_at_ms,
+                automation.context_scope_json,
             ],
         )?;
         Ok(())
@@ -492,6 +507,15 @@ fn migrate_v2_to_v3(conn: &mut Connection) -> Result<(), StoreError> {
             params![grant, id],
         )?;
     }
+    tx.execute_batch("PRAGMA user_version = 3;")?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Upgrades v3 to v4 atomically; old automations keep NULL ownership.
+fn migrate_v3_to_v4(conn: &mut Connection) -> Result<(), StoreError> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(MIGRATE_V3_TO_V4)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
     tx.commit()?;
     Ok(())
@@ -550,6 +574,7 @@ fn automation_from_row(row: &Row<'_>) -> rusqlite::Result<Automation> {
         next_run_at_ms: row.get(9)?,
         created_at_ms: row.get(10)?,
         updated_at_ms: row.get(11)?,
+        context_scope_json: row.get(12)?,
     })
 }
 

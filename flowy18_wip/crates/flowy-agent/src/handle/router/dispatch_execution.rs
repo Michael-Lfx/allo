@@ -306,13 +306,32 @@ impl AgentRuntime {
                         );
                     }
                     let worker_id = format!("w-{}", next_stamp());
-                    let turn_scope =
+                    let turn_scope = req.automation_turn_scope.clone().map(
+                        |scope| {
+                            let project_id = match &scope.origin {
+                                flowy_agent_core::SessionOrigin::Project {
+                                    project_id,
+                                } => project_id.clone().unwrap_or_default(),
+                                _ => String::new(),
+                            };
+                            super::space_state::TurnWorkspaceScope {
+                            origin: scope.origin,
+                            workspace: scope.workspace.map(|ws| {
+                                crate::handle::AgentWorkspace {
+                                    project_id,
+                                    root: ws.root,
+                                }
+                            }),
+                        }
+                        },
+                    ).or_else(|| {
                         super::space_state::lookup_turn_workspace_scope_with_record(
                             &self.state.root,
                             &parent,
                             req.caller_submission_id.as_deref(),
                             origin_message_id.as_deref(),
-                        );
+                        )
+                    });
                     let parent_workspace = match &turn_scope {
                         Some(scope) => scope.workspace.clone(),
                         None => lock(&self.state.live)

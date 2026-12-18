@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use flowy_agent_core::tools::{ToolDefinition, ToolRegistry};
-use flowy_agent_core::{ToolCallArgs, ToolExecutionResult, ToolRunContext};
+use flowy_agent_core::{
+    ToolCallArgs, ToolExecutionResult, ToolRunContext, TurnScope,
+};
 use flowy_automation::schedule::TriggerSpec;
 use flowy_automation::{
     Access, Action, Automation, AutomationId, AutomationInput,
@@ -82,10 +84,21 @@ pub fn register(
     registry: &ToolRegistry,
     service: &Arc<AutomationService>,
     conversation: &str,
+    context_scope: &TurnScope,
 ) {
+    let Some(context_key) =
+        crate::handle::automation::context_scope_key(context_scope)
+    else {
+        return;
+    };
+    let Ok(context_scope_json) = serde_json::to_string(context_scope) else {
+        return;
+    };
     for (op, name, description) in TOOLS {
         let service = Arc::clone(service);
         let conversation = conversation.to_owned();
+        let context_key = context_key.clone();
+        let context_scope_json = context_scope_json.clone();
         registry.register(Arc::new(ToolDefinition::new(
             format!("automation_{name}"),
             description,
@@ -93,8 +106,16 @@ pub fn register(
             move |args: ToolCallArgs, _context: ToolRunContext| {
                 let service = Arc::clone(&service);
                 let conversation = conversation.clone();
+                let context_key = context_key.clone();
+                let context_scope_json = context_scope_json.clone();
                 Box::pin(async move {
-                    op.call(&service, &conversation, args.arguments)
+                    op.call(
+                        &service,
+                        &conversation,
+                        &context_key,
+                        &context_scope_json,
+                        args.arguments,
+                    )
                 })
             },
         )));
@@ -169,9 +190,17 @@ impl Op {
         self,
         service: &AutomationService,
         conversation: &str,
+        context_key: &str,
+        context_scope_json: &str,
         args: Value,
     ) -> ToolExecutionResult {
-        match self.run(service, conversation, args) {
+        match self.run(
+            service,
+            conversation,
+            context_key,
+            context_scope_json,
+            args,
+        ) {
             Ok(value) => ToolExecutionResult::success_value(value),
             Err(ToolError::Args(message)) => {
                 ToolExecutionResult::error("invalid_request", message)
@@ -197,12 +226,21 @@ impl Op {
         self,
         service: &AutomationService,
         conversation: &str,
+        context_key: &str,
+        context_scope_json: &str,
         args: Value,
     ) -> Result<Value, ToolError> {
-        // Automations of other conversations look missing.
+        // Automations of other conversations or scopes look missing. Legacy
+        // records without a valid persisted owner scope never match any tool.
         let owned = |id: AutomationId| -> Result<Automation, ToolError> {
             let automation = service.get(id)?;
-            if automation.conversation_id == conversation {
+            if automation.conversation_id == conversation
+                && crate::handle::automation::stored_context_scope_key(
+                    &automation,
+                )
+                .as_deref()
+                    == Some(context_key)
+            {
                 Ok(automation)
             } else {
                 Err(ServiceError::NotFound.into())
@@ -211,9 +249,11 @@ impl Op {
         Ok(match self {
             Self::Create => {
                 let Create { definition } = parse(args)?;
-                automation_to_json(
-                    &service.create_pending(conversation, definition.into())?,
-                )
+                automation_to_json(&service.create_pending_in_scope(
+                    conversation,
+                    definition.into(),
+                    context_scope_json,
+                )?)
             }
             Self::Update => {
                 let Update {
@@ -229,6 +269,13 @@ impl Op {
                 let automations: Vec<Value> = service
                     .list_for(conversation)?
                     .iter()
+                    .filter(|automation| {
+                        crate::handle::automation::stored_context_scope_key(
+                            automation,
+                        )
+                        .as_deref()
+                            == Some(context_key)
+                    })
                     .map(automation_to_json)
                     .collect();
                 json!({ "automations": automations })

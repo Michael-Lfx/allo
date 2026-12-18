@@ -614,6 +614,9 @@ mod tests {
             next_run_at_ms: None,
             created_at_ms: 1_000,
             updated_at_ms: 1_000,
+            context_scope_json: Some(
+                "{\"origin\":{\"kind\":\"home\"}}".to_owned(),
+            ),
         };
         store.save(&task).unwrap();
 

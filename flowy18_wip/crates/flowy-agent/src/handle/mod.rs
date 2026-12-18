@@ -64,7 +64,7 @@ mod adopt_opus;
 mod approval_gate;
 mod artifacts;
 mod attention;
-mod automation;
+pub(crate) mod automation;
 mod board_snapshot;
 mod boot;
 mod chat_projection;

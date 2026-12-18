@@ -663,6 +663,7 @@ fn conversation_automations_trigger_dot_priority_popover_cancel_and_open_helper(
             next_run_at_ms: None,
             created_at_ms: 1_000,
             updated_at_ms: 1_000,
+            context_scope_json: None,
         }
     };
     let make_run = |auto_id: AutomationId, status: RunStatus| Run {

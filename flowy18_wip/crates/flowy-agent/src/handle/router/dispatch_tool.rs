@@ -241,6 +241,7 @@ pub(in crate::handle) fn dispatch_work_tool(
                     context_references: turn_submission.context_references,
                     authorized_attachments: turn_submission
                         .authorized_attachments,
+                    automation_turn_scope: None,
                 };
                 let caller_sub_for_err = req.caller_submission_id.clone();
                 let brief_for_err = req.brief.clone();

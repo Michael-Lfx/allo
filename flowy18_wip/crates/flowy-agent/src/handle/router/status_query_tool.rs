@@ -185,61 +185,8 @@ pub(super) fn query_work_status_tool(
                                 obj
                             })
                             .collect();
-                        let router_rec = engine.session(&rid);
-                        let router_matches_scope = router_rec
-                            .as_ref()
-                            .is_some_and(|rec| {
-                                space_state::session_record_matches_scope(
-                                    rec,
-                                    &turn_scope,
-                                )
-                            });
-                        let automations = if matches!(
-                            turn_scope,
-                            OutboundContextScope::UnknownFailClosed
-                        ) {
-                            Vec::new()
-                        } else {
-                            h.conversation_automations(&rid)
-                                .into_iter()
-                                .filter(|item| {
-                                    let run_worker = item
-                                        .get("last_run")
-                                        .and_then(Value::as_object)
-                                        .and_then(|run| {
-                                            run.get("work_id")
-                                                .and_then(Value::as_str)
-                                                .map(str::to_owned)
-                                                .or_else(|| {
-                                                    let run_id = run
-                                                        .get("id")
-                                                        .and_then(Value::as_str)?;
-                                                    let req_key = format!(
-                                                        "automation-run-{run_id}"
-                                                    );
-                                                    router_rec
-                                                        .as_ref()?
-                                                        .dispatch_requests
-                                                        .get(&req_key)
-                                                        .map(|d| {
-                                                            d.worker_id.clone()
-                                                        })
-                                                })
-                                        });
-                                    match run_worker {
-                                        Some(worker_id) => engine
-                                            .session(&worker_id)
-                                            .is_some_and(|w| {
-                                                space_state::session_record_matches_scope(
-                                                    &w,
-                                                    &turn_scope,
-                                                )
-                                            }),
-                                        None => router_matches_scope,
-                                    }
-                                })
-                                .collect()
-                        };
+                        let automations = h
+                            .conversation_automations(&rid, &turn_scope);
                         let mut root_obj = serde_json::Map::new();
                         root_obj.insert(
                             "root_session_id".to_owned(),

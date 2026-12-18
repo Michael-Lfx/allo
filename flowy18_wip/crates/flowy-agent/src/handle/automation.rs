@@ -20,7 +20,8 @@ use std::time::Duration;
 
 use flowy_agent_core::{
     AutomationResultMetadata, AutomationRunOutcome, ContentBlock, Engine,
-    Message, MessageSource, Role, SessionRecord, SessionRole, WorkAccessMode,
+    Message, MessageSource, Role, SessionOrigin, SessionRecord, SessionRole,
+    TurnScope, WorkAccessMode,
 };
 use flowy_automation::{
     Access, Action, Automation, AutomationService, CancelToken as RunCancel,
@@ -41,6 +42,41 @@ const DELIVER_ATTEMPTS: u32 = 1_200;
 const CANCEL_SETTLE: Duration = Duration::from_secs(30);
 /// Dispatch `request_id` prefix that marks Workers started by a run.
 const RUN_REQUEST_PREFIX: &str = "automation-run-";
+
+/// Canonical outbound-context key for an automation's persisted owner scope.
+/// Missing, malformed, or unknown scopes deliberately yield `None` so legacy
+/// records are never adopted by Home or whichever project happens to be active.
+pub(crate) fn stored_context_scope_key(
+    automation: &Automation,
+) -> Option<String> {
+    let raw = automation.context_scope_json.as_deref()?.trim();
+    let scope: TurnScope = serde_json::from_str(raw).ok()?;
+    context_scope_key(&scope)
+}
+
+/// Canonical key shared by tool principals, persisted automations, query/status
+/// filtering, dispatch, delivery, and reminder attribution.
+pub(crate) fn context_scope_key(scope: &TurnScope) -> Option<String> {
+    super::router::space_state::canonical_context_scope_key(
+        &scope.origin,
+        scope.workspace.as_ref().map(|ws| ws.root.as_path()),
+    )
+}
+
+/// Parses and live-validates an automation's persisted scope before dispatch,
+/// delivery, reminder append, or readiness gating.
+fn validated_automation_scope(
+    automation: &Automation,
+) -> Option<(TurnScope, String)> {
+    let raw = automation.context_scope_json.as_deref()?.trim();
+    let parsed: TurnScope = serde_json::from_str(raw).ok()?;
+    let verified = super::sessions::validate_turn_scope(&parsed).ok()?;
+    let key = super::router::space_state::canonical_context_scope_key(
+        &verified.origin,
+        verified.workspace.as_ref().map(|ws| ws.root.as_path()),
+    )?;
+    Some((verified, key))
+}
 
 impl AgentHandle {
     /// Installs the service behind the automation tools. `None` removes the
@@ -85,7 +121,7 @@ impl AgentRuntime {
     pub(super) fn automation_tools_for(
         &self,
         session: &SessionRecord,
-    ) -> Option<(Arc<AutomationService>, String)> {
+    ) -> Option<(Arc<AutomationService>, String, TurnScope)> {
         if session.role != SessionRole::Worker
             || session.access_mode != WorkAccessMode::ReadWrite
         {
@@ -95,8 +131,17 @@ impl AgentRuntime {
         if self.started_by_run(&conversation, &session.id) {
             return None;
         }
+        let raw_scope = match &session.origin {
+            SessionOrigin::Home => TurnScope::home(),
+            SessionOrigin::Project { project_id } => TurnScope::project(
+                project_id.clone(),
+                session.workspace.as_ref()?.root.clone(),
+            ),
+            SessionOrigin::Unknown => return None,
+        };
+        let scope = super::sessions::validate_turn_scope(&raw_scope).ok()?;
         let service = lock(&self.state.automation).clone()?;
-        Some((service, conversation))
+        Some((service, conversation, scope))
     }
 
     fn started_by_run(&self, conversation: &str, worker_id: &str) -> bool {
@@ -128,6 +173,8 @@ impl AgentRuntime {
         prompt: &str,
     ) -> Result<String, &'static str> {
         self.ensure_session_route_allowed(&automation.conversation_id)?;
+        let (scope, _) = validated_automation_scope(automation)
+            .ok_or("WORK_SCOPE_DENIED")?;
         let mode = match automation.access {
             Access::Read => WorkAccessMode::ReadOnly,
             Access::Write => WorkAccessMode::ReadWrite,
@@ -145,6 +192,7 @@ impl AgentRuntime {
                 caller_submission_id: None,
                 dependency: None,
                 completes_request: true,
+                automation_turn_scope: Some(scope),
                 ..DispatchWorkRequest::default()
             },
         )
@@ -157,7 +205,13 @@ impl AgentRuntime {
     pub(super) fn conversation_automations(
         &self,
         conversation: &str,
+        scope: &flowy_agent_core::OutboundContextScope,
     ) -> Vec<serde_json::Value> {
+        let flowy_agent_core::OutboundContextScope::Scoped(target_scope) =
+            scope
+        else {
+            return Vec::new();
+        };
         let Some(service) = lock(&self.state.automation).clone() else {
             return Vec::new();
         };
@@ -165,6 +219,10 @@ impl AgentRuntime {
             .list_for(conversation)
             .unwrap_or_default()
             .iter()
+            .filter(|automation| {
+                stored_context_scope_key(automation).as_deref()
+                    == Some(target_scope.as_str())
+            })
             .map(|automation| {
                 let mut value =
                     crate::automation_tools::automation_to_json(automation);
@@ -301,28 +359,17 @@ impl AgentRuntime {
             turn_id: None,
             submission: None,
         };
-        let delivery_scope = engine.session(conversation).and_then(|router| {
-            let worker_scope = router
-                .dispatch_requests
-                .get(&message.id)
-                .and_then(|dispatch| engine.session(&dispatch.worker_id))
-                .and_then(|worker| {
-                    super::router::space_state::canonical_context_scope_key(
-                        &worker.origin,
-                        worker.workspace.as_ref().map(|ws| ws.root.as_path()),
-                    )
-                });
-            worker_scope.or_else(|| {
-                super::router::space_state::canonical_context_scope_key(
-                    &router.origin,
-                    router.workspace.as_ref().map(|ws| ws.root.as_path()),
+        let (_, delivery_scope) = validated_automation_scope(automation)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "AUTOMATION_SCOPE_DENIED",
                 )
-            })
-        });
+            })?;
         if !engine.append_message_with_scope(
             conversation,
             message,
-            delivery_scope.as_deref(),
+            Some(delivery_scope.as_str()),
         )? {
             return Ok(true);
         }
@@ -373,6 +420,13 @@ impl AgentRuntime {
         let engine = lock(&self.engine)
             .clone()
             .ok_or_else(|| std::io::Error::other("engine unavailable"))?;
+        let (_, scope_key) = validated_automation_scope(automation)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "AUTOMATION_SCOPE_DENIED",
+                )
+            })?;
         let message = Message {
             id: format!("{RUN_REQUEST_PREFIX}{run_id}"),
             role: Role::User,
@@ -388,7 +442,11 @@ impl AgentRuntime {
             submission: None,
         };
         let mut deferred_history = false;
-        match engine.append_message(conversation, message.clone()) {
+        match engine.append_message_with_scope(
+            conversation,
+            message.clone(),
+            Some(scope_key.as_str()),
+        ) {
             Ok(false) => return Ok(true),
             Ok(true) => {}
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -418,6 +476,7 @@ impl AgentRuntime {
             self.spawn_deferred_reminder_history_persist(
                 conversation.clone(),
                 message,
+                scope_key,
             );
         }
         Ok(true)
@@ -427,6 +486,7 @@ impl AgentRuntime {
         self: &Arc<Self>,
         conversation: String,
         message: Message,
+        scope_key: String,
     ) {
         const FAST_RETRIES: u32 = 20;
         const FAST_POLL: Duration = Duration::from_millis(50);
@@ -444,13 +504,18 @@ impl AgentRuntime {
                 };
                 let conv = conversation.clone();
                 let msg = message.clone();
+                let scope_key = scope_key.clone();
                 let outcome = tokio::task::spawn_blocking(move || {
                     let Some(engine) = lock(&harness.engine).clone() else {
                         return Err(std::io::Error::other(
                             "engine unavailable",
                         ));
                     };
-                    engine.append_message(&conv, msg)
+                    engine.append_message_with_scope(
+                        &conv,
+                        msg,
+                        Some(scope_key.as_str()),
+                    )
                 })
                 .await;
                 if !matches!(
@@ -475,6 +540,9 @@ struct AgentRunExecutor {
 
 impl RunExecutor for AgentRunExecutor {
     fn is_ready(&self, automation: &Automation) -> bool {
+        if validated_automation_scope(automation).is_none() {
+            return false;
+        }
         self.harness.upgrade().is_some_and(|harness| {
             let Some(engine) = lock(&harness.engine).clone() else {
                 return false;

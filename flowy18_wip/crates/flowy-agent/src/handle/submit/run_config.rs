@@ -726,13 +726,14 @@ impl AgentRuntime {
             );
         }
         if core_session.scoped_target_lock.is_none()
-            && let Some((service, conversation)) =
+            && let Some((service, conversation, context_scope)) =
                 self.automation_tools_for(core_session)
         {
             crate::automation_tools::register(
                 &run_config.registry,
                 &service,
                 &conversation,
+                &context_scope,
             );
         }
         if let Some(mode) = worker_prompt_mode {

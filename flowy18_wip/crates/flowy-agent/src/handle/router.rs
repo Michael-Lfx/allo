@@ -170,6 +170,9 @@ pub(super) struct DispatchWorkRequest {
     pub(super) inherited_skills: Vec<SkillInvocationRef>,
     pub(super) context_references: Vec<ContextReference>,
     pub(super) authorized_attachments: Vec<AttachmentReference>,
+    /// Host-only scope override for automation runs. Never populated from
+    /// model tool arguments.
+    pub(super) automation_turn_scope: Option<flowy_agent_core::TurnScope>,
 }
 
 impl Default for DispatchWorkRequest {
@@ -190,6 +193,7 @@ impl Default for DispatchWorkRequest {
             inherited_skills: Vec::new(),
             context_references: Vec::new(),
             authorized_attachments: Vec::new(),
+            automation_turn_scope: None,
         }
     }
 }

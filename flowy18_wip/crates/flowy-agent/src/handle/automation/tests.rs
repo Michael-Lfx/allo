@@ -77,6 +77,10 @@ fn automation(conversation: &str, access: Access) -> Automation {
         next_run_at_ms: None,
         created_at_ms: now,
         updated_at_ms: now,
+        context_scope_json: Some(
+            serde_json::to_string(&flowy_agent_core::TurnScope::home())
+                .unwrap(),
+        ),
     }
 }
 
@@ -128,7 +132,7 @@ fn only_user_dispatched_read_write_workers_get_the_tools() {
 
     let tools = handle.inner.automation_tools_for(&record(&handle, &writer));
     assert_eq!(
-        tools.map(|(_, conversation)| conversation),
+        tools.map(|(_, conversation, _)| conversation),
         Some(router_id.clone())
     );
     assert!(
@@ -439,12 +443,23 @@ fn conversation_automations_report_host_state_for_the_router() {
         },
         access: Access::Read,
     };
-    let mine = service.create(&router_id, input("Daily digest")).unwrap();
+    let home_scope =
+        serde_json::to_string(&flowy_agent_core::TurnScope::home()).unwrap();
+    let mine = service
+        .create_in_scope(&router_id, input("Daily digest"), &home_scope)
+        .unwrap();
     service
         .create("other-conversation", input("Not mine"))
         .unwrap();
+    service
+        .create(&router_id, input("Legacy unscoped"))
+        .unwrap();
 
-    let listed = handle.inner.conversation_automations(&router_id);
+    let home_outbound =
+        flowy_agent_core::OutboundContextScope::Scoped("home".to_owned());
+    let listed = handle
+        .inner
+        .conversation_automations(&router_id, &home_outbound);
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0]["id"], mine.id.to_string());
     assert_eq!(listed[0]["title"], "Daily digest");
@@ -459,7 +474,9 @@ fn conversation_automations_report_host_state_for_the_router() {
 
     handle.set_automation_service(None);
     assert_eq!(
-        handle.inner.conversation_automations(&router_id),
+        handle
+            .inner
+            .conversation_automations(&router_id, &home_outbound),
         Vec::<serde_json::Value>::new()
     );
 }
