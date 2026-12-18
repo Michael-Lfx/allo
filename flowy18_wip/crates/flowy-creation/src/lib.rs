@@ -10,6 +10,7 @@
 
 mod bible;
 mod brief;
+mod cards;
 mod catalog;
 mod content_hash;
 mod draft;
@@ -38,6 +39,7 @@ pub use brief::{
     BRIEF_CHAR_BUDGET, BRIEF_TRUNCATION_MARK, BriefSources, limit_brief,
     load_brief_sources, render_brief,
 };
+pub use cards::{SettingCard, SettingKind, setting_cards};
 pub use catalog::{
     AdoptResult, BindFault, CatalogFault, CatalogGuard, FolderState,
     OpusCatalog, OpusKind, OpusWork, load_catalog,
@@ -49,7 +51,7 @@ pub use duration::{
     SpeechRate, estimate_episode, speakable_units, speech_rate_from_front,
 };
 pub use front_matter::{FrontMatter, FrontValue};
-pub use id::{IdFault, IdPrefix, is_stable_id, new_id};
+pub use id::{IdFault, IdPrefix, is_scene_id, is_stable_id, new_id};
 pub use import::{
     ImportFault, ImportedChapter, WrittenNovel, split_manuscript,
     write_imported_novel,

@@ -5,7 +5,9 @@ members = [
     "crates/flowy-creation",
     "crates/flowy-creation-tools",
     "crates/flowy-media-gateway",
-    "crates/flowy-media-gen",
+    "crates/flowy-create",
+    "crates/flowy-production",
+    "crates/flowy-media-jobs",
     "crates/flowy-media-compose",
     "crates/flowy-manuscript",
     "crates/flowy-agent-store",
@@ -36,7 +38,9 @@ default-members = [
     "crates/flowy-creation",
     "crates/flowy-creation-tools",
     "crates/flowy-media-gateway",
-    "crates/flowy-media-gen",
+    "crates/flowy-create",
+    "crates/flowy-production",
+    "crates/flowy-media-jobs",
     "crates/flowy-media-compose",
     "crates/flowy-manuscript",
     "crates/flowy-agent-store",
@@ -100,7 +104,11 @@ formualizer-common = "=4.4.1"
 flowy-core = { path = "crates/flowy-core" }
 flowy-creation = { path = "crates/flowy-creation" }
 flowy-creation-tools = { path = "crates/flowy-creation-tools" }
-flowy-media-gen = { path = "crates/flowy-media-gen" }
+flowy-media-gateway = { path = "crates/flowy-media-gateway" }
+flowy-media-compose = { path = "crates/flowy-media-compose" }
+flowy-production = { path = "crates/flowy-production" }
+flowy-media-jobs = { path = "crates/flowy-media-jobs" }
+flowy-create = { path = "crates/flowy-create" }
 flowy-manuscript = { path = "crates/flowy-manuscript" }
 # Pre-registered in Wave 0 so Wave 1 parallel worktrees do not collide on Cargo.toml.
 flowy-agent-store = { path = "crates/flowy-agent-store" }

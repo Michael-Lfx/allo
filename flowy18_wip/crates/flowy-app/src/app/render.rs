@@ -130,11 +130,12 @@ impl FlowyApp {
                     None
                 };
                 let theme = self.theme;
+                let ui = self.ui.clone();
                 let desk = self.creation.update(cx, |desk, cx| {
                     if let Some(i18n) = fresh {
                         desk.install(i18n);
                     }
-                    desk.show(entries, theme, catalog, window, cx)
+                    desk.show(entries, theme, ui, catalog, window, cx)
                 });
                 canvas.child(
                     div()
@@ -149,7 +150,17 @@ impl FlowyApp {
                             None,
                             cx,
                         ))
-                        .child(desk),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .min_w_0()
+                                .w_full()
+                                .overflow_hidden()
+                                .flex()
+                                .flex_col()
+                                .child(desk),
+                        ),
                 )
             }
             Section::Library => {
@@ -380,6 +391,14 @@ impl Render for FlowyApp {
                 && self.section == Section::Library)
                 .then(|| self.library.read(cx).popup_scope())
                 .flatten()
+        })
+        .or_else(|| {
+            (!modal_open
+                && self.screen == Screen::Main
+                && self.section == Section::Creation)
+                .then(|| self.creation.read(cx).model_menu_scope(cx))
+                .flatten()
+                .map(gpui::SharedString::from)
         });
         let preview_open =
             self.active_dialog == state::ActiveDialog::ArtifactPreview;

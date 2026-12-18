@@ -6,7 +6,7 @@
  * `cargo metadata --no-deps` (normal + build + dev dependency edges) plus
  * verified non-Cargo cross-crate file couplings. Any unknown event, empty diff,
  * git failure, manifest/lockfile/workflow/config/self edit, or unmapped path
- * fails closed to `full_matrix=true` (all 29 workspace crates).
+ * fails closed to `full_matrix=true` (all 31 workspace crates).
  *
  * Usage:
  *   bun flowy18_wip/scripts/ci-dag-plan.mjs              # plan & write $GITHUB_OUTPUT
@@ -34,7 +34,8 @@ export const JOB_PARTITIONS = Object.freeze({
     "flowy-creation",
     "flowy-creation-tools",
     "flowy-media-gateway",
-    "flowy-media-gen",
+    "flowy-production",
+    "flowy-media-jobs",
     "flowy-media-compose",
     "flowy-mcp",
     "flowy-local-engine",
@@ -51,6 +52,7 @@ export const JOB_PARTITIONS = Object.freeze({
     "flowy-composer",
     "flowy-board",
     "flowy-manuscript",
+    "flowy-create",
     "flowy-studio",
     "flowy-app",
   ],
@@ -67,7 +69,8 @@ export const JOB_PARTITIONS = Object.freeze({
     "flowy-creation",
     "flowy-creation-tools",
     "flowy-media-gateway",
-    "flowy-media-gen",
+    "flowy-production",
+    "flowy-media-jobs",
     "flowy-media-compose",
     "flowy-studio-ports",
     "flowy-agent-core",
@@ -86,7 +89,8 @@ export const JOB_PARTITIONS = Object.freeze({
     "flowy-creation",
     "flowy-creation-tools",
     "flowy-media-gateway",
-    "flowy-media-gen",
+    "flowy-production",
+    "flowy-media-jobs",
     "flowy-media-compose",
     "flowy-studio-ports",
     "flowy-agent-core",
@@ -102,6 +106,7 @@ export const JOB_PARTITIONS = Object.freeze({
     "flowy-composer",
     "flowy-board",
     "flowy-manuscript",
+    "flowy-create",
   ],
   windowsUiFoundation: [
     "flowy-ui",
@@ -112,6 +117,7 @@ export const JOB_PARTITIONS = Object.freeze({
     "flowy-composer",
     "flowy-board",
     "flowy-manuscript",
+    "flowy-create",
   ],
   windowsUiApp: ["flowy-studio", "flowy-app", "flowy-desktop"],
 });
@@ -434,7 +440,7 @@ export function decide({ eventName, event, headSha, run, dag }) {
   if (eventName !== "pull_request") {
     return buildPlanOutputs(dag.crateSet, {
       fullMatrix: true,
-      reason: `event \`${eventName || "unknown"}\` always runs full 29-crate matrix`,
+      reason: `event \`${eventName || "unknown"}\` always runs full 31-crate matrix`,
     });
   }
   const paths = changedPathsForPullRequest({ event, headSha, run });
@@ -484,9 +490,9 @@ export function selfTest(manifestPath) {
     throw new Error("git failed");
   };
 
-  // 1. Live workspace sanity: 29 crates & partitions aligned
-  check(() => assert.equal(dag.crates.length, 29, "expected 29 workspace crates"));
-  check(() => assert.equal(dag.manifestPaths.size, 29, "expected 29 member manifest paths"));
+  // 1. Live workspace sanity: 31 crates & partitions aligned
+  check(() => assert.equal(dag.crates.length, 31, "expected 31 workspace crates"));
+  check(() => assert.equal(dag.manifestPaths.size, 31, "expected 31 member manifest paths"));
   check(() => assert.ok(dag.workspaceRoot && dag.manifestPaths.get("flowy-core")?.endsWith("Cargo.toml")));
   check(() => assert.equal(partitionsMatchWorkspace(dag.crateSet), true, "JOB_PARTITIONS must match workspace"));
 
@@ -495,7 +501,7 @@ export function selfTest(manifestPath) {
     check(() => {
       const r = decide({ eventName, event: {}, headSha: HEAD, run: fakeGit(["flowy18_wip/DESIGN.md"]), dag });
       assert.equal(r.fullMatrix, true, `${eventName} must force full_matrix`);
-      assert.equal(r.affectedCrates.length, 29);
+      assert.equal(r.affectedCrates.length, 31);
       assert.equal(r.outputs.run_sandbox, "true");
     });
   }
@@ -526,7 +532,7 @@ export function selfTest(manifestPath) {
     check(() => {
       const r = planFromPaths([badPath], dag);
       assert.equal(r.fullMatrix, true, `${badPath} must fail closed`);
-      assert.equal(r.affectedCrates.length, 29);
+      assert.equal(r.affectedCrates.length, 31);
     });
   }
 

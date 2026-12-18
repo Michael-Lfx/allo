@@ -21,9 +21,40 @@ pub fn post_json(
     path: &str,
     body: &Value,
 ) -> Result<GatewayResponse, GatewayError> {
-    let bytes = serde_json::to_vec(body).map_err(|_| GatewayError::Body)?;
+    send(client, "POST", access_token, path, Some(body))
+}
+
+pub fn get_path(
+    client: &AuthClient,
+    access_token: &str,
+    path: &str,
+) -> Result<GatewayResponse, GatewayError> {
+    send(client, "GET", access_token, path, None)
+}
+
+pub fn delete_path(
+    client: &AuthClient,
+    access_token: &str,
+    path: &str,
+) -> Result<GatewayResponse, GatewayError> {
+    send(client, "DELETE", access_token, path, None)
+}
+
+fn send(
+    client: &AuthClient,
+    method: &str,
+    access_token: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<GatewayResponse, GatewayError> {
+    let bytes = match body {
+        Some(body) => {
+            Some(serde_json::to_vec(body).map_err(|_| GatewayError::Body)?)
+        }
+        None => None,
+    };
     let response = client
-        .authorized_send("POST", path, access_token, Some(&bytes))
+        .authorized_send(method, path, access_token, bytes.as_deref())
         .map_err(GatewayError::Auth)?;
     Ok(GatewayResponse {
         status: response.status,

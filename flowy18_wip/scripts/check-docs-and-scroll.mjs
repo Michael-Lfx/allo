@@ -69,7 +69,7 @@ const BARE_MD_LINK_RE =
 const MERMAID_RUST_PATH_RE =
   /(?<![A-Za-z0-9_./-])(?:\.\.?\/)*(?:flowy18_wip\/)?(?:crates\/)?flowy-[a-z0-9-]+\/(?:src|tests|examples)\/[A-Za-z0-9_./-]+\.rs(?![A-Za-z0-9_-])/g;
 
-// Workspace crates not yet included in the current CI coverage matrix; all 29
+// Workspace crates not yet included in the current CI coverage matrix; all 31
 // workspace crates are covered by both full cargo test and --all-targets clippy.
 export const CI_CRATE_EXEMPTIONS = new Set();
 

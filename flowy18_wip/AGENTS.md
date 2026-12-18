@@ -10,9 +10,11 @@ Windows 编译/热补丁排坑见 [`docs/plans/windows-build-rebase-pitfalls.md`
 | `flowy-core` | 长路径安全文件网关（`flowy_core::fs`）、原子/持久化落盘（`atomic_write*`、`windows_extended_path`）与单调时钟 |
 | `flowy-creation` | 零 GPUI、零 HTTP 的作品文本内核：剧本/小说/设定集解析、校验、对白估时、保存归一化、摘要，以及应用数据目录里的作品索引。不注册工具，不写会话 JSONL，不在作品目录里放 `.flowy` 数据库 |
 | `flowy-creation-tools` | 作品工具：建目录、摘要、设定集写入、剧本校验与估时。只挂在完整权限的 Worker 上，不调用 `publish_file` |
-| `flowy-media-gateway` | 已登录的媒体网关请求：模型族请求体、错误分类和视频退避。登录仍在 `flowy-auth` |
-| `flowy-media-gen` | 成片状态：镜头转移、图片和视频阶段、崩溃后的 `submit_unknown`，以及空闲回合的唤醒出箱。不调用网络 |
+| `flowy-media-gateway` | 已登录的媒体网关请求：模型族请求体、错误分类、视频退避、OSS 预签名和 TTS。登录仍在 `flowy-auth` |
+| `flowy-production` | 每部作品一本 SQLite 创作库：分集、资产、分镜段落、抽卡、任务阶段和唤醒。不调用网络，不画界面 |
+| `flowy-media-jobs` | 创作任务执行器：提交、轮询、下载、失败恢复和 ffmpeg 进程。创作库不在这里改表结构 |
 | `flowy-media-compose` | 字幕时间点和主机生成的 ffmpeg 参数。不下载 ffmpeg，不接受模型传入的参数 |
+| `flowy-create` | 创作工作台界面：项目架、项目主页、四步单集工作台。不发起付费请求 |
 | `flowy-manuscript` | 稿件编辑：大纲、源文、`@` 说话人补全和保存冲突。不包含第二条对话 |
 | `flowy-agent-store` | 零 GPUI/HTTP/LLM 持久化契约、SQLite WAL 短事务、CAS 配额、可续回滚与会话 JSONL |
 | `flowy-memory` | 零 GPUI/HTTP/LLM 本地作用域记忆服务（`MemoryService`）与独立 `memory.sqlite`（`MemoryStore`/SQL/连接均私有，工作区生产依赖仅 `flowy-core`） |

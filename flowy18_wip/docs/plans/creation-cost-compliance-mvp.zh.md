@@ -2,7 +2,7 @@
 
 [← 计划索引](README.md)
 
-> **状态**：草案（2026-12-15），同日按 Flowy 1.8 与 Reveric 源码核对后修订，可按任务拆解开工。
+> **状态**：D1–D14、D17–D19 仍然有效。D15、D16 和「静音三镜、URL 即结果」已由 [创作工作台重构](creation-studio-rebuild.zh.md) 的 D20–D27 替换，不再作为实现依据。
 > **适用工作区**：Flowy 1.8 GPUI（`flowy18_wip`）。
 > **关联文档**：[剧本与小说数据格式 RFC](creation-script-format.zh.md) · [制作计划状态机与唤醒机制](creation-production-plan.zh.md) · [任务拆解](creation-task-breakdown.zh.md)
 > **未核实 / 待确认**：积分单价、模型目录里媒体模型的费率字段、合规条款的原文细节、网关侧的参考图保留期，本文都没有拿到一手数据，相关处都标了「待确认」。不要把本文里出现的假设值当作定价或法规结论。

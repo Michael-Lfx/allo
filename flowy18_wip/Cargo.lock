@@ -2678,15 +2678,19 @@ dependencies = [
  "flowy-auth",
  "flowy-automation",
  "flowy-core",
+ "flowy-create",
  "flowy-creation",
  "flowy-i18n",
  "flowy-library",
  "flowy-local-engine",
  "flowy-manuscript",
- "flowy-media-gen",
+ "flowy-media-compose",
+ "flowy-media-gateway",
+ "flowy-media-jobs",
  "flowy-memory",
  "flowy-obs",
  "flowy-ota",
+ "flowy-production",
  "flowy-shell",
  "flowy-skills",
  "flowy-studio",
@@ -2769,6 +2773,18 @@ name = "flowy-core"
 version = "1.8.0"
 
 [[package]]
+name = "flowy-create"
+version = "1.8.0"
+dependencies = [
+ "flowy-core",
+ "flowy-manuscript",
+ "flowy-ui",
+ "gpui-kit",
+ "gpui-pre",
+ "image",
+]
+
+[[package]]
 name = "flowy-creation"
 version = "1.8.0"
 dependencies = [
@@ -2789,7 +2805,7 @@ dependencies = [
  "flowy-agent-core",
  "flowy-core",
  "flowy-creation",
- "flowy-media-gen",
+ "flowy-production",
  "serde",
  "serde_json",
  "tokio",
@@ -2933,14 +2949,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "flowy-media-gen"
+name = "flowy-media-jobs"
 version = "1.8.0"
 dependencies = [
+ "base64 0.22.1",
+ "flowy-auth",
  "flowy-core",
- "flowy-creation",
+ "flowy-media-compose",
  "flowy-media-gateway",
- "serde",
+ "flowy-net",
+ "flowy-production",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -3003,6 +3023,19 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "flowy-production"
+version = "1.8.0"
+dependencies = [
+ "flowy-core",
+ "flowy-creation",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]

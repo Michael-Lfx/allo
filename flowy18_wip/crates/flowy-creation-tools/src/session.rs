@@ -1,5 +1,6 @@
 //! Catalog lookups used by the tools and by the host session switch.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use flowy_agent_core::ToolExecutionResult;
@@ -101,7 +102,23 @@ pub fn bound_session_brief(
         let sources = load_brief_sources(&folder);
         render_brief(&sources, BRIEF_CHAR_BUDGET)
     };
-    Some(format!("[OpusBrief]\n{body}"))
+    let mut brief = format!("[OpusBrief]\n{body}");
+    let db = flowy_production::studios_dir(catalog_path)
+        .join(format!("{}.sqlite", work.opus_id()));
+    if let Ok(store) = flowy_production::ProductionStore::open(&db, &folder)
+        && let Ok(wakes) = store.pending_wakes()
+        && !wakes.is_empty()
+    {
+        brief.push_str("\n[ProductionWake]\n");
+        for wake in wakes {
+            let _ = writeln!(
+                brief,
+                "ready={} attention={}",
+                wake.ready, wake.attention
+            );
+        }
+    }
+    Some(brief)
 }
 
 pub fn require_session(

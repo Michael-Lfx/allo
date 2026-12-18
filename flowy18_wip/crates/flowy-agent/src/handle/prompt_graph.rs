@@ -245,14 +245,14 @@ pub(in crate::handle) fn build_worker_system_prompt(
 /// static system prompt keeps its byte budget.
 #[must_use]
 pub(in crate::handle) const fn production_dispatch_note() -> &'static str {
-    "[ProductionSteps]\nOne book step per dispatch, in order: plan_open, clip_add, batch_propose, batch_submit, clip_adopt, assemble_run. Set that tool as goal_capability. The brief carries the opus id, the plan id, and the user's latest change, not the manuscript. plan_status without a plan id lists the book's plans. plan_open returns the active plan id instead of opening a second plan. After dispatch_work succeeds, stop. On [GoalContinuation], dispatch the next step when that tool succeeded; on failure, retry the same goal once with its error, last tool, and book generation, then ask the user. Set completes_request true only for assemble_run. batch_submit and clip_adopt wait for the user."
+    "[ProductionSteps]\nOne studio step per dispatch, in order: episode_upsert, asset_extract, segment_save, video_submit, export_submit. Set that tool as goal_capability. The brief carries the opus id and the user's latest change, not the manuscript. studio_status lists episodes and open tasks. After dispatch_work succeeds, stop. On [GoalContinuation], dispatch the next step when that tool succeeded; on failure, retry the same goal once with its error, then ask the user. Set completes_request true only for export_submit. video_submit, image_submit, and export_submit wait for the user."
 }
 
 /// One sentence telling a worker which tool finishes this step.
 #[must_use]
 pub(in crate::handle) fn step_goal_note(goal: &str) -> String {
     format!(
-        "[StepGoal]\nThis step is finished only when `{goal}` returns success. Read the bound opus with the creation tools. plan_status without a plan id lists plans. A directory listing is not progress. Video prompts include the mark 不要生成对白声. sheet, layout, and keyframe are book flags, not files to find. A blocked clip is updated with clip_add on the same clip id. batch_submit and clip_adopt wait for the user."
+        "[StepGoal]\nThis step is finished only when `{goal}` returns success. Read the bound opus with the creation tools. studio_status lists the studio. A directory listing is not progress. Reference images live under 素材/. video_submit, image_submit, and export_submit wait for the user. Do not invent bible ids."
     )
 }
 
@@ -503,17 +503,17 @@ mod tests {
     #[test]
     fn the_router_hears_one_production_step_at_a_time() {
         let note = production_dispatch_note();
-        assert!(note.contains("plan_open"));
-        assert!(note.contains("assemble_run"));
+        assert!(note.contains("episode_upsert"));
+        assert!(note.contains("export_submit"));
         assert!(note.contains("[GoalContinuation]"));
         assert!(note.contains("not the manuscript"));
     }
 
     #[test]
     fn the_worker_sees_the_declared_tool() {
-        let note = step_goal_note("clip_add");
-        assert!(note.contains("`clip_add`"));
-        assert!(note.contains("book flags"));
+        let note = step_goal_note("segment_save");
+        assert!(note.contains("`segment_save`"));
+        assert!(note.contains("素材/"));
         assert!(note.contains("directory listing is not progress"));
     }
 }

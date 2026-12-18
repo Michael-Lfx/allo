@@ -20,7 +20,11 @@ flowy-i18n = { workspace = true }
 flowy-library = { workspace = true }
 flowy-local-engine = { workspace = true }
 flowy-manuscript = { workspace = true }
-flowy-media-gen = { workspace = true }
+flowy-create = { workspace = true }
+flowy-media-compose = { workspace = true }
+flowy-media-gateway = { workspace = true }
+flowy-media-jobs = { workspace = true }
+flowy-production = { workspace = true }
 flowy-memory = { workspace = true }
 flowy-obs = { workspace = true }
 flowy-ota = { workspace = true }
