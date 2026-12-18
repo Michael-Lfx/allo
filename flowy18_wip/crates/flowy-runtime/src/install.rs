@@ -319,7 +319,7 @@ fn fingerprint(base: &Path, part: Component) -> Result<[u8; 32]> {
     Ok(hash.finalize().into())
 }
 
-pub(super) fn record_fingerprint(base: &Path, part: Component) -> Result<()> {
+pub fn record_fingerprint(base: &Path, part: Component) -> Result<()> {
     let stamp = base.join(".flowy-sha256");
     ensure_no_symlink_components(&stamp)?;
     atomic_write_durable(&stamp, &fingerprint(base, part)?)?;

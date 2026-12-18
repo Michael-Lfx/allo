@@ -410,7 +410,7 @@ impl AgentRuntime {
             let submission = resumed
                 .structured_submission
                 .get_or_insert_with(Default::default);
-            submission.text = visible_prompt.to_owned();
+            visible_prompt.clone_into(&mut submission.text);
             submission.skills = binding
                 .active_skill_ids
                 .iter()

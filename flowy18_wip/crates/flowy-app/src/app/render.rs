@@ -306,7 +306,7 @@ impl Render for FlowyApp {
                 .id("flowy")
                 .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
                 .on_action(|_: &FocusPrevious, window, cx| {
-                    window.focus_prev(cx)
+                    window.focus_prev(cx);
                 })
                 .size_full()
                 .flex()

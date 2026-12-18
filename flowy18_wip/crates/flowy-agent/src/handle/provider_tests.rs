@@ -376,16 +376,14 @@ fn read_write_worker_mounts_stateful_provider_and_respects_session_id_filter() {
         .find(|r| r.tool_names.iter().any(|n| n == "automation_op_1"))
         .expect("read_write worker saw provider tool");
     assert!(!rw_req.system_prompt.contains("[ProviderCapabilities]"));
-    assert!(
-        rw_req
-            .dynamic_context_tail
-            .as_deref()
-            .is_some_and(|t| t.contains("[ProviderCapabilities]"))
-    );
+    assert!(rw_req.dynamic_context_tail.as_deref().is_some_and(|t| {
+        t.contains("[ProviderCapabilities]")
+            && t.contains("Automation tools are available via `automation_*`")
+    }));
     assert!(rw_req.tool_names.iter().any(|n| n == TOOL_SEARCH_NAME));
     assert!(!rw_req.tool_names.iter().any(|n| n == "automation_run"));
 
-    // A Standard/ReadWrite session excluded by `ctx.session_id` receives zero provider tools.
+    // Suppression is per provider. Bundled skills can still advertise scripts.
     let suppressed_sid = handle.create_home_session().unwrap();
     service
         .suppressed_sessions
@@ -419,7 +417,7 @@ fn read_write_worker_mounts_stateful_provider_and_respects_session_id_filter() {
         suppressed_req
             .dynamic_context_tail
             .as_deref()
-            .is_none_or(|t| !t.contains("[ProviderCapabilities]"))
+            .is_none_or(|t| !t.contains("automation_*"))
     );
 }
 
