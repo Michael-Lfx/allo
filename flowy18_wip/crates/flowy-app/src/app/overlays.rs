@@ -121,6 +121,10 @@ impl FlowyApp {
                     ctrl.handle_memory_dialog_close_request(scope, cx);
                 });
             }
+            "studio-model-menu" => {
+                self.creation
+                    .update(cx, |desk, cx| desk.close_model_menu(cx));
+            }
             "user-menu" => {
                 self.close_user_menu(cx);
             }

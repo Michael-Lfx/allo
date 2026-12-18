@@ -179,6 +179,7 @@ impl ToolProvider for CreationToolProvider {
                     run_production(
                         &catalog,
                         &run.session_origin,
+                        run.bound_session_id(),
                         name,
                         &args.arguments,
                     )
@@ -193,7 +194,10 @@ impl ToolProvider for CreationToolProvider {
         args: &Value,
         ctx: &ToolPolicyContext<'_>,
     ) -> Option<PreToolDecision> {
-        if matches!(tool_name, "batch_submit" | "clip_adopt") {
+        if matches!(
+            tool_name,
+            "image_submit" | "video_submit" | "export_submit"
+        ) {
             if !is_project(ctx.origin) {
                 return Some(PreToolDecision::Deny {
                     reason: "production writes belong to the project session"
@@ -210,7 +214,7 @@ impl ToolProvider for CreationToolProvider {
         }
         if matches!(
             tool_name,
-            "plan_open" | "clip_add" | "batch_propose" | "assemble_run"
+            "episode_upsert" | "asset_extract" | "segment_save" | "take_adopt"
         ) && !is_project(ctx.origin)
         {
             return Some(PreToolDecision::Deny {
@@ -244,7 +248,7 @@ impl ToolProvider for CreationToolProvider {
 
     fn router_capability_hint(&self) -> Option<String> {
         Some(
-            "goal_capability finishes the task: opus_create bible_upsert script_validate plan_open clip_add batch_propose batch_submit clip_adopt assemble_run"
+            "goal_capability finishes the task: opus_create bible_upsert script_validate episode_upsert asset_extract segment_save video_submit export_submit"
                 .into(),
         )
     }
@@ -254,7 +258,7 @@ impl ToolProvider for CreationToolProvider {
         _ctx: &ToolProviderContext<'_>,
     ) -> Option<String> {
         Some(
-            "Opus markdown stays in the project workspace. opus_overview reads the project session. Do not publish those files. sheet, layout, and keyframe are book flags, not files. batch_submit and clip_adopt wait for approval. The host builds ffmpeg arguments."
+            "Opus markdown stays in the project workspace. studio_status reads the creation store and does not include prompts. image_submit, video_submit, and export_submit wait for the user. Do not invent bible ids. The host builds ffmpeg arguments."
                 .into(),
         )
     }
@@ -279,43 +283,43 @@ fn tool(
 
 const PRODUCTION_TOOLS: &[(&str, &str, bool)] = &[
     (
-        "plan_open",
-        "Open one production plan for the bound opus.",
-        false,
-    ),
-    (
-        "plan_status",
-        "Read plan counts. The result does not include prompts.",
+        "studio_status",
+        "List episodes and open tasks for the bound opus. Prompts are omitted.",
         true,
     ),
     (
-        "clip_add",
-        "Add one clip and run preflight. The result does not echo the prompt.",
+        "episode_upsert",
+        "Bind an episode number to a script file that already exists.",
         false,
     ),
     (
-        "batch_propose",
-        "Price a batch and pause when the balance is too low.",
+        "asset_extract",
+        "Read the episode script and store character and scene names.",
         false,
     ),
     (
-        "batch_submit",
-        "Submit a confirmed batch. Approval is required first.",
+        "segment_save",
+        "Save one storyboard segment. The result does not echo the prompt.",
         false,
     ),
     (
-        "clip_adopt",
-        "Adopt one generated clip. Approval is required even in auto.",
+        "image_submit",
+        "Queue a reference image. Approval is required first.",
         false,
     ),
     (
-        "media_run_wait",
-        "Report the wait budget. Polling does not hold the write lease.",
-        true,
+        "video_submit",
+        "Queue one segment video. Approval is required first.",
+        false,
     ),
     (
-        "assemble_run",
-        "Allow assembly only when every clip is adopted.",
+        "take_adopt",
+        "Mark one downloaded take as the primary video.",
+        false,
+    ),
+    (
+        "export_submit",
+        "Queue a concat of the primary takes. Approval is required first.",
         false,
     ),
 ];

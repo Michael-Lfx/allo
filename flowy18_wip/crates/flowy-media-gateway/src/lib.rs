@@ -6,16 +6,33 @@
 //! network.
 
 mod image_body;
+mod oss;
+mod records;
 mod retry;
+mod speech;
 mod transport;
 mod video_body;
 
 pub use image_body::{ImageRequest, build_image_body};
-pub use retry::{
-    VIDEO_CREATE_MAX_ATTEMPTS, is_sensitive_content, retry_delay_secs,
+pub use oss::{
+    OSS_PRESIGN_PATH, PresignGrant, PresignRequest, build_presign_body,
+    parse_presign,
 };
-pub use transport::{GatewayError, GatewayResponse, post_json};
-pub use video_body::{VideoImage, VideoRequest, build_video_body};
+pub use records::{
+    VideoTaskView, created_task_id, envelope_data, first_https_url, video_task,
+};
+pub use retry::{
+    VIDEO_CREATE_MAX_ATTEMPTS, is_insufficient_credits, is_sensitive_content,
+    retry_delay_secs,
+};
+pub use speech::{SPEECH_PATH, SpeechRequest, build_speech_body};
+pub use transport::{
+    GatewayError, GatewayResponse, delete_path, get_path, post_json,
+};
+pub use video_body::{
+    VideoCaps, VideoImage, VideoRequest, build_video_body, fit_duration,
+    fit_resolution, video_caps,
+};
 
 pub const IMAGE_GENERATIONS_PATH: &str = "/images/generations";
 pub const VIDEO_TASKS_PATH: &str = "/video/generations/tasks";

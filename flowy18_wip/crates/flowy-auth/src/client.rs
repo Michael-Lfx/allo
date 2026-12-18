@@ -198,11 +198,23 @@ impl AuthClient {
         &self,
         access_token: &str,
     ) -> Result<AvailableModels, AuthError> {
+        self.available_models_category(access_token, 1)
+    }
+
+    /// `category` 1 is chat, 4 is video, 6 is image. Other values are refused.
+    pub fn available_models_category(
+        &self,
+        access_token: &str,
+        category: u8,
+    ) -> Result<AvailableModels, AuthError> {
+        if !matches!(category, 1 | 4 | 6) {
+            return Err(AuthError::Server("unsupported model category".into()));
+        }
         let mut query = reqwest::Url::parse("https://catalog.invalid/")
             .map_err(|_| AuthError::Transport)?;
         query
             .query_pairs_mut()
-            .append_pair("category", "1")
+            .append_pair("category", &category.to_string())
             .append_pair("app", &self.config.app);
         let path = format!(
             "/api/v2/model/availableListClaw?{}",
@@ -407,9 +419,10 @@ impl AuthClient {
         let mut request = match method_name.as_str() {
             "GET" if body.is_none() => client.get(&url),
             "POST" => client.post(&url),
+            "DELETE" if body.is_none() => client.delete(&url),
             _ => {
                 return Err(AuthError::Server(
-                    "authorized requests are GET or POST".into(),
+                    "authorized requests are GET, POST, or DELETE".into(),
                 ));
             }
         };

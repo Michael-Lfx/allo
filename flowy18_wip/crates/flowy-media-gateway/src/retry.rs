@@ -8,6 +8,13 @@ pub const VIDEO_CREATE_MAX_ATTEMPTS: u32 = 4;
 const DELAYS_SECS: [u64; 3] = [1, 2, 4];
 
 #[must_use]
+pub fn is_insufficient_credits(status: u16, body: &str) -> bool {
+    status == 402
+        || body.to_ascii_lowercase().contains("insufficient_credits")
+        || body.contains("积分不足")
+}
+
+#[must_use]
 pub fn is_sensitive_content(body: &str) -> bool {
     let lower = body.to_ascii_lowercase();
     lower.contains("sensitivecontent")
@@ -22,7 +29,7 @@ pub fn is_sensitive_content(body: &str) -> bool {
 
 #[must_use]
 pub fn is_retryable_video_status(status: u16, body: &str) -> bool {
-    if is_sensitive_content(body) {
+    if is_sensitive_content(body) || is_insufficient_credits(status, body) {
         return false;
     }
     matches!(status, 429 | 500 | 502 | 503 | 504)

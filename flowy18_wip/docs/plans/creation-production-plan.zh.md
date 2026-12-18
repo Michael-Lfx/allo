@@ -2,7 +2,7 @@
 
 [← 计划索引](README.md)
 
-> **状态**：草案 RFC（2026-12-15），同日按源码核对修订。会话、唤醒、审批和生图路径以本节和成本文档 D10 至 D19 为准。
+> **状态**：历史草案。全局 `production.json`、定妆帧硬门槛和静音成片已作废。现行决策见 [创作工作台重构](creation-studio-rebuild.zh.md)。D12 的 `[ProductionWake]`、D13 的审批和 D14 的本地哈希仍然有效。
 > **适用工作区**：Flowy 1.8 GPUI（`flowy18_wip`）。
 > **关联文档**：[剧本与小说数据格式 RFC](creation-script-format.zh.md) · [成本、合规与 MVP 定义](creation-cost-compliance-mvp.zh.md) · [任务拆解](creation-task-breakdown.zh.md)
 > **依据**：flowy 现有的 [Router 与 Work 架构](../architecture/router-work-and-tool-extension.md)、`handle/work_events/inbox.rs`、`handle/sessions.rs` 的 `create_router_project_session`、`delivery/exemption_policy.rs`；旧栈 `nomifun-cloud` 的 `media.rs`；Reveric「剧本制片」技能里与画布无关的关键帧主干。

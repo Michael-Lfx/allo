@@ -87,6 +87,11 @@ pub fn can_open_with_default_app(file_name: &str) -> bool {
             | "odt"
             | "ods"
             | "odp"
+            | "mp4"
+            | "mov"
+            | "webm"
+            | "srt"
+            | "ass"
     )
 }
 
@@ -149,6 +154,11 @@ mod tests {
 
     #[test]
     fn default_app_allowlist_accepts_documents_and_rejects_executables() {
+        assert!(can_open_with_default_app("reel.mp4"));
+        assert!(can_open_with_default_app("reel.mov"));
+        assert!(can_open_with_default_app("reel.webm"));
+        assert!(can_open_with_default_app("episode.srt"));
+        assert!(can_open_with_default_app("episode.ass"));
         assert!(can_open_with_default_app("report.PDF"));
         assert!(can_open_with_default_app("budget.xlsx"));
         assert!(!can_open_with_default_app("installer.exe"));

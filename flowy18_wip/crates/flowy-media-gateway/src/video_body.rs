@@ -1,7 +1,8 @@
-//! Video task bodies for Seedance, `MiniMax`, and Wan.
+//! Video task bodies for Seedance, MiniMax-H3, and Wan.
 //!
-//! Watermark defaults off. Spoken dialogue is not requested here; the
-//! production prompt check lives with the plan preflight.
+//! Spoken audio follows the model family. Seedance writes `generate_audio`
+//! only when the caller sets it. Wan defaults that flag on. MiniMax-H3 does
+//! not accept either audio flag.
 
 use serde_json::{Map, Value, json};
 
@@ -22,7 +23,76 @@ pub struct VideoRequest {
     pub resolution: Option<String>,
     pub watermark: bool,
     pub generate_audio: Option<bool>,
+    pub return_last_frame: Option<bool>,
     pub images: Vec<VideoImage>,
+    pub audios: Vec<String>,
+    pub videos: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoCaps {
+    pub duration_min: u32,
+    pub duration_max: u32,
+    pub max_images: usize,
+    pub max_audios: usize,
+    pub max_videos: usize,
+    pub first_last_excludes_reference: bool,
+}
+
+#[must_use]
+pub fn video_caps(model: &str) -> VideoCaps {
+    if is_minimax_h3(model) {
+        VideoCaps {
+            duration_min: 4,
+            duration_max: 15,
+            max_images: 1,
+            max_audios: 0,
+            max_videos: 0,
+            first_last_excludes_reference: true,
+        }
+    } else if is_wan3(model) {
+        VideoCaps {
+            duration_min: 2,
+            duration_max: 30,
+            max_images: 2,
+            max_audios: 3,
+            max_videos: 1,
+            first_last_excludes_reference: true,
+        }
+    } else {
+        VideoCaps {
+            duration_min: 2,
+            duration_max: 12,
+            max_images: 4,
+            max_audios: 3,
+            max_videos: 1,
+            first_last_excludes_reference: true,
+        }
+    }
+}
+
+#[must_use]
+pub fn fit_duration(model: &str, duration: u32) -> u32 {
+    let caps = video_caps(model);
+    duration.clamp(caps.duration_min, caps.duration_max)
+}
+
+#[must_use]
+pub fn fit_resolution(model: &str, resolution: &str) -> String {
+    if is_minimax_h3(model) {
+        normalize_minimax(resolution).to_string()
+    } else if is_wan3(model) {
+        normalize_wan(resolution).to_string()
+    } else {
+        match fold(resolution).as_str() {
+            "1080p" | "1080" | "2k" | "2160p" | "2160" | "4k" | "high" => {
+                "1080p"
+            }
+            "480p" | "480" | "low" => "480p",
+            _ => "720p",
+        }
+        .to_string()
+    }
 }
 
 #[must_use]
@@ -53,11 +123,19 @@ fn seedance_body(request: &VideoRequest) -> Value {
     {
         body.insert("resolution".into(), json!(resolution));
     }
+    if let Some(audio) = request.generate_audio {
+        body.insert("generate_audio".into(), json!(audio));
+    }
+    if let Some(last_frame) = request.return_last_frame {
+        body.insert("return_last_frame".into(), json!(last_frame));
+    }
     Value::Object(body)
 }
 
 fn minimax_body(request: &VideoRequest) -> Value {
-    let has_media = !request.images.is_empty();
+    let has_media = !request.images.is_empty()
+        || !request.audios.is_empty()
+        || !request.videos.is_empty();
     let mut body = Map::new();
     body.insert("model".into(), json!(request.model));
     body.insert("content".into(), Value::Array(content_items(request)));
@@ -80,12 +158,31 @@ fn minimax_body(request: &VideoRequest) -> Value {
 }
 
 fn wan_body(request: &VideoRequest) -> Value {
+    let frame_mode = request
+        .images
+        .iter()
+        .any(|image| is_frame_role(&image.role));
     let mut media = Vec::new();
     for image in &request.images {
+        let frame = is_frame_role(&image.role);
+        if frame_mode && !frame {
+            continue;
+        }
+        if !frame_mode && frame {
+            continue;
+        }
         media.push(json!({
             "type": wan_media_type(&image.role),
             "url": image.url
         }));
+    }
+    if !frame_mode {
+        for url in request.videos.iter().take(1) {
+            media.push(json!({ "type": "reference_video", "url": url }));
+        }
+        for url in request.audios.iter().take(3) {
+            media.push(json!({ "type": "reference_audio", "url": url }));
+        }
     }
     let has_media = !media.is_empty();
     let mut input = Map::new();
@@ -132,7 +229,28 @@ fn content_items(request: &VideoRequest) -> Vec<Value> {
             "role": role
         }));
     }
+    for url in request.videos.iter().take(1) {
+        content.push(json!({
+            "type": "video_url",
+            "video_url": { "url": url },
+            "role": "reference_video"
+        }));
+    }
+    for url in request.audios.iter().take(3) {
+        content.push(json!({
+            "type": "audio_url",
+            "audio_url": { "url": url },
+            "role": "reference_audio"
+        }));
+    }
     content
+}
+
+fn is_frame_role(role: &str) -> bool {
+    matches!(
+        role.trim().to_ascii_lowercase().as_str(),
+        "" | "first_frame" | "last_frame"
+    )
 }
 
 fn ratio(request: &VideoRequest, has_media: bool) -> String {
@@ -201,4 +319,21 @@ fn fold_model(model: &str) -> String {
         .trim()
         .to_ascii_lowercase()
         .replace(['_', '.', ' ', '/'], "-")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fit_duration, fit_resolution};
+
+    #[test]
+    fn duration_and_resolution_follow_the_model_family() {
+        assert_eq!(fit_duration("minimax-h3", 1), 4);
+        assert_eq!(fit_duration("minimax-h3", 20), 15);
+        assert_eq!(fit_duration("wan-3-0", 1), 2);
+        assert_eq!(fit_duration("seedance", 20), 12);
+        assert_eq!(fit_resolution("wan-3-0", "1080p"), "1080P");
+        assert_eq!(fit_resolution("seedance", "4k"), "1080p");
+        assert_eq!(fit_resolution("minimax-h3", "720p"), "768P");
+        assert_eq!(fit_resolution("minimax-h3", "1080p"), "2K");
+    }
 }

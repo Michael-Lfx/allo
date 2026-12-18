@@ -5,7 +5,7 @@
 > **状态**：草案（2026-12-15），同日按源码核对修订，可开工。
 > **适用工作区**：Flowy 1.8 GPUI（`flowy18_wip`）。
 > **上游设计**：[剧本与小说数据格式 RFC](creation-script-format.zh.md) · [制作计划状态机与唤醒机制](creation-production-plan.zh.md) · [成本、合规与 MVP 定义](creation-cost-compliance-mvp.zh.md)。产品决策 D1 至 D9、实现决策 D10 至 D19 都在成本文档第 1 节。
-> **本文的作用**：按已经核对的接法拆任务。和 D10 至 D19 冲突的旧表述以决策为准。
+> **本文的作用**：历史任务拆解。M2 的静音预检、布尔定妆帧和 `assemble_run` 空返回已作废。现行竖切见 [创作工作台重构](creation-studio-rebuild.zh.md)。
 
 ## 0. 使用说明
 

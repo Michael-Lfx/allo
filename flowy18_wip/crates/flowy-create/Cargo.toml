@@ -1,0 +1,20 @@
+[package]
+name = "flowy-create"
+description = "Creation studio surface: shelf, project home, and the four episode steps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+flowy-core = { workspace = true }
+flowy-manuscript = { workspace = true }
+flowy-ui = { workspace = true }
+gpui = { workspace = true }
+gpui-kit = { workspace = true }
+image = { workspace = true }
+
+[lints]
+workspace = true

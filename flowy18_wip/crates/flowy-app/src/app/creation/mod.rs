@@ -1,135 +1,71 @@
-//! Creation desk.
+//! Creation section host.
 //!
-//! The shelf and the open work share one page. Editing is the manuscript
-//! (outline beside the source). A short film stays on this page and writes
-//! the production book directly. Talking about the novel or the script still
-//! happens in the bound project session: this page does not draw a second
-//! transcript or a canvas.
+//! The view lives in `flowy-create`. This module owns the studio file, enqueues
+//! work, and resumes it on a background timer. It does not submit a paid
+//! request on the UI thread.
 
-mod film;
+mod apply;
+mod pump;
 
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::PathBuf;
 
-use flowy_creation::{
-    ManuscriptPage, OpusAvailability, OpusKind, OpusLibraryEntry, SaveMode,
-    TextSave, clear_draft, commit_text, content_hash, load_draft,
-    manuscript_pages, shelf_window, write_draft,
+use flowy_create::{
+    StudioAction, StudioDesk, StudioLabels, StudioPlace, StudioSnapshot,
+    StudioStep,
 };
+use flowy_creation::OpusLibraryEntry;
 use flowy_i18n::I18n;
-use flowy_manuscript::{
-    ManuscriptEditor, ManuscriptLabels, speakers_from_folder,
-};
-use flowy_media_gen::{
-    ClipView, PlanPhase, StatusReport, TicketView, film_board,
-};
-use flowy_ui::prelude::*;
-use flowy_ui::{
-    Button, ControlSize, ObjectCard, PageColumn, ResolvedTheme, Text, TextRole,
-    Title, TitleLevel, filter_chip, scroll_area,
-};
+use flowy_ui::ResolvedTheme;
 use gpui::{
-    AnyElement, ClickEvent, Context, EventEmitter, IntoElement, SharedString,
-    Window, div, prelude::*, px,
+    AnyElement, Context, Entity, EventEmitter, IntoElement, Subscription,
+    Window, prelude::*,
 };
 
-const SHELF_WINDOW: usize = 40;
+use apply::{
+    asset_cards, break_storyboard, cancel, create_project, enqueue_batch,
+    enqueue_image, enqueue_video, ensure_episode, episode_cards,
+    extract_assets, film_cards, find_opus, force_task, insert_mention,
+    missing_ffmpeg, open_store, playable, project_cards, queue_film,
+    read_script, recover_task, save_script, script_hash, segment_cards,
+    set_status, task_cards, upload_image,
+};
+use pump::{account_snapshot, pump_catalog};
 
-#[derive(Clone, Debug)]
 pub(super) enum CreationEvent {
     Continue(String),
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "navigation tests still open a fresh home task"
+        )
+    )]
     Start,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pane {
-    Manuscript,
-    Production,
-}
-
-#[derive(Clone, Debug, Default)]
-pub(super) struct DeskText {
-    lead: String,
-    empty_title: String,
-    empty_body: String,
-    start: String,
-    open: String,
-    talk: String,
-    film: String,
-    back: String,
-    manuscript: String,
-    production: String,
-    save: String,
-    discard: String,
-    unsaved: String,
-    saved: String,
-    save_failed: String,
-    no_pages: String,
-    missing_open: String,
-    phase_established: String,
-    phase_setting: String,
-    phase_storyboard: String,
-    phase_generating: String,
-    phase_review: String,
-    phase_assemble: String,
-    phase_delivered: String,
-    phase_paused: String,
-    phase_cancelled: String,
-    editor_read: String,
-    editor_edit: String,
-    editor_outline: String,
-    editor_conflict: String,
-    editor_adopt: String,
-    editor_keep: String,
-    kind_novel: String,
-    kind_screenplay: String,
-    kind_mixed: String,
-    kind_unspecified: String,
-    missing: String,
-    list_label: String,
-    desk_label: String,
-    pages_label: String,
-}
-
-struct Incoming {
-    pages: Vec<ManuscriptPage>,
-    reload: bool,
-}
-
-struct OpenWork {
-    opus_id: String,
-    folder: PathBuf,
-    title: String,
-    logline: String,
-    kind: OpusKind,
-    chars: u64,
-    missing: bool,
-    pages: Vec<ManuscriptPage>,
-    page: usize,
-    editor: Option<gpui::Entity<ManuscriptEditor>>,
-    draft_path: Option<PathBuf>,
-    glance: Option<StatusReport>,
-    clips: Vec<ClipView>,
-    ticket: Option<TicketView>,
-    other_active: Option<String>,
-    notice: String,
-    notice_fault: bool,
-    selected: Option<String>,
-    pane: Pane,
-}
-
 pub(super) struct CreationDesk {
-    entries: Vec<OpusLibraryEntry>,
-    theme: ResolvedTheme,
-    catalog: PathBuf,
-    text: DeskText,
     i18n: Option<I18n>,
-    open: Option<OpenWork>,
-    watch: u64,
-    save_failed: bool,
-    saved: bool,
-    incoming: Option<Incoming>,
-    film_edit: film::FilmEdit,
+    catalog: PathBuf,
+    opus_id: Option<String>,
+    episode_id: Option<String>,
+    place: StudioPlace,
+    step: StudioStep,
+    library: bool,
+    burn: bool,
+    aspect: String,
+    style: String,
+    notice: String,
+    script_generation: u64,
+    signed_in: bool,
+    balance: Option<i64>,
+    image_model: String,
+    video_model: String,
+    image_choices: Vec<pump::CatalogModel>,
+    video_choices: Vec<pump::CatalogModel>,
+    dirty: bool,
+    pump_started: bool,
+    view: Option<Entity<StudioDesk>>,
+    subscription: Option<Subscription>,
 }
 
 impl EventEmitter<CreationEvent> for CreationDesk {}
@@ -137,17 +73,28 @@ impl EventEmitter<CreationEvent> for CreationDesk {}
 impl CreationDesk {
     pub(super) fn new() -> Self {
         Self {
-            entries: Vec::new(),
-            theme: ResolvedTheme::default(),
-            catalog: PathBuf::new(),
-            text: DeskText::default(),
             i18n: None,
-            open: None,
-            watch: 0,
-            save_failed: false,
-            saved: false,
-            incoming: None,
-            film_edit: film::FilmEdit::new(),
+            catalog: PathBuf::new(),
+            opus_id: None,
+            episode_id: None,
+            place: StudioPlace::Shelf,
+            step: StudioStep::Script,
+            library: false,
+            burn: false,
+            aspect: "9:16".to_string(),
+            style: "ink".to_string(),
+            notice: String::new(),
+            script_generation: 1,
+            signed_in: false,
+            balance: None,
+            image_model: String::new(),
+            video_model: String::new(),
+            image_choices: Vec::new(),
+            video_choices: Vec::new(),
+            dirty: true,
+            pump_started: false,
+            view: None,
+            subscription: None,
         }
     }
 
@@ -158,346 +105,111 @@ impl CreationDesk {
     }
 
     pub(super) fn install(&mut self, i18n: I18n) {
-        self.text = desk_text(&i18n);
         self.i18n = Some(i18n);
+        self.dirty = true;
     }
 
     pub(super) fn show(
         &mut self,
         entries: Vec<OpusLibraryEntry>,
         theme: ResolvedTheme,
+        ui: flowy_ui::UiContext,
         catalog: PathBuf,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        self.entries = entries;
-        self.theme = theme;
         self.catalog = catalog;
-        self.refresh_open_card();
-        self.apply_incoming(window, cx);
-        self.sync_editor(cx);
-        if self.open.is_some() {
-            self.render_work(cx)
-        } else {
-            self.render_shelf(cx)
+        self.ensure_view(theme, ui, window, cx);
+        self.ensure_pump(cx);
+        if self.dirty {
+            if let Some(view) = self.view.clone() {
+                let snapshot = self.snapshot(&entries);
+                view.update(cx, |desk, cx| {
+                    desk.set_snapshot(snapshot, window, cx);
+                });
+            }
+            self.dirty = false;
         }
+        self.view.clone().map_or_else(
+            || gpui::div().into_any_element(),
+            IntoElement::into_any_element,
+        )
     }
 
-    fn refresh_open_card(&mut self) {
-        let Some(open) = &mut self.open else {
-            return;
-        };
-        let Some(fresh) = self
-            .entries
-            .iter()
-            .find(|entry| entry.opus_id == open.opus_id)
-        else {
-            return;
-        };
-        open.title.clone_from(&fresh.title);
-        open.logline.clone_from(&fresh.logline);
-        open.kind = fresh.kind;
-        open.chars = fresh.char_count;
+    pub(super) fn model_menu_scope(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<&'static str> {
+        self.view.as_ref().and_then(|view| {
+            view.read(cx)
+                .model_menu_open()
+                .then_some(flowy_create::STUDIO_MODEL_MENU)
+        })
     }
 
-    fn sync_editor(&self, cx: &mut Context<'_, Self>) {
-        let Some(editor) =
-            self.open.as_ref().and_then(|open| open.editor.clone())
-        else {
-            return;
-        };
-        let labels = self.editor_labels();
-        let theme = self.theme;
-        editor.update(cx, |editor, _cx| {
-            editor.set_labels(labels);
-            editor.set_theme(theme);
-        });
-    }
-
-    fn editor_labels(&self) -> ManuscriptLabels {
-        ManuscriptLabels {
-            reading: self.text.editor_read.clone(),
-            editing: self.text.editor_edit.clone(),
-            outline: self.text.editor_outline.clone(),
-            conflict: self.text.editor_conflict.clone(),
-            adopt: self.text.editor_adopt.clone(),
-            keep: self.text.editor_keep.clone(),
-        }
-    }
-
-    fn open_id(
-        &mut self,
-        opus_id: &str,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self
-            .open
-            .as_ref()
-            .is_some_and(|open| open.opus_id == opus_id)
-        {
-            return;
-        }
-        if self.open.is_some() && !self.commit(window, cx) {
-            cx.notify();
-            return;
-        }
-        let Some(entry) = self
-            .entries
-            .iter()
-            .find(|entry| entry.opus_id == opus_id)
-            .cloned()
-        else {
-            return;
-        };
-        let missing = entry.availability == OpusAvailability::MissingFolder;
-        let folder = PathBuf::from(&entry.folder);
-        let pages = if missing {
-            Vec::new()
-        } else {
-            manuscript_pages(&folder)
-        };
-        self.film_edit.clear();
-        self.open = Some(OpenWork {
-            opus_id: entry.opus_id,
-            folder,
-            title: entry.title,
-            logline: entry.logline,
-            kind: entry.kind,
-            chars: entry.char_count,
-            missing,
-            pages,
-            page: 0,
-            editor: None,
-            draft_path: None,
-            glance: None,
-            clips: Vec::new(),
-            ticket: None,
-            other_active: None,
-            notice: String::new(),
-            notice_fault: false,
-            selected: None,
-            pane: Pane::Manuscript,
-        });
-        self.refresh_glance();
-        self.saved = false;
-        self.save_failed = false;
-        if !missing {
-            self.load_page(0, window, cx);
-        }
-        self.arm(cx);
-        cx.notify();
-    }
-
-    fn close_work(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !self.commit(window, cx) {
-            cx.notify();
-            return;
-        }
-        self.watch = self.watch.wrapping_add(1);
-        self.open = None;
-        self.film_edit.clear();
-        self.incoming = None;
-        self.saved = false;
-        self.save_failed = false;
-        cx.notify();
-    }
-
-    fn select_page(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let current = self
-            .open
-            .as_ref()
-            .is_some_and(|open| open.page == index && open.editor.is_some());
-        if current {
-            self.reload_clean(window, cx);
-            cx.notify();
-            return;
-        }
-        if !self.commit(window, cx) {
-            cx.notify();
-            return;
-        }
-        self.load_page(index, window, cx);
-        cx.notify();
-    }
-
-    fn set_pane(&mut self, pane: Pane, cx: &mut Context<'_, Self>) {
-        if pane == Pane::Production {
-            self.refresh_glance();
-        }
-        if let Some(open) = &mut self.open {
-            open.pane = pane;
-        }
-        cx.notify();
-    }
-
-    fn load_page(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(open) = &self.open else {
-            return;
-        };
-        let Some(page) = open.pages.get(index).cloned() else {
-            return;
-        };
-        let folder = open.folder.clone();
-        let opus_id = open.opus_id.clone();
-        let text =
-            flowy_core::fs::read_to_string(&page.path).unwrap_or_default();
-        let speakers = speakers_from_folder(&folder);
-        let labels = self.editor_labels();
-        let theme = self.theme;
-        let draft_path = draft_file(&self.catalog, &opus_id, &page.relative);
-        let editor = cx.new(|cx| {
-            ManuscriptEditor::new(
-                text.clone(),
-                speakers,
-                labels,
-                theme,
-                window,
-                cx,
-            )
-        });
-        if let Some(draft) = load_draft(&draft_path).ok().flatten()
-            && draft.base_hash == content_hash(&text)
-            && draft.text != text
-        {
-            editor.update(cx, |editor, cx| {
-                editor.restore_unsent(&draft.text, window, cx);
+    pub(super) fn close_model_menu(&self, cx: &mut Context<'_, Self>) {
+        if let Some(view) = &self.view {
+            view.update(cx, |desk, cx| {
+                desk.close_model_menu();
+                cx.notify();
             });
         }
-        if let Some(open) = &mut self.open {
-            open.page = index;
-            open.editor = Some(editor);
-            open.draft_path = Some(draft_path);
-        }
     }
 
-    fn reload_clean(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(path) = self.current_path() else {
-            return;
-        };
-        let Some(editor) = self.current_editor() else {
-            return;
-        };
-        if editor.read(cx).is_dirty() {
-            return;
-        }
-        let Ok(text) = flowy_core::fs::read_to_string(&path) else {
-            return;
-        };
-        editor.update(cx, |editor, cx| {
-            let _ = editor.apply_disk(&text, window, cx);
-        });
-    }
-
-    fn commit(
+    fn ensure_view(
         &mut self,
+        theme: ResolvedTheme,
+        ui: flowy_ui::UiContext,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> bool {
-        let Some(editor) = self.current_editor() else {
-            return true;
-        };
-        let Some(path) = self.current_path() else {
-            return true;
-        };
-        let Some(draft) =
-            self.open.as_ref().and_then(|open| open.draft_path.clone())
-        else {
-            return true;
-        };
-        let request = editor.read(cx).save_request();
-        if !editor.read(cx).is_dirty() && !request.overwrite {
-            return true;
+    ) {
+        let labels = self.labels();
+        if self.view.is_none() {
+            let view =
+                cx.new(|cx| StudioDesk::new(labels, theme, ui, window, cx));
+            self.subscription =
+                Some(cx.subscribe(&view, |this, desk, action, cx| {
+                    this.on_action(desk, action, cx);
+                }));
+            self.view = Some(view);
+            self.dirty = true;
+            return;
         }
-        let mode = if request.overwrite {
-            SaveMode::Overwrite
-        } else {
-            SaveMode::Compare
-        };
-        match commit_text(&path, &request.text, &request.base_hash, mode) {
-            Ok(TextSave::Stored { .. }) => {
-                editor.update(cx, ManuscriptEditor::confirm_saved);
-                let _ = clear_draft(&draft);
-                self.save_failed = false;
-                self.saved = true;
-                true
-            }
-            Ok(TextSave::Stale { latest, .. }) => {
-                editor.update(cx, |editor, cx| {
-                    let _ = editor.apply_disk(&latest, window, cx);
-                });
-                self.save_failed = true;
-                false
-            }
-            Err(_) => {
-                self.save_failed = true;
-                false
-            }
+        if let Some(view) = &self.view {
+            view.update(cx, |desk, _cx| {
+                desk.set_labels(labels);
+                desk.set_theme(theme);
+                desk.set_ui(ui);
+            });
         }
     }
 
-    fn discard(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(path) = self.current_path() else {
+    fn ensure_pump(&mut self, cx: &Context<'_, Self>) {
+        if self.pump_started || self.catalog.as_os_str().is_empty() {
             return;
-        };
-        let Some(editor) = self.current_editor() else {
-            return;
-        };
-        let Ok(text) = flowy_core::fs::read_to_string(&path) else {
-            return;
-        };
-        editor.update(cx, |editor, cx| {
-            editor.restore_unsent(&text, window, cx);
-        });
-        if let Some(draft) =
-            self.open.as_ref().and_then(|open| open.draft_path.clone())
-        {
-            let _ = clear_draft(&draft);
         }
-        self.save_failed = false;
-        self.saved = false;
-        cx.notify();
-    }
-
-    fn current_editor(&self) -> Option<gpui::Entity<ManuscriptEditor>> {
-        self.open.as_ref().and_then(|open| open.editor.clone())
-    }
-
-    fn current_path(&self) -> Option<PathBuf> {
-        let open = self.open.as_ref()?;
-        open.pages.get(open.page).map(|page| page.path.clone())
-    }
-
-    fn dirty(&self, cx: &Context<'_, Self>) -> bool {
-        self.current_editor()
-            .is_some_and(|editor| editor.read(cx).is_dirty())
-    }
-
-    fn arm(&mut self, cx: &Context<'_, Self>) {
-        self.watch = self.watch.wrapping_add(1);
-        let token = self.watch;
+        self.pump_started = true;
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let keep = this.update(cx, |desk, cx| {
-                    if desk.watch != token {
-                        return false;
-                    }
-                    desk.flush_draft(cx);
-                    desk.poll(cx);
-                    true
-                });
-                if !keep.unwrap_or(false) {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(4))
+                    .await;
+                let catalog = this.update(cx, |desk, _| desk.catalog.clone());
+                let Ok(catalog) = catalog else {
+                    break;
+                };
+                cx.background_executor()
+                    .spawn(async move {
+                        pump_catalog(&catalog);
+                    })
+                    .await;
+                if this
+                    .update(cx, |desk, cx| {
+                        desk.dirty = true;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -505,716 +217,642 @@ impl CreationDesk {
         .detach();
     }
 
-    fn flush_draft(&self, cx: &Context<'_, Self>) {
-        let Some(open) = &self.open else {
-            return;
-        };
-        let Some(editor) = &open.editor else {
-            return;
-        };
-        let Some(path) = &open.draft_path else {
-            return;
-        };
-        if !editor.read(cx).is_dirty() {
-            return;
-        }
-        let request = editor.read(cx).save_request();
-        if let Some(parent) = path.parent() {
-            let _ = flowy_core::fs::create_dir_all(parent);
-        }
-        let _ = write_draft(path, &request.text, &request.base_hash);
-    }
-
-    fn poll(&mut self, cx: &mut Context<'_, Self>) {
-        self.refresh_glance();
-        let Some(open) = &self.open else {
-            return;
-        };
-        if open.missing {
-            return;
-        }
-        let dirty = open
-            .editor
-            .as_ref()
-            .is_some_and(|editor| editor.read(cx).is_dirty());
-        if dirty {
-            return;
-        }
-        let pages = manuscript_pages(&open.folder);
-        let relatives_changed = pages.len() != open.pages.len()
-            || pages
-                .iter()
-                .zip(&open.pages)
-                .any(|(next, prev)| next.relative != prev.relative);
-        let titles_changed = pages
-            .iter()
-            .zip(&open.pages)
-            .any(|(next, prev)| next.title != prev.title);
-        let text_changed = self.page_text_changed(&pages, cx);
-        if relatives_changed || text_changed {
-            self.incoming = Some(Incoming {
-                pages,
-                reload: true,
-            });
-            cx.notify();
-        } else if titles_changed {
-            self.incoming = Some(Incoming {
-                pages,
-                reload: false,
-            });
-            cx.notify();
-        }
-    }
-
-    fn page_text_changed(
-        &self,
-        pages: &[ManuscriptPage],
-        cx: &Context<'_, Self>,
-    ) -> bool {
-        let Some(open) = &self.open else {
-            return false;
-        };
-        let Some(relative) =
-            open.pages.get(open.page).map(|page| &page.relative)
-        else {
-            return false;
-        };
-        let Some(page) = pages.iter().find(|page| &page.relative == relative)
-        else {
-            return true;
-        };
-        let Ok(text) = flowy_core::fs::read_to_string(&page.path) else {
-            return false;
-        };
-        let Some(editor) = &open.editor else {
-            return true;
-        };
-        content_hash(&text) != editor.read(cx).save_request().base_hash
-    }
-
-    fn apply_incoming(
+    fn on_action(
         &mut self,
-        window: &mut Window,
+        desk: Entity<StudioDesk>,
+        action: &StudioAction,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(incoming) = self.incoming.take() else {
-            return;
-        };
-        if self.dirty(cx) {
-            self.incoming = Some(incoming);
-            return;
-        }
-        let relative = self.open.as_ref().and_then(|open| {
-            open.pages.get(open.page).map(|page| page.relative.clone())
-        });
-        let next_index = relative
-            .as_ref()
-            .and_then(|relative| {
-                incoming
-                    .pages
-                    .iter()
-                    .position(|page| &page.relative == relative)
-            })
-            .unwrap_or(0);
-        let reload = incoming.reload;
-        let pages_empty = incoming.pages.is_empty();
-        if let Some(open) = &mut self.open {
-            open.pages = incoming.pages;
-            open.page = if pages_empty {
-                0
-            } else {
-                next_index.min(open.pages.len().saturating_sub(1))
-            };
-        }
-        if pages_empty {
-            if let Some(open) = &mut self.open {
-                open.editor = None;
-                open.draft_path = None;
+        match action {
+            StudioAction::OpenProject(id) => {
+                self.opus_id = Some(id.clone());
+                self.episode_id = None;
+                self.place = StudioPlace::Project;
+                self.refresh_account(cx);
             }
-            return;
+            StudioAction::Back => {
+                if self.place == StudioPlace::Episode {
+                    self.place = StudioPlace::Project;
+                } else {
+                    self.place = StudioPlace::Shelf;
+                    self.opus_id = None;
+                }
+            }
+            StudioAction::NewProject => {
+                let title = desk.read(cx).title_text(cx);
+                match create_project(
+                    &self.catalog,
+                    &title,
+                    &self.aspect,
+                    &self.style,
+                ) {
+                    Ok(id) => {
+                        self.opus_id = Some(id);
+                        self.place = StudioPlace::Project;
+                        self.notice.clear();
+                    }
+                    Err(message) => self.notice = message,
+                }
+            }
+            StudioAction::PickAspect(aspect) => self.aspect.clone_from(aspect),
+            StudioAction::PickStyle(style) => self.style.clone_from(style),
+            StudioAction::OpenEpisode(id) => self.open_episode(id, cx),
+            StudioAction::SelectStep(step) => self.step = *step,
+            StudioAction::ShowLibrary(library) => self.library = *library,
+            StudioAction::SaveScript => self.save(desk, cx),
+            StudioAction::Rewrite => {
+                if let Some(opus_id) = self.opus_id.clone() {
+                    cx.emit(CreationEvent::Continue(opus_id));
+                }
+            }
+            StudioAction::Extract => self.extract(cx),
+            StudioAction::BreakStoryboard => self.break_board(cx),
+            StudioAction::GenerateImage(id) => self.generate_image(id),
+            StudioAction::UploadImage(id) => {
+                let path = desk.read(cx).path_text(cx);
+                self.upload(id, &path);
+            }
+            StudioAction::InsertMention(payload) => self.mention(payload),
+            StudioAction::GenerateVideo(id) => self.generate_video(id, false),
+            StudioAction::BatchVideo => self.batch(),
+            StudioAction::AdoptTake(id) => self.adopt(id),
+            StudioAction::Recover(id) => self.recover(id),
+            StudioAction::ForceNew(id) => self.generate_video(id, true),
+            StudioAction::Cancel(id) => self.cancel_task(id),
+            StudioAction::Play(rel) => self.play(rel),
+            StudioAction::Export => self.export_film(),
+            StudioAction::ToggleBurn => self.burn = !self.burn,
+            StudioAction::SetStatus(status) => self.status(status),
+            StudioAction::RefreshAccount => self.refresh_account(cx),
+            StudioAction::PickImageModel(model) => {
+                self.image_model.clone_from(model);
+            }
+            StudioAction::PickVideoModel(model) => {
+                self.video_model.clone_from(model);
+            }
+            StudioAction::ModelMenuChanged => {}
         }
-        if !reload {
-            return;
-        }
-        let same_file = relative.is_some_and(|relative| {
-            self.open.as_ref().is_some_and(|open| {
-                open.pages
-                    .get(open.page)
-                    .is_some_and(|page| page.relative == relative)
-            })
-        });
-        if same_file && self.current_editor().is_some() {
-            self.reload_clean(window, cx);
-            return;
-        }
-        self.load_page(next_index, window, cx);
+        self.dirty = true;
+        cx.notify();
     }
 
-    fn refresh_glance(&mut self) {
-        let Some(opus_id) = self.open.as_ref().map(|open| open.opus_id.clone())
+    fn open_episode(&mut self, episode_id: &str, _cx: &mut Context<'_, Self>) {
+        let Some(open) = self
+            .opus_id
+            .as_deref()
+            .and_then(|id| find_opus(&self.catalog, id))
         else {
             return;
         };
-        let Ok(board) = film_board(&production_path(&self.catalog), &opus_id)
-        else {
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
             return;
         };
-        let selected_gone = self.open.as_ref().is_some_and(|open| {
-            open.selected.as_ref().is_some_and(|id| {
-                !board.clips.iter().any(|clip| &clip.id == id)
-            })
-        });
-        if let Some(open) = &mut self.open {
-            open.glance = board.glance;
-            open.clips = board.clips;
-            open.ticket = board.ticket;
-            open.other_active = board.other_active;
-            if selected_gone {
-                open.selected = None;
+        match ensure_episode(
+            &store,
+            std::path::Path::new(&open.folder),
+            Some(episode_id).filter(|id| !id.is_empty()),
+        ) {
+            Ok((id, _)) => {
+                self.episode_id = Some(id);
+                self.place = StudioPlace::Episode;
+                self.script_generation =
+                    self.script_generation.saturating_add(1);
+                self.notice.clear();
             }
-        }
-        if selected_gone {
-            self.film_edit.clear();
+            Err(message) => self.notice = message,
         }
     }
 
-    fn render_shelf(&self, cx: &Context<'_, Self>) -> AnyElement {
-        let theme = self.theme;
-        let (start, end) = shelf_window(self.entries.len(), 0, SHELF_WINDOW);
-        let mut column = v_flex().w_full().gap(px(16.)).child(
-            h_flex()
-                .w_full()
-                .items_start()
-                .justify_between()
-                .gap(px(16.))
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Text::new(TextRole::Body, self.text.lead.clone())
-                            .theme(theme),
-                    ),
-                )
-                .child(self.start_button(cx)),
+    fn save(&mut self, desk: Entity<StudioDesk>, cx: &mut Context<'_, Self>) {
+        let Some(request) = desk.read(cx).script_request(cx) else {
+            return;
+        };
+        let Some(open) = self.current_script() else {
+            return;
+        };
+        match save_script(
+            std::path::Path::new(&open.folder),
+            &open.script_rel,
+            &request.text,
+            &request.base_hash,
+        ) {
+            Ok(()) => {
+                desk.update(cx, StudioDesk::confirm_script);
+                self.notice.clear();
+            }
+            Err(message) => self.notice = message,
+        }
+    }
+
+    fn extract(&mut self, _cx: &mut Context<'_, Self>) {
+        let Some(open) = self.current_script() else {
+            self.notice = self.labels().no_script.to_string();
+            return;
+        };
+        let script =
+            read_script(std::path::Path::new(&open.folder), &open.script_rel);
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let extracted = self.labels().extract.to_string();
+        self.notice = match extract_assets(&store, &script) {
+            Ok(count) => Self::counted(count, &extracted),
+            Err(message) if message == "script" => {
+                self.labels().no_script.to_string()
+            }
+            Err(message) => message,
+        };
+    }
+
+    fn break_board(&mut self, _cx: &mut Context<'_, Self>) {
+        let Some(open) = self.current_script() else {
+            self.notice = self.labels().no_script.to_string();
+            return;
+        };
+        let script =
+            read_script(std::path::Path::new(&open.folder), &open.script_rel);
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let split = self.labels().split.to_string();
+        self.notice = match break_storyboard(&store, &open.episode_id, &script)
+        {
+            Ok(count) => Self::counted(count, &split),
+            Err(message) if message == "script" => {
+                self.labels().no_script.to_string()
+            }
+            Err(message) => message,
+        };
+    }
+
+    fn generate_image(&mut self, bible_id: &str) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let model = if self.image_model.is_empty() {
+            "image"
+        } else {
+            self.image_model.as_str()
+        };
+        self.notice = enqueue_image(&store, bible_id, model, &self.style)
+            .err()
+            .unwrap_or_default();
+    }
+
+    fn upload(&mut self, bible_id: &str, path: &str) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        self.notice =
+            upload_image(&store, bible_id, std::path::Path::new(path.trim()))
+                .err()
+                .unwrap_or_default();
+    }
+
+    fn mention(&self, payload: &str) {
+        let Some((segment_id, name)) = payload.split_once('|') else {
+            return;
+        };
+        let Some(open) = self.current_script() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let _ = insert_mention(&store, &open.episode_id, segment_id, name);
+    }
+
+    fn generate_video(&mut self, id: &str, force: bool) {
+        let Some(open) = self.current_script() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let model = if self.video_model.is_empty() {
+            "video"
+        } else {
+            self.video_model.as_str()
+        };
+        let aspect = store.project().ok().flatten().map_or_else(
+            || self.aspect.clone(),
+            |project| project.aspect_ratio,
         );
-        if self.entries.is_empty() {
-            column = column.child(self.empty_panel());
+        if force {
+            self.notice = force_task(&store, id, model, &aspect)
+                .err()
+                .unwrap_or_default();
+            return;
         }
-        for entry in self.entries.iter().take(end).skip(start) {
-            column = column.child(self.work_card(entry, cx));
+        self.notice =
+            enqueue_video(&store, &open.episode_id, id, model, &aspect, false)
+                .err()
+                .unwrap_or_default();
+    }
+
+    fn batch(&mut self) {
+        let Some(open) = self.current_script() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let model = if self.video_model.is_empty() {
+            "video"
+        } else {
+            self.video_model.as_str()
+        };
+        let aspect = store.project().ok().flatten().map_or_else(
+            || self.aspect.clone(),
+            |project| project.aspect_ratio,
+        );
+        let queued = self.labels().batch_done.to_string();
+        self.notice =
+            match enqueue_batch(&store, &open.episode_id, model, &aspect) {
+                Ok(count) => Self::counted(count, &queued),
+                Err(message) => message,
+            };
+    }
+
+    fn adopt(&self, take_id: &str) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let _ = store.adopt_take(take_id);
+    }
+
+    fn recover(&mut self, task_id: &str) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        self.notice = recover_task(&store, task_id).err().unwrap_or_default();
+    }
+
+    fn cancel_task(&self, task_id: &str) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        cancel(
+            &self.catalog,
+            std::path::Path::new(&open.folder),
+            &open.opus_id,
+            task_id,
+        );
+    }
+
+    fn play(&self, rel: &str) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        if let Some(path) = playable(std::path::Path::new(&open.folder), rel) {
+            let _ = open::that(path);
         }
-        scroll_area("creation-shelf", &theme)
-            .flex_1()
-            .min_h_0()
-            .child(
-                div()
-                    .id("creation-list")
-                    .aria_label(self.text.list_label.clone())
-                    .size_full()
-                    .child(PageColumn::new().child(column)),
-            )
-            .into_any_element()
     }
 
-    fn empty_panel(&self) -> AnyElement {
-        let theme = self.theme;
-        v_flex()
-            .w_full()
-            .gap(px(8.))
-            .p(px(20.))
-            .rounded(theme.radius_card())
-            .bg(theme.soft())
-            .child(
-                Text::new(TextRole::Body, self.text.empty_title.clone())
-                    .theme(theme),
-            )
-            .child(
-                Text::new(TextRole::Meta, self.text.empty_body.clone())
-                    .theme(theme),
-            )
-            .into_any_element()
-    }
-
-    fn start_button(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        Button::new("creation-start", self.text.start.clone())
-            .primary()
-            .size(ControlSize::Small)
-            .theme(self.theme)
-            .on_click(cx.listener(|_this, _: &ClickEvent, _, cx| {
-                cx.emit(CreationEvent::Start);
-            }))
-    }
-
-    fn work_card(
-        &self,
-        entry: &OpusLibraryEntry,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        let theme = self.theme;
-        let missing = entry.availability == OpusAvailability::MissingFolder;
-        let meta = self.meta_line(entry);
-        let description = if entry.logline.is_empty() {
-            meta
-        } else {
-            format!("{meta} · {}", entry.logline)
+    fn export_film(&mut self) {
+        let Some(open) = self.current_script() else {
+            return;
         };
-        let opus_id = entry.opus_id.clone();
-        let talk_id = opus_id.clone();
-        let film_id = opus_id.clone();
-        ObjectCard::new(entry.title.clone())
-            .id(SharedString::from(format!(
-                "creation-card-{}",
-                entry.opus_id
-            )))
-            .description(description)
-            .icon(flowy_ui::icons::book().size(px(16.)))
-            .theme(theme)
-            .footer(
-                h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(
-                        Button::new(
-                            SharedString::from(format!(
-                                "creation-open-{}",
-                                entry.opus_id
-                            )),
-                            self.text.open.clone(),
-                        )
-                        .ghost()
-                        .disabled(missing)
-                        .size(ControlSize::Small)
-                        .theme(theme)
-                        .on_click(cx.listener(
-                            move |this, _: &ClickEvent, window, cx| {
-                                this.open_id(&opus_id, window, cx);
-                            },
-                        )),
-                    )
-                    .child(
-                        Button::new(
-                            SharedString::from(format!(
-                                "creation-talk-{}",
-                                entry.opus_id
-                            )),
-                            self.text.talk.clone(),
-                        )
-                        .disabled(missing)
-                        .size(ControlSize::Small)
-                        .theme(theme)
-                        .on_click(cx.listener(
-                            move |_, _: &ClickEvent, _, cx| {
-                                cx.emit(CreationEvent::Continue(
-                                    talk_id.clone(),
-                                ));
-                            },
-                        )),
-                    )
-                    .child(self.film_button(
-                        SharedString::from(format!(
-                            "creation-film-{}",
-                            entry.opus_id
-                        )),
-                        film_id,
-                        missing,
-                        cx,
-                    )),
-            )
-    }
-
-    fn film_button(
-        &self,
-        id: impl Into<gpui::ElementId>,
-        opus_id: String,
-        missing: bool,
-        cx: &Context<'_, Self>,
-    ) -> Button {
-        let on_desk = self.open.as_ref().is_some_and(|open| {
-            open.opus_id == opus_id && open.pane == Pane::Production
-        });
-        Button::new(id, self.text.film.clone())
-            .primary()
-            .disabled(missing || on_desk)
-            .size(ControlSize::Small)
-            .theme(self.theme)
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.open_film(&opus_id, window, cx);
-            }))
-    }
-
-    fn render_work(&self, cx: &Context<'_, Self>) -> AnyElement {
-        let theme = self.theme;
-        let Some(open) = &self.open else {
-            return div().into_any_element();
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
         };
-        let manuscript = open.pane == Pane::Manuscript;
-        let mut column = v_flex()
-            .id("creation-desk")
-            .aria_label(self.text.desk_label.clone())
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .gap(px(12.))
-            .px(px(24.))
-            .py(px(16.))
-            .child(self.work_header(open, cx))
-            .child(self.pane_row(manuscript, cx));
-        if open.missing {
-            column = column.child(
-                Text::new(TextRole::Body, self.text.missing_open.clone())
-                    .theme(theme),
-            );
-        } else if manuscript {
-            column = column.child(self.manuscript_body(open, cx));
-        } else {
-            column = column.child(self.production_body(open, cx));
+        if missing_ffmpeg(&self.catalog) {
+            self.notice = self.labels().missing_ffmpeg.to_string();
         }
-        column.into_any_element()
+        self.notice = queue_film(&store, &open.episode_id, self.burn)
+            .err()
+            .unwrap_or_else(|| self.notice.clone());
     }
 
-    fn work_header(
-        &self,
-        open: &OpenWork,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        let theme = self.theme;
-        let dirty = self.dirty(cx);
-        let note = if self.save_failed {
-            self.text.save_failed.clone()
-        } else if dirty {
-            self.text.unsaved.clone()
-        } else if self.saved {
-            self.text.saved.clone()
-        } else {
-            String::new()
+    fn status(&self, status: &str) {
+        let Some(open) = self.current_opus() else {
+            return;
         };
-        let mut meta = self.meta_line(&OpusLibraryEntry {
-            opus_id: open.opus_id.clone(),
-            title: open.title.clone(),
-            kind: open.kind,
-            folder: open.folder.display().to_string(),
-            session_id: None,
-            updated_unix_ms: 0,
-            char_count: open.chars,
-            availability: if open.missing {
-                OpusAvailability::MissingFolder
-            } else {
-                OpusAvailability::Present
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let _ = set_status(&store, status);
+    }
+
+    fn refresh_account(&self, cx: &Context<'_, Self>) {
+        let catalog = self.catalog.clone();
+        cx.spawn(async move |this, cx| {
+            let account = cx
+                .background_executor()
+                .spawn(async move { account_snapshot(&catalog) })
+                .await;
+            let _ = this.update(cx, |desk, cx| {
+                desk.signed_in = account.0;
+                desk.balance = account.1;
+                desk.image_choices.clone_from(&account.2);
+                desk.video_choices.clone_from(&account.3);
+                desk.image_model = pump::resolve_model(
+                    &desk.image_model,
+                    &desk.image_choices,
+                    false,
+                );
+                desk.video_model = pump::resolve_model(
+                    &desk.video_model,
+                    &desk.video_choices,
+                    true,
+                );
+                desk.dirty = true;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn snapshot(&self, entries: &[OpusLibraryEntry]) -> StudioSnapshot {
+        let mut snapshot = StudioSnapshot {
+            place: self.place,
+            step: self.step,
+            library: self.library,
+            burn: self.burn,
+            title: self
+                .opus_id
+                .as_deref()
+                .and_then(|id| find_opus(&self.catalog, id))
+                .map_or_else(String::new, |open| open.title)
+                .into(),
+            aspect: self.aspect.clone().into(),
+            style: self.style.clone().into(),
+            status: "draft".into(),
+            notice: self.notice.clone().into(),
+            script: String::new(),
+            script_generation: self.script_generation,
+            projects: project_cards(entries, &self.catalog),
+            episodes: Vec::new(),
+            assets: Vec::new(),
+            segments: Vec::new(),
+            films: Vec::new(),
+            tasks: Vec::new(),
+            account: flowy_create::AccountStrip {
+                balance: self.balance,
+                image_model: self.image_model.clone().into(),
+                video_model: self.video_model.clone().into(),
+                image_choices: choice_cards(&self.image_choices),
+                video_choices: choice_cards(&self.video_choices),
+                signed_in: self.signed_in,
             },
-            logline: open.logline.clone(),
-        });
-        if !note.is_empty() {
-            meta = format!("{meta} · {note}");
-        }
-        let talk = open.opus_id.clone();
-        let film = open.opus_id.clone();
-        v_flex()
-            .w_full()
-            .gap(px(4.))
-            .child(
-                h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .flex_1()
-                            .gap(px(8.))
-                            .items_center()
-                            .child(
-                                Button::new(
-                                    "creation-back",
-                                    self.text.back.clone(),
-                                )
-                                .ghost()
-                                .size(ControlSize::Small)
-                                .theme(theme)
-                                .on_click(
-                                    cx.listener(
-                                        |this, _: &ClickEvent, window, cx| {
-                                            this.close_work(window, cx);
-                                        },
-                                    ),
-                                ),
-                            )
-                            .child(
-                                v_flex()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .child(
-                                        Title::new(
-                                            TitleLevel::Card,
-                                            open.title.clone(),
-                                        )
-                                        .id("creation-open-title")
-                                        .truncate()
-                                        .theme(theme),
-                                    )
-                                    .child(
-                                        Text::new(TextRole::Meta, meta)
-                                            .id("creation-open-meta")
-                                            .truncate()
-                                            .theme(theme),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(8.))
-                            .child(
-                                Button::new(
-                                    "creation-save",
-                                    self.text.save.clone(),
-                                )
-                                .size(ControlSize::Small)
-                                .disabled(!dirty)
-                                .theme(theme)
-                                .on_click(
-                                    cx.listener(
-                                        |this, _: &ClickEvent, window, cx| {
-                                            let _ = this.commit(window, cx);
-                                            cx.notify();
-                                        },
-                                    ),
-                                ),
-                            )
-                            .child(
-                                Button::new(
-                                    "creation-discard",
-                                    self.text.discard.clone(),
-                                )
-                                .ghost()
-                                .size(ControlSize::Small)
-                                .disabled(!dirty)
-                                .theme(theme)
-                                .on_click(
-                                    cx.listener(
-                                        |this, _: &ClickEvent, window, cx| {
-                                            this.discard(window, cx);
-                                        },
-                                    ),
-                                ),
-                            )
-                            .child(
-                                Button::new(
-                                    "creation-talk-open",
-                                    self.text.talk.clone(),
-                                )
-                                .size(ControlSize::Small)
-                                .disabled(open.missing)
-                                .theme(theme)
-                                .on_click(
-                                    cx.listener(
-                                        move |_, _: &ClickEvent, _, cx| {
-                                            cx.emit(CreationEvent::Continue(
-                                                talk.clone(),
-                                            ));
-                                        },
-                                    ),
-                                ),
-                            )
-                            .child(self.film_button(
-                                "creation-film-open",
-                                film,
-                                open.missing,
-                                cx,
-                            )),
-                    ),
-            )
-            .when(!open.logline.is_empty(), |column| {
-                column.child(
-                    Text::new(TextRole::Meta, open.logline.clone())
-                        .id("creation-open-logline")
-                        .truncate()
-                        .theme(theme),
-                )
-            })
-    }
-
-    fn pane_row(
-        &self,
-        manuscript: bool,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        let theme = self.theme;
-        h_flex()
-            .gap(px(4.))
-            .child(
-                filter_chip(
-                    "creation-pane-manuscript",
-                    self.text.manuscript.clone(),
-                    manuscript,
-                    &theme,
-                )
-                .on_click(cx.listener(
-                    |this, _: &ClickEvent, window, cx| {
-                        this.reload_clean(window, cx);
-                        this.set_pane(Pane::Manuscript, cx);
-                    },
-                )),
-            )
-            .child(
-                filter_chip(
-                    "creation-pane-production",
-                    self.text.production.clone(),
-                    !manuscript,
-                    &theme,
-                )
-                .on_click(cx.listener(
-                    |this, _: &ClickEvent, window, cx| {
-                        this.set_pane(Pane::Production, cx);
-                        this.focus_if_empty(window, cx);
-                    },
-                )),
-            )
-    }
-
-    fn manuscript_body(
-        &self,
-        open: &OpenWork,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let theme = self.theme;
-        if open.pages.is_empty() {
-            return Text::new(TextRole::Body, self.text.no_pages.clone())
-                .theme(theme)
-                .into_any_element();
-        }
-        let mut chips = div()
-            .id("creation-pages")
-            .aria_label(self.text.pages_label.clone())
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .gap(px(4.));
-        for (index, page) in open.pages.iter().enumerate() {
-            let selected = index == open.page;
-            chips = chips.child(
-                filter_chip(
-                    SharedString::from(format!("creation-page-{index}")),
-                    page.title.clone(),
-                    selected,
-                    &theme,
-                )
-                .on_click(cx.listener(
-                    move |this, _: &ClickEvent, window, cx| {
-                        this.select_page(index, window, cx);
-                    },
-                )),
-            );
-        }
-        let mut body = v_flex().flex_1().min_h_0().gap(px(8.)).child(chips);
-        if let Some(editor) = &open.editor {
-            body = body.child(div().flex_1().min_h_0().child(editor.clone()));
-        }
-        body.into_any_element()
-    }
-
-    fn phase_label(&self, phase: PlanPhase) -> &str {
-        match phase {
-            PlanPhase::Established => &self.text.phase_established,
-            PlanPhase::Setting => &self.text.phase_setting,
-            PlanPhase::Storyboard => &self.text.phase_storyboard,
-            PlanPhase::Generating => &self.text.phase_generating,
-            PlanPhase::Review => &self.text.phase_review,
-            PlanPhase::Assemble => &self.text.phase_assemble,
-            PlanPhase::Delivered => &self.text.phase_delivered,
-            PlanPhase::Paused => &self.text.phase_paused,
-            PlanPhase::Cancelled => &self.text.phase_cancelled,
-        }
-    }
-
-    fn meta_line(&self, entry: &OpusLibraryEntry) -> String {
-        if entry.availability == OpusAvailability::MissingFolder {
-            return self.text.missing.clone();
-        }
-        let chars = self.fill("library.opus.chars", entry.char_count);
-        format!("{} · {chars}", self.kind_label(entry.kind))
-    }
-
-    fn fill(&self, key: &str, count: impl ToString) -> String {
-        let text = count.to_string();
-        let Some(i18n) = &self.i18n else {
-            return text;
+            opus_root: String::new(),
         };
-        i18n.tf(key, &[("n", &text)])
+        if let Some(open) = self.current_opus() {
+            snapshot.opus_root.clone_from(&open.folder);
+            if let Ok(store) = open_store(
+                &self.catalog,
+                &open.opus_id,
+                std::path::Path::new(&open.folder),
+            ) {
+                if let Some(project) = store.project().ok().flatten() {
+                    snapshot.aspect = project.aspect_ratio.into();
+                    snapshot.style = project.style_id.into();
+                    snapshot.status = project.status.into();
+                }
+                snapshot.episodes = episode_cards(&store);
+                snapshot.assets = asset_cards(&store);
+                snapshot.tasks = task_cards(&store);
+                if let Some(episode_id) = &self.episode_id {
+                    snapshot.films = film_cards(&store, episode_id);
+                }
+                if let Some(script) = self.current_script() {
+                    snapshot.script = read_script(
+                        std::path::Path::new(&open.folder),
+                        &script.script_rel,
+                    );
+                    snapshot.segments =
+                        segment_cards(&store, &script.episode_id);
+                    let _ = script_hash(
+                        std::path::Path::new(&open.folder),
+                        &script.script_rel,
+                    );
+                }
+            }
+        }
+        snapshot
     }
 
-    fn kind_label(&self, kind: OpusKind) -> &str {
-        match kind {
-            OpusKind::Novel => &self.text.kind_novel,
-            OpusKind::Screenplay => &self.text.kind_screenplay,
-            OpusKind::Mixed => &self.text.kind_mixed,
-            OpusKind::Unspecified => &self.text.kind_unspecified,
+    fn current_opus(&self) -> Option<apply::OpenOpus> {
+        self.opus_id
+            .as_deref()
+            .and_then(|id| find_opus(&self.catalog, id))
+    }
+
+    fn current_script(&self) -> Option<ScriptRef> {
+        let open = self.current_opus()?;
+        let episode_id = self.episode_id.clone()?;
+        let store = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        )
+        .ok()?;
+        let episode = store
+            .episodes()
+            .ok()?
+            .into_iter()
+            .find(|episode| episode.id == episode_id)?;
+        Some(ScriptRef {
+            opus_id: open.opus_id,
+            folder: open.folder,
+            episode_id,
+            script_rel: episode.script_rel,
+        })
+    }
+
+    fn counted(count: usize, label: &str) -> String {
+        format!("{count} · {label}")
+    }
+
+    fn labels(&self) -> StudioLabels {
+        let text = |key: &str, fallback: &str| {
+            self.i18n
+                .as_ref()
+                .map(|i18n| i18n.t(key))
+                .filter(|value| value != key)
+                .unwrap_or_else(|| fallback.to_string())
+                .into()
+        };
+        StudioLabels {
+            lead: text("studio.lead", "短剧工作台"),
+            empty_title: text("studio.empty_title", "还没有作品"),
+            empty_body: text(
+                "studio.empty_body",
+                "新建一部作品后，从剧本做到成片。",
+            ),
+            new_project: text("studio.new_project", "新建作品"),
+            open: text("studio.open", "打开"),
+            back: text("studio.back", "返回"),
+            episodes: text("studio.episodes", "剧集"),
+            library: text("studio.library", "素材库"),
+            new_episode: text("studio.new_episode", "新建一集"),
+            script: text("studio.script", "剧本"),
+            assets: text("studio.assets", "资产"),
+            video: text("studio.video", "分镜视频"),
+            export_step: text("studio.export", "合成导出"),
+            save: text("studio.save", "保存"),
+            rewrite: text("studio.rewrite", "改写"),
+            extract: text("studio.extract", "提取"),
+            generate_image: text("studio.generate_image", "生成参考图"),
+            generate_video: text("studio.generate_video", "生成视频"),
+            batch: text("studio.batch", "批量生成"),
+            recover: text("studio.recover", "恢复下载"),
+            force_new: text("studio.force_new", "重新生成"),
+            cancel: text("studio.cancel", "取消"),
+            play: text("studio.play", "播放"),
+            burn_subtitles: text("studio.burn_subtitles", "烧录字幕"),
+            tasks: text("studio.tasks", "任务"),
+            balance: text("studio.balance", "余额"),
+            sign_in: text("studio.sign_in", "请先登录"),
+            no_script: text("studio.no_script", "这一集还没有可读的剧本。"),
+            primary: text("studio.primary", "主视频"),
+            mention: text("studio.mention", "插入引用"),
+            duration: text("studio.duration", "时长"),
+            aspect: text("studio.aspect", "画幅"),
+            style: text("studio.style", "风格"),
+            status_draft: text("studio.status_draft", "草稿"),
+            status_active: text("studio.status_active", "进行中"),
+            status_completed: text("studio.status_completed", "已完成"),
+            export_run: text("studio.export_run", "拼接成片"),
+            missing_ffmpeg: text(
+                "studio.missing_ffmpeg",
+                "没有找到 ffmpeg，成片会留在队列里。",
+            ),
+            credits_low: text("studio.credits_low", "积分不足，已停止这一批。"),
+            unknown_submit: text(
+                "studio.unknown_submit",
+                "上次提交没有任务号，不会自动再扣费。",
+            ),
+            talk: text("studio.talk", "用项目会话改"),
+            title_hint: text("studio.title_hint", "作品标题"),
+            upload: text("studio.upload", "使用本地图片"),
+            path_hint: text("studio.path_hint", "本地图片路径"),
+            guide_shelf: text(
+                "studio.guide_shelf",
+                "先写标题并选定画幅。画幅会跟着整部作品，后面的视频都按它来。",
+            ),
+            guide_script: text(
+                "studio.guide_script",
+                "改完这一集剧本后保存。提取资产和拆分镜都从已保存的剧本开始。",
+            ),
+            guide_assets: text(
+                "studio.guide_assets",
+                "先提取角色、场景和道具，再生成参考图，或填入本地图片路径后使用。",
+            ),
+            guide_video: text(
+                "studio.guide_video",
+                "选中镜头，点名字把参考图写进提示词，再生成这一镜。批量生成会先让你确认数量和余额。",
+            ),
+            guide_export: text(
+                "studio.guide_export",
+                "按主视频顺序拼成一集。需要字幕时打开烧录，再用系统播放器审片。",
+            ),
+            state_waiting: text("studio.state_waiting", "待生成"),
+            state_running: text("studio.state_running", "进行中"),
+            state_ready: text("studio.state_ready", "已有成片"),
+            state_failed: text("studio.state_failed", "失败"),
+            batch_done: text("studio.batch_done", "已排队"),
+            split: text("studio.split", "拆成分镜"),
+            confirm: text("studio.confirm", "确认生成"),
+            refresh: text("studio.refresh", "刷新"),
+            adopt: text("studio.adopt", "用这一条"),
+            kind_character: text("studio.kind_character", "角色"),
+            kind_scene: text("studio.kind_scene", "场景"),
+            kind_prop: text("studio.kind_prop", "道具"),
+            kind_other: text("studio.kind_other", "其他"),
+            kind_speech: text("studio.kind_speech", "配音"),
+            style_ink: text("studio.style_ink", "墨线"),
+            style_daylight: text("studio.style_daylight", "日光"),
+            style_night: text("studio.style_night", "夜戏"),
+            image_model: text("studio.image_model", "图片模型"),
+            video_model: text("studio.video_model", "视频模型"),
+            stage_submit: text("studio.stage_submit", "提交中"),
+            stage_poll: text("studio.stage_poll", "生成中"),
+            stage_download: text("studio.stage_download", "下载中"),
+            stage_save: text("studio.stage_save", "保存中"),
+            continue_shot: text("studio.continue_shot", "续"),
+            models: text("studio.models", "模型"),
+            model_pick: text("studio.model_pick", "选择模型"),
+            model_empty: text("studio.model_empty", "暂无可用模型"),
         }
     }
 }
 
-fn production_path(catalog: &Path) -> PathBuf {
-    catalog.parent().unwrap_or(catalog).join("production.json")
+fn choice_cards(
+    models: &[pump::CatalogModel],
+) -> Vec<flowy_create::ModelChoice> {
+    models
+        .iter()
+        .map(|model| flowy_create::ModelChoice {
+            id: model.id.clone().into(),
+            name: model.name.clone().into(),
+        })
+        .collect()
 }
 
-fn draft_file(catalog: &Path, opus_id: &str, relative: &str) -> PathBuf {
-    let mut safe = String::new();
-    for ch in relative.chars() {
-        if ch == '/' || ch == '\\' {
-            safe.push('_');
-        } else {
-            safe.push(ch);
-        }
-    }
-    catalog
-        .parent()
-        .unwrap_or(catalog)
-        .join("drafts")
-        .join(opus_id)
-        .join(format!("{safe}.json"))
-}
-
-pub(super) fn desk_text(i18n: &I18n) -> DeskText {
-    DeskText {
-        lead: i18n.t("creation.lead"),
-        empty_title: i18n.t("library.opus.empty"),
-        empty_body: i18n.t("creation.empty.body"),
-        start: i18n.t("creation.start"),
-        open: i18n.t("creation.open"),
-        talk: i18n.t("library.opus.continue"),
-        film: i18n.t("creation.film"),
-        back: i18n.t("creation.back"),
-        manuscript: i18n.t("creation.manuscript"),
-        production: i18n.t("creation.production"),
-        save: i18n.t("creation.save"),
-        discard: i18n.t("creation.discard"),
-        unsaved: i18n.t("creation.unsaved"),
-        saved: i18n.t("creation.saved"),
-        save_failed: i18n.t("creation.save_failed"),
-        no_pages: i18n.t("creation.no_pages"),
-        missing_open: i18n.t("creation.missing_open"),
-        phase_established: i18n.t("creation.phase.established"),
-        phase_setting: i18n.t("creation.phase.setting"),
-        phase_storyboard: i18n.t("creation.phase.storyboard"),
-        phase_generating: i18n.t("creation.phase.generating"),
-        phase_review: i18n.t("creation.phase.review"),
-        phase_assemble: i18n.t("creation.phase.assemble"),
-        phase_delivered: i18n.t("creation.phase.delivered"),
-        phase_paused: i18n.t("creation.phase.paused"),
-        phase_cancelled: i18n.t("creation.phase.cancelled"),
-        editor_read: i18n.t("creation.editor.read"),
-        editor_edit: i18n.t("creation.editor.edit"),
-        editor_outline: i18n.t("creation.editor.outline"),
-        editor_conflict: i18n.t("creation.editor.conflict"),
-        editor_adopt: i18n.t("creation.editor.adopt"),
-        editor_keep: i18n.t("creation.editor.keep"),
-        kind_novel: i18n.t("library.opus.kind.novel"),
-        kind_screenplay: i18n.t("library.opus.kind.screenplay"),
-        kind_mixed: i18n.t("library.opus.kind.mixed"),
-        kind_unspecified: i18n.t("library.opus.kind.unspecified"),
-        missing: i18n.t("library.opus.missing"),
-        list_label: i18n.t("a11y.creation_list"),
-        desk_label: i18n.t("a11y.creation_desk"),
-        pages_label: i18n.t("a11y.creation_pages"),
-    }
+struct ScriptRef {
+    opus_id: String,
+    folder: String,
+    episode_id: String,
+    script_rel: String,
 }

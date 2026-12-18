@@ -65,13 +65,19 @@ fn video_families_keep_their_shapes() {
         aspect_ratio: "16:9".into(),
         resolution: Some("720p".into()),
         watermark: false,
-        generate_audio: None,
+        generate_audio: Some(true),
+        return_last_frame: Some(true),
         images: vec![VideoImage {
             url: "https://cdn.example/frame.png".into(),
             role: "first_frame".into(),
         }],
+        audios: vec!["https://cdn.example/a.wav".into()],
+        videos: Vec::new(),
     });
     assert_eq!(seedance["content"][0]["type"], "text");
+    assert_eq!(seedance["generate_audio"], true);
+    assert_eq!(seedance["return_last_frame"], true);
+    assert_eq!(seedance["content"][2]["role"], "reference_audio");
     assert_eq!(seedance["content"][1]["role"], "first_frame");
     assert_eq!(seedance["watermark"], false);
     assert_eq!(seedance["app"], "flowymes");
@@ -84,8 +90,13 @@ fn video_families_keep_their_shapes() {
         resolution: Some("1080p".into()),
         watermark: false,
         generate_audio: None,
+        return_last_frame: None,
         images: Vec::new(),
+        audios: Vec::new(),
+        videos: Vec::new(),
     });
+    assert!(minimax.get("generate_audio").is_none());
+    assert!(minimax.get("return_last_frame").is_none());
     assert_eq!(minimax["resolution"], "2K");
     assert_eq!(minimax["duration"], 15);
     assert_eq!(minimax["ratio"], "16:9");
@@ -100,12 +111,16 @@ fn video_families_keep_their_shapes() {
         resolution: Some("480p".into()),
         watermark: false,
         generate_audio: Some(false),
+        return_last_frame: None,
         images: vec![VideoImage {
             url: "https://cdn.example/frame.png".into(),
             role: "first_frame".into(),
         }],
+        audios: vec!["https://cdn.example/a.wav".into()],
+        videos: Vec::new(),
     });
     assert_eq!(wan["input"]["prompt"], "silent street");
+    assert_eq!(wan["input"]["media"].as_array().map(Vec::len), Some(1));
     assert_eq!(wan["input"]["media"][0]["type"], "first_frame");
     assert_eq!(wan["parameters"]["resolution"], "480P");
     assert_eq!(wan["parameters"]["ratio"], "adaptive");

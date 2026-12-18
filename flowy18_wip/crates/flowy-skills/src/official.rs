@@ -288,8 +288,8 @@ mod tests {
         }
         let production = bundled_markdown("creation-production").unwrap();
         assert!(production.contains("ffmpeg"));
-        assert!(production.contains("no spoken dialogue"));
         assert!(production.contains("No canvas"));
+        assert!(production.contains("submission_unknown"));
     }
 
     #[test]
