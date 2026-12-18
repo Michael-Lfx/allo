@@ -863,6 +863,7 @@ fn l2_service_switch_clears_durable_followups_and_staged_cards_and_gates_retry_d
                 reply_to_object_id: None,
                 created_at_ms: 1,
                 submission: None,
+                turn_scope: Some(flowy_agent_core::TurnScope::home()),
             },
             16,
         )
@@ -966,6 +967,7 @@ fn l2_service_switch_clears_durable_followups_and_staged_cards_and_gates_retry_d
                 reply_to_object_id: None,
                 created_at_ms: 2,
                 submission: None,
+                turn_scope: Some(flowy_agent_core::TurnScope::home()),
             },
             16,
         )

@@ -8,10 +8,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{File, TryLockError};
-use std::io::{self, BufRead as _};
+use std::io::{self, BufRead as _, Seek as _, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use flowy_agent_core::{
     Engine, SessionOrigin, SessionRole, SubmissionOutcome, TurnState,
@@ -212,15 +212,58 @@ impl SpaceStateDoc {
 /// spawned Workers without mutating running Workers or reading mutable draft
 /// state.
 ///
-/// NOTE: Retained strictly in memory (cleared on turn settlement and submit
-/// rollback; active/pending turns are protected against FIFO eviction up to
-/// `MAX_TURN_WORKSPACE_SCOPES_HARD`). A process restart while a
-/// `pending_router_followup` is still queued does not restore an in-memory
-/// per-turn override.
+/// Backed durably by `PendingRouterFollowup::turn_scope` and
+/// `SessionRecord::submission_scopes`; the process-local cache accelerates
+/// active turns while fresh OS restarts recover directly from disk records.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::handle) struct TurnWorkspaceScope {
     pub(in crate::handle) origin: SessionOrigin,
     pub(in crate::handle) workspace: Option<AgentWorkspace>,
+}
+
+impl TurnWorkspaceScope {
+    pub(in crate::handle) fn from_turn_scope(
+        scope: &flowy_agent_core::TurnScope,
+    ) -> Self {
+        let workspace = match (&scope.origin, &scope.workspace) {
+            (SessionOrigin::Project { project_id }, Some(ws)) => {
+                Some(AgentWorkspace {
+                    project_id: project_id.clone().unwrap_or_default(),
+                    root: ws.root.clone(),
+                })
+            }
+            _ => None,
+        };
+        Self {
+            origin: scope.origin.clone(),
+            workspace,
+        }
+    }
+
+    pub(in crate::handle) fn to_turn_scope(
+        &self,
+    ) -> flowy_agent_core::TurnScope {
+        match (&self.origin, &self.workspace) {
+            (SessionOrigin::Project { project_id }, Some(ws)) => {
+                flowy_agent_core::TurnScope::project(
+                    project_id.clone().or_else(|| {
+                        (!ws.project_id.trim().is_empty())
+                            .then(|| ws.project_id.clone())
+                    }),
+                    ws.root.clone(),
+                )
+            }
+            (SessionOrigin::Home, None) => flowy_agent_core::TurnScope::home(),
+            (origin, ws) => flowy_agent_core::TurnScope {
+                origin: origin.clone(),
+                workspace: ws.as_ref().map(|w| {
+                    flowy_agent_core::SessionWorkspace {
+                        root: w.root.clone(),
+                    }
+                }),
+            },
+        }
+    }
 }
 
 type TurnScopeEntry = (PathBuf, String, String, TurnWorkspaceScope);
@@ -311,8 +354,36 @@ fn root_mutex(root: &Path) -> Arc<Mutex<()>> {
 /// exclusive lock immediately (including on process crash) without ever
 /// unlinking `router_space.lock`.
 #[derive(Debug)]
-pub(super) struct LockFileGuard {
+pub(in crate::handle) struct LockFileGuard {
     _file: File,
+}
+
+fn primary_transaction_mutex(root: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    static MUTEXES: OnceLock<
+        Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    > = OnceLock::new();
+    let key = normalize_store_root(root);
+    let table = MUTEXES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = table
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(
+        guard
+            .entry(key)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+
+/// Owned cross-process + in-process exclusive lease for a primary-Router
+/// transaction (binding/creation through first-message commit or rollback).
+///
+/// Unlike the short `router_space.lock` critical sections, this guard stays
+/// alive inside `PreparedPrimaryRouter` until the submission/rollback outcome
+/// is settled. Dropping it (including on error/crash) releases ownership.
+#[derive(Debug)]
+pub(in crate::handle) struct PrimaryTransactionLease {
+    _local: tokio::sync::OwnedMutexGuard<()>,
+    _file: LockFileGuard,
 }
 
 fn is_unsafe_metadata(meta: &std::fs::Metadata) -> bool {
@@ -431,6 +502,56 @@ fn acquire_lock_file_with_budget(
 
 fn acquire_lock_file(root: &Path) -> io::Result<LockFileGuard> {
     acquire_lock_file_with_budget(root, LOCK_RETRY_ATTEMPTS, LOCK_RETRY_DELAY)
+}
+
+/// Acquires the primary-Router transaction lease honored by every submission
+/// path that can publish a first message to the single primary Router.
+pub(in crate::handle) fn acquire_primary_transaction_lease(
+    root: &Path,
+) -> io::Result<PrimaryTransactionLease> {
+    let local = primary_transaction_mutex(root);
+    let attempts = (LOCK_RETRY_ATTEMPTS * 5).max(1);
+    let mut local_guard = None;
+    for attempt in 0..attempts {
+        match local.clone().try_lock_owned() {
+            Ok(guard) => {
+                local_guard = Some(guard);
+                break;
+            }
+            Err(_) if attempt + 1 < attempts => {
+                std::thread::sleep(LOCK_RETRY_DELAY);
+            }
+            Err(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "timed out waiting for in-process primary Router transaction",
+                ));
+            }
+        }
+    }
+    let Some(local_guard) = local_guard else {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "primary Router transaction lease unavailable",
+        ));
+    };
+    let file = acquire_lock_file_with_budget(root, attempts, LOCK_RETRY_DELAY)?;
+    Ok(PrimaryTransactionLease {
+        _local: local_guard,
+        _file: file,
+    })
+}
+
+/// Maps a primary-transaction lease acquisition failure to a retryable busy
+/// key for contention/timeouts, or the storage key for genuine I/O errors.
+pub(in crate::handle) fn primary_lease_error_key(
+    err: &io::Error,
+) -> &'static str {
+    if err.kind() == io::ErrorKind::TimedOut {
+        "notice.agent_busy"
+    } else {
+        "notice.session_storage_failed"
+    }
 }
 
 /// Runs `f` while holding both the normalized in-process per-root mutex and
@@ -699,6 +820,32 @@ pub(in crate::handle) fn lookup_turn_workspace_scope(
     found
 }
 
+/// Resolves a Router turn's effective workspace scope from the in-memory fast
+/// path first, falling back to durable `SessionRecord::submission_scopes` so
+/// scope survives OS process restarts, card resumes, and goal continuations.
+pub(in crate::handle) fn lookup_turn_workspace_scope_with_record(
+    root: &Path,
+    parent: &flowy_agent_core::SessionRecord,
+    submission_id: Option<&str>,
+    origin_message_id: Option<&str>,
+) -> Option<TurnWorkspaceScope> {
+    if let Some(in_mem) = lookup_turn_workspace_scope(
+        root,
+        &parent.id,
+        submission_id,
+        origin_message_id,
+    ) {
+        return Some(in_mem);
+    }
+    let durable = submission_id
+        .and_then(|sub| parent.submission_scopes.get(sub))
+        .or_else(|| {
+            origin_message_id
+                .and_then(|orig| parent.submission_scopes.get(orig))
+        })?;
+    Some(TurnWorkspaceScope::from_turn_scope(durable))
+}
+
 /// Returns `true` for internal host control prompts that must be excluded from
 /// precise search hits and section-fold boundaries.
 pub(in crate::handle) fn is_internal_hidden_line_text(text: &str) -> bool {
@@ -855,15 +1002,387 @@ pub(in crate::handle) fn active_router_exists_on_disk(
     role == Some(SessionRole::Router) && !archived
 }
 
+const ARCHIVE_PROBE_TAIL_BYTES: u64 = 64 * 1024;
+const ARCHIVE_PROBE_CACHE_MAX: usize = 1024;
+
+type ArchiveProbeCacheEntry = (u64, Option<SystemTime>, bool);
+
+fn archive_probe_cache()
+-> &'static Mutex<HashMap<PathBuf, ArchiveProbeCacheEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, ArchiveProbeCacheEntry>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn is_valid_session_log_id(session_id: &str) -> bool {
+    !session_id.trim().is_empty()
+        && !session_id.contains(['/', '\\', '\0'])
+        && session_id != "."
+        && session_id != ".."
+}
+
+fn log_path_has_committed_activity(log_path: &Path) -> bool {
+    #[derive(Deserialize)]
+    struct ActivityRecord {
+        #[serde(default)]
+        messages: Vec<serde_json::Value>,
+        #[serde(default)]
+        pending_router_followups: Vec<serde_json::Value>,
+        #[serde(default)]
+        dispatch_requests: BTreeMap<String, serde_json::Value>,
+    }
+    #[derive(Deserialize)]
+    struct ActivityEntry {
+        op: String,
+        #[serde(default)]
+        message: Option<serde_json::Value>,
+        #[serde(default)]
+        record: Option<ActivityRecord>,
+    }
+    if flowy_core::persistence::ensure_no_symlink_components(log_path).is_err()
+    {
+        return true;
+    }
+    let meta = match flowy_core::fs::probe_symlink_metadata(log_path) {
+        Ok(Some(meta)) => meta,
+        Ok(None) => return false,
+        Err(_) => return true,
+    };
+    if is_unsafe_metadata(&meta) {
+        return true;
+    }
+    let Ok(file) = flowy_core::fs::open(log_path) else {
+        return true;
+    };
+    for line in io::BufReader::new(file).lines() {
+        let Ok(line) = line else {
+            return true;
+        };
+        let Ok(entry) = serde_json::from_str::<ActivityEntry>(&line) else {
+            return true;
+        };
+        if entry.op == "append_message" && entry.message.is_some() {
+            return true;
+        }
+        if matches!(entry.op.as_str(), "snapshot" | "metadata_patch")
+            && let Some(rec) = entry.record
+            && (!rec.messages.is_empty()
+                || !rec.pending_router_followups.is_empty()
+                || !rec.dispatch_requests.is_empty())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` when `sessions/<session_id>.jsonl` on disk already records
+/// committed messages, queued follow-ups, or dispatches (including from
+/// another window sharing the same store root), so pre-commit rollback never
+/// wipes committed user history.
+pub(in crate::handle) fn router_has_committed_activity_on_disk(
+    root: &Path,
+    session_id: &str,
+) -> bool {
+    if !is_valid_session_log_id(session_id) {
+        return true;
+    }
+    let log_path =
+        flowy_agent_core::SessionIndex::session_log_path(root, session_id);
+    log_path_has_committed_activity(&log_path)
+}
+
+/// Returns `true` unless BOTH the active and archived logs for `session_id`
+/// are confirmed absent. Errors and unsafe path entries return `true`
+/// conservatively so a valid non-primary Project/legacy Router receipt is
+/// never cancelled merely because it is not `primary_router_id`; callers then
+/// either submit it normally or fail closed on storage without silent data
+/// loss. A rolled-back fresh Router has had both logs removed and therefore
+/// returns `false`, preventing stale receipts from resurrecting it.
+pub(in crate::handle) fn router_target_log_exists_on_disk(
+    root: &Path,
+    session_id: &str,
+) -> bool {
+    if !is_valid_session_log_id(session_id) {
+        return false;
+    }
+    let active =
+        flowy_agent_core::SessionIndex::session_log_path(root, session_id);
+    if flowy_core::persistence::ensure_no_symlink_components(&active).is_err() {
+        return true;
+    }
+    match flowy_core::fs::probe_symlink_metadata(&active) {
+        Ok(Some(_)) | Err(_) => return true,
+        Ok(None) => {}
+    }
+    let archived = flowy_agent_core::SessionIndex::archived_session_log_path(
+        root, session_id,
+    );
+    if flowy_core::persistence::ensure_no_symlink_components(&archived).is_err()
+    {
+        return true;
+    }
+    !matches!(flowy_core::fs::probe_symlink_metadata(&archived), Ok(None))
+}
+
+fn restore_or_merge_quarantined_log(active_log: &Path, quarantine: &Path) {
+    match flowy_core::fs::probe_symlink_metadata(active_log) {
+        Ok(None) => {
+            if flowy_core::fs::rename(quarantine, active_log).is_err() {
+                tracing::error!(
+                    target: "flowy.router",
+                    path = %quarantine.display(),
+                    "failed to restore quarantined Router log after aborted rollback"
+                );
+            }
+        }
+        Ok(Some(_)) => {
+            // A concurrent writer recreated the active log after our rename.
+            // Preserve both streams in order: original snapshot first, then
+            // the appended records from the recreated active path.
+            let merged = flowy_core::fs::read(quarantine).and_then(|prefix| {
+                flowy_core::fs::read(active_log).map(|tail| {
+                    let mut merged = prefix;
+                    merged.extend_from_slice(&tail);
+                    merged
+                })
+            });
+            if let Ok(bytes) = merged
+                && flowy_core::persistence::atomic_write_durable(
+                    active_log, &bytes,
+                )
+                .is_ok()
+            {
+                let _ = flowy_core::fs::remove_file(quarantine);
+            }
+        }
+        Err(_) => {}
+    }
+}
+
+/// Atomically claims the fresh Router's JSONL log before destructive rollback.
+///
+/// The active log is renamed to a private same-directory quarantine first,
+/// then the **moved bytes** are scanned for committed activity. This closes
+/// the probe-to-delete window: a message appended before the rename moves
+/// with the file and aborts rollback; an active log recreated after the rename
+/// also aborts rollback and is merged with the original snapshot. Any I/O or
+/// parse uncertainty restores the original file and refuses deletion.
+pub(in crate::handle) fn claim_fresh_router_log_for_rollback(
+    root: &Path,
+    session_id: &str,
+) -> Result<Option<PathBuf>, ()> {
+    if !is_valid_session_log_id(session_id) {
+        return Err(());
+    }
+    let active_log =
+        flowy_agent_core::SessionIndex::session_log_path(root, session_id);
+    if flowy_core::persistence::ensure_no_symlink_components(&active_log)
+        .is_err()
+    {
+        return Err(());
+    }
+    match flowy_core::fs::probe_symlink_metadata(&active_log) {
+        Ok(None) => return Ok(None),
+        Ok(Some(meta)) if !is_unsafe_metadata(&meta) => {}
+        Ok(Some(_)) | Err(_) => return Err(()),
+    }
+    let Some(parent) = active_log.parent() else {
+        return Err(());
+    };
+    if flowy_core::fs::create_dir_all(parent).is_err() {
+        return Err(());
+    }
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let quarantine = parent.join(format!(
+        ".router-rollback-{}-{nanos}.jsonl",
+        std::process::id()
+    ));
+    if flowy_core::persistence::ensure_no_symlink_components(&quarantine)
+        .is_err()
+        || flowy_core::fs::rename(&active_log, &quarantine).is_err()
+    {
+        return Err(());
+    }
+    let active_recreated = !matches!(
+        flowy_core::fs::probe_symlink_metadata(&active_log),
+        Ok(None)
+    );
+    if active_recreated || log_path_has_committed_activity(&quarantine) {
+        restore_or_merge_quarantined_log(&active_log, &quarantine);
+        return Err(());
+    }
+    Ok(Some(quarantine))
+}
+
+/// Returns `true` when `session_id` has been archived on disk (either moved to
+/// `sessions/archive/<session_id>.jsonl` or carrying a latest `archived: true`
+/// metadata record in `sessions/<session_id>.jsonl`).
+///
+/// Checking `sessions/archive/<id>.jsonl` in O(1) closes the cross-window
+/// rename-before-patch race (never failing open during archive transitions)
+/// and caching active `(len, mtime)` avoids scanning multi-MB active logs under
+/// `state.live` on hot UI/drain paths.
+pub(in crate::handle) fn router_archived_on_disk(
+    root: &Path,
+    session_id: &str,
+) -> bool {
+    #[derive(Deserialize)]
+    struct LogHeaderRecord {
+        #[serde(default)]
+        archived: bool,
+    }
+    #[derive(Deserialize)]
+    struct LogHeaderEntry {
+        op: String,
+        #[serde(default)]
+        record: Option<LogHeaderRecord>,
+    }
+    if !is_valid_session_log_id(session_id) {
+        return false;
+    }
+    let active_log_path =
+        flowy_agent_core::SessionIndex::session_log_path(root, session_id);
+    let archived_log_path =
+        flowy_agent_core::SessionIndex::archived_session_log_path(
+            root, session_id,
+        );
+    if flowy_core::persistence::ensure_no_symlink_components(&active_log_path)
+        .is_err()
+    {
+        return true;
+    }
+    let Ok(active_meta) =
+        flowy_core::fs::probe_symlink_metadata(&active_log_path)
+    else {
+        return true;
+    };
+
+    let Some(meta) = active_meta else {
+        // Active log is absent: check archive directory in O(1) without reading
+        // JSONL contents so cross-window rename -> metadata_patch transitions
+        // and transient read errors fail closed (`true`).
+        if flowy_core::persistence::ensure_no_symlink_components(
+            &archived_log_path,
+        )
+        .is_err()
+        {
+            return true;
+        }
+        return match flowy_core::fs::probe_symlink_metadata(&archived_log_path)
+        {
+            // Any entry occupying the archived log path (regular file or an
+            // unsafe symlink/directory substitute) is treated as archived:
+            // never fail open during or after an archive transition.
+            Ok(Some(_)) | Err(_) => true,
+            Ok(None) => false,
+        };
+    };
+
+    if is_unsafe_metadata(&meta) {
+        return true;
+    }
+    let file_len = meta.len();
+    let modified = meta.modified().ok();
+    if let Some(&(cached_len, cached_mtime, cached_archived)) =
+        lock(archive_probe_cache()).get(&active_log_path)
+        && cached_len == file_len
+        && cached_mtime == modified
+    {
+        return cached_archived;
+    }
+
+    let archived = match flowy_core::fs::open(&active_log_path) {
+        Ok(mut file) => {
+            let seek_start = file_len.saturating_sub(ARCHIVE_PROBE_TAIL_BYTES);
+            let skipped_partial = seek_start > 0
+                && file.seek(SeekFrom::Start(seek_start)).is_ok();
+            let mut reader = io::BufReader::new(file);
+            if skipped_partial {
+                let mut discard = String::new();
+                let _ = reader.read_line(&mut discard);
+            }
+            let scan =
+                |reader: &mut dyn io::BufRead| -> Result<(bool, bool), ()> {
+                    let mut state = false;
+                    let mut header = false;
+                    for line in reader.lines() {
+                        let Ok(line) = line else {
+                            return Err(());
+                        };
+                        // Only actual header records deserialize with the
+                        // internally-tagged leading `op`. Message content or
+                        // telemetry may legitimately contain the words
+                        // "snapshot"/"metadata_patch" as text; those lines
+                        // must be ignored rather than treated as corrupt
+                        // headers (or worse, as archive state).
+                        let trimmed = line.trim_start();
+                        if !trimmed.starts_with("{\"op\":\"snapshot\"")
+                            && !trimmed
+                                .starts_with("{\"op\":\"metadata_patch\"")
+                        {
+                            continue;
+                        }
+                        let entry =
+                            serde_json::from_str::<LogHeaderEntry>(trimmed)
+                                .map_err(|_| ())?;
+                        if matches!(
+                            entry.op.as_str(),
+                            "snapshot" | "metadata_patch"
+                        ) {
+                            let rec = entry.record.ok_or(())?;
+                            state = rec.archived;
+                            header = true;
+                        } else {
+                            // A truncated or forged header-looking line is unsafe.
+                            return Err(());
+                        }
+                    }
+                    Ok((state, header))
+                };
+            let Ok((mut seen_archived, saw_header)) = scan(&mut reader) else {
+                return true;
+            };
+            if skipped_partial && !saw_header {
+                // The tail began inside a record larger than the window (or
+                // contains only non-header appends after an older patch).
+                // Fall back to a full scan rather than guessing archived=false.
+                let Ok(mut full) = flowy_core::fs::open(&active_log_path)
+                else {
+                    return true;
+                };
+                let mut fallback = io::BufReader::new(&mut full);
+                match scan(&mut fallback) {
+                    Ok((state, _)) => seen_archived = state,
+                    Err(()) => return true,
+                }
+            }
+            seen_archived
+        }
+        Err(_) => true,
+    };
+
+    let mut cache = lock(archive_probe_cache());
+    if cache.len() >= ARCHIVE_PROBE_CACHE_MAX {
+        cache.clear();
+    }
+    cache.insert(active_log_path, (file_len, modified, archived));
+    archived
+}
+
 pub(in crate::handle) fn evaluate_primary_router_status(
     root: &Path,
     live: &HashMap<String, crate::handle::LiveSessionState>,
     doc: &SpaceStateDoc,
 ) -> PrimaryRouterStatus {
     if let Some(id) = doc.primary_router_id.as_deref() {
-        let valid_in_live = live
-            .get(id)
-            .is_some_and(|s| s.role == SessionRole::Router && !s.archived);
+        let valid_in_live = live.get(id).is_some_and(|s| {
+            s.role == SessionRole::Router
+                && !s.archived
+                && !router_archived_on_disk(root, id)
+        });
         let valid_other_window =
             !live.contains_key(id) && active_router_exists_on_disk(root, id);
         if valid_in_live || valid_other_window {
@@ -874,7 +1393,11 @@ pub(in crate::handle) fn evaluate_primary_router_status(
     }
     let mut non_workers: Vec<String> = live
         .iter()
-        .filter(|(_, session)| session.role != SessionRole::Worker)
+        .filter(|(id, session)| {
+            session.role != SessionRole::Worker
+                && !session.archived
+                && !router_archived_on_disk(root, id)
+        })
         .map(|(id, _)| id.clone())
         .collect();
     non_workers.sort();
@@ -887,13 +1410,18 @@ pub(in crate::handle) fn evaluate_primary_router_status(
     }
 }
 
-/// Returns the sole existing `SessionRole::Router` ID when no `Standard` or
-/// second `Router` session exists in `live`; otherwise returns `None`.
+/// Returns the sole existing active (non-archived) `SessionRole::Router` ID
+/// when no active `Standard` or second active `Router` session exists in
+/// `live`; otherwise returns `None`.
 pub(in crate::handle) fn find_sole_unbound_router(
+    root: &Path,
     live: &HashMap<String, crate::handle::LiveSessionState>,
 ) -> Option<String> {
     let mut found: Option<String> = None;
     for (id, session) in live {
+        if session.archived || router_archived_on_disk(root, id) {
+            continue;
+        }
         match session.role {
             SessionRole::Router => {
                 if found.is_some() {
@@ -1138,16 +1666,8 @@ pub(in crate::handle) fn reconcile_pending_fold(
     if !has_pending {
         return Ok(false);
     }
-    let changed = with_space_lock(&state.root, || -> io::Result<bool> {
-        let mut locked_doc = load_space_doc(&state.root)?;
-        let (_, mutated) =
-            resolve_pending_in_doc(state, engine, router_id, &mut locked_doc);
-        if mutated {
-            save_space_doc(&state.root, &locked_doc)?;
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+    let changed = with_space_lock(&state.root, || {
+        reconcile_pending_fold_under_lease(state, engine, router_id)
     })??;
     if changed {
         state.push_update(AgentUpdate::Session {
@@ -1155,6 +1675,25 @@ pub(in crate::handle) fn reconcile_pending_fold(
         });
     }
     Ok(changed)
+}
+
+/// Same as [`reconcile_pending_fold`] for a caller that already holds the
+/// exclusive `PrimaryTransactionLease` (which owns `router_space.lock`).
+/// Re-opening `router_space.lock` from inside the lease self-deadlocks.
+pub(in crate::handle) fn reconcile_pending_fold_under_lease(
+    state: &HostState,
+    engine: &Engine,
+    router_id: &str,
+) -> io::Result<bool> {
+    let mut locked_doc = load_space_doc(&state.root)?;
+    let (_, mutated) =
+        resolve_pending_in_doc(state, engine, router_id, &mut locked_doc);
+    if mutated {
+        save_space_doc(&state.root, &locked_doc)?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
 }
 
 /// Strictly read-only fold state snapshot: never calls `reconcile_pending_fold`

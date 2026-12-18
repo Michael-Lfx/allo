@@ -1,8 +1,11 @@
 //! Router/Worker coordination records, open-goal continuation, task revisions,
 //! and committed question results persisted inside [`super::state_types::SessionRecord`].
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
+use super::state_types::{SessionOrigin, SessionWorkspace};
 use crate::types::PromptSubmission;
 
 /// Role of a durable session inside the Router / Worker concurrency architecture.
@@ -42,6 +45,35 @@ impl WorkAccessMode {
     }
 }
 
+/// Minimal durable per-turn workspace and origin scope bound at Router intake.
+///
+/// Never persists reusable temporary permissions; hosts must re-validate the
+/// workspace directory on disk before execution.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnScope {
+    pub origin: SessionOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<SessionWorkspace>,
+}
+
+impl TurnScope {
+    #[must_use]
+    pub const fn home() -> Self {
+        Self {
+            origin: SessionOrigin::Home,
+            workspace: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn project(project_id: Option<String>, root: PathBuf) -> Self {
+        Self {
+            origin: SessionOrigin::Project { project_id },
+            workspace: Some(SessionWorkspace { root }),
+        }
+    }
+}
+
 /// One durable FIFO user follow-up accepted while a Router session is busy.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingRouterFollowup {
@@ -53,6 +85,8 @@ pub struct PendingRouterFollowup {
     pub created_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submission: Option<PromptSubmission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_scope: Option<TurnScope>,
 }
 
 /// Durable lineage linking one executed `submission_id` (or accepted receipt)

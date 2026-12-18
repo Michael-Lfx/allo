@@ -243,9 +243,39 @@ fn pr4_historical_receipt_without_draft_target_keeps_legacy_standard_replay_and_
         SessionRole::Router,
         "newly accepted submission must materialize as SessionRole::Router"
     );
+    // FIX-03 contract (replacing pre-A2 permanently project-bound Router):
+    // new primary Router stays Home-scoped (`workspace_root == None`), is bound
+    // in `router_space.json`, and carries Project scope per-turn inside durable
+    // `submission_scopes`.
+    assert_eq!(
+        handle.primary_router_id().as_deref(),
+        Some(new_run.session_id.as_str()),
+        "newly materialized cold-start Router must bind as the single primary Router"
+    );
     assert_eq!(
         handle.session_bound_workspace(&new_run.session_id),
-        Some(crate::strip_verbatim_prefix(&proj_dir))
+        None,
+        "primary Router must stay Home-scoped rather than permanently binding the first project"
+    );
+    let sub_key = format!("submission-{:032x}", new_run.submission);
+    let persisted_scope = lock(&handle.inner.engine)
+        .clone()
+        .and_then(|eng| {
+            eng.with_session(&new_run.session_id, |rec| {
+                rec.submission_scopes.get(&sub_key).cloned()
+            })
+        })
+        .flatten()
+        .expect("turn scope must be durably persisted on the primary Router");
+    assert_eq!(
+        persisted_scope.origin,
+        SessionOrigin::Project {
+            project_id: Some("proj-new".into()),
+        }
+    );
+    assert_eq!(
+        persisted_scope.workspace.as_ref().map(|w| w.root.as_path()),
+        Some(crate::resolve_safe_local_dir(&proj_dir).unwrap().as_path())
     );
 
     drop(handle);

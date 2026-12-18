@@ -959,6 +959,36 @@ impl StudioPanel {
         }
     }
 
+    /// Reconfirms a paused queued Router follow-up's workspace (or explicit
+    /// `Home`) scope using the user's current validated workspace selection
+    /// and resumes draining once verified.
+    pub fn reconfirm_queued_followup_scope(
+        &mut self,
+        submission_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<bool, &'static str> {
+        let Some(active_id) = self.agent.active_session_id() else {
+            return Ok(false);
+        };
+        let target_ws = self.draft_workspace();
+        match self.agent.reconfirm_router_followup_scope(
+            &active_id,
+            submission_id,
+            target_ws,
+        ) {
+            Ok(updated) => {
+                self.emit_notice(None, cx);
+                self.refresh_chat(cx);
+                cx.notify();
+                Ok(updated)
+            }
+            Err(key) => {
+                self.emit_notice(Some(key), cx);
+                Err(key)
+            }
+        }
+    }
+
     /// Single source of truth for whether the composer can safely accept a
     /// pulled-back queued Router follow-up without clobbering user draft state
     /// or colliding with an armed revision target / in-flight submission.

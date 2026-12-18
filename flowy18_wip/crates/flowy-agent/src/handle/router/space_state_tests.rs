@@ -1312,3 +1312,1118 @@ fn persistent_sidecar_lock_enforces_cross_handle_exclusion_and_never_unlinks() {
 
     let _ = flowy_core::fs::remove_dir_all(&race_dir);
 }
+
+#[test]
+fn fix03_archived_primary_router_is_never_reactivated_by_submit_or_ensure() {
+    let dir = unique_temp_dir("fix03-archived-root");
+    let handle = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let first = handle
+        .ensure_primary_router_session()
+        .expect("bind first primary router");
+    handle
+        .set_session_archived(&first, true)
+        .expect("archive first primary router");
+    assert_eq!(handle.primary_router_status(), PrimaryRouterStatus::Unbound);
+
+    // Neither ensure_primary_router_session nor submit_primary_router_chat_if_active
+    // may reactivate or re-bind the archived root.
+    let second = handle
+        .submit_primary_router_chat_if_active(
+            42,
+            "fresh turn after archiving old primary router",
+            None,
+            handle.context_generation(),
+            None,
+        )
+        .expect("submit should create a fresh active primary router");
+    assert_ne!(
+        second, first,
+        "archived primary router must never be reactivated"
+    );
+    assert_eq!(handle.primary_router_id(), Some(second.clone()));
+    let sessions = handle.list_sessions();
+    assert!(
+        sessions.iter().any(|s| s.id == first && s.archived),
+        "original archived root must remain archived and untouched"
+    );
+    assert!(
+        sessions.iter().any(|s| s.id == second && !s.archived),
+        "new primary router must be active"
+    );
+
+    drop(handle);
+    let _ = flowy_core::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fix03_dual_window_concurrent_first_send_and_cold_start_drain_create_single_primary_router()
+ {
+    // 1. Two independent handles on the same store_root concurrently submitting
+    //    their first primary-Router turns converge on strictly one primary Router.
+    let dir = unique_temp_dir("fix03-dual-win-submit");
+    let proj_a = dir.join("proj-a");
+    let proj_b = dir.join("proj-b");
+    flowy_core::fs::create_dir_all(&proj_a).unwrap();
+    flowy_core::fs::create_dir_all(&proj_b).unwrap();
+
+    let h1 = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let h2 = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let barrier = Arc::new(Barrier::new(2));
+
+    let b1 = Arc::clone(&barrier);
+    let pa = proj_a;
+    let t1 = std::thread::spawn(move || {
+        let g = h1.context_generation();
+        b1.wait();
+        let res = h1.submit_primary_router_chat_if_active(
+            0x301,
+            "window 1 first message",
+            None,
+            g,
+            Some(AgentWorkspace::for_root(pa)),
+        );
+        (h1, res)
+    });
+    let b2 = Arc::clone(&barrier);
+    let pb = proj_b;
+    let t2 = std::thread::spawn(move || {
+        let g = h2.context_generation();
+        b2.wait();
+        let res = h2.submit_primary_router_chat_if_active(
+            0x302,
+            "window 2 first message",
+            None,
+            g,
+            Some(AgentWorkspace::for_root(pb)),
+        );
+        (h2, res)
+    });
+    let (h1, r1) = t1.join().unwrap();
+    let (h2, r2) = t2.join().unwrap();
+    let winning_id = match (&r1, &r2) {
+        (Ok(id), Err("notice.agent_busy"))
+        | (Err("notice.agent_busy"), Ok(id)) => id.clone(),
+        (Ok(a), Ok(b)) => {
+            assert_eq!(a, b, "concurrent windows must never bind two routers");
+            a.clone()
+        }
+        other => {
+            panic!("unexpected dual-window first submit result: {other:?}")
+        }
+    };
+    drop(h1);
+    drop(h2);
+
+    let reopened = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let sessions = reopened.list_sessions();
+    assert_eq!(
+        sessions.len(),
+        1,
+        "dual-window concurrent first send must leave strictly one Router on disk"
+    );
+    assert_eq!(sessions[0].id, winning_id);
+    assert_eq!(reopened.primary_router_id(), Some(winning_id));
+    assert_eq!(
+        sessions[0].workspace_root, None,
+        "primary Router created during dual-window send must stay Home-scoped"
+    );
+    drop(reopened);
+    let _ = flowy_core::fs::remove_dir_all(&dir);
+
+    // 2. Two independent handles concurrently draining cold-start Router drafts
+    //    must also converge on strictly one primary Router without spawning a 2nd.
+    let dir2 = unique_temp_dir("fix03-dual-win-drain");
+    let p_a = dir2.join("proj-a");
+    let p_b = dir2.join("proj-b");
+    flowy_core::fs::create_dir_all(&p_a).unwrap();
+    flowy_core::fs::create_dir_all(&p_b).unwrap();
+
+    let w1 = AgentHandle::with_config(dir2.clone(), LlmConfig::default());
+    let w2 = AgentHandle::with_config(dir2.clone(), LlmConfig::default());
+    let _rcpt1 = w1
+        .accept_cold_start_draft_submission(
+            flowy_agent_core::PromptSubmission {
+                text: "cold win 1".into(),
+                ..flowy_agent_core::PromptSubmission::default()
+            },
+            SessionOrigin::Project { project_id: None },
+            Some(AgentWorkspace::for_root(p_a)),
+            SessionRole::Router,
+        )
+        .expect("accept win 1 draft");
+    let _rcpt2 = w2
+        .accept_cold_start_draft_submission(
+            flowy_agent_core::PromptSubmission {
+                text: "cold win 2".into(),
+                ..flowy_agent_core::PromptSubmission::default()
+            },
+            SessionOrigin::Project { project_id: None },
+            Some(AgentWorkspace::for_root(p_b)),
+            SessionRole::Router,
+        )
+        .expect("accept win 2 draft");
+
+    let bar2 = Arc::new(Barrier::new(2));
+    let bar2_a = Arc::clone(&bar2);
+    let d1 = std::thread::spawn(move || {
+        bar2_a.wait();
+        let res = w1.run_accepted_once();
+        (w1, res)
+    });
+    let bar2_b = Arc::clone(&bar2);
+    let d2 = std::thread::spawn(move || {
+        bar2_b.wait();
+        let res = w2.run_accepted_once();
+        (w2, res)
+    });
+    let (w1, dr1) = d1.join().unwrap();
+    let (w2, dr2) = d2.join().unwrap();
+    assert!(
+        dr1.is_ok() && dr2.is_ok(),
+        "concurrent cold-start drain must either claim cleanly or release busy without burying: {dr1:?} / {dr2:?}"
+    );
+    drop(w1);
+    drop(w2);
+
+    let check = AgentHandle::with_config(dir2.clone(), LlmConfig::default());
+    assert_eq!(
+        check.list_sessions().len(),
+        1,
+        "concurrent dual-window cold-start drain must create strictly one primary Router"
+    );
+    assert_eq!(
+        check.primary_router_id(),
+        Some(check.list_sessions()[0].id.clone())
+    );
+    assert_eq!(check.list_sessions()[0].workspace_root, None);
+    drop(check);
+    let _ = flowy_core::fs::remove_dir_all(&dir2);
+}
+
+#[test]
+fn fix03_first_cold_start_precommit_failure_rolls_back_router_and_binding() {
+    let dir = unique_temp_dir("fix03-precommit-rollback");
+    let proj_a = dir.join("proj-a");
+    flowy_core::fs::create_dir_all(&proj_a).unwrap();
+
+    let handle = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let receipt = handle
+        .accept_cold_start_draft_submission(
+            flowy_agent_core::PromptSubmission {
+                text: "cancel before bind".into(),
+                ..flowy_agent_core::PromptSubmission::default()
+            },
+            SessionOrigin::Project { project_id: None },
+            Some(AgentWorkspace::for_root(proj_a)),
+            SessionRole::Router,
+        )
+        .expect("accept cold draft");
+
+    // Cancel receipt right between primary Router creation and `queue.bind`
+    // so `queue.bind` returns `Ok(false)` (pre-commit failure!).
+    let cancel_root = dir.clone();
+    *lock(&handle.inner.state.before_accepted_bind_hook) =
+        Some(Arc::new(move |rid: &str| {
+            let q = flowy_agent_core::AcceptanceQueue::new(cancel_root.clone());
+            let _ = q.cancel(rid, crate::handle::now_ms());
+        }));
+    let run = handle
+        .run_accepted_once()
+        .expect("superseded bind returns Ok(None)");
+    assert!(run.is_none());
+    assert!(
+        handle.list_sessions().is_empty(),
+        "pre-commit bind failure must roll back freshly created primary Router"
+    );
+    assert_eq!(
+        handle.primary_router_id(),
+        None,
+        "pre-commit bind failure must roll back router_space.json primary_router_id"
+    );
+    assert_eq!(
+        handle.receipt_state(&receipt.id),
+        Some(flowy_agent_core::ReceiptState::Cancelled)
+    );
+
+    // Also verify fresh handle reload observes zero ghost sessions and zero binding.
+    drop(handle);
+    let reloaded = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    assert!(reloaded.list_sessions().is_empty());
+    assert_eq!(reloaded.primary_router_id(), None);
+    drop(reloaded);
+    let _ = flowy_core::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fix03_cross_window_archived_root_project_switch_and_same_name_never_reactivate()
+ {
+    let dir = unique_temp_dir("fix03-cross-win-archived");
+    let proj_a = dir.join("same-name-a");
+    let proj_b = dir.join("same-name-b");
+    flowy_core::fs::create_dir_all(&proj_a).unwrap();
+    flowy_core::fs::create_dir_all(&proj_b).unwrap();
+
+    // Window A creates & binds primary Router r1, then Window B opens and sees r1.
+    let win_a = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let r1 = win_a
+        .ensure_primary_router_session()
+        .expect("bind primary router r1");
+    win_a.rename_session(&r1, "Shared Topic").expect("name r1");
+    let win_b = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    assert_eq!(win_b.primary_router_id(), Some(r1.clone()));
+
+    // Window A archives r1 on disk; Window B still holds stale live state.
+    win_a
+        .set_session_archived(&r1, true)
+        .expect("archive r1 in Window A");
+
+    // 1. Direct send targeting archived r1 from Window B MUST fail closed.
+    assert_eq!(
+        win_b.submit_primary_router_chat_if_active(
+            0x311,
+            "must not reactivate archived r1",
+            Some(&r1),
+            win_b.context_generation(),
+            Some(AgentWorkspace::for_root(proj_a)),
+        ),
+        Err("notice.target_archived")
+    );
+    assert_eq!(
+        win_b.accept_deferred_router(&r1, "must not defer onto archived r1"),
+        Err("notice.target_archived")
+    );
+
+    // 2. Switching project / sending unbound from Window B MUST NOT reactivate r1;
+    //    it creates a brand-new active primary Router r2 != r1.
+    let r2 = win_b
+        .submit_primary_router_chat_if_active(
+            0x312,
+            "project B after r1 archived",
+            None,
+            win_b.context_generation(),
+            Some(AgentWorkspace::for_root(proj_b)),
+        )
+        .expect("unbound send should bind fresh active router r2");
+    assert_ne!(
+        r2, r1,
+        "cross-window project switch must never reactivate archived root r1"
+    );
+    assert_eq!(win_b.primary_router_id(), Some(r2.clone()));
+
+    // 3. Even renaming r2 to the exact same title and restarting preserves r1 archived.
+    win_b
+        .rename_session(&r2, "Shared Topic")
+        .expect("same-name r2");
+    drop(win_a);
+    drop(win_b);
+
+    let restarted = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    assert_eq!(restarted.primary_router_id(), Some(r2.clone()));
+    let sessions = restarted.list_sessions();
+    assert!(sessions.iter().any(|s| s.id == r1 && s.archived));
+    assert!(sessions.iter().any(|s| s.id == r2 && !s.archived));
+    drop(restarted);
+    let _ = flowy_core::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fix03_deleted_strict_target_cancels_and_legacy_multi_root_fails_closed_untouched()
+ {
+    // 1. Deleted strict target Router cancels cleanly without spawning a Home fallback.
+    let dir_del = unique_temp_dir("fix03-deleted-strict");
+    let handle =
+        AgentHandle::with_config(dir_del.clone(), LlmConfig::default());
+    let doomed = handle
+        .create_router_session()
+        .expect("create target router");
+    let strict_rcpt = handle
+        .accept_deferred_router(&doomed, "strict prompt for deleted router")
+        .expect("accept strict router receipt");
+    handle
+        .delete_session(&doomed)
+        .expect("delete target router before drain");
+    assert!(handle.list_sessions().is_empty());
+
+    let run = handle
+        .run_accepted_once()
+        .expect("deleted strict target should cancel cleanly");
+    assert!(run.is_none());
+    assert_eq!(
+        handle.receipt_state(&strict_rcpt.id),
+        Some(flowy_agent_core::ReceiptState::Cancelled),
+        "deleted strict target receipt must cancel instead of falling back to Home"
+    );
+    assert!(
+        handle.list_sessions().is_empty(),
+        "cancelling deleted strict target must not spawn a fallback Home Router"
+    );
+    drop(handle);
+    let _ = flowy_core::fs::remove_dir_all(&dir_del);
+
+    // 2. Legacy multi-root (>=2 active roots, no primary binding) fails closed
+    //    on cold-start Router draft drain without claiming, splicing, or deleting roots.
+    let dir_multi = unique_temp_dir("fix03-legacy-multi-drain");
+    let multi =
+        AgentHandle::with_config(dir_multi.clone(), LlmConfig::default());
+    let r1 = multi.create_router_session().expect("legacy r1");
+    let r2 = multi.create_router_session().expect("legacy r2");
+    assert!(matches!(
+        multi.primary_router_status(),
+        PrimaryRouterStatus::LegacyMultiRoot { .. }
+    ));
+
+    let draft_rcpt = multi
+        .accept_cold_start_draft_submission(
+            flowy_agent_core::PromptSubmission {
+                text: "cold draft on multi-root".into(),
+                ..flowy_agent_core::PromptSubmission::default()
+            },
+            SessionOrigin::Home,
+            None,
+            SessionRole::Router,
+        )
+        .expect("accept cold draft");
+    let err = multi.run_accepted_once().expect_err(
+        "legacy multi-root must fail closed on unbound Router drain",
+    );
+    assert_eq!(err, "notice.agent_failed");
+    assert_eq!(
+        multi.list_sessions().len(),
+        2,
+        "legacy multi-root drain must not spawn a 3rd Router or delete existing roots"
+    );
+    let ids: Vec<String> =
+        multi.list_sessions().into_iter().map(|s| s.id).collect();
+    assert!(ids.contains(&r1) && ids.contains(&r2));
+    assert_eq!(
+        multi.primary_router_id(),
+        None,
+        "legacy multi-root must not be silently claimed"
+    );
+    assert_eq!(
+        multi.receipt_state(&draft_rcpt.id),
+        Some(flowy_agent_core::ReceiptState::Dead)
+    );
+    drop(multi);
+    let _ = flowy_core::fs::remove_dir_all(&dir_multi);
+}
+
+#[test]
+fn fix03_restart_replay_and_duplicate_submission_preserve_single_home_root_and_scope()
+ {
+    let dir = unique_temp_dir("fix03-restart-dedup");
+    let proj_a = dir.join("proj-a");
+    let proj_b = dir.join("proj-b");
+    flowy_core::fs::create_dir_all(&proj_a).unwrap();
+    flowy_core::fs::create_dir_all(&proj_b).unwrap();
+    let canon_a = crate::resolve_safe_local_dir(&proj_a).unwrap();
+
+    // Accept cold-start Project A draft, then restart before drain.
+    let rcpt_id = {
+        let first = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+        let rcpt = first
+            .accept_cold_start_draft_submission(
+                flowy_agent_core::PromptSubmission {
+                    text: "restart replay A".into(),
+                    ..flowy_agent_core::PromptSubmission::default()
+                },
+                SessionOrigin::Project {
+                    project_id: Some("pa".into()),
+                },
+                Some(AgentWorkspace {
+                    project_id: "pa".into(),
+                    root: proj_a,
+                }),
+                SessionRole::Router,
+            )
+            .expect("accept before restart");
+        assert!(first.list_sessions().is_empty());
+        rcpt.id
+    };
+
+    // Reopen fresh handle, drain receipt, verify single Home primary Router +
+    // persisted Project A turn scope, then submit duplicate submission_id twice.
+    let reopened = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let run = reopened
+        .run_accepted_once()
+        .expect("drain after restart")
+        .expect("claimed");
+    assert_eq!(run.receipt_id, rcpt_id);
+    crate::handle::router_tests::common::wait_until(
+        std::time::Duration::from_secs(5),
+        || !reopened.session_status(&run.session_id).is_busy(),
+        "replayed turn settles",
+    );
+    let _ = reopened.finish_accepted(true).expect("finish");
+
+    assert_eq!(reopened.list_sessions().len(), 1);
+    assert_eq!(
+        reopened.primary_router_id().as_deref(),
+        Some(run.session_id.as_str())
+    );
+    assert_eq!(reopened.session_bound_workspace(&run.session_id), None);
+
+    let replay_sub_key = format!("submission-{:032x}", run.submission);
+    let engine = lock(&reopened.inner.engine).clone().unwrap();
+    let scope_a = engine
+        .with_session(&run.session_id, |rec| {
+            rec.submission_scopes.get(&replay_sub_key).cloned()
+        })
+        .flatten()
+        .expect("replayed Project A turn scope persisted");
+    assert_eq!(
+        scope_a.workspace.as_ref().map(|w| w.root.as_path()),
+        Some(canon_a.as_path())
+    );
+
+    // Duplicate submission ID on primary Router is idempotent (single user msg, single root).
+    let g = reopened.context_generation();
+    let s1 = reopened
+        .submit_primary_router_chat_if_active(
+            0x399,
+            "dedup prompt B",
+            None,
+            g,
+            Some(AgentWorkspace::for_root(proj_b.clone())),
+        )
+        .expect("first submit");
+    let s2 = reopened
+        .submit_primary_router_chat_if_active(
+            0x399,
+            "dedup prompt B",
+            None,
+            g,
+            Some(AgentWorkspace::for_root(proj_b)),
+        )
+        .expect("duplicate submit returns same session");
+    assert_eq!(s1, run.session_id);
+    assert_eq!(s2, run.session_id);
+    crate::handle::router_tests::common::wait_until(
+        std::time::Duration::from_secs(5),
+        || !reopened.session_status(&run.session_id).is_busy(),
+        "dedup turn settles",
+    );
+    let dedup_count = reopened
+        .session_lines(&run.session_id)
+        .iter()
+        .filter(|l| matches!(l, ChatLine::User { text, .. } if text == "dedup prompt B"))
+        .count();
+    assert_eq!(
+        dedup_count, 1,
+        "duplicate submission must execute strictly once"
+    );
+    assert_eq!(reopened.list_sessions().len(), 1);
+
+    drop(reopened);
+    let _ = flowy_core::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fix03_rollback_refuses_to_wipe_live_committed_primary_router_and_archive_rename_fails_closed()
+ {
+    let dir = unique_temp_dir("fix03-rollback-and-archive-guard");
+    let handle = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+
+    // 1. Prepare a fresh primary Router, commit a real user turn onto it (simulating
+    //    a concurrent UI send arriving between prepare and rollback), then invoke
+    //    `rollback_primary_router_locked`: MUST refuse to delete the live Router
+    //    or clear `router_space.json` binding!
+    let eng = lock(&handle.inner.engine).clone().expect("engine ready");
+    let mut prepared = {
+        let dispatch = lock(&handle.inner.state.dispatch);
+        let prep = handle
+            .inner
+            .prepare_primary_router_locked(&eng, false, true, true)
+            .expect("prepare fresh primary router");
+        drop(dispatch);
+        prep
+    };
+    assert!(prepared.created_fresh);
+    let rid = prepared.router_id.clone();
+
+    // Simulate a non-cooperating writer (bypassing the primary transaction
+    // lease) to isolate the live/in-memory rollback refusal below. The
+    // cooperating cross-window path is covered by
+    // `fix03_primary_transaction_lease_serializes_cross_handle_commit_and_rollback`.
+    drop(prepared.space_lease.take());
+    let ctx_gen = handle.context_generation();
+    handle
+        .submit_primary_router_chat_if_active(
+            0x3a01,
+            "concurrent committed prompt",
+            Some(&rid),
+            ctx_gen,
+            None,
+        )
+        .expect("concurrent send commits onto prepared primary router");
+    crate::handle::router_tests::common::wait_until(
+        std::time::Duration::from_secs(5),
+        || {
+            !handle.session_status(&rid).is_busy()
+                && eng
+                    .session(&rid)
+                    .is_some_and(|rec| !rec.messages.is_empty())
+        },
+        "concurrent turn commits onto prepared primary router",
+    );
+
+    {
+        let dispatch = lock(&handle.inner.state.dispatch);
+        handle.inner.rollback_primary_router_locked(&eng, &prepared);
+        drop(dispatch);
+    }
+    drop(prepared);
+
+    assert_eq!(
+        handle.primary_router_id().as_deref(),
+        Some(rid.as_str()),
+        "rollback MUST NOT unbind a primary router that already has committed turns"
+    );
+    let surviving = eng.session(&rid).expect(
+        "rollback MUST NOT delete a primary router with committed turns",
+    );
+    assert!(
+        !surviving.messages.is_empty(),
+        "committed messages must survive aborted concurrent rollback"
+    );
+
+    // 2. Simulate the cross-window archive rename-before-metadata-patch window:
+    //    move `sessions/<rid>.jsonl` to `sessions/archive/<rid>.jsonl` WITHOUT
+    //    appending `MetadataPatch { archived: true }` yet -> `router_archived_on_disk`
+    //    MUST still return `true` immediately in O(1), preventing reactivation!
+    let active_log =
+        flowy_agent_core::SessionIndex::session_log_path(&dir, &rid);
+    let archived_log =
+        flowy_agent_core::SessionIndex::archived_session_log_path(&dir, &rid);
+    flowy_core::fs::create_dir_all(archived_log.parent().unwrap()).unwrap();
+    flowy_core::fs::rename(&active_log, &archived_log).unwrap();
+    assert!(
+        super::space_state::router_archived_on_disk(&dir, &rid),
+        "archive rename-before-patch window MUST fail closed (`true`) without reading JSONL"
+    );
+    assert_eq!(
+        handle.primary_router_id(),
+        None,
+        "stale window must never reactivate a primary router moved into sessions/archive"
+    );
+
+    drop(handle);
+    let _ = flowy_core::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fix03_rollback_disk_probe_detects_append_message_from_other_handle() {
+    let dir = unique_temp_dir("fix03-cross-handle-rollback");
+    let h1 = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let eng = lock(&h1.inner.engine).clone().expect("engine ready");
+    let mut prepared = {
+        let dispatch = lock(&h1.inner.state.dispatch);
+        let prep = h1
+            .inner
+            .prepare_primary_router_locked(&eng, false, true, true)
+            .expect("prepare fresh primary router");
+        drop(dispatch);
+        prep
+    };
+    assert!(prepared.created_fresh);
+    let rid = prepared.router_id.clone();
+
+    // A second independent handle sharing the same store commits the first
+    // user turn. Only its JSONL log (`append_message` + metadata patch) is
+    // visible to the first handle, whose in-memory engine/live state is empty.
+    // Release the transaction lease here to simulate a writer that entered
+    // the store outside the lease (the production path is serialized by the
+    // separate concurrency regression below); this test isolates the disk
+    // activity probe and rollback refusal.
+    drop(prepared.space_lease.take());
+    let h2 = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let ctx_gen = h2.context_generation();
+    h2.submit_primary_router_chat_if_active(
+        0x3a02,
+        "cross-handle committed prompt",
+        Some(&rid),
+        ctx_gen,
+        None,
+    )
+    .expect("other handle commits onto prepared primary router");
+    crate::handle::router_tests::common::wait_until(
+        std::time::Duration::from_secs(5),
+        || {
+            !h2.session_status(&rid).is_busy()
+                && h2.session_lines(&rid).iter().any(|line| {
+                    matches!(
+                        line,
+                        ChatLine::User { text, .. }
+                            if text == "cross-handle committed prompt"
+                    )
+                })
+        },
+        "other handle turn settles and is readable",
+    );
+    let log_path = flowy_agent_core::SessionIndex::session_log_path(&dir, &rid);
+    let log_text = std::fs::read_to_string(&log_path).unwrap();
+    assert!(
+        log_text.contains("\"op\":\"append_message\""),
+        "sanity: real persisted message uses append_message op"
+    );
+
+    {
+        let dispatch = lock(&h1.inner.state.dispatch);
+        h1.inner.rollback_primary_router_locked(&eng, &prepared);
+        drop(dispatch);
+    }
+    drop(prepared);
+
+    assert_eq!(
+        h1.primary_router_id().as_deref(),
+        Some(rid.as_str()),
+        "rollback must keep binding when another handle committed a message to disk"
+    );
+    let surviving = eng
+        .session(&rid)
+        .expect("prepared router must not be removed from h1 engine");
+    assert!(
+        !surviving.messages.is_empty()
+            || h2
+                .session_lines(&rid)
+                .iter()
+                .any(|line| { matches!(line, ChatLine::User { .. }) }),
+        "committed cross-handle history must remain readable"
+    );
+    let reloaded = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    assert!(
+        reloaded.session_lines(&rid).iter().any(|line| {
+            matches!(
+                line,
+                ChatLine::User { text, .. }
+                    if text == "cross-handle committed prompt"
+            )
+        }),
+        "reopened store must still contain the other handle's committed turn"
+    );
+    drop(reloaded);
+    drop(h2);
+    drop(h1);
+    let _ = flowy_core::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fix03_primary_transaction_lease_serializes_cross_handle_commit_and_rollback()
+{
+    let dir = unique_temp_dir("fix03-primary-tx-lease");
+    let h1 = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    // The second window already exists before h1 starts creating/binding R.
+    let h2 = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let eng = lock(&h1.inner.engine).clone().expect("engine ready");
+    let prepared = {
+        let dispatch = lock(&h1.inner.state.dispatch);
+        let prep = h1
+            .inner
+            .prepare_primary_router_locked(&eng, false, true, true)
+            .expect("prepare fresh primary router");
+        drop(dispatch);
+        prep
+    };
+    assert!(prepared.created_fresh);
+    let rid = prepared.router_id.clone();
+    assert!(
+        prepared.space_lease.is_some(),
+        "prepared fresh Router must carry the cross-process transaction lease"
+    );
+
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let generation = h2.context_generation();
+        started_tx.send(()).unwrap();
+        let result = h2.submit_primary_router_chat_if_active(
+            0x3a03,
+            "lease-serialized committed prompt",
+            None,
+            generation,
+            None,
+        );
+        done_tx.send((h2, result)).unwrap();
+    });
+    started_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("writer thread started");
+    if let Ok((_early_h2, early_result)) =
+        done_rx.recv_timeout(std::time::Duration::from_millis(200))
+    {
+        panic!(
+            "second handle must wait while h1 holds the primary transaction lease; returned early: {early_result:?}"
+        );
+    }
+
+    // Roll back and physically remove the fresh Router while h2 is blocked on
+    // the lease, then release the lease by dropping prepared.
+    {
+        let dispatch = lock(&h1.inner.state.dispatch);
+        h1.inner.rollback_primary_router_locked(&eng, &prepared);
+        drop(dispatch);
+    }
+    assert_eq!(h1.primary_router_id(), None);
+    drop(prepared);
+    assert_eq!(h1.primary_router_id(), None);
+
+    let (h2, result) = done_rx
+        .recv_timeout(std::time::Duration::from_secs(8))
+        .expect("writer resumes after lease release");
+    let committed_id =
+        result.expect("writer commits after h1 rollback completes");
+    writer.join().expect("writer thread joins");
+    crate::handle::router_tests::common::wait_until(
+        std::time::Duration::from_secs(5),
+        || {
+            !h2.session_status(&committed_id).is_busy()
+                && h2.session_lines(&committed_id).iter().any(|line| {
+                    matches!(
+                        line,
+                        ChatLine::User { text, .. }
+                            if text == "lease-serialized committed prompt"
+                    )
+                })
+        },
+        "lease-serialized message persisted",
+    );
+    drop(h2);
+    let reloaded = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let sessions = reloaded.list_sessions();
+    assert_eq!(sessions.len(), 1, "exactly one primary Router remains");
+    let persisted = reloaded.session_lines(&committed_id);
+    assert!(
+        persisted.iter().any(|line| matches!(
+            line,
+            ChatLine::User { text, .. }
+                if text == "lease-serialized committed prompt"
+        )),
+        "message committed after rollback must survive reload; rid={rid}, committed_id={committed_id}"
+    );
+    drop(reloaded);
+    drop(h1);
+    let _ = flowy_core::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fix03_bound_primary_submit_reconciles_pending_fold_under_held_lease() {
+    let dir = unique_temp_dir("fix03-bound-pending-fold");
+    let handle = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let rid = handle
+        .ensure_primary_router_session()
+        .expect("bind primary router");
+    push_user_line(&handle, &rid, Some("m-pending"), "streaming pending fold");
+    lock(&handle.inner.state.live)
+        .get_mut(&rid)
+        .expect("primary live")
+        .status = TurnStatus::Running;
+    let scheduled = handle.request_fold_section(&rid).unwrap();
+    assert!(
+        matches!(
+            scheduled,
+            FoldSectionOutcome::ScheduledForActiveTurn { ref intent }
+                if intent.target_turn_id == "m-pending"
+        ),
+        "expected pending fold while primary is running, got {scheduled:?}"
+    );
+    {
+        let engine = lock(&handle.inner.engine).clone().unwrap();
+        let mut record = engine.session(&rid).unwrap();
+        record
+            .submission_outcomes
+            .insert("m-pending".to_owned(), SubmissionOutcome::Completed);
+        engine.insert_session(record).unwrap();
+    }
+    lock(&handle.inner.state.live)
+        .get_mut(&rid)
+        .expect("primary live")
+        .status = TurnStatus::Completed;
+    let generation = handle.context_generation();
+    let submitted = handle
+        .submit_primary_router_chat_if_active(
+            0x3a05,
+            "submitted while pending fold is reconcilable",
+            Some(&rid),
+            generation,
+            None,
+        )
+        .expect("bound primary submission must not self-deadlock on pending fold reconcile");
+    assert_eq!(submitted, rid);
+    let doc = space_state::load_space_doc(&dir).unwrap();
+    let fold = doc.folds.get(&rid).expect("fold entry remains");
+    assert!(
+        fold.pending.is_none(),
+        "bound fast path must promote the settled pending fold under its held lease: {fold:?}"
+    );
+    assert!(matches!(
+        fold.last_resolution,
+        Some(crate::handle::router::space_state::PendingFoldResolutionDoc::Folded {
+            ..
+        })
+    ));
+    drop(handle);
+    let _ = flowy_core::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fix03_ui_submit_waits_for_primary_lease_before_taking_dispatch() {
+    let dir = unique_temp_dir("fix03-ui-lease-order");
+    let handle = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let held = space_state::acquire_primary_transaction_lease(&dir)
+        .expect("hold primary transaction lease");
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let worker_handle = handle.clone();
+    let worker = std::thread::spawn(move || {
+        let generation = worker_handle.context_generation();
+        started_tx.send(()).unwrap();
+        let result = worker_handle.submit_primary_router_chat_if_active(
+            0x3a06,
+            "ui waiting behind autonomous lease",
+            None,
+            generation,
+            None,
+        );
+        done_tx.send((worker_handle, result)).unwrap();
+    });
+    started_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("UI worker started");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(
+        done_rx
+            .recv_timeout(std::time::Duration::from_millis(50))
+            .is_err(),
+        "UI submit should still be waiting for the held lease"
+    );
+    {
+        let dispatch = handle
+            .inner
+            .state
+            .dispatch
+            .try_lock()
+            .unwrap_or_else(|_| {
+                panic!(
+                    "lease waiter must not hold dispatch while an autonomous drain holding the lease needs it"
+                )
+            });
+        drop(dispatch);
+    }
+    drop(held);
+    let (worker_handle, result) = done_rx
+        .recv_timeout(std::time::Duration::from_secs(8))
+        .expect("UI submit resumes after lease release");
+    let sid = result.expect("UI submit succeeds once lease is released");
+    worker.join().expect("UI worker joins");
+    crate::handle::router_tests::common::wait_until(
+        std::time::Duration::from_secs(5),
+        || {
+            !worker_handle.session_status(&sid).is_busy()
+                && worker_handle.session_lines(&sid).iter().any(|line| {
+                    matches!(
+                        line,
+                        ChatLine::User { text, .. }
+                            if text == "ui waiting behind autonomous lease"
+                    )
+                })
+        },
+        "UI submission persisted after lease wait without dispatch inversion",
+    );
+    drop(worker_handle);
+    drop(handle);
+    let _ = flowy_core::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fix03_non_primary_project_router_deferred_receipt_drains_beside_home_primary()
+ {
+    let dir = unique_temp_dir("fix03-project-router-receipt");
+    let project_dir = dir.join("project-workspace");
+    flowy_core::fs::create_dir_all(&project_dir).unwrap();
+    let handle = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let home = handle.ensure_primary_router_session().unwrap();
+    let project_router = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "proj-nonprimary".into(),
+            root: project_dir,
+        })
+        .expect("create valid non-primary project Router");
+    assert_ne!(home, project_router);
+    let receipt = handle
+        .accept_deferred_router_submission(
+            &project_router,
+            flowy_agent_core::PromptSubmission {
+                text: "project router deferred receipt".into(),
+                ..Default::default()
+            },
+        )
+        .expect("accept deferred project Router receipt");
+    drop(handle);
+
+    let reopened = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let run = reopened
+        .run_accepted_once()
+        .expect("pump deferred project Router receipt")
+        .expect("valid non-primary project Router receipt must be claimed");
+    assert_eq!(run.receipt_id, receipt.id);
+    assert_eq!(run.session_id, project_router);
+    let queue = flowy_agent_core::AcceptanceQueue::new(dir.clone());
+    let stored = queue.get(&receipt.id).unwrap().unwrap();
+    assert!(
+        !stored.cancelled,
+        "existing Home primary must not cause a valid Project Router receipt to be cancelled"
+    );
+    crate::handle::router_tests::common::wait_until(
+        std::time::Duration::from_secs(5),
+        || {
+            !reopened.session_status(&project_router).is_busy()
+                && reopened.session_lines(&project_router).iter().any(|line| {
+                    matches!(
+                        line,
+                        ChatLine::User { text, .. }
+                            if text == "project router deferred receipt"
+                    )
+                })
+        },
+        "non-primary Project Router receipt persisted onto its own Router",
+    );
+    assert_eq!(reopened.primary_router_id().as_deref(), Some(home.as_str()));
+    drop(reopened);
+    let _ = flowy_core::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fix03_sole_unbound_router_deferred_receipt_drains_without_cancellation() {
+    let dir = unique_temp_dir("fix03-sole-unbound-router-receipt");
+    let handle = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let router = handle
+        .create_router_session()
+        .expect("create valid unbound Router");
+    let receipt = handle
+        .accept_deferred_router_submission(
+            &router,
+            flowy_agent_core::PromptSubmission {
+                text: "sole unbound router deferred receipt".into(),
+                ..Default::default()
+            },
+        )
+        .expect("accept deferred unbound Router receipt");
+    drop(handle);
+
+    let reopened = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let run = reopened
+        .run_accepted_once()
+        .expect("pump sole unbound Router receipt")
+        .expect("sole unbound Router receipt must be claimed");
+    assert_eq!(run.receipt_id, receipt.id);
+    assert_eq!(run.session_id, router);
+    let queue = flowy_agent_core::AcceptanceQueue::new(dir.clone());
+    let stored = queue.get(&receipt.id).unwrap().unwrap();
+    assert!(
+        !stored.cancelled,
+        "unbound but durable valid Router receipt must not be cancelled"
+    );
+    crate::handle::router_tests::common::wait_until(
+        std::time::Duration::from_secs(5),
+        || {
+            !reopened.session_status(&router).is_busy()
+                && reopened.session_lines(&router).iter().any(|line| {
+                    matches!(
+                        line,
+                        ChatLine::User { text, .. }
+                            if text == "sole unbound router deferred receipt"
+                    )
+                })
+        },
+        "sole unbound Router receipt persisted and executed",
+    );
+    drop(reopened);
+    let _ = flowy_core::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fix03_archive_probe_cache_and_corrupt_or_unsafe_fail_closed() {
+    let root = unique_temp_dir("fix03-archive-probe");
+    let rid = "fix03-archive-probe-router";
+    let sessions = flowy_agent_core::SessionIndex::sessions_dir(&root);
+    flowy_core::fs::create_dir_all(&sessions).unwrap();
+    assert!(
+        !super::space_state::router_archived_on_disk(&root, rid),
+        "missing active and archive logs mean not archived"
+    );
+    let active = flowy_agent_core::SessionIndex::session_log_path(&root, rid);
+    std::fs::write(
+        &active,
+        "{\"op\":\"snapshot\",\"record\":{\"archived\":false}}\n",
+    )
+    .unwrap();
+    assert!(!super::space_state::router_archived_on_disk(&root, rid));
+    std::fs::write(
+        &active,
+        concat!(
+            "{\"op\":\"snapshot\",\"record\":{\"archived\":false}}\n",
+            "{\"op\":\"append_message\",\"message\":{\"content\":[{\"text\":\"discuss snapshot and metadata_patch wording\"}]}}\n"
+        ),
+    )
+    .unwrap();
+    assert!(
+        !super::space_state::router_archived_on_disk(&root, rid),
+        "message/telemetry text containing snapshot or metadata_patch words is not an archive header"
+    );
+    std::fs::write(
+        &active,
+        concat!(
+            "{\"op\":\"snapshot\",\"record\":{\"archived\":false}}\n",
+            "{\"op\":\"metadata_patch\",\"record\":{\"archived\":true}}\n"
+        ),
+    )
+    .unwrap();
+    assert!(
+        super::space_state::router_archived_on_disk(&root, rid),
+        "archived metadata patch must return true"
+    );
+    std::fs::write(
+        &active,
+        concat!(
+            "{\"op\":\"snapshot\",\"record\":{\"archived\":false}}\n",
+            "{\"op\":\"metadata_patch\",\"record\":{\"archived\":true}}\n",
+            "{\"op\":\"metadata_patch\",\"record\":{\"archived\":false}}\n"
+        ),
+    )
+    .unwrap();
+    assert!(
+        !super::space_state::router_archived_on_disk(&root, rid),
+        "unarchive metadata patch must invalidate the cache"
+    );
+    std::fs::write(
+        &active,
+        concat!(
+            "{\"op\":\"snapshot\",\"record\":{\"archived\":false}}\n",
+            "{\"op\":\"metadata_patch\",\"record\":{\"archived\":tru\n"
+        ),
+    )
+    .unwrap();
+    assert!(
+        super::space_state::router_archived_on_disk(&root, rid),
+        "corrupted/truncated header record must fail closed"
+    );
+    std::fs::write(
+        &active,
+        "{\"op\":\"snapshot\",\"record\":{\"archived\":false}}\n",
+    )
+    .unwrap();
+    assert!(
+        !super::space_state::router_archived_on_disk(&root, rid),
+        "valid unarchived log must recover from the cached corrupt snapshot"
+    );
+    flowy_core::fs::remove_file(&active).unwrap();
+    let archived =
+        flowy_agent_core::SessionIndex::archived_session_log_path(&root, rid);
+    flowy_core::fs::create_dir_all(&archived).unwrap();
+    assert!(
+        super::space_state::router_archived_on_disk(&root, rid),
+        "unsafe archived path (directory at log path) must fail closed as archived"
+    );
+    drop(sessions);
+    let _ = flowy_core::fs::remove_dir_all(&root);
+}

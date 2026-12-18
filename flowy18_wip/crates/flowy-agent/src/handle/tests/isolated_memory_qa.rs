@@ -530,6 +530,7 @@ fn dm18_and_dm22f_positive_one_and_five_order_prefix_double_click_and_rejects()
                 reply_to_object_id: None,
                 created_at_ms: 1,
                 submission: None,
+                turn_scope: Some(flowy_agent_core::TurnScope::home()),
             },
             4,
         )

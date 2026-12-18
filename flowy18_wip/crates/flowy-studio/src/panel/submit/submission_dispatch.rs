@@ -385,31 +385,34 @@ pub(super) fn commit_deferred_prompt(
     }) {
         return Err("project.folder_unavailable");
     }
+    let draft_origin = match &draft_workspace {
+        Some(ws) => SessionOrigin::Project {
+            project_id: (!ws.project_id.trim().is_empty())
+                .then(|| ws.project_id.clone()),
+        },
+        None => SessionOrigin::Home,
+    };
     let receipt = if let Some(router_id) = active_session {
-        agent.accept_deferred_router_submission(router_id, submission)?
+        agent.accept_deferred_router_submission_with_scope(
+            router_id,
+            submission,
+            draft_origin,
+            draft_workspace,
+        )?
+    } else if allow_cold_start_draft {
+        agent.accept_cold_start_draft_submission(
+            submission,
+            draft_origin,
+            draft_workspace,
+            SessionRole::Router,
+        )?
     } else {
-        let draft_origin = match &draft_workspace {
-            Some(ws) => SessionOrigin::Project {
-                project_id: (!ws.project_id.trim().is_empty())
-                    .then(|| ws.project_id.clone()),
-            },
-            None => SessionOrigin::Home,
-        };
-        if allow_cold_start_draft {
-            agent.accept_cold_start_draft_submission(
-                submission,
-                draft_origin,
-                draft_workspace,
-                SessionRole::Router,
-            )?
-        } else {
-            agent.accept_deferred_draft_submission(
-                submission,
-                draft_origin,
-                draft_workspace,
-                SessionRole::Router,
-            )?
-        }
+        agent.accept_deferred_draft_submission(
+            submission,
+            draft_origin,
+            draft_workspace,
+            SessionRole::Router,
+        )?
     };
     tracing::debug!(
         target: "flowy.prompt",

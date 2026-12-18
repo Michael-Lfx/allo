@@ -2714,10 +2714,12 @@ fn queued_followups_banner_gates_pullback_on_empty_editor_and_emits_events(
             QueuedFollowupBannerItem {
                 submission_id: "sub-1".into(),
                 preview: "follow up one".into(),
+                scope_notice_key: Some("project.folder_unavailable"),
             },
             QueuedFollowupBannerItem {
                 submission_id: "sub-2".into(),
                 preview: "follow up two".into(),
+                scope_notice_key: None,
             },
         ]);
 
@@ -2793,6 +2795,22 @@ fn queued_followups_banner_gates_pullback_on_empty_editor_and_emits_events(
             .iter()
             .any(|ev| matches!(ev, ComposerEvent::PullBackQueuedFollowup(_))),
         "non-empty composer must disable pull-back click"
+    );
+
+    // Even with a non-empty draft (pull-back disabled), clicking the scope
+    // reconfirmation button MUST emit `ReconfirmQueuedFollowup("sub-1")`.
+    let reconfirm_bounds = vcx
+        .debug_bounds("composer-queued-reconfirm-0")
+        .expect("clickable reconfirm button");
+    vcx.simulate_click(reconfirm_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(
+        events
+            .borrow()
+            .contains(&ComposerEvent::ReconfirmQueuedFollowup(
+                "sub-1".to_owned()
+            )),
+        "clicking reconfirm button must emit ReconfirmQueuedFollowup even when draft is non-empty"
     );
 
     let cancel_bounds = vcx

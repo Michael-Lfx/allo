@@ -2,7 +2,7 @@
 
 use super::message::{ContentBlock, MessageSource};
 use super::prompt::PromptSubmission;
-use crate::session::SubmissionAttribution;
+use crate::session::{SubmissionAttribution, TurnScope};
 
 /// A host-validated shell call parked by the pre-tool gate. Never built from
 /// a command preview. The original staging directory is independent of the
@@ -28,6 +28,9 @@ pub struct PromptTurn {
     /// Authorized raster image metadata blocks (`ContentBlock::Image`) to
     /// persist on the durable user message and lazily prepare for vision turns.
     pub images: Vec<ContentBlock>,
+    /// Durable per-turn workspace/origin scope bound at submission acceptance
+    /// and persisted into `SessionRecord::submission_scopes` in `Engine::prepare`.
+    pub turn_scope: Option<TurnScope>,
 }
 
 impl PromptTurn {
@@ -43,6 +46,7 @@ impl PromptTurn {
             submission: None,
             approved_shell: None,
             images: Vec::new(),
+            turn_scope: None,
         }
     }
 
@@ -61,6 +65,7 @@ impl PromptTurn {
             submission: None,
             approved_shell: None,
             images: Vec::new(),
+            turn_scope: None,
         }
     }
 
@@ -79,6 +84,7 @@ impl PromptTurn {
             submission: None,
             approved_shell: None,
             images: Vec::new(),
+            turn_scope: None,
         }
     }
 
@@ -99,6 +105,7 @@ impl PromptTurn {
             submission: None,
             approved_shell: None,
             images: Vec::new(),
+            turn_scope: None,
         }
     }
 
@@ -136,6 +143,12 @@ impl PromptTurn {
             .into_iter()
             .filter(|block| matches!(block, ContentBlock::Image { .. }))
             .collect();
+        self
+    }
+
+    #[must_use]
+    pub fn with_turn_scope(mut self, turn_scope: TurnScope) -> Self {
+        self.turn_scope = Some(turn_scope);
         self
     }
 }

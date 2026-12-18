@@ -483,6 +483,7 @@ impl ComposerView {
                         && !has_ime;
                     let view = cx.entity().downgrade();
                     let view_cancel = view.clone();
+                    let view_reconfirm = view.clone();
                     card.child(queued_followups_banner(
                         &self.state.queued_followups,
                         can_pull_back,
@@ -502,6 +503,14 @@ impl ComposerView {
                                 cx.emit(ComposerEvent::CancelQueuedFollowup(
                                     id,
                                 ));
+                            });
+                        },
+                        move |sub_id, _, cx| {
+                            let id = sub_id.to_owned();
+                            let _ = view_reconfirm.update(cx, |_, cx| {
+                                cx.emit(
+                                    ComposerEvent::ReconfirmQueuedFollowup(id),
+                                );
                             });
                         },
                     ))

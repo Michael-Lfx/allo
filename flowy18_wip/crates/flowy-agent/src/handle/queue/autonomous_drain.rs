@@ -159,10 +159,15 @@ impl AgentRuntime {
                 {
                     return false;
                 }
-                let target = r
+                let explicit_target = r
                     .target_session_id
                     .as_deref()
                     .or(r.session_hint.as_deref());
+                let resolved_primary = explicit_target
+                    .is_none()
+                    .then(|| self.resolve_unbound_router_readiness_target(r))
+                    .flatten();
+                let target = explicit_target.or(resolved_primary.as_deref());
                 if target.is_none() && !self.can_send_new_session_route() {
                     return false;
                 }

@@ -435,6 +435,10 @@ impl StudioPanel {
                     ComposerEvent::PullBackQueuedFollowup(submission_id) => {
                         panel.pull_back_queued_followup(submission_id, cx);
                     }
+                    ComposerEvent::ReconfirmQueuedFollowup(submission_id) => {
+                        let _ = panel
+                            .reconfirm_queued_followup_scope(submission_id, cx);
+                    }
                     ComposerEvent::MemoryPicker => {
                         panel.sync_dialogue_memory_context(false, cx);
                         panel.toggle_popover(ActivePopover::MemoryPicker);

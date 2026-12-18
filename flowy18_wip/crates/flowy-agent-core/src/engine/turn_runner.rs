@@ -422,6 +422,7 @@ impl Engine {
                 .flatten();
             let previous_resolutions = record.pending_card_resolutions.clone();
             let previous_active_task_version = record.active_task_version;
+            let previous_submission_scopes = record.submission_scopes.clone();
             let previous = (
                 record.status.clone(),
                 record.updated_at,
@@ -476,9 +477,18 @@ impl Engine {
                 record.work_contract = Some(contract.clone());
             }
             if let Some(sub_id) = submission_id.as_deref() {
+                let queued_scope = record
+                    .pending_router_followups
+                    .iter()
+                    .find(|item| item.submission_id == sub_id)
+                    .and_then(|item| item.turn_scope.clone());
                 record
                     .pending_router_followups
                     .retain(|item| item.submission_id != sub_id);
+                if let Some(scope) = prompt.turn_scope.clone().or(queued_scope)
+                {
+                    record.submission_scopes.insert(sub_id.to_owned(), scope);
+                }
                 let mut attr = prompt.attribution.clone().unwrap_or_default();
                 if attr.router_session_id.is_none()
                     && (record.role == SessionRole::Router
@@ -567,6 +577,7 @@ impl Engine {
                     ) = previous;
                     record.pending_card_resolutions = previous_resolutions;
                     record.active_task_version = previous_active_task_version;
+                    record.submission_scopes = previous_submission_scopes;
                 }
                 ticket.finish();
                 drop(inner);

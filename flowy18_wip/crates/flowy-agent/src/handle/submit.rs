@@ -20,7 +20,7 @@ use std::sync::atomic::Ordering;
 
 use flowy_agent_core::{
     AcceptanceQueue, BranchHeartbeat, PromptSubmission, ReceiptState, RunError,
-    SessionRole, TurnState, echo_stream_fn,
+    SessionOrigin, SessionRole, TurnScope, TurnState, echo_stream_fn,
     types::{CancelToken, MessageSource, Role},
 };
 
@@ -81,6 +81,7 @@ pub(super) struct TargetedSubmitRequest<'a> {
     pub(super) reply_to_object_id: Option<&'a str>,
     pub(super) resumed: Option<ResumedSubmission>,
     pub(super) pre_staged: Option<PreStagedWorkerProviders>,
+    pub(super) turn_scope: Option<TurnScope>,
 }
 
 impl AgentRuntime {
@@ -102,6 +103,16 @@ impl AgentRuntime {
         })
     }
 
+    pub(super) fn submit_targeted_request(
+        self: &Arc<Self>,
+        mut req: TargetedSubmitRequest<'_>,
+    ) -> Result<String, &'static str> {
+        req.pre_staged =
+            self.pre_stage_worker_providers(req.explicit_session_id);
+        let _dispatch = lock(&self.state.dispatch);
+        self.submit_message_targeted_with_staged(req)
+    }
+
     pub(super) fn submit_message_targeted(
         self: &Arc<Self>,
         explicit_session_id: Option<&str>,
@@ -111,16 +122,13 @@ impl AgentRuntime {
         reply_to_object_id: Option<&str>,
         resumed: Option<ResumedSubmission>,
     ) -> Result<String, &'static str> {
-        let pre_staged = self.pre_stage_worker_providers(explicit_session_id);
-        let _dispatch = lock(&self.state.dispatch);
-        self.submit_message_targeted_with_staged(TargetedSubmitRequest {
+        self.submit_targeted_request(TargetedSubmitRequest {
             explicit_session_id,
             text,
             submission,
             pending_claim,
             reply_to_object_id,
             resumed,
-            pre_staged,
             ..Default::default()
         })
     }
@@ -172,6 +180,7 @@ impl AgentRuntime {
             reply_to_object_id,
             mut resumed,
             pre_staged,
+            turn_scope,
         } = req;
         let text = text.trim();
         let bypass_busy_queue =
@@ -297,23 +306,69 @@ impl AgentRuntime {
             state.report_storage_error();
         }
         let core_session = engine.session(&id).ok_or("notice.agent_failed")?;
+        if core_session.role == SessionRole::Router
+            && self.is_session_archived(&id)
+        {
+            return Err("notice.target_archived");
+        }
         let _ = self.ensure_session_route_allowed(&id)?;
-        // Re-verify queued follow-up liveness inside `dispatch` so a concurrent
-        // `cancel_router_followup` between peek and submit never dispatches a
-        // cancelled or pulled-back prompt.
-        if let Some(expected_id) = resumed
+        // Re-verify queued follow-up liveness and durable scope inside
+        // `dispatch` so a concurrent cancel/pull-back, moved folder, revoked
+        // permission, or missing legacy scope never dispatches unsafely.
+        let verified_followup_scope = if let Some(expected_id) = resumed
             .as_ref()
             .and_then(|item| item.expected_pending_followup_id.as_deref())
         {
-            let still_queued = core_session
+            let Some(matched) = core_session
                 .pending_router_followups
                 .iter()
-                .any(|item| item.submission_id == expected_id);
-            if !still_queued {
+                .find(|item| item.submission_id == expected_id)
+            else {
                 return Err(RECEIPT_SUPERSEDED_ERR);
-            }
-        }
+            };
+            Some(
+                super::sessions::verify_followup_turn_scope(matched).map_err(
+                    super::contracts::FollowupScopeBlockReason::notice_key,
+                )?,
+            )
+        } else {
+            None
+        };
         self.validate_session_workspace_by_record(&id, &core_session)?;
+        let is_card_resume = resumed.as_ref().is_some_and(|item| {
+            matches!(item.prompt_source, MessageSource::CardResume)
+                || item.contract.is_some()
+        });
+        let is_system_event = resumed.as_ref().is_some_and(|item| {
+            matches!(item.prompt_source, MessageSource::SystemEvent { .. })
+        });
+        let effective_turn_scope = if let Some(scope) = verified_followup_scope
+        {
+            Some(scope)
+        } else if let Some(scope) = turn_scope.or_else(|| {
+            resumed.as_mut().and_then(|item| item.turn_scope.take())
+        }) {
+            Some(super::sessions::validate_turn_scope(&scope).map_err(
+                super::contracts::FollowupScopeBlockReason::notice_key,
+            )?)
+        } else if core_session.role == SessionRole::Router
+            && !is_router_announcement
+            && !is_card_resume
+            && !is_system_event
+        {
+            match (&core_session.origin, &core_session.workspace) {
+                (SessionOrigin::Home, _) => Some(TurnScope::home()),
+                (SessionOrigin::Project { project_id }, Some(ws)) => {
+                    let safe = super::sessions::validate_bound_workspace_dir(
+                        &ws.root,
+                    )?;
+                    Some(TurnScope::project(project_id.clone(), safe))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         if let Some(expected_ver) =
             pending_claim.as_ref().and_then(|c| c.expected_task_version)
         {
@@ -322,10 +377,6 @@ impl AgentRuntime {
                 return Err(RECEIPT_SUPERSEDED_ERR);
             }
         }
-        let is_card_resume = resumed.as_ref().is_some_and(|item| {
-            matches!(item.prompt_source, MessageSource::CardResume)
-                || item.contract.is_some()
-        });
         if !is_card_resume
             && core_session.role != SessionRole::Router
             && (!core_session.pending_cards.is_empty()
@@ -355,6 +406,7 @@ impl AgentRuntime {
                     submission,
                     reply_to_object_id,
                     effective_submission,
+                    turn_scope: effective_turn_scope,
                 },
             );
         }
@@ -599,6 +651,23 @@ impl AgentRuntime {
         let resolved_route_key = self.ensure_session_route_allowed(&id)?;
         lock(&state.active_turn_service_epochs)
             .insert(id.clone(), submit_service_epoch);
+        let mut recorded_in_memory_scope_key: Option<String> = None;
+        if let Some(scope) = effective_turn_scope {
+            if let Some(sub) = submission {
+                let sub_key = format!("submission-{sub:032x}");
+                super::router::space_state::record_turn_workspace_scope_with_engine(
+                    &state.root,
+                    &id,
+                    &sub_key,
+                    super::router::space_state::TurnWorkspaceScope::from_turn_scope(
+                        &scope,
+                    ),
+                    &engine,
+                );
+                recorded_in_memory_scope_key = Some(sub_key);
+            }
+            prompt = prompt.with_turn_scope(scope);
+        }
         let stream = config
             .api_key
             .is_none()
@@ -612,6 +681,13 @@ impl AgentRuntime {
                 submission,
             )
             .map_err(|error| {
+                if let Some(sub_key) = recorded_in_memory_scope_key.as_deref() {
+                    super::router::space_state::remove_turn_workspace_scope(
+                        &state.root,
+                        &id,
+                        sub_key,
+                    );
+                }
                 let mut epochs = lock(&state.active_turn_service_epochs);
                 if epochs.get(&id) == Some(&submit_service_epoch) {
                     epochs.remove(&id);

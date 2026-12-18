@@ -29,6 +29,9 @@ pub struct ActiveRevisionTarget {
 pub struct QueuedFollowupBannerItem {
     pub submission_id: String,
     pub preview: String,
+    /// Present when this queued message's workspace/origin scope could not be
+    /// verified and requires explicit user reconfirmation before dispatch.
+    pub scope_notice_key: Option<&'static str>,
 }
 
 const MAX_VISIBLE_QUEUED_FOLLOWUPS: usize = 3;
@@ -377,9 +380,11 @@ pub fn queued_followups_banner(
     i18n: &I18n,
     on_pull_back: impl Fn(&str, &mut Window, &mut gpui::App) + 'static,
     on_cancel: impl Fn(&str, &mut Window, &mut gpui::App) + 'static,
+    on_reconfirm: impl Fn(&str, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let on_pull_back = Rc::new(on_pull_back);
     let on_cancel = Rc::new(on_cancel);
+    let on_reconfirm = Rc::new(on_reconfirm);
     let edit_verb = i18n.t("auto.edit");
     let cancel_verb = i18n.t("chat.bg_work_cancel_queue");
     let total_label = i18n.tf(
@@ -407,8 +412,10 @@ pub fn queued_followups_banner(
     {
         let sub_id_edit = item.submission_id.clone();
         let sub_id_cancel = item.submission_id.clone();
+        let sub_id_reconfirm = item.submission_id.clone();
         let on_pull_back_cb = Rc::clone(&on_pull_back);
         let on_cancel_cb = Rc::clone(&on_cancel);
+        let on_reconfirm_cb = Rc::clone(&on_reconfirm);
         let edit_a11y = i18n.tf(
             "a11y.task_action_titled",
             &[
@@ -428,6 +435,7 @@ pub fn queued_followups_banner(
         } else {
             format!("#{}", idx + 1)
         };
+        let scope_notice = item.scope_notice_key.map(|key| i18n.t(key));
         let row =
             div()
                 .id(("composer-queued-row", idx as u64))
@@ -452,6 +460,32 @@ pub fn queued_followups_banner(
                                 .bordered(theme.hairline())
                                 .theme(theme),
                         )
+                        .when_some(scope_notice, |el, notice| {
+                            el.child(
+                            div()
+                                .flex_none()
+                                .debug_selector(move || {
+                                    format!("composer-queued-reconfirm-{idx}")
+                                })
+                                .child(
+                                    theme::Button::new(
+                                        SharedString::from(format!(
+                                            "composer-queued-reconfirm-{idx}"
+                                        )),
+                                        notice,
+                                    )
+                                    .variant(theme::ControlVariant::Secondary)
+                                    .size(theme::ControlSize::Small)
+                                    .on_click(move |_event, window, cx| {
+                                        on_reconfirm_cb(
+                                            &sub_id_reconfirm,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        )
+                        })
                         .child(
                             div()
                                 .flex_1()

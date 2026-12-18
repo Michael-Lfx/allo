@@ -307,9 +307,9 @@ impl AgentRuntime {
                     }
                     let worker_id = format!("w-{}", next_stamp());
                     let turn_scope =
-                        super::space_state::lookup_turn_workspace_scope(
+                        super::space_state::lookup_turn_workspace_scope_with_record(
                             &self.state.root,
-                            router_id,
+                            &parent,
                             req.caller_submission_id.as_deref(),
                             origin_message_id.as_deref(),
                         );
@@ -362,9 +362,36 @@ impl AgentRuntime {
                                     })
                                 })
                             };
-                            (resolved_ws, None)
+                            let Some(ws) = resolved_ws else {
+                                return Err("WORKSPACE_UNAVAILABLE");
+                            };
+                            let safe =
+                                crate::handle::validate_bound_workspace_dir(
+                                    &ws.root,
+                                )
+                                .map_err(|_| "WORKSPACE_UNAVAILABLE")?;
+                            (Some(SessionWorkspace { root: safe }), None)
                         }
                         SessionOrigin::Unknown => (None, None),
+                    };
+                    let live_worker_workspace = match (
+                        &origin,
+                        session_workspace.as_ref(),
+                        parent_workspace,
+                    ) {
+                        (
+                            SessionOrigin::Project { project_id },
+                            Some(safe_ws),
+                            existing,
+                        ) => Some(crate::AgentWorkspace {
+                            project_id: existing
+                                .map(|w| w.project_id)
+                                .filter(|id| !id.trim().is_empty())
+                                .or_else(|| project_id.clone())
+                                .unwrap_or_default(),
+                            root: safe_ws.root.clone(),
+                        }),
+                        (_, _, other) => other,
                     };
                     if engine
                         .insert_session(flowy_agent_core::SessionRecord {
@@ -403,7 +430,7 @@ impl AgentRuntime {
                             status: TurnStatus::Idle,
                             updated_at: now,
                             turn_started_at: None,
-                            workspace: parent_workspace,
+                            workspace: live_worker_workspace,
                             origin,
                             session_workspace,
                             heartbeat: None,

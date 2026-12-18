@@ -82,6 +82,9 @@ pub enum ComposerEvent {
     /// User clicked Edit / Pull-back on a queued Router follow-up to restore it
     /// into an empty composer for editing.
     PullBackQueuedFollowup(String),
+    /// User clicked the scope reconfirmation button on a paused queued Router
+    /// follow-up to explicitly reconfirm its target workspace (or Home) scope.
+    ReconfirmQueuedFollowup(String),
     /// User toggled the local dialogue memory picker popover (`选择记忆`).
     MemoryPicker,
     /// User removed one selected memory item from the local preview strip.

@@ -1,6 +1,8 @@
 //! Durable acceptance queue claim selection, readiness gating, binding, and lease heartbeat.
 
-use flowy_agent_core::{SessionOrigin, SessionRole, SubmissionAttribution};
+use flowy_agent_core::{
+    SessionOrigin, SessionRole, SubmissionAttribution, TurnScope,
+};
 
 use super::autonomous_drain::{
     push_reconciled_receipt_updates, reconcile_committed_acceptances,
@@ -10,10 +12,13 @@ use super::effect_settlement::{
     settle_and_notify_failed_attempt_with_error, unsettled_effect_owner,
 };
 use super::retry_backoff::probe_clock_jump;
+use crate::handle::router::space_state;
+use crate::handle::router_submission::PreparedPrimaryRouter;
+use crate::handle::sessions::validate_turn_scope;
 use crate::handle::{
     AcceptanceQueue, AcceptedClaim, AcceptedMessage, AcceptedRun, AgentRuntime,
     AgentUpdate, AgentWorkspace, Arc, CancelToken, Ordering,
-    RECEIPT_SUPERSEDED_ERR, ReceiptState, lock, now_ms,
+    PrimaryRouterStatus, RECEIPT_SUPERSEDED_ERR, ReceiptState, lock, now_ms,
 };
 
 impl AgentRuntime {
@@ -47,6 +52,37 @@ impl AgentRuntime {
         self.state
             .workspace_locks
             .is_locked_for_scope(&cwd, mode, &scope)
+    }
+
+    /// Read-only resolution of the effective existing primary Router ID for an
+    /// unbound Router draft receipt so readiness/wakeup checks never claim and
+    /// burn attempts while the single primary Router is busy or route-gated.
+    pub(super) fn resolve_unbound_router_readiness_target(
+        &self,
+        receipt: &AcceptedMessage,
+    ) -> Option<String> {
+        if receipt.target_session_id.is_some()
+            || receipt.session_hint.is_some()
+            || receipt.draft_target.as_deref().map(|d| d.role)
+                != Some(SessionRole::Router)
+        {
+            return None;
+        }
+        let doc = space_state::load_space_doc(&self.state.root).ok()?;
+        let live = lock(&self.state.live);
+        match space_state::evaluate_primary_router_status(
+            &self.state.root,
+            &live,
+            &doc,
+        ) {
+            PrimaryRouterStatus::Bound { router_id } => {
+                live.contains_key(&router_id).then_some(router_id)
+            }
+            PrimaryRouterStatus::Unbound => {
+                space_state::find_sole_unbound_router(&self.state.root, &live)
+            }
+            PrimaryRouterStatus::LegacyMultiRoot { .. } => None,
+        }
     }
 
     fn strict_target_missing(&self, receipt: &AcceptedMessage) -> bool {
@@ -115,6 +151,10 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the primary transaction lease is deliberately moved into the prepared Router and held through bind/commit/rollback; all success and error paths release it explicitly or on drop"
+    )]
     pub(in crate::handle) fn run_accepted_once(
         self: &Arc<Self>,
     ) -> Result<Option<AcceptedRun>, &'static str> {
@@ -192,10 +232,15 @@ impl AgentRuntime {
             if selected.is_some() {
                 continue;
             }
-            let target = receipt
+            let explicit_target = receipt
                 .target_session_id
                 .as_deref()
                 .or(receipt.session_hint.as_deref());
+            let resolved_primary = explicit_target
+                .is_none()
+                .then(|| self.resolve_unbound_router_readiness_target(&receipt))
+                .flatten();
+            let target = explicit_target.or(resolved_primary.as_deref());
             let ready = match target {
                 // A receipt belongs to the session it was bound/submitted
                 // from. While that session is running, reaping after cancel,
@@ -305,12 +350,110 @@ impl AgentRuntime {
                 }
             }
         }
+        let claimed_turn_scope: Option<TurnScope> = match claimed
+            .draft_target
+            .as_deref()
+            .filter(|draft| draft.role == SessionRole::Router)
+        {
+            Some(draft) => {
+                let raw_scope = TurnScope {
+                    origin: draft.origin.clone(),
+                    workspace: draft.workspace.clone(),
+                };
+                match validate_turn_scope(&raw_scope) {
+                    Ok(verified) => Some(verified),
+                    Err(reason) => {
+                        let error = reason.notice_key();
+                        settle_and_notify_failed_attempt_with_error(
+                            state,
+                            &queue,
+                            &claimed.id,
+                            &attempt_id,
+                            claimed.attempts,
+                            Some(error),
+                        );
+                        return Err(error);
+                    }
+                }
+            }
+            None => None,
+        };
+        let mut prepared_primary: Option<PreparedPrimaryRouter> = None;
+        let mut primary_lease: Option<space_state::PrimaryTransactionLease> =
+            None;
         let session = match claimed
             .target_session_id
             .as_deref()
             .or(claimed.session_hint.as_deref())
         {
             Some(target) if lock(&state.live).contains_key(target) => {
+                if self.session_role(target) == SessionRole::Router {
+                    // Durable receipt/target submits to a Router must take
+                    // the same exclusive primary transaction lease as UI and
+                    // rollback before touching dispatch or durable logs.
+                    let lease =
+                        match space_state::acquire_primary_transaction_lease(
+                            &state.root,
+                        ) {
+                            Ok(lease) => lease,
+                            Err(error) => {
+                                let key = space_state::primary_lease_error_key(
+                                    &error,
+                                );
+                                if key != "notice.agent_busy" {
+                                    state.report_storage_error();
+                                }
+                                settle_and_notify_failed_attempt_with_error(
+                                    state,
+                                    &queue,
+                                    &claimed.id,
+                                    &attempt_id,
+                                    claimed.attempts,
+                                    Some(key),
+                                );
+                                return Err(key);
+                            }
+                        };
+                    if !space_state::router_target_log_exists_on_disk(
+                        &state.root,
+                        target,
+                    ) {
+                        // Another window rolled back the fresh Router while
+                        // this receipt was waiting: both durable logs are
+                        // confirmed gone. Never resurrect it as an orphan.
+                        // Valid non-primary Project/legacy Routers still have
+                        // their log and must be allowed to submit normally.
+                        drop(lease);
+                        if queue.cancel(&claimed.id, now_ms()).unwrap_or(false)
+                        {
+                            state.work_pool.settle_task_status(
+                                &claimed.id,
+                                flowy_agent_store::WorkQueueStatus::Cancelled,
+                            );
+                            state.push_update(AgentUpdate::Receipt {
+                                id: claimed.id.clone(),
+                                state: ReceiptState::Cancelled,
+                            });
+                        }
+                        return Ok(None);
+                    }
+                    primary_lease = Some(lease);
+                }
+                if self.session_role(target) == SessionRole::Router
+                    && self.is_session_archived(target)
+                {
+                    if queue.cancel(&claimed.id, now_ms()).unwrap_or(false) {
+                        state.work_pool.settle_task_status(
+                            &claimed.id,
+                            flowy_agent_store::WorkQueueStatus::Cancelled,
+                        );
+                        state.push_update(AgentUpdate::Receipt {
+                            id: claimed.id,
+                            state: ReceiptState::Cancelled,
+                        });
+                    }
+                    return Ok(None);
+                }
                 if self.is_session_busy_or_active(target)
                     || self.is_blocking_waiting_for_user(target)
                     || self.is_receipt_workspace_locked(&claimed)
@@ -363,67 +506,224 @@ impl AgentRuntime {
                     }
                     return Ok(None);
                 }
-                if !self.can_send_new_session_route() {
-                    if queue
-                        .release(&claimed.id, &attempt_id, now_ms(), 0)
-                        .unwrap_or(false)
-                    {
-                        state.work_pool.settle_task_status(
-                            &claimed.id,
-                            flowy_agent_store::WorkQueueStatus::Queued,
-                        );
-                        state.push_update(AgentUpdate::Receipt {
-                            id: claimed.id,
-                            state: ReceiptState::Queued,
-                        });
-                    }
-                    return Ok(None);
-                }
-                let (target_origin, target_workspace, target_role) =
-                    match claimed.draft_target.as_deref() {
-                        Some(draft) => {
-                            let ws = match &draft.origin {
-                                SessionOrigin::Project { project_id } => draft
-                                    .workspace
-                                    .as_ref()
-                                    .map(|ws| AgentWorkspace {
-                                        project_id: project_id
-                                            .clone()
-                                            .unwrap_or_default(),
-                                        root: ws.root.clone(),
-                                    }),
-                                SessionOrigin::Home
-                                | SessionOrigin::Unknown => None,
-                            };
-                            (draft.origin.clone(), ws, draft.role)
-                        }
-                        // Historical receipts persisted before explicit intake
-                        // `draft_target` stamping keep safe legacy `Standard`
-                        // replay semantics without mutating them into `Router`.
-                        None => {
-                            (SessionOrigin::Home, None, SessionRole::Standard)
-                        }
-                    };
-                match self.create_background_session_with_role(
-                    target_origin,
-                    target_workspace,
-                    target_role,
-                ) {
-                    Ok(session) => session,
-                    Err(error) => {
+                let is_unbound_router_draft = claimed
+                    .draft_target
+                    .as_deref()
+                    .is_some_and(|d| d.role == SessionRole::Router);
+                if is_unbound_router_draft {
+                    let Some(ref eng) = engine else {
                         settle_and_notify_failed_attempt_with_error(
                             state,
                             &queue,
                             &claimed.id,
                             &attempt_id,
                             claimed.attempts,
-                            Some(error),
+                            Some("notice.agent_failed"),
                         );
-                        return Err(error);
+                        return Err("notice.agent_failed");
+                    };
+                    let lease =
+                        match space_state::acquire_primary_transaction_lease(
+                            &state.root,
+                        ) {
+                            Ok(lease) => lease,
+                            Err(error) => {
+                                let key = space_state::primary_lease_error_key(
+                                    &error,
+                                );
+                                if key != "notice.agent_busy" {
+                                    state.report_storage_error();
+                                }
+                                settle_and_notify_failed_attempt_with_error(
+                                    state,
+                                    &queue,
+                                    &claimed.id,
+                                    &attempt_id,
+                                    claimed.attempts,
+                                    Some(key),
+                                );
+                                return Err(key);
+                            }
+                        };
+                    let dispatch = lock(&state.dispatch);
+                    let prep = self.prepare_primary_router_locked_with_lease(
+                        eng, false, true, true, lease,
+                    );
+                    drop(dispatch);
+                    match prep {
+                        Ok(prepared) => {
+                            let target_id = prepared.router_id.clone();
+                            if !prepared.created_fresh
+                                && (self.is_session_busy_or_active(&target_id)
+                                    || self.is_blocking_waiting_for_user(
+                                        &target_id,
+                                    )
+                                    || !self
+                                        .is_session_route_allowed(&target_id))
+                            {
+                                let dispatch = lock(&state.dispatch);
+                                self.rollback_primary_router_locked(
+                                    eng, &prepared,
+                                );
+                                drop(dispatch);
+                                if queue
+                                    .release(
+                                        &claimed.id,
+                                        &attempt_id,
+                                        now_ms(),
+                                        0,
+                                    )
+                                    .unwrap_or(false)
+                                {
+                                    state.work_pool.settle_task_status(
+                                        &claimed.id,
+                                        flowy_agent_store::WorkQueueStatus::Queued,
+                                    );
+                                    state.push_update(AgentUpdate::Receipt {
+                                        id: claimed.id,
+                                        state: ReceiptState::Queued,
+                                    });
+                                }
+                                return Ok(None);
+                            }
+                            prepared_primary = Some(prepared);
+                            target_id
+                        }
+                        Err(
+                            "notice.agent_busy"
+                            | "notice.route_identity_unverified"
+                            | "notice.route_confirmation_required",
+                        ) => {
+                            if queue
+                                .release(&claimed.id, &attempt_id, now_ms(), 0)
+                                .unwrap_or(false)
+                            {
+                                state.work_pool.settle_task_status(
+                                    &claimed.id,
+                                    flowy_agent_store::WorkQueueStatus::Queued,
+                                );
+                                state.push_update(AgentUpdate::Receipt {
+                                    id: claimed.id,
+                                    state: ReceiptState::Queued,
+                                });
+                            }
+                            return Ok(None);
+                        }
+                        Err(error @ "notice.agent_failed") => {
+                            // `LegacyMultiRoot` is a permanent fail-closed
+                            // conflict (retrying cannot auto-claim or merge
+                            // roots); settle the unbound Router draft as Dead.
+                            if queue
+                                .give_up_with_note(
+                                    &claimed.id,
+                                    &attempt_id,
+                                    flowy_agent_core::RetryBlockNote {
+                                        failure_class:
+                                            flowy_agent_core::FailureClass::Deterministic,
+                                        needs_verification: false,
+                                        error: error.to_owned(),
+                                    },
+                                    now_ms(),
+                                )
+                                .unwrap_or(false)
+                            {
+                                state.work_pool.settle_task_status(
+                                    &claimed.id,
+                                    flowy_agent_store::WorkQueueStatus::Failed,
+                                );
+                                state.push_update(AgentUpdate::Receipt {
+                                    id: claimed.id,
+                                    state: ReceiptState::Dead,
+                                });
+                            }
+                            return Err(error);
+                        }
+                        Err(error) => {
+                            settle_and_notify_failed_attempt_with_error(
+                                state,
+                                &queue,
+                                &claimed.id,
+                                &attempt_id,
+                                claimed.attempts,
+                                Some(error),
+                            );
+                            return Err(error);
+                        }
+                    }
+                } else {
+                    if !self.can_send_new_session_route() {
+                        if queue
+                            .release(&claimed.id, &attempt_id, now_ms(), 0)
+                            .unwrap_or(false)
+                        {
+                            state.work_pool.settle_task_status(
+                                &claimed.id,
+                                flowy_agent_store::WorkQueueStatus::Queued,
+                            );
+                            state.push_update(AgentUpdate::Receipt {
+                                id: claimed.id,
+                                state: ReceiptState::Queued,
+                            });
+                        }
+                        return Ok(None);
+                    }
+                    let (target_origin, target_workspace, target_role) =
+                        match claimed.draft_target.as_deref() {
+                            Some(draft) => {
+                                let ws = match &draft.origin {
+                                    SessionOrigin::Project { project_id } => {
+                                        draft.workspace.as_ref().map(|ws| {
+                                            AgentWorkspace {
+                                                project_id: project_id
+                                                    .clone()
+                                                    .unwrap_or_default(),
+                                                root: ws.root.clone(),
+                                            }
+                                        })
+                                    }
+                                    SessionOrigin::Home
+                                    | SessionOrigin::Unknown => None,
+                                };
+                                (draft.origin.clone(), ws, draft.role)
+                            }
+                            // Historical receipts persisted before explicit intake
+                            // `draft_target` stamping keep safe legacy `Standard`
+                            // replay semantics without mutating them into `Router`.
+                            None => (
+                                SessionOrigin::Home,
+                                None,
+                                SessionRole::Standard,
+                            ),
+                        };
+                    match self.create_background_session_with_role(
+                        target_origin,
+                        target_workspace,
+                        target_role,
+                    ) {
+                        Ok(session) => session,
+                        Err(error) => {
+                            settle_and_notify_failed_attempt_with_error(
+                                state,
+                                &queue,
+                                &claimed.id,
+                                &attempt_id,
+                                claimed.attempts,
+                                Some(error),
+                            );
+                            return Err(error);
+                        }
                     }
                 }
             }
         };
+        let rollback_prepared_primary =
+            |prepared: &mut Option<PreparedPrimaryRouter>| {
+                if let (Some(prep), Some(eng)) = (prepared.take(), &engine) {
+                    let dispatch = lock(&state.dispatch);
+                    self.rollback_primary_router_locked(eng, &prep);
+                    drop(dispatch);
+                }
+            };
         #[cfg(test)]
         {
             let hook = lock(&state.before_accepted_bind_hook).clone();
@@ -441,8 +741,12 @@ impl AgentRuntime {
             now_ms(),
         ) {
             Ok(true) => {}
-            Ok(false) => return Ok(None),
+            Ok(false) => {
+                rollback_prepared_primary(&mut prepared_primary);
+                return Ok(None);
+            }
             Err(_) => {
+                rollback_prepared_primary(&mut prepared_primary);
                 settle_and_notify_failed_attempt(
                     state,
                     &queue,
@@ -495,26 +799,44 @@ impl AgentRuntime {
             structured_submission: claimed.submission.clone(),
             heartbeat_cancel: heartbeat_cancel.clone(),
         };
-        // `submit_message_targeted` re-checks receipt liveness inside
-        // `dispatch`, acquires the directory workspace lease, starts the
+        // `submit_targeted_request` re-checks receipt liveness
+        // inside `dispatch`, acquires the directory workspace lease, starts the
         // engine, transitions `live[session].status` to `Running`, and only
         // then publishes `active_claims` + `AgentUpdate::Receipt(Running)` —
         // closing all TOCTOU windows.
-        if let Err(error) = self.submit_message_targeted(
-            Some(&session),
-            &claimed.text,
-            Some(submission),
-            Some(pending_claim),
-            None,
-            None,
+        if let Err(error) = self.submit_targeted_request(
+            crate::handle::submit::TargetedSubmitRequest {
+                explicit_session_id: Some(&session),
+                text: &claimed.text,
+                submission: Some(submission),
+                pending_claim: Some(pending_claim),
+                turn_scope: claimed_turn_scope,
+                ..Default::default()
+            },
         ) {
             heartbeat_cancel.cancel();
             if error == RECEIPT_SUPERSEDED_ERR {
+                rollback_prepared_primary(&mut prepared_primary);
                 return Ok(None);
             }
-            if error == "notice.agent_busy"
-                || error == "notice.card_pending"
-                || error == "notice.route_confirmation_required"
+            if error == "notice.agent_busy" || error == "notice.card_pending" {
+                if queue
+                    .release(&claimed.id, &attempt_id, now_ms(), 0)
+                    .unwrap_or(false)
+                {
+                    state.work_pool.settle_task_status(
+                        &claimed.id,
+                        flowy_agent_store::WorkQueueStatus::Queued,
+                    );
+                    state.push_update(AgentUpdate::Receipt {
+                        id: claimed.id.clone(),
+                        state: ReceiptState::Queued,
+                    });
+                }
+                return Ok(None);
+            }
+            rollback_prepared_primary(&mut prepared_primary);
+            if error == "notice.route_confirmation_required"
                 || error == "notice.route_identity_unverified"
             {
                 if queue
@@ -542,6 +864,14 @@ impl AgentRuntime {
             );
             return Err(error);
         }
+        if let Some(notify_id) = prepared_primary
+            .as_mut()
+            .and_then(|prep| prep.notify_fold_router.take())
+        {
+            state.push_update(AgentUpdate::Session { id: notify_id });
+        }
+        drop(prepared_primary);
+        drop(primary_lease);
         if !heartbeat_cancel.is_cancelled() {
             let hb_queue = AcceptanceQueue::new(state.root.clone());
             let hb_receipt = claimed.id.clone();

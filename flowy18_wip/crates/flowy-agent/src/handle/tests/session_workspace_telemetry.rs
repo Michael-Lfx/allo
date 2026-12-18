@@ -100,7 +100,7 @@ fn session_workspace_folder_without_project_id_persists_through_cold_index_rebui
 }
 
 #[test]
-fn session_workspace_deferred_draft_without_project_id_preserves_bound_folder_after_restart()
+fn session_workspace_deferred_draft_without_project_id_preserves_turn_scope_after_restart()
  {
     let root = std::env::temp_dir()
         .join(format!("flowy-session-ws-deferred-{}", next_stamp()));
@@ -147,14 +147,58 @@ fn session_workspace_deferred_draft_without_project_id_preserves_bound_folder_af
         .into_iter()
         .find(|item| item.id == run.session_id)
         .expect("created deferred session listed");
+    // FIX-03 contract: a deferred cold-start Router draft converges on the
+    // single Home-scoped primary Router; its originally selected folder is
+    // preserved durably as the turn's scope instead of becoming the Router's
+    // session-level workspace.
     assert_eq!(summary.project_id, None);
-    assert_eq!(summary.workspace_root, Some(clean_folder.clone()));
     assert_eq!(
-        online.session_bound_workspace(&run.session_id),
-        Some(clean_folder)
+        summary.workspace_root, None,
+        "single primary Router must remain Home-scoped (workspace_root = None)"
+    );
+    assert_eq!(online.session_bound_workspace(&run.session_id), None);
+    assert_eq!(
+        online.primary_router_id().as_deref(),
+        Some(run.session_id.as_str())
+    );
+    let replay_sub_key = format!("submission-{:032x}", run.submission);
+    let persisted_scope = {
+        let engine = lock(&online.inner.engine).clone().expect("engine ready");
+        engine
+            .with_session(&run.session_id, |rec| {
+                rec.submission_scopes.get(&replay_sub_key).cloned()
+            })
+            .flatten()
+            .expect("deferred Project folder turn scope must be persisted")
+    };
+    assert_eq!(
+        persisted_scope
+            .workspace
+            .as_ref()
+            .map(|ws| ws.root.as_path()),
+        Some(clean_folder.as_path()),
+        "original bound folder must survive restart as the durable turn scope"
     );
 
     drop(online);
+    let reopened = AgentHandle::with_config(root.clone(), LlmConfig::default());
+    assert_eq!(reopened.session_bound_workspace(&run.session_id), None);
+    let reopened_scope = {
+        let engine =
+            lock(&reopened.inner.engine).clone().expect("engine ready");
+        engine.with_session(&run.session_id, |rec| {
+            rec.submission_scopes.get(&replay_sub_key).cloned()
+        })
+    };
+    assert_eq!(
+        reopened_scope
+            .flatten()
+            .and_then(|scope| scope.workspace.map(|ws| ws.root)),
+        Some(clean_folder),
+        "durable turn scope must survive a fresh handle reopen"
+    );
+
+    drop(reopened);
     let _ = std::fs::remove_dir_all(&root);
 }
 
