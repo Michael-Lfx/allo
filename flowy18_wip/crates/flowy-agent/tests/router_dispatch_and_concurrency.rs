@@ -1360,7 +1360,7 @@ fn pr2b_identical_followup_texts_survive_restart_and_queue_capacity_enforces_16(
 }
 
 #[test]
-fn router_cold_start_draft_restarts_into_project_router_and_cancels_deleted_router_target()
+fn router_cold_start_draft_restarts_into_single_primary_router_and_cancels_deleted_router_target()
  {
     let root = temp_dir("cold-start-restart-router");
     let proj_a_dir = root.join("proj-a");
@@ -1378,6 +1378,7 @@ fn router_cold_start_draft_restarts_into_project_router_and_cancels_deleted_rout
 
     // Pre-restart: enqueue Project A cold-start draft while offline/unconfigured,
     // plus a strict receipt targeting an existing Router that will be deleted.
+    let keep_router_id: String;
     {
         let offline =
             AgentHandle::with_config(root.to_path_buf(), LlmConfig::default());
@@ -1397,6 +1398,7 @@ fn router_cold_start_draft_restarts_into_project_router_and_cancels_deleted_rout
         );
 
         let keep_router = offline.create_router_session().unwrap();
+        keep_router_id = keep_router.clone();
         let existing_receipt = offline
             .accept_deferred_router(&keep_router, "resume existing router")
             .unwrap();
@@ -1423,8 +1425,10 @@ fn router_cold_start_draft_restarts_into_project_router_and_cancels_deleted_rout
     }
 
     // Reopen with live runnable config and autonomous drain -> deleted Router
-    // stayed cancelled, existing Router receipt drains into `keep_router`, and
-    // the Project A draft receipt creates strictly one Project A Router.
+    // stayed cancelled, and both the existing-Router receipt and the Project A
+    // cold-start draft converge on the single Home-scoped primary Router
+    // (`keep_router`) under the FIX-03 contract, with the project preserved on
+    // the turn instead of forking a second project-bound Router session.
     let reopened =
         AgentHandle::with_config(root.to_path_buf(), server.config());
     reopened.set_autonomous_drain(true);
@@ -1433,32 +1437,43 @@ fn router_cold_start_draft_restarts_into_project_router_and_cancels_deleted_rout
         || {
             reopened.pending_acceptances().is_empty()
                 && reopened.visible_acceptances().is_empty()
-                && reopened.list_sessions().len() == 2
+                && reopened.list_sessions().len() == 1
         },
-        "cold-start Project A Router and existing Router receipts complete",
+        "cold-start Project A draft and existing Router receipts complete on one primary Router",
     );
     let sessions = reopened.list_sessions();
-    assert_eq!(sessions.len(), 2);
-    let proj_a_router = sessions
-        .iter()
-        .find(|s| s.project_id.as_deref() == Some("proj-a"))
-        .expect("Project A Router materialized");
     assert_eq!(
-        reopened.session_role(&proj_a_router.id),
-        SessionRole::Router
+        sessions.len(),
+        1,
+        "cold-start Router drafts must converge on the single existing primary Router"
     );
-    assert!(reopened.session_lines(&proj_a_router.id).iter().any(|l| {
-        matches!(l, ChatLine::Assistant { text, .. } if text.contains("router-cold-reply"))
-    }));
+    let primary = &sessions[0];
+    assert_eq!(primary.id, keep_router_id);
+    assert_eq!(primary.project_id, None);
+    assert_eq!(
+        primary.workspace_root, None,
+        "single primary Router must stay Home-scoped; Project A belongs to the turn scope"
+    );
+    assert_eq!(reopened.session_role(&primary.id), SessionRole::Router);
+    assert_eq!(reopened.session_bound_workspace(&primary.id), None);
+    let lines = reopened.session_lines(&primary.id);
     assert!(
-        sessions.iter().any(|s| {
-            s.project_id.is_none()
-                && reopened.session_role(&s.id) == SessionRole::Router
-                && reopened.session_lines(&s.id).iter().any(|l| {
-                    matches!(l, ChatLine::User { text, .. } if text == "resume existing router")
-                })
+        lines.iter().any(|l| {
+            matches!(l, ChatLine::Assistant { text, .. } if text.contains("router-cold-reply"))
         }),
-        "kept Router received its persisted cold-start message without spawning extra Home sessions"
+        "primary Router must have answered the replayed turn"
+    );
+    assert!(
+        lines.iter().any(|l| {
+            matches!(l, ChatLine::User { text, .. } if text == "resume existing router")
+        }),
+        "primary Router must receive the persisted existing-Router cold-start message"
+    );
+    assert!(
+        lines.iter().any(|l| {
+            matches!(l, ChatLine::User { text, .. } if text == "deliver in proj A after restart")
+        }),
+        "the Project A cold-start draft must replay into the same primary Router without spawning a second Router"
     );
 }
 

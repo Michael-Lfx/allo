@@ -7,8 +7,8 @@
 use super::{Engine, EnqueueOutcome, MAX_DISPATCH_REQUESTS, RunError, now_ms};
 use crate::session::{
     DispatchRecord, PendingCard, PendingCardResolution, PendingRouterFollowup,
-    ScopedFileEditLock, SessionRecord, SubmissionAttribution, TurnState,
-    WorkContract, WorkspaceTargetCandidate,
+    ScopedFileEditLock, SessionRecord, SubmissionAttribution, TurnScope,
+    TurnState, WorkContract, WorkspaceTargetCandidate,
 };
 use crate::types::{MessageSource, Role};
 
@@ -102,6 +102,46 @@ impl Engine {
         }
         drop(inner);
         Ok(Some(removed))
+    }
+
+    /// Atomically updates the persisted [`TurnScope`] on one queued Router
+    /// follow-up after explicit user reconfirmation, rolling back in-memory
+    /// state if persistence fails.
+    pub fn update_router_followup_scope(
+        &self,
+        router_id: &str,
+        submission_id: &str,
+        scope: TurnScope,
+    ) -> Result<bool, RunError> {
+        let mut inner = self.lock_inner();
+        let Some(record) = inner.index.get_mut(router_id) else {
+            return Ok(false);
+        };
+        let Some(pos) = record
+            .pending_router_followups
+            .iter()
+            .position(|item| item.submission_id == submission_id)
+        else {
+            return Ok(false);
+        };
+        let prev_scope =
+            record.pending_router_followups[pos].turn_scope.clone();
+        let prev_updated = record.updated_at;
+        record.pending_router_followups[pos].turn_scope = Some(scope);
+        record.updated_at = now_ms();
+        if let Err(error) = self.persist_session_locked(&inner, router_id) {
+            if let Some(record) = inner.index.get_mut(router_id) {
+                if let Some(item) = record.pending_router_followups.get_mut(pos)
+                {
+                    item.turn_scope = prev_scope;
+                }
+                record.updated_at = prev_updated;
+            }
+            drop(inner);
+            return Err(RunError::Storage(error));
+        }
+        drop(inner);
+        Ok(true)
     }
 
     /// Mutate `open_goals` on `router_id` and persist when `update` returns true.

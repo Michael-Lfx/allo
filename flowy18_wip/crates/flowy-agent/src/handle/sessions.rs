@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use flowy_agent_core::{
-    AcceptanceQueue, BranchHeartbeat, MessageSource, SessionOrigin,
-    SessionRecord, SessionRole, WorkAccessMode,
+    AcceptanceQueue, BranchHeartbeat, MessageSource, PendingRouterFollowup,
+    SessionOrigin, SessionRecord, SessionRole, TurnScope, WorkAccessMode,
 };
 
 use super::observer::{
@@ -17,11 +17,11 @@ use super::router::{
     live_lines_verification_passed, space_state,
 };
 use super::{
-    AgentHandle, AgentUpdate, AgentWorkspace, ChatHistoryAnchor,
+    AgentHandle, AgentRuntime, AgentUpdate, AgentWorkspace, ChatHistoryAnchor,
     ChatHistoryRowKind, ChatLine, FoldSectionOutcome, FoldState,
-    MessageSearchHit, PreciseSearchResults, PrimaryRouterStatus,
-    SessionSearchHit, SessionSummary, TITLE_MAX_CHARS, TurnStatus,
-    WorkSearchHit, lock, log_storage_io_error, title,
+    FollowupScopeBlockReason, MessageSearchHit, PreciseSearchResults,
+    PrimaryRouterStatus, SessionSearchHit, SessionSummary, TITLE_MAX_CHARS,
+    TurnStatus, WorkSearchHit, lock, log_storage_io_error, title,
 };
 
 impl AgentHandle {
@@ -1092,74 +1092,31 @@ impl AgentHandle {
         if *lock(&state.load_failed) {
             return Err("notice.session_storage_failed");
         }
+        // Keep the global order lease → dispatch.
+        let lease = space_state::acquire_primary_transaction_lease(&state.root)
+            .map_err(|error| {
+                let key = space_state::primary_lease_error_key(&error);
+                if key != "notice.agent_busy" {
+                    state.report_storage_error();
+                }
+                key
+            })?;
         let dispatch = lock(&state.dispatch);
         let engine = lock(&self.inner.engine)
             .clone()
             .ok_or("notice.agent_failed")?;
-        let resolved = space_state::with_space_lock(&state.root, || {
-            let mut doc = space_state::load_space_doc(&state.root)
-                .map_err(|_| "notice.session_storage_failed")?;
-            let status = {
-                let live = lock(&state.live);
-                space_state::evaluate_primary_router_status(
-                    &state.root,
-                    &live,
-                    &doc,
-                )
-            };
-            match status {
-                PrimaryRouterStatus::Bound { router_id } => Ok(router_id),
-                PrimaryRouterStatus::LegacyMultiRoot { .. } => {
-                    Err("notice.agent_failed")
-                }
-                PrimaryRouterStatus::Unbound => {
-                    let sole_router = {
-                        let live = lock(&state.live);
-                        space_state::find_sole_unbound_router(&live)
-                    };
-                    if let Some(existing_id) = sole_router {
-                        doc.primary_router_id = Some(existing_id.clone());
-                        space_state::save_space_doc(&state.root, &doc)
-                            .map_err(|_| "notice.session_storage_failed")?;
-                        return Ok(existing_id);
-                    }
-                    let mut no_workspace = None;
-                    let new_id = self.inner.create_session_with_role_inner(
-                        SessionOrigin::Home,
-                        &mut no_workspace,
-                        true,
-                        SessionRole::Router,
-                        None,
-                        WorkAccessMode::ReadWrite,
-                    )?;
-                    doc.primary_router_id = Some(new_id.clone());
-                    if space_state::save_space_doc(&state.root, &doc).is_err() {
-                        let home_dir = state
-                            .root
-                            .join("sessions")
-                            .join("workspaces")
-                            .join(&new_id);
-                        let _ = engine.remove_session(&new_id);
-                        lock(&state.live).remove(&new_id);
-                        if lock(&state.active).as_deref()
-                            == Some(new_id.as_str())
-                        {
-                            *lock(&state.active) = None;
-                        }
-                        let _ = flowy_core::fs::remove_dir_all(&home_dir);
-                        let _ = persist_index(state);
-                        state.push_update(AgentUpdate::Sessions);
-                        return Err("notice.session_storage_failed");
-                    }
-                    *lock(&state.workspace_for_new_sessions) = None;
-                    *lock(&state.origin_for_new_sessions) = SessionOrigin::Home;
-                    Ok(new_id)
-                }
-            }
-        })
-        .map_err(|_| "notice.session_storage_failed")??;
+        let prepared = self.inner.prepare_primary_router_locked_with_lease(
+            &engine, true, false, false, lease,
+        )?;
+        if prepared.created_fresh {
+            *lock(&state.workspace_for_new_sessions) = None;
+            *lock(&state.origin_for_new_sessions) = SessionOrigin::Home;
+        }
         drop(dispatch);
-        Ok(resolved)
+        if let Some(notify_id) = prepared.notify_fold_router {
+            state.push_update(AgentUpdate::Session { id: notify_id });
+        }
+        Ok(prepared.router_id)
     }
 
     /// Reads the durable section-fold state for `root_session_id` without
@@ -1910,4 +1867,53 @@ pub(super) fn validate_bound_workspace_dir(
     flowy_core::fs::read_dir(&safe)
         .map_err(|_| "project.folder_unavailable")?;
     Ok(safe)
+}
+
+/// Validates a durable [`TurnScope`] live against the local filesystem without
+/// relying on any cached or persisted permission token.
+pub(super) fn validate_turn_scope(
+    scope: &TurnScope,
+) -> Result<TurnScope, FollowupScopeBlockReason> {
+    match (&scope.origin, &scope.workspace) {
+        (SessionOrigin::Home, None) => Ok(TurnScope::home()),
+        (SessionOrigin::Home, Some(_)) => {
+            Err(FollowupScopeBlockReason::WorkspaceUnavailable)
+        }
+        (SessionOrigin::Project { project_id }, Some(ws)) => {
+            let safe = validate_bound_workspace_dir(&ws.root)
+                .map_err(|_| FollowupScopeBlockReason::WorkspaceUnavailable)?;
+            Ok(TurnScope::project(project_id.clone(), safe))
+        }
+        (SessionOrigin::Project { .. }, None) | (SessionOrigin::Unknown, _) => {
+            Err(FollowupScopeBlockReason::MissingScope)
+        }
+    }
+}
+
+/// Live-verifies the persisted per-turn scope attached to one queued
+/// [`PendingRouterFollowup`]. Legacy records missing `turn_scope` fail closed
+/// with [`FollowupScopeBlockReason::MissingScope`] instead of silently falling
+/// back to `Home`, another project, or the current window directory.
+pub(super) fn verify_followup_turn_scope(
+    followup: &PendingRouterFollowup,
+) -> Result<TurnScope, FollowupScopeBlockReason> {
+    let Some(scope) = followup.turn_scope.as_ref() else {
+        return Err(FollowupScopeBlockReason::MissingScope);
+    };
+    validate_turn_scope(scope)
+}
+
+impl AgentRuntime {
+    /// Returns `true` when `session_id` is marked archived either in this
+    /// process's live map or on disk in `sessions/<id>.jsonl` (catching
+    /// cross-window archival before re-hydrating).
+    pub(super) fn is_session_archived(&self, session_id: &str) -> bool {
+        lock(&self.state.live)
+            .get(session_id)
+            .is_some_and(|session| session.archived)
+            || space_state::router_archived_on_disk(
+                &self.state.root,
+                session_id,
+            )
+    }
 }

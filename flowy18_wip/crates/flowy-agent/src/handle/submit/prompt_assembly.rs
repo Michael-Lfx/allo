@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use flowy_agent_core::{
     Engine, EnqueueOutcome, PendingRouterFollowup, PromptSubmission,
-    PromptTurn, RunError, SessionRecord, SessionRole, types::MessageSource,
+    PromptTurn, RunError, SessionRecord, SessionRole, TurnScope,
+    types::MessageSource,
 };
 
 use crate::handle::guards::AuthorizedReadAttachments;
@@ -23,6 +24,7 @@ pub(super) struct BusyRouterFollowupInput<'a> {
     pub(super) submission: Option<u128>,
     pub(super) reply_to_object_id: Option<&'a str>,
     pub(super) effective_submission: Option<PromptSubmission>,
+    pub(super) turn_scope: Option<TurnScope>,
 }
 
 pub(super) struct PromptAssemblyInput<'a> {
@@ -74,6 +76,7 @@ impl AgentRuntime {
             submission,
             reply_to_object_id,
             effective_submission,
+            turn_scope,
         } = input;
         let state = &self.state;
         let id = id.to_owned();
@@ -134,6 +137,7 @@ impl AgentRuntime {
                     submission: prepared_followup
                         .as_ref()
                         .map(|p| p.submission().clone()),
+                    turn_scope,
                 },
                 work_events::MAX_ROUTER_FOLLOWUPS,
             )
@@ -289,6 +293,7 @@ impl AgentRuntime {
                     turn_id: None,
                     submission: None,
                     images: Vec::new(),
+                    turn_scope: None,
                 },
             };
         } else {

@@ -213,9 +213,17 @@ pub fn build_queued_followups_items(
             } else {
                 crate::ports::clip_label(trimmed, 80)
             };
+            let scope_notice_key =
+                match agent.router_followup_scope_status(&item) {
+                    flowy_agent::FollowupScopeStatus::Verified => None,
+                    flowy_agent::FollowupScopeStatus::NeedsReconfirmation {
+                        reason,
+                    } => Some(reason.notice_key()),
+                };
             crate::composer::QueuedFollowupBannerItem {
                 submission_id: item.submission_id,
                 preview,
+                scope_notice_key,
             }
         })
         .collect()

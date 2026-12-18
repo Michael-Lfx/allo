@@ -95,6 +95,36 @@ pub enum PrimaryRouterStatus {
     },
 }
 
+/// Reason a queued durable Router follow-up cannot auto-dispatch until the user
+/// explicitly reconfirms its workspace/Home scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FollowupScopeBlockReason {
+    /// Legacy queued record lacked persisted scope metadata (`turn_scope: None`
+    /// or `SessionOrigin::Unknown`).
+    MissingScope,
+    /// Target workspace directory moved, was deleted, became an unsafe
+    /// symlink/reparse point, or lost read permissions.
+    WorkspaceUnavailable,
+}
+
+impl FollowupScopeBlockReason {
+    #[must_use]
+    pub const fn notice_key(self) -> &'static str {
+        match self {
+            Self::MissingScope | Self::WorkspaceUnavailable => {
+                "project.folder_unavailable"
+            }
+        }
+    }
+}
+
+/// Live verification status of one queued [`flowy_agent_core::PendingRouterFollowup`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FollowupScopeStatus {
+    Verified,
+    NeedsReconfirmation { reason: FollowupScopeBlockReason },
+}
+
 /// One durable section-fold boundary ending inclusively at `end_turn_id`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoldBoundary {

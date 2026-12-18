@@ -9,7 +9,7 @@ use flowy_agent_core::{
     AttachmentReference, BranchHeartbeat, ContextReference,
     InvocationTelemetryRecord, PromptSubmission, SessionOrigin, SessionRole,
     SessionWorkspace, SkillInvocationRef, SubmissionAttribution, ToolProvider,
-    WorkAccessMode,
+    TurnScope, WorkAccessMode,
     types::{CancelToken, MessageSource},
 };
 
@@ -145,6 +145,9 @@ pub(super) struct ResumedSubmission {
     /// card approval resume so narrow file locking is preserved without
     /// silently escalating to `DirectoryExclusive`.
     pub(super) scoped_write_targets: Vec<String>,
+    /// Verified durable per-turn workspace/origin scope carried when dequeuing
+    /// a `PendingRouterFollowup`.
+    pub(super) turn_scope: Option<TurnScope>,
 }
 
 impl Default for ResumedSubmission {
@@ -170,6 +173,7 @@ impl Default for ResumedSubmission {
             pre_staged: None,
             structured_submission: None,
             scoped_write_targets: Vec::new(),
+            turn_scope: None,
         }
     }
 }

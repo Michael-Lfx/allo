@@ -474,40 +474,71 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
             engine.and_then(|eng| eng.peek_router_followup(&router_id))
         };
         if let Some(followup) = next_followup {
-            let submission = parse_submission_u128(&followup.submission_id);
-            let res = harness.submit_message_targeted(
-                Some(&router_id),
-                &followup.text,
-                submission,
-                None,
-                followup.reply_to_object_id.as_deref(),
-                Some(ResumedSubmission {
-                    skip_contract_evolve: true,
-                    skip_push_user_line: false,
-                    bypass_busy_queue: true,
-                    expected_pending_followup_id: Some(
-                        followup.submission_id.clone(),
-                    ),
-                    structured_submission: followup.submission.clone(),
-                    ..ResumedSubmission::default()
-                }),
-            );
-            if let Err(err) = res {
-                tracing::debug!(
+            if let Ok(verified_scope) =
+                crate::handle::sessions::verify_followup_turn_scope(&followup)
+            {
+                let submission = parse_submission_u128(&followup.submission_id);
+                let res = harness.submit_message_targeted(
+                    Some(&router_id),
+                    &followup.text,
+                    submission,
+                    None,
+                    followup.reply_to_object_id.as_deref(),
+                    Some(ResumedSubmission {
+                        skip_contract_evolve: true,
+                        skip_push_user_line: false,
+                        bypass_busy_queue: true,
+                        expected_pending_followup_id: Some(
+                            followup.submission_id.clone(),
+                        ),
+                        structured_submission: followup.submission.clone(),
+                        turn_scope: Some(verified_scope),
+                        ..ResumedSubmission::default()
+                    }),
+                );
+                if let Err(err) = res {
+                    tracing::debug!(
+                        target: "flowy.router",
+                        router_id = %router_id,
+                        submission_id = %followup.submission_id,
+                        err,
+                        "deferred durable router follow-up remained queued"
+                    );
+                    if err == crate::handle::RECEIPT_SUPERSEDED_ERR {
+                        // The peeked follow-up was cancelled/pulled-back before
+                        // dispatch acquired the lock; immediately flush any next
+                        // queued follow-up or pending work-event announcement.
+                        schedule_router_inbox_flush(&harness, &router_id);
+                        return;
+                    }
+                    if err == "project.folder_unavailable" {
+                        harness.state.push_update(
+                            crate::handle::AgentUpdate::Session {
+                                id: router_id.clone(),
+                            },
+                        );
+                        // Fall through to Priority 2 so running Workers'
+                        // announcements are not blocked while awaiting reconfirm.
+                    } else {
+                        return;
+                    }
+                } else {
+                    return;
+                }
+            } else {
+                tracing::warn!(
                     target: "flowy.router",
+                    event = "followup_scope_reconfirmation_required",
                     router_id = %router_id,
                     submission_id = %followup.submission_id,
-                    err,
-                    "deferred durable router follow-up remained queued"
+                    "kept queued router follow-up pending explicit scope reconfirmation"
                 );
-                if err == crate::handle::RECEIPT_SUPERSEDED_ERR {
-                    // The peeked follow-up was cancelled/pulled-back before
-                    // dispatch acquired the lock; immediately flush any next
-                    // queued follow-up or pending work-event announcement.
-                    schedule_router_inbox_flush(&harness, &router_id);
-                }
+                harness.state.push_update(
+                    crate::handle::AgentUpdate::Session {
+                        id: router_id.clone(),
+                    },
+                );
             }
-            return;
         }
 
         // Priority 2: coalesced WorkEventBatch announcement (only when autonomous_drain is on).

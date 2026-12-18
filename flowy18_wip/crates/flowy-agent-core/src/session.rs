@@ -17,7 +17,7 @@ pub use coordination_types::{
     CorrectionRecord, CorrectionStatus, DependencyMode, DispatchRecord,
     GOAL_CONTINUATION_BUDGET, GoalPhase, GoalStep, OpenGoal,
     PendingRouterFollowup, QuestionResultRecord, SessionRole,
-    SubmissionAttribution, WorkAccessMode, WorkDependencySpec,
+    SubmissionAttribution, TurnScope, WorkAccessMode, WorkDependencySpec,
     brief_fingerprint,
 };
 pub use jsonl_store::{

@@ -202,12 +202,16 @@ impl AgentHandle {
         if self.inner.session_role(router_id) != SessionRole::Router {
             return Err("notice.agent_failed");
         }
+        if self.inner.is_session_archived(router_id) {
+            return Err("notice.target_archived");
+        }
+        let target = self.router_default_draft_target(router_id);
         self.accept_deferred_inner(
             Some(router_id),
             text,
             None,
             true,
-            None,
+            target,
             false,
         )
     }
@@ -222,15 +226,75 @@ impl AgentHandle {
         if self.inner.session_role(router_id) != SessionRole::Router {
             return Err("notice.agent_failed");
         }
+        if self.inner.is_session_archived(router_id) {
+            return Err("notice.target_archived");
+        }
+        let target = self.router_default_draft_target(router_id);
         let text = submission.text.clone();
         self.accept_deferred_inner(
             Some(router_id),
             &text,
             Some(submission),
             true,
-            None,
+            target,
             false,
         )
+    }
+
+    /// Durably accept a structured [`PromptSubmission`] strictly targeted at an
+    /// existing Router conversation while preserving the user's selected
+    /// per-turn project or explicit `Home` scope across `catalog_loading` and
+    /// restarts (`FIX-02`).
+    pub fn accept_deferred_router_submission_with_scope(
+        &self,
+        router_id: &str,
+        submission: PromptSubmission,
+        origin: SessionOrigin,
+        workspace: Option<AgentWorkspace>,
+    ) -> Result<AcceptedMessage, &'static str> {
+        if self.inner.session_role(router_id) != SessionRole::Router {
+            return Err("notice.agent_failed");
+        }
+        if self.inner.is_session_archived(router_id) {
+            return Err("notice.target_archived");
+        }
+        let target = DraftTarget {
+            origin,
+            workspace: workspace.map(|ws| SessionWorkspace { root: ws.root }),
+            role: SessionRole::Router,
+        };
+        let text = submission.text.clone();
+        self.accept_deferred_inner(
+            Some(router_id),
+            &text,
+            Some(submission),
+            true,
+            Some(target),
+            false,
+        )
+    }
+
+    fn router_default_draft_target(
+        &self,
+        router_id: &str,
+    ) -> Option<DraftTarget> {
+        let (origin, workspace_root) =
+            lock(&self.inner.state.live).get(router_id).map(|session| {
+                (session.origin.clone(), session.bound_workspace_root())
+            })?;
+        match origin {
+            SessionOrigin::Home => Some(DraftTarget {
+                origin: SessionOrigin::Home,
+                workspace: None,
+                role: SessionRole::Router,
+            }),
+            SessionOrigin::Project { project_id } => Some(DraftTarget {
+                origin: SessionOrigin::Project { project_id },
+                workspace: workspace_root.map(|root| SessionWorkspace { root }),
+                role: SessionRole::Router,
+            }),
+            SessionOrigin::Unknown => None,
+        }
     }
 
     fn accept_deferred_inner(

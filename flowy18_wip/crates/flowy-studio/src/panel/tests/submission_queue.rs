@@ -1054,6 +1054,7 @@ fn queued_followup_cancel_lossless_empty_box_pullback_and_immediate_working_refr
                     reply_to_object_id: None,
                     created_at_ms: 100,
                     submission: Some(rich_sub),
+                    turn_scope: Some(flowy_agent::TurnScope::home()),
                 },
             )
             .expect("enqueue #1");
@@ -1067,6 +1068,7 @@ fn queued_followup_cancel_lossless_empty_box_pullback_and_immediate_working_refr
                     reply_to_object_id: None,
                     created_at_ms: 101,
                     submission: None,
+                    turn_scope: Some(flowy_agent::TurnScope::home()),
                 },
             )
             .expect("enqueue #2");
@@ -1219,6 +1221,7 @@ fn queued_followup_cancel_lossless_empty_box_pullback_and_immediate_working_refr
                     reply_to_object_id: None,
                     created_at_ms: 102,
                     submission: None,
+                    turn_scope: Some(flowy_agent::TurnScope::home()),
                 },
             )
             .expect("enqueue #3");
@@ -1629,6 +1632,173 @@ fn stale_route_confirm_banner_clicks_reject_session_switch_b_to_c_and_b_c_b_and_
                 .filter(|row| matches!(row, flowy_agent::ChatLine::User { .. }))
                 .count(),
             1
+        );
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn fix02_unverified_queued_followup_renders_reconfirm_pill_and_reconfirms_without_fallback(
+    cx: &mut TestAppContext,
+) {
+    let root = crate::test_support::temp_test_path("fix02-studio-reconfirm");
+    let _ = std::fs::remove_dir_all(&root);
+    let proj_b = root.join("proj-b");
+    let vanished = root.join("vanished-dir");
+    std::fs::create_dir_all(&proj_b).unwrap();
+    let (panel, vcx) = cx.add_window_view({
+        let root = root.clone();
+        move |window, cx| {
+            let ui =
+                UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+            let mut panel = StudioPanel::new(
+                crate::test_support::test_studio_config(root),
+                ui,
+                window,
+                cx,
+            );
+            panel.host_owns_shell_top_bar = true;
+            panel
+        }
+    });
+    vcx.run_until_parked();
+    let (router_id, sub_legacy, sub_missing_dir) =
+        panel.update(vcx, |panel, cx| {
+            let rid = panel
+                .agent
+                .ensure_primary_router_session()
+                .expect("bind primary router");
+            panel.open_session(&rid, cx);
+            let sub_legacy = format!("submission-{:032x}", 0x2901_u128);
+            let sub_missing = format!("submission-{:032x}", 0x2902_u128);
+            panel
+                .agent
+                .enqueue_router_followup_for_test(
+                    &rid,
+                    flowy_agent::PendingRouterFollowup {
+                        submission_id: sub_legacy.clone(),
+                        text: "legacy queued without scope".into(),
+                        reply_to_object_id: None,
+                        created_at_ms: 100,
+                        submission: None,
+                        turn_scope: None,
+                    },
+                )
+                .expect("enqueue legacy followup");
+            panel
+                .agent
+                .enqueue_router_followup_for_test(
+                    &rid,
+                    flowy_agent::PendingRouterFollowup {
+                        submission_id: sub_missing.clone(),
+                        text: "queued for vanished folder".into(),
+                        reply_to_object_id: None,
+                        created_at_ms: 101,
+                        submission: None,
+                        turn_scope: Some(flowy_agent::TurnScope::project(
+                            None,
+                            vanished.clone(),
+                        )),
+                    },
+                )
+                .expect("enqueue vanished-folder followup");
+            panel.set_surface(StudioSurface::Chat, cx);
+            panel.refresh_chat(cx);
+            assert_eq!(panel.cached_queued_followups.len(), 2);
+            assert_eq!(
+                panel.cached_queued_followups[0].scope_notice_key,
+                Some("project.folder_unavailable")
+            );
+            assert_eq!(
+                panel.cached_queued_followups[1].scope_notice_key,
+                Some("project.folder_unavailable")
+            );
+            (rid, sub_legacy, sub_missing)
+        });
+    vcx.refresh().expect("render queued reconfirmation pills");
+    vcx.refresh()
+        .expect("sync composer queued reconfirmation pills");
+    assert!(
+        vcx.debug_bounds("composer-queued-reconfirm-0").is_some(),
+        "legacy missing-scope followup must display reconfirmation pill"
+    );
+    assert!(
+        vcx.debug_bounds("composer-queued-reconfirm-1").is_some(),
+        "vanished-folder followup must display reconfirmation pill"
+    );
+
+    // Explicit UI reconfirmation: select Project B AND keep non-empty draft text
+    // (pull-back disabled), then click the real `composer-queued-reconfirm-0`
+    // button. Unconditionally verify persisted durable scope is Project B
+    // (never Home) and the reconfirmation button clears.
+    let bound_b = panel.update(vcx, |panel, cx| {
+        panel.fill_prompt("unsent draft kept during reconfirm", cx);
+        panel
+            .bind_draft_workspace(&proj_b, cx)
+            .expect("select Project B for reconfirmation")
+    });
+    vcx.refresh().expect("redraw before clicking reconfirm");
+    panel.read_with(vcx, |panel, cx| {
+        assert_eq!(
+            panel.prompt.read(cx).value(),
+            "unsent draft kept during reconfirm",
+            "real editor must hold non-empty unsent draft before reconfirm"
+        );
+    });
+    let reconfirm_bounds = vcx
+        .debug_bounds("composer-queued-reconfirm-0")
+        .expect("clickable reconfirm button for sub_legacy");
+    vcx.simulate_click(reconfirm_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    vcx.refresh().expect("refresh after UI reconfirm click");
+    panel.read_with(vcx, |panel, cx| {
+        assert_eq!(
+            panel.prompt.read(cx).value(),
+            "unsent draft kept during reconfirm",
+            "reconfirming queued scope must preserve the real unsent draft verbatim"
+        );
+    });
+
+    panel.update(vcx, |panel, cx| {
+        panel.cancel_queued_followup(&sub_missing_dir, cx);
+        let remaining = panel.agent.pending_router_followups(&router_id);
+        let log_path = root.join("sessions").join(format!("{router_id}.jsonl"));
+        let log_text =
+            std::fs::read_to_string(&log_path).expect("read persisted router log");
+        let latest_record: serde_json::Value = log_text
+            .lines()
+            .rev()
+            .find_map(|line| {
+                let entry: serde_json::Value =
+                    serde_json::from_str(line).ok()?;
+                entry.get("record").cloned()
+            })
+            .expect("latest persisted router record");
+        let confirmed_in_pending = remaining
+            .iter()
+            .find(|f| f.submission_id == sub_legacy)
+            .and_then(|item| item.turn_scope.as_ref())
+            .and_then(|scope| scope.workspace.as_ref())
+            .map(|ws| ws.root.clone());
+        let confirmed_in_scopes = latest_record["submission_scopes"]
+            .get(&sub_legacy)
+            .and_then(|scope| scope["workspace"]["root"].as_str())
+            .map(std::path::PathBuf::from);
+        let persisted_root = confirmed_in_pending.or(confirmed_in_scopes);
+        assert_eq!(
+            persisted_root.as_deref(),
+            Some(bound_b.as_path()),
+            "UI reconfirm click MUST unconditionally persist Project B scope (pending or submission_scopes); record={latest_record}"
+        );
+        assert!(
+            panel
+                .cached_queued_followups
+                .iter()
+                .all(|item| item.submission_id != sub_legacy
+                    || item.scope_notice_key.is_none()),
+            "reconfirmed sub_legacy must clear its scope_notice_key"
         );
     });
 

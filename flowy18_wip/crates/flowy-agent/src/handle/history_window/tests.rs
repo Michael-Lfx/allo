@@ -612,6 +612,7 @@ fn h03_last_twenty_turns_keep_global_indices_and_child_cards_and_followups() {
         reply_to_object_id: None,
         created_at_ms: 999,
         submission: None,
+        turn_scope: Some(flowy_agent_core::TurnScope::home()),
     });
     engine.insert_session(rec).unwrap();
 

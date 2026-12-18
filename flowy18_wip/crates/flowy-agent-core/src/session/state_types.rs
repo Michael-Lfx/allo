@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use super::coordination_types::{
     CorrectionRecord, DispatchRecord, OpenGoal, PendingRouterFollowup,
-    QuestionResultRecord, SessionRole, SubmissionAttribution, WorkAccessMode,
-    WorkDependencySpec, is_false,
+    QuestionResultRecord, SessionRole, SubmissionAttribution, TurnScope,
+    WorkAccessMode, WorkDependencySpec, is_false,
 };
 use super::work_contract::WorkContract;
 use crate::invocation_telemetry::InvocationTelemetryRecord;
@@ -326,6 +326,8 @@ pub struct SessionRecord {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub submission_attributions: BTreeMap<String, SubmissionAttribution>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub submission_scopes: BTreeMap<String, TurnScope>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub receipt_attributions: BTreeMap<String, SubmissionAttribution>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub card_origins: BTreeMap<String, String>,
@@ -396,6 +398,7 @@ impl SessionRecord {
             pending_router_followups: self.pending_router_followups.clone(),
             dispatch_requests: self.dispatch_requests.clone(),
             submission_attributions: self.submission_attributions.clone(),
+            submission_scopes: self.submission_scopes.clone(),
             receipt_attributions: self.receipt_attributions.clone(),
             card_origins: self.card_origins.clone(),
             pending_card_resolution: self.pending_card_resolution.clone(),

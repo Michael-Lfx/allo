@@ -783,6 +783,7 @@ mod tests {
                 reply_to_object_id: None,
                 created_at_ms: 1_000,
                 submission: None,
+                turn_scope: Some(flowy_agent_core::TurnScope::home()),
             },
         );
         assert!(

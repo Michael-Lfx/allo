@@ -73,7 +73,7 @@ pub use session::{
     ScopeConfirmTargetRecord, ScopedFileEditLock, SessionIndex, SessionOrigin,
     SessionRecord, SessionRole, SessionTurnTracking, SessionTurnUsageIndex,
     SessionWorkspace, StopHandoffManifest, SubmissionAttribution,
-    SubmissionOutcome, TrackedObject, TrackedObjectKind, TurnState,
+    SubmissionOutcome, TrackedObject, TrackedObjectKind, TurnScope, TurnState,
     TurnUsageRuntimeContext, WorkAccessMode, WorkContract, WorkDependencySpec,
     WorkspaceTargetCandidate, brief_fingerprint, count_flowy_llm_calls_by_turn,
     is_scratch_deliverable_name,
@@ -328,12 +328,15 @@ mod router_core_tests {
             attachments: Vec::new(),
             quote: None,
         };
+        let expected_scope =
+            TurnScope::project(Some("proj-b".into()), scratch.0.join("proj-b"));
         let item = PendingRouterFollowup {
             submission_id: sub_id,
             text: "/demo second question".into(),
             reply_to_object_id: None,
             created_at_ms: 10,
             submission: Some(structured_followup.clone()),
+            turn_scope: Some(expected_scope.clone()),
         };
         assert_eq!(
             engine
@@ -357,6 +360,7 @@ mod router_core_tests {
                         reply_to_object_id: None,
                         created_at_ms: 11,
                         submission: None,
+                        turn_scope: None,
                     },
                     1,
                 )
@@ -402,14 +406,21 @@ mod router_core_tests {
             Some(&structured_followup),
             "PendingRouterFollowup.submission must persist across Engine reload"
         );
-        // Legacy PendingRouterFollowup JSON without `submission` deserializes cleanly.
+        assert_eq!(
+            reopened_followups[0].turn_scope.as_ref(),
+            Some(&expected_scope),
+            "PendingRouterFollowup.turn_scope must persist across Engine reload"
+        );
+        // Legacy PendingRouterFollowup JSON without `submission` or `turn_scope` deserializes cleanly.
         let legacy_followup: PendingRouterFollowup = serde_json::from_str(
             r#"{"submission_id":"sub-legacy","text":"legacy","created_at_ms":1}"#,
         )
         .expect("deserialize legacy PendingRouterFollowup");
         assert!(legacy_followup.submission.is_none());
+        assert!(legacy_followup.turn_scope.is_none());
 
-        // Starting the queued follow-up pops it atomically in Engine::prepare.
+        // Starting the queued follow-up pops it atomically in Engine::prepare
+        // and carries its turn_scope into durable `submission_scopes`.
         let rt = tokio::runtime::Runtime::new().unwrap();
         let fut = reopened
             .start_with_config(
@@ -425,6 +436,17 @@ mod router_core_tests {
             Vec::new(),
             "Engine::prepare must atomically pop matched pending_router_followups"
         );
+        let sub42 = format!("submission-{:032x}", 42_u128);
+        assert_eq!(
+            reopened
+                .with_session("r-1", |rec| rec
+                    .submission_scopes
+                    .get(&sub42)
+                    .cloned())
+                .flatten(),
+            Some(expected_scope),
+            "Engine::prepare must durably persist turn_scope into submission_scopes"
+        );
         let outcome = rt.block_on(fut).unwrap();
         assert_eq!(outcome, LoopOutcome::Completed);
         assert_eq!(reopened.submitted_session(42).as_deref(), Some("r-1"));
@@ -436,6 +458,7 @@ mod router_core_tests {
             reply_to_object_id: None,
             created_at_ms: 10,
             submission: None,
+            turn_scope: None,
         };
         let drop_me = PendingRouterFollowup {
             submission_id: "submission-drop".into(),
@@ -443,6 +466,7 @@ mod router_core_tests {
             reply_to_object_id: None,
             created_at_ms: 11,
             submission: None,
+            turn_scope: Some(TurnScope::home()),
         };
         assert_eq!(
             reopened
@@ -476,6 +500,29 @@ mod router_core_tests {
             vec![keep.clone()]
         );
 
+        // Explicit scope reconfirmation persists atomically and rolls back on I/O failure.
+        let confirmed_scope = TurnScope::project(
+            Some("proj-reconfirmed".into()),
+            scratch.0.join("proj-rc"),
+        );
+        assert!(
+            reloaded
+                .update_router_followup_scope(
+                    "r-1",
+                    "submission-keep",
+                    confirmed_scope.clone(),
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            reloaded.pending_router_followups("r-1")[0]
+                .turn_scope
+                .as_ref(),
+            Some(&confirmed_scope)
+        );
+        let mut keep_confirmed = keep;
+        keep_confirmed.turn_scope = Some(confirmed_scope);
+
         // Storage save failure must roll back both FIFO item and updated_at cleanly.
         let index_path = SessionIndex::path(&scratch.0);
         let prev_updated = reloaded
@@ -485,11 +532,30 @@ mod router_core_tests {
         std::fs::create_dir_all(&index_path).expect("replace index with dir");
         std::fs::write(index_path.join("blocker"), b"x")
             .expect("populate blocker dir");
+        let scope_err = reloaded
+            .update_router_followup_scope(
+                "r-1",
+                "submission-keep",
+                TurnScope::home(),
+            )
+            .expect_err("scope update storage error must fail closed");
+        assert!(matches!(scope_err, RunError::Storage(_)));
+        assert_eq!(
+            reloaded.pending_router_followups("r-1"),
+            vec![keep_confirmed.clone()]
+        );
+        assert_eq!(
+            reloaded.with_session("r-1", |rec| rec.updated_at),
+            Some(prev_updated)
+        );
         let err = reloaded
             .remove_router_followup("r-1", "submission-keep")
             .expect_err("storage error must fail closed");
         assert!(matches!(err, RunError::Storage(_)));
-        assert_eq!(reloaded.pending_router_followups("r-1"), vec![keep]);
+        assert_eq!(
+            reloaded.pending_router_followups("r-1"),
+            vec![keep_confirmed]
+        );
         assert_eq!(
             reloaded.with_session("r-1", |rec| rec.updated_at),
             Some(prev_updated)

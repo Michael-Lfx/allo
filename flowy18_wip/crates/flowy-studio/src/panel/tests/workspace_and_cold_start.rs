@@ -624,9 +624,18 @@ fn cold_start_workspace_a_draft_switch_to_b_creates_single_workspace_a_router_an
             flowy_agent::SessionRole::Router
         );
         assert_eq!(sessions[0].project_id, None);
+        // FIX-03 contract (replacing pre-A2 permanently project-bound Router):
+        // the newly created primary Router stays Home-scoped (`workspace_root
+        // == None`) and is bound in `router_space.json`, while Project A's
+        // scope was stamped onto the cold-start receipt & persisted per-turn.
         assert_eq!(
-            sessions[0].workspace_root.as_deref(),
-            Some(bound_a.borrow().as_path())
+            panel.agent.primary_router_id().as_deref(),
+            Some(sessions[0].id.as_str()),
+            "cold-start drain must bind the newly created Router as primary"
+        );
+        assert_eq!(
+            sessions[0].workspace_root, None,
+            "primary Router must remain Home-scoped instead of permanently locking Workspace A"
         );
         assert_eq!(
             panel.draft_workspace.as_deref(),
@@ -1382,6 +1391,200 @@ fn pr4_r12_awaiting_approval_legacy_row_hides_stop_button_and_r13_project_withou
         "Stop button must not render for folded awaiting_approval legacy row"
     );
 
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn fix03_cold_start_with_existing_primary_router_and_no_active_session_reuses_single_primary_root(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = open_cold_panel(cx, "fix03-existing-primary-cold");
+    let proj_b_dir = root.join("proj-b");
+    std::fs::create_dir_all(&proj_b_dir).unwrap();
+    let primary_id = Rc::new(RefCell::new(String::new()));
+    panel.update(cx, |panel, cx| {
+        let rid = panel
+            .agent
+            .ensure_primary_router_session()
+            .expect("bind primary router");
+        *primary_id.borrow_mut() = rid;
+        panel.agent.clear_active().expect("clear active session");
+        assert_eq!(panel.agent.active_session_id(), None);
+        panel
+            .bind_draft_workspace(&proj_b_dir, cx)
+            .expect("bind workspace B");
+        panel.catalog_loading = true;
+        panel.cloud_ready = false;
+        panel.initialized = true;
+        panel.fill_prompt("cold start prompt with existing primary router", cx);
+        panel.send_prompt(cx);
+        assert_eq!(panel.notice, None);
+        assert_eq!(visible_prompt(panel, cx), "");
+        assert_eq!(panel.agent.pending_acceptances().len(), 1);
+
+        panel.agent.apply_config(LlmConfig::default()).unwrap();
+        panel.catalog_loading = false;
+        panel.cloud_ready = true;
+        panel.notify_cloud_ready(cx);
+        panel.refresh_pending_receipts(cx);
+    });
+    cx.run_until_parked();
+    panel.update(cx, |panel, cx| {
+        let deadline = std::time::Instant::now()
+            + flowy_core::test_wait_timeout(std::time::Duration::from_secs(5));
+        while (panel.agent.has_active_claim()
+            || !panel.agent.pending_acceptances().is_empty())
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            panel.refresh_pending_receipts(cx);
+        }
+        let sessions = panel.agent.list_sessions();
+        assert_eq!(
+            sessions.len(),
+            1,
+            "cold-start drain with an existing primary Router must reuse it instead of spawning a second Router"
+        );
+        let expected_id = primary_id.borrow().clone();
+        assert_eq!(sessions[0].id, expected_id);
+        assert_eq!(panel.agent.primary_router_id(), Some(expected_id.clone()));
+        assert_eq!(
+            sessions[0].workspace_root, None,
+            "primary Router must remain Home-scoped rather than permanently binding the turn workspace"
+        );
+        let lines = panel.agent.session_lines(&expected_id);
+        assert!(lines.iter().any(|l| matches!(
+            l,
+            flowy_agent::ChatLine::User { text, .. }
+                if text.contains("cold start prompt with existing primary router")
+        )));
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn fix03_empty_db_two_consecutive_cold_start_sends_bind_single_home_primary_router(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = open_cold_panel(cx, "fix03-empty-two-cold");
+    let proj_a_dir = root.join("proj-a");
+    let proj_b_dir = root.join("proj-b");
+    std::fs::create_dir_all(&proj_a_dir).unwrap();
+    std::fs::create_dir_all(&proj_b_dir).unwrap();
+    panel.update(cx, |panel, cx| {
+        panel.catalog_loading = true;
+        panel.cloud_ready = false;
+        panel.initialized = true;
+
+        panel
+            .bind_draft_workspace(&proj_a_dir, cx)
+            .expect("bind workspace A");
+        panel.fill_prompt("empty db first cold task", cx);
+        panel.send_prompt(cx);
+        assert_eq!(panel.notice, None);
+
+        panel
+            .bind_draft_workspace(&proj_b_dir, cx)
+            .expect("bind workspace B");
+        panel.fill_prompt("empty db second cold task", cx);
+        panel.send_prompt(cx);
+        assert_eq!(panel.notice, None);
+        assert_eq!(panel.agent.pending_acceptances().len(), 2);
+
+        panel.agent.apply_config(LlmConfig::default()).unwrap();
+        panel.catalog_loading = false;
+        panel.cloud_ready = true;
+        panel.notify_cloud_ready(cx);
+        panel.refresh_pending_receipts(cx);
+    });
+    cx.run_until_parked();
+    panel.update(cx, |panel, cx| {
+        let deadline = std::time::Instant::now()
+            + flowy_core::test_wait_timeout(std::time::Duration::from_secs(5));
+        while (panel.agent.has_active_claim()
+            || !panel.agent.pending_acceptances().is_empty()
+            || panel.agent.has_busy_session())
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            panel.refresh_pending_receipts(cx);
+        }
+        let sessions = panel.agent.list_sessions();
+        assert_eq!(
+            sessions.len(),
+            1,
+            "two consecutive cold-start sends on an empty DB must converge on strictly one primary Router"
+        );
+        let root_id = sessions[0].id.clone();
+        assert_eq!(
+            panel.agent.primary_router_id(),
+            Some(root_id.clone()),
+            "newly created cold-start primary Router must be persisted in router_space.json"
+        );
+        assert_eq!(
+            sessions[0].workspace_root, None,
+            "newly created primary Router must stay Home-scoped and not permanently bind Project A"
+        );
+        let lines = panel.agent.session_lines(&root_id);
+        assert!(lines.iter().any(|l| matches!(
+            l,
+            flowy_agent::ChatLine::User { text, .. }
+                if text.contains("empty db first cold task")
+        )));
+        assert!(lines.iter().any(|l| matches!(
+            l,
+            flowy_agent::ChatLine::User { text, .. }
+                if text.contains("empty db second cold task")
+        )));
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn fix02_existing_router_catalog_loading_preserves_selected_project_b_scope(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = open_cold_panel(cx, "fix02-existing-router-proj-b");
+    let proj_b_dir = root.join("proj-b");
+    std::fs::create_dir_all(&proj_b_dir).unwrap();
+    panel.update(cx, |panel, cx| {
+        panel.host_owns_shell_top_bar = true;
+        let rid = panel
+            .agent
+            .ensure_primary_router_session()
+            .expect("bind primary router");
+        panel.open_session(&rid, cx);
+        let bound_b = panel
+            .bind_draft_workspace(&proj_b_dir, cx)
+            .expect("select Project B on existing Home primary Router");
+        assert_eq!(panel.agent.active_session_id().as_deref(), Some(rid.as_str()));
+        panel.catalog_loading = true;
+        panel.cloud_ready = false;
+        panel.initialized = true;
+        panel.fill_prompt("existing router catalog loading project B", cx);
+        panel.send_prompt(cx);
+        assert_eq!(panel.notice, None);
+
+        let pending = panel.agent.pending_acceptances();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].target_session_id.as_deref(), Some(rid.as_str()));
+        let draft = pending[0]
+            .draft_target
+            .as_deref()
+            .expect("deferred receipt on existing Router must preserve selected Project B draft_target");
+        assert_eq!(draft.role, flowy_agent::SessionRole::Router);
+        assert!(matches!(
+            draft.origin,
+            flowy_agent::SessionOrigin::Project { .. }
+        ));
+        assert_eq!(
+            draft.workspace.as_ref().map(|w| w.root.as_path()),
+            Some(bound_b.as_path())
+        );
+    });
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
