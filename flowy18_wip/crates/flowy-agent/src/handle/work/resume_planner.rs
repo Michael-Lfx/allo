@@ -39,7 +39,34 @@ fn find_workspace_candidate_root(
     record: &SessionRecord,
     candidate_id: &str,
     rel_path: &str,
+    trusted_turn_scope: Option<&flowy_agent_core::TurnScope>,
 ) -> Option<std::path::PathBuf> {
+    if let Some(scope) = trusted_turn_scope {
+        // A confirmed project scope is the only authority for the target root;
+        // same path/content in the Router's current window must never win.
+        if let Some(ws) = scope.workspace.as_ref() {
+            crate::handle::target_scope::verify_workspace_regular_file(
+                &ws.root, rel_path, None,
+            )
+            .ok()?;
+            return Some(ws.root.clone());
+        }
+        // Home has no external project root: only the child actually owning
+        // this candidate with the confirmed Home origin may supply its root.
+        for child in engine.child_sessions(&record.id) {
+            if child.target_candidates.contains_key(candidate_id)
+                && child.origin == scope.origin
+                && let Some(ws) = child.workspace.as_ref()
+                && crate::handle::target_scope::verify_workspace_regular_file(
+                    &ws.root, rel_path, None,
+                )
+                .is_ok()
+            {
+                return Some(ws.root.clone());
+            }
+        }
+        return None;
+    }
     if let Some(ws) = record.workspace.as_ref()
         && crate::handle::target_scope::verify_workspace_regular_file(
             &ws.root, rel_path, None,
@@ -65,6 +92,7 @@ pub(super) fn build_disambig_resume_plan(
     object_ids: &[String],
     origin_message_id: Option<String>,
     previous_contract_override: Option<&WorkContract>,
+    trusted_turn_scope: Option<&flowy_agent_core::TurnScope>,
 ) -> Result<DisambigResumePlan, &'static str> {
     let PendingCard::Disambiguation {
         card_id,
@@ -112,6 +140,7 @@ pub(super) fn build_disambig_resume_plan(
                 record,
                 chosen_id,
                 &cand.rel_path,
+                trusted_turn_scope,
             )
             .ok_or("notice.target_changed_reselect")?;
             let current =
@@ -148,6 +177,7 @@ pub(super) fn build_disambig_resume_plan(
                     bypass_busy_queue: true,
                     origin_message_id,
                     dispatch_identity: resume_identity,
+                    turn_scope: trusted_turn_scope.cloned(),
                     ..ResumedSubmission::default()
                 },
             });
@@ -199,6 +229,7 @@ pub(super) fn build_disambig_resume_plan(
                 bypass_busy_queue: true,
                 origin_message_id,
                 dispatch_identity: resume_identity,
+                turn_scope: trusted_turn_scope.cloned(),
                 ..ResumedSubmission::default()
             },
         });
@@ -345,6 +376,16 @@ impl AgentRuntime {
             restore_fallback(self, &engine, session_id);
             return;
         }
+        let Ok(trusted_turn_scope) =
+            crate::handle::router::space_state::recover_card_resume_turn_scope(
+                &self.state.root,
+                &record,
+                staged.origin_message_id.as_deref(),
+            )
+        else {
+            restore_fallback(self, &engine, session_id);
+            return;
+        };
         let Ok(plan) = build_disambig_resume_plan(
             &engine,
             &record,
@@ -352,6 +393,7 @@ impl AgentRuntime {
             &staged.selected_object_ids,
             staged.origin_message_id.clone(),
             staged.previous_contract.as_ref(),
+            trusted_turn_scope.as_ref(),
         ) else {
             restore_fallback(self, &engine, session_id);
             return;
@@ -395,6 +437,22 @@ impl AgentRuntime {
         let is_router = engine
             .with_session(session_id, |rec| rec.role == SessionRole::Router)
             .unwrap_or(false);
+        if is_router
+            && matches!(resumed.prompt_source, MessageSource::CardResume)
+            && resumed.turn_scope.is_none()
+        {
+            let Some(record) = engine.session(session_id) else {
+                return Err("project.folder_unavailable");
+            };
+            let recovered =
+                crate::handle::router::space_state::recover_card_resume_turn_scope(
+                    &self.state.root,
+                    &record,
+                    resumed.origin_message_id.as_deref(),
+                )?;
+            resumed.turn_scope =
+                Some(recovered.ok_or("project.folder_unavailable")?);
+        }
         if !is_router && resumed.structured_submission.is_none() {
             resumed.structured_submission =
                 self.latest_worker_submission(session_id);

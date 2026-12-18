@@ -175,25 +175,32 @@ pub(super) fn resolve_dispatch_target_scope(
             .get(chosen_id)
             .cloned()
             .ok_or("INVALID_TARGET_CANDIDATE")?;
-        let ws_root = parent
-            .workspace
+        // A confirmed dispatch scope owns its target root. The Router record's
+        // current window may already point at another project with an
+        // identical path/content hash and must never supply this lock root.
+        let bound_scope = req
+            .explicit_dispatch_turn_scope
             .as_ref()
-            .map(|w| w.root.clone())
-            .or_else(|| {
-                engine
-                    .child_sessions(router_id)
-                    .into_iter()
-                    .find_map(|child| {
-                        child
-                            .target_candidates
-                            .contains_key(chosen_id)
-                            .then(|| {
-                                child.workspace.as_ref().map(|w| w.root.clone())
-                            })
-                            .flatten()
-                    })
-            })
-            .ok_or("TARGET_CHANGED_RESELECT")?;
+            .or(req.automation_turn_scope.as_ref());
+        let ws_root = match bound_scope {
+            Some(scope) => scope.workspace.as_ref().map(|w| w.root.clone()),
+            None => parent.workspace.as_ref().map(|w| w.root.clone()),
+        }
+        .or_else(|| {
+            engine
+                .child_sessions(router_id)
+                .into_iter()
+                .find_map(|child| {
+                    child
+                        .target_candidates
+                        .contains_key(chosen_id)
+                        .then(|| {
+                            child.workspace.as_ref().map(|w| w.root.clone())
+                        })
+                        .flatten()
+                })
+        })
+        .ok_or("TARGET_CHANGED_RESELECT")?;
         let current =
             crate::handle::target_scope::verify_workspace_regular_file(
                 &ws_root,

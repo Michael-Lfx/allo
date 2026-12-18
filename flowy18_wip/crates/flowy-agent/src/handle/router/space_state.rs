@@ -847,6 +847,53 @@ pub(in crate::handle) fn lookup_turn_workspace_scope_with_record(
     Some(TurnWorkspaceScope::from_turn_scope(durable))
 }
 
+/// Recovers the full live-validated `TurnScope` for a Router card resume from
+/// the host's original card-origin/submission record. Both the durable B1 map
+/// and its process-local mirror must agree when present; a hash-only or
+/// missing record is rejected instead of borrowing the current Router window.
+pub(in crate::handle) fn recover_card_resume_turn_scope(
+    root: &Path,
+    record: &flowy_agent_core::SessionRecord,
+    origin_message_id: Option<&str>,
+) -> Result<Option<flowy_agent_core::TurnScope>, &'static str> {
+    if record.role != SessionRole::Router {
+        return Ok(None);
+    }
+    let Some(origin) =
+        origin_message_id.map(str::trim).filter(|id| !id.is_empty())
+    else {
+        return Err("project.folder_unavailable");
+    };
+    let durable = record.submission_scopes.get(origin).cloned();
+    let in_memory =
+        lookup_turn_workspace_scope(root, &record.id, None, Some(origin))
+            .map(|scope| scope.to_turn_scope());
+    let scope = match (durable, in_memory) {
+        (Some(durable), Some(in_memory)) => {
+            let durable_key = canonical_context_scope_key(
+                &durable.origin,
+                durable.workspace.as_ref().map(|ws| ws.root.as_path()),
+            );
+            let memory_key = canonical_context_scope_key(
+                &in_memory.origin,
+                in_memory.workspace.as_ref().map(|ws| ws.root.as_path()),
+            );
+            if durable_key.is_none() || durable_key != memory_key {
+                return Err("project.folder_unavailable");
+            }
+            durable
+        }
+        (Some(durable), None) => durable,
+        (None, Some(in_memory)) => in_memory,
+        (None, None) => return Err("project.folder_unavailable"),
+    };
+    let verified = match crate::handle::sessions::validate_turn_scope(&scope) {
+        Ok(verified) => verified,
+        Err(reason) => return Err(reason.notice_key()),
+    };
+    Ok(Some(verified))
+}
+
 /// Computes the canonical, collision-resistant outbound context scope key
 /// for a session/turn origin and optional workspace directory.
 ///

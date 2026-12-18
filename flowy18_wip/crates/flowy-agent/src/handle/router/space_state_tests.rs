@@ -2433,3 +2433,96 @@ fn fix03_archive_probe_cache_and_corrupt_or_unsafe_fail_closed() {
     drop(sessions);
     let _ = flowy_core::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn card_resume_scope_recovery_rejects_hash_only_and_conflicting_cache() {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-card-scope-recovery-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let project_a = root.join("project-a");
+    let project_b = root.join("project-b");
+    std::fs::create_dir_all(&project_a).unwrap();
+    std::fs::create_dir_all(&project_b).unwrap();
+    let origin = "submission-card-origin";
+    let scope_a = flowy_agent_core::TurnScope::project(
+        Some("alpha".into()),
+        project_a.clone(),
+    );
+    let scope_b =
+        flowy_agent_core::TurnScope::project(Some("beta".into()), project_b);
+    let mut record = SessionRecord {
+        id: "r-card-scope-recovery".into(),
+        role: SessionRole::Router,
+        origin: SessionOrigin::Project {
+            project_id: Some("alpha".into()),
+        },
+        workspace: Some(SessionWorkspace {
+            root: project_a.clone(),
+        }),
+        ..SessionRecord::default()
+    };
+    let key_a = space_state::canonical_context_scope_key(
+        &scope_a.origin,
+        Some(project_a.as_path()),
+    )
+    .unwrap();
+    record.turn_context_scopes.insert(origin.into(), key_a);
+    assert_eq!(
+        space_state::recover_card_resume_turn_scope(
+            &root,
+            &record,
+            Some(origin),
+        ),
+        Err("project.folder_unavailable"),
+        "hash-only context metadata must never be turned into a project scope"
+    );
+    record
+        .submission_scopes
+        .insert(origin.into(), scope_a.clone());
+    let recovered = space_state::recover_card_resume_turn_scope(
+        &root,
+        &record,
+        Some(origin),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(recovered.origin, scope_a.origin);
+    assert_eq!(
+        recovered.workspace.unwrap().root,
+        crate::resolve_safe_local_dir(&project_a).unwrap()
+    );
+    let handle = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            base_url: String::new(),
+            model: String::new(),
+            provider: String::new(),
+            ..LlmConfig::default()
+        },
+    );
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+    space_state::record_turn_workspace_scope_with_engine(
+        &root,
+        &record.id,
+        origin,
+        space_state::TurnWorkspaceScope::from_turn_scope(&scope_b),
+        &engine,
+    );
+    assert_eq!(
+        space_state::recover_card_resume_turn_scope(
+            &root,
+            &record,
+            Some(origin),
+        ),
+        Err("project.folder_unavailable"),
+        "durable A and process-local B evidence conflict must fail closed"
+    );
+    drop(engine);
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&root);
+}

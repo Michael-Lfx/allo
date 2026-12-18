@@ -2103,17 +2103,37 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
             .service()
             .cloned()
             .expect("automation service running");
+        // Both fixtures are ordinary Home Router conversations. Persist the
+        // complete validated scope instead of creating legacy NULL rows.
+        let home_scope =
+            serde_json::to_string(&flowy_agent::TurnScope::home()).unwrap();
+        assert_eq!(
+            app.studio
+                .read(cx)
+                .agent
+                .active_context_scope_key()
+                .as_deref(),
+            Some("home")
+        );
         let pending = service
-            .create_pending(&conv_a, task_input("Unconfirmed Task"))
+            .create_pending_in_scope(
+                &conv_a,
+                task_input("Unconfirmed Task"),
+                &home_scope,
+            )
             .unwrap();
         let pending_other = service
-            .create_pending(&conv_b, task_input("Other Conv Unconfirmed"))
+            .create_pending_in_scope(
+                &conv_b,
+                task_input("Other Conv Unconfirmed"),
+                &home_scope,
+            )
             .unwrap();
         let confirmed = service
-            .create(&conv_a, task_input("Confirmed Task"))
+            .create_in_scope(&conv_a, task_input("Confirmed Task"), &home_scope)
             .unwrap();
         let archived_task = service
-            .create(&conv_b, task_input("Archived Task"))
+            .create_in_scope(&conv_b, task_input("Archived Task"), &home_scope)
             .unwrap();
         let reminder_input = |title: &str| AutomationInput {
             title: title.to_owned(),
@@ -2128,10 +2148,18 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
             access: flowy_automation::Access::Read,
         };
         let reminder_chat = service
-            .create(&conv_a, reminder_input("Chat Reminder"))
+            .create_in_scope(
+                &conv_a,
+                reminder_input("Chat Reminder"),
+                &home_scope,
+            )
             .unwrap();
         let reminder_page = service
-            .create(&conv_a, reminder_input("Page Reminder"))
+            .create_in_scope(
+                &conv_a,
+                reminder_input("Page Reminder"),
+                &home_scope,
+            )
             .unwrap();
         // Put conv_a on Chat surface so top-bar ⏰ N popover mounts when opened.
         app.studio.update(cx, |panel, cx| {

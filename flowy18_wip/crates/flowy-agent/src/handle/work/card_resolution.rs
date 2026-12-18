@@ -194,6 +194,12 @@ impl AgentHandle {
                 ref disambig_card @ PendingCard::Disambiguation { .. },
                 CardSelection::Disambiguate { object_ids },
             ) => {
+                let trusted_turn_scope =
+                    crate::handle::router::space_state::recover_card_resume_turn_scope(
+                        &self.inner.state.root,
+                        &record,
+                        card_origin.as_deref(),
+                    )?;
                 let plan = build_disambig_resume_plan(
                     &engine,
                     &record,
@@ -201,6 +207,7 @@ impl AgentHandle {
                     &object_ids,
                     card_origin,
                     None,
+                    trusted_turn_scope.as_ref(),
                 )?;
                 let removed_card = engine
                     .begin_card_resolution_with_lock(
