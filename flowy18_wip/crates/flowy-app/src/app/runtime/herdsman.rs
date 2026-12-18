@@ -173,7 +173,7 @@ fn hold_pipe(
 ) -> std::io::Result<()> {
     let mut pipe = flowy_core::fs::open_with(
         status_pipe_path(),
-        &std::fs::OpenOptions::new().read(true).write(true),
+        std::fs::OpenOptions::new().read(true).write(true),
     )?;
     pipe.write_all(b"/status")?;
     pipe.flush()?;
