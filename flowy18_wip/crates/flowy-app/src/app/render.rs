@@ -124,6 +124,10 @@ impl FlowyApp {
                 let entries = self.library.read(cx).opus_entries().to_vec();
                 let catalog =
                     self.studio.read(cx).agent.creation_catalog_path();
+                let session_models =
+                    self.studio.read(cx).catalog.models.clone();
+                let session_tier = self.cloud_sync.read(cx).effective_tier();
+                let session_model = self.prefs.model;
                 let fresh = if self.creation.read(cx).needs_locale(&self.i18n) {
                     Some(self.i18n.clone())
                 } else {
@@ -135,6 +139,11 @@ impl FlowyApp {
                     if let Some(i18n) = fresh {
                         desk.install(i18n);
                     }
+                    desk.sync_text_tier(
+                        session_model,
+                        &session_models,
+                        session_tier,
+                    );
                     desk.show(entries, theme, ui, catalog, window, cx)
                 });
                 canvas.child(

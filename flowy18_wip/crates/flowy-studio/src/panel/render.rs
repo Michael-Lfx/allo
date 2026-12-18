@@ -61,9 +61,14 @@ impl StudioPanel {
         _window: &mut Window,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
+        let route_banner = self
+            .agent
+            .active_session_id()
+            .and_then(|sid| self.route_confirmation_banner(&sid, cx));
         crate::home::HomeStageView {
             hero: self.home_hero.clone(),
             composer: self.composer.clone(),
+            route_banner,
             starter_section: self.starter_section(cx),
             desk_resume_pill: if self.host_owns_shell_top_bar {
                 None
@@ -92,13 +97,24 @@ impl StudioPanel {
         } else {
             true
         };
-        let pending_cards_slot = self.pending_cards_slot(cx);
+        let in_work_stage = work_stage_body.is_some();
+        // Pending cards stay off the work stage. The route confirmation still
+        // has to sit above that composer, or send is blocked with no action.
+        let pending_cards_slot = if in_work_stage {
+            self.agent
+                .active_session_id()
+                .and_then(|sid| self.route_confirmation_banner(&sid, cx))
+        } else {
+            self.pending_cards_slot(cx)
+        };
         let bg_tasks_open = self.popover == ActivePopover::BgTasks;
         // Keep the pending-decision capsule uncluttered by omitting the
         // redundant chat `bg-tasks-pill` unless its popover is actively open
         // and needs the `bg-tasks-trigger` anchor.
         let bg_pill = if self.host_owns_shell_top_bar
-            || (pending_cards_slot.is_some() && !bg_tasks_open)
+            || (!in_work_stage
+                && pending_cards_slot.is_some()
+                && !bg_tasks_open)
         {
             None
         } else {
@@ -469,11 +485,11 @@ impl StudioPanel {
             max_height_px,
             ui: self.ui.clone(),
             i18n: self.i18n.clone(),
-            on_select_tier: Self::panel_arg_cb(cx, |panel, tier, cx| {
+            on_select_tier: Self::panel_arg_cb(cx, |panel, pick, cx| {
                 if panel.agent.turn_status().is_busy() {
                     return;
                 }
-                cx.emit(StudioEvent::TierSelected(tier));
+                cx.emit(StudioEvent::TierSelected(pick));
                 panel.close_all_popovers();
                 cx.notify();
             }),
@@ -536,9 +552,12 @@ impl StudioPanel {
         let top_bar = (!(self.host_owns_shell_top_bar
             && self.surface == StudioSurface::Home))
             .then(|| self.studio_top_bar(window, cx).into_any_element());
-        let notice_banner = self
-            .render_notice_banner()
-            .map(IntoElement::into_any_element);
+        // The plain status line has no action. Put the confirm button on the
+        // same line the user already reads, including Home and Board.
+        let notice_banner = self.route_confirmation_notice(cx).or_else(|| {
+            self.render_notice_banner()
+                .map(IntoElement::into_any_element)
+        });
         let content = match self.surface {
             StudioSurface::Home => {
                 self.home_stage(window, cx).into_any_element()

@@ -703,7 +703,7 @@ fn unavailable_or_locked_tiers_never_change_the_selected_route(
 
             // The mapped id is missing: unavailable must not move the
             // selection or pretend the route was applied.
-            app.select_tier(flowy_agent::Model::Standard, cx);
+            app.select_cloud_tier(flowy_agent::Model::Standard, cx);
             assert_eq!(app.prefs.model, flowy_agent::Model::Lite);
             assert_eq!(app.notice, Some("notice.model_unavailable"));
             assert_eq!(app.cloud_sync.read(cx).applied_tier(), None);
@@ -717,7 +717,7 @@ fn unavailable_or_locked_tiers_never_change_the_selected_route(
                 }]);
             });
             // Present but gated: a Free account must stay on its route.
-            app.select_tier(flowy_agent::Model::Max, cx);
+            app.select_cloud_tier(flowy_agent::Model::Max, cx);
             assert_eq!(app.prefs.model, flowy_agent::Model::Lite);
             assert_eq!(app.notice, Some("notice.upgrade_later"));
             assert_eq!(app.cloud_sync.read(cx).applied_tier(), None);

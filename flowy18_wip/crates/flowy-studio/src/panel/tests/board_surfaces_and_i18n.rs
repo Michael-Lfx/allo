@@ -315,9 +315,8 @@ fn batch2_migrated_scroll_areas_render_across_surfaces_and_popovers(
                 .map(|tier| crate::TierView {
                     tier,
                     pro_badge: tier != Model::Lite,
-                    locked: false,
-                    unavailable: false,
                     selected: tier == Model::Lite,
+                    ..crate::TierView::blank()
                 })
                 .collect(),
             cx,

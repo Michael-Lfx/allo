@@ -35,6 +35,9 @@ pub struct Preferences {
     pub plan: Plan,
     pub model: Model,
     pub model_id: String,
+    /// Running Herdsman model name. Empty when chat uses a cloud tier or the
+    /// developer engine. The engine key is never stored.
+    pub herdsman_model: String,
     pub model_account: String,
     pub model_info_version: String,
     pub theme: ThemeMode,
@@ -71,6 +74,8 @@ struct PreferencesFile {
     model: Model,
     #[serde(default)]
     model_id: String,
+    #[serde(default)]
+    herdsman_model: String,
     #[serde(default)]
     model_account: String,
     #[serde(default)]
@@ -154,6 +159,7 @@ impl Default for Preferences {
             plan: Plan::Free,
             model: Model::Lite,
             model_id: String::new(),
+            herdsman_model: String::new(),
             model_account: String::new(),
             model_info_version: String::new(),
             theme: ThemeMode::Auto,
@@ -193,6 +199,7 @@ impl Preferences {
                 plan: Plan::Free,
                 model: Model::Lite,
                 model_id: String::new(),
+                herdsman_model: String::new(),
                 model_account: String::new(),
                 model_info_version: String::new(),
                 theme: ThemeMode::Auto,
@@ -219,8 +226,10 @@ impl Preferences {
         // against the live effective tier instead of rewriting the choice.
         // Flex BYOK is deferred: keep `flex_provider`/`flex_api_key` for the
         // future, but never restore Flex as an active route yet.
-        // The developer local engine is never restored either: a restart
-        // must not silently load a multi-gigabyte model.
+        // The developer local engine is never restored: a restart must not
+        // silently load a multi-gigabyte model. A Herdsman model name is
+        // kept. That engine is already running outside the app, and the
+        // route is applied again only after discovery sees the model.
         let model = if file.model.is_cloud() {
             file.model
         } else {
@@ -239,6 +248,7 @@ impl Preferences {
             plan: file.plan,
             model,
             model_id: file.model_id,
+            herdsman_model: file.herdsman_model,
             model_account: file.model_account,
             model_info_version: file.model_info_version,
             theme: file.theme,
@@ -288,6 +298,7 @@ impl Preferences {
             plan: self.plan,
             model: self.model,
             model_id: self.model_id.clone(),
+            herdsman_model: self.herdsman_model.clone(),
             model_account: self.model_account.clone(),
             model_info_version: self.model_info_version.clone(),
             theme: self.theme,
@@ -327,15 +338,18 @@ mod tests {
             let file: super::PreferencesFile =
                 serde_json::from_value(value).unwrap();
             assert_eq!(file.model_id, "");
+            assert_eq!(file.herdsman_model, "");
             assert_eq!(file.model_account, "");
             assert_eq!(file.locale, "en");
             let mut saved = file;
             saved.model_id = "cloud-selected".into();
+            saved.herdsman_model = "Qwen2.5-7B".into();
             saved.model_account = "https://example.com/claw:42".into();
             let restored: super::PreferencesFile =
                 serde_json::from_str(&serde_json::to_string(&saved).unwrap())
                     .unwrap();
             assert_eq!(restored.model_id, "cloud-selected");
+            assert_eq!(restored.herdsman_model, "Qwen2.5-7B");
             assert_eq!(restored.model_account, "https://example.com/claw:42");
             assert_eq!(restored.locale, "en");
         }

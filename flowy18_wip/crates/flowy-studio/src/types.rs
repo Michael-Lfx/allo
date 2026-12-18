@@ -27,6 +27,36 @@ pub struct TierView {
     pub locked: bool,
     pub unavailable: bool,
     pub selected: bool,
+    /// Herdsman wire model name. Empty for cloud tiers and the developer engine.
+    pub local_model: Option<String>,
+    /// Overrides the tier's localized name when the row is one local model.
+    pub title: Option<String>,
+    /// Overrides the tier's localized detail line.
+    pub subtitle: Option<String>,
+}
+
+impl TierView {
+    /// Cloud or developer row before the host fills a Herdsman name.
+    #[must_use]
+    pub const fn blank() -> Self {
+        Self {
+            tier: Model::Lite,
+            pro_badge: false,
+            locked: false,
+            unavailable: false,
+            selected: false,
+            local_model: None,
+            title: None,
+            subtitle: None,
+        }
+    }
+}
+
+/// A row the user activated in the model menu.
+#[derive(Clone, Debug)]
+pub struct TierPick {
+    pub tier: Model,
+    pub local_model: Option<String>,
 }
 
 /// Priority tier for cloud per-turn credit attribution lookups.
@@ -66,7 +96,7 @@ pub enum StudioEvent {
         plan: Plan,
         model_info_version: String,
     },
-    TierSelected(Model),
+    TierSelected(TierPick),
     RefreshModels,
     /// Background agent engine finished initial load; host may now reconcile
     /// persisted state (such as post-baseline notifications).

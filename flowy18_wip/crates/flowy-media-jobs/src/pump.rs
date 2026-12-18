@@ -301,6 +301,7 @@ fn submit_image(
         model,
         prompt,
         image_urls: urls,
+        size: text_field(&payload, "size"),
         extra: json!({}),
     });
     let response = port.post_json(IMAGE_GENERATIONS_PATH, &body)?;
@@ -441,6 +442,15 @@ fn poll_task(
     };
     if let Some(credits) = view.credits_consumed {
         store.note_credits(&task.id, credits)?;
+    }
+    if !view.terminal() {
+        let progress = match view.status {
+            1 => "queued",
+            2 => "running",
+            _ => "polling",
+        };
+        store.note_progress(&task.id, progress)?;
+        return Ok(true);
     }
     if view.succeeded() {
         if let Some(url) = view.video_url {
@@ -664,12 +674,84 @@ fn kind_rank(kind: Option<&str>) -> u8 {
 
 fn fault_label(status: u16, body: &str) -> String {
     if is_insufficient_credits(status, body) {
-        "insufficient_credits".to_string()
-    } else if is_sensitive_content(body) {
-        "sensitive content".to_string()
-    } else {
-        format!("HTTP {status}")
+        return "insufficient_credits".to_string();
     }
+    if is_sensitive_content(body) {
+        return "sensitive content".to_string();
+    }
+    let detail = upstream_message(body);
+    if detail.is_empty() {
+        format!("HTTP {status}")
+    } else {
+        format!("HTTP {status}: {detail}")
+    }
+}
+
+fn upstream_message(body: &str) -> String {
+    let trimmed = body.trim();
+    if trimmed.is_empty() || trimmed.starts_with('<') {
+        return String::new();
+    }
+    let text = serde_json::from_str::<Value>(trimmed).map_or_else(
+        |_| trimmed.to_string(),
+        |value| {
+            let parsed = message_from_json(&value);
+            if parsed.is_empty() {
+                String::new()
+            } else {
+                parsed
+            }
+        },
+    );
+    clip_message(&text)
+}
+
+fn message_from_json(value: &Value) -> String {
+    for key in ["msg", "message", "error_message", "detail"] {
+        if let Some(text) = value.get(key).and_then(Value::as_str) {
+            let text = text.trim();
+            if !text.is_empty() {
+                return text.to_string();
+            }
+        }
+    }
+    if let Some(error) = value.get("error") {
+        if let Some(text) = error.as_str() {
+            let text = text.trim();
+            if !text.is_empty() {
+                return text.to_string();
+            }
+        }
+        if let Some(text) = error.get("message").and_then(Value::as_str) {
+            let text = text.trim();
+            if !text.is_empty() {
+                return text.to_string();
+            }
+        }
+    }
+    if let Some(text) = value.get("data").and_then(Value::as_str) {
+        let text = text.trim();
+        if !text.is_empty() {
+            return text.to_string();
+        }
+    }
+    value
+        .get("data")
+        .filter(|data| data.is_object())
+        .map_or(String::new(), message_from_json)
+}
+
+fn clip_message(text: &str) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for (index, ch) in collapsed.chars().enumerate() {
+        if index == 180 {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 const fn busy(stage: TaskStage) -> bool {
@@ -704,4 +786,20 @@ fn hashed_rel(kind: &str, bytes: &[u8]) -> String {
 fn data_url(bytes: &[u8], mime: &str) -> String {
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     format!("data:{mime};base64,{encoded}")
+}
+
+#[cfg(test)]
+mod fault_tests {
+    use super::fault_label;
+
+    #[test]
+    fn a_gateway_error_keeps_the_upstream_message() {
+        let body = r#"{"code":400,"msg":"MissingParameter: missing prompt"}"#;
+        assert_eq!(
+            fault_label(400, body),
+            "HTTP 400: MissingParameter: missing prompt"
+        );
+        let nested = r#"{"error":{"message":"model not found"}}"#;
+        assert_eq!(fault_label(404, nested), "HTTP 404: model not found");
+    }
 }

@@ -43,6 +43,9 @@ pub(in crate::app) const fn dev_tier_view(selected: bool) -> TierView {
         locked: false,
         unavailable: false,
         selected,
+        local_model: None,
+        title: None,
+        subtitle: None,
     }
 }
 

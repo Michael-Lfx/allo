@@ -300,6 +300,7 @@ impl CloudSyncRuntime {
                     locked,
                     unavailable,
                     selected: selected_model == spec.tier,
+                    ..TierView::blank()
                 }
             })
             .chain(dev_row)

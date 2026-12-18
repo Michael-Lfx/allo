@@ -442,6 +442,9 @@ impl FlowyApp {
                     coord.continue_opus(&opus_id, Section::Creation, cx);
                 });
             }
+            super::creation::CreationEvent::SelectTier(tier) => {
+                self.select_cloud_tier(*tier, cx);
+            }
             super::creation::CreationEvent::Start => {
                 let starter = self.t("creation.starter");
                 self.push_section(Section::Studio, cx);

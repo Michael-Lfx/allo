@@ -54,9 +54,9 @@ impl RenderOnce for ChatCanvasView {
             .flex_col()
             .children(self.work_member_bar)
             .child(primary_body)
+            .child(self.pending_cards_slot)
             .when(!in_work_stage, |el| {
-                el.child(self.pending_cards_slot)
-                    .child(self.stop_handoff_slot)
+                el.child(self.stop_handoff_slot)
                     .children(self.isolated_qa_slot)
                     .child(dock_slot)
             })

@@ -101,6 +101,7 @@ impl FlowyApp {
         let local_engine = cx.new(|_| {
             runtime::local_engine::LocalEngineRuntime::new(&store_root)
         });
+        let herdsman = cx.new(runtime::herdsman::HerdsmanRuntime::new);
         let ota = {
             let root = store_root.clone();
             cx.new(|_| runtime::ota::OtaController::new(root))
@@ -218,6 +219,7 @@ impl FlowyApp {
         let subscriptions = vec![
             cx.on_app_quit(|app, cx| {
                 app.local_engine.update(cx, |rt, _| rt.stop());
+                app.herdsman.update(cx, |rt, _| rt.stop());
                 app.stop_automation_runtime(cx);
                 let agent = app.studio.read(cx).agent.clone();
                 agent.set_automation_service(None);
@@ -253,6 +255,12 @@ impl FlowyApp {
                  event: &runtime::local_engine::LocalEngineEvent,
                  cx| {
                     app.on_local_engine_event(event, cx);
+                },
+            ),
+            cx.subscribe(
+                &herdsman,
+                |app, _, _event: &runtime::herdsman::HerdsmanEvent, cx| {
+                    app.on_herdsman_event(cx);
                 },
             ),
             cx.observe(&ota, |_, _, cx| cx.notify()),
@@ -523,6 +531,7 @@ impl FlowyApp {
             i18n,
             cloud_sync,
             local_engine,
+            herdsman,
             service_epoch: 1,
             workspace_picker_generation: 0,
             opus_watch: 0,

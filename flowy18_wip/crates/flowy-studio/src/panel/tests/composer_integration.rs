@@ -65,17 +65,12 @@ fn composer_icon_popovers_anchor_6px_above_triggers_without_floating_above_card(
                 vec![
                     crate::TierView {
                         tier: Model::Lite,
-                        pro_badge: false,
-                        locked: false,
-                        unavailable: false,
                         selected: true,
+                        ..crate::TierView::blank()
                     },
                     crate::TierView {
                         tier: Model::Standard,
-                        pro_badge: false,
-                        locked: false,
-                        unavailable: false,
-                        selected: false,
+                        ..crate::TierView::blank()
                     },
                 ],
                 cx,
@@ -183,7 +178,8 @@ fn composer_icon_popovers_anchor_6px_above_triggers_without_floating_above_card(
         model_events.borrow().iter().any(|ev| {
             matches!(
                 ev,
-                crate::panel::StudioEvent::TierSelected(Model::Standard)
+                crate::panel::StudioEvent::TierSelected(pick)
+                    if pick.tier == Model::Standard && pick.local_model.is_none()
             )
         }),
         "selecting Standard tier must emit TierSelected(Model::Standard)"
@@ -688,17 +684,12 @@ fn slice3_add_menu_four_groups_model_quiet_and_home_sparkle_easter_egg(
                 vec![
                     crate::TierView {
                         tier: Model::Lite,
-                        pro_badge: false,
-                        locked: false,
-                        unavailable: false,
                         selected: true,
+                        ..crate::TierView::blank()
                     },
                     crate::TierView {
                         tier: Model::Standard,
-                        pro_badge: false,
-                        locked: false,
-                        unavailable: false,
-                        selected: false,
+                        ..crate::TierView::blank()
                     },
                 ],
                 cx,

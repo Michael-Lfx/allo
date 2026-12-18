@@ -13,6 +13,8 @@ pub struct ImageRequest {
     pub model: String,
     pub prompt: String,
     pub image_urls: Vec<String>,
+    /// `1K`, `2K`, or `4K`. Empty uses the Seedream default `2K`.
+    pub size: String,
     pub extra: Value,
 }
 
@@ -67,7 +69,7 @@ fn openai_body(request: &ImageRequest) -> Value {
     }
     body.insert("response_format".into(), json!("url"));
     body.insert("watermark".into(), json!(false));
-    body.insert("size".into(), json!("2K"));
+    body.insert("size".into(), json!(image_size_token(&request.size)));
     if seedream_allows_sequential(&request.model) {
         body.insert("sequential_image_generation".into(), json!("disabled"));
     }
@@ -137,6 +139,15 @@ fn copy_extra(body: &mut Map<String, Value>, extra: &Value, model: &str) {
     }
 }
 
+#[must_use]
+pub fn image_size_token(size: &str) -> &'static str {
+    match size.trim().to_ascii_lowercase().as_str() {
+        "1k" | "1024" => "1K",
+        "4k" | "4096" => "4K",
+        _ => "2K",
+    }
+}
+
 fn openai_style(model: &str) -> bool {
     let model = model.to_ascii_lowercase();
     model.contains("seedream")
@@ -150,9 +161,18 @@ fn seedream_allows_sequential(model: &str) -> bool {
     if !model.contains("seedream") {
         return false;
     }
-    let fifth =
-        model.contains("5-0") || model.contains("5.0") || model.contains("5_0");
-    !(fifth && model.contains("pro"))
+    // 4.0 / 4.5 and 5.0 Lite accept this field. 5.0 Flash, 5.0 Pro, and 5.5
+    // reject it even when the value is `"disabled"`.
+    if model.contains("lite") {
+        return true;
+    }
+    let fifth = model.contains("5-0")
+        || model.contains("5.0")
+        || model.contains("5_0")
+        || model.contains("5-5")
+        || model.contains("5.5")
+        || model.contains("5_5");
+    !fifth
 }
 
 fn supports_image_ref(model: &str) -> bool {

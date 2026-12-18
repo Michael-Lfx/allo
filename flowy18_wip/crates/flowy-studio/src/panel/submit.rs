@@ -1219,6 +1219,47 @@ impl StudioPanel {
         session_id: &str,
         cx: &Context<'_, Self>,
     ) -> Option<gpui::AnyElement> {
+        self.route_confirmation_banner_with_ids(
+            session_id,
+            "confirm-session-route",
+            "route-confirm-banner",
+            cx,
+        )
+    }
+
+    /// Same confirmation as [`Self::route_confirmation_banner`], with its own
+    /// element identity so the shell notice can show the action beside the
+    /// message the user already read. A second copy must not reuse the inline
+    /// ids: a shared id drops the click on one of the two buttons.
+    pub(super) fn route_confirmation_notice(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> Option<gpui::AnyElement> {
+        if self.notice != Some("notice.route_confirmation_required") {
+            return None;
+        }
+        let session_id = self.agent.active_session_id()?;
+        if !matches!(
+            self.agent.session_route_status(&session_id),
+            flowy_agent::SessionRouteStatus::ConfirmationRequired { .. }
+        ) {
+            return None;
+        }
+        self.route_confirmation_banner_with_ids(
+            &session_id,
+            "notice-confirm-session-route",
+            "notice-route-confirm-banner",
+            cx,
+        )
+    }
+
+    fn route_confirmation_banner_with_ids(
+        &self,
+        session_id: &str,
+        button_prefix: &str,
+        banner_prefix: &str,
+        cx: &Context<'_, Self>,
+    ) -> Option<gpui::AnyElement> {
         use flowy_ui::{Button, Clickable as _, ControlSize, Notice};
         use gpui::{IntoElement, ParentElement as _, Styled as _, div, px};
 
@@ -1238,10 +1279,10 @@ impl StudioPanel {
                     confirmation.service_epoch,
                 );
                 let button_id = gpui::SharedString::from(format!(
-                    "confirm-session-route:{snapshot_id}"
+                    "{button_prefix}:{snapshot_id}"
                 ));
                 let banner_id = gpui::SharedString::from(format!(
-                    "route-confirm-banner:{snapshot_id}"
+                    "{banner_prefix}:{snapshot_id}"
                 ));
                 let weak = cx.entity().downgrade();
                 let action =
@@ -1263,7 +1304,9 @@ impl StudioPanel {
             }
             flowy_agent::SessionRouteStatus::DestinationUnverified => {
                 Notice::new(
-                    "route-unverified-banner",
+                    gpui::SharedString::from(format!(
+                        "{banner_prefix}:unverified"
+                    )),
                     self.t("notice.route_identity_unverified"),
                 )
                 .error()

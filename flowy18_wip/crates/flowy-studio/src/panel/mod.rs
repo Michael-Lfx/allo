@@ -24,8 +24,8 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 pub use crate::types::{
     ActivePopover, LocalFilePreviewRequest, StudioConfig, StudioEvent,
-    StudioSurface, TierView, TurnUsageSyncItem, TurnUsageSyncPriority,
-    TurnUsageSyncRequest,
+    StudioSurface, TierPick, TierView, TurnUsageSyncItem,
+    TurnUsageSyncPriority, TurnUsageSyncRequest,
 };
 pub use flowy_composer::AddMenuPage;
 
@@ -199,6 +199,9 @@ pub struct StudioPanel {
     pub tiers: Vec<TierView>,
     pub i18n: I18n,
     pub model: Model,
+    /// Herdsman model name shown on the composer chip. Empty for cloud tiers
+    /// and the developer engine, which keep their localized tier names.
+    pub local_model_name: String,
     pub catalog: ProviderCatalog,
     pub cloud_ready: bool,
     pub catalog_loading: bool,
@@ -370,10 +373,24 @@ impl StudioPanel {
         );
     }
 
-    /// Label for the selected tier. Model ids stay inside the routing layer;
-    /// the menu and chip only ever show product tier names.
+    /// Label for the selected tier. Cloud rows use the product tier name.
+    /// A Herdsman selection shows that model's own name.
     pub(crate) fn model_label(&self) -> String {
-        self.t(self.model.name_key())
+        if self.model == Model::Local && !self.local_model_name.is_empty() {
+            Self::short_model_name(&self.local_model_name)
+        } else {
+            self.t(self.model.name_key())
+        }
+    }
+
+    fn short_model_name(name: &str) -> String {
+        const LIMIT: usize = 28;
+        if name.chars().count() <= LIMIT {
+            return name.to_owned();
+        }
+        let mut short: String = name.chars().take(LIMIT - 3).collect();
+        short.push_str("...");
+        short
     }
 
     pub(crate) fn t(&self, key: &str) -> String {

@@ -5,12 +5,17 @@
 //! loopback readiness probe. Not responsible for UI state, tier selection, or
 //! persistence (`flowy-app` owns those).
 
+mod herdsman;
 mod launch;
 mod process;
 
 use std::path::PathBuf;
 use std::time::Duration;
 
+pub use herdsman::{
+    HerdsmanChatModel, HerdsmanLink, InvalidStatusPayload, StatusFrame,
+    running_chat_models, status_pipe_path, take_status_frame,
+};
 pub use launch::{
     DEFAULT_LAUNCH_ARGS, LocalEngineCommand, LocalEngineSettings,
     default_executable,

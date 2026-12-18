@@ -482,7 +482,7 @@ fn codex_r2_select_tier_install_failure_preserves_route_config_and_ui_consistenc
         });
 
         // 1. Apply Lite tier cleanly -> establish baseline config + route.
-        app.select_tier(flowy_agent::Model::Lite, cx);
+        app.select_cloud_tier(flowy_agent::Model::Lite, cx);
         let agent = app.studio.read(cx).agent.clone();
         assert_eq!(agent.current_config().model, "AIPC-qwen3.8-flash");
         assert_eq!(
@@ -506,7 +506,7 @@ fn codex_r2_select_tier_install_failure_preserves_route_config_and_ui_consistenc
         // 2. Simulate config-install failure during switch Lite -> Standard
         //    (distinct endpoint -> distinct canonical route key).
         agent.set_load_failed_for_test(true);
-        app.select_tier(flowy_agent::Model::Standard, cx);
+        app.select_cloud_tier(flowy_agent::Model::Standard, cx);
 
         // Agent config, route status, and service_epoch MUST remain strictly
         // consistent on Lite (NEVER new Standard route + old Lite config!).
@@ -546,7 +546,7 @@ fn codex_r2_select_tier_install_failure_preserves_route_config_and_ui_consistenc
         // 3. Clear failure and retry Standard -> BOTH config + route switch
         //    atomically and UI recovers cleanly.
         agent.set_load_failed_for_test(false);
-        app.select_tier(flowy_agent::Model::Standard, cx);
+        app.select_cloud_tier(flowy_agent::Model::Standard, cx);
         assert_eq!(agent.current_config().model, "AIPC-deepseek-v4.1-flash");
         assert_eq!(
             agent.current_config().base_url,
