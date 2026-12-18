@@ -12,7 +12,6 @@ mod catalog;
 mod config;
 mod conversation_artifacts;
 pub mod delivery;
-mod docx;
 mod flex;
 mod handle;
 mod index;
@@ -25,7 +24,8 @@ mod office;
 mod office_edit;
 mod office_read;
 mod office_write;
-mod pptx;
+#[cfg(test)]
+use handle::router_tests::common::deck as pptx;
 mod projection;
 mod publish_tool;
 mod route_identity;
@@ -36,7 +36,6 @@ mod skill_tools;
 mod title;
 mod verify;
 pub mod web_tools;
-mod xlsx;
 
 pub use artifact_store::{
     ArtifactManifest, ArtifactPreference, ArtifactRecord, ArtifactStore,

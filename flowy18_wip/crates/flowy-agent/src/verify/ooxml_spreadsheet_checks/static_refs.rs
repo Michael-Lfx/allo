@@ -1,4 +1,4 @@
-//! Inspect the same Formualizer AST for calculation and copy-edit protection.
+//! Bound formula references before evaluation.
 use super::{
     engine::issue,
     formula_functions::{MAX_RANGE_CELLS, NAMES},
@@ -29,7 +29,6 @@ impl Rectangle {
 }
 
 pub struct References {
-    pub preserve: bool,
     pub areas: Vec<Rectangle>,
 }
 
@@ -84,26 +83,6 @@ fn signed_literal(node: &parser::ASTNode) -> Option<f64> {
     }
 }
 
-pub fn references(
-    sheet: &str,
-    expr: &str,
-    remaining: &mut usize,
-) -> Option<References> {
-    let (root, refs) = inspect(sheet, "", expr, remaining).ok()?;
-    if refs.preserve {
-        let Node::Function { name, args } = &root.node_type else {
-            return None;
-        };
-        if !name.eq_ignore_ascii_case("MEDIAN")
-            || args.len() != 1
-            || !matches!(args[0].node_type, Node::Reference { .. })
-        {
-            return None;
-        }
-    }
-    Some(refs)
-}
-
 pub(super) fn inspect(
     sheet: &str,
     cell: &str,
@@ -146,7 +125,6 @@ pub(super) fn inspect(
         .map_err(|_| bad("invalid Excel expression"))?;
     let mut stack = vec![&root];
     let mut deps = vec![];
-    let mut preserve = false;
     while let Some(node) = stack.pop() {
         match &node.node_type {
             Node::Literal(
@@ -189,7 +167,6 @@ pub(super) fn inspect(
             } => stack.push(expr),
             Node::Function { name, args } => {
                 let name = name.to_ascii_uppercase();
-                preserve |= name == "MEDIAN";
                 if !NAMES.contains(&name.as_str()) {
                     let mut e = issue(
                         "UNSUPPORTED_FORMULA",
@@ -238,11 +215,5 @@ pub(super) fn inspect(
             _ => return Err(bad("unsupported expression")),
         }
     }
-    Ok((
-        root,
-        References {
-            preserve,
-            areas: deps,
-        },
-    ))
+    Ok((root, References { areas: deps }))
 }

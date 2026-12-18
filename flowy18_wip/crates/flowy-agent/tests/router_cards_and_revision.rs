@@ -163,7 +163,7 @@ fn pr2b_two_workers_approval_isolation_child_card_projection_and_override() {
             {
                 return MockReply::ToolCalls(vec![(
                     "w1-deck".into(),
-                    "create_deck".into(),
+                    "fixture_office_output".into(),
                     json!({
                         "path": "w1_bad.pptx",
                         "title": "W1 Deck",
@@ -191,6 +191,9 @@ fn pr2b_two_workers_approval_isolation_child_card_projection_and_override() {
     );
 
     let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.register_tool_provider(std::sync::Arc::new(
+        crate::common::office_fixture::OfficeFixture,
+    ));
     handle.set_autonomous_drain(true);
     let router_id = handle.create_router_session().unwrap();
     handle.select_session(&router_id).unwrap();
@@ -377,7 +380,7 @@ fn disambiguated_worker_revision_preserves_receipt_anchor_across_later_revision_
     fn deck_turn(result: Option<&str>, path: &str, title: &str) -> MockReply {
         let (tool, args) = match result {
             None => (
-                "create_deck",
+                "fixture_office_output",
                 json!({ "path": path, "title": title, "slides": ["S1", "S2", "S3"] }),
             ),
             Some(res)
@@ -505,7 +508,7 @@ fn disambiguated_worker_revision_preserves_receipt_anchor_across_later_revision_
                 return match req.last_tool_result.as_deref() {
                     None => MockReply::ToolCalls(vec![(
                         "c-dis-w5".into(),
-                        "create_deck".into(),
+                        "fixture_office_output".into(),
                         json!({ "path": "dis_discuss_v2.pptx", "title": "D2", "slides": ["S1", "S2", "S3"] }),
                     )]),
                     Some(res) if res.contains("report_id") => {
@@ -537,6 +540,9 @@ fn disambiguated_worker_revision_preserves_receipt_anchor_across_later_revision_
     );
 
     let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.register_tool_provider(std::sync::Arc::new(
+        crate::common::office_fixture::OfficeFixture,
+    ));
     handle.set_autonomous_drain(true);
     let router_id = handle.create_router_session().unwrap();
     handle.select_session(&router_id).unwrap();
@@ -832,7 +838,7 @@ fn override_after_revision_preserves_original_dispatch_receipt_anchor() {
                 return match req.last_tool_result.as_deref() {
                     None => MockReply::ToolCalls(vec![(
                         "c-ovr-w2".into(),
-                        "create_deck".into(),
+                        "fixture_office_output".into(),
                         json!({ "path": "ovr_v2.pptx", "title": "V2", "slides": ["S1", "S2", "S3"] }),
                     )]),
                     Some(res) if res.contains("report_id") => {
@@ -849,7 +855,7 @@ fn override_after_revision_preserves_original_dispatch_receipt_anchor() {
                 return match req.last_tool_result.as_deref() {
                     None => MockReply::ToolCalls(vec![(
                         "c-ovr-w1".into(),
-                        "create_deck".into(),
+                        "fixture_office_output".into(),
                         json!({ "path": "ovr_v1.pptx", "title": "V1", "slides": ["S1", "S2", "S3"] }),
                     )]),
                     Some(res) if res.contains("report_id") => {
@@ -867,6 +873,9 @@ fn override_after_revision_preserves_original_dispatch_receipt_anchor() {
     );
 
     let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.register_tool_provider(std::sync::Arc::new(
+        crate::common::office_fixture::OfficeFixture,
+    ));
     handle.set_autonomous_drain(true);
     let router_id = handle.create_router_session().unwrap();
     handle.select_session(&router_id).unwrap();

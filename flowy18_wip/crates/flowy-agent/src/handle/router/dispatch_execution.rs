@@ -178,7 +178,7 @@ impl AgentRuntime {
                 DispatchIntent::ProjectXlsxPreflight => {
                     // Never erase a claim, inherit obligations or downgrade an
                     // existing worker. This fresh session is actually read-only:
-                    // the host mounts only the validation form of edit_xlsx.
+                    // the host mounts only the read-only Excel Skill preflight.
                     if !matches!(parent.origin, SessionOrigin::Project { .. })
                         || parent
                             .work_contract

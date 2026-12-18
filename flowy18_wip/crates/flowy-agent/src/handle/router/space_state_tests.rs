@@ -307,16 +307,21 @@ fn r02_turn_workspace_scope_isolates_project_switch_on_single_router() {
         .unwrap();
 
     let live = lock(&handle.inner.state.live);
-    assert_eq!(
-        live.get(&res_a.work_id)
-            .and_then(LiveSessionState::bound_workspace_root),
-        Some(proj_a)
-    );
-    assert_eq!(
-        live.get(&res_b.work_id)
-            .and_then(LiveSessionState::bound_workspace_root),
-        Some(proj_b)
-    );
+    // Windows may expand the temp directory's 8.3 alias during dispatch.
+    // Compare existing directories, keeping each worker bound to its own project.
+    for (work_id, expected) in
+        [(&res_a.work_id, proj_a), (&res_b.work_id, proj_b)]
+    {
+        let actual = live
+            .get(work_id)
+            .and_then(LiveSessionState::bound_workspace_root)
+            .expect("project worker must have a workspace");
+        assert_eq!(
+            flowy_core::fs::canonicalize(actual).unwrap(),
+            flowy_core::fs::canonicalize(expected).unwrap(),
+            "wrong workspace for {work_id}"
+        );
+    }
     assert_eq!(
         live.get(&root_id).map(|s| &s.origin),
         Some(&SessionOrigin::Home)

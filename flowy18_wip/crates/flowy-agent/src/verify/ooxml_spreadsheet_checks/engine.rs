@@ -83,26 +83,11 @@ pub(super) fn issue(
 }
 type Key = (String, u32, u32);
 pub fn evaluate_checked(sheets: &[FormulaSheetInput]) -> Result<Values, Value> {
-    evaluate_with_policy(sheets).map(|evaluation| evaluation.values)
-}
-
-pub struct Evaluation {
-    pub values: Values,
-    pub requires_preservation: bool,
-}
-
-pub fn evaluate_with_policy(
-    sheets: &[FormulaSheetInput],
-) -> Result<Evaluation, Value> {
-    let mut requires_preservation = false;
     if !sheets
         .iter()
         .any(|s| s.cells.iter().any(|c| matches!(c.kind, Kind::Formula(_))))
     {
-        return Ok(Evaluation {
-            values: vec![],
-            requires_preservation,
-        });
+        return Ok(vec![]);
     }
     let mut cfg = EvalConfig {
         enable_parallel: false,
@@ -115,10 +100,7 @@ pub fn evaluate_with_policy(
     cfg.max_memory_mb = Some(96);
     cfg.range_expansion_limit = MAX_RANGE_CELLS;
     let Some(first) = sheets.first() else {
-        return Ok(Evaluation {
-            values: vec![],
-            requires_preservation,
-        });
+        return Ok(vec![]);
     };
     cfg.default_sheet_name.clone_from(&first.name);
     let mut engine = Engine::new(Local, cfg);
@@ -184,7 +166,6 @@ pub fn evaluate_with_policy(
                         &mut remaining,
                     ) {
                         Ok((ast, refs)) => {
-                            requires_preservation |= refs.preserve;
                             let mut deps = Vec::new();
                             for area in refs.areas {
                                 if !names.contains(&area.sheet) {
@@ -293,8 +274,5 @@ pub fn evaluate_with_policy(
         };
         results.push((s.clone(), a.clone(), result));
     }
-    Ok(Evaluation {
-        values: results,
-        requires_preservation,
-    })
+    Ok(results)
 }

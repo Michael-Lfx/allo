@@ -44,6 +44,11 @@ pub use market::{
     category_cache_reusable, trending_cache_reusable,
 };
 pub use market_card::{Card, keep_passing};
+/// Immutable Excel Skill entry point. The read-only host must never execute
+/// a workspace script or the mutable installed copy.
+pub const EXCEL_PREFLIGHT: &str =
+    include_str!("../assets/official/excel/preflight.py");
+
 pub use official::{
     OfficialError, OfficialSkill, bundled_markdown, bundled_official,
     parse_official, seed_official,

@@ -8,6 +8,8 @@
     reason = "shared test module compiled across unit (#[cfg(test)]) and integration targets with differing lint fulfillment"
 )]
 
+pub mod deck;
+pub mod office_fixture;
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};

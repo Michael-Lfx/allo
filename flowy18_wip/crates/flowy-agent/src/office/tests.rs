@@ -31,28 +31,23 @@ fn registry_permissions_match_the_host_policy() {
         (OfficeAccess::Disabled, 0),
         (OfficeAccess::Inspect, 1),
         (OfficeAccess::ValidateOnly, 2),
-        (OfficeAccess::ReadWrite, 2),
+        (OfficeAccess::ReadWrite, 1),
     ] {
         let tools = ToolRegistry::new();
-        registry::editors(&tools, access, None);
+        registry::inspection(&tools, access, None);
         assert_eq!(tools.list().len(), count);
         assert_eq!(tools.get("inspect_office").is_some(), count > 0);
-        assert_eq!(tools.get("edit_xlsx").is_some(), count == 2);
+        assert_eq!(tools.get("excel_preflight").is_some(), count == 2);
         if count > 0 {
             assert!(tools.is_read_only("inspect_office"));
         }
         if count == 2 {
             assert_eq!(
-                tools.is_read_only("edit_xlsx"),
+                tools.is_read_only("excel_preflight"),
                 access == OfficeAccess::ValidateOnly
             );
         }
     }
-    let tools = ToolRegistry::new();
-    registry::creators(&tools, None);
-    assert_eq!(tools.list().len(), 3);
-    registry::restrict_creators(&tools);
-    assert_eq!(tools.list(), Vec::<String>::new());
 }
 
 #[test]
@@ -60,7 +55,6 @@ fn home_and_project_match_the_catalog_except_for_publication() {
     let root = crate::office_write::tests::scratch("office-catalog");
     for home in [false, true] {
         let tools = ToolRegistry::new();
-        registry::creators(&tools, None);
         let store = crate::delivery::DeliveryStore::new(root.join("delivery"));
         let publisher = home.then(|| {
             crate::publish_tool::definition_with_revision(
@@ -71,10 +65,13 @@ fn home_and_project_match_the_catalog_except_for_publication() {
                 None,
             )
         });
-        registry::delivery(&tools, None, store, None, None, None, publisher);
+        registry::delivery(&tools, store, None, None, None, publisher);
         let expected: std::collections::BTreeSet<_> = super::catalog::TOOLS
             .iter()
-            .filter(|s| home || s.kind != super::Kind::Publish)
+            .filter(|s| {
+                s.kind != super::Kind::Preflight
+                    && (home || s.kind != super::Kind::Publish)
+            })
             .map(|s| s.name.to_string())
             .collect();
         assert_eq!(

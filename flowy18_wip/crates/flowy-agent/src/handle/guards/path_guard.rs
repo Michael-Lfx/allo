@@ -548,7 +548,7 @@ pub(super) fn classify_target_files_write_scope(
             .filter(|s| !s.is_empty())
         else {
             return TargetFilesScopeCheck::HardDeny(format!(
-                "WRITE_SCOPE_RESTRICTED: `{tool_name}` requires a non-empty read-only command under scoped write targets [{}]; write ONLY via `write_file`, `edit_file`, `create_deck`, `create_docx`, `create_xlsx`, or `edit_xlsx`",
+                "WRITE_SCOPE_RESTRICTED: `{tool_name}` requires a non-empty read-only command under scoped write targets [{}]; write ONLY via `write_file` or `edit_file`",
                 declared_list()
             ));
         };
@@ -559,7 +559,7 @@ pub(super) fn classify_target_files_write_scope(
             return TargetFilesScopeCheck::Allowed;
         }
         return TargetFilesScopeCheck::HardDeny(format!(
-            "WRITE_SCOPE_RESTRICTED: this task holds a scoped file write lease restricted to declared targets [{}]; shell mutations, redirections, and script interpreters are forbidden under scoped locking — use read-only inspection or write ONLY via `write_file`/`edit_file`/`create_deck`/`create_docx`/`create_xlsx`/`edit_xlsx` on declared targets",
+            "WRITE_SCOPE_RESTRICTED: this task holds a scoped file write lease restricted to declared targets [{}]; shell mutations, redirections, and script interpreters are forbidden under scoped locking — use read-only inspection or write ONLY via `write_file`/`edit_file` on declared targets",
             declared_list()
         ));
     }

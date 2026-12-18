@@ -1,14 +1,11 @@
-//! Drawing relationships are discovered from the selected sheet, never from a user path.
 use super::{
-    Cell, Package, Scalar, Sheets, escape,
-    layout::{self, Edit, append, child, doc},
-    patch,
+    Cell, Package, Sheets,
+    layout::{child, doc},
 };
-use crate::xlsx::charts::{Spec, source};
+use crate::verify::ooxml_spreadsheet_checks::parse_cell_coords;
 use roxmltree::Node;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 const REL: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
@@ -123,16 +120,51 @@ fn value(cell: &Cell) -> Option<String> {
             .map(crate::verify::ooxml_spreadsheet_checks::Scalar::raw),
     }
 }
+type Rect = (u32, u16, u32, u16);
+fn address(s: &str) -> Result<(u32, u16), String> {
+    let (c, r) =
+        parse_cell_coords(s).ok_or_else(|| format!("invalid address {s}"))?;
+    if c >= 512 {
+        return Err("column exceeds limit".into());
+    }
+    Ok((r - 1, c as u16))
+}
+fn rect(raw: &str) -> Result<Rect, String> {
+    let (start, end) = raw.split_once(':').unwrap_or((raw, raw));
+    let (r, c) = address(start)?;
+    let (last_row, last_col) = address(end)?;
+    if r > last_row
+        || c > last_col
+        || u64::from(last_row - r + 1) * u64::from(last_col - c + 1) > 100_000
+    {
+        return Err(format!("invalid or excessive area {raw}"));
+    }
+    Ok((r, c, last_row, last_col))
+}
+fn source(s: &str, default: &str) -> Result<(String, Rect), String> {
+    let (sheet, area) = s.rsplit_once('!').unwrap_or((default, s));
+    let sheet = sheet
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .map_or_else(|| sheet.to_owned(), |s| s.replace("''", "'"));
+    let range = rect(&area.replace('$', ""))?;
+    if range.1 != range.3
+        || range.2 - range.0 >= 10_000
+        || sheet.contains(['[', ']', ':'])
+    {
+        return Err(
+            "chart requires local columns of at most 10000 points".into()
+        );
+    }
+    Ok((sheet, range))
+}
 fn reconcile(
     data: &str,
     sheets: &Sheets,
-    mode: Mode,
     budget: &mut usize,
-) -> Result<Option<String>, String> {
+) -> Result<(), String> {
     let document = doc(data)?;
     let supported = simple(&document);
-    let mut changes = vec![];
-    let mut touched = false;
     let mut lengths = std::collections::HashMap::new();
     // Titles, including axis titles, can reference cells outside any series.
     for f in document.descendants().filter(|n| n.has_tag_name((C, "f"))) {
@@ -140,7 +172,7 @@ fn reconcile(
         let raw = f.text().ok_or("empty chart source")?;
         let (sheet, (a, b, last, _)) = match source(raw, "") {
             Ok(v) => v,
-            Err(_) if mode == Mode::Check && !supported => continue,
+            Err(_) if !supported => continue,
             Err(_) => {
                 return Err(format!("unsupported chart source {raw}"));
             }
@@ -165,21 +197,9 @@ fn reconcile(
                 return Err("unequal chart ranges".into());
             }
         }
-        if mode == Mode::Refresh
-            && !grid
-                .changes
-                .range((a + 1, 0)..=(last + 1, u16::MAX))
-                .any(|p| p.1 == b)
-        {
-            continue;
-        }
         if !supported {
-            if mode == Mode::Refresh {
-                return Err("affected complex chart cannot be preserved".into());
-            }
             continue;
         }
-        touched = true;
         if !matches!(parent.tag_name().name(), "numRef" | "strRef") {
             return Err("unsupported series".into());
         }
@@ -201,7 +221,7 @@ fn reconcile(
             }
             values.push(v);
         }
-        if mode == Mode::Check {
+        {
             let cache = cache.ok_or("chart cache missing")?;
             if child(cache, "ptCount")
                 .and_then(|p| p.attribute("val")?.parse::<usize>().ok())
@@ -235,49 +255,9 @@ fn reconcile(
                     return Err(format!("stale chart cache {raw}"));
                 }
             }
-        } else {
-            let mut xml = format!("<c:{tag} xmlns:c=\"{C}\">");
-            if num {
-                let fmt = cache
-                    .and_then(|p| child(p, "formatCode"))
-                    .and_then(|n| n.text())
-                    .unwrap_or("General");
-                write!(xml, "<c:formatCode>{}</c:formatCode>", escape(fmt)?)
-                    .map_err(|e| e.to_string())?;
-            }
-            write!(xml, "<c:ptCount val=\"{}\"/>", values.len())
-                .map_err(|e| e.to_string())?;
-            for (i, v) in values.iter().enumerate() {
-                if let Some(t) = v {
-                    write!(
-                        xml,
-                        "<c:pt idx=\"{i}\"><c:v>{}</c:v></c:pt>",
-                        escape(t)?
-                    )
-                    .map_err(|e| e.to_string())?;
-                }
-            }
-            write!(xml, "</c:{tag}>").map_err(|e| e.to_string())?;
-            changes.push((
-                cache.map_or_else(
-                    || f.range().end..f.range().end,
-                    |n| n.range(),
-                ),
-                xml,
-            ));
         }
     }
-    if mode == Mode::Check || !touched {
-        Ok(None)
-    } else {
-        patch(data, changes).map(Some)
-    }
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Create,
-    Refresh,
-    Check,
+    Ok(())
 }
 fn paths(pkg: &Package) -> Vec<String> {
     pkg.names()
@@ -289,25 +269,6 @@ fn paths(pkg: &Package) -> Vec<String> {
         })
         .map(str::to_owned)
         .collect()
-}
-pub(super) fn refresh(
-    pkg: &mut Package,
-    sheets: &Sheets,
-    all: bool,
-) -> Result<(), String> {
-    let mut budget = 200_000;
-    for name in paths(pkg) {
-        let data = pkg.part_text(&name)?;
-        if let Some(xml) = reconcile(
-            &data,
-            sheets,
-            if all { Mode::Create } else { Mode::Refresh },
-            &mut budget,
-        )? {
-            pkg.update_xlsx(&name, xml)?;
-        }
-    }
-    Ok(())
 }
 pub(super) fn verify(pkg: &Package, sheets: &Sheets) -> Result<(), String> {
     let mut linked = BTreeSet::new();
@@ -341,258 +302,7 @@ pub(super) fn verify(pkg: &Package, sheets: &Sheets) -> Result<(), String> {
         if name.starts_with("xl/charts/chart") && !linked.contains(&name) {
             return Err("orphan chart part".into());
         }
-        reconcile(&pkg.part_text(&name)?, sheets, Mode::Check, &mut budget)?;
+        reconcile(&pkg.part_text(&name)?, sheets, &mut budget)?;
     }
     Ok(())
-}
-fn add_rel(
-    pkg: &mut Package,
-    part: &str,
-    kind: &str,
-    target: &str,
-) -> Result<String, String> {
-    let file = rels(part)?;
-    let xml = if pkg.has(&file) {
-        pkg.part_text(&file)?
-    } else {
-        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>"#.to_owned()
-    };
-    // Let OPC allocate the relationship ID, but retain unknown XML verbatim.
-    let mut rels = oxml_opc::Relationships::from_xml(xml.as_bytes())
-        .map_err(|e| e.to_string())?;
-    let id = rels.add(&format!("{REL}/{kind}"), &format!("/{target}"));
-    let rel = format!(
-        "<Relationship Id=\"{id}\" Type=\"{REL}/{kind}\" Target=\"/{target}\"/>"
-    );
-    let root = doc(&xml)?;
-    pkg.update_xlsx(&file, append(&xml, root.root_element(), &rel)?)?;
-    Ok(id)
-}
-fn add_type(pkg: &mut Package, path: &str, kind: &str) -> Result<(), String> {
-    let xml = pkg.part_text("[Content_Types].xml")?;
-    let d = doc(&xml)?;
-    let part = format!(
-        "<Override PartName=\"/{path}\" ContentType=\"application/vnd.openxmlformats-officedocument.drawing{kind}+xml\"/>"
-    );
-    pkg.update_xlsx(
-        "[Content_Types].xml",
-        append(&xml, d.root_element(), &part)?,
-    )
-}
-fn unique(pkg: &Package, prefix: &str) -> Result<String, String> {
-    (1..=4097)
-        .map(|i| format!("xl/{prefix}{i}.xml"))
-        .find(|p| !pkg.has(p))
-        .ok_or_else(|| "part limit".into())
-}
-fn render(
-    chart: &Spec,
-    sheets: &Sheets,
-    name: &str,
-) -> Result<(String, String), String> {
-    let mut book = rust_xlsxwriter::Workbook::new();
-    let mut budget = 200_000usize;
-    for key in sheets.keys() {
-        let ws = book.add_worksheet();
-        ws.set_name(key).map_err(|e| e.to_string())?;
-        if key == name {
-            chart.insert(ws, name)?;
-        }
-    }
-    for reference in
-        chart.series.iter().flat_map(|s| [&s.categories, &s.values])
-    {
-        let (key, (a, b, c, _)) = source(reference, name)?;
-        let grid = sheets.get(&key).ok_or("unknown chart sheet")?;
-        let ws = book.worksheet_from_name(&key).map_err(|e| e.to_string())?;
-        budget = budget
-            .checked_sub((c - a + 1) as usize)
-            .ok_or("chart budget exceeded")?;
-        for r in a..=c {
-            let Some(cell) = grid.cells.get(&(r + 1, b)) else {
-                continue;
-            };
-            match cell {
-                Cell::Text(t) => ws.write_string(r, b, t.as_ref()),
-                Cell::Formula(_, Some(Scalar::Text(t))) => {
-                    ws.write_string(r, b, t)
-                }
-                Cell::Number(n) | Cell::Formula(_, Some(Scalar::Number(n))) => {
-                    ws.write_number(r, b, *n)
-                }
-                Cell::Bool(v) | Cell::Formula(_, Some(Scalar::Bool(v))) => {
-                    ws.write_number(r, b, u8::from(*v))
-                }
-                Cell::Empty | Cell::Formula(_, None) => continue,
-            }
-            .map_err(|e| e.to_string())?;
-        }
-    }
-    let donor = Package::open(
-        &book.save_to_buffer().map_err(|e| e.to_string())?,
-        "xlsx",
-    )?;
-    let xml = donor.part_text("xl/charts/chart1.xml")?;
-    reconcile(&xml, sheets, Mode::Check, &mut budget)?;
-    Ok((xml, donor.part_text("xl/drawings/drawing1.xml")?))
-}
-pub(super) fn apply(
-    pkg: &mut Package,
-    sheets: &Sheets,
-    name: &str,
-    op: &Edit,
-) -> Result<(), String> {
-    let part = &sheets[name].part;
-    let existing = drawing(pkg, part)?;
-    let (id, spec) = match op {
-        Edit::AddChart { chart } => (None, Some(chart)),
-        Edit::UpdateChart { chart_id, chart } => (Some(chart_id), Some(chart)),
-        Edit::RemoveChart { chart_id } => (Some(chart_id), None),
-        _ => return Err("invalid chart operation".into()),
-    };
-    let draw = if let Some(p) = existing {
-        p
-    } else {
-        if id.is_some() {
-            return Err("missing or already added drawing".into());
-        }
-        let path = unique(pkg, "drawings/drawing")?;
-        let rid = add_rel(pkg, part, "drawing", &path)?;
-        let sheet = pkg.part_text(part)?;
-        let link = format!("<drawing xmlns:r=\"{REL}\" r:id=\"{rid}\"/>");
-        pkg.update_xlsx(
-            part,
-            layout::insert_before(
-                &sheet,
-                &["legacyDrawing", "tableParts", "extLst"],
-                link,
-            )?,
-        )?;
-        add_type(pkg, &path, "")?;
-        path
-    };
-    let mut previous = None;
-    let (path, rid, shape) = if let Some(id) = id {
-        let drawing = pkg.part_text(&draw)?;
-        let parsed = doc(&drawing)?;
-        let n = parsed
-            .descendants()
-            .find(|n| {
-                n.has_tag_name((C, "chart"))
-                    && n.attribute((REL, "id")) == Some(id)
-            })
-            .ok_or("chart id not on worksheet")?;
-        let anchor = standalone_anchor(n)
-            .ok_or("grouped or unsupported chart anchor")?;
-        let target = pkg.related(&draw, id)?;
-        for other in sheets.values() {
-            let Some(owner) = self::drawing(pkg, &other.part)? else {
-                continue;
-            };
-            let drawing_xml = pkg.part_text(&owner)?;
-            for node in doc(&drawing_xml)?
-                .descendants()
-                .filter(|node| node.has_tag_name((C, "chart")))
-            {
-                let key = relation(node)?;
-                if (other.part != *part || key != *id)
-                    && pkg.related(&owner, &key)? == target
-                {
-                    return Err("shared chart cannot be replaced".into());
-                }
-            }
-        }
-        let content = pkg.part_text(&target)?;
-        let chart_doc = doc(&content)?;
-        if !simple(&chart_doc)
-            || pkg.has(&rels(&target)?)
-            || chart_doc
-                .descendants()
-                .any(|node| node.has_tag_name("extLst"))
-        {
-            return Err("complex chart cannot be replaced".into());
-        }
-        let shape = anchor
-            .descendants()
-            .find(|n| n.has_tag_name("cNvPr"))
-            .and_then(|n| n.attribute("id"))
-            .ok_or("missing chart shape")?
-            .to_owned();
-        let span = anchor.range();
-        if spec.is_none() {
-            pkg.update_xlsx(
-                &draw,
-                patch(&drawing, vec![(span, String::new())])?,
-            )?;
-            for (file, key, value) in [
-                (rels(&draw)?, "Id", id.clone()),
-                (
-                    "[Content_Types].xml".into(),
-                    "PartName",
-                    format!("/{target}"),
-                ),
-            ] {
-                let text = pkg.part_text(&file)?;
-                let parsed = doc(&text)?;
-                let item = parsed
-                    .descendants()
-                    .find(|n| n.attribute(key) == Some(value.as_str()))
-                    .ok_or("missing chart part link")?;
-                pkg.update_xlsx(
-                    &file,
-                    patch(&text, vec![(item.range(), String::new())])?,
-                )?;
-            }
-            return pkg.remove_chart(&target);
-        }
-        previous = Some(span);
-        (target, id.clone(), shape)
-    } else {
-        let target = unique(pkg, "charts/chart")?;
-        let rid = add_rel(pkg, &draw, "chart", &target)?;
-        add_type(pkg, &target, "ml.chart")?;
-        let next = if pkg.has(&draw) {
-            let t = pkg.part_text(&draw)?;
-            doc(&t)?
-                .descendants()
-                .filter_map(|n| n.attribute("id")?.parse::<u32>().ok())
-                .max()
-                .unwrap_or(0)
-                .checked_add(1)
-                .ok_or("drawing id overflow")?
-        } else {
-            1
-        };
-        (target, rid, next.to_string())
-    };
-    let (xml, template) = render(spec.ok_or("missing chart")?, sheets, name)?;
-    pkg.update_xlsx(&path, xml)?;
-    let template = template
-        .replace("r:id=\"rId1\"", &format!("r:id=\"{}\"", escape(&rid)?))
-        .replace(
-            "id=\"2\" name=\"Chart 1\"",
-            &format!(
-                "id=\"{}\" name=\"Chart {}\"",
-                escape(&shape)?,
-                escape(&shape)?
-            ),
-        );
-    let output = if pkg.has(&draw) {
-        let old = pkg.part_text(&draw)?;
-        let source = doc(&template)?;
-        let anchor = source
-            .root_element()
-            .children()
-            .find(Node::is_element)
-            .ok_or("empty drawing")?;
-        let fragment=template[anchor.range()].replacen("<xdr:twoCellAnchor","<xdr:twoCellAnchor xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"",1);
-        if let Some(span) = previous {
-            patch(&old, vec![(span, fragment)])?
-        } else {
-            append(&old, doc(&old)?.root_element(), &fragment)?
-        }
-    } else {
-        template
-    };
-    pkg.update_xlsx(&draw, output)
 }

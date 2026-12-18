@@ -973,7 +973,7 @@ fn round2_t02_router_prompt_exposes_classification_and_revise_targets() {
         false,
     );
     assert!(
-        prompt.contains("create_docx")
+        prompt.contains("Office Skill")
             && prompt.contains("needs_verification")
             && prompt.contains("missing_items")
     );

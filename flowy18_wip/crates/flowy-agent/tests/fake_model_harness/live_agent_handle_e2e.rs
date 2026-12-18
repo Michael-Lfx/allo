@@ -1083,7 +1083,7 @@ fn live_agent_handle_home_office_gate_resolves_write_file_against_cwd_not_output
                     }
                     1 => MockReply::ToolCalls(vec![(
                         "c-cd-pptx".into(),
-                        "create_deck".into(),
+                        "fixture_office_output".into(),
                         json!({
                             "path": "report.pptx",
                             "title": "Q4 Plan",
@@ -1144,14 +1144,17 @@ fn live_agent_handle_home_office_gate_resolves_write_file_against_cwd_not_output
     );
 
     let handle = AgentHandle::with_config(data_root.clone(), server.config());
+    handle.register_tool_provider(std::sync::Arc::new(
+        router_harness::office_fixture::OfficeFixture,
+    ));
     handle.set_autonomous_drain(true);
     let router_id = handle
         .create_router_session()
         .expect("create Home router session");
 
-    // (a) Home `write_file("report.pptx")` + `create_deck("report.pptx")` +
+    // (a) Home `write_file("report.pptx")` + a Skill output named `report.pptx` +
     // `verify_artifact("report.pptx")` MUST FAIL because `write_file` wrote
-    // unverified `<ws>/report.pptx` while `create_deck`/`verify_artifact`
+    // unverified `<ws>/report.pptx` while the Skill and `verify_artifact`
     // targeted `<ws>/outputs/<sub_id>/report.pptx`.
     handle
         .submit_router_message(&router_id, 40_001, "home-pptx-collision")
@@ -1184,7 +1187,7 @@ fn live_agent_handle_home_office_gate_resolves_write_file_against_cwd_not_output
     );
     assert!(
         flowy_core::fs::is_file(&out_pptx),
-        "create_deck must have written {out_pptx:?}"
+        "the fixture must have written {out_pptx:?}"
     );
     let w_a = handle.child_works(&router_id)[0].clone();
     assert_eq!(
@@ -1315,12 +1318,8 @@ fn live_agent_handle_blocks_unverified_office_when_reused_tool_call_id_errors_la
             match worker_step_c.fetch_add(1, Ordering::SeqCst) {
                 0 => MockReply::ToolCalls(vec![(
                     "call_0".into(),
-                    "create_deck".into(),
-                    json!({
-                        "path": "report.pptx",
-                        "title": "Q4 Board Brief",
-                        "slides": ["Key financial summary"]
-                    }),
+                    "write_file".into(),
+                    json!({"path":"report.pptx","content":"unverified payload"}),
                 )]),
                 1 => MockReply::ToolCalls(vec![(
                     // Reuses exact same `call_0` as step 0, and triggers INVALID_ARGS error.
@@ -1378,7 +1377,7 @@ fn live_agent_handle_blocks_unverified_office_when_reused_tool_call_id_errors_la
     assert_eq!(
         child.state,
         ChildWorkState::Failed,
-        "unverified create_deck('report.pptx') MUST be blocked even when later verify_artifact reuses call_0 and errors"
+        "unverified write_file('report.pptx') MUST be blocked even when later verify_artifact reuses call_0 and errors"
     );
     assert_eq!(
         handle.session_status(&child.work_id),

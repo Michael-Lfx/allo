@@ -43,7 +43,7 @@ pub(super) fn resolve_mutated_tool_path(
             {
                 out_root.join(rel)
             } else {
-                crate::pptx::resolve_turn_path(
+                crate::office_write::resolve_turn_path(
                     cwd.to_str(),
                     output_root,
                     &raw_str,

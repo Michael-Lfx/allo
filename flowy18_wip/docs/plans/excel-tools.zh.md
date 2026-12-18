@@ -1,12 +1,20 @@
 # Excel 创建、检查与副本编辑 · 技术方案
 
+## 当前实现
+
+Excel 文件的创建和副本编辑由 [Excel Skill](../../crates/flowy-skills/assets/official/excel/SKILL.md) 通过受管脚本完成。项目只读预检先用 `inspect_office` 取得版本，再用 `excel_preflight` 调用[内置预检脚本](../../crates/flowy-skills/assets/official/excel/preflight.py)。[宿主](../../crates/flowy-agent/src/office_edit/preflight.rs) 只传入已核对版本的文件字节和拟执行操作。预检只模拟单元格赋值、清空和公式设置。工作簿含公式时仍需单独重算和核验。脚本生成的文件没有原生写入日志对应的撤销记录，编辑时应保留原件并另存副本。
+
+## 历史方案与验证记录
+
+以下保留原生工具的实现和验收背景。已移除的文件链接指向原版本。
+
 ## Umya 3.1.1 接入范围（2026-12-15）
 
 直接锁定 MIT 许可的 `umya-spreadsheet = "=3.1.1"`，最低 Rust 1.89，工作区使用 1.100。相对 3.1.0，上游变更记录涉及空字符串公式缓存、绘图关系、打印缩放和表格筛选。Umya 仅作为 flowy-agent 的开发依赖，用于回写保真和九种内置格式的对照测试。生产由 Formualizer 解析 A1 地址并检查行列边界，rust_xlsxwriter 生成地址和时间序列值，oxml-opc 负责关系查询与 ID 分配。日期和地区敏感格式保留显式格式串。同一工作簿复用已有格式和内容完全一致的样式记录。公式仍只走 `evaluate_checked`。
 
 同一次文件核验中，锚点提取、日期检查和公式缓存检查共享按工作表和 XML 行顺序构建的只读模型。地址索引用于精确查找，重复地址会阻止交付。编辑器仍独立回读候选副本，图表另行核对关系和缓存。
 
-[回写对照测试](../../crates/flowy-agent/src/office_edit/xlsx/tests.rs)使用同一双表文件执行空操作和单格编辑。Umya 整本保存会重写第二张工作表。生产只在授权范围内修改 OOXML 副本，保留原件保护、图表缓存检查和交付核验。升级时运行 `cargo test -p flowy-agent --locked --lib umya -- --nocapture`，如未授权部件差异消失，需重新评估整个保真矩阵。
+[回写对照测试](https://github.com/Michael-Lfx/allo/blob/5b25ec14dc3eb975b63ed8411307aa41a876a279/flowy18_wip/crates/flowy-agent/src/office_edit/xlsx/tests.rs)使用同一双表文件执行空操作和单格编辑。Umya 整本保存会重写第二张工作表。生产只在授权范围内修改 OOXML 副本，保留原件保护、图表缓存检查和交付核验。升级时运行 `cargo test -p flowy-agent --locked --lib umya -- --nocapture`，如未授权部件差异消失，需重新评估整个保真矩阵。
 
 独立复杂样本含退款、跨表公式、两个原生图表、图片、命名区域、表格和隐藏行列。两种整本保存均改变 15 个部件，部件名集合不变。Excel 16.0 打开并重算得到 87.5，文本缓存 `001`、`TRUE` 保持原值。两列一万行内存创建对照使用同机未优化 test 构建，首轮后取三次中位数，rust_xlsxwriter 为 96.02 ms，Umya 为 189.58 ms。该样本只测写入字符串和数字并生成 ZIP，不代表端到端耗时。继续使用 rust_xlsxwriter 创建工作簿和图表。
 
@@ -65,7 +73,7 @@ Windows 安装 Excel 后运行 [独立重算脚本](../../scripts/verify-excel-o
 
 > **当前默认配置**　桌面端和单独构建的 `flowy-agent` 已默认开启 P2。下方首版记录及原计划中的默认值仅供追溯。
 
-> **工作区实施记录 · 2026-12-14**　已接入 P0 的核心路径及 P1 的 `LARGE`。下方计划保留最初设计与验收目标。当前实现以 [函数表与参数限制](../../crates/flowy-agent/src/verify/ooxml_spreadsheet_checks/formula_functions.rs)、[工具链回归](../../crates/flowy-agent/src/xlsx/sales_tests.rs) 为准。P2 未启用，既有工作簿仍须可整表重算。
+> **工作区实施记录 · 2026-12-14**　已接入 P0 的核心路径及 P1 的 `LARGE`。下方计划保留最初设计与验收目标。当前实现以 [函数表与参数限制](../../crates/flowy-agent/src/verify/ooxml_spreadsheet_checks/formula_functions.rs)、[工具链回归](https://github.com/Michael-Lfx/allo/blob/5b25ec14dc3eb975b63ed8411307aa41a876a279/flowy18_wip/crates/flowy-agent/src/xlsx/sales_tests.rs) 为准。P2 未启用，既有工作簿仍须可整表重算。
 >
 > 创建和编辑可使用 `validate_only=true`，通过时返回 `validated`，能力受限时返回 `blocked`。正常创建或编辑成功后，将返回的 `path` 和 `anchors` 交给 `verify_artifact`。条件统计仅支持纯汉字或数值等值匹配。Excel 16.0 对第 5.1 节原表和副本执行完整重算，两组结果分别为 `78 / 2 / 60 / 3 / 36` 与 `90 / 2 / 72 / 3 / 48`。此记录仅覆盖工具与 Excel 客户端，未验证桌面端对话调度。
 
@@ -77,12 +85,12 @@ Windows 安装 Excel 后运行 [独立重算脚本](../../scripts/verify-excel-o
 
 ### P2 依赖分析实施补充（2026-12-14）
 
-`flowy-desktop` 和 `flowy-agent` 的 Cargo feature `xlsx-dependency-analysis` 默认开启。桌面端统一决定是否启用，工作区其他依赖路径不再隐式打开该功能。开启后仅在工作簿含已有的顶层 `MEDIAN(单个静态引用或区域)` 时进入[依赖检查](../../crates/flowy-agent/src/office_edit/xlsx/dependencies.rs)。`inspect_office` 返回 `requires_dependency_check=true` 时，调用者应先用 `validate_only=true` 检查具体批次。该函数仍不能用于创建或新写入。
+`flowy-desktop` 和 `flowy-agent` 的 Cargo feature `xlsx-dependency-analysis` 默认开启。桌面端统一决定是否启用，工作区其他依赖路径不再隐式打开该功能。开启后仅在工作簿含已有的顶层 `MEDIAN(单个静态引用或区域)` 时进入[依赖检查](https://github.com/Michael-Lfx/allo/blob/5b25ec14dc3eb975b63ed8411307aa41a876a279/flowy18_wip/crates/flowy-agent/src/office_edit/xlsx/dependencies.rs)。`inspect_office` 返回 `requires_dependency_check=true` 时，调用者应先用 `validate_only=true` 检查具体批次。该函数仍不能用于创建或新写入。
 
 1. [静态解析](../../crates/flowy-agent/src/verify/ooxml_spreadsheet_checks/static_refs.rs) 使用 `formualizer-parse 4.4.1`。只接受受限表达式与已审查函数。每条最多 2048 字节，限制嵌套和运算符数量。每个区域最多 5 万坐标，修改前后各最多展开 20 万条引用，包含空白格。
 2. 编辑前全表核对已有数值缓存。合并两版反向索引，拒绝变更影响保留公式或其下游的批次。未知函数、动态引用、名称、外链、共享与数组公式、无法独立验证的缓存仍阻塞。
 3. 当前实现对保留项做独立数值核验。只接受数值和空白组成且至少有一个数值的区域。原公式和缓存不回写，摘要 `formulas_preserved_cache_verified` 单列数量。候选副本和正式核验仍检查全部公式缓存，不提供跳过核算的差异凭证。
-4. [X13 回归](../../crates/flowy-agent/src/office_edit/xlsx/tests.rs) 可用 `cargo test -p flowy-agent --locked --lib xlsx` 运行。追加 `--no-default-features` 验证回退。
+4. [X13 回归](https://github.com/Michael-Lfx/allo/blob/5b25ec14dc3eb975b63ed8411307aa41a876a279/flowy18_wip/crates/flowy-agent/src/office_edit/xlsx/tests.rs) 可用 `cargo test -p flowy-agent --locked --lib xlsx` 运行。追加 `--no-default-features` 验证回退。
 5. 桌面端用 `cargo build -p flowy-desktop --locked --no-default-features` 构建回退版本。当前默认 feature 仅有 P2。重新构建并重启后生效。
 
 ## 1. 背景与核心痛点
@@ -329,6 +337,6 @@ CYCLE_GUARD_TRIPPED: consecutive all-error turns reached 4/4
 
 ### B. 代码基线与验证边界
 
-- [创建渲染入口](../../crates/flowy-agent/src/xlsx/render.rs) 在生成字节前计算公式缓存。[通用写入入口](../../crates/flowy-agent/src/office_write.rs) 将渲染失败转为工具错误。
-- [现有编辑测试](../../crates/flowy-agent/src/office_edit/xlsx/tests.rs) 已包含共享字符串、跨表重算、清空保留样式及非法批次。新增用例沿用这些夹具，保留现有拒绝断言。
+- [创建渲染入口](https://github.com/Michael-Lfx/allo/blob/5b25ec14dc3eb975b63ed8411307aa41a876a279/flowy18_wip/crates/flowy-agent/src/xlsx/render.rs) 在生成字节前计算公式缓存。[通用写入入口](../../crates/flowy-agent/src/office_write.rs) 将渲染失败转为工具错误。
+- [现有编辑测试](https://github.com/Michael-Lfx/allo/blob/5b25ec14dc3eb975b63ed8411307aa41a876a279/flowy18_wip/crates/flowy-agent/src/office_edit/xlsx/tests.rs) 已包含共享字符串、跨表重算、清空保留样式及非法批次。新增用例沿用这些夹具，保留现有拒绝断言。
 - 本文的批次、接口、预算初值和验证矩阵均为拟实施设计。新增编辑源码当前属于工作区改动，后续提交需包含相应源码与公共方案，确保相对链接在目标分支有效。

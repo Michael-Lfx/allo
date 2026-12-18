@@ -143,43 +143,15 @@ fn run_accepted_once_submits_the_receipt_prompt() {
 }
 
 #[test]
-fn the_tool_registry_advertises_the_deck_capability() {
-    let registry = tool_registry(
-        std::path::Path::new("."),
-        std::path::Path::new("."),
-        &[],
-        Vec::new(),
-    );
-    assert!(
-        registry.list().iter().any(|name| name == "create_deck"),
-        "the deck tool is part of the capability registry"
-    );
-    assert!(registry.list().iter().any(|name| name == "create_docx"));
-    assert!(registry.list().iter().any(|name| name == "create_xlsx"));
-    let readonly =
-        read_only_tool_registry(std::path::Path::new("."), &[], Vec::new());
-    assert!(
-        !readonly.list().iter().any(|name| {
-            matches!(
-                name.as_str(),
-                "create_deck" | "create_docx" | "create_xlsx" | "write_file"
-            )
-        }),
-        "read-only workers must not see Office creators"
-    );
-    let writers = tool_registry(
-        std::path::Path::new("."),
-        std::path::Path::new("."),
-        &[],
-        Vec::new(),
-    );
-    writers.unregister("powershell");
-    writers.unregister("bash");
-    for name in ["create_deck", "create_docx", "create_xlsx"] {
-        assert!(
-            writers.list().iter().any(|tool| tool == name),
-            "{name} stays available after the shell tools are removed"
-        );
+fn native_office_writers_are_absent() {
+    let root = std::path::Path::new(".");
+    for registry in [
+        tool_registry(root, root, &[], Vec::new()),
+        read_only_tool_registry(root, &[], Vec::new()),
+    ] {
+        for name in ["create_deck", "create_docx", "create_xlsx", "edit_xlsx"] {
+            assert!(registry.get(name).is_none());
+        }
     }
 }
 
@@ -725,10 +697,7 @@ async fn create_verify_and_publish_deck_succeed_in_one_home_turn() {
     std::fs::create_dir_all(&root).unwrap();
     let store = ArtifactStore::open(root.join("artifacts")).unwrap();
     let delivery = crate::delivery::DeliveryStore::new(root.join("delivery"));
-    let create_tool = crate::pptx::definition();
     let verify_tool = crate::verify::definition(Some(delivery.clone()));
-    let verify_artifact =
-        crate::verify::artifact_definition(Some(delivery.clone()), None);
     let publish_tool =
         crate::publish_tool::definition(store.clone(), Some(delivery));
 
@@ -748,82 +717,12 @@ async fn create_verify_and_publish_deck_succeed_in_one_home_turn() {
         artifact_delivery_available: true,
     };
 
-    // Forward only the text sent to the model, without host-side result details.
-    for (name, tool, args) in [
-        (
-            "create_docx",
-            crate::docx::definition_with_guarded_write(None),
-            serde_json::json!({"path":"brief.docx","title":"报告","blocks":[{"type":"paragraph","text":"销量","bold":false},{"type":"paragraph","text":"摘要","bold":true}]}),
-        ),
-        (
-            "create_xlsx",
-            crate::xlsx::definition_with_guarded_write(None),
-            serde_json::json!({"path":"sales.xlsx","sheets":[{"name":"销售!明细","columns":[{"title":"商品"},{"title":"数量","format":"integer"}],"rows":[["键盘",1],["键盘",2],[null,3]]}]}),
-        ),
-    ] {
-        use flowy_agent_core::ToolExecutionResult::Success;
-        let call = |op: &str, arguments| ToolCallArgs {
-            call_id: format!("{name}-{op}"),
-            name: op.into(),
-            arguments,
-        };
-        let path = args["path"].clone();
-        let generated = (tool.execute)(call(name, args), context.clone()).await;
-        let Success { content, .. } = generated else {
-            panic!("{generated:?}")
-        };
-        let arguments =
-            serde_json::from_str(content[0].as_text().unwrap()).unwrap();
-        let verified = (verify_artifact.execute)(
-            call("verify_artifact", arguments),
-            context.clone(),
-        )
-        .await;
-        let Success { value, .. } = verified else {
-            panic!("{verified:?}")
-        };
-        assert_eq!(value["ok"], true, "{value}");
-        let publish_args = serde_json::json!({"path":path,"delivery_key":name});
-        let published = (publish_tool.execute)(
-            call("publish_file", publish_args),
-            context.clone(),
-        )
-        .await;
-        assert!(
-            matches!(
-                published,
-                Success {
-                    delivery: Some(_),
-                    ..
-                }
-            ),
-            "{published:?}"
-        );
-    }
-    let created = (create_tool.execute)(
-        ToolCallArgs {
-            call_id: "c1".into(),
-            name: "create_deck".into(),
-            arguments: serde_json::json!({
-                "path": "deck.pptx",
-                "title": "Q4 Review",
-                "slides": ["Summary", "Next steps"],
-            }),
-        },
-        context.clone(),
+    crate::pptx::write_deck(
+        &output_root.join("deck.pptx"),
+        "Q4 Review",
+        &["Summary".into(), "Next steps".into()],
     )
-    .await;
-    assert!(
-        matches!(
-            created,
-            flowy_agent_core::ToolExecutionResult::Success { .. }
-        ),
-        "create_deck failed: {created:?}"
-    );
-    assert!(
-        flowy_core::fs::exists(output_root.join("deck.pptx")).unwrap_or(false)
-    );
-
+    .unwrap();
     let verified = (verify_tool.execute)(
         ToolCallArgs {
             call_id: "c2".into(),
@@ -868,7 +767,7 @@ async fn create_verify_and_publish_deck_succeed_in_one_home_turn() {
                 ..
             }
         ),
-        "publish_file must succeed after create_deck + verify_deck, got {published:?}"
+        "publish_file must succeed after verify_deck, got {published:?}"
     );
     let _ = std::fs::remove_dir_all(root);
 }

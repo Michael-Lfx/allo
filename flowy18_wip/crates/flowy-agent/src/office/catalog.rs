@@ -1,14 +1,6 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Format {
-    Deck,
-    Word,
-    Excel,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
-    Create(Format),
-    EditCopy(Format),
+    Preflight,
     Inspect,
     VerifyDeck,
     VerifyArtifact,
@@ -21,35 +13,16 @@ pub struct Spec {
     pub kind: Kind,
 }
 
-impl Spec {
-    pub const fn writer(self) -> bool {
-        matches!(self.kind, Kind::Create(_) | Kind::EditCopy(_))
-    }
-}
-
-use Format::{Deck, Excel, Word};
-use Kind::{Create, EditCopy, Inspect, Publish, VerifyArtifact, VerifyDeck};
+use Kind::{Inspect, Publish, VerifyArtifact, VerifyDeck};
 
 pub(super) const TOOLS: &[Spec] = &[
-    Spec {
-        name: "create_deck",
-        kind: Create(Deck),
-    },
-    Spec {
-        name: "create_docx",
-        kind: Create(Word),
-    },
-    Spec {
-        name: "create_xlsx",
-        kind: Create(Excel),
-    },
     Spec {
         name: "inspect_office",
         kind: Inspect,
     },
     Spec {
-        name: "edit_xlsx",
-        kind: EditCopy(Excel),
+        name: "excel_preflight",
+        kind: Kind::Preflight,
     },
     Spec {
         name: "verify_deck",
@@ -75,7 +48,11 @@ pub fn tracked_writer(name: &str) -> Option<&'static str> {
     match name {
         "edit_docx" => Some("edit_docx"),
         "edit_deck" => Some("edit_deck"),
-        _ => lookup(name).filter(|s| s.writer()).map(|s| s.name),
+        "edit_xlsx" => Some("edit_xlsx"),
+        "create_xlsx" => Some("create_xlsx"),
+        "create_docx" => Some("create_docx"),
+        "create_deck" => Some("create_deck"),
+        _ => None,
     }
 }
 
@@ -85,7 +62,14 @@ fn catalog_names_are_unique_and_inactive_editors_are_tracking_only() {
     for (i, spec) in TOOLS.iter().enumerate() {
         assert!(TOOLS[..i].iter().all(|other| other.name != spec.name));
     }
-    for name in ["edit_docx", "edit_deck"] {
+    for name in [
+        "edit_docx",
+        "edit_deck",
+        "create_docx",
+        "create_xlsx",
+        "create_deck",
+        "edit_xlsx",
+    ] {
         assert!(lookup(name).is_none());
         assert_eq!(tracked_writer(name), Some(name));
     }

@@ -80,7 +80,7 @@ fn router_timeline_anchors_child_cards_by_dispatch_and_revise_turn_across_restar
                 return match req.last_tool_result.as_deref() {
                     None => MockReply::ToolCalls(vec![(
                         "c-d-a2".into(),
-                        "create_deck".into(),
+                        "fixture_office_output".into(),
                         json!({ "path": "alpha_v2.pptx", "title": "A2", "slides": ["S1", "S2", "S3"] }),
                     )]),
                     Some(res) if res.contains("report_id") => {
@@ -97,7 +97,7 @@ fn router_timeline_anchors_child_cards_by_dispatch_and_revise_turn_across_restar
                 return match req.last_tool_result.as_deref() {
                     None => MockReply::ToolCalls(vec![(
                         "c-d-a1".into(),
-                        "create_deck".into(),
+                        "fixture_office_output".into(),
                         json!({ "path": "alpha_v1.pptx", "title": "A1", "slides": ["S1", "S2", "S3"] }),
                     )]),
                     Some(res) if res.contains("report_id") => {
@@ -117,7 +117,7 @@ fn router_timeline_anchors_child_cards_by_dispatch_and_revise_turn_across_restar
                 return match req.last_tool_result.as_deref() {
                     None => MockReply::ToolCalls(vec![(
                         "c-d-b1".into(),
-                        "create_deck".into(),
+                        "fixture_office_output".into(),
                         json!({ "path": "beta_v1.pptx", "title": "B1", "slides": ["S1", "S2", "S3"] }),
                     )]),
                     Some(res) if res.contains("report_id") => {
@@ -135,6 +135,9 @@ fn router_timeline_anchors_child_cards_by_dispatch_and_revise_turn_across_restar
     );
 
     let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.register_tool_provider(std::sync::Arc::new(
+        super::common::office_fixture::OfficeFixture,
+    ));
     handle.set_autonomous_drain(true);
     let router_id = handle.create_router_session().unwrap();
     handle.select_session(&router_id).unwrap();

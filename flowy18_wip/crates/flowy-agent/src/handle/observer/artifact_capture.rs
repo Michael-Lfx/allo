@@ -95,7 +95,7 @@ pub(in crate::handle) fn capture_turn_artifacts(
         );
         return;
     }
-    let writes =
+    let mut writes =
         crate::conversation_artifacts::parse_successful_writes_for_turn(
             &session.messages,
             &turn_id,
@@ -108,11 +108,12 @@ pub(in crate::handle) fn capture_turn_artifacts(
             &rt_store,
             &gate,
             state,
-            &TurnVerifyReconcileInput {
+            &mut TurnVerifyReconcileInput {
                 session: &session,
                 workspace_root: &workspace.root,
                 pool_task_id,
-                writes: &writes,
+                writes: &mut writes,
+                turn_id: &turn_id,
                 expected_write_paths,
             },
         );
@@ -201,7 +202,8 @@ struct TurnVerifyReconcileInput<'a> {
     session: &'a SessionRecord,
     workspace_root: &'a Path,
     pool_task_id: &'a str,
-    writes: &'a [crate::conversation_artifacts::ConversationWrite],
+    writes: &'a mut Vec<crate::conversation_artifacts::ConversationWrite>,
+    turn_id: &'a str,
     expected_write_paths: &'a [String],
 }
 
@@ -213,7 +215,7 @@ fn reconcile_turn_bound_verify_reports(
     rt_store: &flowy_agent_store::RuntimeStore,
     gate: &crate::delivery::DeliveryStore,
     state: &HostState,
-    input: &TurnVerifyReconcileInput<'_>,
+    input: &mut TurnVerifyReconcileInput<'_>,
 ) {
     let session_id = input.session.id.as_str();
     let workspace_root = input.workspace_root;
@@ -325,6 +327,45 @@ fn reconcile_turn_bound_verify_reports(
     );
 }
 
+/// Project delivery receipts must point to an actual call in this submission.
+/// Report identifiers belong to the verification store, not the tool transcript.
+fn verification_call(
+    session: &SessionRecord,
+    turn: &str,
+    report_id: &str,
+) -> Option<String> {
+    use flowy_agent_core::{ContentBlock, MessageSource};
+    for message in session.messages.iter().rev().take_while(|m| m.id != turn) {
+        let MessageSource::Tool { tool } = &message.source else {
+            continue;
+        };
+        if !matches!(tool.as_str(), "verify_deck" | "verify_artifact") {
+            continue;
+        }
+        for block in &message.content {
+            if let ContentBlock::ToolResult {
+                tool_call_id,
+                content,
+                is_error,
+                ..
+            } = block
+                && *is_error != Some(true)
+                && content.iter().filter_map(ContentBlock::as_text).any(
+                    |text| {
+                        serde_json::from_str::<serde_json::Value>(text)
+                            .is_ok_and(|v| {
+                                v["ok"] == true && v["report_id"] == report_id
+                            })
+                    },
+                )
+            {
+                return Some(tool_call_id.clone());
+            }
+        }
+    }
+    None
+}
+
 /// Detects expected Office deliverables (`.pptx`/`.docx`/`.xlsx`) that exist
 /// on disk inside `workspace_root` (including subdirectory `expected_write_paths`)
 /// without a matching controlled `mutation_wal` entry and/or bound
@@ -335,7 +376,7 @@ fn audit_expected_office_deliverables_for_bypass(
     rt_store: &flowy_agent_store::RuntimeStore,
     gate: &crate::delivery::DeliveryStore,
     state: &HostState,
-    input: &TurnVerifyReconcileInput<'_>,
+    input: &mut TurnVerifyReconcileInput<'_>,
     task_id: &flowy_agent_store::TaskId,
 ) {
     let session = input.session;
@@ -404,7 +445,7 @@ fn audit_expected_office_deliverables_for_bypass(
                     &candidate,
                 )
         });
-        let has_verify_report = reports.iter().any(|report| {
+        let bound_report = reports.iter().find(|report| {
             crate::handle::work::resolve_report_artifact_path(
                 rt_store,
                 report,
@@ -417,7 +458,27 @@ fn audit_expected_office_deliverables_for_bypass(
                 )
             })
         });
-        if has_committed_wal && has_verify_report {
+        // Skill outputs have no native writer call to import. Only accept an
+        // expected Project path with a fresh passing report from THIS task.
+        // The artifact store checks the digest and revision again at import.
+        if let Some(report) = bound_report {
+            if matches!(session.origin, flowy_agent_core::SessionOrigin::Project { .. })
+                && !input.writes.iter().any(|w| workspace_root.join(&w.raw_path) == candidate)
+                && let Some(tool_call_id) = verification_call(session, input.turn_id, report.run_id.as_str())
+                && matches!(
+                    crate::handle::work::evaluate_live_freshness(
+                        rt_store, Some(workspace_root), report, &candidate,
+                    ),
+                    crate::verify::report_binding::FreshnessVerdict::FreshPassed(_)
+                )
+                && matches!(gate.check_for_revision(&candidate, expected_rev), Ok(None))
+            {
+                input.writes.push(crate::conversation_artifacts::ConversationWrite {
+                    raw_path: fname.to_owned(),
+                    tool_call_id,
+                    turn_id: input.turn_id.to_owned(),
+                });
+            }
             continue;
         }
         let has_legacy_pass = matches!(
@@ -431,10 +492,9 @@ fn audit_expected_office_deliverables_for_bypass(
             task_id = %task_id.as_str(),
             path = %candidate.display(),
             has_committed_wal,
-            has_verify_report,
             "expected Office deliverable exists on disk without controlled WAL and/or bound verify report"
         );
-        if !has_verify_report && !has_legacy_pass {
+        if !has_legacy_pass {
             let code = if has_committed_wal {
                 "OFFICE_UNVERIFIED"
             } else {
