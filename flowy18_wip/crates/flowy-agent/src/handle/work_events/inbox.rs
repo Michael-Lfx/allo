@@ -957,10 +957,26 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
         let engine_opt = lock(&harness.engine).clone();
         let router_rec_opt =
             engine_opt.as_ref().and_then(|eng| eng.session(&router_id));
+        let before_visibility = drained.clone();
         if let Some(router) = router_rec_opt.as_ref() {
             // Never dispatch Router announcement/summary turns for committed
             // non-legacy results that lack a resolvable visible user origin.
             drained.retain(|ev| event_has_visible_origin(router, ev));
+        }
+        let invisible_consumed: Vec<WorkEvent> = before_visibility
+            .into_iter()
+            .filter(|old| {
+                !drained.iter().any(|kept| {
+                    kept.worker_id == old.worker_id
+                        && kept.submission_id == old.submission_id
+                })
+            })
+            .collect();
+        if !invisible_consumed.is_empty()
+            && let Some(inbox) =
+                lock(&harness.state.router_inboxes).get_mut(&router_id)
+        {
+            inbox.remove_scopes_for(&invisible_consumed);
         }
         let mut batch_scope = OutboundContextScope::UnknownFailClosed;
         let mut batch_turn_scope: Option<TurnScope> = None;
@@ -1086,7 +1102,12 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
                     );
                 }
             }
-            drained.clear();
+            let settled = std::mem::take(&mut drained);
+            if let Some(inbox) =
+                lock(&harness.state.router_inboxes).get_mut(&router_id)
+            {
+                inbox.remove_scopes_for(&settled);
+            }
             harness.state.stream_changed(&router_id);
         }
         if let Some(inbox) =
@@ -1421,5 +1442,132 @@ mod tests {
         }
         assert_eq!(busy_backoff(24), BUSY_BACKOFF_MAX);
         assert_eq!(fallback_backoff(24), FALLBACK_BACKOFF_MAX);
+    }
+
+    #[test]
+    fn consumed_scope_cleanup_preserves_deferred_and_same_key_requeued_events()
+    {
+        let mut inbox = RouterInbox::default();
+        let root = Path::new("C:/flowy-scope-cleanup-fixture");
+        let scope_a = FrozenScope::from_turn_scope(Some(TurnScope::project(
+            Some("alpha".into()),
+            root.join("a"),
+        )));
+        let scope_b = FrozenScope::from_turn_scope(Some(TurnScope::project(
+            Some("beta".into()),
+            root.join("b"),
+        )));
+        let old_a = event("w-a");
+        let b = event("w-b");
+        inbox.events.push_back(old_a.clone());
+        inbox.events.push_back(b.clone());
+        inbox
+            .scopes
+            .insert(EventKey::from_event(&old_a), scope_a.clone());
+        inbox
+            .scopes
+            .insert(EventKey::from_event(&b), scope_b.clone());
+        let processing = inbox.events.pop_front().unwrap();
+        // A newer event with the same key arrives while the old one is being
+        // processed: it is queued but must keep the original frozen owner.
+        let newer_a = WorkEvent {
+            observed_at_ms: 2,
+            ..old_a.clone()
+        };
+        inbox.events.push_back(newer_a.clone());
+        let fallback_scope =
+            FrozenScope::from_turn_scope(Some(TurnScope::home()));
+        inbox
+            .scopes
+            .entry(EventKey::from_event(&newer_a))
+            .or_insert(fallback_scope);
+        inbox.remove_scopes_for(std::slice::from_ref(&processing));
+        assert_eq!(
+            inbox
+                .scopes
+                .get(&EventKey::from_event(&old_a))
+                .unwrap()
+                .outbound,
+            scope_a.outbound
+        );
+        assert_eq!(
+            inbox
+                .scopes
+                .get(&EventKey::from_event(&b))
+                .unwrap()
+                .outbound,
+            scope_b.outbound
+        );
+        let remaining = inbox.events.drain(..).collect::<Vec<_>>();
+        inbox.remove_scopes_for(&remaining);
+        assert_eq!(inbox.scopes.len(), 0);
+    }
+
+    #[test]
+    fn real_flush_releases_scope_of_invisible_event_after_filtering() {
+        let root = temp_root("invisible-scope-cleanup");
+        let handle = AgentHandle::with_config(
+            root.clone(),
+            LlmConfig {
+                api_key: None,
+                base_url: String::new(),
+                model: String::new(),
+                provider: String::new(),
+                ..LlmConfig::default()
+            },
+        );
+        let harness = Arc::clone(&handle.inner);
+        let router_id = handle.create_router_session().unwrap();
+        harness.state.autonomous_drain.store(true, Ordering::SeqCst);
+        push_work_event_with_scope(
+            &harness.state,
+            &router_id,
+            event("w-invisible"),
+            Some(FrozenScope::from_turn_scope(Some(TurnScope::home()))),
+        );
+        {
+            let inboxes = lock(&harness.state.router_inboxes);
+            let inbox = inboxes.get(&router_id).unwrap();
+            assert_eq!(inbox.events.len(), 1, "event must actually be queued");
+            assert_eq!(
+                inbox.scopes.len(),
+                1,
+                "scope must be frozen at enqueue"
+            );
+            assert!(!inbox.announcement_in_flight);
+            drop(inboxes);
+        }
+        schedule_router_inbox_flush(&harness, &router_id);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let consumed = {
+                let inboxes = lock(&harness.state.router_inboxes);
+                inboxes.get(&router_id).is_none_or(|inbox| {
+                    inbox.events.is_empty()
+                        && inbox.in_flight.is_empty()
+                        && !inbox.announcement_in_flight
+                })
+            };
+            if consumed {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "invisible event was not filtered by the real flush"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let inboxes = lock(&harness.state.router_inboxes);
+        let inbox = inboxes.get(&router_id).unwrap();
+        assert_eq!(inbox.events.len(), 0);
+        assert_eq!(inbox.in_flight.len(), 0);
+        assert_eq!(
+            inbox.scopes.len(),
+            0,
+            "scope key with no queued or in-flight owner leaked"
+        );
+        drop(inboxes);
+        drop(handle);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

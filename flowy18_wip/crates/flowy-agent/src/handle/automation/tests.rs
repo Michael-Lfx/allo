@@ -1188,7 +1188,7 @@ fn r1_automation_ignores_stale_parent_project_but_rejects_its_own_revoked_direct
     .unwrap();
     let project_task = Automation {
         access: Access::Read,
-        context_scope_json: Some(scope_a.clone()),
+        context_scope_json: Some(scope_a),
         ..automation(&router_id, Access::Read)
     };
     let work_id = handle
@@ -1245,9 +1245,7 @@ fn r2_automation_ignores_parent_active_reply_and_parent_target_workspace() {
             SessionOrigin::Project {
                 project_id: Some("beta".into()),
             },
-            Some(SessionWorkspace {
-                root: project_b.clone(),
-            }),
+            Some(SessionWorkspace { root: project_b }),
         )
         .unwrap();
     lock(&handle.inner.state.live)
@@ -1261,7 +1259,7 @@ fn r2_automation_ignores_parent_active_reply_and_parent_target_workspace() {
         });
     let scope_a = serde_json::to_string(&TurnScope::project(
         Some("alpha".into()),
-        project_a.clone(),
+        project_a,
     ))
     .unwrap();
     let read_task = Automation {
