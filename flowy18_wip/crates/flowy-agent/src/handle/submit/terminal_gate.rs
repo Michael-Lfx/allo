@@ -65,6 +65,65 @@ fn office_outputs(root: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+/// A rejected required file stays on disk for explicit user override. It is
+/// not part of the delivered subset. Only apply this to scan-only discoveries,
+/// never to writes already identified by the WAL or tool history.
+fn rejected_missing_item(
+    record: &SessionRecord,
+    sub: &str,
+    staged: Option<&[(String, String, String)]>,
+    output: &Path,
+    path: &Path,
+    gate: &crate::delivery::DeliveryStore,
+) -> bool {
+    use crate::verify::report_binding::paths_match_normalized;
+    use flowy_agent_core::SubmissionOutcome;
+
+    let Some(contract) = &record.work_contract else {
+        return false;
+    };
+    let Some(name) = contract.required_items.iter().find_map(|item| {
+        let name = item.filename.as_deref()?.trim();
+        (crate::handle::guards::confined_to(output, name)
+            && paths_match_normalized(&output.join(name), path))
+        .then_some(name)
+    }) else {
+        return false;
+    };
+    let excluded = match staged {
+        Some(items) => {
+            !items.is_empty()
+                && !items.iter().any(|(_, raw, _)| {
+                    paths_match_normalized(Path::new(raw), path)
+                })
+        }
+        None => {
+            matches!(
+                record.submission_outcomes.get(sub),
+                Some(SubmissionOutcome::Partial { missing }) if missing.iter().any(|m| m == name)
+            ) && record.delivery_commits.iter().any(|c| {
+                c.submission_id == sub
+                    && c.completed_successfully
+                    && !c.artifact_ids.is_empty()
+            })
+        }
+    };
+    excluded
+        && gate.latest_report(path).is_ok_and(|report| {
+            report.is_some_and(|r| {
+                !r.ok
+                    && r.contract_revision.unwrap_or(1)
+                        == contract.revision.max(1)
+                    && crate::delivery::hash_regular_file_streaming(
+                        path,
+                        crate::MAX_ARTIFACT_BYTES,
+                        None,
+                    )
+                    .is_ok_and(|hash| hash == r.artifact_hash)
+            })
+        })
+}
+
 pub(super) fn evaluate_terminal_gate(
     input: TerminalGateInput<'_>,
 ) -> TerminalGateVerdict {
@@ -264,9 +323,12 @@ pub(super) fn evaluate_terminal_gate(
                             let Ok(files) = office_outputs(output) else {
                                 return (mutated, true, None, false);
                             };
+                            let gate = crate::delivery::DeliveryStore::new(state.root.join("delivery"));
                             for path in files {
                                 if !office_paths.iter().any(|p| {
                                     p == &path || crate::verify::report_binding::paths_match_normalized(p, &path)
+                                }) && !expected_sub.is_some_and(|sub| {
+                                    rejected_missing_item(&rec, sub, staged, output, &path, &gate)
                                 }) {
                                     mutated.push(path.clone());
                                     office_paths.push(path);
@@ -455,6 +517,66 @@ pub(super) fn evaluate_terminal_gate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delivery_preflight_only_excludes_current_rejected_missing_items() {
+        use flowy_agent_core::{RequiredDeliverable, WorkContract};
+
+        let root =
+            crate::handle::router_tests::common::temp_dir("rejected-item");
+        let gate = crate::delivery::DeliveryStore::new(root.join("delivery"));
+        let path = root.join("deck.pptx");
+        flowy_core::fs::write(&path, b"original").unwrap();
+        let record = SessionRecord {
+            work_contract: Some(WorkContract {
+                revision: 1,
+                required_items: vec![RequiredDeliverable {
+                    filename: Some("deck.pptx".into()),
+                    extension: "pptx".into(),
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let other = [(
+            "csv".into(),
+            root.join("sales.csv").display().to_string(),
+            String::new(),
+        )];
+        let excluded =
+            |rec: &SessionRecord, items: &[(String, String, String)]| {
+                rejected_missing_item(
+                    rec,
+                    "sub",
+                    Some(items),
+                    &root,
+                    &path,
+                    &gate,
+                )
+            };
+        assert!(!excluded(&record, &other));
+        gate.record_report(
+            &path,
+            vec![crate::delivery::Issue {
+                code: "VALUE_MISMATCH".into(),
+                field: "price".into(),
+            }],
+            1,
+        )
+        .unwrap();
+        assert!(excluded(&record, &other));
+        assert!(!excluded(&record, &[]));
+        assert!(!excluded(
+            &record,
+            &[("deck".into(), path.display().to_string(), String::new())]
+        ));
+        let mut revised = record.clone();
+        revised.work_contract.as_mut().unwrap().revision = 2;
+        assert!(!excluded(&revised, &other));
+        flowy_core::fs::write(&path, b"changed").unwrap();
+        assert!(!excluded(&record, &other));
+    }
+
     #[test]
     fn delivery_preflight_rejects_unreadable_wal_even_without_tool_paths() {
         let root =
