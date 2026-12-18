@@ -2843,6 +2843,9 @@ dependencies = [
 name = "flowy-dylib"
 version = "1.8.0"
 dependencies = [
+ "arrow-arith",
+ "arrow-cast",
+ "arrow-string",
  "flowy-agent",
  "flowy-agent-core",
  "flowy-agent-store",
@@ -2851,6 +2854,7 @@ dependencies = [
  "flowy-board",
  "flowy-composer",
  "flowy-core",
+ "flowy-dylib-office",
  "flowy-i18n",
  "flowy-library",
  "flowy-mcp",
@@ -2861,6 +2865,80 @@ dependencies = [
  "flowy-skills",
  "flowy-studio",
  "flowy-studio-ports",
+ "flowy-ui",
+]
+
+[[package]]
+name = "flowy-dylib-ai"
+version = "1.8.0"
+dependencies = [
+ "flowy-dylib-net",
+ "image",
+ "rpi-agent",
+]
+
+[[package]]
+name = "flowy-dylib-base"
+version = "1.8.0"
+dependencies = [
+ "flowy-dylib-gpui",
+ "gpui-base",
+]
+
+[[package]]
+name = "flowy-dylib-drawing"
+version = "1.8.0"
+dependencies = [
+ "flowy-dylib-pdf",
+ "lopdf",
+ "rpptx-render",
+]
+
+[[package]]
+name = "flowy-dylib-gpui"
+version = "1.8.0"
+dependencies = [
+ "flowy-dylib-tools",
+ "gpui-pre",
+ "gpui-pre-platform",
+]
+
+[[package]]
+name = "flowy-dylib-net"
+version = "1.8.0"
+dependencies = [
+ "flowy-net",
+]
+
+[[package]]
+name = "flowy-dylib-office"
+version = "1.8.0"
+dependencies = [
+ "flowy-dylib-drawing",
+ "rpptx",
+]
+
+[[package]]
+name = "flowy-dylib-pdf"
+version = "1.8.0"
+dependencies = [
+ "flowy-dylib-ui",
+ "hayro",
+]
+
+[[package]]
+name = "flowy-dylib-tools"
+version = "1.8.0"
+dependencies = [
+ "flowy-dylib-ai",
+ "rpi-tools",
+]
+
+[[package]]
+name = "flowy-dylib-ui"
+version = "1.8.0"
+dependencies = [
+ "flowy-dylib-base",
  "flowy-ui",
 ]
 
