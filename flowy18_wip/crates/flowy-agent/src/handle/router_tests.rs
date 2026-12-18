@@ -19,6 +19,7 @@ mod delivery_preflight;
 mod disambiguation_and_revisions;
 mod dispatch_and_review_guards;
 mod fault_injection_and_isolation;
+mod fix04_dispatch_preflight_scope;
 mod origin_attribution_and_workspace;
 mod qinghe_e2e_and_coupling;
 mod stage_durability_and_recovery;

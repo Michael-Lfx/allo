@@ -238,6 +238,47 @@ pub(super) fn schedule_goal_continuation(
     let Some(armed) = armed else {
         return;
     };
+    let rollback_continuation =
+        |origin: &str, work_id: &str, previous: Option<String>| {
+            let _ = engine.update_open_goals(router_id, |record| {
+                let Some(goal) = record
+                    .open_goals
+                    .iter_mut()
+                    .find(|goal| goal.origin_message_id == origin)
+                else {
+                    return false;
+                };
+                if goal.continued_through_work_id.as_deref() != Some(work_id) {
+                    return false;
+                }
+                goal.continued_through_work_id.clone_from(&previous);
+                true
+            });
+        };
+    let Some(router_record) = engine.session(router_id) else {
+        rollback_continuation(
+            &armed.origin_message_id,
+            &armed.work_id,
+            armed.previous_through.clone(),
+        );
+        return;
+    };
+    let Some(recovered_scope) =
+        crate::handle::router::space_state::recover_card_resume_turn_scope(
+            &harness.state.root,
+            &router_record,
+            Some(&armed.origin_message_id),
+        )
+        .ok()
+        .flatten()
+    else {
+        rollback_continuation(
+            &armed.origin_message_id,
+            &armed.work_id,
+            armed.previous_through.clone(),
+        );
+        return;
+    };
     let mut bytes = [0_u8; 16];
     let submission = getrandom::fill(&mut bytes)
         .ok()
@@ -266,29 +307,16 @@ pub(super) fn schedule_goal_continuation(
             is_router_announcement: false,
             bypass_busy_queue: true,
             origin_message_id: Some(armed.origin_message_id.clone()),
+            turn_scope: Some(recovered_scope),
             ..ResumedSubmission::default()
         }),
     );
     if res.is_err() {
-        let origin = armed.origin_message_id.clone();
-        let work_id = armed.work_id.clone();
-        let previous = armed.previous_through.clone();
-        let _ = engine.update_open_goals(router_id, |record| {
-            let Some(goal) = record
-                .open_goals
-                .iter_mut()
-                .find(|goal| goal.origin_message_id == origin)
-            else {
-                return false;
-            };
-            if goal.continued_through_work_id.as_deref()
-                != Some(work_id.as_str())
-            {
-                return false;
-            }
-            goal.continued_through_work_id = previous;
-            true
-        });
+        rollback_continuation(
+            &armed.origin_message_id,
+            &armed.work_id,
+            armed.previous_through.clone(),
+        );
     }
 }
 
@@ -359,7 +387,7 @@ pub(in crate::handle) fn try_park_readonly_disambiguation_for_worker(
         })
         .cloned()
         .collect();
-    let Some((_basename, group)) =
+    let Some((_basename, mut group)) =
         crate::handle::target_scope::find_ambiguous_candidate_group(
             &cands,
             Some(&prompt_text),
@@ -367,6 +395,17 @@ pub(in crate::handle) fn try_park_readonly_disambiguation_for_worker(
     else {
         return false;
     };
+    if let flowy_agent_core::SessionOrigin::Project {
+        project_id: Some(ref pid),
+    } = worker.origin
+        && !pid.trim().is_empty()
+    {
+        for cand in &mut group {
+            if cand.project_id.is_none() {
+                cand.project_id = Some(pid.trim().to_owned());
+            }
+        }
+    }
     let _ = engine.record_target_candidates(router_id, group.clone());
     let now = now_ms();
     let card_id = format!("choice-{now}-{}", crate::handle::next_stamp());

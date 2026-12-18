@@ -277,6 +277,10 @@ impl AgentRuntime {
                     .and_then(|existing| existing.goal_capability.clone());
                 if let Some(pinned) = pinned_task_version {
                     wc.revision = pinned.max(1);
+                } else if !skip_contract_evolve && !had_pre_resolved_contract {
+                    wc.revision = wc.revision.max(
+                        core_session.current_task_version().saturating_add(1),
+                    );
                 }
                 run_config.work_contract = Some(wc);
             }

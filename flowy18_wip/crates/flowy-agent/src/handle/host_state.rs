@@ -209,6 +209,9 @@ pub(super) type AcceptedSubmitHook = Arc<dyn Fn(&str) + Send + Sync>;
 pub(super) type WorkerFaultHook =
     Arc<dyn Fn(&str, &str) -> Result<(), &'static str> + Send + Sync>;
 
+#[cfg(test)]
+pub(super) type DispatchStageHook = Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Clone, Debug)]
 pub(super) struct DeferredTerminalSlot {
     generation: u64,
@@ -305,6 +308,11 @@ pub(super) struct HostState {
     pub(super) before_revise_enqueue_hook: Mutex<Option<WorkerFaultHook>>,
     #[cfg(test)]
     pub(super) before_card_resume_submit_hook: Mutex<Option<WorkerFaultHook>>,
+    #[cfg(test)]
+    pub(super) before_dispatch_live_lock_hook: Mutex<Option<DispatchStageHook>>,
+    #[cfg(test)]
+    pub(super) before_ambiguous_candidate_verify_hook:
+        Mutex<Option<DispatchStageHook>>,
     #[cfg(test)]
     pub(super) after_first_child_deleted_hook: Mutex<Option<WorkerFaultHook>>,
     /// Deterministic fault injection for the direct work-result fallback:
@@ -501,6 +509,10 @@ impl HostState {
         fallback_calls: AtomicUsize::new(0),
             #[cfg(test)]
             before_card_resume_submit_hook: Mutex::new(None),
+            #[cfg(test)]
+            before_dispatch_live_lock_hook: Mutex::new(None),
+            #[cfg(test)]
+            before_ambiguous_candidate_verify_hook: Mutex::new(None),
             #[cfg(test)]
             after_first_child_deleted_hook: Mutex::new(None),
             external_effect_verifier: Mutex::new(None),

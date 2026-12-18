@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 
 use flowy_agent_core::{
-    DisambiguationOption, PendingCard, PreToolDecision, PreToolHook,
+    DisambiguationOption, PendingCard, PreToolDecision, PreToolHook, TurnScope,
     tools::ToolDefinition,
     types::{ToolCallArgs, ToolExecutionResult, ToolRunContext},
 };
@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 
 use super::RoutedPendingCard;
 use super::dispatch_planner::{arg_opt_str, arg_str};
-use super::ownership_guard::find_object_owner_globally;
+use super::ownership_guard::{
+    find_object_owner_globally, resolve_candidate_workspace_root,
+};
 use crate::handle::{AgentRuntime, lock, next_stamp, now_ms};
 
 fn next_choice_card_id(now: u64) -> String {
@@ -24,6 +26,9 @@ fn next_choice_card_id(now: u64) -> String {
 pub(in crate::handle) fn build_router_pre_tool_hook(
     harness: Weak<AgentRuntime>,
     router_id: String,
+    caller_submission_id: Option<String>,
+    origin_message_id: Option<String>,
+    authoritative_turn_scope: Option<TurnScope>,
 ) -> PreToolHook {
     Arc::new(move |_call_id: &str, tool_name: &str, args: &Value| {
         if tool_name != "ask_user_choice" {
@@ -56,7 +61,10 @@ pub(in crate::handle) fn build_router_pre_tool_hook(
                         .to_owned(),
             };
         }
-        let engine = harness.upgrade().and_then(|h| lock(&h.engine).clone());
+        let upgraded_harness = harness.upgrade();
+        let engine = upgraded_harness
+            .as_ref()
+            .and_then(|h| lock(&h.engine).clone());
         let mut seen_ids = BTreeSet::new();
         let mut options = Vec::with_capacity(raw_options.len());
         for raw in raw_options {
@@ -76,38 +84,70 @@ pub(in crate::handle) fn build_router_pre_tool_hook(
             }
             if let Some(eng) = &engine {
                 if crate::handle::target_scope::is_candidate_id(object_id) {
-                    let valid_cand = eng.session(&router_id).and_then(|rec| {
-                        let cand = rec.target_candidates.get(object_id)?;
-                        let ws_root = rec
-                            .workspace
-                            .as_ref()
-                            .map(|w| w.root.clone())
-                            .or_else(|| {
-                                eng.child_sessions(&router_id)
-                                    .into_iter()
-                                    .find_map(|c| {
-                                        c.target_candidates
-                                            .contains_key(object_id)
-                                            .then(|| {
-                                                c.workspace
-                                                    .as_ref()
-                                                    .map(|w| w.root.clone())
-                                            })
-                                            .flatten()
-                                    })
-                            })?;
-                        let current =
-                            crate::handle::target_scope::verify_workspace_regular_file(
-                                &ws_root,
-                                &cand.rel_path,
-                                None,
-                            )
-                            .ok()?;
-                        current
-                            .sha256
-                            .eq_ignore_ascii_case(&cand.sha256)
-                            .then_some(cand.clone())
-                    });
+                    let valid_cand = upgraded_harness
+                        .as_ref()
+                        .and_then(|h| {
+                            let rec = eng.session(&router_id)?;
+                            let cand =
+                                rec.target_candidates.get(object_id)?;
+                            let resolved_origin = origin_message_id
+                                .clone()
+                                .or_else(|| {
+                                    caller_submission_id
+                                        .as_deref()
+                                        .and_then(|sub| {
+                                            eng.origin_message_id_for_submission(
+                                                &router_id, sub,
+                                            )
+                                        })
+                                });
+                            let effective_scope = h
+                                .resolve_effective_dispatch_scope(
+                                    &rec,
+                                    caller_submission_id.as_deref(),
+                                    resolved_origin.as_deref(),
+                                    authoritative_turn_scope.as_ref(),
+                                );
+                            let authorized_root = effective_scope
+                                .workspace
+                                .as_ref()
+                                .filter(|_| {
+                                    matches!(
+                                        effective_scope.origin,
+                                        flowy_agent_core::SessionOrigin::Project { .. }
+                                    )
+                                })
+                                .map(|ws| ws.root.as_path())?;
+                            let cand_root = resolve_candidate_workspace_root(
+                                eng,
+                                &h.state.root,
+                                &rec,
+                                object_id,
+                                cand,
+                            )?;
+                            if !crate::handle::target_scope::workspace_roots_equal(
+                                &cand_root,
+                                authorized_root,
+                            ) {
+                                return None;
+                            }
+                            let safe_root =
+                                crate::handle::validate_bound_workspace_dir(
+                                    &cand_root,
+                                )
+                                .ok()?;
+                            let current =
+                                crate::handle::target_scope::verify_workspace_regular_file(
+                                    &safe_root,
+                                    &cand.rel_path,
+                                    None,
+                                )
+                                .ok()?;
+                            current
+                                .sha256
+                                .eq_ignore_ascii_case(&cand.sha256)
+                                .then_some(cand.clone())
+                        });
                     if valid_cand.is_none() {
                         return PreToolDecision::Deny {
                             reason: format!(

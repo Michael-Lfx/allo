@@ -1,8 +1,11 @@
 //! Disambiguation resume planning and staged pending-card resolution scheduling.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use flowy_agent_core::{SessionRole, TrackedObjectKind, WorkContract};
+use flowy_agent_core::{
+    SessionOrigin, SessionRole, TrackedObjectKind, WorkContract,
+};
 
 use crate::handle::approval_gate::DenialRollback;
 use crate::handle::{
@@ -34,66 +37,167 @@ pub(super) struct DisambigResumePlan {
     pub(super) resumed: ResumedSubmission,
 }
 
-fn find_workspace_candidate_root(
+pub(super) struct DisambigResumeAuthority<'a> {
+    pub(super) previous_contract_override: Option<&'a WorkContract>,
+    pub(super) trusted_turn_scope: Option<&'a flowy_agent_core::TurnScope>,
+}
+
+fn resolve_card_candidate_root(
     engine: &Engine,
+    state_root: &Path,
     record: &SessionRecord,
     candidate_id: &str,
-    rel_path: &str,
+    cand: &WorkspaceTargetCandidate,
     trusted_turn_scope: Option<&flowy_agent_core::TurnScope>,
-) -> Option<std::path::PathBuf> {
+) -> Option<PathBuf> {
+    let resolved = crate::handle::router::resolve_candidate_workspace_root(
+        engine,
+        state_root,
+        record,
+        candidate_id,
+        cand,
+    )?;
+    let safe_root =
+        crate::handle::validate_bound_workspace_dir(&resolved).ok()?;
     if let Some(scope) = trusted_turn_scope {
-        // A confirmed project scope is the only authority for the target root;
-        // same path/content in the Router's current window must never win.
-        if let Some(ws) = scope.workspace.as_ref() {
-            crate::handle::target_scope::verify_workspace_regular_file(
-                &ws.root, rel_path, None,
-            )
-            .ok()?;
-            return Some(ws.root.clone());
-        }
-        // Home has no external project root: only the child actually owning
-        // this candidate with the confirmed Home origin may supply its root.
-        for child in engine.child_sessions(&record.id) {
-            if child.target_candidates.contains_key(candidate_id)
-                && child.origin == scope.origin
-                && let Some(ws) = child.workspace.as_ref()
-                && crate::handle::target_scope::verify_workspace_regular_file(
-                    &ws.root, rel_path, None,
+        return match (&scope.origin, &scope.workspace) {
+            (SessionOrigin::Project { .. }, Some(ws)) => {
+                crate::handle::target_scope::workspace_roots_equal(
+                    &ws.root, &safe_root,
                 )
-                .is_ok()
-            {
-                return Some(ws.root.clone());
+                .then_some(safe_root)
+            }
+            (SessionOrigin::Home, None) => {
+                let mut matched: Vec<PathBuf> = Vec::new();
+                for child in engine.child_sessions(&record.id) {
+                    if child.origin == scope.origin
+                        && child.target_candidates.contains_key(candidate_id)
+                        && let Some(ws) = child.workspace.as_ref()
+                        && crate::handle::target_scope::workspace_roots_equal(
+                            &ws.root, &safe_root,
+                        )
+                        && !matched.iter().any(|root| {
+                            crate::handle::target_scope::workspace_roots_equal(
+                                root, &safe_root,
+                            )
+                        })
+                    {
+                        matched.push(ws.root.clone());
+                    }
+                }
+                (!matched.is_empty()).then_some(safe_root)
+            }
+            _ => None,
+        };
+    }
+    Some(safe_root)
+}
+
+fn resolve_candidate_project_id(
+    engine: &Engine,
+    state_root: &Path,
+    record: &SessionRecord,
+    chosen_id: &str,
+    cand: &WorkspaceTargetCandidate,
+    safe_ws_root: &Path,
+    trusted_turn_scope: Option<&flowy_agent_core::TurnScope>,
+) -> Result<Option<String>, &'static str> {
+    let cand_pid = cand
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    if let Some(scope) = trusted_turn_scope {
+        let scope_pid = match &scope.origin {
+            SessionOrigin::Project { project_id } => project_id
+                .clone()
+                .map(|id| id.trim().to_owned())
+                .filter(|id| !id.is_empty()),
+            _ => None,
+        };
+        if let (Some(cand_pid), Some(scope_pid)) =
+            (cand_pid, scope_pid.as_deref())
+            && cand_pid != scope_pid
+        {
+            return Err("notice.target_changed_reselect");
+        }
+        return Ok(scope_pid);
+    }
+    if let Some(pid) = cand_pid {
+        return Ok(Some(pid.to_owned()));
+    }
+    if let Some(origin) = cand.origin_message_id.as_deref() {
+        if let Some(scope) =
+            crate::handle::router::space_state::lookup_turn_workspace_scope_with_record(
+                state_root,
+                record,
+                None,
+                Some(origin),
+            )
+            && scope.workspace.as_ref().is_some_and(|ws| {
+                crate::handle::target_scope::workspace_roots_equal(
+                    &ws.root,
+                    safe_ws_root,
+                )
+            })
+        {
+            return Ok(scope.project_id());
+        }
+        return Ok(None);
+    }
+    if let SessionOrigin::Project {
+        project_id: Some(pid),
+    } = &record.origin
+        && !pid.trim().is_empty()
+        && record.workspace.as_ref().is_some_and(|ws| {
+            crate::handle::target_scope::workspace_roots_equal(
+                &ws.root,
+                safe_ws_root,
+            )
+        })
+    {
+        return Ok(Some(pid.trim().to_owned()));
+    }
+    let mut child_pids: Vec<String> = Vec::new();
+    for child in engine.child_sessions(&record.id) {
+        if child.target_candidates.contains_key(chosen_id)
+            && let SessionOrigin::Project {
+                project_id: Some(pid),
+            } = &child.origin
+            && !pid.trim().is_empty()
+            && child.workspace.as_ref().is_some_and(|ws| {
+                crate::handle::target_scope::workspace_roots_equal(
+                    &ws.root,
+                    safe_ws_root,
+                )
+            })
+        {
+            let pid = pid.trim().to_owned();
+            if !child_pids.contains(&pid) {
+                child_pids.push(pid);
             }
         }
-        return None;
     }
-    if let Some(ws) = record.workspace.as_ref()
-        && crate::handle::target_scope::verify_workspace_regular_file(
-            &ws.root, rel_path, None,
-        )
-        .is_ok()
-    {
-        return Some(ws.root.clone());
+    match child_pids.len() {
+        0 => Ok(None),
+        1 => Ok(child_pids.into_iter().next()),
+        _ => Err("notice.target_changed_reselect"),
     }
-    for child in engine.child_sessions(&record.id) {
-        if child.target_candidates.contains_key(candidate_id)
-            && let Some(ws) = child.workspace.as_ref()
-        {
-            return Some(ws.root.clone());
-        }
-    }
-    record.workspace.as_ref().map(|ws| ws.root.clone())
 }
 
 pub(super) fn build_disambig_resume_plan(
     engine: &Engine,
+    state_root: &Path,
     record: &SessionRecord,
     card: &PendingCard,
     object_ids: &[String],
     origin_message_id: Option<String>,
-    previous_contract_override: Option<&WorkContract>,
-    trusted_turn_scope: Option<&flowy_agent_core::TurnScope>,
+    authority: DisambigResumeAuthority<'_>,
 ) -> Result<DisambigResumePlan, &'static str> {
+    let DisambigResumeAuthority {
+        previous_contract_override,
+        trusted_turn_scope,
+    } = authority;
     let PendingCard::Disambiguation {
         card_id,
         prompt,
@@ -135,11 +239,12 @@ pub(super) fn build_disambig_resume_plan(
                 .get(chosen_id)
                 .cloned()
                 .ok_or("notice.target_changed_reselect")?;
-            let ws_root = find_workspace_candidate_root(
+            let ws_root = resolve_card_candidate_root(
                 engine,
+                state_root,
                 record,
                 chosen_id,
-                &cand.rel_path,
+                &cand,
                 trusted_turn_scope,
             )
             .ok_or("notice.target_changed_reselect")?;
@@ -152,10 +257,20 @@ pub(super) fn build_disambig_resume_plan(
             if !current.sha256.eq_ignore_ascii_case(&cand.sha256) {
                 return Err("notice.target_changed_reselect");
             }
+            let project_id = resolve_candidate_project_id(
+                engine,
+                state_root,
+                record,
+                chosen_id,
+                &cand,
+                &ws_root,
+                trusted_turn_scope,
+            )?;
             let scoped_lock = ScopedFileEditLock {
                 rel_path: cand.rel_path.clone(),
                 expected_sha256: cand.sha256.clone(),
                 workspace_root: ws_root,
+                project_id,
                 card_id: Some(card_id.clone()),
                 origin_message_id: origin_message_id.clone(),
             };
@@ -388,12 +503,15 @@ impl AgentRuntime {
         };
         let Ok(plan) = build_disambig_resume_plan(
             &engine,
+            &self.state.root,
             &record,
             &staged.card,
             &staged.selected_object_ids,
             staged.origin_message_id.clone(),
-            staged.previous_contract.as_ref(),
-            trusted_turn_scope.as_ref(),
+            DisambigResumeAuthority {
+                previous_contract_override: staged.previous_contract.as_ref(),
+                trusted_turn_scope: trusted_turn_scope.as_ref(),
+            },
         ) else {
             restore_fallback(self, &engine, session_id);
             return;

@@ -31,6 +31,23 @@ use super::verify_and_disambiguation::{
     WriteVerifyConfigInput, WriteVerifyConfigOutcome, append_dynamic_tail,
 };
 
+pub(super) fn compute_worker_fallback_revision(
+    core_session: &SessionRecord,
+    pinned_fallback_rev: Option<u32>,
+    is_card_resume: bool,
+    skip_contract_evolve: bool,
+) -> u32 {
+    if let Some(pinned) = pinned_fallback_rev {
+        return pinned.max(1);
+    }
+    let base_max = core_session.current_task_version();
+    if is_card_resume || skip_contract_evolve {
+        base_max.max(1)
+    } else {
+        base_max + 1
+    }
+}
+
 fn register_builtin_web_tools(
     state: &HostState,
     registry: &flowy_agent_core::ToolRegistry,
@@ -244,8 +261,20 @@ impl AgentRuntime {
         if core_session.role == SessionRole::Router {
             let submission_key =
                 submission.map(|sub| format!("submission-{sub:032x}"));
+            let recovered_turn_scope = if let Some(scope) = confirmed_turn_scope
+            {
+                Some(scope.clone())
+            } else {
+                router::space_state::recover_card_resume_turn_scope(
+                    &state.root,
+                    core_session,
+                    turn_attribution.origin_message_id.as_deref(),
+                )
+                .ok()
+                .flatten()
+            };
             let (turn_scope, turn_workspace_root) =
-                if let Some(scope) = confirmed_turn_scope {
+                if let Some(scope) = recovered_turn_scope.as_ref() {
                     let workspace_root = match scope.origin {
                         flowy_agent_core::SessionOrigin::Home => None,
                         _ => scope.workspace.as_ref().map(|ws| ws.root.clone()),
@@ -272,18 +301,19 @@ impl AgentRuntime {
             run_config.outbound_context_scope = Some(turn_scope.clone());
             // Router keeps thinking on, capped at low effort to bound latency.
             run_config.route.thinking = Some(ThinkingLevel::Low);
-            let dispatch_turn_scope =
-                confirmed_turn_scope.cloned().or_else(|| match &turn_scope {
+            let dispatch_turn_scope = recovered_turn_scope.or_else(
+                || match &turn_scope {
                     flowy_agent_core::OutboundContextScope::Scoped(key) if key == "home" => {
                         Some(flowy_agent_core::TurnScope::home())
                     }
                     flowy_agent_core::OutboundContextScope::Scoped(_)
                     | flowy_agent_core::OutboundContextScope::UnknownFailClosed => None,
-                });
+                },
+            );
             let inspect_scope = router::collect_router_inspect_scope(
                 turn_scope.clone(),
                 turn_workspace_root,
-                dispatch_turn_scope,
+                dispatch_turn_scope.clone(),
                 authorized_attachments,
                 effective_submission.as_ref(),
             );
@@ -299,6 +329,9 @@ impl AgentRuntime {
                 router::build_router_pre_tool_hook(
                     Arc::downgrade(self),
                     id.clone(),
+                    submission.map(|s| format!("submission-{s:032x}")),
+                    turn_attribution.origin_message_id.clone(),
+                    dispatch_turn_scope,
                 )
             });
             run_config.system = router::build_router_system_prompt(
@@ -525,6 +558,7 @@ impl AgentRuntime {
             } else {
                 register_builtin_web_tools(state, &run_config.registry, &id);
             }
+            let has_pre_resolved_contract = pre_resolved_contract.is_some();
             let home_delivery = match self.configure_write_verify_and_delivery(
                 WriteVerifyConfigInput {
                     engine,
@@ -691,6 +725,20 @@ impl AgentRuntime {
                     &target_block,
                 );
             }
+            let fallback_worker_ver = (core_session.role
+                == SessionRole::Worker
+                && run_config.work_contract.is_none())
+            .then(|| {
+                compute_worker_fallback_revision(
+                    core_session,
+                    pending_claim
+                        .as_ref()
+                        .and_then(|claim| claim.expected_task_version),
+                    matches!(prompt_source, MessageSource::CardResume)
+                        || has_pre_resolved_contract,
+                    skip_contract_evolve,
+                )
+            });
             let pinned_task_version = pending_claim
                 .as_ref()
                 .and_then(|claim| claim.expected_task_version)
@@ -700,12 +748,15 @@ impl AgentRuntime {
                         .as_ref()
                         .filter(|wc| wc.revision > 0)
                         .map(|wc| {
-                            wc.revision.max(
-                                core_session.active_task_version.unwrap_or(0),
-                            )
+                            wc.revision.max(core_session.current_task_version())
                         })
                 })
-                .or(core_session.active_task_version);
+                .or(fallback_worker_ver)
+                .or_else(|| {
+                    let current = core_session.current_task_version();
+                    (current > 0).then_some(current)
+                })
+                .filter(|&version| version > 0);
             run_config.pre_tool_hook = Some(crate::skill_tools::guard_vision(
                 config.effective_supports_vision(),
                 build_pre_tool_hook(PreToolHookSpec {
@@ -827,5 +878,58 @@ pub(in crate::handle) fn map_capability_workspace_err(
         "notice.session_storage_failed"
     } else {
         err
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_worker_fallback_revision;
+    use flowy_agent_core::SessionRecord;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn worker_fallback_revision_uses_current_task_version_and_honors_pins() {
+        let empty = SessionRecord::default();
+        assert_eq!(
+            compute_worker_fallback_revision(&empty, None, false, false),
+            1
+        );
+        assert_eq!(
+            compute_worker_fallback_revision(&empty, None, true, false),
+            1
+        );
+        assert_eq!(
+            compute_worker_fallback_revision(&empty, Some(0), false, false),
+            1
+        );
+
+        let mut session = SessionRecord {
+            active_task_version: Some(2),
+            submission_revisions: BTreeMap::from([("old-v5".into(), 5)]),
+            ..SessionRecord::default()
+        };
+        assert_eq!(session.current_task_version(), 5);
+        assert_eq!(
+            compute_worker_fallback_revision(&session, None, false, false),
+            6
+        );
+        assert_eq!(
+            compute_worker_fallback_revision(&session, None, true, false),
+            5
+        );
+        assert_eq!(
+            compute_worker_fallback_revision(&session, None, false, true),
+            5
+        );
+        assert_eq!(
+            compute_worker_fallback_revision(&session, Some(3), false, false),
+            3
+        );
+
+        session.active_task_version = Some(9);
+        assert_eq!(
+            compute_worker_fallback_revision(&session, None, false, false),
+            10
+        );
     }
 }

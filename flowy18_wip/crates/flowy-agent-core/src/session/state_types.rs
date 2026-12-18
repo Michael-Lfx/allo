@@ -201,6 +201,10 @@ pub struct WorkspaceTargetCandidate {
     pub modified_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
 }
 
 /// Host-enforced single-file edit target binding attached after confirmation.
@@ -209,6 +213,8 @@ pub struct ScopedFileEditLock {
     pub rel_path: String,
     pub expected_sha256: String,
     pub workspace_root: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

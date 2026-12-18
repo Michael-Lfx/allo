@@ -373,23 +373,12 @@ impl AgentRuntime {
             == SessionRole::Worker
             && run_config.work_contract.is_none())
         .then(|| {
-            if let Some(pinned) = pinned_fallback_rev {
-                return pinned.max(1);
-            }
-            let base_max = core_session
-                .submission_revisions
-                .values()
-                .copied()
-                .max()
-                .or_else(|| {
-                    core_session.work_contract.as_ref().map(|c| c.revision)
-                })
-                .unwrap_or(0);
-            if is_card_resume || skip_contract_evolve {
-                base_max.max(1)
-            } else {
-                base_max + 1
-            }
+            run_config::compute_worker_fallback_revision(
+                &core_session,
+                pinned_fallback_rev,
+                is_card_resume,
+                skip_contract_evolve,
+            )
         });
         if run_config.work_contract.is_none()
             && core_session.role == SessionRole::Worker
@@ -400,11 +389,7 @@ impl AgentRuntime {
                     text,
                     &claim_expected_deliverables,
                 );
-            contract.revision = pending_claim
-                .as_ref()
-                .and_then(|c| c.expected_task_version)
-                .unwrap_or(1)
-                .max(1);
+            contract.revision = worker_fallback_revision.unwrap_or(1).max(1);
             let mut wc = contract.to_work_contract();
             wc.goal_capability = core_session
                 .work_contract

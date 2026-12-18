@@ -459,6 +459,8 @@ fn round2_review_disambiguation_preserves_other_results_in_the_batch() {
                     byte_len: 20,
                     modified_ms: 1,
                     origin_message_id: Some(a.into()),
+                    workspace_root: None,
+                    project_id: None,
                 })
                 .collect(),
         )

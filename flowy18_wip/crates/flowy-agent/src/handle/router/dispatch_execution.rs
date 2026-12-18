@@ -22,9 +22,10 @@ use super::ownership_guard::{
 };
 use super::{DispatchWorkRequest, DispatchWorkResult};
 use crate::handle::{
-    AgentRuntime, AgentUpdate, ChatProjection, LiveSessionState, Ordering,
-    RouterTurnSubmissionContext, TurnStatus, lock, log_storage_io_error,
-    next_stamp, normalize_skill_invocations, now_ms, persist_index,
+    AgentRuntime, AgentUpdate, ChatLine, ChatProjection, LiveSessionState,
+    Ordering, RouterTurnSubmissionContext, TurnStatus, lock,
+    log_storage_io_error, next_stamp, normalize_skill_invocations, now_ms,
+    persist_index,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,6 +87,14 @@ impl AgentRuntime {
             let engine =
                 lock(&self.engine).clone().ok_or("HOST_UNAVAILABLE")?;
             let parent = engine.session(router_id).ok_or("ROUTER_NOT_FOUND")?;
+            #[cfg(test)]
+            {
+                let hook =
+                    lock(&self.state.before_dispatch_live_lock_hook).clone();
+                if let Some(hook) = hook {
+                    hook();
+                }
+            }
             if !lock(&self.state.live).contains_key(router_id) {
                 return Err("ROUTER_NOT_FOUND");
             }
@@ -101,15 +110,32 @@ impl AgentRuntime {
             {
                 return Err("ROUTER_DELETING");
             }
-            if req.automation_turn_scope.is_none()
-                && req.explicit_dispatch_turn_scope.is_none()
-            {
-                self.validate_session_workspace_by_record(router_id, &parent)?;
-            }
             let origin_message_id =
                 req.caller_submission_id.as_deref().and_then(|sub| {
                     engine.origin_message_id_for_submission(router_id, sub)
                 });
+            let effective_scope = self.resolve_effective_dispatch_scope(
+                &parent,
+                req.caller_submission_id.as_deref(),
+                origin_message_id.as_deref(),
+                req.automation_turn_scope
+                    .as_ref()
+                    .or(req.explicit_dispatch_turn_scope.as_ref()),
+            );
+            if matches!(effective_scope.origin, SessionOrigin::Unknown) {
+                return Err("WORK_SCOPE_DENIED");
+            }
+            if !effective_scope.confirmed_scope {
+                self.validate_session_workspace_by_record(router_id, &parent)?;
+            }
+            if matches!(effective_scope.origin, SessionOrigin::Project { .. }) {
+                let ws = effective_scope
+                    .workspace
+                    .as_ref()
+                    .ok_or("project.folder_unavailable")?;
+                crate::handle::validate_bound_workspace_dir(&ws.root)
+                    .map_err(|_| "project.folder_unavailable")?;
+            }
             let fallback_submission_ctx = if req.inherited_skills.is_empty()
                 && req.context_references.is_empty()
                 && req.authorized_attachments.is_empty()
@@ -163,17 +189,38 @@ impl AgentRuntime {
                     {
                         resolve_dispatch_expected_deliverables(&req)
                     } else {
-                        let live_assistant_texts: Vec<String> =
-                            lock(&self.state.live)
-                                .get(router_id)
-                                .map_or_default(|entry| {
-                                    entry
-                                        .projection
-                                        .active_turn_assistant_texts()
-                                        .into_iter()
-                                        .map(str::to_owned)
-                                        .collect()
-                                });
+                        let caller_submission =
+                            req.caller_submission_id.as_deref();
+                        let live_assistant_texts: Vec<String> = lock(
+                            &self.state.live,
+                        )
+                        .get(router_id)
+                        .map_or_else(Vec::new, |entry| {
+                            let live_turn_matches = entry
+                                .projection
+                                .lines
+                                .iter()
+                                .rev()
+                                .find_map(|line| match line {
+                                    ChatLine::User { message_id, .. } => Some(
+                                        caller_submission.is_some_and(|sub| {
+                                            message_id.as_deref() == Some(sub)
+                                        }),
+                                    ),
+                                    _ => None,
+                                })
+                                .unwrap_or(false);
+                            if live_turn_matches {
+                                entry
+                                    .projection
+                                    .active_turn_assistant_texts()
+                                    .into_iter()
+                                    .map(str::to_owned)
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            }
+                        });
                         resolve_dispatch_expected_deliverables_with_fallback(
                             &parent,
                             &live_assistant_texts,
@@ -185,11 +232,16 @@ impl AgentRuntime {
                     // Never erase a claim, inherit obligations or downgrade an
                     // existing worker. This fresh session is actually read-only:
                     // the host mounts only the read-only Excel Skill preflight.
-                    if !matches!(parent.origin, SessionOrigin::Project { .. })
-                        || parent
-                            .work_contract
-                            .as_ref()
-                            .is_some_and(|c| !c.required_items.is_empty())
+                    if !matches!(
+                        effective_scope.origin,
+                        SessionOrigin::Project { .. }
+                    ) || parent
+                        .work_contract
+                        .as_ref()
+                        .is_some_and(|c| !c.required_items.is_empty())
+                        || origin_message_id.as_deref().is_some_and(|oid| {
+                            parent.resolved_target_locks.contains_key(oid)
+                        })
                         || req.target_work_id.is_some()
                         || !req.target_object_ids.is_empty()
                         || req.dependency.is_some()
@@ -199,6 +251,11 @@ impl AgentRuntime {
                             "XLSX_PREFLIGHT_REQUIRES_INDEPENDENT_PROJECT_TASK",
                         );
                     }
+                    let ws = effective_scope
+                        .workspace
+                        .as_ref()
+                        .ok_or("project.folder_unavailable")?;
+                    crate::handle::validate_bound_workspace_dir(&ws.root)?;
                     req.requested_mode = Some(WorkAccessMode::ReadOnly);
                     Vec::new()
                 }
@@ -232,8 +289,9 @@ impl AgentRuntime {
             let (effective_target, resolved_target_lock) =
                 resolve_dispatch_target_scope(
                     &engine,
-                    router_id,
+                    &self.state.root,
                     &parent,
+                    &effective_scope,
                     &req,
                     brief,
                     origin_message_id.as_deref(),
@@ -312,115 +370,96 @@ impl AgentRuntime {
                         );
                     }
                     let worker_id = format!("w-{}", next_stamp());
-                    let explicit_scope = req
-                        .automation_turn_scope
-                        .clone()
-                        .or_else(|| req.explicit_dispatch_turn_scope.clone());
-                    let turn_scope = explicit_scope.map(
-                        |scope| {
-                            let project_id = match &scope.origin {
-                                flowy_agent_core::SessionOrigin::Project {
-                                    project_id,
-                                } => project_id.clone().unwrap_or_default(),
-                                _ => String::new(),
-                            };
-                            super::space_state::TurnWorkspaceScope {
-                            origin: scope.origin,
-                            workspace: scope.workspace.map(|ws| {
-                                crate::handle::AgentWorkspace {
-                                    project_id,
-                                    root: ws.root,
-                                }
-                            }),
-                        }
-                        },
-                    ).or_else(|| {
-                        super::space_state::lookup_turn_workspace_scope_with_record(
-                            &self.state.root,
-                            &parent,
-                            req.caller_submission_id.as_deref(),
-                            origin_message_id.as_deref(),
-                        )
-                    });
-                    let parent_workspace = match &turn_scope {
-                        Some(scope) => scope.workspace.clone(),
-                        None => lock(&self.state.live)
-                            .get(router_id)
-                            .and_then(|s| s.workspace.clone()),
-                    };
-                    let origin = match &turn_scope {
-                        Some(scope) => scope.origin.clone(),
-                        None => parent.origin.clone(),
-                    };
-                    let (session_workspace, home_dir) = match &origin {
-                        SessionOrigin::Home => {
-                            let root = self
-                                .state
-                                .root
-                                .join("sessions")
-                                .join("workspaces")
-                                .join(&worker_id);
-                            flowy_core::fs::create_dir_all(&root).map_err(
-                                |error| {
-                                    log_storage_io_error(
-                                        "create worker workspace",
-                                        &root,
-                                        &error,
-                                    );
-                                    "STORAGE_ERROR"
-                                },
+                    let (
+                        origin,
+                        session_workspace,
+                        home_dir,
+                        live_worker_workspace,
+                    ) = if let Some(ref target_lock) = resolved_target_lock {
+                        let safe_root =
+                            crate::handle::validate_bound_workspace_dir(
+                                &target_lock.workspace_root,
                             )?;
-                            (
-                                Some(SessionWorkspace { root: root.clone() }),
-                                Some(root),
-                            )
-                        }
-                        SessionOrigin::Project { .. } => {
-                            let resolved_ws = if turn_scope.is_some() {
-                                parent_workspace.as_ref().map(|ws| {
-                                    SessionWorkspace {
-                                        root: ws.root.clone(),
-                                    }
-                                })
-                            } else {
-                                parent.workspace.or_else(|| {
-                                    parent_workspace.as_ref().map(|ws| {
-                                        SessionWorkspace {
-                                            root: ws.root.clone(),
-                                        }
-                                    })
-                                })
-                            };
-                            let Some(ws) = resolved_ws else {
-                                return Err("WORKSPACE_UNAVAILABLE");
-                            };
-                            let safe =
-                                crate::handle::validate_bound_workspace_dir(
-                                    &ws.root,
-                                )
-                                .map_err(|_| "WORKSPACE_UNAVAILABLE")?;
-                            (Some(SessionWorkspace { root: safe }), None)
-                        }
-                        SessionOrigin::Unknown => (None, None),
-                    };
-                    let live_worker_workspace = match (
-                        &origin,
-                        session_workspace.as_ref(),
-                        parent_workspace,
-                    ) {
+                        let proj_id = target_lock
+                            .project_id
+                            .clone()
+                            .map(|id| id.trim().to_owned())
+                            .filter(|id| !id.is_empty())
+                            .or_else(|| {
+                                effective_scope.project_id_for_root(&safe_root)
+                            })
+                            .unwrap_or_default();
+                        let live_ws = crate::AgentWorkspace {
+                            project_id: proj_id.clone(),
+                            root: safe_root.clone(),
+                        };
                         (
-                            SessionOrigin::Project { project_id },
-                            Some(safe_ws),
-                            existing,
-                        ) => Some(crate::AgentWorkspace {
-                            project_id: existing
-                                .map(|w| w.project_id)
-                                .filter(|id| !id.trim().is_empty())
-                                .or_else(|| project_id.clone())
-                                .unwrap_or_default(),
-                            root: safe_ws.root.clone(),
-                        }),
-                        (_, _, other) => other,
+                            SessionOrigin::Project {
+                                project_id: (!proj_id.is_empty())
+                                    .then_some(proj_id),
+                            },
+                            Some(SessionWorkspace { root: safe_root }),
+                            None,
+                            Some(live_ws),
+                        )
+                    } else {
+                        match &effective_scope.origin {
+                            SessionOrigin::Home => {
+                                let root = self
+                                    .state
+                                    .root
+                                    .join("sessions")
+                                    .join("workspaces")
+                                    .join(&worker_id);
+                                flowy_core::fs::create_dir_all(&root).map_err(
+                                    |error| {
+                                        log_storage_io_error(
+                                            "create worker workspace",
+                                            &root,
+                                            &error,
+                                        );
+                                        "STORAGE_ERROR"
+                                    },
+                                )?;
+                                (
+                                    SessionOrigin::Home,
+                                    Some(SessionWorkspace {
+                                        root: root.clone(),
+                                    }),
+                                    Some(root),
+                                    None,
+                                )
+                            }
+                            SessionOrigin::Project { .. } => {
+                                let ws = effective_scope
+                                    .workspace
+                                    .as_ref()
+                                    .ok_or("project.folder_unavailable")?;
+                                let safe_root =
+                                    crate::handle::validate_bound_workspace_dir(
+                                        &ws.root,
+                                    )?;
+                                let proj_id = effective_scope
+                                    .project_id()
+                                    .unwrap_or_default();
+                                let live_ws = crate::AgentWorkspace {
+                                    project_id: proj_id.clone(),
+                                    root: safe_root.clone(),
+                                };
+                                (
+                                    SessionOrigin::Project {
+                                        project_id: (!proj_id.is_empty())
+                                            .then_some(proj_id),
+                                    },
+                                    Some(SessionWorkspace { root: safe_root }),
+                                    None,
+                                    Some(live_ws),
+                                )
+                            }
+                            SessionOrigin::Unknown => {
+                                return Err("WORK_SCOPE_DENIED");
+                            }
+                        }
                     };
                     if engine
                         .insert_session(flowy_agent_core::SessionRecord {
@@ -496,17 +535,6 @@ impl AgentRuntime {
                     (worker_id, mode, true, home_dir)
                 };
 
-            if let Some(ref target_lock) = resolved_target_lock
-                && engine
-                    .set_scoped_target_lock(
-                        &worker_id,
-                        Some(target_lock.clone()),
-                    )
-                    .is_err()
-            {
-                return Err("STORAGE_ERROR");
-            }
-
             let rollback_new_worker = || {
                 if created_new {
                     let _ = engine.remove_session(&worker_id);
@@ -517,6 +545,18 @@ impl AgentRuntime {
                     let _ = persist_index(&self.state);
                 }
             };
+
+            if let Some(ref target_lock) = resolved_target_lock
+                && engine
+                    .set_scoped_target_lock(
+                        &worker_id,
+                        Some(target_lock.clone()),
+                    )
+                    .is_err()
+            {
+                rollback_new_worker();
+                return Err("STORAGE_ERROR");
+            }
 
             #[cfg(test)]
             {

@@ -1,16 +1,166 @@
 //! Child Worker ownership checks, cross-root object isolation, target scoping, and idempotent dispatch lookup.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use flowy_agent_core::{
-    AcceptanceQueue, DependencyMode, DispatchRecord, Engine, SessionRecord,
-    SessionRole, SubmissionAttribution, WorkAccessMode, WorkDependencySpec,
+    AcceptanceQueue, DependencyMode, DispatchRecord, Engine, SessionOrigin,
+    SessionRecord, SessionRole, SubmissionAttribution, TurnScope,
+    WorkAccessMode, WorkDependencySpec,
 };
 
+use super::space_state;
 use super::{ChildWorkState, DispatchWorkRequest, DispatchWorkResult};
-use crate::handle::{
-    AgentRuntime, ScopedFileEditLock, WorkspaceTargetCandidate,
+use crate::handle::target_scope::{
+    rel_paths_equal, scan_workspace_candidates_for_names_in_project,
+    verify_workspace_regular_file_in_project, workspace_roots_equal,
 };
+use crate::handle::{
+    AgentRuntime, AgentWorkspace, ScopedFileEditLock, WorkspaceTargetCandidate,
+};
+
+/// Single-source effective workspace/origin scope resolved before preflight,
+/// candidate scanning, disambiguation, target locking, and new-Worker creation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::handle) struct EffectiveDispatchScope {
+    pub(in crate::handle) origin: SessionOrigin,
+    pub(in crate::handle) workspace: Option<AgentWorkspace>,
+    /// True when the scope came from an admitted `TurnScope`, a host-confirmed
+    /// target lock, or durable per-turn provenance instead of the legacy static
+    /// parent record. Only unconfirmed legacy scopes re-validate the parent.
+    pub(in crate::handle) confirmed_scope: bool,
+}
+
+impl EffectiveDispatchScope {
+    fn from_turn_scope(scope: &TurnScope) -> Self {
+        let workspace = match (&scope.origin, &scope.workspace) {
+            (SessionOrigin::Project { project_id }, Some(ws)) => {
+                Some(AgentWorkspace {
+                    project_id: project_id.clone().unwrap_or_default(),
+                    root: ws.root.clone(),
+                })
+            }
+            _ => None,
+        };
+        Self {
+            origin: scope.origin.clone(),
+            workspace,
+            confirmed_scope: true,
+        }
+    }
+
+    pub(in crate::handle) fn project_id(&self) -> Option<String> {
+        match &self.origin {
+            SessionOrigin::Project { project_id } => project_id
+                .clone()
+                .filter(|id| !id.trim().is_empty())
+                .or_else(|| {
+                    self.workspace
+                        .as_ref()
+                        .map(|ws| ws.project_id.trim())
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned)
+                }),
+            _ => None,
+        }
+    }
+
+    pub(in crate::handle) fn project_id_for_root(
+        &self,
+        root: &Path,
+    ) -> Option<String> {
+        if !matches!(self.origin, SessionOrigin::Project { .. }) {
+            return None;
+        }
+        self.workspace
+            .as_ref()
+            .filter(|ws| workspace_roots_equal(&ws.root, root))
+            .and_then(|_| self.project_id())
+    }
+}
+
+fn unique_child_candidate_root(
+    engine: &Engine,
+    parent_id: &str,
+    chosen_id: &str,
+    required_origin: Option<&SessionOrigin>,
+) -> Option<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for child in engine.child_sessions(parent_id) {
+        if !child.target_candidates.contains_key(chosen_id) {
+            continue;
+        }
+        if let Some(required) = required_origin
+            && &child.origin != required
+        {
+            continue;
+        }
+        let Some(ws) = child.workspace.as_ref() else {
+            continue;
+        };
+        if !roots
+            .iter()
+            .any(|root| workspace_roots_equal(root, &ws.root))
+        {
+            roots.push(ws.root.clone());
+        }
+    }
+    if roots.len() == 1 {
+        roots.into_iter().next()
+    } else {
+        None
+    }
+}
+
+/// Resolve the originating workspace directory of a `file:...` candidate using
+/// only its own durable provenance:
+/// 1. The persisted `workspace_root` recorded when the candidate was issued.
+/// 2. The candidate's own `origin_message_id` turn scope (persisted or memory),
+///    or explicitly compatible child-owned candidate provenance for legacy
+///    records only.
+///
+/// Missing provenance or ambiguous legacy child matches fail closed (`None`);
+/// never borrow the caller's current project, the Router's mutable window or
+/// `parent.workspace`.
+pub(in crate::handle) fn resolve_candidate_workspace_root(
+    engine: &Engine,
+    state_root: &Path,
+    parent: &SessionRecord,
+    chosen_id: &str,
+    cand: &WorkspaceTargetCandidate,
+) -> Option<PathBuf> {
+    if let Some(root) = cand.workspace_root.as_ref() {
+        return Some(root.clone());
+    }
+    if let Some(origin) = cand
+        .origin_message_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        let scope = space_state::lookup_turn_workspace_scope_with_record(
+            state_root,
+            parent,
+            None,
+            Some(origin),
+        )?;
+        match &scope.origin {
+            SessionOrigin::Project { .. } => {
+                return scope.workspace.map(|ws| ws.root);
+            }
+            SessionOrigin::Home => {
+                return unique_child_candidate_root(
+                    engine,
+                    &parent.id,
+                    chosen_id,
+                    Some(&scope.origin),
+                );
+            }
+            SessionOrigin::Unknown => return None,
+        }
+    }
+    unique_child_candidate_root(engine, &parent.id, chosen_id, None)
+}
 
 /// Verify that `worker_id` exists, has [`SessionRole::Worker`], and belongs to
 /// `router_id` (enforcing strict cross-root isolation).
@@ -118,12 +268,15 @@ pub(super) fn validate_dependency_spec(
 
 pub(super) fn resolve_dispatch_target_scope(
     engine: &Engine,
-    router_id: &str,
+    state_root: &Path,
     parent: &SessionRecord,
+    effective_scope: &EffectiveDispatchScope,
     req: &DispatchWorkRequest,
     brief: &str,
     origin_message_id: Option<&str>,
 ) -> Result<(Option<String>, Option<ScopedFileEditLock>), &'static str> {
+    let router_id = parent.id.as_str();
+    let is_automation = req.automation_turn_scope.is_some();
     // Resolve optional `target_object_ids`: supports both Worker contract objects
     // (`obj-...`) and confirmed workspace target candidates (`file:...`).
     let candidate_ids: Vec<String> = req
@@ -144,7 +297,7 @@ pub(super) fn resolve_dispatch_target_scope(
     let object_owners =
         resolve_owned_objects(engine, router_id, &contract_object_ids)?;
     let mut effective_target = req.target_work_id.clone();
-    if req.automation_turn_scope.is_some() && !candidate_ids.is_empty() {
+    if is_automation && !candidate_ids.is_empty() {
         return Err("INVALID_TARGET_CANDIDATE");
     }
     if !object_owners.is_empty() {
@@ -175,44 +328,87 @@ pub(super) fn resolve_dispatch_target_scope(
             .get(chosen_id)
             .cloned()
             .ok_or("INVALID_TARGET_CANDIDATE")?;
-        // A confirmed dispatch scope owns its target root. The Router record's
-        // current window may already point at another project with an
-        // identical path/content hash and must never supply this lock root.
-        let bound_scope = req
-            .explicit_dispatch_turn_scope
-            .as_ref()
-            .or(req.automation_turn_scope.as_ref());
-        let ws_root = match bound_scope {
-            Some(scope) => scope.workspace.as_ref().map(|w| w.root.clone()),
-            None => parent.workspace.as_ref().map(|w| w.root.clone()),
+        let ws_root = resolve_candidate_workspace_root(
+            engine, state_root, parent, chosen_id, &cand,
+        )
+        .ok_or("INVALID_TARGET_CANDIDATE")?;
+        if let Some(existing_target) = effective_target.as_deref() {
+            let worker =
+                verify_child_ownership(engine, router_id, existing_target)?;
+            let worker_root = worker
+                .workspace
+                .as_ref()
+                .map(|w| w.root.as_path())
+                .ok_or("TARGET_WORK_OBJECT_MISMATCH")?;
+            if !workspace_roots_equal(worker_root, &ws_root) {
+                return Err("TARGET_WORK_OBJECT_MISMATCH");
+            }
         }
-        .or_else(|| {
-            engine
-                .child_sessions(router_id)
-                .into_iter()
-                .find_map(|child| {
-                    child
-                        .target_candidates
-                        .contains_key(chosen_id)
-                        .then(|| {
-                            child.workspace.as_ref().map(|w| w.root.clone())
-                        })
-                        .flatten()
-                })
-        })
-        .ok_or("TARGET_CHANGED_RESELECT")?;
-        let current =
-            crate::handle::target_scope::verify_workspace_regular_file(
-                &ws_root,
-                &cand.rel_path,
-                origin_message_id,
-            )
-            .map_err(|_| "TARGET_CHANGED_RESELECT")?;
+        let authorized_ws = effective_scope.workspace.as_ref().filter(|_| {
+            matches!(effective_scope.origin, SessionOrigin::Project { .. })
+        });
+        let confirmed_lock = origin_message_id
+            .and_then(|oid| parent.resolved_target_locks.get(oid));
+        if let Some(existing_lock) = confirmed_lock {
+            if !workspace_roots_equal(&ws_root, &existing_lock.workspace_root)
+                || !rel_paths_equal(&cand.rel_path, &existing_lock.rel_path)
+                || !cand
+                    .sha256
+                    .eq_ignore_ascii_case(&existing_lock.expected_sha256)
+            {
+                return Err("INVALID_TARGET_CANDIDATE");
+            }
+            if let Some(authorized_ws) = authorized_ws
+                && !workspace_roots_equal(&ws_root, &authorized_ws.root)
+            {
+                return Err("INVALID_TARGET_CANDIDATE");
+            }
+        } else {
+            let authorized_ws =
+                authorized_ws.ok_or("INVALID_TARGET_CANDIDATE")?;
+            if !workspace_roots_equal(&ws_root, &authorized_ws.root) {
+                return Err("INVALID_TARGET_CANDIDATE");
+            }
+        }
+        let safe_root = crate::handle::validate_bound_workspace_dir(&ws_root)?;
+        let scope_pid = effective_scope.project_id_for_root(&safe_root);
+        let lock_pid = confirmed_lock
+            .and_then(|l| l.project_id.as_deref())
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let cand_pid = cand
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        if let (Some(cand_pid), Some(expected)) =
+            (cand_pid, lock_pid.or(scope_pid.as_deref()))
+            && cand_pid != expected
+        {
+            return Err("INVALID_TARGET_CANDIDATE");
+        }
+        if let (Some(lock_pid), Some(scope_pid)) =
+            (lock_pid, scope_pid.as_deref())
+            && lock_pid != scope_pid
+        {
+            return Err("INVALID_TARGET_CANDIDATE");
+        }
+        let resolved_project_id = lock_pid
+            .map(str::to_owned)
+            .or(scope_pid)
+            .or_else(|| cand_pid.map(str::to_owned));
+        let current = verify_workspace_regular_file_in_project(
+            &safe_root,
+            resolved_project_id.as_deref(),
+            &cand.rel_path,
+            origin_message_id,
+        )
+        .map_err(|_| "TARGET_CHANGED_RESELECT")?;
         if !current.sha256.eq_ignore_ascii_case(&cand.sha256) {
             return Err("TARGET_CHANGED_RESELECT");
         }
         if expected_files_conflict_with_single_target(
-            &ws_root,
+            &safe_root,
             &cand.rel_path,
             &req.expected_files,
         ) {
@@ -221,24 +417,32 @@ pub(super) fn resolve_dispatch_target_scope(
         resolved_target_lock = Some(ScopedFileEditLock {
             rel_path: cand.rel_path,
             expected_sha256: cand.sha256,
-            workspace_root: ws_root,
-            card_id: None,
+            workspace_root: safe_root,
+            project_id: resolved_project_id,
+            card_id: confirmed_lock.and_then(|l| l.card_id.clone()),
             origin_message_id: origin_message_id.map(str::to_owned),
         });
     } else if req.requested_mode != Some(WorkAccessMode::ReadOnly) {
-        if let Some(automation_scope) = req.automation_turn_scope.as_ref() {
+        if is_automation {
             // Background automation is independent from the Router's active
             // chat turn: never reuse its locks, candidates or directory scan.
             if effective_target.is_none()
-                && let Some(ws_root) = automation_scope
-                    .workspace
-                    .as_ref()
-                    .map(|ws| ws.root.as_path())
+                && let Some(ws) =
+                    effective_scope.workspace.as_ref().filter(|_| {
+                        matches!(
+                            effective_scope.origin,
+                            SessionOrigin::Project { .. }
+                        )
+                    })
             {
+                let ws_root =
+                    crate::handle::validate_bound_workspace_dir(&ws.root)?;
+                let scope_pid = effective_scope.project_id();
                 let bare_names =
                     crate::handle::target_scope::extract_bare_filenames(brief);
-                let combined = crate::handle::target_scope::scan_workspace_candidates_for_names(
-                    ws_root,
+                let combined = scan_workspace_candidates_for_names_in_project(
+                    &ws_root,
+                    scope_pid.as_deref(),
                     &bare_names,
                     None,
                 );
@@ -254,10 +458,59 @@ pub(super) fn resolve_dispatch_target_scope(
         } else if let Some(existing_lock) = origin_message_id
             .and_then(|oid| parent.resolved_target_locks.get(oid))
         {
-            crate::handle::target_scope::revalidate_target_lock(existing_lock)
-                .map_err(|_| "TARGET_CHANGED_RESELECT")?;
+            let authorized_ws = effective_scope
+                .workspace
+                .as_ref()
+                .filter(|_| {
+                    matches!(
+                        effective_scope.origin,
+                        SessionOrigin::Project { .. }
+                    )
+                })
+                .ok_or("INVALID_TARGET_CANDIDATE")?;
+            if !workspace_roots_equal(
+                &authorized_ws.root,
+                &existing_lock.workspace_root,
+            ) {
+                return Err("INVALID_TARGET_CANDIDATE");
+            }
+            if let (Some(scope_pid), Some(lock_pid)) = (
+                effective_scope.project_id(),
+                existing_lock
+                    .project_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty()),
+            ) && scope_pid.as_str() != lock_pid
+            {
+                return Err("INVALID_TARGET_CANDIDATE");
+            }
+            match crate::handle::target_scope::revalidate_target_lock(
+                existing_lock,
+            ) {
+                Ok(()) => {}
+                Err("project.folder_unavailable") => {
+                    return Err("project.folder_unavailable");
+                }
+                Err(_) => return Err("TARGET_CHANGED_RESELECT"),
+            }
+            if expected_files_conflict_with_single_target(
+                &existing_lock.workspace_root,
+                &existing_lock.rel_path,
+                &req.expected_files,
+            ) {
+                return Err("TARGET_LOCK_CONFLICTS_WITH_EXPECTED_FILES");
+            }
             resolved_target_lock = Some(existing_lock.clone());
         } else if effective_target.is_none() {
+            let (SessionOrigin::Project { .. }, Some(ws)) =
+                (&effective_scope.origin, effective_scope.workspace.as_ref())
+            else {
+                return Ok((effective_target, resolved_target_lock));
+            };
+            let safe_root =
+                crate::handle::validate_bound_workspace_dir(&ws.root)?;
+            let scope_project_id = effective_scope.project_id();
             let origin_prompt = origin_message_id
                 .and_then(|oid| parent.messages.iter().find(|m| m.id == oid))
                 .map_or_default(flowy_agent_core::Message::text);
@@ -266,26 +519,27 @@ pub(super) fn resolve_dispatch_target_scope(
                 crate::handle::target_scope::extract_bare_filenames(
                     &check_text,
                 );
-            let mut combined: Vec<WorkspaceTargetCandidate> = if let Some(ws) =
-                parent.workspace.as_ref()
-            {
-                crate::handle::target_scope::scan_workspace_candidates_for_names(
-                    &ws.root,
+            let mut combined: Vec<WorkspaceTargetCandidate> =
+                scan_workspace_candidates_for_names_in_project(
+                    &safe_root,
+                    scope_project_id.as_deref(),
                     &bare_names,
                     origin_message_id,
-                )
-            } else {
-                Vec::new()
-            };
+                );
             for cand in parent.target_candidates.values() {
                 if (origin_message_id.is_none()
                     || cand.origin_message_id.as_deref() == origin_message_id)
-                    && !combined.iter().any(|c| {
-                        crate::handle::target_scope::rel_paths_equal(
-                            &c.rel_path,
-                            &cand.rel_path,
-                        )
-                    })
+                    && let Some(cand_root) = resolve_candidate_workspace_root(
+                        engine,
+                        state_root,
+                        parent,
+                        &cand.candidate_id,
+                        cand,
+                    )
+                    && workspace_roots_equal(&cand_root, &safe_root)
+                    && !combined
+                        .iter()
+                        .any(|c| rel_paths_equal(&c.rel_path, &cand.rel_path))
                 {
                     combined.push(cand.clone());
                 }
@@ -331,6 +585,117 @@ fn expected_files_conflict_with_single_target(
 }
 
 impl AgentRuntime {
+    /// Resolve the single authoritative `(origin, workspace)` scope for a
+    /// Router turn before preflight, candidate scanning, disambiguation,
+    /// target locking, or new-Worker creation.
+    ///
+    /// A host-admitted `TurnScope` (ordinary user turn, `CardResume` or goal
+    /// continuation) is the highest authority. Without one, only durable
+    /// original-turn scope, a previously host-confirmed lock, or the legacy
+    /// static parent record may supply a scope. The mutable window workspace
+    /// and other projects are never consulted.
+    pub(in crate::handle) fn resolve_effective_dispatch_scope(
+        &self,
+        parent: &SessionRecord,
+        caller_submission_id: Option<&str>,
+        origin_message_id: Option<&str>,
+        authoritative_scope: Option<&TurnScope>,
+    ) -> EffectiveDispatchScope {
+        if let Some(scope) = authoritative_scope {
+            return EffectiveDispatchScope::from_turn_scope(scope);
+        }
+        if let Some(existing_lock) = origin_message_id
+            .and_then(|oid| parent.resolved_target_locks.get(oid))
+        {
+            let root = existing_lock.workspace_root.clone();
+            let turn_scope =
+                space_state::lookup_turn_workspace_scope_with_record(
+                    &self.state.root,
+                    parent,
+                    caller_submission_id,
+                    origin_message_id,
+                );
+            let matched_turn_scope = turn_scope.filter(|scope| {
+                scope
+                    .workspace
+                    .as_ref()
+                    .is_some_and(|ws| workspace_roots_equal(&ws.root, &root))
+            });
+            let pid = existing_lock
+                .project_id
+                .clone()
+                .filter(|id| !id.trim().is_empty())
+                .or_else(|| {
+                    matched_turn_scope
+                        .as_ref()
+                        .and_then(space_state::TurnWorkspaceScope::project_id)
+                })
+                .or_else(|| match &parent.origin {
+                    SessionOrigin::Project { project_id }
+                        if parent.workspace.as_ref().is_some_and(|ws| {
+                            workspace_roots_equal(&ws.root, &root)
+                        }) =>
+                    {
+                        project_id.clone()
+                    }
+                    _ => None,
+                })
+                .map(|id| id.trim().to_owned())
+                .filter(|id| !id.is_empty())
+                .unwrap_or_default();
+            return EffectiveDispatchScope {
+                origin: SessionOrigin::Project {
+                    project_id: (!pid.is_empty()).then(|| pid.clone()),
+                },
+                workspace: Some(AgentWorkspace {
+                    project_id: pid,
+                    root,
+                }),
+                confirmed_scope: true,
+            };
+        }
+        if let Some(scope) =
+            space_state::lookup_turn_workspace_scope_with_record(
+                &self.state.root,
+                parent,
+                caller_submission_id,
+                origin_message_id,
+            )
+        {
+            return EffectiveDispatchScope::from_turn_scope(
+                &scope.to_turn_scope(),
+            );
+        }
+        match &parent.origin {
+            SessionOrigin::Home => EffectiveDispatchScope {
+                origin: SessionOrigin::Home,
+                workspace: None,
+                confirmed_scope: false,
+            },
+            SessionOrigin::Project { project_id } => {
+                let workspace =
+                    parent.workspace.as_ref().map(|sw| AgentWorkspace {
+                        project_id: project_id
+                            .clone()
+                            .map(|id| id.trim().to_owned())
+                            .filter(|id| !id.is_empty())
+                            .unwrap_or_default(),
+                        root: sw.root.clone(),
+                    });
+                EffectiveDispatchScope {
+                    origin: parent.origin.clone(),
+                    workspace,
+                    confirmed_scope: false,
+                }
+            }
+            SessionOrigin::Unknown => EffectiveDispatchScope {
+                origin: SessionOrigin::Unknown,
+                workspace: None,
+                confirmed_scope: false,
+            },
+        }
+    }
+
     /// Check whether an explicit `request_id` or durable `dispatch_identity`
     /// already exists on `router_id` (consulting both `SessionRecord::dispatch_requests`
     /// and the `AcceptanceQueue` journal so crashes between receipt acceptance
