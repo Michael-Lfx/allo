@@ -75,6 +75,7 @@ fn router_managed_plan_write_succeeds_in_plan_root_and_hard_denies_business_esca
     let cap = super::managed_plan::issue_router_managed_plan_write(
         &data_root,
         "router-fast-1",
+        &flowy_agent_core::OutboundContextScope::Scoped("home".into()),
     )
     .expect("issue ManagedPlanWrite capability");
 
@@ -437,9 +438,12 @@ fn router_fast_lane_blocks_flowy_auth_internal_stores_host_creds_and_junctions()
             None,
         )
         .expect_err("hostile sensitive path must fail closed");
-        assert_eq!(
-            err.0, "SENSITIVE_PATH_BLOCKED",
-            "expected SENSITIVE_PATH_BLOCKED for `{blocked}`, got {err:?}"
+        // Unauthorized external paths are denied uniformly before any
+        // sensitive-path probe; authorized in-scope sensitive paths retain
+        // the more specific SENSITIVE_PATH_BLOCKED classification.
+        assert!(
+            matches!(err.0, "FAST_READ_DENIED" | "SENSITIVE_PATH_BLOCKED"),
+            "hostile path `{blocked}` must fail closed, got {err:?}"
         );
     }
 
@@ -921,4 +925,189 @@ fn xlsx_preflight_rejects_obligations_targets_home_and_write_attempts() {
         ));
         assert!(matches!(result, ToolExecutionResult::Error { .. }));
     }
+}
+
+#[test]
+fn scoped_managed_plan_roots_isolate_a_b_home_and_reject_unknown() {
+    use crate::handle::guards::AuthorizedReadAttachments;
+    use flowy_agent_core::OutboundContextScope;
+    let root = std::env::temp_dir().join(format!(
+        "flowy-scoped-plan-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let data_root = root.join("data");
+    std::fs::create_dir_all(&data_root).unwrap();
+    let scope_a =
+        OutboundContextScope::Scoped(format!("project:v1:{}", "a".repeat(64)));
+    let scope_b =
+        OutboundContextScope::Scoped(format!("project:v1:{}", "b".repeat(64)));
+    let home = OutboundContextScope::Scoped("home".into());
+    let issue = |scope: &OutboundContextScope, name: &str, body: &str| {
+        let cap = super::managed_plan::issue_router_managed_plan_write(
+            &data_root, "r-one", scope,
+        )
+        .unwrap();
+        let receipt =
+            super::managed_plan::write_managed_plan(&cap, name, body).unwrap();
+        (cap.managed_root().to_path_buf(), receipt.path)
+    };
+    let (root_a, path_a) = issue(&scope_a, "plan.md", "alpha only");
+    let (root_b, path_b) = issue(&scope_b, "plan.md", "beta only");
+    let (root_home, _) = issue(&home, "plan.md", "home only");
+    assert_ne!(root_a, root_b);
+    assert_ne!(root_a, root_home);
+    assert!(
+        root_a
+            .parent()
+            .is_some_and(|parent| parent.ends_with("r-one"))
+    );
+    assert!(
+        root_a
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("project-v1-")
+    );
+    assert_ne!(path_a, path_b);
+    assert_eq!(std::fs::read_to_string(&path_a).unwrap(), "alpha only");
+    let unknown = OutboundContextScope::UnknownFailClosed;
+    assert_eq!(
+        super::managed_plan::issue_router_managed_plan_write(
+            &data_root, "r-one", &unknown
+        )
+        .unwrap_err()
+        .0,
+        "WORK_SCOPE_DENIED"
+    );
+    assert!(
+        !data_root.join("managed_plans").join("r-one").exists()
+            || root_a.exists()
+    );
+    let inspect = |scope: &OutboundContextScope, allowed: Vec<PathBuf>| {
+        super::managed_plan::RouterInspectScope {
+            turn_scope: scope.clone(),
+            workspace_root: None,
+            authorized_attachments: AuthorizedReadAttachments::default(),
+            authorized_files: allowed,
+            authorized_dirs: Vec::new(),
+        }
+    };
+    let own = inspect(&scope_a, Vec::new());
+    assert!(
+        super::managed_plan::read_file_fast_lane_scoped(
+            None,
+            &data_root,
+            &root_a,
+            "plan.md",
+            None,
+            Some(&own)
+        )
+        .is_ok()
+    );
+    let denied_b = super::managed_plan::read_file_fast_lane_scoped(
+        None,
+        &data_root,
+        &root_a,
+        &path_b.to_string_lossy(),
+        None,
+        Some(&own),
+    )
+    .expect_err("A cannot read B managed plan by absolute path");
+    assert_eq!(denied_b.0, "FAST_READ_DENIED");
+    assert_eq!(denied_b.1, super::managed_plan::FAST_READ_DENIED_MESSAGE);
+    let explicit_file = root.join("explicit-user-doc.txt");
+    std::fs::write(&explicit_file, "explicitly authorized").unwrap();
+    let unknown_scope = inspect(&unknown, vec![explicit_file.clone()]);
+    let explicit_read = super::managed_plan::read_file_fast_lane_scoped(
+        None,
+        &data_root,
+        &root_a,
+        &explicit_file.to_string_lossy(),
+        None,
+        Some(&unknown_scope),
+    );
+    assert!(
+        explicit_read.is_ok(),
+        "explicit authorized file must remain readable: {explicit_read:?}"
+    );
+    let unknown_relative = super::managed_plan::read_file_fast_lane_scoped(
+        None,
+        &data_root,
+        &root_a,
+        "plan.md",
+        None,
+        Some(&unknown_scope),
+    )
+    .expect_err("Unknown relative must never join a managed root");
+    assert_eq!(unknown_relative.0, "FAST_READ_DENIED");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn fast_read_unauthorized_existing_missing_directory_unc_and_traversal_are_indistinguishable()
+ {
+    use crate::handle::guards::AuthorizedReadAttachments;
+    let root = std::env::temp_dir().join(format!(
+        "flowy-uniform-deny-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let data_root = root.join("data");
+    let ws = root.join("project-a");
+    let other = root.join("project-b");
+    let managed = super::managed_plan::scoped_managed_plan_root(
+        &data_root,
+        "r-one",
+        &flowy_agent_core::OutboundContextScope::Scoped("home".into()),
+    )
+    .unwrap();
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(ws.join("ok.txt"), "allowed").unwrap();
+    std::fs::create_dir_all(ws.join("empty-dir")).unwrap();
+    std::fs::write(other.join("secret.txt"), "other project").unwrap();
+    let scope = super::managed_plan::RouterInspectScope {
+        turn_scope: flowy_agent_core::OutboundContextScope::Scoped(format!(
+            "project:v1:{}",
+            "a".repeat(64)
+        )),
+        workspace_root: Some(ws.clone()),
+        authorized_attachments: AuthorizedReadAttachments::default(),
+        authorized_files: Vec::new(),
+        authorized_dirs: Vec::new(),
+    };
+    let read = |raw: String| {
+        super::managed_plan::read_file_fast_lane_scoped(
+            Some(&ws),
+            &data_root,
+            &managed,
+            &raw,
+            None,
+            Some(&scope),
+        )
+    };
+    let baseline =
+        read(other.join("missing.txt").to_string_lossy().into_owned())
+            .expect_err("missing outside");
+    assert_eq!(baseline.0, "FAST_READ_DENIED");
+    for raw in [
+        other.join("secret.txt").to_string_lossy().into_owned(),
+        other.join("missing.txt").to_string_lossy().into_owned(),
+        other.to_string_lossy().into_owned(),
+        ws.join("missing.txt").to_string_lossy().into_owned(),
+        ws.join("empty-dir").to_string_lossy().into_owned(),
+        r"..\project-b\secret.txt".to_owned(),
+        r"\\server\share\probe.txt".to_owned(),
+        r"\\?\C:\Windows\probe.txt".to_owned(),
+    ] {
+        let err = read(raw).expect_err("must deny");
+        assert_eq!(err, baseline, "unauthorized errors must be identical");
+    }
+    assert!(read("ok.txt".into()).is_ok());
+    let _ = std::fs::remove_dir_all(root);
 }

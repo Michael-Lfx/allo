@@ -139,6 +139,19 @@ impl AuthorizedReadAttachments {
         !self.canonical_keys.is_empty()
             && self.canonical_keys.contains(&normalize_safe_file_key(safe))
     }
+
+    /// Pure lexical pre-authorization: no filesystem access, canonicalization,
+    /// or symlink probing. Used before any path is handed to the resolver.
+    #[must_use]
+    pub(in crate::handle) fn permits_normalized_path(
+        &self,
+        candidate: &Path,
+    ) -> bool {
+        !self.canonical_keys.is_empty()
+            && self.canonical_keys.contains(&normalize_safe_file_key(
+                &crate::local_path::strip_verbatim_prefix(candidate),
+            ))
+    }
 }
 
 /// Host policy for file tools. The platform shell is handled by dedicated

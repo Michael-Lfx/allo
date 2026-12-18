@@ -135,9 +135,13 @@ pub(in crate::handle) fn router_tool_registry_for_scope(
     registry.register(router_inspect_file_tool(
         Weak::clone(&harness),
         router_id.clone(),
+        inspect_scope.clone(),
+    ));
+    registry.register(router_write_plan_tool(
+        harness,
+        router_id,
         inspect_scope,
     ));
-    registry.register(router_write_plan_tool(harness, router_id));
     registry
 }
 
