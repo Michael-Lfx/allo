@@ -975,36 +975,29 @@ pub(in crate::handle) fn message_recorded_scope_mismatch(
 
 pub(in crate::handle) struct RouterTurnScopeQuery<'a> {
     pub(in crate::handle) store_root: &'a Path,
-    pub(in crate::handle) router_id: &'a str,
     pub(in crate::handle) core_session: &'a SessionRecord,
     pub(in crate::handle) submission_id: Option<&'a str>,
     pub(in crate::handle) origin_message_id: Option<&'a str>,
-    pub(in crate::handle) resumed_scope_override:
-        Option<&'a OutboundContextScope>,
-    pub(in crate::handle) resumed_workspace_root_override: Option<&'a Path>,
 }
 
 /// Resolves the confirmed submission-time `(OutboundContextScope, workspace_root)`
-/// for a Router turn.
+/// for an internal Router turn that did not arrive with an admitted TurnScope
+/// (for example a card resume or goal continuation).
 ///
 /// Priority:
-/// 1. In-memory submission-time `TurnWorkspaceScope` (populated by primary
-///    Router submissions and compatible with future queued follow-up restore).
-/// 2. Explicit `ResumedSubmission` scope override (e.g. `[WorkEventBatch]`
-///    announcements).
-/// 3. Persisted scope of `origin_message_id` in `core_session.turn_context_scopes`
+/// 1. B1 durable submission/origin `TurnScope` (and its in-memory mirror).
+/// 2. Persisted scope of `origin_message_id` in `core_session.turn_context_scopes`
 ///    (for `CardResume` and `[GoalContinuation]`, failing closed if the origin
 ///    exists without a recorded scope).
-/// 4. Fallback to `core_session.origin` + `core_session.workspace` (for
-///    non-primary Router sessions bound directly to Home or one Project;
-///    `SessionOrigin::Unknown` fails closed).
+/// Anything else fails closed; Router record origin/workspace and the active
+/// window are never guessed as a fallback owner.
 #[must_use]
 pub(in crate::handle) fn resolve_router_turn_scope(
     query: &RouterTurnScopeQuery<'_>,
 ) -> (OutboundContextScope, Option<PathBuf>) {
-    if let Some(ws_scope) = lookup_turn_workspace_scope(
+    if let Some(ws_scope) = lookup_turn_workspace_scope_with_record(
         query.store_root,
-        query.router_id,
+        query.core_session,
         query.submission_id,
         query.origin_message_id,
     ) {
@@ -1014,16 +1007,6 @@ pub(in crate::handle) fn resolve_router_turn_scope(
         let scope =
             outbound_scope_for_origin(&ws_scope.origin, ws_root.as_deref());
         return (scope, ws_root);
-    }
-
-    if let Some(scope) = query.resumed_scope_override {
-        let ws_root = match scope {
-            OutboundContextScope::Scoped(key) if key != "home" => {
-                query.resumed_workspace_root_override.map(Path::to_path_buf)
-            }
-            _ => None,
-        };
-        return (scope.clone(), ws_root);
     }
 
     if let Some(origin_id) = query
@@ -1068,20 +1051,7 @@ pub(in crate::handle) fn resolve_router_turn_scope(
         };
     }
 
-    let ws_root = (query.core_session.origin != SessionOrigin::Home)
-        .then(|| {
-            query
-                .core_session
-                .workspace
-                .as_ref()
-                .map(|ws| ws.root.clone())
-        })
-        .flatten();
-    let scope = outbound_scope_for_origin(
-        &query.core_session.origin,
-        ws_root.as_deref(),
-    );
-    (scope, ws_root)
+    (OutboundContextScope::UnknownFailClosed, None)
 }
 
 /// Returns `true` for internal host control prompts that must be excluded from

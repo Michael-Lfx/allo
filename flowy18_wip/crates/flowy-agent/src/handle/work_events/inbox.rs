@@ -1,7 +1,7 @@
 //! Bounded per-Router Work event inbox, announcement backoff, and priority turn scheduler.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -98,7 +98,6 @@ impl EventKey {
 #[derive(Clone, Debug)]
 struct FrozenScope {
     outbound: OutboundContextScope,
-    workspace_root: Option<PathBuf>,
     turn_scope: Option<TurnScope>,
 }
 
@@ -107,7 +106,6 @@ impl FrozenScope {
         let Some(scope) = scope else {
             return Self {
                 outbound: OutboundContextScope::UnknownFailClosed,
-                workspace_root: None,
                 turn_scope: None,
             };
         };
@@ -121,7 +119,6 @@ impl FrozenScope {
         );
         Self {
             outbound,
-            workspace_root,
             turn_scope: Some(scope),
         }
     }
@@ -956,7 +953,6 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
             drained.retain(|ev| event_has_visible_origin(router, ev));
         }
         let mut batch_scope = OutboundContextScope::UnknownFailClosed;
-        let mut batch_ws_root: Option<PathBuf> = None;
         let mut batch_turn_scope: Option<TurnScope> = None;
         if let Some(first) = drained.first() {
             let first_frozen = resolve_frozen_event_scope(
@@ -967,7 +963,6 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
             );
             let first_worker_id = first.worker_id.clone();
             batch_scope = first_frozen.outbound;
-            batch_ws_root = first_frozen.workspace_root;
             batch_turn_scope = first_frozen.turn_scope;
             let mut same_scope = Vec::with_capacity(drained.len());
             let mut deferred_other_scope = Vec::new();
@@ -1102,8 +1097,6 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
                 },
                 is_router_announcement: true,
                 bypass_busy_queue: true,
-                context_scope_override: Some(batch_scope),
-                turn_workspace_root_override: batch_ws_root,
                 turn_scope: batch_turn_scope.clone(),
                 ..ResumedSubmission::default()
             }),
@@ -1204,7 +1197,6 @@ fn legacy_resolve_work_event_scope(
             if let Some(key) = recorded {
                 return FrozenScope {
                     outbound: OutboundContextScope::Scoped(key.to_owned()),
-                    workspace_root: None,
                     turn_scope: None,
                 };
             }
@@ -1268,10 +1260,6 @@ mod tests {
                 resolve_frozen_event_scope(None, None, item, &inbox.scopes);
             assert_eq!(resolved.outbound, expected);
             assert_eq!(resolved.turn_scope.as_ref(), Some(&project));
-            assert_eq!(
-                resolved.workspace_root.as_deref(),
-                Some(root.as_path())
-            );
         }
         drop(inboxes);
         let _ = std::fs::remove_dir_all(root);

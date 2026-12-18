@@ -77,9 +77,9 @@ pub(super) struct RunConfigBuildInput<'a> {
     pub(super) pool_task_id: String,
     pub(super) workspace_lock_scope:
         &'a crate::handle::workspace_lock::WorkspaceLockScope,
-    pub(super) resumed_context_scope:
-        Option<&'a flowy_agent_core::OutboundContextScope>,
-    pub(super) resumed_workspace_root: Option<&'a std::path::Path>,
+    /// The already verified submission-time TurnScope from admission. This is
+    /// the single source of truth for outbound context, tools and plan roots.
+    pub(super) confirmed_turn_scope: Option<&'a flowy_agent_core::TurnScope>,
     pub(super) pending_claim: &'a mut Option<AcceptedClaim>,
     pub(super) prepared_attachments:
         &'a mut Option<crate::session_attachments::PreparedAttachmentPromotion>,
@@ -213,8 +213,7 @@ impl AgentRuntime {
             mut pre_staged,
             pool_task_id,
             workspace_lock_scope,
-            resumed_context_scope,
-            resumed_workspace_root,
+            confirmed_turn_scope,
             pending_claim,
             prepared_attachments,
         } = input;
@@ -246,19 +245,30 @@ impl AgentRuntime {
             let submission_key =
                 submission.map(|sub| format!("submission-{sub:032x}"));
             let (turn_scope, turn_workspace_root) =
-                router::space_state::resolve_router_turn_scope(
-                    &router::space_state::RouterTurnScopeQuery {
-                        store_root: &state.root,
-                        router_id: &id,
-                        core_session,
-                        submission_id: submission_key.as_deref(),
-                        origin_message_id: turn_attribution
-                            .origin_message_id
-                            .as_deref(),
-                        resumed_scope_override: resumed_context_scope,
-                        resumed_workspace_root_override: resumed_workspace_root,
-                    },
-                );
+                if let Some(scope) = confirmed_turn_scope {
+                    let workspace_root = match scope.origin {
+                        flowy_agent_core::SessionOrigin::Home => None,
+                        _ => scope.workspace.as_ref().map(|ws| ws.root.clone()),
+                    };
+                    (
+                        router::space_state::outbound_scope_for_origin(
+                            &scope.origin,
+                            workspace_root.as_deref(),
+                        ),
+                        workspace_root,
+                    )
+                } else {
+                    router::space_state::resolve_router_turn_scope(
+                        &router::space_state::RouterTurnScopeQuery {
+                            store_root: &state.root,
+                            core_session,
+                            submission_id: submission_key.as_deref(),
+                            origin_message_id: turn_attribution
+                                .origin_message_id
+                                .as_deref(),
+                        },
+                    )
+                };
             run_config.outbound_context_scope = Some(turn_scope.clone());
             // Router keeps thinking on, capped at low effort to bound latency.
             run_config.route.thinking = Some(ThinkingLevel::Low);
