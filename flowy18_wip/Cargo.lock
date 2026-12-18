@@ -2690,6 +2690,7 @@ dependencies = [
  "flowy-media-gateway",
  "flowy-media-jobs",
  "flowy-memory",
+ "flowy-net",
  "flowy-obs",
  "flowy-ota",
  "flowy-production",

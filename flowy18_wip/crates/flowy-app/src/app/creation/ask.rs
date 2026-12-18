@@ -298,10 +298,11 @@ fn complete(
     system: &str,
     user: &str,
 ) -> Result<String, String> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(180))
-        .build()
-        .map_err(|_| "model".to_string())?;
+    let client = flowy_net::configure(
+        reqwest::blocking::Client::builder().timeout(Duration::from_secs(180)),
+    )
+    .build()
+    .map_err(|_| "model".to_string())?;
     let url =
         format!("{}/chat/completions", route.endpoint.trim_end_matches('/'));
     let response = client

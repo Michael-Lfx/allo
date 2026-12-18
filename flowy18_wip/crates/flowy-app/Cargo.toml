@@ -27,6 +27,7 @@ flowy-media-gateway = { workspace = true }
 flowy-media-jobs = { workspace = true }
 flowy-production = { workspace = true }
 flowy-memory = { workspace = true }
+flowy-net = { workspace = true }
 flowy-obs = { workspace = true }
 flowy-ota = { workspace = true }
 flowy-shell = { workspace = true }

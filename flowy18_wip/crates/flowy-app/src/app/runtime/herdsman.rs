@@ -171,10 +171,10 @@ fn hold_pipe(
     slot: &Mutex<HerdsmanSnapshot>,
     stop: &AtomicBool,
 ) -> std::io::Result<()> {
-    let mut pipe = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(status_pipe_path())?;
+    let mut pipe = flowy_core::fs::open_with(
+        status_pipe_path(),
+        &std::fs::OpenOptions::new().read(true).write(true),
+    )?;
     pipe.write_all(b"/status")?;
     pipe.flush()?;
     let mut buffer = Vec::new();
@@ -215,11 +215,13 @@ fn hold_pipe(
 
 #[cfg(windows)]
 fn poll_loop(slot: &Mutex<HerdsmanSnapshot>, stop: &AtomicBool) {
-    let client = match reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(2))
-        .timeout(Duration::from_secs(4))
-        .build()
+    let client = match flowy_net::configure(
+        reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(4)),
+    )
+    .build()
     {
         Ok(client) => client,
         Err(error) => {
