@@ -4,7 +4,10 @@
 use flowy_agent::ChildWorkState;
 use flowy_ui as theme;
 use flowy_ui::Clickable as _;
-use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
+use gpui::{
+    AnyElement, ClickEvent, Context, FontWeight, SharedString, div, prelude::*,
+    px,
+};
 
 use super::canvas_view::{TeamCanvasView, ZOOM_STEP_FACTOR};
 use super::edge_layer::{lane_card_colors, stage_pill_colors};
@@ -266,8 +269,8 @@ impl TeamCanvasView {
                     .text_color(t.muted())
                     .child(scene.root_status.clone()),
             )
-            .on_click(cx.listener(|view, _, _, cx| {
-                view.select_root(cx);
+            .on_click(cx.listener(|view, event: &ClickEvent, _, cx| {
+                view.select_root(event, cx);
             }));
 
         card.into_any_element()
@@ -275,7 +278,6 @@ impl TeamCanvasView {
 
     pub(in crate::team) fn render_member_node(
         &self,
-        slot_idx: usize,
         member: &ProjectedMember,
         rect: CanvasRect,
         selected: bool,
@@ -309,68 +311,76 @@ impl TeamCanvasView {
         let work_key = node.key.clone();
         let detail_available = node.detail_available;
         let selector_id = format!("team-node-member-{}", node.key.work_id);
+        let element_id = SharedString::from(format!(
+            "team-node-member:{}:{}",
+            node.key.root_session_id, node.key.work_id
+        ));
 
-        let card =
-            theme::interactive(("team-node-member", slot_idx as u64), a11y, &t)
-                .debug_selector(move || selector_id)
-                .absolute()
-                .left(px(rect.x))
-                .top(px(rect.y))
-                .w(px(rect.width))
-                .h(px(rect.height))
-                .px(px(10.))
-                .py(px(8.))
-                .rounded(t.radius_tile())
-                .border_1()
-                .border_color(if selected { t.ink() } else { border })
-                .bg(t.card())
-                .hover(move |s| {
-                    s.bg(t.soft()).border_color(t.control_border_hover())
-                })
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .justify_between()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .truncate()
-                                .font(theme::ui_font())
-                                .text_size(t.helper_size())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.ink())
-                                .child(member.disambiguated_title.clone()),
-                        )
-                        .child(
-                            theme::StatusPill::new(status_text)
-                                .compact()
-                                .colors(pill_bg, pill_fg),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .truncate()
-                        .text_size(t.helper_size())
-                        .text_color(t.muted())
-                        .child(secondary),
-                )
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.select_member(work_key.clone(), detail_available, cx);
-                }));
+        let card = theme::interactive(element_id, a11y, &t)
+            .debug_selector(move || selector_id)
+            .absolute()
+            .left(px(rect.x))
+            .top(px(rect.y))
+            .w(px(rect.width))
+            .h(px(rect.height))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(t.radius_tile())
+            .border_1()
+            .border_color(if selected { t.ink() } else { border })
+            .bg(t.card())
+            .hover(move |s| {
+                s.bg(t.soft()).border_color(t.control_border_hover())
+            })
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .gap(px(4.))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .font(theme::ui_font())
+                            .text_size(t.helper_size())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.ink())
+                            .child(member.disambiguated_title.clone()),
+                    )
+                    .child(
+                        theme::StatusPill::new(status_text)
+                            .compact()
+                            .colors(pill_bg, pill_fg),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .text_size(t.helper_size())
+                    .text_color(t.muted())
+                    .child(secondary),
+            )
+            .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
+                view.select_member(
+                    work_key.clone(),
+                    detail_available,
+                    event,
+                    cx,
+                );
+            }));
 
         card.into_any_element()
     }
@@ -446,8 +456,8 @@ impl TeamCanvasView {
                     .text_color(t.muted())
                     .child(self.labels.idle_group_expand_hint.clone()),
             )
-            .on_click(cx.listener(|view, _, _, cx| {
-                view.activate_idle_cluster(cx);
+            .on_click(cx.listener(|view, event: &ClickEvent, _, cx| {
+                view.activate_idle_cluster(event, cx);
             }));
 
         card.into_any_element()

@@ -13,55 +13,64 @@ pub enum SceneApplyOutcome {
     AppliedScopeSwitched,
     /// Scope was hidden or revoked; cleared all displayed state immediately.
     ClearedHidden,
-    /// Rejected an older or out-of-order generation for the active scope so
-    /// late snapshots cannot resurrect closed/revoked details.
+    /// Rejected an older generation, older `access_epoch`, revoked scope
+    /// replay, or same-generation unhide attempt so late snapshots cannot
+    /// resurrect closed or revoked details.
     RejectedStaleGeneration,
 }
 
-/// Tracks the active visibility scope and highest applied generation for one
-/// canvas instance.
+/// Tracks the active visibility scope, monotonic `access_epoch`, revocation
+/// barrier, and highest applied generation for one canvas instance.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SceneLifecycleGuard {
     active_scope: Option<TeamVisibilityScope>,
+    revoked_scope: Option<TeamVisibilityScope>,
+    highest_access_epoch: u64,
     applied_generation: u64,
+    is_hidden: bool,
     active: bool,
 }
 
 impl SceneLifecycleGuard {
-    #[must_use]
-    pub const fn active_scope(&self) -> Option<&TeamVisibilityScope> {
-        self.active_scope.as_ref()
-    }
-
-    #[must_use]
-    pub const fn applied_generation(&self) -> u64 {
-        self.applied_generation
-    }
-
     /// Evaluates whether an incoming `scene` may be installed.
     ///
-    /// - If `scene.hidden` is true (revocation/hidden target), immediately
-    ///   clears the active scope if it matches or replaces it, returning
-    ///   `ClearedHidden`.
+    /// - Strictly rejects any `scene.visibility.access_epoch < highest_access_epoch`.
+    /// - Strictly rejects late snapshots replaying an explicitly revoked
+    ///   `TeamVisibilityScope` (until a newer epoch or different scope arrives).
     /// - Within the same `TeamVisibilityScope`, strictly rejects any
-    ///   `scene.generation < self.applied_generation` (stale out-of-order).
-    /// - Across different scopes (including `A -> B -> A` with bumped
-    ///   `access_epoch`), resets generation tracking and signals
+    ///   `scene.generation < applied_generation`, and rejects visible snapshots
+    ///   at `scene.generation <= applied_generation` after `ClearedHidden`.
+    /// - Across newer scopes/epochs, resets generation tracking and signals
     ///   `AppliedScopeSwitched`.
     pub fn accept_scene(
         &mut self,
         scene: &TeamCanvasScene,
     ) -> SceneApplyOutcome {
-        let same_scope = self.active_scope.as_ref() == Some(&scene.visibility);
-        if same_scope
-            && self.active
-            && scene.generation < self.applied_generation
-        {
+        if scene.visibility.access_epoch < self.highest_access_epoch {
             return SceneApplyOutcome::RejectedStaleGeneration;
         }
+        if self.revoked_scope.as_ref() == Some(&scene.visibility) {
+            return SceneApplyOutcome::RejectedStaleGeneration;
+        }
+        let same_scope = self.active_scope.as_ref() == Some(&scene.visibility);
+        if same_scope && self.active {
+            if scene.generation < self.applied_generation {
+                return SceneApplyOutcome::RejectedStaleGeneration;
+            }
+            if self.is_hidden
+                && !scene.hidden
+                && scene.generation <= self.applied_generation
+            {
+                return SceneApplyOutcome::RejectedStaleGeneration;
+            }
+        }
+        self.highest_access_epoch =
+            self.highest_access_epoch.max(scene.visibility.access_epoch);
+        self.revoked_scope = None;
         if scene.hidden {
             self.active_scope = Some(scene.visibility.clone());
             self.applied_generation = scene.generation;
+            self.is_hidden = true;
             self.active = true;
             return SceneApplyOutcome::ClearedHidden;
         }
@@ -72,15 +81,21 @@ impl SceneLifecycleGuard {
         };
         self.active_scope = Some(scene.visibility.clone());
         self.applied_generation = scene.generation;
+        self.is_hidden = false;
         self.active = true;
         outcome
     }
 
     /// Explicitly revokes/clears the current scope (e.g. host sign-out or
-    /// permission revocation).
+    /// permission revocation) while retaining monotonic epoch and revoked-scope
+    /// barriers so in-flight snapshots cannot resurrect cleared content.
     pub fn revoke(&mut self) {
-        self.active_scope = None;
-        self.applied_generation = 0;
+        if let Some(scope) = self.active_scope.take() {
+            self.highest_access_epoch =
+                self.highest_access_epoch.max(scope.access_epoch);
+            self.revoked_scope = Some(scope);
+        }
+        self.is_hidden = true;
         self.active = false;
     }
 }

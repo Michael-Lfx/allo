@@ -242,9 +242,19 @@ pub(super) fn build_p_scene(
                         published_aliases.push("sheet@2".to_owned());
                     }
                 }
-                // `opts.stale_attempt_sheet2` (attempt a0/s0) is rejected by
-                // execution-attempt binding and never enters published results.
-                let _ = opts.stale_attempt_sheet2;
+                // `opts.stale_attempt_sheet2` models a stale attempt `a0/s0`
+                // artifact that arrives as Unverified/excluded from formal
+                // available files (available_file_count stays 0).
+                if opts.stale_attempt_sheet2 {
+                    results.push(TeamResultItem {
+                        kind: TeamResultKind::Artifact {
+                            artifact_id: "art-sheet-stale-a0".to_owned(),
+                            display_name: "旧尝试草稿.xlsx".to_owned(),
+                            proven_version: "sheet@stale".to_owned(),
+                        },
+                        availability: ResultAvailability::Unverified,
+                    });
+                }
             } else {
                 let mut w2_unassigned =
                     member("w2", "报价表整理", ChildWorkState::Running);

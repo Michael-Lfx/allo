@@ -7,8 +7,8 @@
 
 use flowy_ui as theme;
 use gpui::{
-    Bounds, Context, EventEmitter, IntoElement, Pixels, Render, Subscription,
-    Window, div, point, prelude::*, px,
+    Bounds, ClickEvent, Context, EventEmitter, IntoElement, Pixels, Render,
+    Subscription, Window, div, point, prelude::*, px,
 };
 
 use super::TeamCanvasEvent;
@@ -41,7 +41,6 @@ pub struct CanvasCullStats {
 
 /// Standalone reusable native GPUI team collaboration canvas component.
 pub struct TeamCanvasView {
-    ui: theme::UiContext,
     pub(in crate::team) theme: theme::ResolvedTheme,
     pub(in crate::team) labels: TeamCanvasLabels,
     scene: Option<TeamCanvasScene>,
@@ -88,7 +87,6 @@ impl TeamCanvasView {
             cx.notify();
         });
         Self {
-            ui,
             theme: resolved,
             labels,
             scene: None,
@@ -156,16 +154,6 @@ impl TeamCanvasView {
         self.last_cull_stats
     }
 
-    #[must_use]
-    pub const fn applied_generation(&self) -> u64 {
-        self.lifecycle.applied_generation()
-    }
-
-    #[must_use]
-    pub const fn ui_context(&self) -> &theme::UiContext {
-        &self.ui
-    }
-
     /// Installs a host-projected read-only scene, guarding scope and generation
     /// ordering while preserving manual camera and valid selection.
     pub fn sync_scene(
@@ -212,7 +200,7 @@ impl TeamCanvasView {
             compute_tree_layout(&next_projected, self.container_width_px);
 
         self.reconcile_selection_after_update(&scene, &next_projected);
-        if let Some(prev) = prev_layout.as_ref() {
+        if let Some(prev) = prev_layout.as_ref().filter(|l| l.root.is_some()) {
             preserve_manual_camera(
                 &mut self.camera,
                 prev,
@@ -308,19 +296,6 @@ impl TeamCanvasView {
         cx.notify();
     }
 
-    /// Cursor-anchored zoom used by wheel events and deterministic tests.
-    pub fn zoom_at_cursor(
-        &mut self,
-        cursor: CanvasPoint,
-        next_zoom: f32,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let origin = self.viewport_origin();
-        self.camera.zoom_at(cursor, origin, next_zoom);
-        cx.emit(TeamCanvasEvent::CameraChanged(self.camera));
-        cx.notify();
-    }
-
     /// Pans the camera to bring off-screen active/attention/problem nodes into
     /// view without touching any parent chat or composer state.
     pub fn locate_offscreen_activity(&mut self, cx: &mut Context<'_, Self>) {
@@ -370,8 +345,12 @@ impl TeamCanvasView {
         hit_test_screen(&layout, &self.camera, cursor, self.viewport_origin())
     }
 
-    pub(in crate::team) fn select_root(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.consume_click_allowed() {
+    pub(in crate::team) fn select_root(
+        &mut self,
+        event: &ClickEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.consume_click_allowed(event) {
             return;
         }
         self.selected = Some(TeamNodeId::Root);
@@ -385,9 +364,10 @@ impl TeamCanvasView {
         &mut self,
         key: WorkKey,
         detail_available: bool,
+        event: &ClickEvent,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self.consume_click_allowed() {
+        if !self.consume_click_allowed(event) {
             return;
         }
         self.selected = Some(TeamNodeId::Member(key.clone()));
@@ -396,15 +376,18 @@ impl TeamCanvasView {
         if detail_available {
             self.detail_open = Some(key.clone());
             cx.emit(TeamCanvasEvent::OpenMemberDetail(key));
+        } else {
+            self.detail_open = None;
         }
         cx.notify();
     }
 
     pub(in crate::team) fn activate_idle_cluster(
         &mut self,
+        event: &ClickEvent,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self.consume_click_allowed() {
+        if !self.consume_click_allowed(event) {
             return;
         }
         self.toggle_idle_group(cx);
@@ -453,7 +436,9 @@ impl TeamCanvasView {
             scene.members.iter().any(|member| &member.key == key)
         };
         if let Some(detail_key) = self.detail_open.clone()
-            && !member_exists(&detail_key)
+            && !scene.members.iter().any(|member| {
+                member.key == detail_key && member.detail_available
+            })
         {
             self.detail_open = None;
         }
@@ -509,7 +494,11 @@ impl TeamCanvasView {
         f32::from(self.viewport_bounds.size.height).max(160.0)
     }
 
-    const fn consume_click_allowed(&mut self) -> bool {
+    fn consume_click_allowed(&mut self, event: &ClickEvent) -> bool {
+        if event.is_keyboard() {
+            self.suppress_next_click = false;
+            return true;
+        }
         if self.suppress_next_click {
             self.suppress_next_click = false;
             false
@@ -566,7 +555,10 @@ impl Render for TeamCanvasView {
 
         let toolbar = self.render_toolbar(&scene, &projected, cx);
         let detail_member = self.detail_open.as_ref().and_then(|key| {
-            scene.members.iter().find(|member| &member.key == key)
+            scene
+                .members
+                .iter()
+                .find(|member| &member.key == key && member.detail_available)
         });
 
         let mut root = div()

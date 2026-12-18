@@ -18,8 +18,6 @@ pub const BUS_SPINE_X_PX: f32 = 13.0;
 pub const MIN_ZOOM: f32 = 0.45;
 pub const MAX_ZOOM: f32 = 2.0;
 pub const DRAG_THRESHOLD_PX: f32 = 4.0;
-pub const COMPACT_LIST_THRESHOLD_PX: f32 =
-    MIN_CARD_WIDTH_PX + SIDE_MARGIN_PX + SIDE_MARGIN_PX;
 
 /// 2D point in logical world or screen pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -138,21 +136,6 @@ impl Default for TeamCanvasCamera {
 }
 
 impl TeamCanvasCamera {
-    #[must_use]
-    pub const fn sanitized(mut self) -> Self {
-        if !self.pan_x.is_finite() {
-            self.pan_x = 0.0;
-        }
-        if !self.pan_y.is_finite() {
-            self.pan_y = 0.0;
-        }
-        if !self.zoom.is_finite() {
-            self.zoom = 1.0;
-        }
-        self.zoom = self.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-        self
-    }
-
     #[must_use]
     pub fn screen_to_world(
         &self,
@@ -330,7 +313,6 @@ pub struct TeamEdgeGeometry {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TeamTreeLayout {
     pub container_width: f32,
-    pub compact_list: bool,
     pub cols: usize,
     pub rows: usize,
     pub card_width: f32,
@@ -390,13 +372,11 @@ pub fn compute_tree_layout(
         480.0
     };
     let cols = column_capacity(w);
-    let compact_list = w < COMPACT_LIST_THRESHOLD_PX;
     let card_width = compute_card_width(w, cols);
 
     if !projected.should_draw_tree {
         return TeamTreeLayout {
             container_width: w,
-            compact_list,
             cols,
             rows: 0,
             card_width,
@@ -477,7 +457,6 @@ pub fn compute_tree_layout(
 
     TeamTreeLayout {
         container_width: w,
-        compact_list,
         cols,
         rows,
         card_width,

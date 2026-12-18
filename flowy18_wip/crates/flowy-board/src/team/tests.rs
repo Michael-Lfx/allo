@@ -488,7 +488,7 @@ fn p01_through_p20_projection_matches_fixed_expectations() {
 
     assert_eq!(cases.len(), 20);
     for (opts, want) in cases {
-        let (scene, aliases) = build_p_scene(want.task_id, &opts, 1);
+        let (scene, _fixture_aliases) = build_p_scene(want.task_id, &opts, 1);
         let projected = project_scene(&scene, opts.expand_idle, &[]);
         let shown: Vec<&str> = projected
             .visible_members
@@ -500,11 +500,30 @@ fn p01_through_p20_projection_matches_fixed_expectations() {
             .iter()
             .map(|m| m.node.key.work_id.as_str())
             .collect();
-        let alias_refs: Vec<&str> =
-            aliases.iter().map(String::as_str).collect();
+        let derived_available: Vec<&str> = scene
+            .task
+            .results
+            .iter()
+            .filter(|r| r.availability == ResultAvailability::Available)
+            .map(|r| match &r.kind {
+                TeamResultKind::Conclusion { result_key, .. } => {
+                    result_key.as_str()
+                }
+                TeamResultKind::Receipt { action_key, .. } => {
+                    action_key.as_str()
+                }
+                TeamResultKind::Artifact { proven_version, .. } => {
+                    proven_version.as_str()
+                }
+            })
+            .collect();
         assert_eq!(shown, want.shown, "{} shown", want.id);
         assert_eq!(folded, want.folded, "{} folded", want.id);
-        assert_eq!(alias_refs, want.published_aliases, "{} results", want.id);
+        assert_eq!(
+            derived_available, want.published_aliases,
+            "{} results",
+            want.id
+        );
         assert_eq!(scene.task.step_count, want.step_count, "{} steps", want.id);
         assert_eq!(
             scene.task.active_job_count, want.job_count,
@@ -565,27 +584,101 @@ fn s01_through_s12_collection_ownership_and_stale_owner_fault_detection() {
         );
     }
 
-    // S02 negative fault proof: a buggy non-owner finish clearing `in_flight_owner`
-    // diverges from the expected owner=Some(2) invariant.
+    // S02 negative fault proof: simulate a buggy naive Finish that clears
+    // `in_flight_owner` without checking ownership, and verify it diverges from
+    // `SnapshotOwnerState`'s protected `Some(2)` invariant.
     let s02 = traces.iter().find(|t| t.id == "S02").expect("S02");
-    assert_eq!(
-        s02.ops,
-        &[
-            OwnerLifecycleOp::Start(1),
-            OwnerLifecycleOp::Switch(2),
-            OwnerLifecycleOp::Finish(1)
-        ]
+    let mut guarded = SnapshotOwnerState::default();
+    let mut naive_owner: Option<u64> = None;
+    for &op in s02.ops {
+        guarded.apply(op);
+        match op {
+            OwnerLifecycleOp::Start(g) | OwnerLifecycleOp::Switch(g) => {
+                naive_owner = Some(g);
+            }
+            OwnerLifecycleOp::Finish(_) | OwnerLifecycleOp::Fail(_) => {
+                naive_owner = None; // BUG: ignores owner check!
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(guarded.in_flight_owner, Some(2));
+    assert_ne!(
+        naive_owner, guarded.in_flight_owner,
+        "S02 must distinguish guarded owner tracking from naive clearing"
     );
+
+    // Lifecycle guard regressions:
+    // 1. Older generation rejected within same scope.
     let mut guard = SceneLifecycleGuard::default();
-    let (s1, _) = build_p_scene("t1", &PScenarioOptions::default(), 5);
+    let (mut s1, _) = build_p_scene("t1", &PScenarioOptions::default(), 5);
+    s1.visibility.access_epoch = 2;
     assert_eq!(
         guard.accept_scene(&s1),
         SceneApplyOutcome::AppliedScopeSwitched
     );
-    let (stale, _) = build_p_scene("t1", &PScenarioOptions::default(), 3);
+    let mut stale_gen = build_p_scene("t1", &PScenarioOptions::default(), 3).0;
+    stale_gen.visibility.access_epoch = 2;
     assert_eq!(
-        guard.accept_scene(&stale),
+        guard.accept_scene(&stale_gen),
         SceneApplyOutcome::RejectedStaleGeneration
+    );
+
+    // 2. Older access_epoch (epoch 1 after epoch 2) MUST be rejected, never treated as fresh switch.
+    let mut older_epoch =
+        build_p_scene("t1", &PScenarioOptions::default(), 99).0;
+    older_epoch.visibility.access_epoch = 1;
+    assert_eq!(
+        guard.accept_scene(&older_epoch),
+        SceneApplyOutcome::RejectedStaleGeneration
+    );
+
+    // 3. Same-generation visible replay after ClearedHidden MUST NOT resurrect hidden scene.
+    let mut hidden_g6 = build_p_scene(
+        "t1",
+        &PScenarioOptions {
+            hide_project: Some("p1"),
+            ..PScenarioOptions::default()
+        },
+        6,
+    )
+    .0;
+    hidden_g6.visibility.access_epoch = 2;
+    assert_eq!(
+        guard.accept_scene(&hidden_g6),
+        SceneApplyOutcome::ClearedHidden
+    );
+    let mut same_gen_visible =
+        build_p_scene("t1", &PScenarioOptions::default(), 6).0;
+    same_gen_visible.visibility.access_epoch = 2;
+    assert_eq!(
+        guard.accept_scene(&same_gen_visible),
+        SceneApplyOutcome::RejectedStaleGeneration
+    );
+    let mut newer_gen_visible =
+        build_p_scene("t1", &PScenarioOptions::default(), 7).0;
+    newer_gen_visible.visibility.access_epoch = 2;
+    assert_eq!(
+        guard.accept_scene(&newer_gen_visible),
+        SceneApplyOutcome::AppliedSameScope
+    );
+
+    // 4. Explicit revoke() retains revoked-scope & epoch barrier so late in-flight
+    //    snapshots on the revoked scope cannot resurrect it.
+    guard.revoke();
+    let mut late_revoked =
+        build_p_scene("t1", &PScenarioOptions::default(), 10).0;
+    late_revoked.visibility.access_epoch = 2;
+    assert_eq!(
+        guard.accept_scene(&late_revoked),
+        SceneApplyOutcome::RejectedStaleGeneration
+    );
+    let mut reauthorized_epoch3 =
+        build_p_scene("t1", &PScenarioOptions::default(), 1).0;
+    reauthorized_epoch3.visibility.access_epoch = 3;
+    assert_eq!(
+        guard.accept_scene(&reauthorized_epoch3),
+        SceneApplyOutcome::AppliedScopeSwitched
     );
 }
 
@@ -778,7 +871,7 @@ fn team_canvas_v01_scales_narrow_wide_duplicate_titles_and_fileless_outcomes(
 
     // 2. Unassigned task (0 members, created before assignment): shows unassigned card.
     let unassigned = TeamCanvasScene {
-        visibility: default_scope(2),
+        visibility: default_scope(8),
         generation: 1,
         view_key: "team:unassigned-task".to_owned(),
         root_label: "主助理".to_owned(),
@@ -815,7 +908,8 @@ fn team_canvas_v01_scales_narrow_wide_duplicate_titles_and_fileless_outcomes(
 
     // 3. Duplicate-title members with distinct WorkKeys must be disambiguated
     //    in projected titles, distinct painted bounds, and click selection (`V01`).
-    let dup = build_duplicate_title_scene(1);
+    let mut dup = build_duplicate_title_scene(1);
+    dup.visibility = default_scope(9);
     let projected_dup = project_scene(&dup, false, &[]);
     assert!(
         projected_dup
@@ -1009,6 +1103,75 @@ fn team_canvas_v02_idle_collapse_expand_wake_replacement_and_revocation(
     assert!(
         vcx.debug_bounds("team-canvas-hidden").is_some(),
         "stale generation must never resurrect hidden/revoked scene"
+    );
+
+    // Same-generation visible replay after ClearedHidden (gen 4) MUST NOT resurrect.
+    let (same_gen4_visible, _) =
+        build_p_scene("t1", &PScenarioOptions::default(), 4);
+    canvas.update(vcx, |view, cx| {
+        assert_eq!(
+            view.sync_scene(same_gen4_visible, cx),
+            SceneApplyOutcome::RejectedStaleGeneration
+        );
+    });
+    assert!(settle_frames(vcx, 4));
+    assert!(vcx.debug_bounds("team-canvas-hidden").is_some());
+
+    // Newer generation (gen 5) unhides and auto-fits cleanly; detail_available=false
+    // closes open detail both on click and on scene update.
+    let (mut unhidden_gen5, _) =
+        build_p_scene("t1", &PScenarioOptions::default(), 5);
+    for m in &mut unhidden_gen5.members {
+        if m.key.work_id == "w2" {
+            m.detail_available = false;
+        }
+    }
+    canvas.update(vcx, |view, cx| {
+        assert_eq!(
+            view.sync_scene(unhidden_gen5, cx),
+            SceneApplyOutcome::AppliedSameScope
+        );
+    });
+    assert!(settle_frames(vcx, 6));
+    let w3_again = vcx
+        .debug_bounds("team-node-member-w3")
+        .expect("w3 unhidden");
+    vcx.simulate_click(w3_again.center(), Modifiers::none());
+    assert!(settle_frames(vcx, 4));
+    assert!(vcx.debug_bounds("team-canvas-detail-panel").is_some());
+
+    // Clicking w2 (detail_available=false) MUST close w3's detail panel!
+    let w2_no_detail =
+        vcx.debug_bounds("team-node-member-w2").expect("w2 visible");
+    vcx.simulate_click(w2_no_detail.center(), Modifiers::none());
+    assert!(settle_frames(vcx, 4));
+    assert!(
+        vcx.debug_bounds("team-canvas-detail-panel").is_none(),
+        "selecting a member with detail_available=false must close stale detail strip"
+    );
+
+    // Re-open w3 detail, then revoke_scope() -> late snapshot on revoked scope
+    // MUST be rejected (no resurrection!).
+    vcx.simulate_click(w3_again.center(), Modifiers::none());
+    assert!(settle_frames(vcx, 4));
+    assert!(vcx.debug_bounds("team-canvas-detail-panel").is_some());
+    canvas.update(vcx, |view, cx| {
+        view.revoke_scope(cx);
+    });
+    assert!(settle_frames(vcx, 4));
+    assert!(vcx.debug_bounds("team-canvas-empty").is_some());
+    let (late_after_revoke, _) =
+        build_p_scene("t1", &PScenarioOptions::default(), 99);
+    canvas.update(vcx, |view, cx| {
+        assert_eq!(
+            view.sync_scene(late_after_revoke, cx),
+            SceneApplyOutcome::RejectedStaleGeneration
+        );
+    });
+    assert!(settle_frames(vcx, 4));
+    assert!(
+        vcx.debug_bounds("team-canvas-empty").is_some(),
+        "late snapshot after revoke_scope must never resurrect revoked scope"
     );
 }
 

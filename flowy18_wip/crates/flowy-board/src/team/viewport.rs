@@ -204,10 +204,9 @@ impl TeamCanvasView {
                         && let Some(member) =
                             projected.visible_members.get(member_idx)
                     {
-                        world_layer =
-                            world_layer.child(self.render_member_node(
-                                child_idx, member, sr, is_sel, cx,
-                            ));
+                        world_layer = world_layer.child(
+                            self.render_member_node(member, sr, is_sel, cx),
+                        );
                     }
                 }
                 TeamNodeId::IdleCluster => {
