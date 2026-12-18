@@ -128,7 +128,7 @@ async fn powershell_unicode_output_and_failure() {
         root: temp.path(),
         programs: &p,
         ctx: &ctx,
-        timeout: 15.,
+        timeout: 60.,
     };
     let result=call.run("Write-Output '你好'; [Console]::Error.WriteLine('diagnostic'); Set-Content '测试.csv' 'one'; Set-Content hidden.py 'code'",None).await.unwrap();
     let ToolExecutionResult::Success { value, .. } = &result else {
@@ -159,29 +159,46 @@ async fn timeout_and_cancellation_reap_children() {
             root: dir,
             programs: &p,
             ctx: &ctx,
-            timeout: if cancel { 30. } else { 3. },
+            // Include cold Windows PowerShell startup on busy CI runners.
+            timeout: if cancel { 60. } else { 30. },
         };
-        let signal = ctx.signal.clone();
+        let pid_file = dir.join("child.pid");
+        let run = call.run(
+            r#"
+            $p = Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList '-NoProfile -Command Start-Sleep 180' -WindowStyle Hidden -PassThru
+            Set-Content child.tmp $p.Id
+            Move-Item child.tmp child.pid
+            Wait-Process -Id $p.Id
+            "#,
+            None,
+        );
+        tokio::pin!(run);
         if cancel {
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                signal.cancel();
-            });
+            // Publish the complete PID before cancelling. If startup fails,
+            // report the shell result instead of waiting forever for the file.
+            tokio::select! {
+                result = &mut run => panic!("shell ended before cancellation: {result:?}"),
+                () = async {
+                    while !fs::is_file(&pid_file) {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                } => ctx.signal.cancel(),
+            }
         }
-        let result=call.run("$p=Start-Process -FilePath \"$PSHOME\\powershell.exe\" -ArgumentList '-NoProfile -Command Start-Sleep 45' -WindowStyle Hidden -PassThru; Set-Content child.pid $p.Id; Wait-Process -Id $p.Id",None).await.unwrap();
+        let result = run.await.unwrap();
         let expected = if cancel { "CANCELLED" } else { "TIMEOUT" };
         assert!(
             matches!(&result,ToolExecutionResult::Error{code,..} if code==expected),
             "{result:?}"
         );
-        let pid = fs::read_to_string(dir.join("child.pid"))
-            .unwrap()
+        let pid = fs::read_to_string(&pid_file)
+            .unwrap_or_else(|e| panic!("missing child PID: {e}, {result:?}"))
             .trim()
             .parse::<u32>()
             .unwrap();
-        let check=Call{ctx:&context(),timeout:10.,..call}.run(&format!("if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{exit 9}}"),None).await.unwrap();
+        let check=Call{ctx:&context(),timeout:60.,..call}.run(&format!("if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{exit 9}}"),None).await.unwrap();
         assert!(!check.is_error(), "{check:?}");
-        fs::remove_file(dir.join("child.pid")).unwrap();
+        fs::remove_file(pid_file).unwrap();
     }
 }
 

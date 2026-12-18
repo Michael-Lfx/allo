@@ -8,6 +8,12 @@
 [test-groups]
 serial-storage = { max-threads = 1 }
 router-bounded = { max-threads = 2 }
+managed-powershell = { max-threads = 1 }
+
+# Avoid concurrent cold starts of Windows PowerShell on the same runner.
+[[profile.default.overrides]]
+filter = 'package(flowy-agent) & (test(powershell_unicode_output_and_failure) | test(timeout_and_cancellation_reap_children))'
+test-group = 'managed-powershell'
 
 [[profile.default.overrides]]
 filter = 'package(flowy-automation) | (package(flowy-agent-store) & test(concurrent_router_and_four_work_connections_have_zero_sqlite_busy)) | (package(flowy-agent) & (test(contention_1_sqlite_router_plus_four_works_zero_busy) | test(contention_2_) | test(contention_4_) | test(long_running_accepted_turn_renews_lease_past_initial_expiry) | test(queued_receipt_completes_when_turn_pauses_at_tool_approval_and_never_reruns_after_deny) | test(slow_worker_provider_registration_does_not_block_concurrent_router_submit) | test(backoff_receipt_in_free_workspace_wakes_while_long_task_holds_other_slot) | test(stage_b_gate1_and_gate3_fast_lane_runs_under_4_slot_saturation_and_blocks_business_writes) | test(stage_b_gate2_bounded_16_queue_rejects_21st_and_memory_pressure_throttles_slots) | test(stage_b_gate4_similar_tasks_run_in_parallel_without_cross_dir_leakage_and_followup_pins) | test(stage_b_l2_delete_session_frees_sqlite_capacity_and_revise_prechecks_full_queue) | test(stage3_mutating_timeout_verifies_first_blocks_blind_replay_and_reuses_delivery_retry) | test(chat_history_multi_router_and_active_workers_zero_clone_benchmark) | test(eval_14_bounded_queue_enforces_16_capacity_backpressure)))'
