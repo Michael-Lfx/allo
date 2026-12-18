@@ -75,6 +75,11 @@ pub enum StudioEvent {
     SkillsChanged,
     /// A turn reached a terminal state; credit balance may have changed.
     TurnFinished,
+    TurnFailed,
+    PendingCardRaised {
+        session_id: String,
+        card_id: String,
+    },
     /// A root conversation (foreground or background) settled with a completed result.
     SessionResultSettled(flowy_agent::SettledSessionResult),
     /// The user explicitly opened a root conversation in Studio.

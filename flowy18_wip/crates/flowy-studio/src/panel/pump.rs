@@ -153,6 +153,16 @@ impl StudioPanel {
             }
         };
         for update in &updates {
+            if let flowy_agent::AgentUpdate::PendingCardRaised {
+                session_id,
+                card_id,
+            } = update
+            {
+                cx.emit(StudioEvent::PendingCardRaised {
+                    session_id: session_id.clone(),
+                    card_id: card_id.clone(),
+                });
+            }
             if let flowy_agent::AgentUpdate::Receipt { state, .. } = update {
                 receipt_changed = true;
                 match state {
@@ -579,6 +589,13 @@ impl StudioPanel {
                     self.refresh_pending_receipts(cx);
                 }
                 cx.emit(StudioEvent::TurnFinished);
+                if matches!(
+                    self.status,
+                    flowy_agent::TurnStatus::Error { .. }
+                        | flowy_agent::TurnStatus::DeliveryFailed
+                ) {
+                    cx.emit(StudioEvent::TurnFailed);
+                }
             }
         }
         if !self.agent.autonomous_drain() && self.has_settled_claim() {

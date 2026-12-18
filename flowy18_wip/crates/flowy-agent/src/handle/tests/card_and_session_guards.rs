@@ -927,6 +927,22 @@ fn unconsumed_tool_approval_expires_and_user_denied_blocks_all_non_readonly_tool
                 },
             ),
         }
+        let waiting = handle
+            .drain_updates()
+            .into_iter()
+            .filter_map(|u| match u {
+                super::AgentUpdate::PendingCardRaised {
+                    session_id,
+                    card_id,
+                } => Some((session_id, card_id)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if event == 2 {
+            assert_eq!(waiting, vec![(sid.clone(), "c-exp".to_owned())]);
+        } else {
+            assert!(waiting.is_empty());
+        }
         assert!(
             !state.approvals.has_grants(&sid),
             "approved_tool_calls must expire at turn boundary #{event}"

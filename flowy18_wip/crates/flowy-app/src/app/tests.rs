@@ -1328,13 +1328,23 @@ fn ux06_ux07_dock_sidebar_attention_subrows_click_locates_card_two_and_dismiss_u
         cx.debug_bounds("a2-tasks-waiting-count").is_some(),
         "A2 top bar must surface waiting badge for pending attention"
     );
-    app.update(cx, |app, cx| {
-        app.push_section(Section::Studio, cx);
-        app.studio.update(cx, |panel, cx| {
-            panel.open_attention_target(card2_nav, cx);
-            cx.notify();
-        });
+    cx.update(|_, cx| super::bootstrap::install_shell(cx));
+    let tag = app.update(cx, |app, cx| {
+        // Unrelated failures and mismatched owners must never yield a toast.
+        assert!(app.pending_card_tag("w-err", "card-second", cx).is_none());
+        assert!(app.pending_card_tag("w-c1", "card-second", cx).is_none());
+        let tag = app.pending_card_tag("w-c2", "card-second", cx).unwrap();
+        let target = super::bootstrap::notification_target(&tag).unwrap();
+        assert_eq!(target.root_session_id, card2_nav.root_session_id);
+        assert_eq!(target.card_id, card2_nav.card_id);
+        tag
     });
+    cx.simulate_system_notification_response(
+        gpui::SystemNotificationResponse {
+            tag: tag.into(),
+            action_id: Some("open".into()),
+        },
+    );
     draw(cx);
 
     cx.update(|window, cx| {
