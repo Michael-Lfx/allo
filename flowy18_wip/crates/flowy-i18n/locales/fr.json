@@ -10,6 +10,7 @@
   "setup.space": "Libérez au moins 4 Go et réessayez.",
   "setup.storage": "Vérifiez les droits d’écriture du dossier.",
   "setup.integrity": "Échec de la vérification. Téléchargez à nouveau.",
+  "setup.busy": "L’environnement est en cours d’utilisation. Réessayez plus tard.",
   "setup.failed": "Échec de l’installation ou du test. Réessayez.",
   "auth.invalid_code": "That code didn’t work. Try again.",
   "auth.invalid_email": "Enter a valid email",

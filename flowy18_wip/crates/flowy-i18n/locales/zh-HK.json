@@ -10,6 +10,7 @@
   "setup.space": "請騰出至少 4 GB 空間後重試。",
   "setup.storage": "請檢查本機目錄的寫入權限後重試。",
   "setup.integrity": "檔案驗證失敗，請重新下載。",
+  "setup.busy": "執行環境正被使用，請稍後重試。",
   "setup.failed": "安裝或自我檢查失敗，請重試。",
   "auth.invalid_code": "验证码不正确，请重试",
   "auth.invalid_email": "请输入有效的邮箱",

@@ -79,6 +79,15 @@ fn marker_must_reference_a_complete_local_slot() -> Result<()> {
         fs::write(program.join(f), "test")?;
     }
     atomic_write_durable(&marker, slot.as_bytes())?;
+    assert!(active(dir.path(), &marker, Component::Office, pkg).is_none());
+    install::record_fingerprint(
+        &dir.path().join(&slot).join("run"),
+        Component::Office,
+    )?;
+    assert!(active(dir.path(), &marker, Component::Office, pkg).is_some());
+    fs::write(program.join("soffice.exe"), "oops")?;
+    assert!(active(dir.path(), &marker, Component::Office, pkg).is_none());
+    fs::write(program.join("soffice.exe"), "test")?;
     assert!(active(dir.path(), &marker, Component::Office, pkg).is_some());
     fs::remove_file(program.join("swlo.dll"))?;
     assert!(active(dir.path(), &marker, Component::Office, pkg).is_none());

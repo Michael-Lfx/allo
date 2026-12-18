@@ -10,6 +10,7 @@
   "setup.space": "حرر 4 غيغابايت على الأقل وأعد المحاولة.",
   "setup.storage": "تحقق من أذونات الكتابة في المجلد.",
   "setup.integrity": "فشل التحقق. أعد التنزيل.",
+  "setup.busy": "البيئة قيد الاستخدام. حاول مرة أخرى لاحقًا.",
   "setup.failed": "فشل التثبيت أو الاختبار. أعد المحاولة.",
   "auth.invalid_code": "That code didn’t work. Try again.",
   "auth.invalid_email": "Enter a valid email",

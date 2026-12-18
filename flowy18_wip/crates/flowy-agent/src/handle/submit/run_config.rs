@@ -119,6 +119,17 @@ impl AgentRuntime {
         &self,
         explicit_session_id: Option<&str>,
     ) -> Option<PreStagedWorkerProviders> {
+        self.pre_stage_worker_providers_with_skills(
+            explicit_session_id,
+            Vec::new(),
+        )
+    }
+
+    pub(in crate::handle) fn pre_stage_worker_providers_with_skills(
+        &self,
+        explicit_session_id: Option<&str>,
+        active_skill_ids: Vec<String>,
+    ) -> Option<PreStagedWorkerProviders> {
         let target_id = match explicit_session_id {
             Some(id) => id.to_owned(),
             None => lock(&self.state.active).clone()?,
@@ -146,7 +157,7 @@ impl AgentRuntime {
             cwd: &cwd,
             origin: &core_session.origin,
             access_mode: core_session.access_mode,
-            active_skill_ids: &[],
+            active_skill_ids: &active_skill_ids,
         };
         let staged = stage_tool_providers(&providers, &ctx);
         Some(PreStagedWorkerProviders {
@@ -154,7 +165,7 @@ impl AgentRuntime {
             cwd_key,
             origin: core_session.origin,
             access_mode: core_session.access_mode,
-            active_skill_ids: Vec::new(),
+            active_skill_ids,
             provider_signatures,
             staged,
         })

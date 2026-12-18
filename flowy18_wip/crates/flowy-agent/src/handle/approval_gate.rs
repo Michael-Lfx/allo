@@ -18,6 +18,7 @@ pub(super) struct ProviderApprovalBinding {
     pub(super) tool_name: String,
     pub(super) tool_fingerprint: String,
     pub(super) cwd_key: String,
+    pub(super) active_skill_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -411,6 +412,7 @@ mod tests {
             tool_name: tool.to_owned(),
             tool_fingerprint: format!("fp-{reg_id}-{tool}"),
             cwd_key: "/workspace/a".to_owned(),
+            active_skill_ids: Vec::new(),
         }
     }
 

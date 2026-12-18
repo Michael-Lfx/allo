@@ -133,18 +133,6 @@ pub(in crate::app) fn view(
     panel = panel.child(step_rows(entity, t, i18n, full, cx));
     panel = panel.child(environment_progress(t, i18n, s.phase));
     let mut buttons = h_flex().justify_center().gap_2();
-    if matches!(s.phase, Phase::Failed(_)) {
-        let weak = entity.downgrade();
-        let retry = s.workspace_ready.then_some(s.component);
-        buttons = buttons.child(
-            flowy_ui::Button::new("runtime-retry", i18n.t("library.retry"))
-                .primary()
-                .on_click(move |_, _, cx| {
-                    let _ = weak
-                        .update(cx, |app, cx| app.start_environment(retry, cx));
-                }),
-        );
-    }
     if full && s.core.is_some() {
         let weak = entity.downgrade();
         buttons = buttons.child(
@@ -160,6 +148,9 @@ pub(in crate::app) fn view(
             }),
         );
     }
+    if matches!(s.phase, Phase::Failed(_)) {
+        buttons = buttons.child(retry_button(entity, s, i18n));
+    }
     panel = panel.child(buttons);
     if full {
         v_flex()
@@ -173,6 +164,52 @@ pub(in crate::app) fn view(
     } else {
         panel.into_any_element()
     }
+}
+
+fn retry_button(
+    entity: &gpui::Entity<Setup>,
+    s: &Status,
+    i18n: &I18n,
+) -> AnyElement {
+    let weak = entity.downgrade();
+    let retry = s.workspace_ready.then_some(s.component);
+    flowy_ui::Button::new("runtime-retry", i18n.t("library.retry"))
+        .primary()
+        .on_click(move |_, _, cx| {
+            let _ = weak.update(cx, |app, cx| app.start_environment(retry, cx));
+        })
+        .into_any_element()
+}
+
+pub(in crate::app) fn background_progress(
+    entity: &gpui::Entity<Setup>,
+    t: flowy_ui::ResolvedTheme,
+    i18n: &I18n,
+    cx: &gpui::App,
+) -> Option<AnyElement> {
+    let setup = entity.read(cx);
+    let status = &setup.status;
+    if setup.blocking() || status.phase == Phase::Ready {
+        return None;
+    }
+    let mut row = h_flex()
+        .w_full()
+        .px_4()
+        .py_2()
+        .items_center()
+        .gap_3()
+        .text_size(t.caption_size())
+        .text_color(t.ink())
+        .child(i18n.t("setup.office"))
+        .child(div().flex_1().min_w_0().child(environment_progress(
+            t,
+            i18n,
+            status.phase,
+        )));
+    if matches!(status.phase, Phase::Failed(_)) {
+        row = row.child(retry_button(entity, status, i18n));
+    }
+    Some(row.into_any_element())
 }
 
 fn step_rows(
@@ -273,7 +310,7 @@ fn environment_progress(
             Failure::Storage => i18n.t("setup.storage"),
             Failure::Integrity => i18n.t("setup.integrity"),
             Failure::Download => i18n.t("ota.err_network"),
-            Failure::Busy => i18n.t("ota.err_busy"),
+            Failure::Busy => i18n.t("setup.busy"),
             Failure::Check | Failure::Installation => i18n.t("setup.failed"),
         },
         Phase::Download {

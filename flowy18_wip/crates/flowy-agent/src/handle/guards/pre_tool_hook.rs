@@ -572,6 +572,7 @@ pub(in crate::handle) fn build_pre_tool_hook(
                         tool_name: tool_name.to_owned(),
                         tool_fingerprint: prov.tool_fingerprint.clone(),
                         cwd_key: cwd_key.clone(),
+                        active_skill_ids: active_skill_ids.clone(),
                     }
                 });
             let decision =

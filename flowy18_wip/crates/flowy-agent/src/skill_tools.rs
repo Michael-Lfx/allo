@@ -63,6 +63,11 @@ struct RunScriptArgs {
     source_sha256: String,
 }
 
+fn script_in_scope(skill: &InstalledSkill, active: &[String]) -> bool {
+    (previews::bundled(skill) && skill.model_auto_invocable())
+        || active.contains(&skill_id_key(&skill.id))
+}
+
 impl ToolProvider for SkillToolProvider {
     fn id(&self) -> &str {
         PROVIDER_ID
@@ -86,10 +91,7 @@ impl ToolProvider for SkillToolProvider {
                 .iter()
                 .filter(|skill| {
                     skill.scripts_enabled
-                        && ctx
-                            .active_skill_ids
-                            .iter()
-                            .any(|id| skill_id_key(&skill.id) == id.as_str())
+                        && script_in_scope(skill, ctx.active_skill_ids)
                 })
                 .cloned()
                 .collect()
@@ -173,7 +175,7 @@ impl ToolProvider for SkillToolProvider {
         let Some(skill) = skill else {
             return Some(deny("the requested Skill is not installed"));
         };
-        if !ctx.active_skill_ids.iter().any(|id| id == skill_id) {
+        if !script_in_scope(&skill, ctx.active_skill_ids) {
             return Some(deny(
                 "the requested Skill is not active in this turn",
             ));
@@ -234,10 +236,7 @@ impl ToolProvider for SkillToolProvider {
             let catalog = lock_catalog(&self.catalog);
             catalog.iter().any(|skill| {
                 skill.scripts_enabled
-                    && ctx
-                        .active_skill_ids
-                        .iter()
-                        .any(|id| skill_id_key(&skill.id) == id.as_str())
+                    && script_in_scope(skill, ctx.active_skill_ids)
             })
         };
         has_active_script.then(|| "Use skill_run_script only for an activated Skill script under scripts/; script permission and approval are required.".into())
@@ -508,6 +507,22 @@ mod tests {
         fs::write(source, b"changed").unwrap();
         assert!(batch.images().is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bundled_script_respects_automatic_invocation_settings() {
+        let mut pdf = skill(Path::new("."), true);
+        pdf.origin = flowy_skills::InstallOrigin::Official;
+        pdf.id.owner_handle = "flowy".into();
+        pdf.id.slug = "pdf".into();
+        pdf.id.version = "2.0.0".into();
+        assert!(script_in_scope(&pdf, &[]));
+        pdf.auto_invoke = false;
+        assert!(!script_in_scope(&pdf, &[]));
+        pdf.auto_invoke = true;
+        pdf.disable_model_invocation = true;
+        assert!(!script_in_scope(&pdf, &[]));
+        assert!(script_in_scope(&pdf, &["flowy/pdf@2.0.0".into()]));
     }
 
     #[test]

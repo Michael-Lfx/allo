@@ -10,6 +10,7 @@
   "setup.space": "Libera almeno 4 GB e riprova.",
   "setup.storage": "Controlla i permessi di scrittura della cartella.",
   "setup.integrity": "Verifica non riuscita. Scarica di nuovo.",
+  "setup.busy": "L’ambiente è in uso. Riprova più tardi.",
   "setup.failed": "Installazione o test non riuscito. Riprova.",
   "auth.invalid_code": "Quel codice non ha funzionato. Riprova.",
   "auth.invalid_email": "Inserisci un’email valida",

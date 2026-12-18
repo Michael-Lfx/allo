@@ -49,6 +49,27 @@ fn valid_version(s: &str) -> bool {
             .all(|v| !v.is_empty() && v.bytes().all(|c| c.is_ascii_digit()))
 }
 
+fn python_script(command: &str) -> bool {
+    let Some((_, args)) = command.trim_start().split_once(char::is_whitespace)
+    else {
+        return false;
+    };
+    let args = args.trim_start();
+    let path = match args.chars().next() {
+        Some(quote @ ('\'' | '"')) => {
+            let Some((path, rest)) = args[1..].split_once(quote) else {
+                return false;
+            };
+            if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+                return false;
+            }
+            path
+        }
+        _ => args.split_whitespace().next().unwrap_or_default(),
+    };
+    !path.starts_with('-') && path.to_ascii_lowercase().ends_with(".py")
+}
+
 pub(super) fn parse(command: &str) -> Result<Option<Request>, &'static str> {
     let words = command.split_whitespace().collect::<Vec<_>>();
     let lower = words
@@ -77,6 +98,13 @@ pub(super) fn parse(command: &str) -> Result<Option<Request>, &'static str> {
     }
     if head == "npx" {
         return Err(INVALID);
+    }
+    // Positional arguments to a Python script are not installer subcommands.
+    if matches!(head, "python" | "python3")
+        && python_script(command)
+        && !command.contains(['&', '|', ';', '\n', '\r', '<', '>'])
+    {
+        return Ok(None);
     }
     if !lower.iter().skip(1).any(|v| {
         matches!(

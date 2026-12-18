@@ -10,6 +10,7 @@
   "setup.space": "4 GB 이상 확보한 후 다시 시도하세요.",
   "setup.storage": "폴더 쓰기 권한을 확인하세요.",
   "setup.integrity": "파일 확인 실패. 다시 다운로드하세요.",
+  "setup.busy": "환경이 사용 중입니다. 잠시 후 다시 시도하세요.",
   "setup.failed": "설치 또는 자체 점검 실패. 다시 시도하세요.",
   "auth.invalid_code": "That code didn’t work. Try again.",
   "auth.invalid_email": "Enter a valid email",

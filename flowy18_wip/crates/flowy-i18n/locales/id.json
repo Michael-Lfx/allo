@@ -10,6 +10,7 @@
   "setup.space": "Kosongkan setidaknya 4 GB lalu coba lagi.",
   "setup.storage": "Periksa izin tulis folder.",
   "setup.integrity": "Verifikasi gagal. Unduh ulang.",
+  "setup.busy": "Lingkungan sedang digunakan. Coba lagi nanti.",
   "setup.failed": "Instalasi atau pengujian gagal. Coba lagi.",
   "auth.invalid_code": "That code didn’t work. Try again.",
   "auth.invalid_email": "Enter a valid email",

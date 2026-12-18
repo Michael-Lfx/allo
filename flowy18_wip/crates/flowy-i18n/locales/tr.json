@@ -10,6 +10,7 @@
   "setup.space": "En az 4 GB yer açıp yeniden deneyin.",
   "setup.storage": "Klasör yazma izinlerini kontrol edin.",
   "setup.integrity": "Doğrulama başarısız. Tekrar indirin.",
+  "setup.busy": "Ortam kullanımda. Daha sonra tekrar deneyin.",
   "setup.failed": "Kurulum veya test başarısız. Yeniden deneyin.",
   "auth.invalid_code": "Bu kod işe yaramadı. Tekrar deneyin.",
   "auth.invalid_email": "Geçerli bir e-posta girin",

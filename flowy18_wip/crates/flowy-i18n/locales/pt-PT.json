@@ -10,6 +10,7 @@
   "setup.space": "Liberte pelo menos 4 GB e tente novamente.",
   "setup.storage": "Verifique as permissões de escrita da pasta.",
   "setup.integrity": "Falha na verificação. Transfira novamente.",
+  "setup.busy": "O ambiente está a ser utilizado. Tente novamente mais tarde.",
   "setup.failed": "Falha na instalação ou no teste. Tente novamente.",
   "auth.invalid_code": "Esse código não funcionou. Tente novamente.",
   "auth.invalid_email": "Introduza um e-mail válido",

@@ -1,7 +1,11 @@
 //! Build in an unpublished slot. Python launchers contain absolute paths,
 //! so activation swaps a small pointer, never the install directory itself.
 use super::{Component, Error, Failure, INVALID, Phase, Programs, Result};
-use flowy_core::fs;
+use flowy_core::{
+    fs,
+    persistence::{atomic_write_durable, ensure_no_symlink_components},
+};
+use sha2::{Digest, Sha256};
 use std::{
     io::{self, Read},
     path::{Path, PathBuf},
@@ -265,7 +269,9 @@ fn check_office(run: &Path, cache: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn intact(base: &Path, part: Component) -> bool {
+// Detect damage to an installed component independently of the archive cache.
+// Only the installer records a baseline, after the signed package passed self-checks.
+fn fingerprint(base: &Path, part: Component) -> Result<[u8; 32]> {
     let paths: &[&str] = match part {
         Component::Core => &[
             "python/python.exe",
@@ -298,11 +304,36 @@ pub fn intact(base: &Path, part: Component) -> bool {
             "program/swlo.dll",
         ],
     };
-    paths.iter().all(|name| {
+    let mut hash = Sha256::new();
+    for name in paths {
         let path = base.join(name);
-        flowy_core::persistence::ensure_no_symlink_components(&path).is_ok()
-            && fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 0)
-    })
+        ensure_no_symlink_components(&path)?;
+        let mut file = fs::open_regular_reader(&path)?;
+        hash.update(name.as_bytes());
+        let bytes = io::copy(&mut file, &mut hash)?;
+        if bytes == 0 {
+            return Err(CHECK);
+        }
+        hash.update(bytes.to_le_bytes());
+    }
+    Ok(hash.finalize().into())
+}
+
+pub(super) fn record_fingerprint(base: &Path, part: Component) -> Result<()> {
+    let stamp = base.join(".flowy-sha256");
+    ensure_no_symlink_components(&stamp)?;
+    atomic_write_durable(&stamp, &fingerprint(base, part)?)?;
+    Ok(())
+}
+
+pub fn intact(base: &Path, part: Component) -> bool {
+    let stamp = base.join(".flowy-sha256");
+    ensure_no_symlink_components(&stamp).is_ok()
+        && fs::metadata(&stamp).is_ok_and(|m| m.is_file() && m.len() == 32)
+        && fs::read(stamp).is_ok_and(|expected| {
+            fingerprint(base, part)
+                .is_ok_and(|actual| actual.as_slice() == expected)
+        })
 }
 
 pub fn build(
@@ -324,14 +355,12 @@ pub fn build(
         Component::Office => office(&stage, &run, &cache)?,
     }
     report(Phase::Checking);
-    if !intact(&run, part) {
-        return Err(CHECK);
-    }
     match part {
         Component::Core => check_core(&run, &cache),
         Component::Office => check_office(&run, &cache),
     }
     .map_err(|_| CHECK)?;
+    record_fingerprint(&run, part)?;
     for path in [stage, cache] {
         let _ = fs::remove_dir_all(path);
     }

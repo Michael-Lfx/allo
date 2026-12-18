@@ -10,6 +10,7 @@
   "setup.space": "Maak minstens 4 GB vrij en probeer opnieuw.",
   "setup.storage": "Controleer de schrijfrechten van de map.",
   "setup.integrity": "Controle mislukt. Download opnieuw.",
+  "setup.busy": "De omgeving is in gebruik. Probeer het later opnieuw.",
   "setup.failed": "Installatie of test mislukt. Probeer opnieuw.",
   "auth.invalid_code": "Die code werkte niet. Probeer het opnieuw.",
   "auth.invalid_email": "Voer een geldig e-mailadres in",

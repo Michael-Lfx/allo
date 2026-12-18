@@ -399,6 +399,27 @@ impl AgentRuntime {
             resumed.structured_submission =
                 self.latest_worker_submission(session_id);
         }
+        // A slash invocation need not have a structured receipt. Restore only
+        // the IDs captured when this grant was requested, then resolve them
+        // again against the current catalog during prompt assembly.
+        if let Some(binding) = approval_grant
+            .as_ref()
+            .and_then(|grant| grant.provider_binding.as_ref())
+            && !binding.active_skill_ids.is_empty()
+        {
+            let submission = resumed
+                .structured_submission
+                .get_or_insert_with(Default::default);
+            submission.text = visible_prompt.to_owned();
+            submission.skills = binding
+                .active_skill_ids
+                .iter()
+                .map(|id| flowy_agent_core::SkillInvocationRef {
+                    skill_id: id.clone(),
+                    display_label: String::new(),
+                })
+                .collect();
+        }
         let has_remaining_cards = engine
             .with_session(session_id, |rec| !rec.pending_cards.is_empty())
             .unwrap_or(false);

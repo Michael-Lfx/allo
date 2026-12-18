@@ -10,6 +10,7 @@
   "setup.space": "Free at least 4 GB and retry.",
   "setup.storage": "Check folder write permissions and retry.",
   "setup.integrity": "File verification failed. Download again.",
+  "setup.busy": "The environment is in use. Try again later.",
   "setup.failed": "Installation or self-check failed. Try again.",
   "auth.invalid_code": "That code didn’t work. Try again.",
   "auth.invalid_email": "Enter a valid email",

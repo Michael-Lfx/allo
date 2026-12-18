@@ -10,6 +10,7 @@
   "setup.space": "Uvolněte alespoň 4 GB a zkuste to znovu.",
   "setup.storage": "Zkontrolujte oprávnění k zápisu do složky.",
   "setup.integrity": "Ověření selhalo. Stáhněte soubor znovu.",
+  "setup.busy": "Prostředí se používá. Zkuste to později.",
   "setup.failed": "Instalace nebo test selhal. Opakujte akci.",
   "auth.invalid_code": "That code didn’t work. Try again.",
   "auth.invalid_email": "Enter a valid email",

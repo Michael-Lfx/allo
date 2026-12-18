@@ -108,6 +108,7 @@ pub(super) fn provider_approval_hash(
         "tool_name": binding.tool_name,
         "tool_fingerprint": binding.tool_fingerprint,
         "cwd_key": binding.cwd_key,
+        "active_skill_ids": binding.active_skill_ids,
         "canonical_args": canonical_args,
     });
     let canonical =

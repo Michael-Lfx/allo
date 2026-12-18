@@ -22,14 +22,25 @@ impl AgentHandle {
         card_id: &str,
         selection: CardSelection,
     ) -> Result<CardActionOutcome, &'static str> {
-        let mut pre_staged = matches!(
-            selection,
-            CardSelection::ApproveTool { .. }
-                | CardSelection::Disambiguate { .. }
-                | CardSelection::ApproveScope { .. }
-        )
-        .then(|| self.inner.pre_stage_worker_providers(Some(session_id)))
-        .flatten();
+        let mut pre_staged = match &selection {
+            CardSelection::ApproveTool { args_hash } => {
+                let skills = self
+                    .inner
+                    .state
+                    .approvals
+                    .pending_provider_approval(session_id, args_hash)
+                    .map_or_else(Vec::new, |binding| binding.active_skill_ids);
+                self.inner.pre_stage_worker_providers_with_skills(
+                    Some(session_id),
+                    skills,
+                )
+            }
+            CardSelection::Disambiguate { .. }
+            | CardSelection::ApproveScope { .. } => {
+                self.inner.pre_stage_worker_providers(Some(session_id))
+            }
+            _ => None,
+        };
         let _dispatch = lock(&self.inner.state.dispatch);
         if self.is_initializing() {
             return Err("library.loading");

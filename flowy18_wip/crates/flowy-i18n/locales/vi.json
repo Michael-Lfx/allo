@@ -10,6 +10,7 @@
   "setup.space": "Giải phóng ít nhất 4 GB rồi thử lại.",
   "setup.storage": "Kiểm tra quyền ghi thư mục.",
   "setup.integrity": "Xác minh thất bại. Hãy tải lại.",
+  "setup.busy": "Môi trường đang được sử dụng. Vui lòng thử lại sau.",
   "setup.failed": "Cài đặt hoặc kiểm tra thất bại. Hãy thử lại.",
   "auth.invalid_code": "Mã này không dùng được. Thử lại.",
   "auth.invalid_email": "Nhập email hợp lệ",

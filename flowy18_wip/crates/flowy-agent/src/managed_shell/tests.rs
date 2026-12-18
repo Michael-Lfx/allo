@@ -37,7 +37,29 @@ fn pins_and_sources() {
     ] {
         assert!(risk(cmd).is_err(), "{cmd}");
     }
+    for command in [
+        "uv add requests",
+        "uv sync",
+        "python -I -m pip install requests",
+        "python -m pip install requests",
+        "python report.py && uv add requests",
+    ] {
+        assert!(packages::parse(command).is_err(), "{command}");
+    }
     assert!(packages::parse("python report.py").unwrap().is_none());
+    for command in [
+        "python '销售 报表.py' update",
+        r#"python "销售 报表.py" install"#,
+        "python report.py update",
+        "python report.py install",
+        "python -c 'print(\"update\")'",
+        "node report.js install",
+    ] {
+        assert!(
+            packages::parse(command).unwrap().is_none(),
+            "ordinary script argument was treated as a package operation: {command}"
+        );
+    }
     assert!(requires_office(&json!({"command":"soffice --headless"})));
     assert!(requires_office(
         &json!({"command":"python x.py","requires_office":true})

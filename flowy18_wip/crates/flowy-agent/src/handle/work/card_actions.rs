@@ -256,6 +256,9 @@ impl AgentHandle {
             .approvals
             .pending_provider_approval(session_id, args_hash)
             .ok_or("provider approval missing or runtime restarted")?;
+        if binding.tool_name != tool_name {
+            return Err("approved tool name changed");
+        }
         let providers = self.inner.tool_providers();
         if !providers.iter().any(|entry| {
             entry.registration_id == binding.registration_id
@@ -265,9 +268,7 @@ impl AgentHandle {
         }
         let current_cwd = self.inner.resolve_session_cwd(session_id, record);
         let current_cwd_key = normalize_cwd_key(&current_cwd);
-        let active_skill_ids = pre_staged
-            .as_ref()
-            .map_or_else(Vec::new, |pre| pre.active_skill_ids.clone());
+        let active_skill_ids = binding.active_skill_ids.clone();
         if binding.cwd_key != current_cwd_key {
             return Err("session working directory changed");
         }

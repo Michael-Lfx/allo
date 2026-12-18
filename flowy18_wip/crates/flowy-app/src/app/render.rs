@@ -248,7 +248,15 @@ impl FlowyApp {
                 canvas.child(page)
             }
             Section::Studio | Section::Board => {
-                canvas.child(self.studio.clone())
+                let progress = self.setup.as_ref().and_then(|setup| {
+                    runtime::setup::background_progress(
+                        setup, self.theme, &self.i18n, cx,
+                    )
+                });
+                canvas
+                    .flex_col()
+                    .children(progress)
+                    .child(self.studio.clone())
             }
         };
         if self.section != Section::Updates
@@ -296,6 +304,10 @@ impl Render for FlowyApp {
         {
             let mut root = div()
                 .id("flowy")
+                .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+                .on_action(|_: &FocusPrevious, window, cx| {
+                    window.focus_prev(cx)
+                })
                 .size_full()
                 .flex()
                 .flex_col()

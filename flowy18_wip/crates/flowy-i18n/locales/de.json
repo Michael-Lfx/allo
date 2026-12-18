@@ -10,6 +10,7 @@
   "setup.space": "Mindestens 4 GB freigeben und erneut versuchen.",
   "setup.storage": "Schreibrechte des Ordners prüfen.",
   "setup.integrity": "Prüfung fehlgeschlagen. Erneut herunterladen.",
+  "setup.busy": "Die Umgebung wird verwendet. Versuche es später erneut.",
   "setup.failed": "Installation oder Selbsttest fehlgeschlagen. Erneut versuchen.",
   "auth.invalid_code": "That code didn’t work. Try again.",
   "auth.invalid_email": "Enter a valid email",

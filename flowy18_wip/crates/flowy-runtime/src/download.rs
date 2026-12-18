@@ -40,6 +40,7 @@ pub fn fetch(
     ensure_no_symlink_components(&file)?;
     ensure_no_symlink_components(&tag)?;
     let client = flowy_net::configure(Client::builder())
+        .user_agent(concat!("flowy-runtime/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_mins(30))
         .https_only(true)
@@ -70,6 +71,7 @@ pub fn fetch(
                 if matches!(e, Error::Io(_)) {
                     return Err(e);
                 }
+                tracing::warn!(attempt = attempt + 1, failure = ?e.kind(), "runtime transfer failed");
                 last = e;
                 continue;
             }
@@ -100,7 +102,15 @@ fn transfer(
         req = req.header(header::RANGE, format!("bytes={offset}-"));
         req = req.header(header::IF_RANGE, &validator);
     }
-    let mut response = req.send()?;
+    let mut response = req.send().map_err(|err| {
+        tracing::warn!(
+            connect = err.is_connect(),
+            timeout = err.is_timeout(),
+            redirect = err.is_redirect(),
+            "runtime request failed"
+        );
+        NETWORK
+    })?;
     let etag = response
         .headers()
         .get(header::ETAG)
@@ -128,7 +138,13 @@ fn transfer(
             fs::remove_file(path)?;
             return Err(NETWORK);
         }
-        _ => return Err(NETWORK),
+        status => {
+            tracing::warn!(
+                status = status.as_u16(),
+                "runtime server rejected download"
+            );
+            return Err(NETWORK);
+        }
     }
     if response
         .content_length()
