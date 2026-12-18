@@ -69,6 +69,28 @@ async fn read_file_returns_file_content() {
 }
 
 #[tokio::test]
+async fn read_file_suggests_glob_for_directory() {
+    let registry = registry();
+    let tool = registry.get("read_file").expect("read_file");
+    assert!(tool.description.contains("To list a directory, use glob"));
+
+    let result = registry
+        .execute(
+            "c-dir".into(),
+            "read_file".into(),
+            json!({"path": "src"}),
+            ctx(manifest()),
+        )
+        .await;
+    let ToolExecutionResult::Error { code, message, .. } = result else {
+        panic!("expected directory error, got {result:?}");
+    };
+    assert_eq!(code, "READ_FAILED");
+    assert!(message.contains("path is a directory:"), "{message}");
+    assert!(message.contains("Use glob with this path"), "{message}");
+}
+
+#[tokio::test]
 async fn malformed_arguments_are_rejected_before_touching_the_filesystem() {
     let result = registry()
         .execute("c2".into(), "read_file".into(), json!({}), ctx(manifest()))

@@ -16,7 +16,7 @@
 //! `offset_line`.
 
 use std::fmt::Write as _;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, ErrorKind, Read};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -99,7 +99,7 @@ const MAX_XLSX_SHEET_XML_BYTES: u64 = 16 * 1024 * 1024;
 const LONG_LINE_SUFFIX: &str =
     "\n...[truncated: line exceeds 12000-character page]";
 
-const READ_FILE_DESCRIPTION: &str = "Read a text file and return its full contents, or a 1-based line slice via offset_line and max_lines. Word (.docx), Excel (.xlsx), and PowerPoint (.pptx) files are returned as Markdown using the same line pagination.";
+const READ_FILE_DESCRIPTION: &str = "Read a text file and return its full contents, or a 1-based line slice via offset_line and max_lines. Word (.docx), Excel (.xlsx), and PowerPoint (.pptx) files are returned as Markdown using the same line pagination. Only accepts file paths. To list a directory, use glob with the directory as path and '*' as pattern.";
 
 type ReadFallback = Arc<
     dyn Fn(ToolCallArgs, ToolRunContext) -> BoxFuture<ToolExecutionResult>
@@ -241,7 +241,19 @@ fn read_office_page(
     let bytes =
         crate::delivery::read_regular_file_bounded(path, MAX_OFFICE_READ_BYTES)
             .map_err(|error| {
-                format!("cannot read {}: {error}", path.display())
+                if error.kind() == ErrorKind::InvalidInput
+                    && !crate::handle::has_reserved_device_component(path)
+                    && flowy_core::fs::symlink_metadata(path).is_ok_and(|meta| {
+                        meta.is_dir() && !flowy_agent_core::tools::is_windows_reparse_point(&meta)
+                    })
+                {
+                    format!(
+                        "path is a directory: {}. Use glob with this path and pattern '*' to list its contents.",
+                        path.display()
+                    )
+                } else {
+                    format!("cannot read {}: {error}", path.display())
+                }
             })?;
     crate::verify::preflight_ooxml_archive(&bytes)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
@@ -1043,6 +1055,7 @@ mod tests {
         assert!(description.contains(".docx"));
         assert!(description.contains(".xlsx"));
         assert!(description.contains(".pptx"));
+        assert!(description.contains("To list a directory, use glob"));
         assert!(tool.parameters["properties"].get("offset_line").is_some());
         assert!(tool.parameters["properties"].get("max_lines").is_some());
         assert!(tool.parameters["properties"].get("max_chars").is_none());
@@ -1122,6 +1135,22 @@ mod tests {
         assert_office_reader(&tool_registry(&dir, &dir, &[], Vec::new()));
         assert_office_reader(&read_only_tool_registry(&dir, &[], Vec::new()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn read_file_suggests_glob_for_directory_with_office_extension() {
+        let root = scratch("directory");
+        std::fs::create_dir(root.join("reports.docx")).expect("directory");
+        let result =
+            read(&installed(), &root, json!({"path": "reports.docx"})).await;
+        let _ = std::fs::remove_dir_all(&root);
+
+        let ToolExecutionResult::Error { code, message, .. } = result else {
+            panic!("expected directory error, got {result:?}");
+        };
+        assert_eq!(code, "READ_FAILED");
+        assert!(message.contains("path is a directory:"), "{message}");
+        assert!(message.contains("Use glob with this path"), "{message}");
     }
 
     #[tokio::test]
