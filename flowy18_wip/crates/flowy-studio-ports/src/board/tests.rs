@@ -24,6 +24,8 @@ fn projection_classifies_failed_verification_as_blocker_with_report_id() {
         workspace_root: None,
         pinned: false,
         archived: false,
+        permission_mode: flowy_agent::PermissionMode::Auto,
+        effective_permission_mode: flowy_agent::PermissionMode::Auto,
     };
     let lines = vec![
         ChatLine::Verification {
@@ -156,6 +158,8 @@ fn idle_qa_session_keeps_kpi_donut_counts_consistent() {
         workspace_root: None,
         pinned: false,
         archived: false,
+        permission_mode: flowy_agent::PermissionMode::Auto,
+        effective_permission_mode: flowy_agent::PermissionMode::Auto,
     };
     let lines = vec![
         ChatLine::User {
@@ -252,6 +256,8 @@ fn kpi_counts_all_branches_and_retains_more_than_six_formal_deliverables() {
         workspace_root: None,
         pinned: false,
         archived: false,
+        permission_mode: flowy_agent::PermissionMode::Auto,
+        effective_permission_mode: flowy_agent::PermissionMode::Auto,
     };
     let mut lines = Vec::new();
     for i in 0..8 {
@@ -344,6 +350,8 @@ fn board_projection_redacts_secrets_in_receipt_and_qa_previews() {
         workspace_root: None,
         pinned: false,
         archived: false,
+        permission_mode: flowy_agent::PermissionMode::Auto,
+        effective_permission_mode: flowy_agent::PermissionMode::Auto,
     };
     let lines = vec![ChatLine::User {
         text: "Bearer tok_1234567890abcdef".into(),
@@ -538,6 +546,8 @@ fn duplicate_basenames_disambiguate_and_classify_code_web_deliverables() {
         workspace_root: None,
         pinned: false,
         archived: false,
+        permission_mode: flowy_agent::PermissionMode::Auto,
+        effective_permission_mode: flowy_agent::PermissionMode::Auto,
     };
     let lines = vec![
         ChatLine::FileChange {
@@ -753,6 +763,8 @@ fn pr2b_board_folds_router_child_works_and_strict_receipts_without_unassigned_le
         workspace_root: None,
         pinned: false,
         archived: false,
+        permission_mode: flowy_agent::PermissionMode::Auto,
+        effective_permission_mode: flowy_agent::PermissionMode::Auto,
     };
     let w1_id = "w-delivered-1".to_owned();
     let w2_id = "w-pending-2".to_owned();
@@ -1014,6 +1026,8 @@ fn busy_turn_with_running_receipt_emits_only_one_running_branch_and_absorbs_cont
         workspace_root: None,
         pinned: false,
         archived: false,
+        permission_mode: flowy_agent::PermissionMode::Auto,
+        effective_permission_mode: flowy_agent::PermissionMode::Auto,
     };
     let running_status = WorkStatus {
         work_id: running_receipt.id.clone(),
@@ -1099,6 +1113,8 @@ fn heuristic_separates_workspace_changes_from_formal_deliverables_and_preserves_
         workspace_root: None,
         pinned: false,
         archived: false,
+        permission_mode: flowy_agent::PermissionMode::Auto,
+        effective_permission_mode: flowy_agent::PermissionMode::Auto,
     };
     let mut lines = vec![
         ChatLine::FileChange {
@@ -1372,6 +1388,8 @@ fn router_group_populates_child_workers_assistant_summary_and_session_kpis() {
         workspace_root: None,
         pinned: false,
         archived: false,
+        permission_mode: flowy_agent::PermissionMode::Auto,
+        effective_permission_mode: flowy_agent::PermissionMode::Auto,
     };
     let long_secret_reply = format!(
         "**Summary** api_key=sk-secret-do-not-leak {}",
@@ -1539,6 +1557,8 @@ fn router_group_populates_child_workers_assistant_summary_and_session_kpis() {
         workspace_root: None,
         pinned: false,
         archived: false,
+        permission_mode: flowy_agent::PermissionMode::Auto,
+        effective_permission_mode: flowy_agent::PermissionMode::Auto,
     };
     let settled_lines = vec![ChatLine::FileChange {
         path: r"D:\Work\memo.md".into(),
@@ -2337,6 +2357,8 @@ fn pure_project_board_snapshot_orders_pinned_blockers_running_and_unassigned_wit
                 workspace_root: None,
                 pinned,
                 archived: false,
+                permission_mode: flowy_agent::PermissionMode::Auto,
+                effective_permission_mode: flowy_agent::PermissionMode::Auto,
             },
             role: flowy_agent::SessionRole::Standard,
             lines: vec![ChatLine::User {

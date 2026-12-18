@@ -11,6 +11,8 @@ use crate::popover_layout::{
     render_studio_workspace_frame, surface_supports_drawer,
 };
 use flowy_ui as theme;
+use flowy_ui::Clickable as _;
+use gpui::prelude::*;
 use gpui::{AnyElement, Context, IntoElement, Render, Window};
 use std::sync::Arc;
 
@@ -257,6 +259,14 @@ impl StudioPanel {
             credits_label: self.credits_label(),
             matter_selector_trigger,
             automations_trigger,
+            full_access_active: in_chat
+                && self.agent.active_session_id().as_deref().is_some_and(
+                    |sid| {
+                        self.agent
+                            .session_effective_permission_mode(sid)
+                            .is_full_access()
+                    },
+                ),
             ui: self.ui.clone(),
             i18n: self.i18n.clone(),
             on_action: Self::studio_top_bar_action_handler(cx),
@@ -663,6 +673,141 @@ impl StudioPanel {
         )
     }
 
+    fn permission_mode_menu(
+        &self,
+        max_height_px: f32,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let auto_label = self.t("permission.smart_approval_recommended");
+        let full_label = self.t("chat.full_access");
+        let auto_hint = self.t("permission.smart_approval_hint");
+        let full_hint = self.t("permission.full_access_hint");
+        let effective = self
+            .agent
+            .active_session_id()
+            .as_deref()
+            .map(|sid| self.agent.session_effective_permission_mode(sid))
+            .unwrap_or(flowy_agent::PermissionMode::Auto);
+        let choose_auto = cx.listener(|panel, _, _, cx| {
+            panel
+                .request_permission_mode(flowy_agent::PermissionMode::Auto, cx);
+        });
+        let choose_full = cx.listener(|panel, _, _, cx| {
+            panel.request_permission_mode(
+                flowy_agent::PermissionMode::FullAccess,
+                cx,
+            );
+        });
+        gpui::div()
+            .w(gpui::px(280.))
+            .max_h(gpui::px(max_height_px))
+            .flex()
+            .flex_col()
+            .gap(theme.space(4.))
+            .p(theme.space(6.))
+            .child(self.permission_mode_row(
+                "permission-mode-auto",
+                auto_label,
+                auto_hint,
+                !effective.is_full_access(),
+                choose_auto,
+            ))
+            .child(self.permission_mode_row(
+                "permission-mode-full",
+                full_label,
+                full_hint,
+                effective.is_full_access(),
+                choose_full,
+            ))
+    }
+
+    fn permission_mode_row(
+        &self,
+        id: &'static str,
+        label: String,
+        hint: String,
+        selected: bool,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let bg = if selected { theme.soft() } else { theme.card() };
+        theme::interactive(id, label.clone(), &theme)
+            .w_full()
+            .px(theme.space(8.))
+            .py(theme.space(6.))
+            .rounded(theme.radius_control())
+            .bg(bg)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.soft()))
+            .on_click(on_click)
+            .flex()
+            .flex_col()
+            .gap(gpui::px(2.))
+            .child(gpui::div().text_xs().text_color(theme.ink()).child(label))
+            .child(
+                gpui::div()
+                    .text_xs()
+                    .text_color(theme.muted())
+                    .whitespace_normal()
+                    .child(hint),
+            )
+    }
+
+    fn full_access_confirm(&self, cx: &Context<'_, Self>) -> AnyElement {
+        let cancel = cx.listener(|panel, _, _, cx| {
+            panel.close_all_popovers();
+            cx.notify();
+        });
+        let confirm = cx.listener(|panel, _, _, cx| {
+            panel.confirm_full_access(cx);
+        });
+        theme::ModalShell::new(
+            "full-access-confirm-card",
+            self.t("permission.full_access_confirm_title"),
+        )
+        .layer_id("full-access-confirm-layer")
+        .size(theme::ModalSize::Compact)
+        .title(self.t("permission.full_access_confirm_title"))
+        .body(
+            gpui::div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(self.theme.space(8.))
+                .child(
+                    gpui::div()
+                        .text_xs()
+                        .text_color(self.theme.ink())
+                        .whitespace_normal()
+                        .child(self.t("permission.full_access_confirm_body")),
+                )
+                .child(
+                    gpui::div()
+                        .text_xs()
+                        .text_color(self.theme.muted())
+                        .whitespace_normal()
+                        .child(
+                            self.t("permission.full_access_confirm_protected"),
+                        ),
+                ),
+        )
+        .footer_leading(
+            theme::Button::new("full-access-cancel", self.t("more.cancel"))
+                .secondary()
+                .on_click(cancel),
+        )
+        .footer(
+            theme::Button::new(
+                "full-access-confirm",
+                self.t("permission.enable"),
+            )
+            .primary()
+            .on_click(confirm),
+        )
+        .render(&self.theme, &self.ui, cx)
+    }
+
     fn render_active_popover(
         &self,
         window: &mut Window,
@@ -672,6 +817,19 @@ impl StudioPanel {
         let drawer_active = surface_supports_drawer(self.surface)
             && self.drawer.read(cx).is_open();
         let (id, anchor, above, body) = match self.popover {
+            ActivePopover::PermissionMode => {
+                return Some(self.composer_popover_box(
+                    "permission-mode-menu",
+                    "composer-permission-trigger",
+                    false,
+                    280.0,
+                    cx,
+                    |h| self.permission_mode_menu(h, cx).into_any_element(),
+                ));
+            }
+            ActivePopover::FullAccessConfirm => {
+                return Some(self.full_access_confirm(cx));
+            }
             ActivePopover::ModelMenu => {
                 return Some(self.composer_popover_box(
                     "model-list",
@@ -910,6 +1068,7 @@ impl Render for StudioPanel {
                 draft_workspace: self.draft_workspace.as_ref(),
                 workspace_menu_open: self.is_workspace_menu_open(),
                 add_menu_open: self.is_add_menu_open(),
+                permission_menu_open: self.is_permission_menu_open(),
                 show_memory_picker_button: !self.work_stage.is_active()
                     && self.dialogue_memory.read(cx).is_available_for_ui(),
                 show_send_with_memory: !self.work_stage.is_active()

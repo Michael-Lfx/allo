@@ -349,6 +349,68 @@ impl ComposerView {
         )
     }
 
+    pub(crate) fn permission_selector(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> Option<impl IntoElement> {
+        if self.state.surface_mode != ComposerSurfaceMode::ActiveChat
+            || self.state.active_session_id.is_none()
+        {
+            return None;
+        }
+        let full_access = self.state.effective_permission_mode.is_full_access();
+        let label = if full_access {
+            self.t("chat.full_access")
+        } else {
+            self.t("permission.smart_approval_recommended")
+        };
+        let open = self.state.permission_menu_open;
+        let (bg, fg) = if full_access {
+            (
+                self.theme.status_attention_bg(),
+                self.theme.status_attention(),
+            )
+        } else if open {
+            (self.theme.soft(), self.theme.ink())
+        } else {
+            (self.theme.card(), self.theme.muted())
+        };
+        let chevron = if open {
+            theme::icons::chevron_up().size(px(12.))
+        } else {
+            theme::icons::chevron_down().size(px(12.))
+        };
+        Some(theme::anchor_trigger(
+            theme::interactive(
+                "composer-permission",
+                label.clone(),
+                &self.theme,
+            )
+            .debug_selector(|| "composer-permission-trigger".to_owned())
+            .min_h(self.theme.control_height(theme::ControlSize::Small))
+            .px(self.theme.space(8.))
+            .rounded(self.theme.radius_pill())
+            .bg(bg)
+            .text_xs()
+            .text_color(fg)
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .cursor_pointer()
+            .hover(|style| {
+                style.bg(self.theme.soft()).text_color(self.theme.ink())
+            })
+            .child(theme::icons::shield_check().size(px(12.)))
+            .child(label)
+            .child(chevron)
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(ComposerEvent::PermissionMenu);
+            })),
+            "composer-permission-trigger",
+            &self.ui,
+        ))
+    }
+
     pub(crate) fn model_selector(
         &self,
         cx: &Context<'_, Self>,

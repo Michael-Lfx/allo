@@ -369,6 +369,8 @@ impl AgentHandle {
 
         // 1. Acquire `engine` Arc and `active` once and release immediately.
         let engine = lock(&self.inner.engine).clone();
+        let (persisted_modes, effective_modes) =
+            self.permission_indexes_from(engine.as_deref());
         let active_session_id = lock(&self.inner.state.active).clone();
 
         // 2. Acquire `live` once for all matching top-level + child sessions.
@@ -405,6 +407,18 @@ impl AgentHandle {
                             workspace_root: session.bound_workspace_root(),
                             pinned: session.pinned,
                             archived: session.archived,
+                            permission_mode: persisted_modes
+                                .get(id)
+                                .copied()
+                                .unwrap_or(
+                                    flowy_agent_core::PermissionMode::Auto,
+                                ),
+                            effective_permission_mode: effective_modes
+                                .get(id)
+                                .copied()
+                                .unwrap_or(
+                                    flowy_agent_core::PermissionMode::Auto,
+                                ),
                         }
                     });
                 live_entries.insert(

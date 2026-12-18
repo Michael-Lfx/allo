@@ -548,6 +548,8 @@ fn round2_t06_studio_board_drawer_and_chat_project_same_host_state() {
         workspace_root: None,
         pinned: false,
         archived: false,
+        permission_mode: flowy_agent::PermissionMode::Auto,
+        effective_permission_mode: flowy_agent::PermissionMode::Auto,
     };
     let make_work = |id: &str,
                      state: ChildWorkState,

@@ -93,6 +93,8 @@ pub enum ComposerEvent {
     DismissMemoryPreviewNotice,
     /// User clicked the explicit isolated one-shot Q&A action (`本次附带并发送`).
     SendWithMemory,
+    /// User opened the session permission-mode capsule.
+    PermissionMenu,
 }
 
 /// Compact read-only context utilization snapshot rendered as a 16px circular
@@ -180,6 +182,10 @@ pub struct ComposerViewState {
     pub show_send_with_memory: bool,
     pub memory_picker_open: bool,
     pub memory_preview_notice: Option<&'static str>,
+    pub permission_menu_open: bool,
+    pub effective_permission_mode: flowy_agent::PermissionMode,
+    /// Persisted history says full access, but this process is back on auto.
+    pub permission_fell_back: bool,
 }
 
 impl ComposerViewState {
@@ -219,6 +225,9 @@ impl ComposerViewState {
             show_send_with_memory: false,
             memory_picker_open: false,
             memory_preview_notice: None,
+            permission_menu_open: false,
+            effective_permission_mode: flowy_agent::PermissionMode::Auto,
+            permission_fell_back: false,
         }
     }
 }

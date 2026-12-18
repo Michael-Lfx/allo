@@ -19,7 +19,9 @@ use gpui_kit::base::TestSupportExt as _;
 use crate::context_report::{context_pressure_color, peak_session_context_pct};
 use crate::session_view::AgentVisualState;
 use crate::state::{SessionStatusFilter, matches_session_status_filter};
-use crate::view::{BoardEvent, BoardView, KeyedCollapsibleReveal};
+use crate::view::{
+    BoardEvent, BoardView, KeyedCollapsibleReveal, full_access_chip,
+};
 
 pub const MULTI_TASK_DEFAULT_VISIBLE: usize = 5;
 const TASK_STRIP_ROW_PITCH_PX: f32 = 62.0;
@@ -310,11 +312,24 @@ impl BoardView {
         let sid_click = group.session_id.clone();
         let sid_ctx = group.session_id.clone();
         let is_synthetic = group.is_synthetic();
+        let mut row_a11y =
+            self.tf("board.card_a11y", &[("title", &group.title)]);
+        if group.full_access {
+            row_a11y =
+                format!("{row_a11y} \u{00b7} {}", self.t("chat.full_access"));
+        }
+        let access_chip = group.full_access.then(|| {
+            full_access_chip(
+                ("board-task-full-access", idx as u64),
+                self.t("chat.full_access"),
+                &self.theme,
+            )
+        });
 
         // Clean 1px neutral row: ZERO `.border_l_2()`, ZERO glowing dot halos
         theme::interactive(
             ("board-task-row", idx as u64),
-            self.tf("board.card_a11y", &[("title", &group.title)]),
+            row_a11y,
             &self.theme,
         )
         .w_full()
@@ -349,13 +364,25 @@ impl BoardView {
                 .child(
                     div()
                         .w_full()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .truncate()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(self.theme.ink())
-                        .child(group.title.clone()),
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(self.theme.ink())
+                                .child(group.title.clone()),
+                        )
+                        .when_some(access_chip, |title_row, chip| {
+                            title_row.child(chip)
+                        }),
                 )
                 .child(
                     div()

@@ -118,6 +118,8 @@ pub struct DrawerHostSnapshot {
     pub cached_active_context_reports:
         Option<(String, Arc<Vec<AgentContextReport>>)>,
     pub board_failed_paths: HashSet<String>,
+    /// Root sessions whose effective mode is full access.
+    pub full_access_roots: Arc<HashSet<String>>,
 }
 
 impl Default for DrawerHostSnapshot {
@@ -136,6 +138,7 @@ impl Default for DrawerHostSnapshot {
             cached_diagnostics: None,
             cached_active_context_reports: None,
             board_failed_paths: HashSet::new(),
+            full_access_roots: Arc::default(),
         }
     }
 }
@@ -1104,11 +1107,14 @@ impl WorkbenchDrawer {
                 }
                 });
             });
+        let full_access_label = self.i18n.t("chat.full_access");
         let ctx = crate::router_works::WorkRowContext {
             all_attentions_map: &self.host.all_attentions_map,
             i18n: &self.i18n,
             theme: self.theme,
             on_action: &on_action,
+            full_access_roots: self.host.full_access_roots.as_ref(),
+            full_access_label: full_access_label.as_str(),
         };
         crate::router_works::render_child_work_row(
             id,

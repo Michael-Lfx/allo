@@ -22,6 +22,7 @@ mod model_popovers;
 mod motion;
 mod panel;
 mod pending_card;
+mod permission_marker;
 mod popover_layout;
 mod router_works;
 pub(crate) mod selectable;

@@ -26,6 +26,7 @@ use super::{
 
 impl AgentHandle {
     pub fn list_sessions(&self) -> Vec<SessionSummary> {
+        let (persisted_modes, effective_modes) = self.permission_indexes();
         let live = lock(&self.inner.state.live);
         let mut rows: Vec<SessionSummary> = live
             .iter()
@@ -38,6 +39,14 @@ impl AgentHandle {
                 workspace_root: session.bound_workspace_root(),
                 pinned: session.pinned,
                 archived: session.archived,
+                permission_mode: persisted_modes
+                    .get(id)
+                    .copied()
+                    .unwrap_or(flowy_agent_core::PermissionMode::Auto),
+                effective_permission_mode: effective_modes
+                    .get(id)
+                    .copied()
+                    .unwrap_or(flowy_agent_core::PermissionMode::Auto),
             })
             .collect();
         drop(live);
@@ -123,6 +132,73 @@ impl AgentHandle {
         });
         self.inner.state.push_update(AgentUpdate::Sessions);
         Ok(())
+    }
+
+    /// Returns persisted and process-local permission modes for one session.
+    ///
+    /// Missing records and unknown persisted values are `Auto`. The effective
+    /// mode is `Auto` until this process applies a successful mode change.
+    #[must_use]
+    pub fn session_permission_view(
+        &self,
+        session_id: &str,
+    ) -> (
+        flowy_agent_core::PermissionMode,
+        flowy_agent_core::PermissionMode,
+    ) {
+        let persisted = lock(&self.inner.engine)
+            .as_ref()
+            .and_then(|engine| {
+                engine.with_session(session_id, |record| {
+                    record.permission_mode.normalized()
+                })
+            })
+            .unwrap_or(flowy_agent_core::PermissionMode::Auto);
+        (
+            persisted,
+            self.inner.state.effective_permission_mode(session_id),
+        )
+    }
+
+    pub(super) fn permission_indexes(
+        &self,
+    ) -> (
+        HashMap<String, flowy_agent_core::PermissionMode>,
+        HashMap<String, flowy_agent_core::PermissionMode>,
+    ) {
+        let engine = lock(&self.inner.engine).clone();
+        self.permission_indexes_from(engine.as_deref())
+    }
+
+    pub(super) fn permission_indexes_from(
+        &self,
+        engine: Option<&flowy_agent_core::Engine>,
+    ) -> (
+        HashMap<String, flowy_agent_core::PermissionMode>,
+        HashMap<String, flowy_agent_core::PermissionMode>,
+    ) {
+        let persisted = engine
+            .map(|engine| {
+                engine.with_sessions(|records| {
+                    records
+                        .iter()
+                        .filter_map(|record| {
+                            let mode = record.permission_mode.normalized();
+                            mode.is_full_access()
+                                .then(|| (record.id.clone(), mode))
+                        })
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
+        let effective = lock(&self.inner.state.session_permissions)
+            .iter()
+            .filter_map(|(id, runtime)| {
+                let mode = runtime.effective_mode.normalized();
+                mode.is_full_access().then(|| (id.clone(), mode))
+            })
+            .collect();
+        (persisted, effective)
     }
 
     /// Returns the live process-local effective permission mode for one root

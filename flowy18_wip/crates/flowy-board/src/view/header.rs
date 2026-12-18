@@ -9,7 +9,7 @@ use flowy_ui as theme;
 use flowy_ui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, Rgba, div, prelude::*, px};
 
-use super::{BoardEvent, BoardView};
+use super::{BoardEvent, BoardView, full_access_chip};
 use crate::state::BoardGranularity;
 
 impl BoardView {
@@ -294,6 +294,13 @@ impl BoardView {
             Some(group) => {
                 let (dot_col, pill_bg, pill_fg, pill_text) =
                     self.session_state_visual(group);
+                let access_chip = group.full_access.then(|| {
+                    full_access_chip(
+                        "board-session-full-access-badge",
+                        self.t("chat.full_access"),
+                        &self.theme,
+                    )
+                });
                 div()
                     .flex()
                     .flex_wrap()
@@ -326,6 +333,7 @@ impl BoardView {
                             .text_color(self.theme.muted())
                             .child(group.workspace_display.clone()),
                     )
+                    .when_some(access_chip, |row, chip| row.child(chip))
                     .child(
                         div()
                             .px(px(8.))

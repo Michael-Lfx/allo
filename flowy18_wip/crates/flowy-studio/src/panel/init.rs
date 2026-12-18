@@ -360,6 +360,11 @@ impl StudioPanel {
                         panel.sync_dialogue_memory_popovers(cx);
                         cx.notify();
                     }
+                    ComposerEvent::PermissionMenu => {
+                        panel.toggle_popover(ActivePopover::PermissionMode);
+                        panel.sync_dialogue_memory_popovers(cx);
+                        cx.notify();
+                    }
                     ComposerEvent::ClearWorkspace => {
                         panel.close_all_popovers();
                         panel.sync_dialogue_memory_popovers(cx);

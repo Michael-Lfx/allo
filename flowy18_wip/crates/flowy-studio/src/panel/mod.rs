@@ -759,6 +759,60 @@ impl StudioPanel {
         matches!(self.popover, ActivePopover::WorkspacePicker)
     }
 
+    #[must_use]
+    pub(crate) const fn is_permission_menu_open(&self) -> bool {
+        matches!(self.popover, ActivePopover::PermissionMode)
+    }
+
+    pub(crate) fn request_permission_mode(
+        &mut self,
+        mode: flowy_agent::PermissionMode,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        let Some(session_id) = self.agent.active_session_id() else {
+            self.close_all_popovers();
+            cx.notify();
+            return;
+        };
+        if mode.is_full_access()
+            && !self
+                .agent
+                .session_effective_permission_mode(&session_id)
+                .is_full_access()
+        {
+            self.popover = ActivePopover::FullAccessConfirm;
+            cx.notify();
+            return;
+        }
+        self.apply_permission_mode(mode, cx);
+    }
+
+    pub(crate) fn confirm_full_access(
+        &mut self,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.apply_permission_mode(flowy_agent::PermissionMode::FullAccess, cx);
+    }
+
+    fn apply_permission_mode(
+        &mut self,
+        mode: flowy_agent::PermissionMode,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        let Some(session_id) = self.agent.active_session_id() else {
+            self.close_all_popovers();
+            cx.notify();
+            return;
+        };
+        if let Err(key) =
+            self.agent.set_session_permission_mode(&session_id, mode)
+        {
+            self.emit_notice(Some(key), cx);
+        }
+        self.close_all_popovers();
+        cx.notify();
+    }
+
     /// Installs or clears the shared local `MemoryService` handle provided by
     /// the host application without creating a duplicate SQLite worker thread.
     pub fn set_memory_service(
@@ -948,6 +1002,9 @@ impl StudioPanel {
                 .cached_active_context_reports
                 .clone(),
             board_failed_paths,
+            full_access_roots: Arc::new(
+                self.read_snapshot.full_access_root_ids(),
+            ),
         }
     }
 

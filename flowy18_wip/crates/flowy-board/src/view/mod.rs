@@ -2,7 +2,9 @@
 //! and shared view motion / role helpers for the Progress Board.
 
 mod header;
+mod permission_marker;
 mod scope_popover;
+pub(crate) use permission_marker::full_access_chip;
 #[cfg(test)]
 pub use scope_popover::scope_option_accessible_label;
 

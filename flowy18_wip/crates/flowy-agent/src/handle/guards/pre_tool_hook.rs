@@ -181,8 +181,7 @@ pub(in crate::handle) fn build_pre_tool_hook(
         .and_then(|s| s.root_session_id.clone())
         .unwrap_or_else(|| session_id.clone());
     Arc::new(move |call_id: &str, tool_name: &str, args| {
-        let effective_mode =
-            state.effective_permission_mode(&root_session_id);
+        let effective_mode = state.effective_permission_mode(&root_session_id);
         state
             .approvals
             .clear_irreversible_write_bypasses(&session_id);
