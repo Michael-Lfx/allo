@@ -63,6 +63,9 @@ pub struct BoardSessionInput {
 #[derive(Clone, Debug, Default)]
 pub struct BoardSnapshotInputs {
     pub active_session_id: Option<String>,
+    /// Whether this snapshot was collected from an initialized online `Engine`
+    /// (with authoritative `child_works`, `own_pending_cards`, and attentions).
+    pub engine_ready: bool,
     pub sessions: Vec<BoardSessionInput>,
     pub session_attentions: HashMap<String, Vec<AttentionItem>>,
     pub busy_session_ids: HashSet<String>,
@@ -514,6 +517,7 @@ impl AgentHandle {
 
                     let snapshot = BoardSnapshotInputs {
                         active_session_id: active_session_id.clone(),
+                        engine_ready: true,
                         sessions: assembled.sessions,
                         session_attentions,
                         busy_session_ids,
@@ -644,6 +648,7 @@ impl AgentHandle {
 
         let snapshot = BoardSnapshotInputs {
             active_session_id,
+            engine_ready: false,
             sessions: assembled.sessions,
             session_attentions: HashMap::new(),
             busy_session_ids,

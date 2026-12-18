@@ -725,7 +725,8 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
     // Closed-drawer mid-turn telemetry path: when `telemetry_revision` drifts
     // ahead of `last_context_telemetry_revision`, a non-structural Session
     // update with unchanged status must refresh `cached_active_context_reports`
-    // and re-sync the composer context ring even while the drawer stays closed.
+    // and re-sync the composer context ring without rebuilding the full global
+    // board snapshot (`board_generation` remains unchanged).
     panel.update(&mut vcx, |panel, cx| {
         panel.close_drawer(cx);
         assert!(!panel.drawer.read(cx).drawer_open);
@@ -738,12 +739,14 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
         panel.diagnostics_cache.last_context_telemetry_revision =
             panel.agent.telemetry_revision().wrapping_add(1);
         panel.process_agent_updates(
-            vec![flowy_agent::AgentUpdate::Session { id: active_sid }],
+            vec![flowy_agent::AgentUpdate::Session {
+                id: active_sid.clone(),
+            }],
             cx,
         );
-        assert!(
-            panel.board_generation > gen_before,
-            "telemetry revision drift must trigger refresh_board_snapshot while drawer is closed"
+        assert_eq!(
+            panel.board_generation, gen_before,
+            "telemetry-only drift must not rebuild the full global board snapshot"
         );
         assert_eq!(
             panel.diagnostics_cache.last_context_telemetry_revision,
@@ -753,14 +756,40 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
             panel.diagnostics_cache.cached_active_context_reports.is_some(),
             "closed-drawer telemetry refresh must repopulate cached_active_context_reports"
         );
+        assert!(
+            panel
+                .active_router_context_report(Some(&active_sid))
+                .is_some(),
+            "active router context report backing composer-context-ring must be refreshed"
+        );
     });
     vcx.refresh()
         .expect("re-render composer after telemetry refresh");
     vcx.refresh().expect("sync refreshed context ring");
-    assert!(
-        vcx.debug_bounds("composer-context-ring").is_some(),
-        "composer context ring must remain mounted after closed-drawer telemetry refresh"
-    );
+    let ring_bounds_after = vcx
+        .debug_bounds("composer-context-ring")
+        .expect("composer context ring must remain mounted after closed-drawer telemetry refresh");
+    vcx.simulate_click(ring_bounds_after.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    panel.update(&mut vcx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
+        assert!(
+            drawer.drawer_open,
+            "re-clicking composer context ring after targeted telemetry refresh must reopen Diagnostics -> Context"
+        );
+        assert_eq!(
+            *drawer.drawer_deck.active(),
+            crate::drawer::DrawerTabId::Diagnostics
+        );
+        assert_eq!(
+            drawer.diagnostics_drawer.sub_view,
+            crate::ports::DiagnosticsSubView::Context
+        );
+        assert!(
+            panel.diagnostics_cache.cached_active_context_reports.is_some(),
+            "Diagnostics -> Context must keep refreshed context reports after reopening"
+        );
+    });
 
     drop(panel);
     let _ = std::fs::remove_dir_all(root);

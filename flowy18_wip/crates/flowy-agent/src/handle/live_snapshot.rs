@@ -18,6 +18,8 @@ pub struct LiveSessionProgress {
     pub root_session_id: Option<String>,
     pub title: String,
     pub updated_at: u64,
+    pub pinned: bool,
+    pub archived: bool,
     pub status: TurnStatus,
     pub heartbeat: Option<BranchHeartbeat>,
 }
@@ -25,6 +27,8 @@ pub struct LiveSessionProgress {
 /// One consistent, lightweight capture of the live-session map.
 #[derive(Clone, Debug, Default)]
 pub struct LiveSessionProgressSnapshot {
+    pub active_session_id: Option<String>,
+    pub engine_ready: bool,
     pub sessions: Vec<LiveSessionProgress>,
 }
 
@@ -38,6 +42,10 @@ impl AgentHandle {
     pub fn live_session_progress_snapshot(
         &self,
     ) -> LiveSessionProgressSnapshot {
+        // Respect crate lock ordering (`engine` -> `active` -> `live`) with
+        // zero nested locks and zero `Engine::inner` / disk / artifact access.
+        let engine_ready = lock(&self.inner.engine).is_some();
+        let active_session_id = lock(&self.inner.state.active).clone();
         let live = lock(&self.inner.state.live);
         let mut sessions = Vec::with_capacity(live.len());
 
@@ -48,6 +56,8 @@ impl AgentHandle {
                 root_session_id: session.root_session_id.clone(),
                 title: session.title.clone(),
                 updated_at: session.updated_at,
+                pinned: session.pinned,
+                archived: session.archived,
                 status: session.status.clone(),
                 heartbeat: session.heartbeat.clone(),
             });
@@ -55,6 +65,10 @@ impl AgentHandle {
         sessions.sort_by(|a, b| a.id.cmp(&b.id));
         drop(live);
 
-        LiveSessionProgressSnapshot { sessions }
+        LiveSessionProgressSnapshot {
+            active_session_id,
+            engine_ready,
+            sessions,
+        }
     }
 }

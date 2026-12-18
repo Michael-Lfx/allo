@@ -109,6 +109,9 @@ pub struct StudioSessionSnapshot {
 #[derive(Clone, Debug, Default)]
 pub struct StudioReadSnapshot {
     pub active_session_id: Option<String>,
+    /// Whether `sessions` / `child_works` / `session_attentions` were projected
+    /// from an initialized online `Engine` rather than cold-boot live metadata.
+    pub engine_ready: bool,
     pub sessions: Vec<StudioSessionSnapshot>,
     pub busy_session_ids: HashSet<String>,
     pub worker_root_ids: HashMap<String, String>,
@@ -135,6 +138,7 @@ impl StudioReadSnapshot {
             .collect();
         Self {
             active_session_id: inputs.active_session_id.clone(),
+            engine_ready: inputs.engine_ready,
             sessions,
             busy_session_ids: inputs.busy_session_ids.clone(),
             worker_root_ids: inputs.worker_root_ids.clone(),

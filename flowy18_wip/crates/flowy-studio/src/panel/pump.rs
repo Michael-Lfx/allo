@@ -274,6 +274,9 @@ impl StudioPanel {
                     });
                 if active_context_updated {
                     self.refresh_active_context_reports();
+                    if self.drawer.read(cx).is_open() {
+                        self.sync_drawer_host_quiet(cx);
+                    }
                     cx.notify();
                 }
 
