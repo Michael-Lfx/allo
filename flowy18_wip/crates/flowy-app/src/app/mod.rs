@@ -201,7 +201,7 @@ impl FlowyApp {
             cx,
             shell::artifact_library::ArtifactLibraryCoordinator::reset_for_sign_out,
         );
-        self.quick_search.reset();
+        self.quick_search.clear_for_boundary();
         self.set_input_text(&self.quick_search.query, "", cx);
         self.dismiss_transient_popovers(cx);
         self.clear_notifications_for_sign_out();
@@ -462,6 +462,7 @@ impl FlowyApp {
         self.settings
             .update(cx, settings::SettingsController::close_picker);
         self.prefs.save(self.store.root());
+        self.maybe_refresh_quick_search(cx);
         cx.notify();
     }
 
@@ -797,6 +798,8 @@ impl FlowyApp {
                     panel.set_skill_catalog(installed, cx);
                 });
                 self.sync_studio_skills(cx);
+                self.quick_search.note_skills_changed();
+                self.maybe_refresh_quick_search(cx);
             }
             E::Notice(key) => self.note(key, cx),
         }
@@ -1055,6 +1058,8 @@ use std::time::Duration;
 mod artifact_tests;
 #[cfg(test)]
 mod dialogue_memory_tests;
+#[cfg(test)]
+mod fix05_06_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

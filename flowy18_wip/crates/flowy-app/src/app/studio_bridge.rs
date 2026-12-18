@@ -232,6 +232,7 @@ impl FlowyApp {
                 self.refresh_credits(cx);
                 self.load_library(cx);
                 self.on_herdsman_event(cx);
+                self.maybe_refresh_quick_search(cx);
             }
             StudioEvent::PendingCardRaised {
                 session_id,
@@ -241,10 +242,12 @@ impl FlowyApp {
             }
             StudioEvent::TurnFailed => {
                 self.maybe_notify_turn_finished(true, None, cx);
+                self.maybe_refresh_quick_search(cx);
             }
             StudioEvent::SessionResultSettled(result) => {
                 self.maybe_notify_turn_finished(false, Some(&result.title), cx);
                 self.on_session_result_settled(result, cx);
+                self.maybe_refresh_quick_search(cx);
             }
             StudioEvent::SessionOpened(root_session_id) => {
                 self.mark_session_notifications_read(root_session_id, cx);
@@ -278,12 +281,17 @@ impl FlowyApp {
                 },
                 cx,
             ),
-            StudioEvent::ArtifactsChanged => self.load_library(cx),
+            StudioEvent::ArtifactsChanged => {
+                self.load_library(cx);
+                self.maybe_refresh_quick_search(cx);
+            }
             StudioEvent::Initialized => {
                 self.reconcile_notifications(cx);
+                self.maybe_refresh_quick_search(cx);
             }
             StudioEvent::SessionsChanged => {
                 self.load_library(cx);
+                self.maybe_refresh_quick_search(cx);
                 cx.notify();
             }
             StudioEvent::SkillsChanged => {
@@ -292,6 +300,8 @@ impl FlowyApp {
                     skills.set_installed_catalog(catalog, cx);
                 });
                 self.sync_studio_skills(cx);
+                self.quick_search.note_skills_changed();
+                self.maybe_refresh_quick_search(cx);
                 cx.notify();
             }
             StudioEvent::OpenSessionMenu {
@@ -676,6 +686,8 @@ impl FlowyApp {
             self.prefs.save(self.store.root());
             self.local_engine.update(cx, |rt, _| rt.stop());
             self.publish_tier_state(cx);
+            self.quick_search.clear_for_boundary();
+            self.maybe_refresh_quick_search(cx);
         }
     }
 
@@ -857,6 +869,8 @@ impl FlowyApp {
         }
         self.prefs.model = flowy_agent::Model::Local;
         self.prefs.save(self.store.root());
+        self.quick_search.clear_for_boundary();
+        self.maybe_refresh_quick_search(cx);
         self.publish_tier_state(cx);
         self.studio
             .update(cx, flowy_studio::StudioPanel::notify_cloud_ready);
@@ -887,6 +901,8 @@ impl FlowyApp {
                     .apply_config_with_route(route, Some(service_route))
                     .is_ok();
                 if applied {
+                    self.quick_search.clear_for_boundary();
+                    self.maybe_refresh_quick_search(cx);
                     self.studio.update(
                         cx,
                         flowy_studio::StudioPanel::notify_cloud_ready,

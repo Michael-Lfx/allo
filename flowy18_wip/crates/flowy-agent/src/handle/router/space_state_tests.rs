@@ -2526,3 +2526,212 @@ fn card_resume_scope_recovery_rejects_hash_only_and_conflicting_cache() {
     drop(handle);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn fix06_search_precise_fast_path_and_exclusions() {
+    let dir = unique_temp_dir("fix06-fast-path");
+    let handle = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let rev0 = handle.search_revision();
+    let root_id = handle.create_router_session().unwrap();
+    let rev1 = handle.search_revision();
+    assert!(rev1 > rev0, "creating a session must bump search_revision");
+
+    for idx in 0..56_usize {
+        insert_test_worker(
+            &handle,
+            &root_id,
+            &format!("w-noise-{idx:02}"),
+            &format!("Routine Background Job {idx}"),
+            TestWorkerSpec {
+                origin: SessionOrigin::Home,
+                workspace: None,
+                status: TurnStatus::Completed,
+                updated_at: 100 + idx as u64,
+            },
+        );
+        push_assistant_line(
+            &handle,
+            &format!("w-noise-{idx:02}"),
+            Some(&format!("m-noise-{idx:02}")),
+            "ordinary background log entry",
+        );
+    }
+
+    insert_test_worker(
+        &handle,
+        &root_id,
+        "w-body-hit",
+        "Quarterly Review",
+        TestWorkerSpec {
+            origin: SessionOrigin::Home,
+            workspace: None,
+            status: TurnStatus::Completed,
+            updated_at: 500,
+        },
+    );
+    push_assistant_line(
+        &handle,
+        "w-body-hit",
+        Some("m-body-hit"),
+        "NEEDLE_BODY verified variance table",
+    );
+
+    insert_test_worker(
+        &handle,
+        &root_id,
+        "w-running-state",
+        "Qinghe Finance",
+        TestWorkerSpec {
+            origin: SessionOrigin::Home,
+            workspace: None,
+            status: TurnStatus::Running,
+            updated_at: 600,
+        },
+    );
+
+    insert_test_worker(
+        &handle,
+        &root_id,
+        "w-deleted-plan",
+        "NEEDLE_BODY Deleted Candidate",
+        TestWorkerSpec {
+            origin: SessionOrigin::Home,
+            workspace: None,
+            status: TurnStatus::Completed,
+            updated_at: 700,
+        },
+    );
+    let store = handle
+        .inner
+        .state
+        .artifact_store
+        .get()
+        .expect("artifact store");
+    store
+        .prepare_session_deletion("w-deleted-plan", &[], &[])
+        .expect("prepare deletion plan");
+
+    // 1. Body match must materialize only matched worker (not all 59) and
+    //    check deletion plans in 1 directory read, excluding `w-deleted-plan`.
+    handle.reset_search_stats();
+    let body_hits = handle.search_precise("NEEDLE_BODY", 6, 6, &[]);
+    let body_stats = handle.search_stats();
+    assert_eq!(body_stats.deletion_plan_fs_checks, 1);
+    assert_eq!(body_stats.workers_materialized, 1);
+    assert_eq!(body_hits.works.len(), 1);
+    assert_eq!(body_hits.works[0].work_id, "w-body-hit");
+    assert!(
+        body_hits
+            .works
+            .iter()
+            .all(|w| w.work_id != "w-deleted-plan"),
+        "active deletion plan must remain excluded: {:?}",
+        body_hits.works
+    );
+    assert_eq!(body_hits.messages.len(), 1);
+    assert_eq!(body_hits.messages[0].message_id, "m-body-hit");
+
+    // 2. Multi-token localized state + title (`运行中 qinghe`) must still match
+    //    without materializing unrelated noise workers.
+    handle.reset_search_stats();
+    let state_hits = handle.search_precise(
+        "运行中 qinghe",
+        6,
+        6,
+        &[(ChildWorkState::Running, "运行中")],
+    );
+    let state_stats = handle.search_stats();
+    assert_eq!(state_stats.workers_materialized, 1);
+    assert_eq!(state_hits.works.len(), 1);
+    assert_eq!(state_hits.works[0].work_id, "w-running-state");
+
+    // 3. `search_sessions_excluding_roots` with sole root covered must scan 0
+    //    worker lines.
+    handle.reset_search_stats();
+    let mut covered = std::collections::HashSet::new();
+    covered.insert(root_id.clone());
+    let skipped =
+        handle.search_sessions_excluding_roots("NEEDLE_BODY", 6, &covered);
+    let skip_stats = handle.search_stats();
+    assert_eq!(skipped.len(), 0);
+    assert_eq!(skip_stats.lines_scanned, 0);
+
+    // 4. Folding a Router section must bump search_revision.
+    push_user_line(&handle, &root_id, Some("ru-1"), "fold me");
+    let rev_before_fold = handle.search_revision();
+    let _ = handle.request_fold_section(&root_id).unwrap();
+    assert!(
+        handle.search_revision() > rev_before_fold,
+        "folding section must bump search_revision"
+    );
+
+    drop(handle);
+    let _ = flowy_core::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fix06_search_revision_ignores_streaming_deltas_but_tracks_structural_changes()
+ {
+    let dir = unique_temp_dir("fix06-search-revision");
+    let handle = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let root_id = handle.create_router_session().unwrap();
+    let rev = handle.search_revision();
+    for _ in 0..200 {
+        handle.inner.state.stream_changed(&root_id);
+    }
+    assert_eq!(
+        handle.search_revision(),
+        rev,
+        "high-frequency streaming deltas must not bump search_revision"
+    );
+
+    handle
+        .rename_session(&root_id, "结构刷新标题 STRUCTURAL_TITLE")
+        .unwrap();
+    let rev_rename = handle.search_revision();
+    assert!(
+        rev_rename > rev,
+        "renaming a session must bump search_revision"
+    );
+    for _ in 0..50 {
+        handle.inner.state.stream_changed(&root_id);
+    }
+    assert_eq!(
+        handle.search_revision(),
+        rev_rename,
+        "streaming after a structural change must not bump search_revision again"
+    );
+
+    {
+        use flowy_agent_core::TurnObserver as _;
+        let observer = crate::handle::observer::UiObserver {
+            state: Arc::clone(&handle.inner.state),
+        };
+        observer.assistant_text(&root_id, "新提交的助手消息 STREAM_REV_NEEDLE");
+    }
+    let rev_text = handle.search_revision();
+    assert!(
+        rev_text > rev_rename,
+        "committed assistant text append must bump search_revision"
+    );
+    let hits = handle.search_precise("STREAM_REV_NEEDLE", 0, 4, &[]);
+    assert!(
+        hits.messages.iter().any(|hit| {
+            hit.session_id == root_id
+                && hit.snippet.contains("STREAM_REV_NEEDLE")
+        }),
+        "newly appended assistant text must be searchable: {:?}",
+        hits.messages
+    );
+    for _ in 0..50 {
+        handle.inner.state.stream_changed(&root_id);
+    }
+    assert_eq!(
+        handle.search_revision(),
+        rev_text,
+        "streaming after committed text must not bump search_revision"
+    );
+
+    drop(handle);
+    let _ = flowy_core::fs::remove_dir_all(&dir);
+}

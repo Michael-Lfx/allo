@@ -2,7 +2,9 @@
 //! folded internal substeps (goal, conclusion, error), capability-gated header
 //! actions, and read-only receipt inspection.
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use flowy_agent::{
@@ -13,13 +15,14 @@ use flowy_i18n::I18n;
 use flowy_ui as theme;
 use flowy_ui::prelude::*;
 use gpui::{
-    AnyElement, App, FontWeight, IntoElement, ScrollHandle, Window, div,
-    prelude::*, px,
+    Animation, AnimationExt as _, AnyElement, App, FontWeight, IntoElement,
+    ScrollHandle, Window, div, prelude::*, px,
 };
 
 use super::{
     ActiveWorkView, WorkCapabilities, WorkRevisionPhase, WorkStageAction,
-    WorkStageActionHandler,
+    WorkStageActionHandler, WorkStageAnchorTarget, WorkStageMessageFocus,
+    resolve_work_stage_anchor, work_line_display_body,
 };
 use crate::ports::execution_steps::{StepTurnGroup, collect_step_turns};
 
@@ -36,6 +39,9 @@ pub struct WorkStageCanvasView {
     pub work_progress: Option<crate::ports::WorkContractProgress>,
     pub expanded_substeps: HashSet<String>,
     pub scroll: ScrollHandle,
+    pub highlighted_message: Option<WorkStageMessageFocus>,
+    pub pending_scroll_focus: Option<WorkStageMessageFocus>,
+    pub rendered_focus_child: Rc<Cell<Option<(u64, usize)>>>,
     pub i18n: I18n,
     pub on_action: WorkStageActionHandler,
 }
@@ -43,24 +49,40 @@ pub struct WorkStageCanvasView {
 impl RenderOnce for WorkStageCanvasView {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let body: AnyElement = match &self.active_view {
+        let reduce_motion = cx.reduce_motion()
+            || theme.motion_policy() == theme::MotionPolicy::Reduced;
+        let children: Vec<AnyElement> = match &self.active_view {
             ActiveWorkView::ReadOnlyReceipt {
                 root_session_id,
                 receipt,
-            } => self.render_readonly_receipt(
-                root_session_id.as_deref(),
-                receipt,
-                theme,
-            ),
+            } => {
+                self.rendered_focus_child.set(None);
+                vec![centered_stage_row(self.render_readonly_receipt(
+                    root_session_id.as_deref(),
+                    receipt,
+                    theme,
+                ))]
+            }
             ActiveWorkView::WorkSession {
                 root_session_id,
                 work_id,
                 title,
-            } => {
-                self.render_work_session(root_session_id, work_id, title, theme)
+            } => self.render_work_session_children(
+                root_session_id,
+                work_id,
+                title,
+                theme,
+                reduce_motion,
+            ),
+            ActiveWorkView::Router => {
+                self.rendered_focus_child.set(None);
+                Vec::new()
             }
-            ActiveWorkView::Router => div().into_any_element(),
         };
+
+        let pad_x = theme.space(32.);
+        let pad_y = theme.space(16.);
+        let gap_y = theme.space(10.);
 
         div()
             .id("work-stage-canvas")
@@ -72,30 +94,61 @@ impl RenderOnce for WorkStageCanvasView {
             .flex_col()
             .child(
                 theme::scroll_area("work-stage-scroll", &theme)
+                    .debug_selector(|| "work-stage-scroll".to_owned())
                     .track_scroll(&self.scroll)
                     .a11y_label(self.i18n.t("work_stage.scroll_a11y"))
                     .flex_1()
                     .min_h_0()
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .justify_center()
-                            .px(theme.space(32.))
-                            .py(theme.space(16.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .max_w(px(crate::STAGE_MAX_W))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(theme.space(12.))
-                                    .child(body),
-                            ),
-                    ),
+                    .viewport_style(move |v| {
+                        v.flex()
+                            .flex_col()
+                            .items_center()
+                            .px(pad_x)
+                            .py(pad_y)
+                            .gap(gap_y)
+                    })
+                    .children(children),
             )
     }
+}
+
+fn centered_stage_row(child: AnyElement) -> AnyElement {
+    div()
+        .w_full()
+        .max_w(px(crate::STAGE_MAX_W))
+        .min_w_0()
+        .child(child)
+        .into_any_element()
+}
+
+fn wrap_work_message_highlight(
+    card: AnyElement,
+    epoch: u64,
+    theme: theme::ResolvedTheme,
+    reduce_motion: bool,
+) -> AnyElement {
+    let focus_ring = theme.focus_ring();
+    let ring = div()
+        .debug_selector(|| "work-stage-message-highlight-target".to_owned())
+        .w_full()
+        .min_w_0()
+        .p(px(2.))
+        .rounded(theme.modal_radius())
+        .border_2()
+        .border_color(focus_ring)
+        .child(card);
+    if reduce_motion {
+        return ring.into_any_element();
+    }
+    ring.with_animation(
+        ("work-stage-msg-highlight", epoch),
+        Animation::new(crate::motion::COPY_FEEDBACK),
+        move |el, delta| {
+            let alpha = f32::mul_add(delta, -0.65, 1.0).clamp(0.35, 1.0);
+            el.border_color(focus_ring.opacity(alpha))
+        },
+    )
+    .into_any_element()
 }
 
 impl WorkStageCanvasView {
@@ -212,13 +265,14 @@ impl WorkStageCanvasView {
             .into_any_element()
     }
 
-    fn render_work_session(
+    fn render_work_session_children(
         &self,
         root_session_id: &str,
         work_id: &str,
         title: &str,
         theme: theme::ResolvedTheme,
-    ) -> AnyElement {
+        reduce_motion: bool,
+    ) -> Vec<AnyElement> {
         let caps = self.capabilities;
         let clean_title = crate::router_works::clean_public_task_title(
             &self.i18n,
@@ -406,12 +460,8 @@ impl WorkStageCanvasView {
             })
             .child(actions);
 
-        let mut col = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(theme.space(12.))
-            .child(header);
+        let mut children: Vec<AnyElement> =
+            vec![centered_stage_row(header.into_any_element())];
 
         if !caps.is_needs_verification
             && let Some(banner) =
@@ -425,18 +475,61 @@ impl WorkStageCanvasView {
                     &self.on_action,
                 )
         {
-            col = col.child(banner);
+            children.push(centered_stage_row(banner));
         }
 
         for (ix, item) in session_attns.iter().enumerate() {
-            col = col.child(self.render_attention_card(ix, item, theme));
+            children.push(centered_stage_row(
+                self.render_attention_card(ix, item, theme),
+            ));
         }
 
-        let turns = collect_step_turns(lines, &turn_status);
-        let messages = self.render_communication_messages(lines, &turns, theme);
-        col = col.child(messages);
+        let highlight_target = self
+            .highlighted_message
+            .as_ref()
+            .filter(|focus| {
+                focus.root_session_id == root_session_id
+                    && focus.work_id == work_id
+            })
+            .and_then(|focus| {
+                resolve_work_stage_anchor(
+                    lines,
+                    &turn_status,
+                    &focus.anchor,
+                    &self.i18n,
+                )
+                .map(|resolved| (resolved.target, focus.epoch))
+            });
+        let scroll_target = self
+            .pending_scroll_focus
+            .as_ref()
+            .filter(|focus| {
+                focus.root_session_id == root_session_id
+                    && focus.work_id == work_id
+            })
+            .and_then(|focus| {
+                resolve_work_stage_anchor(
+                    lines,
+                    &turn_status,
+                    &focus.anchor,
+                    &self.i18n,
+                )
+                .map(|resolved| (resolved.target, focus.epoch))
+            });
 
-        col.into_any_element()
+        self.rendered_focus_child.set(None);
+        let turns = collect_step_turns(lines, &turn_status);
+        self.push_communication_message_children(
+            lines,
+            &turns,
+            highlight_target,
+            scroll_target,
+            theme,
+            reduce_motion,
+            &mut children,
+        );
+
+        children
     }
 
     fn render_attention_card(
@@ -572,19 +665,39 @@ impl WorkStageCanvasView {
             .into_any_element()
     }
 
-    fn render_communication_messages(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "renders message cards directly into the scroll viewport child list"
+    )]
+    fn push_communication_message_children(
         &self,
         lines: &[ChatLine],
         turns: &[StepTurnGroup],
+        highlight_target: Option<(WorkStageAnchorTarget, u64)>,
+        scroll_target: Option<(WorkStageAnchorTarget, u64)>,
         theme: theme::ResolvedTheme,
-    ) -> AnyElement {
-        let mut list = div()
-            .id("work-stage-messages")
-            .debug_selector(|| "work-stage-messages".to_owned())
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(theme.space(10.));
+        reduce_motion: bool,
+        children: &mut Vec<AnyElement>,
+    ) {
+        let mut push_item = |target: Option<WorkStageAnchorTarget>,
+                             card: AnyElement| {
+            let child_idx = children.len();
+            if let (Some(item_target), Some((wanted, epoch))) =
+                (target, scroll_target)
+                && item_target == wanted
+            {
+                self.rendered_focus_child.set(Some((epoch, child_idx)));
+            }
+            let node = if let (Some(item_target), Some((wanted, epoch))) =
+                (target, highlight_target)
+                && item_target == wanted
+            {
+                wrap_work_message_highlight(card, epoch, theme, reduce_motion)
+            } else {
+                card
+            };
+            children.push(centered_stage_row(node));
+        };
 
         let mut visible_count = 0usize;
         let mut turn_idx = if !lines.is_empty()
@@ -594,14 +707,17 @@ impl WorkStageCanvasView {
                 && !turn_group.steps.is_empty()
             {
                 visible_count += 1;
-                list = list.child(super::substeps::render_folded_substeps(
-                    0,
-                    turn_group,
-                    &self.expanded_substeps,
-                    &self.i18n,
-                    theme,
-                    &self.on_action,
-                ));
+                push_item(
+                    Some(WorkStageAnchorTarget::SubstepGroup(0)),
+                    super::substeps::render_folded_substeps(
+                        0,
+                        turn_group,
+                        &self.expanded_substeps,
+                        &self.i18n,
+                        theme,
+                        &self.on_action,
+                    ),
+                );
             }
             1usize
         } else {
@@ -610,26 +726,28 @@ impl WorkStageCanvasView {
 
         for (ix, line) in lines.iter().enumerate() {
             match line {
-                ChatLine::User {
-                    text, submission, ..
-                } => {
+                ChatLine::User { .. } => {
+                    let Some(display) =
+                        work_line_display_body(line, &self.i18n)
+                    else {
+                        continue;
+                    };
                     visible_count += 1;
-                    let body = crate::quote::clean_user_message_body(
-                        text,
-                        submission.as_deref(),
+                    push_item(
+                        Some(WorkStageAnchorTarget::LineIndex(ix)),
+                        Self::render_message_card(
+                            ("work-msg-user", ix as u64),
+                            self.i18n.t("work_stage.router_role_label"),
+                            display,
+                            true,
+                            theme,
+                        ),
                     );
-                    let display = crate::ports::redact_trace_text(body.trim());
-                    list = list.child(Self::render_message_card(
-                        ("work-msg-user", ix as u64),
-                        self.i18n.t("work_stage.router_role_label"),
-                        display,
-                        true,
-                        theme,
-                    ));
                     if let Some(turn_group) = turns.get(turn_idx)
                         && !turn_group.steps.is_empty()
                     {
-                        list = list.child(
+                        push_item(
+                            Some(WorkStageAnchorTarget::SubstepGroup(turn_idx)),
                             super::substeps::render_folded_substeps(
                                 turn_idx,
                                 turn_group,
@@ -642,23 +760,24 @@ impl WorkStageCanvasView {
                     }
                     turn_idx += 1;
                 }
-                ChatLine::Assistant { text, .. }
-                | ChatLine::ArtifactText { text } => {
-                    let clean =
-                        crate::feed::sanitize_user_facing_bubble(text, &|k| {
-                            self.i18n.t(k)
-                        });
-                    if clean.trim().is_empty() {
+                ChatLine::Assistant { .. }
+                | ChatLine::ArtifactText { .. }
+                | ChatLine::AutomationResult { .. } => {
+                    let Some(clean) = work_line_display_body(line, &self.i18n)
+                    else {
                         continue;
-                    }
+                    };
                     visible_count += 1;
-                    list = list.child(Self::render_message_card(
-                        ("work-msg-assistant", ix as u64),
-                        self.i18n.t("work_stage.work_role_label"),
-                        clean,
-                        false,
-                        theme,
-                    ));
+                    push_item(
+                        Some(WorkStageAnchorTarget::LineIndex(ix)),
+                        Self::render_message_card(
+                            ("work-msg-assistant", ix as u64),
+                            self.i18n.t("work_stage.work_role_label"),
+                            clean,
+                            false,
+                            theme,
+                        ),
+                    );
                 }
                 ChatLine::Status { text } => {
                     visible_count += 1;
@@ -669,12 +788,14 @@ impl WorkStageCanvasView {
                     } else {
                         crate::ports::redact_trace_text(text)
                     };
-                    list = list.child(
+                    push_item(
+                        None,
                         div()
                             .id(("work-msg-status", ix as u64))
                             .text_xs()
                             .text_color(theme.muted())
-                            .child(crate::selectable::label(label)),
+                            .child(crate::selectable::label(label))
+                            .into_any_element(),
                     );
                 }
                 _ => {}
@@ -682,7 +803,8 @@ impl WorkStageCanvasView {
         }
 
         if visible_count == 0 {
-            list = list.child(
+            push_item(
+                None,
                 div()
                     .p(theme.space(16.))
                     .rounded(theme.radius_card())
@@ -690,11 +812,10 @@ impl WorkStageCanvasView {
                     .border_color(theme.hairline())
                     .text_xs()
                     .text_color(theme.muted())
-                    .child(self.i18n.t("work_stage.empty_messages")),
+                    .child(self.i18n.t("work_stage.empty_messages"))
+                    .into_any_element(),
             );
         }
-
-        list.into_any_element()
     }
 
     fn render_message_card(

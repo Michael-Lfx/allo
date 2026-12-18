@@ -967,6 +967,7 @@ impl Render for StudioPanel {
         self.apply_pending_composer_inputs(window, cx);
         let _ = self.sync_active_revision_draft(cx);
         self.apply_pending_card_scroll_and_focus(window, cx);
+        self.apply_pending_work_stage_scroll(window, cx);
         self.studio_shell(window, cx)
     }
 }

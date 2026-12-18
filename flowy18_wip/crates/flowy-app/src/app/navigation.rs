@@ -870,6 +870,7 @@ impl FlowyApp {
     ) {
         if self.active_dialog == state::ActiveDialog::QuickSearch {
             self.active_dialog = state::ActiveDialog::None;
+            self.quick_search.reset();
             cx.notify();
             return;
         }
@@ -891,6 +892,7 @@ impl FlowyApp {
         let focus = self.quick_search.query.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         if self.quick_search.set_scope(scope) {
+            self.schedule_quick_search_refresh(cx);
             cx.notify();
         }
     }
@@ -910,8 +912,7 @@ impl FlowyApp {
         delta: isize,
         cx: &mut Context<'_, Self>,
     ) {
-        let rows = self.quick_search_results(cx);
-        self.quick_search.move_selection(&rows, delta);
+        self.quick_search.move_selection_cached(delta);
         cx.notify();
     }
 
@@ -919,28 +920,72 @@ impl FlowyApp {
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
-        let rows = self.quick_search_results(cx);
-        if let Some(target) = self.quick_search.selected_target(&rows) {
+        if !self.is_quick_search_cache_aligned(cx) {
+            self.schedule_quick_search_refresh(cx);
+            return;
+        }
+        if let Some(target) = self.quick_search.selected_target_cached() {
             self.activate_quick_search_target(target, cx);
         }
     }
 
-    fn activate_quick_search_target(
+    /// Validates that cached Quick Search rows still belong to the live hard
+    /// boundary (`query` / `scope` / `locale` / app + agent service epochs).
+    /// Shared by keyboard confirm and mouse row activation so clicking a
+    /// rendered row can never bypass the epoch/query fence.
+    pub(in crate::app) fn is_quick_search_cache_aligned(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> bool {
+        let query = self.quick_search.query.read(cx).value().trim().to_owned();
+        let agent_service_epoch = self.studio.read(cx).agent.service_epoch();
+        self.quick_search.cached_key.as_ref().is_some_and(|key| {
+            key.query == query
+                && key.scope == self.quick_search.scope
+                && key.locale == self.i18n.locale()
+                && key.service_epoch == self.service_epoch
+                && key.agent_service_epoch == agent_service_epoch
+        })
+    }
+
+    pub(in crate::app) fn activate_quick_search_target(
         &mut self,
         target: shell::quick_search::SearchTarget,
         cx: &mut Context<'_, Self>,
     ) {
         use shell::quick_search::SearchTarget as T;
         self.active_dialog = state::ActiveDialog::None;
+        self.quick_search.reset();
         self.updates.return_snapshot = None;
         match target {
             T::Session(session_id) => {
+                let exists = self
+                    .studio
+                    .read(cx)
+                    .agent
+                    .list_sessions()
+                    .iter()
+                    .any(|session| session.id == session_id);
+                if !exists {
+                    self.note("library.source.unavailable", cx);
+                    return;
+                }
                 self.push_section(Section::Studio, cx);
                 self.studio.update(cx, |panel, cx| {
                     panel.open_session(&session_id, cx);
                 });
             }
             T::Artifact(artifact_id) => {
+                let exists = self
+                    .library
+                    .read(cx)
+                    .items()
+                    .iter()
+                    .any(|item| item.id == artifact_id);
+                if !exists {
+                    self.note("library.source.unavailable", cx);
+                    return;
+                }
                 self.push_section(Section::Library, cx);
                 self.open_artifact_preview(&artifact_id, cx);
             }
@@ -952,7 +997,6 @@ impl FlowyApp {
                 work_id,
                 title,
             } => {
-                self.push_section(Section::Studio, cx);
                 let opened = self.studio.update(cx, |panel, cx| {
                     panel.open_work_in_main_stage(
                         &root_session_id,
@@ -961,7 +1005,9 @@ impl FlowyApp {
                         cx,
                     )
                 });
-                if !opened {
+                if opened {
+                    self.push_section(Section::Studio, cx);
+                } else if self.notice.is_none() && !self.storage_error {
                     self.note("library.source.unavailable", cx);
                 }
             }
@@ -971,20 +1017,21 @@ impl FlowyApp {
                 work_id,
                 anchor,
                 fold_boundary_id,
-                title,
+                title: _,
             } => {
-                let _ = (&root_session_id, &work_id, &title);
-                self.push_section(Section::Studio, cx);
                 let res = self.studio.update(cx, |panel, cx| {
                     panel.open_message_in_session(
                         &session_id,
+                        Some(&root_session_id),
+                        work_id.as_deref(),
                         anchor,
                         fold_boundary_id.as_deref(),
                         cx,
                     )
                 });
-                if let Err(err) = res {
-                    self.note(err, cx);
+                match res {
+                    Ok(()) => self.push_section(Section::Studio, cx),
+                    Err(err) => self.note(err, cx),
                 }
             }
             T::FoldSection => {
@@ -1001,11 +1048,213 @@ impl FlowyApp {
         cx.notify();
     }
 
+    fn current_quick_search_key(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> shell::quick_search::QuickSearchCacheKey {
+        let query = self.quick_search.query.read(cx).value().trim().to_owned();
+        let agent = &self.studio.read(cx).agent;
+        let agent_service_epoch = agent.service_epoch();
+        let agent_revision = agent.search_revision();
+        shell::quick_search::QuickSearchCacheKey {
+            query,
+            scope: self.quick_search.scope,
+            locale: self.i18n.locale(),
+            service_epoch: self.service_epoch,
+            agent_service_epoch,
+            agent_revision,
+            library_revision: self.quick_search.library_revision,
+            skills_revision: self.quick_search.skills_revision,
+        }
+    }
+
+    pub(in crate::app) fn maybe_refresh_quick_search(
+        &mut self,
+        cx: &Context<'_, Self>,
+    ) {
+        if self.active_dialog == state::ActiveDialog::QuickSearch {
+            self.schedule_quick_search_refresh(cx);
+        }
+    }
+
+    pub(in crate::app) fn schedule_quick_search_refresh(
+        &mut self,
+        cx: &Context<'_, Self>,
+    ) {
+        if self.active_dialog != state::ActiveDialog::QuickSearch {
+            self.quick_search.cancel_in_flight();
+            return;
+        }
+        let key = self.current_quick_search_key(cx);
+        if self.quick_search.cached_key.as_ref() == Some(&key)
+            && self.quick_search.pending_key.is_none()
+        {
+            return;
+        }
+        if self.quick_search.pending_key.as_ref() == Some(&key) {
+            return;
+        }
+        if let Some(cached) = self.quick_search.cached_key.as_ref()
+            && cached.same_boundary(&key)
+        {
+            self.schedule_quick_search_coalesced_refresh(cx);
+            return;
+        }
+        self.start_quick_search_refresh(key, cx);
+    }
+
+    /// Coalesces data-revision-only refreshes (e.g. a newly committed reply)
+    /// behind a ≥150ms timer so already-committed rows stay usable and a
+    /// stream of writes cannot trigger back-to-back search loops.
+    fn schedule_quick_search_coalesced_refresh(
+        &mut self,
+        cx: &Context<'_, Self>,
+    ) {
+        const QUICK_SEARCH_REVISION_COALESCE: Duration =
+            Duration::from_millis(150);
+        if self.quick_search.refresh_throttle_pending {
+            return;
+        }
+        self.quick_search.refresh_throttle_pending = true;
+        self.quick_search.refresh_throttle_token =
+            self.quick_search.refresh_throttle_token.wrapping_add(1);
+        let token = self.quick_search.refresh_throttle_token;
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(QUICK_SEARCH_REVISION_COALESCE)
+                .await;
+            let _ = weak.update(cx, |app, cx| {
+                if app.quick_search.refresh_throttle_token != token {
+                    return;
+                }
+                app.quick_search.refresh_throttle_pending = false;
+                if app.active_dialog != state::ActiveDialog::QuickSearch {
+                    return;
+                }
+                let key = app.current_quick_search_key(cx);
+                if app.quick_search.pending_key.as_ref() == Some(&key)
+                    || (app.quick_search.cached_key.as_ref() == Some(&key)
+                        && app.quick_search.pending_key.is_none())
+                {
+                    return;
+                }
+                app.start_quick_search_refresh(key, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_quick_search_refresh(
+        &mut self,
+        key: shell::quick_search::QuickSearchCacheKey,
+        cx: &Context<'_, Self>,
+    ) {
+        self.quick_search.refresh_throttle_pending = false;
+        self.quick_search.refresh_throttle_token =
+            self.quick_search.refresh_throttle_token.wrapping_add(1);
+        self.quick_search.request_seq =
+            self.quick_search.request_seq.wrapping_add(1);
+        let seq = self.quick_search.request_seq;
+        self.quick_search.pending_key = Some(key.clone());
+
+        let scope = key.scope;
+        let query = key.query.clone();
+        let service_epoch = key.service_epoch;
+        let agent = self.studio.read(cx).agent.clone();
+        let library_items = if matches!(
+            scope,
+            shell::quick_search::SearchScope::All
+                | shell::quick_search::SearchScope::Library
+        ) {
+            self.library.read(cx).items().to_vec()
+        } else {
+            Vec::new()
+        };
+        let installed_skills = if matches!(
+            scope,
+            shell::quick_search::SearchScope::All
+                | shell::quick_search::SearchScope::Skills
+        ) {
+            self.skills.read(cx).installed().to_vec()
+        } else {
+            Vec::new()
+        };
+        let i18n = self.i18n.clone();
+        #[cfg(test)]
+        let barrier = self.quick_search.async_search_barrier.clone();
+
+        let task = cx.spawn(async move |weak, cx| {
+            let rows = cx
+                .background_executor()
+                .spawn(async move {
+                    #[cfg(test)]
+                    if let Some(hook) = barrier {
+                        hook(&query, scope);
+                    }
+                    let sources = shell::quick_search::QuickSearchSources {
+                        agent: &agent,
+                        library_items: &library_items,
+                        installed_skills: &installed_skills,
+                        i18n: &i18n,
+                    };
+                    shell::quick_search::build_search_results(
+                        &query, scope, &sources,
+                    )
+                })
+                .await;
+            let _ = weak.update(cx, |app, cx| {
+                if app.active_dialog != state::ActiveDialog::QuickSearch
+                    || app.service_epoch != service_epoch
+                    || app.quick_search.request_seq != seq
+                {
+                    return;
+                }
+                let live_key = app.current_quick_search_key(cx);
+                if live_key != key {
+                    if !live_key.same_boundary(&key) {
+                        if live_key.service_epoch != key.service_epoch
+                            || live_key.agent_service_epoch
+                                != key.agent_service_epoch
+                        {
+                            app.quick_search.clear_for_boundary();
+                        } else {
+                            app.quick_search.pending_key = None;
+                            app.quick_search.pending_task = None;
+                        }
+                        app.schedule_quick_search_refresh(cx);
+                        cx.notify();
+                        return;
+                    }
+                    // Data revisions alone advanced while the search ran:
+                    // commit these usable rows under the same hard boundary
+                    // immediately (Enter/mouse see them), then coalesce a
+                    // throttled refresh instead of starving the user.
+                    let committed =
+                        app.quick_search.commit_results(seq, key.clone(), rows);
+                    app.schedule_quick_search_coalesced_refresh(cx);
+                    if committed {
+                        cx.notify();
+                    }
+                    return;
+                }
+                if app.quick_search.commit_results(seq, key, rows) {
+                    cx.notify();
+                }
+            });
+        });
+        self.quick_search.pending_task = Some(task);
+    }
+
+    #[cfg(test)]
     pub(in crate::app) fn quick_search_results(
         &self,
         cx: &Context<'_, Self>,
     ) -> Vec<shell::quick_search::QuickSearchRow> {
-        let query = self.quick_search.query.read(cx).value().trim().to_owned();
+        let key = self.current_quick_search_key(cx);
+        if self.quick_search.cached_key.as_ref() == Some(&key) {
+            return self.quick_search.cached_rows.clone();
+        }
         let studio = self.studio.read(cx);
         let library = self.library.read(cx);
         let skills = self.skills.read(cx);
@@ -1016,7 +1265,7 @@ impl FlowyApp {
             i18n: &self.i18n,
         };
         shell::quick_search::build_search_results(
-            &query,
+            &key.query,
             self.quick_search.scope,
             &sources,
         )
@@ -1026,7 +1275,8 @@ impl FlowyApp {
         &mut self,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let rows = self.quick_search_results(cx);
+        self.schedule_quick_search_refresh(cx);
+        let rows = &self.quick_search.cached_rows;
         let selected = if rows.is_empty() {
             0
         } else {
@@ -1036,18 +1286,8 @@ impl FlowyApp {
         let weak = cx.entity().downgrade();
         let on_action: shell::quick_search::QuickSearchActionHandler =
             Rc::new(move |action, window, cx| {
-                let _ = weak.update(cx, |app, cx| match action {
-                    shell::quick_search::QuickSearchAction::SetScope(scope) => {
-                        app.set_quick_search_scope(scope, window, cx);
-                    }
-                    shell::quick_search::QuickSearchAction::Confirm => {
-                        app.confirm_quick_search(cx);
-                    }
-                    shell::quick_search::QuickSearchAction::Activate(
-                        target,
-                    ) => {
-                        app.activate_quick_search_target(target, cx);
-                    }
+                let _ = weak.update(cx, |app, cx| {
+                    app.handle_quick_search_action(action, window, cx);
                 });
             });
         shell::quick_search::render_quick_search_layer(
@@ -1056,7 +1296,7 @@ impl FlowyApp {
                 scope: self.quick_search.scope,
                 selected,
                 scroll: &self.quick_search.scroll,
-                rows,
+                rows: &self.quick_search.cached_rows,
                 theme: self.theme,
                 ui: &self.ui,
                 i18n: &self.i18n,
@@ -1064,6 +1304,35 @@ impl FlowyApp {
             },
             cx,
         )
+    }
+
+    /// Single production dispatch point for Quick Search modal actions
+    /// (scope tabs, keyboard Confirm, and mouse/keyboard row Activate). The
+    /// `Activate` branch shares [`Self::is_quick_search_cache_aligned`] with
+    /// `confirm_quick_search`, so a rendered stale row can never bypass the
+    /// hard-boundary fence even if it is clicked before the next redraw.
+    pub(in crate::app) fn handle_quick_search_action(
+        &mut self,
+        action: shell::quick_search::QuickSearchAction,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match action {
+            shell::quick_search::QuickSearchAction::SetScope(scope) => {
+                self.set_quick_search_scope(scope, window, cx);
+            }
+            shell::quick_search::QuickSearchAction::Confirm => {
+                self.confirm_quick_search(cx);
+            }
+            shell::quick_search::QuickSearchAction::Activate(target) => {
+                if self.is_quick_search_cache_aligned(cx) {
+                    self.activate_quick_search_target(target, cx);
+                } else {
+                    self.schedule_quick_search_refresh(cx);
+                    cx.notify();
+                }
+            }
+        }
     }
 }
 

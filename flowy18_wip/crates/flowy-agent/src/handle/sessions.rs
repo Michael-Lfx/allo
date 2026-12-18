@@ -367,9 +367,26 @@ impl AgentHandle {
         query: &str,
         limit: usize,
     ) -> Vec<SessionSearchHit> {
+        self.search_sessions_excluding_roots(query, limit, &HashSet::new())
+    }
+
+    /// Variant of [`Self::search_sessions`] that skips top-level roots already
+    /// covered by precise work/message hits, avoiding redundant scans of child
+    /// Workers whose owning Router would be filtered out anyway.
+    #[must_use]
+    pub fn search_sessions_excluding_roots(
+        &self,
+        query: &str,
+        limit: usize,
+        excluded_roots: &HashSet<String>,
+    ) -> Vec<SessionSearchHit> {
         if limit == 0 {
             return Vec::new();
         }
+        self.inner
+            .state
+            .search_sessions_calls
+            .fetch_add(1, Ordering::Relaxed);
         let tokens: Vec<String> = query
             .split_whitespace()
             .map(str::to_lowercase)
@@ -380,8 +397,10 @@ impl AgentHandle {
         if tokens.is_empty() {
             let mut hits: Vec<SessionSearchHit> = live
                 .iter()
-                .filter(|(_, session)| {
-                    session.role != SessionRole::Worker && !session.archived
+                .filter(|(id, session)| {
+                    session.role != SessionRole::Worker
+                        && !session.archived
+                        && !excluded_roots.contains(*id)
                 })
                 .map(|(id, session)| {
                     let project_id = session.legacy_project_id();
@@ -414,6 +433,14 @@ impl AgentHandle {
             return hits;
         }
 
+        let has_uncovered_root = live.iter().any(|(id, session)| {
+            session.role != SessionRole::Worker && !excluded_roots.contains(id)
+        });
+        if !has_uncovered_root {
+            drop(live);
+            return Vec::new();
+        }
+
         let path_tokens: Vec<String> =
             tokens.iter().map(|tok| tok.replace('\\', "/")).collect();
         let path_full_query = full_query.replace('\\', "/");
@@ -424,7 +451,9 @@ impl AgentHandle {
 
         // Pass 1: score visible top-level sessions (`Standard` | `Router`).
         for (id, session) in live.iter() {
-            if session.role == SessionRole::Worker {
+            if session.role == SessionRole::Worker
+                || excluded_roots.contains(id)
+            {
                 continue;
             }
             let project_id = session.legacy_project_id();
@@ -478,6 +507,10 @@ impl AgentHandle {
                 &tokens,
                 best_score,
             );
+            self.inner.state.search_lines_scanned.fetch_add(
+                session.projection.lines.len() as u64,
+                Ordering::Relaxed,
+            );
             best_score = best_score.max(body_score);
             if best_score == 0 {
                 continue;
@@ -520,6 +553,9 @@ impl AgentHandle {
             let Some(root_id) = session.root_session_id.as_deref() else {
                 continue;
             };
+            if excluded_roots.contains(root_id) {
+                continue;
+            }
             let Some(parent) = live.get(root_id) else {
                 continue;
             };
@@ -533,6 +569,10 @@ impl AgentHandle {
                 &parent_title_lower,
                 &tokens,
                 0,
+            );
+            self.inner.state.search_lines_scanned.fetch_add(
+                session.projection.lines.len() as u64,
+                Ordering::Relaxed,
             );
             if body_score == 0 {
                 continue;
@@ -615,6 +655,10 @@ impl AgentHandle {
         if work_limit == 0 && message_limit == 0 {
             return PreciseSearchResults::default();
         }
+        self.inner
+            .state
+            .search_precise_calls
+            .fetch_add(1, Ordering::Relaxed);
         let tokens: Vec<String> = query
             .split_whitespace()
             .map(str::to_lowercase)
@@ -624,8 +668,6 @@ impl AgentHandle {
         let path_tokens: Vec<String> =
             tokens.iter().map(|tok| tok.replace('\\', "/")).collect();
         let path_full_query = full_query.replace('\\', "/");
-        let space_doc = space_state::load_space_doc(&self.inner.state.root)
-            .unwrap_or_default();
 
         let state_labels_lower: Vec<(ChildWorkState, String)> = state_labels
             .iter()
@@ -634,6 +676,17 @@ impl AgentHandle {
                 (!lowered.is_empty()).then_some((state, lowered))
             })
             .collect();
+
+        let (any_state_standalone_match, token_can_match_state) =
+            if !tokens.is_empty() && work_limit > 0 {
+                precompute_state_match_capabilities(
+                    &tokens,
+                    &full_query,
+                    &state_labels_lower,
+                )
+            } else {
+                (false, Vec::new())
+            };
 
         struct WorkerLiveSnap {
             root_session_id: String,
@@ -697,6 +750,7 @@ impl AgentHandle {
                 None
             };
 
+            let mut scanned_lines = 0_u64;
             for (id, session) in live.iter() {
                 if session.role == SessionRole::Worker {
                     let Some(root_id) = session.root_session_id.as_deref()
@@ -706,64 +760,100 @@ impl AgentHandle {
                     if !valid_roots.contains(root_id) {
                         continue;
                     }
-                    let include_worker = work_limit > 0
+                    let check_worker = work_limit > 0
                         && empty_query_worker_ids
                             .as_ref()
                             .is_none_or(|keep| keep.contains(id));
-                    if !include_worker
-                        && (tokens.is_empty() || message_limit == 0)
-                    {
+                    let collect_messages =
+                        !tokens.is_empty() && message_limit > 0;
+                    if !check_worker && !collect_messages {
                         continue;
                     }
                     let safe_title = title::redact_search_text(&session.title);
-                    if include_worker {
-                        let title_lower = safe_title.to_lowercase();
-                        let (body_score, body_snippet) = if tokens.is_empty() {
-                            (0, None)
-                        } else {
-                            score_projected_lines_precise(
+                    if tokens.is_empty() {
+                        if check_worker {
+                            let preview = extract_session_preview(
                                 &session.projection.lines,
-                                &title_lower,
-                                &tokens,
                             )
-                        };
-                        let preview =
-                            extract_session_preview(&session.projection.lines)
-                                .map(|text| title::redact_search_text(&text));
-                        worker_live.insert(
-                            id.clone(),
-                            WorkerLiveSnap {
-                                root_session_id: root_id.to_owned(),
-                                status: session.status.clone(),
-                                heartbeat: session.heartbeat.clone(),
-                                title: session.title.clone(),
-                                updated_at: session.updated_at,
-                                verified_passed: live_lines_verification_passed(
-                                    &session.projection.lines,
-                                ),
-                                workspace_root: session.bound_workspace_root(),
-                                body_score,
-                                body_snippet,
-                                preview,
-                            },
-                        );
+                            .map(|text| title::redact_search_text(&text));
+                            worker_live.insert(
+                                id.clone(),
+                                WorkerLiveSnap {
+                                    root_session_id: root_id.to_owned(),
+                                    status: session.status.clone(),
+                                    heartbeat: session.heartbeat.clone(),
+                                    title: session.title.clone(),
+                                    updated_at: session.updated_at,
+                                    verified_passed:
+                                        live_lines_verification_passed(
+                                            &session.projection.lines,
+                                        ),
+                                    workspace_root: session
+                                        .bound_workspace_root(),
+                                    body_score: 0,
+                                    body_snippet: None,
+                                    preview,
+                                },
+                            );
+                        }
+                        continue;
                     }
-                    if !tokens.is_empty() && message_limit > 0 {
-                        let before = candidates.len();
-                        collect_message_candidates(
-                            &MessageScanSession {
-                                session_id: id,
-                                root_session_id: root_id,
-                                work_id: Some(id),
-                                session_title: &safe_title,
-                                updated_at: session.updated_at,
-                                lines: &session.projection.lines,
-                            },
-                            &query_tokens,
-                            &mut candidates,
-                        );
-                        if candidates.len() > before {
-                            candidate_sessions.insert(id.clone());
+
+                    let title_lower = safe_title.to_lowercase();
+                    scanned_lines += session.projection.lines.len() as u64;
+                    let before_candidates = candidates.len();
+                    let (body_score, body_snippet) = scan_worker_lines_fused(
+                        &MessageScanSession {
+                            session_id: id,
+                            root_session_id: root_id,
+                            work_id: Some(id),
+                            session_title: &safe_title,
+                            updated_at: session.updated_at,
+                            lines: &session.projection.lines,
+                        },
+                        &title_lower,
+                        &query_tokens,
+                        check_worker,
+                        collect_messages,
+                        &mut candidates,
+                    );
+                    if candidates.len() > before_candidates {
+                        candidate_sessions.insert(id.clone());
+                    }
+                    if check_worker {
+                        let workspace_root = session.bound_workspace_root();
+                        let live_candidate = any_state_standalone_match
+                            || body_score > 0
+                            || session.title.is_empty()
+                            || worker_live_fields_can_match(
+                                &title_lower,
+                                workspace_root.as_deref(),
+                                &query_tokens,
+                                &token_can_match_state,
+                            );
+                        if live_candidate {
+                            let preview = extract_session_preview(
+                                &session.projection.lines,
+                            )
+                            .map(|text| title::redact_search_text(&text));
+                            worker_live.insert(
+                                id.clone(),
+                                WorkerLiveSnap {
+                                    root_session_id: root_id.to_owned(),
+                                    status: session.status.clone(),
+                                    heartbeat: session.heartbeat.clone(),
+                                    title: session.title.clone(),
+                                    updated_at: session.updated_at,
+                                    verified_passed:
+                                        live_lines_verification_passed(
+                                            &session.projection.lines,
+                                        ),
+                                    workspace_root,
+                                    body_score,
+                                    body_snippet,
+                                    preview,
+                                },
+                            );
                         }
                     }
                 } else if !tokens.is_empty()
@@ -771,6 +861,7 @@ impl AgentHandle {
                     && valid_roots.contains(id)
                 {
                     let safe_title = title::redact_search_text(&session.title);
+                    scanned_lines += session.projection.lines.len() as u64;
                     let before = candidates.len();
                     collect_message_candidates(
                         &MessageScanSession {
@@ -789,151 +880,76 @@ impl AgentHandle {
                     }
                 }
             }
-        }
-
-        if let Some(store) = store {
-            let mut deleted_ids: HashSet<String> = HashSet::new();
-            for id in &valid_roots {
-                if store.has_active_deletion_plan(id) {
-                    deleted_ids.insert(id.clone());
-                }
-            }
-            for id in worker_live.keys() {
-                if store.has_active_deletion_plan(id) {
-                    deleted_ids.insert(id.clone());
-                }
-            }
-            for id in &candidate_sessions {
-                if !deleted_ids.contains(id)
-                    && store.has_active_deletion_plan(id)
-                {
-                    deleted_ids.insert(id.clone());
-                }
-            }
-            if !deleted_ids.is_empty() {
-                valid_roots.retain(|id| !deleted_ids.contains(id));
-                worker_live.retain(|id, snap| {
-                    !deleted_ids.contains(id)
-                        && valid_roots.contains(&snap.root_session_id)
-                });
-                candidates.retain(|cand| {
-                    !deleted_ids.contains(&cand.session_id)
-                        && valid_roots.contains(&cand.root_session_id)
-                });
-                candidate_sessions.retain(|id| !deleted_ids.contains(id));
+            drop(live);
+            if scanned_lines > 0 {
+                self.inner
+                    .state
+                    .search_lines_scanned
+                    .fetch_add(scanned_lines, Ordering::Relaxed);
             }
         }
 
-        let need_works = work_limit > 0 && !worker_live.is_empty();
-        let all_receipts = if need_works {
-            AcceptanceQueue::new(self.inner.state.root.clone())
-                .all()
-                .unwrap_or_default()
+        let deleted_ids = if let Some(store) = store {
+            self.inner
+                .state
+                .search_deletion_plan_fs_checks
+                .fetch_add(1, Ordering::Relaxed);
+            store.active_deletion_plan_ids()
         } else {
-            Vec::new()
+            HashSet::new()
         };
-        let overrides = if need_works {
-            crate::delivery::DeliveryStore::new(
-                self.inner.state.root.join("delivery"),
-            )
-            .override_index()
-            .ok()
-        } else {
-            None
-        };
-        let receipts_by_owner = super::index_receipts_by_owner(&all_receipts);
-        let artifact_snapshot = if need_works {
-            store.map(|s| {
-                s.snapshot_committed_records_for(None)
-                    .map_or_default(|(_, records)| records)
-            })
-        } else {
-            None
-        };
+        if !deleted_ids.is_empty() {
+            valid_roots.retain(|id| !deleted_ids.contains(id));
+            worker_live.retain(|id, snap| {
+                !deleted_ids.contains(id)
+                    && valid_roots.contains(&snap.root_session_id)
+            });
+            candidates.retain(|cand| {
+                !deleted_ids.contains(&cand.session_id)
+                    && valid_roots.contains(&cand.root_session_id)
+            });
+            candidate_sessions.retain(|id| !deleted_ids.contains(id));
+        }
 
         let mut work_hits: Vec<WorkSearchHit> = Vec::new();
         let mut hidden_ids: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut matched_worker_records: Vec<SessionRecord> = Vec::new();
+        let mut object_only_ids: Vec<String> = Vec::new();
+        let mut active_ids_snapshot: HashSet<String> = HashSet::new();
 
         let engine = lock(&self.inner.engine).clone();
         if let Some(engine) = engine {
+            let check_objects = work_limit > 0 && !tokens.is_empty();
             engine.with_sessions_snapshot(|records, active_ids| {
-                if need_works {
-                    let mut by_root: HashMap<&str, Vec<&SessionRecord>> =
-                        HashMap::new();
+                if work_limit > 0 {
+                    active_ids_snapshot.clone_from(active_ids);
                     for rec in records {
-                        if rec.role != SessionRole::Worker
-                            || !worker_live.contains_key(&rec.id)
-                        {
+                        if rec.role != SessionRole::Worker {
                             continue;
                         }
-                        if let Some(root_id) = rec.root_session_id.as_deref() {
-                            by_root.entry(root_id).or_default().push(rec);
+                        if deleted_ids.contains(&rec.id) {
+                            continue;
                         }
-                    }
-                    for (root_id, children) in by_root {
-                        let summaries = build_child_works_from_records(
-                            root_id,
-                            &children,
-                            &receipts_by_owner,
-                            artifact_snapshot
-                                .as_ref()
-                                .map(super::ArtifactLookup::Snapshot),
-                            overrides.as_ref(),
-                            active_ids,
-                            |wid| {
-                                worker_live.get(wid).map(|snap| ChildLiveView {
-                                    status: &snap.status,
-                                    heartbeat: snap.heartbeat.as_ref(),
-                                    title: &snap.title,
-                                    updated_at: snap.updated_at,
-                                    verified_passed: snap.verified_passed,
-                                })
-                            },
-                        );
-                        for summary in summaries {
-                            let Some(snap) = worker_live.get(&summary.work_id)
-                            else {
-                                continue;
-                            };
-                            let safe_title =
-                                title::redact_search_text(&summary.title);
-                            let safe_ws = snap.workspace_root.clone();
-                            if tokens.is_empty() {
-                                work_hits.push(WorkSearchHit {
-                                    work_id: summary.work_id,
-                                    root_session_id: summary.root_session_id,
-                                    title: safe_title,
-                                    state: summary.state,
-                                    updated_at: summary.updated_at,
-                                    workspace_root: safe_ws,
-                                    snippet: snap.preview.clone(),
-                                    score: 10,
-                                });
-                                continue;
-                            }
-                            if let Some((score, snippet)) = score_work_summary(
-                                &WorkScoreInput {
-                                    safe_title: &safe_title,
-                                    state: summary.state,
-                                    workspace_root: safe_ws.as_deref(),
-                                    objects: &summary.objects,
-                                    body_score: snap.body_score,
-                                    body_snippet: snap.body_snippet.as_deref(),
-                                    preview: snap.preview.as_deref(),
-                                },
-                                &query_tokens,
-                            ) {
-                                work_hits.push(WorkSearchHit {
-                                    work_id: summary.work_id,
-                                    root_session_id: summary.root_session_id,
-                                    title: safe_title,
-                                    state: summary.state,
-                                    updated_at: summary.updated_at,
-                                    workspace_root: safe_ws,
-                                    snippet,
-                                    score,
-                                });
-                            }
+                        let Some(root_id) = rec.root_session_id.as_deref()
+                        else {
+                            continue;
+                        };
+                        if !valid_roots.contains(root_id) {
+                            continue;
+                        }
+                        if worker_live.contains_key(&rec.id) {
+                            matched_worker_records.push(rec.clone());
+                        } else if check_objects
+                            && rec.work_contract.as_ref().is_some_and(|wc| {
+                                !wc.objects.is_empty()
+                                    && objects_match_any_token(
+                                        &wc.objects,
+                                        &tokens,
+                                    )
+                            })
+                        {
+                            object_only_ids.push(rec.id.clone());
+                            matched_worker_records.push(rec.clone());
                         }
                     }
                 }
@@ -961,6 +977,139 @@ impl AgentHandle {
             });
         }
 
+        if !object_only_ids.is_empty() {
+            let live = lock(&self.inner.state.live);
+            for wid in &object_only_ids {
+                if let Some(session) = live.get(wid)
+                    && let Some(root_id) = session.root_session_id.as_deref()
+                    && valid_roots.contains(root_id)
+                {
+                    let preview =
+                        extract_session_preview(&session.projection.lines)
+                            .map(|text| title::redact_search_text(&text));
+                    worker_live.insert(
+                        wid.clone(),
+                        WorkerLiveSnap {
+                            root_session_id: root_id.to_owned(),
+                            status: session.status.clone(),
+                            heartbeat: session.heartbeat.clone(),
+                            title: session.title.clone(),
+                            updated_at: session.updated_at,
+                            verified_passed: live_lines_verification_passed(
+                                &session.projection.lines,
+                            ),
+                            workspace_root: session.bound_workspace_root(),
+                            body_score: 0,
+                            body_snippet: None,
+                            preview,
+                        },
+                    );
+                }
+            }
+        }
+
+        if !matched_worker_records.is_empty() {
+            let all_receipts =
+                AcceptanceQueue::new(self.inner.state.root.clone())
+                    .all()
+                    .unwrap_or_default();
+            let overrides = crate::delivery::DeliveryStore::new(
+                self.inner.state.root.join("delivery"),
+            )
+            .override_index()
+            .ok();
+            let receipts_by_owner =
+                super::index_receipts_by_owner(&all_receipts);
+            let needed_artifact_ids: BTreeSet<String> = matched_worker_records
+                .iter()
+                .flat_map(|rec| &rec.delivery_commits)
+                .flat_map(|commit| commit.artifact_ids.iter().cloned())
+                .collect();
+            let artifact_snapshot = store.map(|s| {
+                s.snapshot_committed_records_for(Some(&needed_artifact_ids))
+                    .map_or_default(|(_, records)| records)
+            });
+
+            let mut by_root: HashMap<&str, Vec<&SessionRecord>> =
+                HashMap::new();
+            for rec in &matched_worker_records {
+                if !worker_live.contains_key(&rec.id) {
+                    continue;
+                }
+                if let Some(root_id) = rec.root_session_id.as_deref() {
+                    by_root.entry(root_id).or_default().push(rec);
+                }
+            }
+            for (root_id, children) in by_root {
+                self.inner
+                    .state
+                    .search_workers_materialized
+                    .fetch_add(children.len() as u64, Ordering::Relaxed);
+                let summaries = build_child_works_from_records(
+                    root_id,
+                    &children,
+                    &receipts_by_owner,
+                    artifact_snapshot
+                        .as_ref()
+                        .map(super::ArtifactLookup::Snapshot),
+                    overrides.as_ref(),
+                    &active_ids_snapshot,
+                    |wid| {
+                        worker_live.get(wid).map(|snap| ChildLiveView {
+                            status: &snap.status,
+                            heartbeat: snap.heartbeat.as_ref(),
+                            title: &snap.title,
+                            updated_at: snap.updated_at,
+                            verified_passed: snap.verified_passed,
+                        })
+                    },
+                );
+                for summary in summaries {
+                    let Some(snap) = worker_live.get(&summary.work_id) else {
+                        continue;
+                    };
+                    let safe_title = title::redact_search_text(&summary.title);
+                    let safe_ws = snap.workspace_root.clone();
+                    if tokens.is_empty() {
+                        work_hits.push(WorkSearchHit {
+                            work_id: summary.work_id,
+                            root_session_id: summary.root_session_id,
+                            title: safe_title,
+                            state: summary.state,
+                            updated_at: summary.updated_at,
+                            workspace_root: safe_ws,
+                            snippet: snap.preview.clone(),
+                            score: 10,
+                        });
+                        continue;
+                    }
+                    if let Some((score, snippet)) = score_work_summary(
+                        &WorkScoreInput {
+                            safe_title: &safe_title,
+                            state: summary.state,
+                            workspace_root: safe_ws.as_deref(),
+                            objects: &summary.objects,
+                            body_score: snap.body_score,
+                            body_snippet: snap.body_snippet.as_deref(),
+                            preview: snap.preview.as_deref(),
+                        },
+                        &query_tokens,
+                    ) {
+                        work_hits.push(WorkSearchHit {
+                            work_id: summary.work_id,
+                            root_session_id: summary.root_session_id,
+                            title: safe_title,
+                            state: summary.state,
+                            updated_at: summary.updated_at,
+                            workspace_root: safe_ws,
+                            snippet,
+                            score,
+                        });
+                    }
+                }
+            }
+        }
+
         if tokens.is_empty() {
             work_hits.sort_by(|a, b| {
                 b.updated_at
@@ -976,6 +1125,13 @@ impl AgentHandle {
             });
         }
         work_hits.truncate(work_limit);
+
+        let needs_space_doc =
+            candidates.iter().any(|cand| cand.work_id.is_none());
+        let space_doc = needs_space_doc.then(|| {
+            space_state::load_space_doc(&self.inner.state.root)
+                .unwrap_or_default()
+        });
 
         let mut boundaries_cache: HashMap<String, Vec<super::FoldBoundary>> =
             HashMap::new();
@@ -993,7 +1149,9 @@ impl AgentHandle {
                     let boundaries = boundaries_cache
                         .entry(cand.session_id.clone())
                         .or_insert_with(|| {
-                            space_doc.boundaries_for(&cand.session_id)
+                            space_doc.as_ref().map_or_else(Vec::new, |doc| {
+                                doc.boundaries_for(&cand.session_id)
+                            })
                         });
                     space_state::fold_boundary_for_turn(
                         boundaries,
@@ -1047,6 +1205,50 @@ impl AgentHandle {
             works: work_hits,
             messages: message_hits,
         }
+    }
+
+    /// Monotonic revision bumped whenever sessions, messages, artifacts,
+    /// skills, or fold boundaries change, allowing Quick Search caches to
+    /// validate freshness in a single atomic load.
+    #[must_use]
+    pub fn search_revision(&self) -> u64 {
+        self.inner.state.search_revision.load(Ordering::Acquire)
+    }
+
+    /// Test-only hook that emits one streaming delta update through the same
+    /// `HostState::stream_changed` path used by `UiObserver::text/reasoning`
+    /// and telemetry callbacks, without writing a committed message.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_stream_delta_for_test(&self, session_id: &str) {
+        self.inner.state.stream_changed(session_id);
+    }
+
+    /// Returns cumulative search invocation and workload counters.
+    #[must_use]
+    pub fn search_stats(&self) -> super::SearchStatsSnapshot {
+        let st = &self.inner.state;
+        super::SearchStatsSnapshot {
+            precise_calls: st.search_precise_calls.load(Ordering::Relaxed),
+            session_calls: st.search_sessions_calls.load(Ordering::Relaxed),
+            deletion_plan_fs_checks: st
+                .search_deletion_plan_fs_checks
+                .load(Ordering::Relaxed),
+            workers_materialized: st
+                .search_workers_materialized
+                .load(Ordering::Relaxed),
+            lines_scanned: st.search_lines_scanned.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Resets cumulative search workload counters to zero.
+    pub fn reset_search_stats(&self) {
+        let st = &self.inner.state;
+        st.search_precise_calls.store(0, Ordering::Relaxed);
+        st.search_sessions_calls.store(0, Ordering::Relaxed);
+        st.search_deletion_plan_fs_checks
+            .store(0, Ordering::Relaxed);
+        st.search_workers_materialized.store(0, Ordering::Relaxed);
+        st.search_lines_scanned.store(0, Ordering::Relaxed);
     }
 
     /// Returns the currently bound personal-space primary Router ID without
@@ -1150,6 +1352,13 @@ impl AgentHandle {
             &engine,
             root_session_id,
         );
+        if matches!(
+            outcome,
+            Ok(FoldSectionOutcome::Folded { .. }
+                | FoldSectionOutcome::ScheduledForActiveTurn { .. })
+        ) {
+            state.bump_search_revision();
+        }
         drop(dispatch);
         outcome
     }
@@ -1196,22 +1405,195 @@ struct WorkScoreInput<'a> {
     preview: Option<&'a str>,
 }
 
-fn score_projected_lines_precise(
-    lines: &[ChatLine],
-    title_lower: &str,
+const ALL_CHILD_WORK_STATES: [ChildWorkState; 13] = [
+    ChildWorkState::Running,
+    ChildWorkState::Verifying,
+    ChildWorkState::Stopping,
+    ChildWorkState::AwaitingApproval,
+    ChildWorkState::NeedsVerification,
+    ChildWorkState::Retrying,
+    ChildWorkState::Queued,
+    ChildWorkState::Failed,
+    ChildWorkState::Stopped,
+    ChildWorkState::Partial,
+    ChildWorkState::Delivered,
+    ChildWorkState::Completed,
+    ChildWorkState::Idle,
+];
+
+fn precompute_state_match_capabilities(
     tokens: &[String],
-) -> (u32, Option<String>) {
-    let mut best_score = 0_u32;
-    let mut best_snippet = None;
-    for line in lines.iter().rev() {
-        let raw_text = match line {
-            ChatLine::User { text, .. }
-                if !space_state::is_internal_hidden_line_text(text) =>
-            {
-                text.as_str()
+    full_query: &str,
+    state_labels_lower: &[(ChildWorkState, String)],
+) -> (bool, Vec<bool>) {
+    let mut any_standalone = false;
+    let mut token_hits = vec![false; tokens.len()];
+    for state in ALL_CHILD_WORK_STATES {
+        let canonical = state.as_str();
+        let spaced = canonical.replace('_', " ");
+        let mut haystack = format!("{canonical} {spaced}");
+        for (st, label) in state_labels_lower {
+            if *st == state {
+                haystack.push(' ');
+                haystack.push_str(label);
             }
-            ChatLine::Assistant { text, .. }
-            | ChatLine::AutomationResult { text, .. } => text.as_str(),
+        }
+        if !any_standalone
+            && score_text_match(&haystack, tokens, full_query, 100, 85, 70, 0)
+                > 0
+        {
+            any_standalone = true;
+        }
+        for (idx, tok) in tokens.iter().enumerate() {
+            if !token_hits[idx] && haystack.contains(tok.as_str()) {
+                token_hits[idx] = true;
+            }
+        }
+    }
+    (any_standalone, token_hits)
+}
+
+fn worker_live_fields_can_match(
+    title_lower: &str,
+    workspace_root: Option<&std::path::Path>,
+    query: &PreciseQueryTokens<'_>,
+    token_can_match_state: &[bool],
+) -> bool {
+    if score_text_match(
+        title_lower,
+        query.tokens,
+        query.full_query,
+        120,
+        95,
+        75,
+        45,
+    ) > 0
+    {
+        return true;
+    }
+    let ws_lower = if let Some(root) = workspace_root {
+        let clean_root = crate::local_path::strip_verbatim_prefix(root);
+        let ws_path_lower = clean_root
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_lowercase();
+        if score_text_match(
+            &ws_path_lower,
+            query.path_tokens,
+            query.path_full_query,
+            95,
+            80,
+            65,
+            35,
+        ) > 0
+        {
+            return true;
+        }
+        let leaf_hit = clean_root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_lowercase)
+            .is_some_and(|leaf| {
+                score_text_match(
+                    &leaf,
+                    query.path_tokens,
+                    query.path_full_query,
+                    110,
+                    90,
+                    70,
+                    40,
+                ) > 0
+            });
+        if leaf_hit {
+            return true;
+        }
+        ws_path_lower
+    } else {
+        String::new()
+    };
+    query.tokens.iter().enumerate().all(|(idx, tok)| {
+        token_can_match_state.get(idx).copied().unwrap_or(false)
+            || title_lower.contains(tok.as_str())
+            || ws_lower.contains(tok.as_str())
+    })
+}
+
+fn objects_match_any_token(
+    objects: &[flowy_agent_core::TrackedObject],
+    tokens: &[String],
+) -> bool {
+    for tracked in objects {
+        let label = title::redact_search_text(&tracked.display_label());
+        let filename = tracked
+            .filename
+            .as_deref()
+            .map_or_default(title::redact_search_text);
+        let combined = format!("{label} {filename} {}", tracked.extension);
+        let lower = combined.to_lowercase();
+        if tokens.iter().any(|tok| lower.contains(tok.as_str())) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Single-pass Worker line scan computing both Work body score/snippet (latest
+/// matching row wins, matching reverse-order semantics) and message candidates.
+fn scan_worker_lines_fused(
+    scan: &MessageScanSession<'_>,
+    title_lower: &str,
+    query: &PreciseQueryTokens<'_>,
+    score_body: bool,
+    collect_messages: bool,
+    out: &mut Vec<CandidateMessage>,
+) -> (u32, Option<String>) {
+    let mut best_body_score = 0_u32;
+    let mut best_body_snippet: Option<String> = None;
+    let mut next_turn = 0_usize;
+    let mut current_turn: Option<usize> = None;
+    let mut owning_user_turn_id: Option<String> = None;
+
+    for line in scan.lines {
+        if let ChatLine::User { message_id, .. } = line {
+            let turn = next_turn;
+            next_turn = next_turn.saturating_add(1);
+            current_turn = Some(turn);
+            owning_user_turn_id = Some(space_state::stable_user_turn_id(
+                message_id.as_deref(),
+                turn,
+            ));
+        }
+        let (row_kind, raw_text, raw_message_id) = match line {
+            ChatLine::User {
+                text, message_id, ..
+            } => {
+                if space_state::is_internal_hidden_line_text(text) {
+                    continue;
+                }
+                (
+                    ChatHistoryRowKind::User,
+                    text.as_str(),
+                    message_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned),
+                )
+            }
+            ChatLine::Assistant {
+                text, message_id, ..
+            } => (
+                ChatHistoryRowKind::Assistant,
+                text.as_str(),
+                message_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned),
+            ),
+            ChatLine::AutomationResult { text, .. } => {
+                (ChatHistoryRowKind::AutomationResult, text.as_str(), None)
+            }
             _ => continue,
         };
         let cleaned =
@@ -1220,24 +1602,55 @@ fn score_projected_lines_precise(
             continue;
         }
         let lower = cleaned.to_lowercase();
-        if tokens.iter().all(|tok| lower.contains(tok.as_str())) {
-            return (55, Some(extract_match_snippet(&cleaned, &tokens[0])));
-        }
-        if best_score == 0
-            && tokens.iter().all(|tok| {
+        let all_in_line =
+            query.tokens.iter().all(|tok| lower.contains(tok.as_str()));
+        if all_in_line {
+            let snippet = extract_match_snippet(&cleaned, &query.tokens[0]);
+            if score_body {
+                best_body_score = 55;
+                best_body_snippet = Some(snippet.clone());
+            }
+            if collect_messages {
+                let score = if lower == query.full_query {
+                    110
+                } else if lower.contains(query.full_query) {
+                    85
+                } else {
+                    65
+                };
+                out.push(CandidateMessage {
+                    session_id: scan.session_id.to_owned(),
+                    root_session_id: scan.root_session_id.to_owned(),
+                    work_id: scan.work_id.map(str::to_owned),
+                    session_title: scan.session_title.to_owned(),
+                    raw_message_id,
+                    row_kind,
+                    turn_index: current_turn.unwrap_or(0),
+                    owning_user_turn_id: owning_user_turn_id.clone(),
+                    updated_at: scan.updated_at,
+                    snippet,
+                    score,
+                });
+            }
+        } else if score_body
+            && best_body_score < 55
+            && query.tokens.iter().all(|tok| {
                 title_lower.contains(tok.as_str())
                     || lower.contains(tok.as_str())
             })
         {
-            let first_tok = tokens
+            let first_tok = query
+                .tokens
                 .iter()
                 .find(|tok| lower.contains(tok.as_str()))
-                .map_or(tokens[0].as_str(), String::as_str);
-            best_snippet = Some(extract_match_snippet(&cleaned, first_tok));
-            best_score = 40;
+                .map_or(query.tokens[0].as_str(), String::as_str);
+            best_body_snippet =
+                Some(extract_match_snippet(&cleaned, first_tok));
+            best_body_score = 40;
         }
     }
-    (best_score, best_snippet)
+
+    (best_body_score, best_body_snippet)
 }
 
 fn collect_message_candidates(

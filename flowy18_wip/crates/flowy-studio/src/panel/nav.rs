@@ -1,7 +1,8 @@
 use super::{ActivePopover, StudioEvent, StudioPanel, StudioSurface};
 use flowy_agent::{
-    CardAction, ChatHistoryAnchor, FoldSectionOutcome, ReceiptState,
-    SessionRole,
+    CardAction, ChatHistoryAnchor, ChatHistoryDirection,
+    ChatHistoryWindowOutcome, ChatHistoryWindowRequest, FoldSectionOutcome,
+    ReceiptState, SessionRole,
 };
 use gpui::Context;
 
@@ -1107,16 +1108,24 @@ impl StudioPanel {
     }
 
     /// Navigates directly to a message anchor inside a Router or Worker
-    /// session (`D08` / `R06`), auto-expanding `fold_boundary_id` when the
-    /// target resides inside a collapsed section.
+    /// session (`D08` / `R06` / `FIX-05`), pre-validating target identity and
+    /// anchor existence before mutating active view, draft, send target, or
+    /// drawer preview state.
     pub fn open_message_in_session(
         &mut self,
         session_id: &str,
+        expected_root_session_id: Option<&str>,
+        expected_work_id: Option<&str>,
         anchor: ChatHistoryAnchor,
         fold_boundary_id: Option<&str>,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), &'static str> {
         let target_root = self.agent.root_session_id(session_id);
+        if expected_root_session_id
+            .is_some_and(|expected| expected != target_root)
+        {
+            return Err("notice.quote_target_missing");
+        }
         let root_exists = self
             .agent
             .list_sessions()
@@ -1125,31 +1134,72 @@ impl StudioPanel {
         if !root_exists {
             return Err("library.source.unavailable");
         }
-        if session_id != target_root
-            && self.agent.session_role(session_id) == SessionRole::Worker
-        {
+        let is_worker_target = expected_work_id.is_some()
+            || (session_id != target_root
+                && self.agent.session_role(session_id) == SessionRole::Worker);
+        if is_worker_target {
+            if expected_work_id.is_some_and(|wid| wid != session_id)
+                || session_id == target_root
+                || self.agent.session_role(session_id) != SessionRole::Worker
+            {
+                return Err("notice.quote_target_missing");
+            }
             let work = self
                 .agent
                 .child_works(&target_root)
                 .into_iter()
                 .find(|item| item.work_id == session_id)
                 .ok_or("library.source.unavailable")?;
+            let snap = self.agent.session_inspector_snapshot(session_id, false);
+            let resolved = crate::work_stage::resolve_work_stage_anchor(
+                &snap.lines,
+                &snap.turn_status,
+                &anchor,
+                &self.i18n,
+            )
+            .ok_or("notice.quote_target_missing")?;
             if self.open_work_in_main_stage(
                 &target_root,
                 session_id,
                 work.title,
                 cx,
             ) {
-                // Capability boundary: `ActiveWorkView::WorkSession` currently
-                // renders a single-scroll `WorkStage` with no per-message or
-                // per-turn anchor index; keep `anchor` in the signature so
-                // future Worker-stage anchoring can scroll without changing
-                // callers, without fabricating an approximate scroll position.
-                let _ = &anchor;
+                self.focus_work_stage_anchor(
+                    &target_root,
+                    session_id,
+                    anchor,
+                    resolved.expand_substep_key,
+                    cx,
+                );
                 return Ok(());
             }
             return Err("library.source.unavailable");
         }
+        let probe = self.agent.chat_history_window(&ChatHistoryWindowRequest {
+            session_id: target_root.clone(),
+            view_instance: 0,
+            request_seq: 0,
+            direction: ChatHistoryDirection::Around(anchor.clone()),
+            max_turns: 1,
+            max_bytes: 64 * 1024,
+            known_revision: None,
+            known_summary_revision: None,
+        });
+        if matches!(
+            probe.outcome,
+            ChatHistoryWindowOutcome::SessionMissing
+                | ChatHistoryWindowOutcome::TargetMissing
+                | ChatHistoryWindowOutcome::AnchorMissing
+        ) {
+            return Err("notice.quote_target_missing");
+        }
+        let same_active_router = !self.work_stage.is_active()
+            && self.surface == StudioSurface::Chat
+            && self.agent.active_session_id().as_deref()
+                == Some(target_root.as_str());
+        let return_anchor = same_active_router
+            .then(|| self.feed.read(cx).capture_current_return_anchor())
+            .flatten();
         if let Some(boundary_id) = fold_boundary_id {
             self.feed.update(cx, |feed, cx| {
                 feed.expand_fold_section_for_session(
@@ -1160,15 +1210,24 @@ impl StudioPanel {
             });
         }
         self.open_session(&target_root, cx);
+        if self.agent.active_session_id().as_deref()
+            != Some(target_root.as_str())
+        {
+            return Err("notice.session_storage_failed");
+        }
         self.sync_feed_fold_state(&target_root, cx);
         if self.surface != StudioSurface::Chat {
             self.surface = StudioSurface::Chat;
         }
-        self.feed.update(cx, |feed, cx| {
-            let _ = feed.focus_message_anchor(&anchor, cx);
+        let focused = self.feed.update(cx, |feed, cx| {
+            feed.focus_message_anchor(&anchor, return_anchor, cx)
         });
         cx.notify();
-        Ok(())
+        if focused {
+            Ok(())
+        } else {
+            Err("notice.quote_target_missing")
+        }
     }
 
     pub(super) fn sync_feed_fold_state(

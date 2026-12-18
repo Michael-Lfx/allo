@@ -11,13 +11,16 @@ pub use revision_controller::{
     WorkRevisionLedger, WorkRevisionPhase,
 };
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use flowy_agent::{
-    AcceptedMessage, AgentHandle, AttentionKind, ChildWorkState, ReceiptState,
+    AcceptedMessage, AgentHandle, AttentionKind, ChatHistoryAnchor,
+    ChatHistoryRowKind, ChatLine, ChildWorkState, ReceiptState, TurnStatus,
 };
-use gpui::{AnyElement, App, IntoElement, ScrollHandle, Window};
+use gpui::{AnyElement, App, IntoElement, ScrollHandle, Task, Window};
 
 /// Active main-stage view inside a Router conversation.
 ///
@@ -286,6 +289,204 @@ pub fn work_draft_key(root_session_id: &str, work_id: &str) -> String {
     )
 }
 
+/// Anchored target inside a main-stage Worker timeline used for exact
+/// jump-to-message scrolling and transient focus-ring highlighting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkStageMessageFocus {
+    pub root_session_id: String,
+    pub work_id: String,
+    pub anchor: ChatHistoryAnchor,
+    pub epoch: u64,
+}
+
+/// Concrete rendered timeline item matched by a [`ChatHistoryAnchor`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkStageAnchorTarget {
+    /// Index into `SessionInspectorSnapshot::lines` rendered as a message card.
+    LineIndex(usize),
+    /// Index into `collect_step_turns` rendered as a folded substep group.
+    SubstepGroup(usize),
+}
+
+/// Deterministic Worker-stage anchor resolution output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkStageResolvedAnchor {
+    pub target: WorkStageAnchorTarget,
+    pub expand_substep_key: Option<String>,
+}
+
+/// Canonical visibility check shared by [`resolve_work_stage_anchor`] and
+/// [`timeline::WorkStageCanvasView`] so an accepted anchor always maps to a
+/// rendered message card.
+pub fn work_line_display_body(
+    line: &ChatLine,
+    i18n: &flowy_i18n::I18n,
+) -> Option<String> {
+    match line {
+        ChatLine::User {
+            text, submission, ..
+        } => {
+            let body = crate::quote::clean_user_message_body(
+                text,
+                submission.as_deref(),
+            );
+            Some(crate::ports::redact_trace_text(body.trim()))
+        }
+        ChatLine::Assistant { text, .. }
+        | ChatLine::ArtifactText { text }
+        | ChatLine::AutomationResult { text, .. } => {
+            let clean =
+                crate::feed::sanitize_user_facing_bubble(text, &|k| i18n.t(k));
+            (!clean.trim().is_empty()).then_some(clean)
+        }
+        _ => None,
+    }
+}
+
+/// Resolves `anchor` strictly by stable message ID, turn index, artifact ID,
+/// or verification report inside a Worker's timeline (never guessing by title
+/// or raw line index).
+pub fn resolve_work_stage_anchor(
+    lines: &[ChatLine],
+    turn_status: &TurnStatus,
+    anchor: &ChatHistoryAnchor,
+    i18n: &flowy_i18n::I18n,
+) -> Option<WorkStageResolvedAnchor> {
+    match anchor {
+        ChatHistoryAnchor::Message { kind, id } => {
+            let target_id = id.trim();
+            if target_id.is_empty() {
+                return None;
+            }
+            for (ix, line) in lines.iter().enumerate() {
+                let matched = match line {
+                    ChatLine::User {
+                        message_id: Some(mid),
+                        ..
+                    } => {
+                        mid.trim() == target_id
+                            && kind
+                                .is_none_or(|k| k == ChatHistoryRowKind::User)
+                            && work_line_display_body(line, i18n).is_some()
+                    }
+                    ChatLine::Assistant {
+                        message_id: Some(mid),
+                        ..
+                    } => {
+                        mid.trim() == target_id
+                            && kind.is_none_or(|k| {
+                                k == ChatHistoryRowKind::Assistant
+                            })
+                            && work_line_display_body(line, i18n).is_some()
+                    }
+                    _ => false,
+                };
+                if matched {
+                    return Some(WorkStageResolvedAnchor {
+                        target: WorkStageAnchorTarget::LineIndex(ix),
+                        expand_substep_key: None,
+                    });
+                }
+            }
+        }
+        ChatHistoryAnchor::TurnIndex(target_turn) => {
+            let mut next_turn = 0_usize;
+            let mut current_turn: Option<usize> = None;
+            for (ix, line) in lines.iter().enumerate() {
+                if matches!(line, ChatLine::User { .. }) {
+                    let turn = next_turn;
+                    next_turn = next_turn.saturating_add(1);
+                    current_turn = Some(turn);
+                }
+                if current_turn.unwrap_or(0) == *target_turn
+                    && work_line_display_body(line, i18n).is_some()
+                {
+                    return Some(WorkStageResolvedAnchor {
+                        target: WorkStageAnchorTarget::LineIndex(ix),
+                        expand_substep_key: None,
+                    });
+                }
+            }
+            let turns = crate::ports::execution_steps::collect_step_turns(
+                lines,
+                turn_status,
+            );
+            if turns
+                .get(*target_turn)
+                .is_some_and(|group| !group.steps.is_empty())
+            {
+                return Some(WorkStageResolvedAnchor {
+                    target: WorkStageAnchorTarget::SubstepGroup(*target_turn),
+                    expand_substep_key: Some(format!("turn-{target_turn}")),
+                });
+            }
+        }
+        ChatHistoryAnchor::Artifact(artifact_id) => {
+            let wanted = artifact_id.trim();
+            if wanted.is_empty() {
+                return None;
+            }
+            let turns = crate::ports::execution_steps::collect_step_turns(
+                lines,
+                turn_status,
+            );
+            for (turn_ix, group) in turns.iter().enumerate() {
+                let found = group.steps.iter().any(|step| {
+                    matches!(
+                        &step.kind,
+                        crate::ports::execution_steps::StepKind::Artifact {
+                            artifact_id: id
+                        } if id.trim() == wanted
+                    )
+                });
+                if found {
+                    return Some(WorkStageResolvedAnchor {
+                        target: WorkStageAnchorTarget::SubstepGroup(turn_ix),
+                        expand_substep_key: Some(format!("turn-{turn_ix}")),
+                    });
+                }
+            }
+        }
+        ChatHistoryAnchor::Verification {
+            report_id,
+            artifact_path,
+        } => {
+            let wanted_report = report_id.trim();
+            let wanted_path = artifact_path.trim().replace('\\', "/");
+            if wanted_report.is_empty() && wanted_path.is_empty() {
+                return None;
+            }
+            let turns = crate::ports::execution_steps::collect_step_turns(
+                lines,
+                turn_status,
+            );
+            for (turn_ix, group) in turns.iter().enumerate() {
+                let found = group.steps.iter().any(|step| {
+                    matches!(
+                        &step.kind,
+                        crate::ports::execution_steps::StepKind::Verification {
+                            report_id: rid,
+                            artifact_path: ap,
+                            ..
+                        } if (!wanted_report.is_empty()
+                            && rid.trim() == wanted_report)
+                            || (wanted_report.is_empty()
+                                && !wanted_path.is_empty()
+                                && ap.trim().replace('\\', "/") == wanted_path)
+                    )
+                });
+                if found {
+                    return Some(WorkStageResolvedAnchor {
+                        target: WorkStageAnchorTarget::SubstepGroup(turn_ix),
+                        expand_substep_key: Some(format!("turn-{turn_ix}")),
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Owned main-stage Work reading state hosted on `StudioPanel`.
 #[derive(Default)]
 pub struct WorkStageState {
@@ -293,6 +494,12 @@ pub struct WorkStageState {
     pub expanded_substeps: HashSet<String>,
     pub scroll: ScrollHandle,
     pub revisions: WorkRevisionLedger,
+    pub pending_scroll_focus: Option<WorkStageMessageFocus>,
+    pub pending_scroll_retries: u8,
+    pub highlighted_message: Option<WorkStageMessageFocus>,
+    pub highlight_epoch: u64,
+    pub(crate) highlight_task: Option<Task<()>>,
+    pub(crate) rendered_focus_child: Rc<Cell<Option<(u64, usize)>>>,
 }
 
 impl std::fmt::Debug for WorkStageState {
@@ -300,6 +507,7 @@ impl std::fmt::Debug for WorkStageState {
         f.debug_struct("WorkStageState")
             .field("active_view", &self.active_view)
             .field("expanded_substeps", &self.expanded_substeps.len())
+            .field("highlighted_message", &self.highlighted_message)
             .finish_non_exhaustive()
     }
 }
@@ -310,9 +518,18 @@ impl WorkStageState {
         !self.active_view.is_router()
     }
 
+    pub fn clear_message_focus(&mut self) {
+        self.pending_scroll_focus = None;
+        self.pending_scroll_retries = 0;
+        self.highlighted_message = None;
+        self.highlight_task = None;
+        self.rendered_focus_child.set(None);
+    }
+
     pub fn reset_to_router(&mut self) {
         self.active_view = ActiveWorkView::Router;
         self.expanded_substeps.clear();
+        self.clear_message_focus();
     }
 
     pub fn toggle_substep(&mut self, key: String) {
@@ -436,6 +653,9 @@ pub fn build_stage_canvas_element(
             work_progress,
             expanded_substeps: state.expanded_substeps.clone(),
             scroll: state.scroll.clone(),
+            highlighted_message: state.highlighted_message.clone(),
+            pending_scroll_focus: state.pending_scroll_focus.clone(),
+            rendered_focus_child: Rc::clone(&state.rendered_focus_child),
             i18n: i18n.clone(),
             on_action,
         }

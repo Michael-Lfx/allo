@@ -161,11 +161,23 @@ impl ChatFeed {
         self.apply_quote_jump_to_row(row, Some(return_anchor), cx)
     }
 
+    /// Captures the current reading position as a return anchor before an
+    /// in-session search jump so the user can return cleanly.
+    #[must_use]
+    pub(crate) fn capture_current_return_anchor(
+        &self,
+    ) -> Option<super::reading_anchor::QuoteReturnAnchor> {
+        (!self.lines.is_empty()).then(|| self.build_quote_return_anchor(None))
+    }
+
     /// Expands any collapsed section owning `anchor` and scrolls to the target
-    /// row, requesting an `Around` window when a message ID lies off-page.
+    /// row, requesting an `Around` window when a message ID lies off-page, and
+    /// optionally recording a return anchor when jumping within the active
+    /// Router chat.
     pub(crate) fn focus_message_anchor(
         &mut self,
         anchor: &ChatHistoryAnchor,
+        return_anchor: Option<super::reading_anchor::QuoteReturnAnchor>,
         cx: &mut Context<'_, Self>,
     ) -> bool {
         match anchor {
@@ -186,12 +198,16 @@ impl ChatFeed {
                     self.expand_fold_section_for(&boundary_id, cx);
                 }
                 if let Some(row) = self.find_message_row_by_id(target_id) {
-                    return self.apply_quote_jump_to_row(row, None, cx);
+                    return self.apply_quote_jump_to_row(
+                        row,
+                        return_anchor,
+                        cx,
+                    );
                 }
                 if self.is_windowed() {
                     cx.emit(super::HistoryPageRequest::LocateQuote {
                         source_message_id: target_id.to_owned(),
-                        return_anchor: None,
+                        return_anchor,
                     });
                     return true;
                 }
@@ -216,13 +232,14 @@ impl ChatFeed {
                     if self.is_windowed() {
                         cx.emit(super::HistoryPageRequest::LocateTurn {
                             turn_index: *turn,
+                            return_anchor,
                         });
                         return true;
                     }
                     cx.emit(super::FeedNotice("notice.quote_target_missing"));
                     return false;
                 };
-                self.apply_quote_jump_to_row(row, None, cx)
+                self.apply_quote_jump_to_row(row, return_anchor, cx)
             }
             ChatHistoryAnchor::Artifact(id) => self.focus_artifact(id, cx),
             ChatHistoryAnchor::Verification {
@@ -235,6 +252,7 @@ impl ChatFeed {
     pub(crate) fn focus_loaded_turn(
         &mut self,
         turn: usize,
+        return_anchor: Option<super::reading_anchor::QuoteReturnAnchor>,
         cx: &mut Context<'_, Self>,
     ) -> bool {
         let owning_boundary = super::section_fold::boundary_for_turn_or_message(
@@ -253,7 +271,7 @@ impl ChatFeed {
             cx.emit(super::FeedNotice("notice.quote_target_missing"));
             return false;
         };
-        self.apply_quote_jump_to_row(row, None, cx)
+        self.apply_quote_jump_to_row(row, return_anchor, cx)
     }
 
     pub(crate) fn focus_loaded_quote_target(
@@ -335,6 +353,7 @@ impl ChatFeed {
         super::reading_anchor::QuoteReturnAnchor {
             row_kind,
             message_id,
+            turn_index: self.global_turn_for_row(anchor_ix),
             row_id: self.row_ids.get(anchor_ix).copied(),
             content_fingerprint,
             offset_px: f32::from(prev_top.offset_in_item).max(0.0),
@@ -362,9 +381,10 @@ impl ChatFeed {
             let row_ids_ref = &self.row_ids;
             let st =
                 self.reading_states.entry(self.session.clone()).or_default();
-            if let Some(anchor) = return_anchor {
-                st.quote_return = Some(anchor);
-            }
+            // Any explicit jump owns the return capsule: `Some` records the
+            // new origin and `None` (cross-view / external jump) clears any
+            // stale capsule left by an unrelated earlier jump.
+            st.quote_return = return_anchor;
             st.follow_bottom = false;
             super::reading_anchor::capture_visible_anchor(
                 st,

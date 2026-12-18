@@ -480,6 +480,28 @@ impl ChatFeed {
         allow_remote: bool,
         cx: &mut Context<'_, Self>,
     ) -> bool {
+        self.restore_quote_return_anchor_inner(anchor, allow_remote, false, cx)
+    }
+
+    /// Restores a saved return anchor after a windowed `Around` page has
+    /// loaded for it. Unlike the local attempt, this permits resolving an
+    /// ID-less anchor through its saved global turn index once the original
+    /// row entities have been replaced by the fetched page.
+    pub(crate) fn restore_loaded_quote_return_anchor(
+        &mut self,
+        anchor: reading_anchor::QuoteReturnAnchor,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        self.restore_quote_return_anchor_inner(anchor, false, true, cx)
+    }
+
+    fn restore_quote_return_anchor_inner(
+        &mut self,
+        anchor: reading_anchor::QuoteReturnAnchor,
+        allow_remote: bool,
+        allow_turn_fallback: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
         if self.lines.is_empty() {
             cx.emit(FeedNotice("notice.quote_target_missing"));
             cx.notify();
@@ -496,17 +518,34 @@ impl ChatFeed {
                 }
             })
         } else {
-            anchor.row_id.and_then(|rid| {
+            let exact_row = anchor.row_id.and_then(|rid| {
                 let ix = self.row_ids.iter().position(|&c| c == rid)?;
                 let line = self.lines.get(ix)?;
                 (reading_anchor::line_stable_key(line).is_none()
                     && anchor.content_fingerprint
                         == Some(reading_anchor::line_content_fingerprint(line)))
                 .then_some(ix)
+            });
+            exact_row.or_else(|| {
+                if !allow_turn_fallback {
+                    return None;
+                }
+                // Reject a locally mutated/reinserted row whose old `row_id`
+                // still exists: only a replaced window may re-anchor by turn.
+                if anchor.row_id.is_some_and(|rid| self.row_ids.contains(&rid))
+                {
+                    return None;
+                }
+                anchor.turn_index.and_then(|turn| {
+                    (0..self.lines.len())
+                        .find(|&ix| self.global_turn_for_row(ix) == Some(turn))
+                })
             })
         };
         let Some(target_ix) = target_ix else {
-            if allow_remote && anchor.message_id.is_some() && self.is_windowed()
+            if allow_remote
+                && (anchor.message_id.is_some() || anchor.turn_index.is_some())
+                && self.is_windowed()
             {
                 cx.emit(HistoryPageRequest::ReturnToQuoteOrigin { anchor });
                 return false;

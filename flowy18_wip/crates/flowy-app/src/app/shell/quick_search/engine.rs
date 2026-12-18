@@ -321,7 +321,32 @@ pub(in crate::app) fn build_search_results(
         PreciseSearchResults::default()
     };
     let sessions = if session_cap > 0 {
-        sources.agent.search_sessions(query, session_cap)
+        if scope == SearchScope::All && !query.is_empty() {
+            let mut covered_roots: HashSet<String> = HashSet::new();
+            for hit in precise
+                .works
+                .iter()
+                .filter(|hit| !is_hidden_internal_text(&hit.title))
+                .take(work_cap)
+            {
+                covered_roots.insert(hit.root_session_id.clone());
+            }
+            for hit in precise
+                .messages
+                .iter()
+                .filter(|hit| !is_hidden_internal_text(&hit.snippet))
+                .take(message_cap)
+            {
+                covered_roots.insert(hit.root_session_id.clone());
+            }
+            sources.agent.search_sessions_excluding_roots(
+                query,
+                session_cap,
+                &covered_roots,
+            )
+        } else {
+            sources.agent.search_sessions(query, session_cap)
+        }
     } else {
         Vec::new()
     };

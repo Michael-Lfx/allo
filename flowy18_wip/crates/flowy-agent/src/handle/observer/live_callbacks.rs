@@ -234,6 +234,7 @@ impl TurnObserver for UiObserver {
                     text: text.to_owned(),
                     message_id: None,
                 });
+                self.state.bump_search_revision();
             }
         }
     }
@@ -679,6 +680,7 @@ impl TurnObserver for UiObserver {
         {
             live.projection
                 .bind_committed_assistant_message_ids(messages);
+            self.state.bump_search_revision();
         }
     }
 

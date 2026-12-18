@@ -90,6 +90,11 @@ impl FlowyApp {
             self.artifact_library
                 .update(cx, |coord, _| coord.mark_preview_closed());
         }
+        if self.active_dialog == state::ActiveDialog::QuickSearch
+            && dialog != state::ActiveDialog::QuickSearch
+        {
+            self.quick_search.reset();
+        }
         self.active_dialog = dialog;
         cx.notify();
     }
@@ -187,6 +192,9 @@ impl FlowyApp {
                 if previous == state::ActiveDialog::ArtifactPreview {
                     self.artifact_library
                         .update(cx, |coord, _| coord.mark_preview_closed());
+                }
+                if previous == state::ActiveDialog::QuickSearch {
+                    self.quick_search.reset();
                 }
             }
             _ => {}
@@ -808,6 +816,9 @@ impl FlowyApp {
                 panel.stash_current_session_draft(cx);
             });
         }
+        let library_loaded = events.iter().any(|event| {
+            matches!(event, ArtifactLibraryEvent::ArtifactsLoaded(_))
+        });
         let follow_ups = {
             let mut host = ArtifactHostContext {
                 coordinator: &self.artifact_library,
@@ -819,6 +830,10 @@ impl FlowyApp {
             };
             apply_artifact_library_events_to_host(&mut host, events, cx)
         };
+        if library_loaded {
+            self.quick_search.note_library_changed();
+            self.maybe_refresh_quick_search(cx);
+        }
         for follow_up in follow_ups {
             match follow_up {
                 ArtifactHostFollowUp::ActivatePreviewDialog => {
