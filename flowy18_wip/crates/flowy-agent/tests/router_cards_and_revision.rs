@@ -100,6 +100,7 @@ fn review_attention_orphan_receipt_is_dismissible_and_stale_target_stays_stale()
 fn pr2b_two_workers_approval_isolation_child_card_projection_and_override() {
     let root = temp_dir("pr2b-two-workers-proj");
     let gate = PromptGate::new();
+    let deck_requested = AtomicBool::new(false);
     let shell_tool_name = if cfg!(windows) { "powershell" } else { "bash" };
     let risky_cmd = if cfg!(windows) {
         "Remove-Item -Recurse -Force ./stale_cache"
@@ -154,8 +155,11 @@ fn pr2b_two_workers_approval_isolation_child_card_projection_and_override() {
                 }
                 return MockReply::Text("w2-finished".into());
             }
+            // The host replays the approved shell before the first model
+            // request. Later calls in the same turn carry deck/verify results.
             if req.last_user.contains("[ToolApproved]")
-                && req.last_tool_result.is_none()
+                && req.last_tool_result.is_some()
+                && !deck_requested.swap(true, Ordering::SeqCst)
             {
                 return MockReply::ToolCalls(vec![(
                     "w1-deck".into(),
