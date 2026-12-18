@@ -442,6 +442,7 @@ fn round2_review_disambiguation_preserves_other_results_in_the_batch() {
                 role: SessionRole::Worker,
                 access_mode,
                 root_session_id: Some(router.clone()),
+                origin: flowy_agent_core::SessionOrigin::Home,
                 ..Default::default()
             })
             .unwrap();
@@ -487,11 +488,14 @@ fn round2_review_disambiguation_preserves_other_results_in_the_batch() {
             observed_at_ms: now_ms(),
         },
     );
-    lock(&handle.inner.state.router_inboxes)
-        .entry(router.clone())
-        .or_default()
-        .events
-        .extend(events);
+    for event in events {
+        work_events::push_worker_work_event(
+            &handle.inner.state,
+            &router,
+            event,
+            Some(&engine),
+        );
+    }
     handle.set_autonomous_drain(true);
     work_events::schedule_router_inbox_flush(&handle.inner, &router);
     wait_until(
