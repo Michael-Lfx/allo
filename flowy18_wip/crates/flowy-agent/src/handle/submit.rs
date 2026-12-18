@@ -1,5 +1,7 @@
 //! Turn submission, tool/skill prompt assembly, and streaming execution dispatch.
 
+mod activation;
+mod admission;
 mod delivery_preflight;
 pub(super) const DELIVERY_GATE_REJECTED: &str =
     "DELIVERY_UNVERIFIED: NEEDS_VERIFICATION";
@@ -14,33 +16,31 @@ mod turn_settlement;
 pub(in crate::handle) mod turn_settlement;
 mod verify_and_disambiguation;
 
+use std::ops::ControlFlow;
 use std::sync::Arc;
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::Ordering;
 
 use flowy_agent_core::{
-    AcceptanceQueue, BranchHeartbeat, PromptSubmission, ReceiptState, RunError,
-    SessionOrigin, SessionRole, TurnScope, TurnState, echo_stream_fn,
-    types::{CancelToken, MessageSource, Role},
+    AcceptanceQueue, PromptSubmission, ReceiptState, RunError, SessionRole,
+    TurnScope, echo_stream_fn,
+    types::{MessageSource, Role},
 };
 
 #[cfg(any(test, feature = "test-support"))]
 use super::SubmissionSelection;
 use super::approval_gate::TurnStartPolicy;
 use super::guards::{PreStagedWorkerProviders, normalize_cwd_key};
-use super::observer::{self, ensure_engine_session, persist_index};
+use super::observer::{self, persist_index};
 use super::{
-    AcceptedClaim, AgentRuntime, AgentUpdate, MAX_AUTO_TITLE_ATTEMPTS,
-    RECEIPT_SUPERSEDED_ERR, ResumedSubmission, RouterTurnSubmissionContext,
-    TITLE_MAX_CHARS, TurnStatus, lock, log_storage_io_error, now_ms, title,
+    AcceptedClaim, AgentRuntime, AgentUpdate, ResumedSubmission,
+    RouterTurnSubmissionContext, lock, log_storage_io_error,
 };
 
 #[cfg(test)]
 pub(super) use run_config::map_capability_workspace_err;
 
-use self::prompt_assembly::{
-    AssembledTurnPrompt, BusyRouterFollowupInput, PromptAssemblyInput,
-};
+use self::activation::{LiveTurnStart, activate_session};
+use self::admission::AdmittedTurn;
+use self::prompt_assembly::{AssembledTurnPrompt, PromptAssemblyInput};
 use self::run_config::{BuiltRunConfig, RunConfigBuildInput, RunConfigOutcome};
 use self::turn_settlement::{TurnSettlementSpec, spawn_turn_settlement};
 
@@ -168,255 +168,27 @@ impl AgentRuntime {
         self: &Arc<Self>,
         req: TargetedSubmitRequest<'_>,
     ) -> Result<String, &'static str> {
-        let TargetedSubmitRequest {
-            explicit_session_id,
+        let AdmittedTurn {
+            engine,
+            id,
+            core_session,
+            submit_service_epoch,
             text,
-            structured_submission,
-            direct_user_raw_digest,
             submission,
-            #[cfg(any(test, feature = "test-support"))]
-            selection,
-            mut pending_claim,
+            effective_submission,
+            effective_turn_scope,
+            direct_user_raw_digest,
             reply_to_object_id,
+            mut pending_claim,
             mut resumed,
             pre_staged,
-            turn_scope,
-        } = req;
-        let text = text.trim();
-        let bypass_busy_queue =
-            resumed.as_ref().is_some_and(|item| item.bypass_busy_queue);
-        let effective_submission = structured_submission
-            .or_else(|| {
-                pending_claim
-                    .as_ref()
-                    .and_then(|claim| claim.structured_submission.clone())
-            })
-            .or_else(|| {
-                resumed
-                    .as_ref()
-                    .and_then(|item| item.structured_submission.clone())
-            });
-        tracing::debug!(
-            target: "flowy.prompt",
-            stage = "AgentHandle::submit_message",
-            chars = text.chars().count(),
-            retry = submission.is_some(),
-            structured = effective_submission.is_some(),
-            "enter"
-        );
-        let is_empty = effective_submission
-            .as_ref()
-            .map_or_else(|| text.is_empty(), PromptSubmission::is_empty);
-        if is_empty {
-            return Err("notice.prompt_empty");
-        }
-        if self.is_initializing() {
-            return Err("library.loading");
-        }
+            is_router_announcement,
+            is_card_resume,
+        } = match self.admit_submission_locked(req)? {
+            ControlFlow::Break(session_id) => return Ok(session_id),
+            ControlFlow::Continue(turn) => turn,
+        };
         let state = &self.state;
-        if *lock(&state.load_failed) {
-            return Err("notice.session_storage_failed");
-        }
-        // Re-verify receipt liveness inside `dispatch` so a concurrent
-        // `cancel_task(TaskTarget::Receipt)` between `bind` and submit never
-        // dispatches a cancelled prompt (closes Window A TOCTOU).
-        if let Some(claim) = &pending_claim {
-            let queue = AcceptanceQueue::new(state.root.clone());
-            let still_owned = queue
-                .get(&claim.receipt_id)
-                .map_err(|_| "notice.session_storage_failed")?
-                .is_some_and(|receipt| {
-                    receipt.completed_at_ms.is_none()
-                        && !receipt.dead
-                        && !receipt.cancelled
-                        && !receipt.quarantined
-                        && receipt.lease.as_ref().is_some_and(|lease| {
-                            lease.attempt_id == claim.attempt_id
-                        })
-                });
-            if !still_owned {
-                return Err(RECEIPT_SUPERSEDED_ERR);
-            }
-        }
-        let engine = lock(&self.engine).clone().ok_or("notice.agent_failed")?;
-        let is_router_announcement = resumed
-            .as_ref()
-            .is_some_and(|item| item.is_router_announcement);
-        if let Some(sub) = submission {
-            if bypass_busy_queue {
-                let message_id = format!("submission-{sub:032x}");
-                let committed = engine.with_sessions(|records| {
-                    records.iter().find_map(|rec| {
-                        rec.messages
-                            .iter()
-                            .any(|m| m.role == Role::User && m.id == message_id)
-                            .then(|| rec.id.clone())
-                    })
-                });
-                if let Some(session) = committed {
-                    return Ok(session);
-                }
-            } else if let Some(session) = engine.submitted_session(sub) {
-                return Ok(session);
-            }
-        }
-        if let Some(sub) = submission {
-            let expected_card_id = format!("disambig-submission-{sub:032x}");
-            if let Some(existing_sid) =
-                engine.sessions().into_iter().find_map(|rec| {
-                    rec.pending_cards
-                        .iter()
-                        .any(|card| card.card_id() == expected_card_id)
-                        .then_some(rec.id)
-                })
-            {
-                return Ok(existing_sid);
-            }
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        if selection.is_some_and(|selection| {
-            self.state.context_generation.load(Ordering::Acquire)
-                != selection.generation
-                || lock(&state.active).as_deref() != selection.active
-        }) {
-            return Err("notice.agent_busy");
-        }
-        let submit_service_epoch = self.service_epoch();
-        if explicit_session_id.is_none()
-            && lock(&state.active).is_none()
-            && !self.can_send_new_session_route()
-        {
-            return Err("notice.route_identity_unverified");
-        }
-        let id = match explicit_session_id {
-            Some(target_id) => {
-                if !lock(&state.live).contains_key(target_id) {
-                    return Err("notice.agent_failed");
-                }
-                target_id.to_owned()
-            }
-            None => self.ensure_active_session_locked()?,
-        };
-        if let Err(error) = ensure_engine_session(&engine, &id) {
-            log_storage_io_error(
-                "ensure structured session",
-                &flowy_agent_core::SessionIndex::path(&state.root),
-                &error,
-            );
-            state.report_storage_error();
-        }
-        let core_session = engine.session(&id).ok_or("notice.agent_failed")?;
-        if core_session.role == SessionRole::Router
-            && self.is_session_archived(&id)
-        {
-            return Err("notice.target_archived");
-        }
-        let _ = self.ensure_session_route_allowed(&id)?;
-        // Re-verify queued follow-up liveness and durable scope inside
-        // `dispatch` so a concurrent cancel/pull-back, moved folder, revoked
-        // permission, or missing legacy scope never dispatches unsafely.
-        let verified_followup_scope = if let Some(expected_id) = resumed
-            .as_ref()
-            .and_then(|item| item.expected_pending_followup_id.as_deref())
-        {
-            let Some(matched) = core_session
-                .pending_router_followups
-                .iter()
-                .find(|item| item.submission_id == expected_id)
-            else {
-                return Err(RECEIPT_SUPERSEDED_ERR);
-            };
-            Some(
-                super::sessions::verify_followup_turn_scope(matched).map_err(
-                    super::contracts::FollowupScopeBlockReason::notice_key,
-                )?,
-            )
-        } else {
-            None
-        };
-        self.validate_session_workspace_by_record(&id, &core_session)?;
-        let is_card_resume = resumed.as_ref().is_some_and(|item| {
-            matches!(item.prompt_source, MessageSource::CardResume)
-                || item.contract.is_some()
-        });
-        let is_system_event = resumed.as_ref().is_some_and(|item| {
-            matches!(item.prompt_source, MessageSource::SystemEvent { .. })
-        });
-        let effective_turn_scope = if let Some(scope) = verified_followup_scope
-        {
-            Some(scope)
-        } else if let Some(scope) = turn_scope.or_else(|| {
-            resumed.as_mut().and_then(|item| item.turn_scope.take())
-        }) {
-            Some(super::sessions::validate_turn_scope(&scope).map_err(
-                super::contracts::FollowupScopeBlockReason::notice_key,
-            )?)
-        } else if core_session.role == SessionRole::Router
-            && !is_router_announcement
-            && !is_card_resume
-            && !is_system_event
-        {
-            match (&core_session.origin, &core_session.workspace) {
-                (SessionOrigin::Home, _) => Some(TurnScope::home()),
-                (SessionOrigin::Project { project_id }, Some(ws)) => {
-                    let safe = super::sessions::validate_bound_workspace_dir(
-                        &ws.root,
-                    )?;
-                    Some(TurnScope::project(project_id.clone(), safe))
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
-        if let Some(expected_ver) =
-            pending_claim.as_ref().and_then(|c| c.expected_task_version)
-        {
-            let cur_ver = core_session.current_task_version();
-            if cur_ver > 0 && expected_ver < cur_ver {
-                return Err(RECEIPT_SUPERSEDED_ERR);
-            }
-        }
-        if !is_card_resume
-            && core_session.role != SessionRole::Router
-            && (!core_session.pending_cards.is_empty()
-                || core_session.status == TurnState::WaitingForUser
-                || lock(&state.live).get(&id).is_some_and(|session| {
-                    session.status == TurnStatus::WaitingForUser
-                }))
-        {
-            return Err("notice.card_pending");
-        }
-        self.settle_finishing_fence(&engine, &id);
-        let target_busy = lock(&state.live)
-            .get(&id)
-            .is_some_and(|session| session.status.is_busy())
-            || engine.is_active(&id);
-        if core_session.role == SessionRole::Router
-            && target_busy
-            && !bypass_busy_queue
-            && pending_claim.is_none()
-        {
-            return self.enqueue_busy_router_followup_locked(
-                BusyRouterFollowupInput {
-                    engine: &engine,
-                    id: &id,
-                    core_session: &core_session,
-                    text,
-                    submission,
-                    reply_to_object_id,
-                    effective_submission,
-                    turn_scope: effective_turn_scope,
-                },
-            );
-        }
-        if target_busy
-            || (pending_claim.is_some()
-                && core_session.role != SessionRole::Router
-                && self.in_flight_work_count() >= self.max_concurrent_works())
-        {
-            return Err("notice.agent_busy");
-        }
         let config = lock(&self.config).clone();
         let resumed_scoped_write_targets = resumed
             .as_ref()
@@ -791,73 +563,21 @@ impl AgentRuntime {
                 }
                 return Err("notice.agent_failed");
             };
-            let now = now_ms();
-            let prev_status =
-                std::mem::replace(&mut session.status, TurnStatus::Running);
-            session.active_turn_is_internal = is_background_announcement;
-            session.active_turn_prev_status =
-                is_background_announcement.then(|| {
-                    if prev_status.is_busy() {
-                        TurnStatus::Completed
-                    } else {
-                        prev_status
-                    }
-                });
-            session.turn_started_at = Some(now);
-            session.updated_at = now;
-            if let Some(rid) = turn_dispatch_receipt_id {
-                session.active_dispatch_receipt_id = Some(rid);
-            } else if !is_internal_event_turn
-                && prompt.display.as_deref() != Some("")
-            {
-                session.active_dispatch_receipt_id = None;
-            }
-            session.heartbeat = Some(BranchHeartbeat {
-                last_completed: None,
-                last_completed_at_ms: None,
-                current_action: "thinking".to_owned(),
-                next_check_hint: Some(
-                    "awaiting first tool or model step".to_owned(),
-                ),
-                awaiting_evidence: true,
-            });
-            if !skip_push_user_line {
-                session.projection.push_user_with_submission(
-                    &user_display_text,
+            let title = activate_session(
+                session,
+                LiveTurnStart {
+                    is_background_announcement,
+                    turn_dispatch_receipt_id,
+                    clear_dispatch_receipt: !is_internal_event_turn
+                        && prompt.display.as_deref() != Some(""),
+                    skip_push_user_line,
+                    user_display_text: &user_display_text,
                     user_message_id,
                     persisted_user_submission,
-                );
-            }
-            let title = if skip_auto_title {
-                (None, None)
-            } else if session.titled {
-                let signal = if session.auto_title_pending
-                    && !session.auto_title_in_flight
-                    && session.auto_title_attempts < MAX_AUTO_TITLE_ATTEMPTS
-                    && config.api_key.is_some()
-                {
-                    session.title_signal.cancel();
-                    let signal = CancelToken::new();
-                    session.title_signal = signal.clone();
-                    Some(signal)
-                } else {
-                    None
-                };
-                (None, signal)
-            } else {
-                session.title = title::clamp_title(
-                    &title::fallback_title(&user_display_text, TITLE_MAX_CHARS),
-                    TITLE_MAX_CHARS,
-                );
-                session.titled = true;
-                session.auto_title_pending = true;
-                let signal = config.api_key.is_some().then(CancelToken::new);
-                if let Some(signal) = &signal {
-                    session.title_signal.cancel();
-                    session.title_signal = signal.clone();
-                }
-                (Some(session.title.clone()), signal)
-            };
+                    skip_auto_title,
+                    can_generate_title: config.api_key.is_some(),
+                },
+            );
             drop(live);
             title
         };
@@ -872,29 +592,13 @@ impl AgentRuntime {
             && turn_dispatch_receipt_absent
             && self.service_epoch() == submit_service_epoch
         {
-            let expected_msg_id = format!("submission-{sub_val:032x}");
-            let bytes_match = engine
-                .with_session(&id, |rec| {
-                    rec.role == SessionRole::Router
-                        && rec.messages.iter().any(|msg| {
-                            msg.id == expected_msg_id
-                                && super::direct_user_provenance::message_plain_text_for_attestation(msg)
-                                    .is_some_and(|raw| {
-                                        super::direct_user_provenance::sha256_bytes(
-                                            raw.as_bytes(),
-                                        ) == expected_digest
-                                    })
-                        })
-                })
-                .unwrap_or(false);
-            if bytes_match {
-                lock(&state.direct_user_provenance).record(
-                    id.clone(),
-                    expected_msg_id,
-                    expected_digest,
-                    submit_service_epoch,
-                );
-            }
+            self.attest_persisted_user_message(
+                &engine,
+                &id,
+                sub_val,
+                expected_digest,
+                submit_service_epoch,
+            );
         }
         if let Some(title) = fallback_title
             && engine.set_session_title(&id, title, true).is_err()

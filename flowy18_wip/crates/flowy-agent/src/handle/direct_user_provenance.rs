@@ -9,12 +9,12 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 
 use flowy_agent_core::{
-    PromptSubmission, SessionRole,
+    Engine, PromptSubmission, SessionRole,
     types::{ContentBlock, Message, MessageSource, Role},
 };
 use sha2::{Digest, Sha256};
 
-use super::{AgentHandle, lock, observer};
+use super::{AgentHandle, AgentRuntime, lock, observer};
 
 const MAX_ATTESTATIONS: usize = 2_048;
 
@@ -166,6 +166,40 @@ pub(super) fn message_plain_text_for_attestation(
             Some(text.as_str())
         }
         _ => None,
+    }
+}
+
+impl AgentRuntime {
+    pub(super) fn attest_persisted_user_message(
+        &self,
+        engine: &Engine,
+        id: &str,
+        sub_val: u128,
+        expected_digest: [u8; 32],
+        submit_service_epoch: u64,
+    ) {
+        let expected_msg_id = format!("submission-{sub_val:032x}");
+        let bytes_match = engine
+            .with_session(id, |rec| {
+                rec.role == SessionRole::Router
+                    && rec.messages.iter().any(|msg| {
+                        msg.id == expected_msg_id
+                            && message_plain_text_for_attestation(msg)
+                                .is_some_and(|raw| {
+                                    sha256_bytes(raw.as_bytes())
+                                        == expected_digest
+                                })
+                    })
+            })
+            .unwrap_or(false);
+        if bytes_match {
+            lock(&self.state.direct_user_provenance).record(
+                id.to_owned(),
+                expected_msg_id,
+                expected_digest,
+                submit_service_epoch,
+            );
+        }
     }
 }
 
