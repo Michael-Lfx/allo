@@ -742,7 +742,7 @@ pub(in crate::handle) fn spawn_turn_settlement<F>(
                         &engine, &root_id, &id,
                     );
                 if needs_optional_summary {
-                    work_events::push_work_event(
+                    work_events::push_worker_work_event(
                         &state,
                         &root_id,
                         work_events::WorkEvent {
@@ -754,6 +754,7 @@ pub(in crate::handle) fn spawn_turn_settlement<F>(
                             kind,
                             observed_at_ms: now_ms(),
                         },
+                        Some(engine.as_ref()),
                     );
                     inbox_flush_target = Some(root_id);
                 } else if goal_wake {

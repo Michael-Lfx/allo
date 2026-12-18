@@ -316,6 +316,12 @@ pub(super) struct HostState {
     pub(super) before_card_resume_submit_hook: Mutex<Option<WorkerFaultHook>>,
     #[cfg(test)]
     pub(super) after_first_child_deleted_hook: Mutex<Option<WorkerFaultHook>>,
+    /// Deterministic fault injection for the direct work-result fallback:
+    /// nonzero consumes one injected failure before committing any result.
+    #[cfg(test)]
+    pub(super) fallback_failures_remaining: AtomicUsize,
+    #[cfg(test)]
+    pub(super) fallback_calls: AtomicUsize,
     /// Host/test verifier consulted before retrying an unknown mutating external effect.
     pub(super) external_effect_verifier:
         Mutex<Option<flowy_agent_core::ExternalEffectVerifier>>,
@@ -497,7 +503,11 @@ impl HostState {
             #[cfg(test)]
             after_worker_strict_enqueue_before_ledger_hook: Mutex::new(None),
             #[cfg(test)]
-            before_revise_enqueue_hook: Mutex::new(None),
+        before_revise_enqueue_hook: Mutex::new(None),
+        #[cfg(test)]
+        fallback_failures_remaining: AtomicUsize::new(0),
+        #[cfg(test)]
+        fallback_calls: AtomicUsize::new(0),
             #[cfg(test)]
             before_card_resume_submit_hook: Mutex::new(None),
             #[cfg(test)]
