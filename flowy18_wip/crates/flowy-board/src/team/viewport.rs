@@ -1,0 +1,297 @@
+//! Infinite-canvas viewport rendering, pan drag-threshold gesture tracking,
+//! cursor-anchored wheel zoom, and `PrepaintBounds` responsive measurement for
+//! [`super::TeamCanvasView`].
+
+use flowy_ui as theme;
+use flowy_ui::Clickable as _;
+use gpui::{
+    AnyElement, Context, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Role, ScrollDelta, ScrollEvent, div,
+    prelude::*, px,
+};
+use gpui_kit::base::TestSupportExt as _;
+
+use super::TeamCanvasEvent;
+use super::canvas_view::TeamCanvasView;
+use super::edge_layer::TeamTreeEdgeElement;
+use super::layout::{
+    CanvasPoint, CanvasVisibilityPlan, DRAG_THRESHOLD_PX, TeamEdgeGeometry,
+    TeamNodeId, TeamTreeLayout, preserve_manual_camera,
+};
+use super::scene::{ProjectedScene, TeamCanvasScene};
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::team) struct CanvasDragState {
+    origin: CanvasPoint,
+    last: CanvasPoint,
+    moved_beyond_threshold: bool,
+}
+
+impl TeamCanvasView {
+    pub(in crate::team) fn begin_drag(&mut self, position: Point<Pixels>) {
+        let pt = CanvasPoint::new(f32::from(position.x), f32::from(position.y));
+        self.suppress_next_click = false;
+        self.drag_state = Some(CanvasDragState {
+            origin: pt,
+            last: pt,
+            moved_beyond_threshold: false,
+        });
+    }
+
+    pub(in crate::team) fn update_drag(
+        &mut self,
+        event: &MouseMoveEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(mut drag) = self.drag_state else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.drag_state = None;
+            return;
+        }
+        let pos = CanvasPoint::new(
+            f32::from(event.position.x),
+            f32::from(event.position.y),
+        );
+        let dx_total = pos.x - drag.origin.x;
+        let dy_total = pos.y - drag.origin.y;
+        if !drag.moved_beyond_threshold
+            && dx_total.hypot(dy_total) > DRAG_THRESHOLD_PX
+        {
+            drag.moved_beyond_threshold = true;
+            self.suppress_next_click = true;
+        }
+        if drag.moved_beyond_threshold {
+            let step_dx = pos.x - drag.last.x;
+            let step_dy = pos.y - drag.last.y;
+            self.camera.pan_by(step_dx, step_dy);
+            cx.notify();
+        }
+        drag.last = pos;
+        self.drag_state = Some(drag);
+    }
+
+    pub(in crate::team) fn end_drag(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(drag) = self.drag_state.take()
+            && drag.moved_beyond_threshold
+        {
+            self.suppress_next_click = true;
+            cx.emit(TeamCanvasEvent::CameraChanged(self.camera));
+            cx.notify();
+        }
+    }
+
+    pub(in crate::team) fn handle_wheel(
+        &mut self,
+        event: &ScrollEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let dy = match event.delta {
+            ScrollDelta::Lines(lines) => lines.y,
+            ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / 40.0,
+        };
+        if dy.abs() <= f32::EPSILON {
+            return;
+        }
+        let factor = dy.mul_add(0.12, 1.0).clamp(0.75, 1.3);
+        let cursor = CanvasPoint::new(
+            f32::from(event.position.x),
+            f32::from(event.position.y),
+        );
+        let origin = self.viewport_origin();
+        self.camera
+            .zoom_at(cursor, origin, self.camera.zoom * factor);
+        cx.stop_propagation();
+        cx.emit(TeamCanvasEvent::CameraChanged(self.camera));
+        cx.notify();
+    }
+
+    pub(in crate::team) fn render_tree_viewport(
+        &self,
+        scene: &TeamCanvasScene,
+        projected: &ProjectedScene,
+        layout: &TeamTreeLayout,
+        vis: &CanvasVisibilityPlan,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let origin = CanvasPoint::new(0.0, 0.0);
+        let selected = self.selected.as_ref();
+
+        let visible_edges: Vec<(TeamEdgeGeometry, bool)> = vis
+            .visible_edge_indices
+            .iter()
+            .filter_map(|&idx| layout.edges.get(idx))
+            .map(|edge| {
+                let is_sel = selected == Some(&edge.target);
+                (edge.clone(), is_sel)
+            })
+            .collect();
+
+        let edge_layer = div()
+            .debug_selector(|| "team-canvas-edges".to_owned())
+            .absolute()
+            .inset_0()
+            .child(TeamTreeEdgeElement {
+                edges: visible_edges,
+                camera: self.camera,
+                theme: t,
+            });
+
+        let mut world_layer = div()
+            .id("team-canvas-viewport")
+            .debug_selector(|| "team-canvas-viewport".to_owned())
+            .role(Role::Region)
+            .aria_label(self.labels.canvas_region_label.clone())
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h(px(240.))
+            .w_full()
+            .h_full()
+            .bg(t.canvas())
+            .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, event: &MouseDownEvent, _, _| {
+                    view.begin_drag(event.position);
+                }),
+            )
+            .on_mouse_move(cx.listener(
+                |view, event: &MouseMoveEvent, _, cx| {
+                    view.update_drag(event, cx);
+                },
+            ))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|view, _: &MouseUpEvent, _, cx| {
+                    view.end_drag(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|view, _: &MouseUpEvent, _, cx| {
+                    view.end_drag(cx);
+                }),
+            )
+            .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
+                view.handle_wheel(event, cx);
+            }))
+            .child(edge_layer);
+
+        if vis.show_root
+            && let Some(root) = &layout.root
+        {
+            let sr = self.camera.world_rect_to_screen(root.rect, origin);
+            world_layer = world_layer.child(self.render_root_node(
+                scene,
+                sr,
+                selected == Some(&TeamNodeId::Root),
+                cx,
+            ));
+        }
+
+        for &child_idx in &vis.visible_child_indices {
+            let Some(placed) = layout.children.get(child_idx) else {
+                continue;
+            };
+            let sr = self.camera.world_rect_to_screen(placed.rect, origin);
+            let is_sel = selected == Some(&placed.id);
+            match &placed.id {
+                TeamNodeId::Member(_) => {
+                    if let Some(member_idx) = placed.member_index
+                        && let Some(member) =
+                            projected.visible_members.get(member_idx)
+                    {
+                        world_layer =
+                            world_layer.child(self.render_member_node(
+                                child_idx, member, sr, is_sel, cx,
+                            ));
+                    }
+                }
+                TeamNodeId::IdleCluster => {
+                    world_layer =
+                        world_layer.child(self.render_idle_cluster_node(
+                            projected.folded_idle.len(),
+                            sr,
+                            is_sel,
+                            cx,
+                        ));
+                }
+                TeamNodeId::Root => {}
+            }
+        }
+
+        if vis.offscreen_active_count > 0 {
+            let label = format!(
+                "{} ({}) · {}",
+                self.labels.offscreen_active_prefix,
+                vis.offscreen_active_count,
+                self.labels.locate_offscreen_label,
+            );
+            world_layer = world_layer.child(
+                div().absolute().top(px(10.)).right(px(10.)).child(
+                    theme::Button::new("team-canvas-locate-offscreen", label)
+                        .variant(theme::ControlVariant::Secondary)
+                        .size(theme::ControlSize::Small)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.locate_offscreen_activity(cx);
+                        })),
+                ),
+            );
+        }
+
+        let weak = cx.entity().downgrade();
+        theme::PrepaintBounds::new(
+            world_layer.test_support(),
+            move |bounds, cx| {
+                let next_w = f32::from(bounds.size.width);
+                let next_h = f32::from(bounds.size.height);
+                let next_ox = f32::from(bounds.origin.x);
+                let next_oy = f32::from(bounds.origin.y);
+                if next_w < 160.0 || next_h < 80.0 {
+                    return;
+                }
+                let _ = weak.update(cx, |view, cx| {
+                    let old_w = f32::from(view.viewport_bounds.size.width);
+                    let old_h = f32::from(view.viewport_bounds.size.height);
+                    let old_ox = f32::from(view.viewport_bounds.origin.x);
+                    let old_oy = f32::from(view.viewport_bounds.origin.y);
+                    let changed = !view.viewport_measured
+                        || (old_w - next_w).abs() > 1.0
+                        || (old_h - next_h).abs() > 1.0
+                        || (old_ox - next_ox).abs() > 1.0
+                        || (old_oy - next_oy).abs() > 1.0;
+                    if changed {
+                        let prev_layout = view.current_layout();
+                        view.viewport_bounds = bounds;
+                        view.viewport_measured = true;
+                        view.container_width_px = next_w;
+                        if let Some(next_layout) = view.current_layout()
+                            && next_layout.root.is_some()
+                        {
+                            if !view.camera.user_adjusted {
+                                view.camera.fit_to_rect(
+                                    next_layout.content_bounds,
+                                    next_w,
+                                    next_h,
+                                    false,
+                                );
+                            } else if let Some(prev) = prev_layout.as_ref() {
+                                preserve_manual_camera(
+                                    &mut view.camera,
+                                    prev,
+                                    &next_layout,
+                                    view.selected.as_ref(),
+                                );
+                            }
+                        }
+                        cx.notify();
+                    }
+                });
+            },
+        )
+        .into_any_element()
+    }
+}

@@ -9,6 +9,7 @@ mod global_view;
 mod modal;
 mod session_view;
 pub mod state;
+pub mod team;
 #[cfg(test)]
 mod tests;
 mod trace_panel;
@@ -20,6 +21,9 @@ pub use calls_timeline::{
 };
 pub use state::{
     BoardGranularity, BoardModal, BoardScope, BoardState, ROUTER_AGENT_ID,
+};
+pub use team::{
+    TeamCanvasEvent, TeamCanvasLabels, TeamCanvasScene, TeamCanvasView,
 };
 pub use trace_panel::{
     TraceFilter, contract_progress_checklist, receipt_state_visual,
