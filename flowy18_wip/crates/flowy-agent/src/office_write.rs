@@ -53,11 +53,16 @@ pub fn resolve_confined_turn_path(
         .ok_or_else(|| "working directory unavailable".to_owned())?;
     let resolved = resolve_turn_path(cwd, output_root, raw);
     let resolved_str = resolved.to_string_lossy();
+    if Path::new(raw).is_absolute() {
+        if crate::handle::host_local_write_allowed(raw) {
+            return Ok(resolved);
+        }
+        return Err(format!("path escapes the working directory: {raw}"));
+    }
     if !crate::handle::confined_to(confinement_root, &resolved_str) {
         return Err(format!("path escapes the working directory: {raw}"));
     }
     if let Some(out_root) = output_root
-        && !Path::new(raw).is_absolute()
         && !crate::handle::confined_to(out_root, &resolved_str)
     {
         return Err(format!("path escapes the turn output directory: {raw}"));

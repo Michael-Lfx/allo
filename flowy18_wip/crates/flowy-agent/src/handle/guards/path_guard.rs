@@ -157,9 +157,10 @@ impl AuthorizedReadAttachments {
 /// Host policy for file tools. The platform shell is handled by dedicated
 /// guards because it executes commands rather than host file paths.
 ///
-/// `read_file` may open an absolute local regular file outside the task
-/// workspace. Writes, globs, and greps stay inside the workspace or an
-/// installed skill root. UNC, device, and symlink paths stay refused.
+/// `read_file` and ordinary writers may use an absolute local file outside
+/// the session workspace. Relative traversal, globs, and greps stay inside
+/// the workspace or an installed skill root. UNC, device, and symlink paths
+/// stay refused.
 pub(in crate::handle) fn path_guard(
     root: &Path,
     skills: &[InstalledSkill],
@@ -190,6 +191,9 @@ pub(in crate::handle) fn path_guard(
     let writable =
         crate::office_write::is_guarded_file_writer(args.name.as_str());
     if writable {
+        if host_local_write_allowed(raw) {
+            return None;
+        }
         return Some(format!("path escapes the working directory: {raw}"));
     }
     if matches!(args.name.as_str(), "read_file" | "grep")
@@ -215,6 +219,29 @@ pub(in crate::handle) fn path_guard(
         lock(active).insert(skill.id.clone());
     }
     None
+}
+
+/// An absolute local file the user can already name, including one that does
+/// not exist yet when its parent directory is a safe local folder.
+/// Filesystem roots stay refused. The session workspace is not a boundary.
+pub fn host_local_write_allowed(raw: &str) -> bool {
+    let path = Path::new(raw);
+    if !path.is_absolute() || is_under_managed_attachment_dir(path) {
+        return false;
+    }
+    if host_file_read_allowed(raw) {
+        return true;
+    }
+    let Some(parent) = crate::local_path::resolve_safe_parent_dir(raw) else {
+        return false;
+    };
+    !is_filesystem_root(&parent) && !is_under_managed_attachment_dir(&parent)
+}
+
+fn is_filesystem_root(path: &Path) -> bool {
+    !path
+        .components()
+        .any(|component| matches!(component, std::path::Component::Normal(_)))
 }
 
 /// An absolute local regular file outside any private `composer_staged` or

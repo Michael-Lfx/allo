@@ -27,10 +27,10 @@ pub(in crate::handle) mod tool_policy;
 
 #[cfg(test)]
 pub(super) use self::path_guard::check_target_files_write_scope;
-pub use self::path_guard::confined_to;
 pub(super) use self::path_guard::{
     AuthorizedReadAttachments, path_guard, resolve_deepest_ancestor,
 };
+pub use self::path_guard::{confined_to, host_local_write_allowed};
 pub(super) use self::pre_tool_hook::{PreToolHookSpec, build_pre_tool_hook};
 pub(super) use self::provider_staging::canonical_tool_args_hash;
 pub(super) use self::provider_staging::{

@@ -511,28 +511,32 @@ pub(in crate::handle) fn build_pre_tool_hook(
                 && !matches!(policy, ShellPolicyDecision::Deny { .. })
                 && !super::readonly_shell_fence::is_verified_readonly_shell_command(command, true)
             {
-                let reason = match crate::managed_shell::risk(command) {
-                    Ok(reason) => reason,
+                match crate::managed_shell::install_approval_reason(command) {
                     Err(reason) => {
                         return flowy_agent_core::PreToolDecision::Deny {
                             reason: reason.to_owned(),
                         };
                     }
-                };
-                if effective_mode.is_full_access() {
-                    return allow(flowy_agent_core::PreToolDecision::Allow);
+                    Ok(Some(reason)) => {
+                        if effective_mode.is_full_access() {
+                            return allow(
+                                flowy_agent_core::PreToolDecision::Allow,
+                            );
+                        }
+                        return allow(consume_or_request_approval(
+                            &state,
+                            &session_id,
+                            tool_name,
+                            args,
+                            &process_nonce,
+                            None,
+                            format!("{tool_name} ({})", cwd.display()),
+                            reason.to_owned(),
+                            flowy_agent_core::log_preview(command.trim(), 512),
+                        ));
+                    }
+                    Ok(None) => {}
                 }
-                return allow(consume_or_request_approval(
-                    &state,
-                    &session_id,
-                    tool_name,
-                    args,
-                    &process_nonce,
-                    None,
-                    format!("{tool_name} ({})", cwd.display()),
-                    reason.to_owned(),
-                    flowy_agent_core::log_preview(command.trim(), 512),
-                ));
             }
             match policy {
                 ShellPolicyDecision::Allow => {
@@ -723,10 +727,7 @@ fn managed_shell_approval_is_one_shot_and_denial_stops_retries() {
         invoke("npm install -g test"),
         PreToolDecision::Deny { .. }
     ));
-    assert!(matches!(
-        invoke("python report.py"),
-        PreToolDecision::Ask { .. }
-    ));
+    assert!(matches!(invoke("python report.py"), PreToolDecision::Allow));
     state
         .approvals
         .record_denied_turn("test", "user declined".into());

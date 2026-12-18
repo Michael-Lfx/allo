@@ -194,10 +194,7 @@ pub(super) fn render_tool_approval_card(
 
 fn approval_reason_key(reason: &str) -> Option<&'static str> {
     let upper = reason.to_ascii_uppercase();
-    if upper.contains("EXTERNAL_DIR")
-        || upper.contains("WRITE_SCOPE")
-        || upper.contains("OUTSIDE")
-    {
+    if upper.contains("EXTERNAL_DIR") || upper.contains("WRITE_SCOPE") {
         Some("card.reason_outside_project")
     } else if upper.contains("IRREVERSIBLE")
         || upper.contains("ROLLBACK")
@@ -233,5 +230,11 @@ mod tests {
             Some("card.reason_review_escalated")
         );
         assert_eq!(approval_reason_key("ordinary shell ask"), None);
+        assert_eq!(
+            approval_reason_key(
+                "It can read or modify files outside the workspace"
+            ),
+            None
+        );
     }
 }
