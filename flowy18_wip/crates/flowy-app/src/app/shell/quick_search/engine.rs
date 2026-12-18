@@ -482,7 +482,9 @@ fn build_empty_rows(
             rows.extend(render_library_rows(&scored, i18n));
         }
         SearchScope::Skills => {
-            for skill in installed_skills.iter().take(MAX_EMPTY_SCOPED_HITS) {
+            for skill in crate::app::skills::visible_installed(installed_skills)
+                .take(MAX_EMPTY_SCOPED_HITS)
+            {
                 rows.push(skill_hit_row(skill, 10));
             }
         }
@@ -640,7 +642,7 @@ mod tests {
             content: String::new(),
             auto_invoke: false,
             scripts_enabled: false,
-            origin: InstallOrigin::Official,
+            origin: InstallOrigin::Community,
             latest_version: None,
         }
     }
@@ -868,8 +870,23 @@ mod tests {
                 ),
             ),
         ];
-        let skills =
-            vec![sample_skill("quote-check", "报价核对", "校验报价表")];
+        let mut builtin = sample_skill("excel", "报价", "报价表");
+        builtin.origin = InstallOrigin::Official;
+        let skills = vec![
+            builtin,
+            sample_skill("quote-check", "报价核对", "校验报价表"),
+        ];
+
+        let suggestions = assemble_search_results(
+            "",
+            SearchScope::Skills,
+            SearchHitsInput::default(),
+            &items,
+            &skills,
+            &i18n,
+        );
+        assert_eq!(suggestions.len(), 1);
+        assert_eq!(suggestions[0].title, "报价核对");
 
         let rows = assemble_search_results(
             "报价",
@@ -907,6 +924,12 @@ mod tests {
                 .is_some_and(|s| s.contains("青禾二期"))
         );
         assert_eq!(lib_rows[0].badge.as_deref(), Some("XLSX"));
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.section_key == SECTION_SKILLS)
+                .count(),
+            1
+        );
         assert!(rows.iter().any(|r| r.section_key == SECTION_SKILLS
             && r.target == SearchTarget::Skill));
 

@@ -223,11 +223,10 @@ fn my_skills_collection(props: &MineViewProps<'_>, cx: &App) -> AnyElement {
             .any(|s| s.origin == InstallOrigin::Community),
     );
     let (theme, i18n) = (props.theme, props.i18n);
-    let mut builtins = Vec::new();
     let mut cards = Vec::new();
     match tab {
         MySkillsTab::Installed => {
-            for s in &ctrl.installed {
+            for s in super::visible_installed(&ctrl.installed) {
                 let fs = [
                     s.name.as_str(),
                     s.description.as_str(),
@@ -235,18 +234,17 @@ fn my_skills_collection(props: &MineViewProps<'_>, cx: &App) -> AnyElement {
                     s.id.owner_handle.as_str(),
                 ];
                 if matches_query(&query, &fs) {
-                    let group = if s.origin == InstallOrigin::Official {
-                        &mut builtins
-                    } else {
-                        &mut cards
-                    };
-                    group.push(my_installed_card(props, s));
+                    cards.push(my_installed_card(props, s));
                 }
             }
         }
         MySkillsTab::Saved => {
             for k in &props.prefs.skills {
-                if matches_query(&query, &[k]) {
+                if !k
+                    .split_once('/')
+                    .is_some_and(|(owner, slug)| super::is_bundled(owner, slug))
+                    && matches_query(&query, &[k])
+                {
                     cards.push(my_saved_card(props, k, cx));
                 }
             }
@@ -273,20 +271,7 @@ fn my_skills_collection(props: &MineViewProps<'_>, cx: &App) -> AnyElement {
             });
         }));
     }
-    let body = if !builtins.is_empty() {
-        let heading = |key: &'static str| {
-            div().text_color(theme.muted()).child(i18n.t(key))
-        };
-        v_flex()
-            .w_full()
-            .gap_3()
-            .child(heading("skills.built_in"))
-            .child(my_skills_grid(builtins))
-            .when(!cards.is_empty(), |col| {
-                col.child(heading("skills.library_installed"))
-                    .child(my_skills_grid(cards))
-            })
-    } else if cards.is_empty() {
+    let body = if cards.is_empty() {
         my_skills_empty(tab, !query.is_empty(), i18n, theme)
     } else {
         my_skills_grid(cards)

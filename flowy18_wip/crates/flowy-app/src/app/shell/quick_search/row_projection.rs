@@ -496,16 +496,18 @@ pub(super) fn build_skill_rows(
     installed_skills: &[InstalledSkill],
     cap: usize,
 ) -> Vec<QuickSearchRow> {
-    let mut skill_hits: Vec<QuickSearchRow> = installed_skills
-        .iter()
-        .filter_map(|skill| {
-            let (id_str, title, desc) = skill_text_fields(skill);
-            let score =
-                score_fields(query, &[title.as_str(), &id_str, desc.as_str()]);
-            (score > 0)
-                .then(|| skill_row_from_fields(&id_str, title, desc, score))
-        })
-        .collect();
+    let mut skill_hits: Vec<QuickSearchRow> =
+        crate::app::skills::visible_installed(installed_skills)
+            .filter_map(|skill| {
+                let (id_str, title, desc) = skill_text_fields(skill);
+                let score = score_fields(
+                    query,
+                    &[title.as_str(), &id_str, desc.as_str()],
+                );
+                (score > 0)
+                    .then(|| skill_row_from_fields(&id_str, title, desc, score))
+            })
+            .collect();
     skill_hits.sort_by_key(|row| Reverse(row.score));
     skill_hits.truncate(cap);
     skill_hits
