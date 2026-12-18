@@ -165,7 +165,7 @@ fn stage2_router_cross_chat_cards_and_waiting_drawer(cx: &mut TestAppContext) {
         );
         panel.open_session("r1", cx);
         assert_eq!(panel.agent.active_session_id().as_deref(), Some("r1"));
-        panel.refresh_popover_works();
+        panel.refresh_popover_works(cx);
         let snap = &panel.popover_works;
         assert!(
             snap.current_works.iter().any(|w| {
@@ -586,7 +586,7 @@ fn s0_repro_two_pending_cards_targets_second_card_and_scrolls_into_view(
         }
         panel.open_session("r-cards", cx);
         panel.set_pending_cards_expanded(true, cx);
-        panel.refresh_popover_works();
+        panel.refresh_popover_works(cx);
         cx.notify();
     });
     vcx.update(|window, cx| window.draw(cx).clear(cx));
@@ -850,7 +850,7 @@ fn ux06_four_entries_locate_second_overflowing_card_idempotent_resolve_stale_and
             panel.process_agent_updates(updates, cx);
         }
         panel.open_session("r-ux06", cx);
-        panel.refresh_popover_works();
+        panel.refresh_popover_works(cx);
         panel.refresh_board_snapshot(cx);
         cx.notify();
     });
@@ -1210,7 +1210,7 @@ fn router_dual_cards_surface_per_card_counts_distinct_labels_and_target_second_c
             panel.process_agent_updates(updates, cx);
         }
         panel.open_session("r-dual-router", cx);
-        panel.refresh_popover_works();
+        panel.refresh_popover_works(cx);
         panel.refresh_board_snapshot(cx);
         cx.notify();
     });

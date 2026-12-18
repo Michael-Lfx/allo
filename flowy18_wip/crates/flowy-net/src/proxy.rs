@@ -47,6 +47,9 @@ struct CachedSystemProxyConfig {
     config: Option<SystemProxyConfig>,
 }
 
+static PROXY_APPLY_LOG_GUARD: LazyLock<Mutex<Option<(Instant, usize)>>> =
+    LazyLock::new(|| Mutex::new(None));
+
 static SYSTEM_PROXY_CACHE: LazyLock<Mutex<Option<CachedSystemProxyConfig>>> =
     LazyLock::new(|| Mutex::new(None));
 
@@ -168,14 +171,7 @@ fn system_proxies() -> Vec<reqwest::Proxy> {
     if let Some(proxy_url) = config.all_proxy.as_deref()
         && let Ok(proxy) = reqwest::Proxy::all(proxy_url)
     {
-        tracing::debug!(
-            target: "flowy.net",
-            proxy_source = "os",
-            kind = "all",
-            proxy = %crate::sanitize_url_for_log(proxy_url),
-            has_no_proxy = no_proxy.is_some(),
-            "applying OS proxy"
-        );
+        log_os_proxy_apply(&config, 1, OsProxyApplyKind::All);
         return vec![proxy.no_proxy(no_proxy)];
     }
     let mut proxies = Vec::new();
@@ -189,16 +185,60 @@ fn system_proxies() -> Vec<reqwest::Proxy> {
     {
         proxies.push(proxy.no_proxy(no_proxy));
     }
+    log_os_proxy_apply(&config, proxies.len(), OsProxyApplyKind::Split);
+    proxies
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OsProxyApplyKind {
+    All,
+    Split,
+}
+
+impl OsProxyApplyKind {
+    const fn as_log_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Split => "split",
+        }
+    }
+}
+
+fn log_os_proxy_apply(
+    config: &SystemProxyConfig,
+    proxy_count: usize,
+    kind: OsProxyApplyKind,
+) {
+    let has_http = config.http_proxy.is_some();
+    let has_https = config.https_proxy.is_some();
+    let has_no_proxy = config.no_proxy.is_some();
+    let signature = proxy_count
+        + has_http as usize * 8
+        + has_https as usize * 16
+        + has_no_proxy as usize * 32
+        + usize::from(matches!(kind, OsProxyApplyKind::All)) * 64;
+    let now = Instant::now();
+    let mut guard = PROXY_APPLY_LOG_GUARD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.is_some_and(|(last_at, last_sig)| {
+        last_sig == signature
+            && now.duration_since(last_at) < Duration::from_millis(250)
+    }) {
+        return;
+    }
+    *guard = Some((now, signature));
+    drop(guard);
     tracing::debug!(
         target: "flowy.net",
         proxy_source = "os",
-        proxy_count = proxies.len(),
-        has_http = config.http_proxy.is_some(),
-        has_https = config.https_proxy.is_some(),
-        has_no_proxy = config.no_proxy.is_some(),
+        kind = kind.as_log_str(),
+        proxy_count,
+        has_http,
+        has_https,
+        has_no_proxy,
         "applying OS proxy"
     );
-    proxies
 }
 
 fn process_has_proxy_env() -> bool {

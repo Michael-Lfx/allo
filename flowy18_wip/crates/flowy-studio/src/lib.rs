@@ -25,6 +25,7 @@ mod pending_card;
 mod popover_layout;
 mod router_works;
 pub(crate) mod selectable;
+mod snapshot_coordinator;
 mod starter;
 mod studio_top_bar;
 #[cfg(test)]

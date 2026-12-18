@@ -415,7 +415,7 @@ fn s0_repro_cardless_needs_verification_and_cross_session_failure_attention(
             panel.process_agent_updates(updates, cx);
         }
         panel.open_session("r1", cx);
-        panel.refresh_popover_works();
+        panel.refresh_popover_works(cx);
         panel.refresh_board_snapshot(cx);
         cx.notify();
     });
@@ -653,7 +653,7 @@ fn ux07_ux08_cardless_reason_legacy_recovery_themes_narrow_keyboard_and_a11y(
             panel.process_agent_updates(updates, cx);
         }
         panel.open_session("r-mixed", cx);
-        panel.refresh_popover_works();
+        panel.refresh_popover_works(cx);
         panel.refresh_board_snapshot(cx);
         let checks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = checks.clone();

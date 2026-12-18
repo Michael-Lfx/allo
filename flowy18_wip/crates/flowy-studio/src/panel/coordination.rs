@@ -38,7 +38,10 @@ impl StudioPanel {
                             self.pending_card_focus = None;
                         }
                         self.refresh_chat(cx);
-                        self.refresh_board_snapshot(cx);
+                        self.refresh_board_snapshot_for_reason(
+                            crate::snapshot_coordinator::SnapshotRefreshReason::UserAction,
+                            cx,
+                        );
                     }
                     Err(notice) => {
                         if notice == "notice.card_not_found" {
@@ -63,7 +66,10 @@ impl StudioPanel {
                     ) => {
                         self.sync_receipts();
                         self.refresh_chat(cx);
-                        self.refresh_board_snapshot(cx);
+                        self.refresh_board_snapshot_for_reason(
+                            crate::snapshot_coordinator::SnapshotRefreshReason::UserAction,
+                            cx,
+                        );
                     }
                     Ok(CancelOutcome::FinalizingNotCancellable) => {
                         self.emit_notice(Some("notice.cancel_finalizing"), cx);
@@ -86,7 +92,10 @@ impl StudioPanel {
                             self.sync_receipts();
                         }
                         self.refresh_chat(cx);
-                        self.refresh_board_snapshot(cx);
+                        self.refresh_board_snapshot_for_reason(
+                            crate::snapshot_coordinator::SnapshotRefreshReason::UserAction,
+                            cx,
+                        );
                     }
                     Err(error) => self.emit_notice(Some(error), cx),
                 }
@@ -102,7 +111,10 @@ impl StudioPanel {
                         self.expanded_reason_keys.remove(&event_key);
                         self.sync_receipts();
                         self.refresh_chat(cx);
-                        self.refresh_board_snapshot(cx);
+                        self.refresh_board_snapshot_for_reason(
+                            crate::snapshot_coordinator::SnapshotRefreshReason::UserAction,
+                            cx,
+                        );
                         cx.emit(super::StudioEvent::SessionsChanged);
                     }
                     Err(err) => self.emit_notice(Some(err), cx),
@@ -113,7 +125,10 @@ impl StudioPanel {
                 match result {
                     Ok(outcome) => {
                         self.sync_receipts();
-                        self.refresh_board_snapshot(cx);
+                        self.refresh_board_snapshot_for_reason(
+                            crate::snapshot_coordinator::SnapshotRefreshReason::UserAction,
+                            cx,
+                        );
                         if matches!(
                             outcome,
                             CardActionOutcome::ReceiptRequeued { .. }
@@ -132,7 +147,10 @@ impl StudioPanel {
                     self.emit_notice(Some(error), cx);
                 }
                 self.refresh_chat(cx);
-                self.refresh_board_snapshot(cx);
+                self.refresh_board_snapshot_for_reason(
+                    crate::snapshot_coordinator::SnapshotRefreshReason::UserAction,
+                    cx,
+                );
                 self.refresh_working(cx);
             }
         }
@@ -362,7 +380,7 @@ impl StudioPanel {
     /// If topology or an attention/delivery boundary changed, it falls back to one
     /// authoritative full input collection. It never performs that collection for
     /// ordinary heartbeat/title/status progress while work remains in-flight.
-    pub(crate) fn refresh_popover_works(&mut self) {
+    pub(crate) fn refresh_popover_works(&mut self, cx: &mut Context<'_, Self>) {
         let started = std::time::Instant::now();
         let progress = self.agent.live_session_progress_snapshot();
         let mut next_snapshot = self.read_snapshot.clone();
@@ -370,23 +388,36 @@ impl StudioPanel {
             &mut next_snapshot,
             &progress,
         );
-        let used_full_snapshot = overlay
-            == super::popover_snapshot::LiveOverlayResult::RequiresFullSnapshot;
+        let mut used_full_snapshot = false;
 
         match overlay {
             super::popover_snapshot::LiveOverlayResult::RequiresFullSnapshot => {
-                let inputs = self
-                    .agent
-                    .board_snapshot_inputs(&self.visible_receipts);
-                let refreshed =
-                    crate::board_projection::StudioReadSnapshot::from_board_inputs(
-                        &inputs,
+                if self.snapshot_coordinator.recent_authoritative_collect_within(
+                    crate::snapshot_coordinator::POPOVER_SHARE_BOARD_COLLECT,
+                ) {
+                    tracing::debug!(
+                        target: "flowy_studio::snapshot",
+                        refresh_kind = "full_boundary",
+                        reused_board_collect = true,
+                        read_snapshot_rev = self.read_snapshot_rev,
+                        "popover structural boundary reused recent board collect"
                     );
-                self.all_attentions_map =
-                    Arc::new(refreshed.session_attentions.clone());
-                self.read_snapshot = refreshed;
-                self.read_snapshot_rev =
-                    self.read_snapshot_rev.wrapping_add(1);
+                } else {
+                    self.refresh_board_snapshot_for_reason(
+                        crate::snapshot_coordinator::SnapshotRefreshReason::PopoverStructuralBoundary,
+                        cx,
+                    );
+                    tracing::debug!(
+                        target: "flowy_studio::snapshot",
+                        refresh_kind = "full_boundary",
+                        delegated_board_collect = true,
+                        read_snapshot_rev = self.read_snapshot_rev,
+                        duration_ms = started.elapsed().as_millis(),
+                        "refreshed background-work popover snapshot"
+                    );
+                    return;
+                }
+                used_full_snapshot = true;
             }
             super::popover_snapshot::LiveOverlayResult::Updated => {
                 self.read_snapshot = next_snapshot;

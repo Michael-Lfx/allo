@@ -93,5 +93,6 @@ mod tests {
         assert!(is_newer("1.8.0", "1.9.0"));
         assert!(!is_newer("1.8.0", "1.8.0"));
         assert!(!is_newer("1.8.0", "1.7.9"));
+        assert!(!is_newer("1.8.0", "1.7.7"));
     }
 }

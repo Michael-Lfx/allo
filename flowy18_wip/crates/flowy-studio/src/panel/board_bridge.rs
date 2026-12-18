@@ -5,6 +5,20 @@ use super::board_turn_usage;
 use super::{StudioEvent, StudioPanel, StudioSurface};
 use gpui::Context;
 
+struct BoardSnapshotApplyTiming {
+    queue_wait_ms: u128,
+    projection_ms: u128,
+}
+
+struct BoardSnapshotApplyMeta {
+    reason: crate::snapshot_coordinator::SnapshotRefreshReason,
+    fingerprint: crate::snapshot_coordinator::SnapshotCollectFingerprint,
+    generation: u64,
+    sync_visible_turns: bool,
+    timing: BoardSnapshotApplyTiming,
+    coalesced_requests: u32,
+}
+
 impl StudioPanel {
     pub(crate) fn board_state<'a>(
         &self,
@@ -149,7 +163,11 @@ impl StudioPanel {
             .map(|id| self.agent.root_session_id(&id));
         if let Some(sid) = sid {
             self.prepare_board_surface(cx);
-            self.refresh_board_snapshot_with_sync(false, cx);
+            self.refresh_board_snapshot_with_sync(
+                false,
+                crate::snapshot_coordinator::SnapshotRefreshReason::UserAction,
+                cx,
+            );
             self.enter_board_session(sid, cx);
         } else {
             self.open_board(cx);
@@ -210,7 +228,11 @@ impl StudioPanel {
             sessions.iter().any(|g| g.session_id == session_id)
         };
         if !contains(&self.board_snapshot.sessions) {
-            self.refresh_board_snapshot_with_sync(false, cx);
+            self.refresh_board_snapshot_with_sync(
+                false,
+                crate::snapshot_coordinator::SnapshotRefreshReason::UserAction,
+                cx,
+            );
         }
         let found = contains(&self.board_snapshot.sessions);
         if found {
@@ -554,7 +576,10 @@ impl StudioPanel {
 
     /// Forces an immediate board snapshot rebuild and notifies observers.
     pub fn refresh_board_now(&mut self, cx: &mut Context<'_, Self>) {
-        self.refresh_board_snapshot(cx);
+        self.refresh_board_snapshot_for_reason(
+            crate::snapshot_coordinator::SnapshotRefreshReason::UserAction,
+            cx,
+        );
         cx.notify();
     }
 
@@ -565,22 +590,212 @@ impl StudioPanel {
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
-        self.refresh_board_snapshot_with_sync(true, cx);
+        self.refresh_board_snapshot_for_reason(
+            crate::snapshot_coordinator::SnapshotRefreshReason::Unspecified,
+            cx,
+        );
     }
 
+    pub(crate) fn refresh_board_snapshot_for_reason(
+        &mut self,
+        reason: crate::snapshot_coordinator::SnapshotRefreshReason,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.refresh_board_snapshot_with_sync(true, reason, cx);
+    }
+
+    fn snapshot_collect_fingerprint(
+        &self,
+    ) -> crate::snapshot_coordinator::SnapshotCollectFingerprint {
+        crate::snapshot_coordinator::SnapshotCollectFingerprint {
+            live_session_count: self
+                .agent
+                .live_session_progress_snapshot()
+                .sessions
+                .len(),
+            telemetry_revision: self.agent.telemetry_revision(),
+        }
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::needless_pass_by_ref_mut,
+            reason = "synchronous test build applies snapshots through `cx`"
+        )
+    )]
     fn refresh_board_snapshot_with_sync(
         &mut self,
         sync_visible_turns: bool,
+        reason: crate::snapshot_coordinator::SnapshotRefreshReason,
         cx: &mut Context<'_, Self>,
     ) {
-        self.board_generation = self.board_generation.wrapping_add(1);
-        let projection =
-            crate::board_projection::build_board_snapshot_projection(
-                &self.agent,
-                &self.visible_receipts,
-                &self.i18n,
-                self.board_generation,
+        let fingerprint = self.snapshot_collect_fingerprint();
+        if !self
+            .snapshot_coordinator
+            .should_run_full_collect(reason, fingerprint)
+        {
+            tracing::debug!(
+                target: "flowy_studio::snapshot",
+                snapshot_reason = reason.as_str(),
+                coalesced = true,
+                live_sessions = fingerprint.live_session_count,
+                telemetry_revision = fingerprint.telemetry_revision,
+                "skipped duplicate full board snapshot collect"
             );
+            return;
+        }
+
+        #[cfg(not(test))]
+        if self.board_snapshot_collect_inflight
+            && self.board_snapshot_inflight_fingerprint == Some(fingerprint)
+        {
+            self.board_snapshot_collect_coalesced =
+                self.board_snapshot_collect_coalesced.saturating_add(1);
+            self.board_snapshot_pending_sync_visible |= sync_visible_turns;
+            if reason > self.board_snapshot_active_reason {
+                self.board_snapshot_active_reason = reason;
+            }
+            tracing::debug!(
+                target: "flowy_studio::snapshot",
+                snapshot_reason = reason.as_str(),
+                coalesced_inflight = true,
+                coalesced_requests = self.board_snapshot_collect_coalesced,
+                generation = self.board_generation,
+                "merged board snapshot collect into in-flight worker"
+            );
+            return;
+        }
+
+        self.board_generation = self.board_generation.wrapping_add(1);
+        let generation = self.board_generation;
+        self.board_snapshot_collect_inflight = true;
+        self.board_snapshot_inflight_fingerprint = Some(fingerprint);
+        self.board_snapshot_active_reason = reason;
+        self.board_snapshot_pending_sync_visible = sync_visible_turns;
+        self.board_snapshot_collect_coalesced = 0;
+        self.snapshot_coordinator
+            .begin_scheduled_collect(reason, fingerprint);
+
+        #[cfg(test)]
+        {
+            let projection =
+                crate::board_projection::build_board_snapshot_projection(
+                    &self.agent,
+                    &self.visible_receipts,
+                    &self.i18n,
+                    generation,
+                    reason,
+                );
+            self.apply_board_snapshot_projection(
+                projection,
+                BoardSnapshotApplyMeta {
+                    reason,
+                    fingerprint,
+                    generation,
+                    sync_visible_turns,
+                    timing: BoardSnapshotApplyTiming {
+                        queue_wait_ms: 0,
+                        projection_ms: 0,
+                    },
+                    coalesced_requests: 0,
+                },
+                cx,
+            );
+        }
+
+        #[cfg(not(test))]
+        {
+            let queued_at = std::time::Instant::now();
+            self.spawn_board_snapshot_worker(
+                generation,
+                reason,
+                fingerprint,
+                queued_at,
+                cx,
+            );
+        }
+    }
+
+    #[cfg(not(test))]
+    fn spawn_board_snapshot_worker(
+        &self,
+        generation: u64,
+        reason: crate::snapshot_coordinator::SnapshotRefreshReason,
+        fingerprint: crate::snapshot_coordinator::SnapshotCollectFingerprint,
+        queued_at: std::time::Instant,
+        cx: &Context<'_, Self>,
+    ) {
+        let agent = self.agent.clone();
+        let visible_receipts = std::sync::Arc::clone(&self.visible_receipts);
+        let i18n = self.i18n.clone();
+        cx.spawn(async move |weak, cx| {
+            let projection_started = std::time::Instant::now();
+            let projection = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::board_projection::build_board_snapshot_projection(
+                        &agent,
+                        visible_receipts.as_slice(),
+                        &i18n,
+                        generation,
+                        reason,
+                    )
+                })
+                .await;
+            let projection_ms = projection_started.elapsed().as_millis();
+            let queue_wait_ms = queued_at.elapsed().as_millis();
+            let _ = weak.update(cx, |panel, cx| {
+                if generation != panel.board_generation {
+                    tracing::debug!(
+                        target: "flowy_studio::snapshot",
+                        snapshot_reason = reason.as_str(),
+                        generation,
+                        latest_generation = panel.board_generation,
+                        "discarded stale background board snapshot"
+                    );
+                    panel.board_snapshot_collect_inflight = false;
+                    panel.snapshot_coordinator.clear_inflight_collect();
+                    return;
+                }
+                let sync_visible_turns =
+                    panel.board_snapshot_pending_sync_visible;
+                let apply_reason = panel.board_snapshot_active_reason;
+                let coalesced = panel.board_snapshot_collect_coalesced;
+                panel.apply_board_snapshot_projection(
+                    projection,
+                    BoardSnapshotApplyMeta {
+                        reason: apply_reason,
+                        fingerprint,
+                        generation,
+                        sync_visible_turns,
+                        timing: BoardSnapshotApplyTiming {
+                            queue_wait_ms,
+                            projection_ms,
+                        },
+                        coalesced_requests: coalesced,
+                    },
+                    cx,
+                );
+                panel.board_snapshot_collect_inflight = false;
+                panel.board_snapshot_inflight_fingerprint = None;
+            });
+        })
+        .detach();
+    }
+
+    fn apply_board_snapshot_projection(
+        &mut self,
+        projection: crate::board_projection::BoardSnapshotProjection,
+        meta: BoardSnapshotApplyMeta,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let apply_started = std::time::Instant::now();
+        self.snapshot_coordinator.record_full_collect(
+            meta.generation,
+            meta.reason,
+            meta.fingerprint,
+        );
         self.board_snapshot = projection.snapshot;
         self.read_snapshot = projection.read_snapshot;
         self.read_snapshot_rev = self.read_snapshot_rev.wrapping_add(1);
@@ -608,7 +823,23 @@ impl StudioPanel {
             );
         self.refresh_trace_cache(cx);
         self.last_board_refresh = Some(std::time::Instant::now());
-        self.reconcile_turn_usage_after_snapshot(sync_visible_turns, cx);
+        self.reconcile_turn_usage_after_snapshot(meta.sync_visible_turns, cx);
+        tracing::debug!(
+            target: "flowy_studio::snapshot",
+            snapshot_reason = meta.reason.as_str(),
+            snapshot_execution_context = "studio_panel_apply",
+            snapshot_queue_wait_ms = meta.timing.queue_wait_ms,
+            snapshot_projection_ms = meta.timing.projection_ms,
+            snapshot_apply_ms = apply_started.elapsed().as_millis(),
+            coalesced_requests = meta.coalesced_requests,
+            generation = meta.generation,
+            execution_thread = std::thread::current()
+                .name()
+                .unwrap_or("unnamed")
+                .to_owned(),
+            "applied full board snapshot on panel thread"
+        );
+        cx.notify();
     }
 
     pub(crate) fn reconcile_turn_usage_after_snapshot(

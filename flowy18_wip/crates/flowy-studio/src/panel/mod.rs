@@ -178,6 +178,16 @@ pub struct StudioPanel {
     /// `Render::render` never acquires `engine` locks per frame.
     cached_queued_followups: Arc<[crate::composer::QueuedFollowupBannerItem]>,
     pub(crate) board_generation: u64,
+    pub(crate) snapshot_coordinator:
+        crate::snapshot_coordinator::StudioSnapshotCoordinator,
+    /// Background board snapshot single-flight guard (production only).
+    pub(crate) board_snapshot_collect_inflight: bool,
+    pub(crate) board_snapshot_collect_coalesced: u32,
+    pub(crate) board_snapshot_inflight_fingerprint:
+        Option<crate::snapshot_coordinator::SnapshotCollectFingerprint>,
+    pub(crate) board_snapshot_active_reason:
+        crate::snapshot_coordinator::SnapshotRefreshReason,
+    pub(crate) board_snapshot_pending_sync_visible: bool,
     /// Active turn IDs seen in the previous board snapshot so newly settled
     /// turns trigger an immediate foreground sync even while viewing Chat/Home.
     pub(crate) prev_active_turn_ids: std::collections::BTreeSet<String>,
@@ -518,7 +528,7 @@ impl StudioPanel {
             self.apply_draft_workspace(None);
             self.sync_dialogue_memory_context(false, cx);
             self.sync_dialogue_memory_popovers(cx);
-            self.refresh_popover_works();
+            self.refresh_popover_works(cx);
             self.refresh_local_env();
             cx.notify();
             return;
@@ -553,7 +563,7 @@ impl StudioPanel {
         }
         self.sync_dialogue_memory_context(false, cx);
         self.sync_dialogue_memory_popovers(cx);
-        self.refresh_popover_works();
+        self.refresh_popover_works(cx);
         self.refresh_local_env();
         self.emit_notice(clear_error, cx);
         cx.emit(StudioEvent::SessionsChanged);

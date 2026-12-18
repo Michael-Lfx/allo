@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::snapshot_coordinator::SnapshotRefreshReason;
 use flowy_agent::{
     AcceptedMessage, AgentHandle, AttentionItem, AttentionKind,
     AttentionTargetResolution, BoardSnapshotInputs, BranchHeartbeat,
@@ -211,12 +212,16 @@ pub fn build_board_snapshot_projection(
     visible_receipts: &[(AcceptedMessage, ReceiptState)],
     i18n: &I18n,
     generation: u64,
+    snapshot_reason: SnapshotRefreshReason,
 ) -> BoardSnapshotProjection {
     let started = Instant::now();
     let observed_telemetry_revision = agent.telemetry_revision();
     let default_label = i18n.t("studio.space_default_sub");
     let unassigned_title = i18n.t("chat.bg_tasks_title");
-    let inputs = agent.board_snapshot_inputs(visible_receipts);
+    let inputs = agent.board_snapshot_inputs_with_reason(
+        visible_receipts,
+        snapshot_reason.as_str(),
+    );
     let read_snapshot = StudioReadSnapshot::from_board_inputs(&inputs);
     let snapshot = crate::ports::project_board_snapshot(
         inputs,
@@ -232,9 +237,11 @@ pub fn build_board_snapshot_projection(
     tracing::debug!(
         target: "flowy_studio::snapshot",
         generation,
+        snapshot_reason = snapshot_reason.as_str(),
         sessions = snapshot.sessions.len(),
         attentions = all_attentions_map.len(),
         busy = read_snapshot.busy_session_ids.len(),
+        telemetry_revision = observed_telemetry_revision,
         duration_ms = started.elapsed().as_millis(),
         "projected board and studio read snapshot"
     );

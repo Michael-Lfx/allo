@@ -35,9 +35,12 @@ impl StudioPanel {
             if matches!(surface, StudioSurface::Chat) {
                 self.refresh_active_workspace_availability();
             }
-            self.refresh_popover_works();
+            self.refresh_popover_works(cx);
             if matches!(surface, StudioSurface::Board) {
-                self.refresh_board_snapshot(cx);
+                self.refresh_board_snapshot_for_reason(
+                    crate::snapshot_coordinator::SnapshotRefreshReason::UserAction,
+                    cx,
+                );
             }
             self.refresh_trace_cache(cx);
             cx.notify();
@@ -76,7 +79,10 @@ impl StudioPanel {
         self.sync_dialogue_memory_context(false, cx);
         self.sync_dialogue_memory_popovers(cx);
         self.refresh_chat(cx);
-        self.refresh_board_snapshot(cx);
+        self.refresh_board_snapshot_for_reason(
+            crate::snapshot_coordinator::SnapshotRefreshReason::UserAction,
+            cx,
+        );
         self.refresh_mention_threads();
         self.emit_notice(None, cx);
         cx.emit(StudioEvent::SessionsChanged);
@@ -356,7 +362,7 @@ impl StudioPanel {
     pub fn toggle_bg_tasks(&mut self, cx: &mut Context<'_, Self>) {
         self.toggle_popover(ActivePopover::BgTasks);
         if self.is_bg_tasks_open() {
-            self.refresh_popover_works();
+            self.refresh_popover_works(cx);
         }
         cx.notify();
     }
@@ -453,7 +459,7 @@ impl StudioPanel {
             self.sync_dialogue_memory_popovers(cx);
             self.refresh_chat(cx);
             self.refresh_trace_cache(cx);
-            self.refresh_popover_works();
+            self.refresh_popover_works(cx);
             if let Some(active_id) = self.agent.active_session_id() {
                 cx.emit(StudioEvent::SessionOpened(
                     self.agent.root_session_id(&active_id),

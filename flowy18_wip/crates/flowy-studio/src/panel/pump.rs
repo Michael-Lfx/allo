@@ -243,7 +243,15 @@ impl StudioPanel {
         if structural_update || status_changed {
             // Structural changes and lifecycle transitions can change the
             // global Board projection. Telemetry-only changes cannot.
-            self.refresh_board_snapshot(cx);
+            let reason = if updates
+                .iter()
+                .any(|u| matches!(u, flowy_agent::AgentUpdate::Initialized))
+            {
+                crate::snapshot_coordinator::SnapshotRefreshReason::StartupReconciliation
+            } else {
+                crate::snapshot_coordinator::SnapshotRefreshReason::StructuralAgentUpdate
+            };
+            self.refresh_board_snapshot_for_reason(reason, cx);
             if structural_update || status_changed {
                 self.refresh_mention_threads();
             }
@@ -313,7 +321,7 @@ impl StudioPanel {
                     last.elapsed() >= Duration::from_millis(400)
                 })
             {
-                self.refresh_popover_works();
+                self.refresh_popover_works(cx);
                 cx.notify();
             }
 
@@ -345,7 +353,10 @@ impl StudioPanel {
                 {
                     // Keep the existing bounded refresh for ordinary session
                     // updates while avoiding telemetry-triggered projections.
-                    self.refresh_board_snapshot(cx);
+                    self.refresh_board_snapshot_for_reason(
+                        crate::snapshot_coordinator::SnapshotRefreshReason::PumpThrottledBoard,
+                        cx,
+                    );
                     self.last_trace_refresh = Some(std::time::Instant::now());
                 } else if let Some(trace_sid) = self.active_trace_session_id(cx)
                     && updates.iter().any(|update| {
@@ -707,7 +718,7 @@ impl StudioPanel {
             &self.store_root,
             &self.visible_receipts,
         );
-        self.refresh_popover_works();
+        self.refresh_popover_snapshot();
         if let Some(sid) = self.agent.active_session_id() {
             let root = self.agent.root_session_id(&sid);
             self.active_attentions = self
@@ -804,7 +815,10 @@ impl StudioPanel {
         );
         self.sync_receipts();
         self.refresh_local_env();
-        self.refresh_board_snapshot(cx);
+        self.refresh_board_snapshot_for_reason(
+            crate::snapshot_coordinator::SnapshotRefreshReason::HostResync,
+            cx,
+        );
         cx.notify();
     }
 

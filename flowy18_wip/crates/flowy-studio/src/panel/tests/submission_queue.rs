@@ -787,7 +787,7 @@ fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
 
     panel.update(cx, |panel, cx| {
         panel.sync_receipts();
-        panel.refresh_popover_works();
+        panel.refresh_popover_works(cx);
 
         let snap = &panel.popover_works;
         assert_eq!(snap.current_works.len(), 1, "active Worker w1 present once");

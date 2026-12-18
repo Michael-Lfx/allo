@@ -1152,7 +1152,7 @@ fn pr4_legacy_background_task_unifies_survives_restart_and_exits_when_settled(
             }
             panel.open_session("r-active-1", cx);
             panel.sync_receipts();
-            panel.refresh_popover_works();
+            panel.refresh_popover_works(cx);
         });
         p
     };
@@ -1213,10 +1213,10 @@ fn pr4_legacy_background_task_unifies_survives_restart_and_exits_when_settled(
     });
     cx.run_until_parked();
 
-    panel2.update(cx, |panel, _| {
+    panel2.update(cx, |panel, cx| {
         for _ in 0..300 {
             panel.sync_receipts();
-            panel.refresh_popover_works();
+            panel.refresh_popover_works(cx);
             if panel.popover_works.total_count() == 0 {
                 break;
             }
@@ -1315,7 +1315,7 @@ fn pr4_r12_awaiting_approval_legacy_row_hides_stop_button_and_r13_project_withou
         }
         panel.open_session("legacy-proj-no-ws", cx);
         panel.sync_receipts();
-        panel.refresh_popover_works();
+        panel.refresh_popover_works(cx);
 
         // R-13: legacy Project session lacking workspace must fail closed and
         // never silently downgrade to a Home Router session.

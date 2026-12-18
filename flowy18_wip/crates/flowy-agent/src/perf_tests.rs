@@ -647,7 +647,7 @@ fn offline_100_session_persistence_and_boot_baseline() {
         std::env::consts::ARCH,
     );
 
-    for scale in [10_usize, 50, 100] {
+    for scale in [10_usize, 50, 100, 200] {
         let fixture = build_multi_session_fixture(scale, false);
         assert_eq!(fixture.core_index.sessions.len(), scale);
         assert_eq!(fixture.ui_index.sessions.len(), scale);

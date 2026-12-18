@@ -40,6 +40,67 @@ use super::{
 /// event for observability.
 const SLOW_SNAPSHOT_WARN_MS: u128 = 50;
 
+#[derive(Clone, Copy, Debug, Default)]
+struct BoardSnapshotPhaseTiming {
+    live_scan: u128,
+    live_telemetry: u128,
+    delivery: u128,
+    engine_project: u128,
+}
+
+fn log_board_snapshot_collect(
+    scope: &str,
+    online: bool,
+    snapshot_reason: &str,
+    snapshot: &BoardSnapshotInputs,
+    duration_ms: u128,
+    phases: BoardSnapshotPhaseTiming,
+) {
+    let thread = std::thread::current();
+    let execution_thread = thread.name().unwrap_or("unnamed").to_owned();
+    let sessions = snapshot.sessions.len();
+    let workers = snapshot.worker_root_ids.len();
+    let busy = snapshot.busy_session_ids.len();
+    let attentions = snapshot.session_attentions.len();
+    if duration_ms >= SLOW_SNAPSHOT_WARN_MS {
+        tracing::warn!(
+            target: "flowy_agent::snapshot",
+            scope,
+            online,
+            snapshot_reason,
+            sessions,
+            workers,
+            busy,
+            attentions,
+            duration_ms,
+            phase_live_scan_ms = phases.live_scan,
+            phase_live_telemetry_ms = phases.live_telemetry,
+            phase_delivery_ms = phases.delivery,
+            phase_engine_project_ms = phases.engine_project,
+            execution_thread,
+            "slow board snapshot collection"
+        );
+    } else {
+        tracing::debug!(
+            target: "flowy_agent::snapshot",
+            scope,
+            online,
+            snapshot_reason,
+            sessions,
+            workers,
+            busy,
+            attentions,
+            duration_ms,
+            phase_live_scan_ms = phases.live_scan,
+            phase_live_telemetry_ms = phases.live_telemetry,
+            phase_delivery_ms = phases.delivery,
+            phase_engine_project_ms = phases.engine_project,
+            execution_thread,
+            "collected board snapshot inputs"
+        );
+    }
+}
+
 /// Batched per-session inputs for one top-level (non-Worker) conversation row
 /// on the Work Board.
 #[derive(Clone, Debug)]
@@ -249,7 +310,26 @@ impl AgentHandle {
         &self,
         visible_receipts: &[(AcceptedMessage, ReceiptState)],
     ) -> BoardSnapshotInputs {
-        self.collect_board_snapshot_inputs(None, visible_receipts)
+        self.collect_board_snapshot_inputs(
+            None,
+            visible_receipts,
+            "unspecified",
+        )
+    }
+
+    /// Same as [`Self::board_snapshot_inputs`] with an explicit studio refresh
+    /// reason for slow-collect attribution.
+    #[must_use]
+    pub fn board_snapshot_inputs_with_reason(
+        &self,
+        visible_receipts: &[(AcceptedMessage, ReceiptState)],
+        snapshot_reason: &'static str,
+    ) -> BoardSnapshotInputs {
+        self.collect_board_snapshot_inputs(
+            None,
+            visible_receipts,
+            snapshot_reason,
+        )
     }
 
     /// Collects single-session board inputs for `root_session_id` and its
@@ -263,6 +343,7 @@ impl AgentHandle {
         self.collect_board_snapshot_inputs(
             Some(root_session_id),
             visible_receipts,
+            "session_scope",
         )
     }
 
@@ -270,8 +351,10 @@ impl AgentHandle {
         &self,
         only_root_id: Option<&str>,
         visible_receipts: &[(AcceptedMessage, ReceiptState)],
+        snapshot_reason: &'static str,
     ) -> BoardSnapshotInputs {
         let started = Instant::now();
+        let mut phases = BoardSnapshotPhaseTiming::default();
         let scope = if only_root_id.is_some() {
             "single"
         } else {
@@ -287,6 +370,7 @@ impl AgentHandle {
         let mut busy_session_ids: HashSet<String> = HashSet::new();
         let mut title_in_flight_session_ids: HashSet<String> = HashSet::new();
         let mut worker_root_ids: HashMap<String, String> = HashMap::new();
+        let live_started = Instant::now();
         {
             let live = lock(&self.inner.state.live);
             for (id, session) in live.iter() {
@@ -332,6 +416,7 @@ impl AgentHandle {
                 );
             }
         }
+        phases.live_scan = live_started.elapsed().as_millis();
 
         // 3. Acquire `live_telemetry` once (bounded to currently in-flight turns,
         //    so keeping all entries avoids dropping scoped Workers absent from `live`).
@@ -341,6 +426,7 @@ impl AgentHandle {
             String,
             BTreeMap<String, usize>,
         > = HashMap::new();
+        let telemetry_started = Instant::now();
         {
             let telemetry = lock(&self.inner.state.live_telemetry);
             for (id, records) in telemetry.iter() {
@@ -355,8 +441,10 @@ impl AgentHandle {
                 }
             }
         }
+        phases.live_telemetry = telemetry_started.elapsed().as_millis();
 
         // 4. Load delivery overrides outside all locks (used in both modes).
+        let delivery_started = Instant::now();
         let delivery_store = crate::delivery::DeliveryStore::new(
             self.inner.state.root.join("delivery"),
         );
@@ -365,6 +453,7 @@ impl AgentHandle {
                 Ok((hashes, index)) => (hashes, Some(index)),
                 Err(_) => (BTreeSet::new(), None),
             };
+        phases.delivery = delivery_started.elapsed().as_millis();
 
         // Top-level ordering (pinned desc, updated_at desc) outside locks.
         let mut summaries: Vec<SessionSummary> = live_entries
@@ -380,6 +469,7 @@ impl AgentHandle {
         // 5. Online path: never touch disk or `ArtifactStore::lock()` inside
         //    `engine.inner`, and keep single-session reads O(session deliverables).
         if let Some(engine) = engine {
+            let engine_started = Instant::now();
             let verifier =
                 lock(&self.inner.state.external_effect_verifier).clone();
             let all_receipts =
@@ -515,7 +605,7 @@ impl AgentHandle {
                         },
                     );
 
-                    let snapshot = BoardSnapshotInputs {
+                    BoardSnapshotInputs {
                         active_session_id: active_session_id.clone(),
                         engine_ready: true,
                         sessions: assembled.sessions,
@@ -529,37 +619,10 @@ impl AgentHandle {
                         worker_lines: assembled.worker_lines,
                         worker_reported_contexts: assembled
                             .worker_reported_contexts,
-                    };
-                    let duration_ms = started.elapsed().as_millis();
-                    if duration_ms >= SLOW_SNAPSHOT_WARN_MS {
-                        tracing::warn!(
-                            target: "flowy_agent::snapshot",
-                            scope,
-                            online = true,
-                            sessions = snapshot.sessions.len(),
-                            workers = snapshot.worker_root_ids.len(),
-                            busy = snapshot.busy_session_ids.len(),
-                            attentions = snapshot.session_attentions.len(),
-                            duration_ms,
-                            "slow board snapshot collection"
-                        );
-                    } else {
-                        tracing::debug!(
-                            target: "flowy_agent::snapshot",
-                            scope,
-                            online = true,
-                            sessions = snapshot.sessions.len(),
-                            workers = snapshot.worker_root_ids.len(),
-                            busy = snapshot.busy_session_ids.len(),
-                            attentions = snapshot.session_attentions.len(),
-                            duration_ms,
-                            "collected board snapshot inputs"
-                        );
                     }
-                    snapshot
                 };
 
-            return if let Some(target_root) = only_root_id {
+            let snapshot = if let Some(target_root) = only_root_id {
                 let (in_scope_records, known_session_ids, active_ids) = engine
                     .with_sessions_snapshot(|records, active_ids| {
                         let known: BTreeSet<String> =
@@ -633,9 +696,21 @@ impl AgentHandle {
                     )
                 })
             };
+            phases.engine_project = engine_started.elapsed().as_millis();
+            let duration_ms = started.elapsed().as_millis();
+            log_board_snapshot_collect(
+                scope,
+                true,
+                snapshot_reason,
+                &snapshot,
+                duration_ms,
+                phases,
+            );
+            return snapshot;
         }
 
         // Engine not yet initialized: reuse the exact same session assembler.
+        let offline_assemble_started = Instant::now();
         let assembled = assemble_session_inputs(
             summaries,
             &mut live_entries,
@@ -645,6 +720,7 @@ impl AgentHandle {
             TurnUsageRuntimeContext::default(),
             |_, _, _| Vec::new(),
         );
+        phases.engine_project = offline_assemble_started.elapsed().as_millis();
 
         let snapshot = BoardSnapshotInputs {
             active_session_id,
@@ -664,15 +740,13 @@ impl AgentHandle {
             worker_reported_contexts: assembled.worker_reported_contexts,
         };
         let duration_ms = started.elapsed().as_millis();
-        tracing::debug!(
-            target: "flowy_agent::snapshot",
+        log_board_snapshot_collect(
             scope,
-            online = false,
-            sessions = snapshot.sessions.len(),
-            workers = snapshot.worker_root_ids.len(),
-            busy = snapshot.busy_session_ids.len(),
+            false,
+            snapshot_reason,
+            &snapshot,
             duration_ms,
-            "collected offline board snapshot inputs"
+            phases,
         );
         snapshot
     }

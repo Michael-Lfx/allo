@@ -648,6 +648,14 @@ impl StudioPanel {
             pending_composer_inputs: Vec::new(),
             pending_composer_focus: false,
             board_generation: 0,
+            snapshot_coordinator:
+                crate::snapshot_coordinator::StudioSnapshotCoordinator::new(),
+            board_snapshot_collect_inflight: false,
+            board_snapshot_collect_coalesced: 0,
+            board_snapshot_inflight_fingerprint: None,
+            board_snapshot_active_reason:
+                crate::snapshot_coordinator::SnapshotRefreshReason::Unspecified,
+            board_snapshot_pending_sync_visible: false,
             last_board_refresh: None,
             last_popover_works_refresh: None,
             last_chat_attention_refresh: None,
@@ -697,7 +705,6 @@ impl StudioPanel {
         panel.start_pump(cx);
         panel.refresh_chat(cx);
         panel.refresh_mention_threads();
-        panel.refresh_board_snapshot(cx);
         panel.refresh_local_env();
         // A persisted failed status must be visible on the first frame too.
         panel.refresh_working(cx);
@@ -758,7 +765,10 @@ impl StudioPanel {
         let active_sid = self.agent.active_session_id();
         self.refresh_queued_followups_cache(active_sid.as_deref());
         self.refresh_mention_threads();
-        self.refresh_board_snapshot(cx);
+        self.refresh_board_snapshot_for_reason(
+            crate::snapshot_coordinator::SnapshotRefreshReason::HostResync,
+            cx,
+        );
         cx.notify();
     }
 
