@@ -18,7 +18,7 @@ pub use prompt::{
     AttachmentReference, ContextReference, MAX_SKILL_INVOCATIONS, PromptQuote,
     PromptQuoteRole, PromptSubmission, SkillInvocationRef,
 };
-pub use prompt_turn::PromptTurn;
+pub use prompt_turn::{ApprovedShellCall, PromptTurn};
 pub use tool_contract::{
     TodoItem, TodoSink, TodoStatus, ToolCallArgs, ToolExecutionResult,
     ToolRunContext, ToolSchema,

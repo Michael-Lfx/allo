@@ -373,7 +373,7 @@ impl AgentRuntime {
             skills,
             mut prepared_attachments,
             effective_submission,
-            prompt,
+            mut prompt,
             active_skills,
             active_skill_ids,
             inherited_skills,
@@ -401,6 +401,8 @@ impl AgentRuntime {
             resumed: resumed.as_mut(),
             is_router_announcement,
         })?;
+        prompt.approved_shell =
+            resumed.as_mut().and_then(|item| item.approved_shell.take());
         let cwd = self.resolve_session_cwd(&id, &core_session);
         let cwd_key = normalize_cwd_key(&cwd);
         state.approvals.prepare_for_turn_start(
@@ -465,6 +467,11 @@ impl AgentRuntime {
             text,
             user_display_text: &user_display_text,
             submission,
+            output_submission: prompt
+                .approved_shell
+                .as_ref()
+                .and_then(|call| call.output_submission)
+                .or(submission),
             reply_to_object_id,
             turn_id: &turn_id,
             prompt_source: &prompt.source,
@@ -496,6 +503,13 @@ impl AgentRuntime {
                 return Ok(parked);
             }
         };
+        if let Some(call) = &prompt.approved_shell {
+            let hook = run_config
+                .pre_tool_hook
+                .take()
+                .ok_or("notice.approval_hash_mismatch")?;
+            run_config.pre_tool_hook = Some(guard_shell_replay(hook, call));
+        }
         let workspace_lease =
             if let Some(access_mode) = self.session_access_mode(&id) {
                 self.settle_finishing_workspace_lease(
@@ -886,4 +900,67 @@ impl AgentRuntime {
         let origin = lock(&self.state.origin_for_new_sessions).clone();
         self.create_session_inner(origin, workspace, true)
     }
+}
+
+/// The host supplies the first invocation. If the model repeats it in the
+/// same turn, return a tool error instead of executing or parking it again.
+fn guard_shell_replay(
+    inner: flowy_agent_core::PreToolHook,
+    call: &flowy_agent_core::ApprovedShellCall,
+) -> flowy_agent_core::PreToolHook {
+    use super::guards::canonical_tool_args_hash;
+    let tool = call.tool_name.clone();
+    let hash = canonical_tool_args_hash(&tool, &call.arguments);
+    let seen = std::sync::atomic::AtomicBool::new(false);
+    Arc::new(move |id, name, args| {
+        if name == tool
+            && canonical_tool_args_hash(name, args) == hash
+            && seen.swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return flowy_agent_core::PreToolDecision::Deny {
+                reason: "The approved command was already attempted. Use the previous tool result; do not repeat it.".to_owned(),
+            };
+        }
+        inner(id, name, args)
+    })
+}
+
+#[test]
+fn approved_shell_replay_blocks_duplicates_but_checks_changed_commands() {
+    use flowy_agent_core::PreToolDecision;
+    let call = flowy_agent_core::ApprovedShellCall {
+        tool_name: "powershell".into(),
+        arguments: serde_json::json!({"command": "echo original"}),
+        output_submission: Some(1),
+    };
+    let guarded = guard_shell_replay(
+        Arc::new(|_, _, args| {
+            if args["command"] == "echo original" {
+                PreToolDecision::Allow
+            } else {
+                PreToolDecision::Deny {
+                    reason: "changed".into(),
+                }
+            }
+        }),
+        &call,
+    );
+    assert_eq!(
+        guarded("1", &call.tool_name, &call.arguments),
+        PreToolDecision::Allow
+    );
+    assert!(matches!(
+        guarded("2", &call.tool_name, &call.arguments),
+        PreToolDecision::Deny { .. }
+    ));
+    assert_eq!(
+        guarded(
+            "3",
+            &call.tool_name,
+            &serde_json::json!({"command":"echo changed"})
+        ),
+        PreToolDecision::Deny {
+            reason: "changed".into()
+        }
+    );
 }

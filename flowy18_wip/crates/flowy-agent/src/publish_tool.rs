@@ -170,7 +170,14 @@ pub fn normalize_publish_relative_path(
             trimmed = rest;
         }
         if !submission_id.is_empty() {
-            let expected_prefix = format!("outputs/{submission_id}/");
+            // An approval resume has a new commit ID but retains its parked
+            // staging directory. Only that directory's prefix is valid.
+            let staging_id = output_root
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|name| name.starts_with("submission-"))
+                .unwrap_or(submission_id);
+            let expected_prefix = format!("outputs/{staging_id}/");
             if let Some(rest) = trimmed.strip_prefix(&expected_prefix) {
                 trimmed = rest;
             }
@@ -890,6 +897,14 @@ mod tests {
         std::fs::write(&nested_csv, b"col\n1\n").unwrap();
         std::fs::write(&sibling_file, b"PK sibling").unwrap();
 
+        assert_eq!(
+            super::normalize_publish_relative_path(
+                &format!("outputs/{submission_id}/nested/sales.csv"),
+                &output_root,
+                &other_sub,
+            ),
+            Ok("nested/sales.csv".to_owned())
+        );
         // (a) Positive: exact absolute path inside output_root passes.
         assert_eq!(
             super::normalize_publish_relative_path(

@@ -15,6 +15,76 @@ use crate::handle::{
     TurnState, TurnStatus, lock, now_ms, persist_index,
 };
 
+const SHELL_RESUME: &str = "[ToolApproved] 主机将按已批准的原参数执行一次命令。请根据执行结果继续，不要重复执行。";
+
+fn approved_shell_call(
+    messages: &[flowy_agent_core::Message],
+    tool: &str,
+    expected: &str,
+) -> Option<flowy_agent_core::ApprovedShellCall> {
+    use flowy_agent_core::{ContentBlock, Role};
+    // Only the parked call in this turn can be resumed. Never execute a
+    // truncated preview or search unrelated turns for a similar command.
+    let mut prompts =
+        messages.iter().enumerate().rev().filter(|(_, message)| {
+            message.role == Role::User
+                && !matches!(message.source, MessageSource::Tool { .. })
+        });
+    let (start, prompt) = prompts.next()?;
+    let turn = &messages[start + 1..];
+    let blocks = || {
+        turn.iter()
+            .rev()
+            .flat_map(|message| message.content.iter().rev())
+    };
+    let blocked = blocks().find_map(|block| match block {
+        ContentBlock::ToolResult {
+            tool_call_id,
+            content,
+            ..
+        } if content
+            .iter()
+            .filter_map(ContentBlock::as_text)
+            .any(|text| {
+                text.starts_with("TOOL_APPROVAL_REQUIRED: awaiting explicit")
+            }) =>
+        {
+            Some(tool_call_id)
+        }
+        _ => None,
+    })?;
+    let raw = blocks().find_map(|block| match block {
+        ContentBlock::ToolCall {
+            id,
+            name,
+            arguments,
+        } if id == blocked && name == tool => Some(arguments),
+        _ => None,
+    })?;
+    let arguments = serde_json::from_str(raw).ok()?;
+    if crate::handle::guards::canonical_tool_args_hash(tool, &arguments)
+        != expected
+    {
+        return None;
+    }
+    // Consecutive approved calls share the initial staging directory. Older
+    // resume messages used separate directories, so stop at a legacy resume.
+    let output_submission = std::iter::once(prompt)
+        .chain(prompts.map(|(_, message)| message))
+        .find(|message| {
+            message.source != MessageSource::CardResume
+                || message.content.first().and_then(ContentBlock::as_text)
+                    != Some(SHELL_RESUME)
+        })
+        .and_then(|message| message.id.strip_prefix("submission-"))
+        .and_then(|id| u128::from_str_radix(id, 16).ok());
+    Some(flowy_agent_core::ApprovedShellCall {
+        tool_name: tool.to_owned(),
+        arguments,
+        output_submission,
+    })
+}
+
 impl AgentHandle {
     pub(super) fn resolve_card_action(
         &self,
@@ -174,6 +244,12 @@ impl AgentHandle {
                 let is_provider_card =
                     !matches!(tool_name.as_str(), "bash" | "powershell");
                 if !is_provider_card {
+                    let approved_shell = approved_shell_call(
+                        &record.messages,
+                        &tool_name,
+                        &args_hash,
+                    )
+                    .ok_or("notice.approval_hash_mismatch")?;
                     let removed_card = engine
                         .begin_card_resolution(
                             session_id,
@@ -195,9 +271,7 @@ impl AgentHandle {
                         .state
                         .approvals
                         .grant_tool_call(session_id, grant.clone());
-                    let resume_prompt = format!(
-                        "[ToolApproved] 用户已批准执行 `{tool_name}`（命令预览：`{command_preview}`）。请使用与上次完全一致的参数继续完成该操作。"
-                    );
+                    let resume_prompt = SHELL_RESUME.to_owned();
                     return self.inner.resume_after_card_resolution(
                         CardResumeSpec {
                             engine: &engine,
@@ -213,6 +287,7 @@ impl AgentHandle {
                                 ),
                                 display_text_override: Some(String::new()),
                                 skip_push_user_line: true,
+                                approved_shell: Some(approved_shell),
                                 preserve_tool_approval: true,
                                 prompt_source: MessageSource::CardResume,
                                 bypass_busy_queue: true,

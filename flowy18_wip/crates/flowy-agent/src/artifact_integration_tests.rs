@@ -311,6 +311,16 @@ impl ProviderFixture {
                                             "stop",
                                         )
                                     } else if last_user_text
+                                        .contains("[ToolApproved]")
+                                    {
+                                        // A model asked to reconstruct the command may change its
+                                        // output path. Never ask it to repeat an approved call.
+                                        tool_delta(
+                                            &format!("changed-shell-{index}"),
+                                            shell_tool,
+                                            json!({ "command": format!("{risky_cmd}  ") }),
+                                        )
+                                    } else if last_user_text
                                         .contains("[UserDenied]")
                                     {
                                         // Adversarially attempt an equivalent
@@ -2200,9 +2210,11 @@ fn pre_tool_ask_persists_across_restart_blocks_hash_mismatch_unblocks_session_b_
     } else {
         ("bash", "rm -rf ./deliverables")
     };
+    // Persisted arguments must survive preview clipping and a cold restart.
+    let long_command = format!("{risky_cmd} # {}", "approval".repeat(80));
     let provider = ProviderFixture::start_tool_approval_scenario(
         shell_tool,
-        risky_cmd,
+        &long_command,
         "bypassed.txt",
     );
     let handle = AgentHandle::with_config(scratch.0.clone(), provider.config());
@@ -2347,6 +2359,30 @@ fn pre_tool_ask_persists_across_restart_blocks_hash_mismatch_unblocks_session_b_
     }
     assert_eq!(reopened.session_status(&session_a), TurnStatus::Completed);
     assert_eq!(reopened.session_pending_cards(&session_a), Vec::new());
+    let tools = reopened.session_invocation_records(&session_a);
+    let shell_calls: Vec<_> = tools
+        .iter()
+        .filter(|call| call.tool_name == shell_tool)
+        .collect();
+    assert_eq!(shell_calls.len(), 2);
+    assert!(shell_calls[0].output.as_deref().is_some_and(|output| output.starts_with("TOOL_APPROVAL_REQUIRED:")));
+    assert!(
+        shell_calls[1].output.as_deref().is_some_and(
+            |output| !output.starts_with("TOOL_APPROVAL_REQUIRED:")
+        )
+    );
+    assert!(
+        !shell_calls[1].is_error,
+        "approved command must actually execute"
+    );
+    assert!(shell_calls[1].arguments_json.contains(&long_command));
+    assert_eq!(shell_calls[0].arguments_json, shell_calls[1].arguments_json);
+    assert_ne!(shell_calls[0].tool_call_id, shell_calls[1].tool_call_id);
+    assert_eq!(
+        fs::read_dir(ws_a.join("outputs")).unwrap().count(),
+        1,
+        "approval must reuse the existing output directory"
+    );
     let rev_after_approve = flowy_agent_core::SessionIndex::load(&scratch.0)
         .unwrap()
         .get(&session_a)

@@ -30,7 +30,6 @@ pub(super) use self::path_guard::{
     AuthorizedReadAttachments, path_guard, resolve_deepest_ancestor,
 };
 pub(super) use self::pre_tool_hook::{PreToolHookSpec, build_pre_tool_hook};
-#[cfg(test)]
 pub(super) use self::provider_staging::canonical_tool_args_hash;
 pub(super) use self::provider_staging::{
     MountedProviders, PreStagedWorkerProviders, merge_staged_providers,

@@ -92,12 +92,12 @@ pub use transport::{
 };
 
 pub use types::{
-    ArtifactReceipt, AttachmentReference, AutomationResultMetadata,
-    AutomationRunOutcome, CancelToken, ContentBlock, ContextReference,
-    MAX_SKILL_INVOCATIONS, Message, MessageId, MessageSource, PromptQuote,
-    PromptQuoteRole, PromptSubmission, PromptTurn, Role, SkillInvocationRef,
-    TodoItem, TodoSink, TodoStatus, ToolCallArgs, ToolExecutionResult,
-    ToolRunContext, ToolSchema,
+    ApprovedShellCall, ArtifactReceipt, AttachmentReference,
+    AutomationResultMetadata, AutomationRunOutcome, CancelToken, ContentBlock,
+    ContextReference, MAX_SKILL_INVOCATIONS, Message, MessageId, MessageSource,
+    PromptQuote, PromptQuoteRole, PromptSubmission, PromptTurn, Role,
+    SkillInvocationRef, TodoItem, TodoSink, TodoStatus, ToolCallArgs,
+    ToolExecutionResult, ToolRunContext, ToolSchema,
 };
 
 #[cfg(test)]

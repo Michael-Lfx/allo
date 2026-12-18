@@ -224,6 +224,57 @@ pub fn echo_stream_fn(text: String) -> StreamFn {
     })
 }
 
+/// Supply exactly one original invocation to the tool loop. All later
+/// steps (including retries) use the regular provider.
+pub(crate) fn resume_shell_once(
+    inner: StreamFn,
+    call: crate::ApprovedShellCall,
+    id: String,
+) -> StreamFn {
+    let pending = Mutex::new(Some(rpi_ai::types::ToolCall {
+        kind: rpi_ai::types::ToolCallType,
+        id,
+        name: call.tool_name,
+        arguments: call.arguments,
+        thought_signature: None,
+        namespace: None,
+        recorded: None,
+    }));
+    rpi_agent::stream_fn(move |model, context, options| {
+        let call = pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let Some(call) = call else {
+            return inner(model, context, options);
+        };
+        let mut message = AssistantMessage::empty(
+            Api::OpenaiCompletions,
+            "flowy",
+            model.id.clone(),
+            0,
+        );
+        message.content = vec![Content::ToolCall(call)];
+        message.stop_reason = StopReason::ToolUse;
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            producer
+                .push(AssistantMessageEvent::Start {
+                    partial: Arc::new(message.clone()),
+                })
+                .await;
+            producer
+                .push(AssistantMessageEvent::Done {
+                    reason: DoneReason::ToolUse,
+                    message,
+                })
+                .await;
+        });
+        consumer
+    })
+}
+
 const LLM_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Keep below common VPN/NAT idle teardown thresholds (60–90s) so pooled
 /// cross-ocean connections are not silently dropped mid-idle.

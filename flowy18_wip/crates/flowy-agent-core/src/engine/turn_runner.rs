@@ -35,6 +35,7 @@ use super::emitter::{CancelTrace, EngineEmitter, TurnStreamTracker};
 use super::{Engine, EngineConfig, RunError, now_ms};
 
 pub(super) struct PreparedTurn {
+    approved_shell: Option<crate::ApprovedShellCall>,
     pub(super) ticket: RunTicket,
     history: Vec<Message>,
     prompt_images: Vec<ContentBlock>,
@@ -400,12 +401,22 @@ impl Engine {
                 .as_deref()
                 .and_then(crate::transport::normalize_turn_id)
                 .unwrap_or_else(crate::transport::generate_turn_id);
+            let approved_shell = prompt
+                .approved_shell
+                .clone()
+                .filter(|_| prompt.source == MessageSource::CardResume);
+            let staging = approved_shell
+                .as_ref()
+                .and_then(|call| call.output_submission)
+                .map(|id| format!("submission-{id:032x}"));
             let output_root = (record.origin == SessionOrigin::Home)
                 .then(|| {
                     record.workspace.as_ref().and_then(|workspace| {
-                        submission_id.as_ref().map(|submission| {
-                            workspace.root.join("outputs").join(submission)
-                        })
+                        staging.as_ref().or(submission_id.as_ref()).map(
+                            |submission| {
+                                workspace.root.join("outputs").join(submission)
+                            },
+                        )
                     })
                 })
                 .flatten();
@@ -570,6 +581,7 @@ impl Engine {
             let prompt_source =
                 (!is_derived_resume).then(|| prompt.source.clone());
             let prepared = PreparedTurn {
+                approved_shell,
                 ticket,
                 history,
                 prompt_images,
@@ -599,6 +611,7 @@ impl Engine {
         stream: Option<StreamFn>,
     ) -> Result<LoopOutcome, RunError> {
         let PreparedTurn {
+            approved_shell,
             ticket,
             history,
             prompt_images,
@@ -646,6 +659,17 @@ impl Engine {
             Some(turn_id.clone()),
             ticket.signal().clone(),
         );
+        // Replay through the normal loop and its pre-tool checks, outside
+        // provider telemetry. There is no LLM request until the tool returns.
+        let stream = if let Some(call) = approved_shell {
+            crate::transport::resume_shell_once(
+                stream,
+                call,
+                format!("approved-{turn_id}"),
+            )
+        } else {
+            stream
+        };
         let delivery_committer = config.delivery_committer.clone();
         let artifact_receipts = Arc::new(Mutex::new(Vec::new()));
         config.project_session_id = self
