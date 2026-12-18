@@ -53,6 +53,14 @@ impl gpui::Global for ShellInstalled {}
 struct OpenMainHandler(fn(&mut App));
 impl gpui::Global for OpenMainHandler {}
 
+struct NotificationOpened(fn(&str, &mut App));
+impl gpui::Global for NotificationOpened {}
+
+/// Route the original toast tag after activating the main window.
+pub fn on_notification_opened(handler: fn(&str, &mut App), cx: &mut App) {
+    cx.set_global(NotificationOpened(handler));
+}
+
 fn notification_response_should_open(action_id: Option<&str>) -> bool {
     matches!(action_id, None | Some("open"))
 }
@@ -166,7 +174,14 @@ pub fn install(brand: Brand, open_main: fn(&mut App), cx: &mut App) {
             // executor runs `ensure_main_window` on the next tick inside a full
             // `AsyncApp::update` cycle (and outside any active window lease).
             cx.spawn(async move |cx| {
-                cx.update(ensure_main_window);
+                cx.update(|cx| {
+                    ensure_main_window(cx);
+                    if let Some(handler) =
+                        cx.try_global::<NotificationOpened>().map(|h| h.0)
+                    {
+                        handler(&response.tag, cx);
+                    }
+                });
             })
             .detach();
         }

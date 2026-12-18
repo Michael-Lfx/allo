@@ -50,6 +50,7 @@ pub(super) struct RunConfigBuildInput<'a> {
     pub(super) text: &'a str,
     pub(super) user_display_text: &'a str,
     pub(super) submission: Option<u128>,
+    pub(super) output_submission: Option<u128>,
     pub(super) reply_to_object_id: Option<&'a str>,
     pub(super) turn_id: &'a str,
     pub(super) prompt_source: &'a MessageSource,
@@ -119,6 +120,17 @@ impl AgentRuntime {
         &self,
         explicit_session_id: Option<&str>,
     ) -> Option<PreStagedWorkerProviders> {
+        self.pre_stage_worker_providers_with_skills(
+            explicit_session_id,
+            Vec::new(),
+        )
+    }
+
+    pub(in crate::handle) fn pre_stage_worker_providers_with_skills(
+        &self,
+        explicit_session_id: Option<&str>,
+        active_skill_ids: Vec<String>,
+    ) -> Option<PreStagedWorkerProviders> {
         let target_id = match explicit_session_id {
             Some(id) => id.to_owned(),
             None => lock(&self.state.active).clone()?,
@@ -146,7 +158,7 @@ impl AgentRuntime {
             cwd: &cwd,
             origin: &core_session.origin,
             access_mode: core_session.access_mode,
-            active_skill_ids: &[],
+            active_skill_ids: &active_skill_ids,
         };
         let staged = stage_tool_providers(&providers, &ctx);
         Some(PreStagedWorkerProviders {
@@ -154,7 +166,7 @@ impl AgentRuntime {
             cwd_key,
             origin: core_session.origin,
             access_mode: core_session.access_mode,
-            active_skill_ids: Vec::new(),
+            active_skill_ids,
             provider_signatures,
             staged,
         })
@@ -174,6 +186,7 @@ impl AgentRuntime {
             text,
             user_display_text,
             submission,
+            output_submission,
             reply_to_object_id,
             turn_id,
             prompt_source,
@@ -398,6 +411,18 @@ impl AgentRuntime {
                 direct_business_write = Some(cap);
                 (ws_root, guarded_write)
             };
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if scoped_target_lock.is_none()
+                && let Some(service) = state.managed.get()
+            {
+                run_config
+                    .registry
+                    .register(crate::managed_shell::definition(
+                        &write_root,
+                        &state.root,
+                        service,
+                    ));
+            }
             if let Ok(tid) = flowy_agent_store::TaskId::new(&pool_task_id) {
                 let rt_store = Arc::clone(&live_runtime_store);
                 run_config.committed_wal_seq = Some(Arc::new(move || {
@@ -450,7 +475,7 @@ impl AgentRuntime {
                     cwd: &cwd,
                     text,
                     user_display_text,
-                    submission,
+                    submission: output_submission,
                     reply_to_object_id,
                     turn_id,
                     prompt_source,
@@ -623,8 +648,9 @@ impl AgentRuntime {
                         })
                 })
                 .or(core_session.active_task_version);
-            run_config.pre_tool_hook =
-                Some(build_pre_tool_hook(PreToolHookSpec {
+            run_config.pre_tool_hook = Some(crate::skill_tools::guard_vision(
+                config.effective_supports_vision(),
+                build_pre_tool_hook(PreToolHookSpec {
                     session_id: id,
                     submission_id: submission
                         .map(|s| format!("submission-{s:032x}")),
@@ -649,7 +675,8 @@ impl AgentRuntime {
                         workspace_lock_scope.target_files().cloned()
                     },
                     has_scoped_target_lock: scoped_target_lock.is_some(),
-                }));
+                }),
+            ));
         }
         if core_session.role == SessionRole::Worker
             && let Some(dep_ctx) = effective_dep_ctx.as_ref()

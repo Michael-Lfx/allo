@@ -49,6 +49,7 @@ pub(in crate::app) struct SettingsLayerProps<'a> {
     pub(in crate::app) ui: &'a UiContext,
     pub(in crate::app) theme: ResolvedTheme,
     pub(in crate::app) about_body: AnyElement,
+    pub(in crate::app) environment: Option<AnyElement>,
 }
 
 pub(in crate::app) fn render_settings_layer(
@@ -416,6 +417,7 @@ fn settings_body(
         }
         Page::Data => {
             data_body(props.settings, props.prefs, props.i18n, store_root)
+                .children(props.environment)
                 .into_any_element()
         }
         Page::General => general_body(

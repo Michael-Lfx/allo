@@ -138,8 +138,13 @@ pub(in crate::app) fn render_skills_create_menu(
     let menu = theme::menu("skills-create-menu-content", title, &theme, ui, cx);
     menu.w(px(220.))
         .p(px(6.))
-        .child(new_item)
-        .child(sep)
+        .when(
+            skills
+                .read(cx)
+                .installed_skill_for("flowy", "skill-creator")
+                .is_some(),
+            |menu| menu.child(new_item).child(sep),
+        )
         .child(import_item)
 }
 
@@ -211,8 +216,14 @@ fn my_skills_collection(props: &MineViewProps<'_>, cx: &App) -> AnyElement {
     let ctrl = props.skills.read(cx);
     let query_entity = ctrl.mine_query.clone();
     let query = query_entity.read(cx).value().trim().to_lowercase();
-    let (tab, has_inst) = (ctrl.mine_tab, !ctrl.installed.is_empty());
+    let (tab, has_inst) = (
+        ctrl.mine_tab,
+        ctrl.installed
+            .iter()
+            .any(|s| s.origin == InstallOrigin::Community),
+    );
     let (theme, i18n) = (props.theme, props.i18n);
+    let mut builtins = Vec::new();
     let mut cards = Vec::new();
     match tab {
         MySkillsTab::Installed => {
@@ -224,7 +235,12 @@ fn my_skills_collection(props: &MineViewProps<'_>, cx: &App) -> AnyElement {
                     s.id.owner_handle.as_str(),
                 ];
                 if matches_query(&query, &fs) {
-                    cards.push(my_installed_card(props, s));
+                    let group = if s.origin == InstallOrigin::Official {
+                        &mut builtins
+                    } else {
+                        &mut cards
+                    };
+                    group.push(my_installed_card(props, s));
                 }
             }
         }
@@ -257,7 +273,20 @@ fn my_skills_collection(props: &MineViewProps<'_>, cx: &App) -> AnyElement {
             });
         }));
     }
-    let body = if cards.is_empty() {
+    let body = if !builtins.is_empty() {
+        let heading = |key: &'static str| {
+            div().text_color(theme.muted()).child(i18n.t(key))
+        };
+        v_flex()
+            .w_full()
+            .gap_3()
+            .child(heading("skills.built_in"))
+            .child(my_skills_grid(builtins))
+            .when(!cards.is_empty(), |col| {
+                col.child(heading("skills.library_installed"))
+                    .child(my_skills_grid(cards))
+            })
+    } else if cards.is_empty() {
         my_skills_empty(tab, !query.is_empty(), i18n, theme)
     } else {
         my_skills_grid(cards)

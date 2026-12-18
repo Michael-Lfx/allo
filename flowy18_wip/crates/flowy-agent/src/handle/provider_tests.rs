@@ -48,6 +48,7 @@ impl MockLlmServer {
 
 #[derive(Default)]
 struct FakeAutomationService {
+    required_skill: Option<&'static str>,
     register_calls: AtomicUsize,
     executed_sessions: Mutex<Vec<String>>,
     suppressed_sessions: Mutex<HashSet<String>>,
@@ -69,6 +70,11 @@ impl ToolProvider for MockAutomationProvider {
         registry: &ToolRegistry,
     ) {
         self.service.register_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(id) = self.service.required_skill
+            && !ctx.active_skill_ids.iter().any(|active| active == id)
+        {
+            return;
+        }
         if self
             .service
             .suppressed_sessions
@@ -370,16 +376,14 @@ fn read_write_worker_mounts_stateful_provider_and_respects_session_id_filter() {
         .find(|r| r.tool_names.iter().any(|n| n == "automation_op_1"))
         .expect("read_write worker saw provider tool");
     assert!(!rw_req.system_prompt.contains("[ProviderCapabilities]"));
-    assert!(
-        rw_req
-            .dynamic_context_tail
-            .as_deref()
-            .is_some_and(|t| t.contains("[ProviderCapabilities]"))
-    );
+    assert!(rw_req.dynamic_context_tail.as_deref().is_some_and(|t| {
+        t.contains("[ProviderCapabilities]")
+            && t.contains("Automation tools are available via `automation_*`")
+    }));
     assert!(rw_req.tool_names.iter().any(|n| n == TOOL_SEARCH_NAME));
     assert!(!rw_req.tool_names.iter().any(|n| n == "automation_run"));
 
-    // A Standard/ReadWrite session excluded by `ctx.session_id` receives zero provider tools.
+    // Suppression is per provider. Bundled skills can still advertise scripts.
     let suppressed_sid = handle.create_home_session().unwrap();
     service
         .suppressed_sessions
@@ -413,7 +417,7 @@ fn read_write_worker_mounts_stateful_provider_and_respects_session_id_filter() {
         suppressed_req
             .dynamic_context_tail
             .as_deref()
-            .is_none_or(|t| !t.contains("[ProviderCapabilities]"))
+            .is_none_or(|t| !t.contains("automation_*"))
     );
 }
 
@@ -682,8 +686,20 @@ fn cross_provider_pre_tool_policy_isolation_and_user_denied_anti_bypass() {
 #[test]
 fn deferred_provider_tool_ask_suspends_parks_card_resumes_preactivated_and_consumes_one_shot_grant()
  {
+    verify_deferred_approval(false);
+}
+
+#[test]
+fn skill_scoped_approval_resumes_and_executes_exactly_once() {
+    verify_deferred_approval(true);
+}
+
+fn verify_deferred_approval(skill_scoped: bool) {
     let dir = scratch("deferred-ask-resume");
-    let service = Arc::new(FakeAutomationService::default());
+    let service = Arc::new(FakeAutomationService {
+        required_skill: skill_scoped.then_some("owner/demo@1.0.0"),
+        ..Default::default()
+    });
 
     let server = MockLlmServer::start(Arc::new(|req| {
         if let Some(last) = req.last_tool_result.as_deref()
@@ -729,7 +745,27 @@ fn deferred_provider_tool_ask_suspends_parks_card_resumes_preactivated_and_consu
     let sid = handle.create_home_session().unwrap();
     handle.select_session(&sid).unwrap();
 
-    handle.submit_chat(10, "run daily automation").unwrap();
+    let prompt = if skill_scoped {
+        handle.replace_skill_catalog(vec![flowy_skills::InstalledSkill {
+            id: flowy_skills::parse_skill_id("owner", "demo", "1.0.0").unwrap(),
+            name: "demo".into(),
+            description: "Test skill".into(),
+            argument_hint: None,
+            user_invocable: true,
+            disable_model_invocation: false,
+            root: dir.0.clone(),
+            skill_path: dir.0.join("SKILL.md"),
+            content: "Test workflow".into(),
+            auto_invoke: false,
+            scripts_enabled: true,
+            origin: flowy_skills::InstallOrigin::Community,
+            latest_version: None,
+        }]);
+        "/skill:demo run daily automation"
+    } else {
+        "run daily automation"
+    };
+    handle.submit_chat(10, prompt).unwrap();
     wait_until(
         Duration::from_secs(5),
         || {
@@ -780,7 +816,7 @@ fn deferred_provider_tool_ask_suspends_parks_card_resumes_preactivated_and_consu
     );
 
     // Repeating the identical call in a fresh turn must Ask again (one-shot grant).
-    handle.submit_chat(11, "run daily automation").unwrap();
+    handle.submit_chat(11, prompt).unwrap();
     wait_until(
         Duration::from_secs(5),
         || {

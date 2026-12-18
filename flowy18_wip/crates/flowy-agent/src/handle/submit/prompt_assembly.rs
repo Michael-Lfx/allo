@@ -280,6 +280,7 @@ impl AgentRuntime {
                     PromptTurn::card_resume(override_model, display)
                 }
                 _ => PromptTurn {
+                    approved_shell: None,
                     model: override_model,
                     display,
                     source: prompt_source.clone(),

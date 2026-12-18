@@ -2601,6 +2601,7 @@ dependencies = [
  "flowy-mcp",
  "flowy-memory",
  "flowy-net",
+ "flowy-runtime",
  "flowy-skills",
  "formualizer-common",
  "formualizer-eval",
@@ -2617,6 +2618,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "similar",
+ "tempfile",
  "texting_robots",
  "thiserror 2.0.21",
  "tokio",
@@ -2691,6 +2693,7 @@ dependencies = [
  "flowy-obs",
  "flowy-ota",
  "flowy-production",
+ "flowy-runtime",
  "flowy-shell",
  "flowy-skills",
  "flowy-studio",
@@ -3039,6 +3042,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowy-runtime"
+version = "1.8.0"
+dependencies = [
+ "flate2",
+ "flowy-core",
+ "flowy-net",
+ "fs2",
+ "getrandom 0.3.4",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "zip 2.6.1",
+]
+
+[[package]]
 name = "flowy-shell"
 version = "1.8.0"
 dependencies = [
@@ -3060,6 +3085,7 @@ dependencies = [
  "flowy-net",
  "reqwest",
  "rusqlite",
+ "rust-embed",
  "serde",
  "serde_json",
  "sha2 0.10.9",

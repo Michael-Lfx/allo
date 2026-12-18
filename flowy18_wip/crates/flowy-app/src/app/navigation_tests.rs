@@ -667,15 +667,15 @@ fn all_main_sections_converge_onto_44px_top_bar_and_reach_credit_pill(
     .unwrap();
 
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
-    let (mine_label, create_label, explore_label, new_skill_label) = app
-        .update(&mut vcx, |app, cx| {
+    let (mine_label, create_label, explore_label, import_label) =
+        app.update(&mut vcx, |app, cx| {
             app.screen = Screen::Main;
             app.ota.update(cx, |ota, _| ota.set_checked(true));
             (
                 app.t("skills.mine"),
                 app.t("skills.create"),
                 app.t("skills.library_explore"),
-                app.t("skills.new_skill"),
+                app.t("skills.import"),
             )
         });
 
@@ -934,9 +934,10 @@ fn all_main_sections_converge_onto_44px_top_bar_and_reach_credit_pill(
     });
     vcx.simulate_click(create_bounds.center(), Modifiers::none());
     settle_frames(&mut vcx);
+    // Import is always available. New Skill requires an installed skill-creator.
     let has_create_menu_item = vcx.update(|window, _| {
         window
-            .find_all_by_label(&new_skill_label)
+            .find_all_by_label(&import_label)
             .iter()
             .any(gpui_kit::test::ElementSnapshot::visible)
     });

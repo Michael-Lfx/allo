@@ -95,6 +95,7 @@ pub struct FlowyApp {
     quick_search: shell::quick_search::QuickSearchState,
     skills: Entity<skills::SkillsController>,
     ota: Entity<runtime::ota::OtaController>,
+    setup: Option<Entity<runtime::setup::Setup>>,
     settings: Entity<settings::SettingsController>,
     pub(in crate::app) tasks_drawer_open: bool,
     pub(in crate::app) tasks_drawer_show_all: bool,

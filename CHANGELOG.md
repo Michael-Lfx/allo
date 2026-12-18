@@ -5,6 +5,8 @@ at a high level rather than a complete commit log.
 
 ## Unreleased
 
+- The Windows desktop prepares a verified Python, Node.js, and document runtime in stages. Agents can run approved scripts in that managed environment, and nine document, design, and writing Skills ship with Flowy.
+
 ## v1.7.7 - 2026-12-08
 
 - An expired cloud sign-in stops the remaining board requests and asks you to sign in again. An API-key session is left signed in.

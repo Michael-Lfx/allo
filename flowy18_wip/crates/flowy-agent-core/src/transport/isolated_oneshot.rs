@@ -356,6 +356,11 @@ where
             parse_json_reply(&bytes)
         }
         .map_err(IsolatedOneShotError::Uncertain)?;
+        // Both I/O and cancellation can be ready on the same poll. A late
+        // answer must not settle usage as successful after cancellation.
+        if cancel.is_cancelled() {
+            return Err(IsolatedOneShotError::CancelledAfterDispatch);
+        }
         Ok(IsolatedOneShotReply { content })
     })
     .await;

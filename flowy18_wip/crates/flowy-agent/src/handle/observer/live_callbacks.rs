@@ -635,6 +635,10 @@ impl TurnObserver for UiObserver {
             has_live.then_some(TurnStatus::WaitingForUser),
             false,
         );
+        self.state.push_update(AgentUpdate::PendingCardRaised {
+            session_id: session.to_owned(),
+            card_id: card.card_id().to_owned(),
+        });
     }
 
     fn storage_error(&self, session: &str) {

@@ -231,9 +231,18 @@ impl FlowyApp {
             StudioEvent::TurnFinished => {
                 self.refresh_credits(cx);
                 self.load_library(cx);
-                self.maybe_notify_turn_finished(cx);
+            }
+            StudioEvent::PendingCardRaised {
+                session_id,
+                card_id,
+            } => {
+                self.maybe_notify_card(session_id, card_id, cx);
+            }
+            StudioEvent::TurnFailed => {
+                self.maybe_notify_turn_finished(true, None, cx);
             }
             StudioEvent::SessionResultSettled(result) => {
+                self.maybe_notify_turn_finished(false, Some(&result.title), cx);
                 self.on_session_result_settled(result, cx);
             }
             StudioEvent::SessionOpened(root_session_id) => {

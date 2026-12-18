@@ -118,6 +118,7 @@ impl RouterTurnSubmissionContext {
 }
 
 pub(super) struct ResumedSubmission {
+    pub(super) approved_shell: Option<flowy_agent_core::ApprovedShellCall>,
     pub(super) contract: Option<crate::verify::BriefContract>,
     pub(super) skip_contract_evolve: bool,
     pub(super) model_prompt_override: Option<String>,
@@ -157,6 +158,7 @@ impl Default for ResumedSubmission {
             skip_push_user_line: false,
             preserve_turn_denial: false,
             preserve_tool_approval: false,
+            approved_shell: None,
             prompt_source: MessageSource::User,
             is_router_announcement: false,
             bypass_busy_queue: false,
@@ -210,6 +212,8 @@ pub(super) struct DeferredTerminalSlot {
 }
 
 pub(super) struct HostState {
+    pub(super) managed:
+        std::sync::Arc<std::sync::OnceLock<flowy_runtime::Environment>>,
     pub(super) root: PathBuf,
     pub(super) live: Mutex<HashMap<String, LiveSessionState>>,
     /// Bounded incremental turn-boundary & origin-turn index cache for windowed
@@ -433,6 +437,7 @@ impl HostState {
             let _ = store_slot.set(store);
         }
         Self {
+            managed: Arc::default(),
             root: root.clone(),
             live: Mutex::new(HashMap::new()),
             window_cache: Mutex::new(

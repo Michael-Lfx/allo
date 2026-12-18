@@ -1,0 +1,27 @@
+{
+  "version": "1.0.1",
+  "target": "windows-x86_64",
+  "client": "1.8",
+  "packages": [
+    {
+      "stage": 1,
+      "file": "core.zip",
+      "bytes": 268651773,
+      "sha256": "5a250100f370835bea39a5f9809758888870aea2bf5112a6796bdca36a798e6e",
+      "urls": [
+        "https://modelscope.ai/api/v1/models/flowy2025/flowy/repo?Revision=c6f8c78ecefe60b973e7c5a4185f4b6f5a4aaf01&FilePath=flowy18_wip/runtime/windows/x64/v1.0.1/core.zip",
+        "https://www.modelscope.ai/models/flowy2025/flowy/resolve/c6f8c78ecefe60b973e7c5a4185f4b6f5a4aaf01/flowy18_wip/runtime/windows/x64/v1.0.1/core.zip"
+      ]
+    },
+    {
+      "stage": 2,
+      "file": "libreoffice.zip",
+      "bytes": 361696928,
+      "sha256": "ee705e19405325773d4d6ea9548060bcebbbf9668d6456451409a39047e80a0b",
+      "urls": [
+        "https://modelscope.ai/api/v1/models/flowy2025/flowy/repo?Revision=c6f8c78ecefe60b973e7c5a4185f4b6f5a4aaf01&FilePath=flowy18_wip/runtime/windows/x64/v1.0.1/libreoffice.zip",
+        "https://www.modelscope.ai/models/flowy2025/flowy/resolve/c6f8c78ecefe60b973e7c5a4185f4b6f5a4aaf01/flowy18_wip/runtime/windows/x64/v1.0.1/libreoffice.zip"
+      ]
+    }
+  ]
+}

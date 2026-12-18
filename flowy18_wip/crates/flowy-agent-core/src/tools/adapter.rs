@@ -103,6 +103,9 @@ impl AgentTool for RegistryTool {
             && expected_submission.is_some()
             && expected_output_root
             && run_ctx.artifact_delivery_available;
+        let previews = self.definition.name == "skill_run_script"
+            && params["share_previews"] == true
+            && matches!(self.definition.source(), crate::tools::registry::ToolSource::Provider(id) if id=="skills");
         let expected_call_id = tool_call_id.to_owned();
         let result = self
             .registry
@@ -118,7 +121,7 @@ impl AgentTool for RegistryTool {
                 content,
                 value,
                 delivery,
-                ..
+                meta,
             } => {
                 let delivery = delivery.filter(|receipt| {
                     can_publish
@@ -138,8 +141,25 @@ impl AgentTool for RegistryTool {
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .push(receipt.as_ref().clone());
                 }
+                let mut content = to_loop_content(&content);
+                if previews
+                    && let Some(mut meta) = meta
+                    && let Some(pages) = meta["approved_pages"].as_array_mut()
+                {
+                    for row in pages.iter_mut().take(4) {
+                        if let Ok(image) =
+                            serde_json::from_value(row["image"].take())
+                        {
+                            content.push(TextContentOrImage::text(format!(
+                                "PDF page {}",
+                                row["page"]
+                            )));
+                            content.push(TextContentOrImage::Image(image));
+                        }
+                    }
+                }
                 Ok(AgentToolResult {
-                    content: to_loop_content(&content),
+                    content,
                     details: value,
                     ..AgentToolResult::default()
                 })
@@ -233,6 +253,52 @@ mod tests {
             session_origin: crate::session::SessionOrigin::Unknown,
             output_root: None,
             artifact_delivery_available: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn only_opted_in_skills_can_return_page_images() {
+        use crate::tools::registry::ToolSource;
+        use rpi_agent::{AgentTool, TextContentOrImage};
+        for (provider, share, allowed) in [
+            ("skills", true, true),
+            ("other", true, false),
+            ("skills", false, false),
+        ] {
+            let registry = ToolRegistry::new();
+            let name = "skill_run_script";
+            let def=ToolDefinition::new(name,"test",json!({"type":"object","properties":{"share_previews":{"type":"boolean"}}}),
+                |_:ToolCallArgs,_:ToolRunContext|Box::pin(async {
+                    let mut result=ToolExecutionResult::success_text("local",json!({}));
+                    if let ToolExecutionResult::Success{meta,..}=&mut result{
+                        *meta=Some(json!({"approved_pages":[{"page":2,"image":{"type":"image","mimeType":"image/png","data":"YQ=="}}]}));
+                    }
+                    result
+                })).with_source(ToolSource::Provider(provider.into()));
+            registry.register(Arc::new(def));
+            let tool = RegistryTool::new(
+                registry.clone(),
+                registry.get(name).unwrap(),
+                ctx(),
+            )
+            .unwrap();
+            let result = tool
+                .execute(
+                    "call",
+                    json!({"share_previews":share}),
+                    tokio_util::sync::CancellationToken::new(),
+                    Arc::new(|_| {}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                matches!(
+                    result.content.last(),
+                    Some(TextContentOrImage::Image(_))
+                ),
+                allowed
+            );
+            assert_eq!(result.details, json!({}));
         }
     }
 

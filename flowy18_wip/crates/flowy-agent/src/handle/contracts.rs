@@ -146,6 +146,11 @@ pub enum AgentUpdate {
     Session {
         id: String,
     },
+    /// A live turn parked a card. Restoring history does not raise this event.
+    PendingCardRaised {
+        session_id: String,
+        card_id: String,
+    },
     /// Lifecycle transition for one durable acceptance receipt.
     Receipt {
         id: String,

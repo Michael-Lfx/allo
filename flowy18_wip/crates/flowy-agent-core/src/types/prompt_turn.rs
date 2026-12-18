@@ -4,10 +4,21 @@ use super::message::{ContentBlock, MessageSource};
 use super::prompt::PromptSubmission;
 use crate::session::SubmissionAttribution;
 
+/// A host-validated shell call parked by the pre-tool gate. Never built from
+/// a command preview. The original staging directory is independent of the
+/// new resume message's durable submission ID.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovedShellCall {
+    pub tool_name: String,
+    pub arguments: serde_json::Value,
+    pub output_submission: Option<u128>,
+}
+
 /// One user-position turn with separate model-facing text, display text, and origin source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptTurn {
     pub model: String,
+    pub approved_shell: Option<ApprovedShellCall>,
     pub display: Option<String>,
     pub source: MessageSource,
     pub dispatch_receipt_id: Option<String>,
@@ -30,6 +41,7 @@ impl PromptTurn {
             attribution: None,
             turn_id: None,
             submission: None,
+            approved_shell: None,
             images: Vec::new(),
         }
     }
@@ -47,6 +59,7 @@ impl PromptTurn {
             attribution: None,
             turn_id: None,
             submission: None,
+            approved_shell: None,
             images: Vec::new(),
         }
     }
@@ -64,6 +77,7 @@ impl PromptTurn {
             attribution: None,
             turn_id: None,
             submission: None,
+            approved_shell: None,
             images: Vec::new(),
         }
     }
@@ -83,6 +97,7 @@ impl PromptTurn {
             attribution: None,
             turn_id: None,
             submission: None,
+            approved_shell: None,
             images: Vec::new(),
         }
     }

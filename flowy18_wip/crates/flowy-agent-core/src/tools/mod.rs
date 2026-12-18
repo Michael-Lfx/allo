@@ -5,6 +5,8 @@ pub mod builtin;
 mod file_read;
 mod file_search;
 mod file_write;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod managed_powershell;
 pub mod matcher;
 pub mod pi;
 pub mod provider;

@@ -1076,7 +1076,8 @@ fn dismissed_needs_verification_receipt_filters_queue_and_board_across_restart_p
         .expect("bury nv2");
     panel2.update(&mut vcx2, |p, cx| {
         p.sync_receipts();
-        p.refresh_board_snapshot(cx);
+        // The journal changed outside the agent pump during startup.
+        p.refresh_board_now(cx);
         assert!(
             p.popover_visible_receipts(&[])
                 .iter()
@@ -1235,6 +1236,8 @@ fn drawer_undo_buttons_emit_host_event_without_preview_and_fence_sessions(
         let sid_a = panel.agent.create_home_session().expect("session A");
         let sid_b = panel.agent.create_home_session().expect("session B");
         panel.open_session(&sid_a, cx);
+        // Seed the drawer's active session before injecting undo targets.
+        panel.refresh_board_now(cx);
         (sid_a, sid_b)
     });
     // Let `open_session(&sid_a)` finish its initial cold async refresh first.

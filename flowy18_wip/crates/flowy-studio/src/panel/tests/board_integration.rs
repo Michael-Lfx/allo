@@ -2397,7 +2397,7 @@ fn board_state_view_and_agent_epochs_gate_on_real_switches_and_reset_cleanly(
         });
         assert_eq!(panel.board_state(cx).agent_switch_epoch, 1);
         // Vanished worker in snapshot fallback transitions cleanly back to Router.
-        panel.refresh_board_snapshot(cx);
+        panel.refresh_board_now(cx);
         assert_eq!(panel.board_state(cx).selected_agent_id, ROUTER_AGENT_ID);
         assert_eq!(panel.board_state(cx).agent_switch_epoch, 2);
         // Subsequent snapshot refresh without agent change keeps epoch unchanged.

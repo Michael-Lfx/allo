@@ -1,0 +1,3 @@
+Adapted from Anthropic skills/internal-comms, revision c82f95bc9d46711013adb11f692bcd915f559ce0.
+https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/internal-comms
+Apache License 2.0, see LICENSE.txt. Flowy adaptations include local workflow instructions, Windows launch support and PDFium rendering. Fonts retain their accompanying OFL notices.

@@ -1370,7 +1370,9 @@ fn pr4_r12_awaiting_approval_legacy_row_hides_stop_button_and_r13_project_withou
         panel.toggle_popover(ActivePopover::BgTasks);
         cx.notify();
     });
-    vcx.refresh().expect("render popover");
+    // First lay out the background-task pill, then position its popover.
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
         vcx.debug_bounds("bg-tasks-scroll").is_some(),
         "background tasks popover must actually render before asserting button absence"

@@ -40,20 +40,29 @@ fn sanitize_notify_title(raw: &str) -> Option<String> {
     })
 }
 
+const CARD_TAG: &str = "task-attention:";
+
+pub(super) fn notification_target(
+    tag: &str,
+) -> Option<flowy_studio::AttentionNavTarget> {
+    let (root, owner, card): (String, String, String) =
+        serde_json::from_str(tag.strip_prefix(CARD_TAG)?).ok()?;
+    Some(flowy_studio::AttentionNavTarget {
+        root_session_id: root,
+        owner_session_id: Some(owner),
+        card_id: Some(card),
+        receipt_id: None,
+        event_key: None,
+        fallback_title: None,
+    })
+}
+
 fn turn_finished_notification_payload(
     i18n: &I18n,
-    needs_attention: bool,
     has_error: bool,
     still_busy_in_background: bool,
     session_title: Option<&str>,
 ) -> Option<(&'static str, String, String)> {
-    if needs_attention {
-        return Some((
-            "task-attention",
-            i18n.t("shell.notify_task_attention_title"),
-            i18n.t("shell.notify_task_attention_body"),
-        ));
-    }
     if has_error {
         return Some((
             "task-error",
@@ -118,32 +127,74 @@ impl FlowyApp {
         }));
     }
 
-    pub(super) fn maybe_notify_turn_finished(&self, cx: &Context<'_, Self>) {
+    pub(super) fn pending_card_tag(
+        &self,
+        owner: &str,
+        card: &str,
+        cx: &App,
+    ) -> Option<String> {
+        let agent = &self.studio.read(cx).agent;
+        let root = agent.root_session_id(owner);
+        // The card may have been resolved between the observer and the UI pump.
+        if !agent.root_pending_cards(&root).iter().any(|routed| {
+            routed.owner_session_id == owner && routed.card.card_id() == card
+        }) {
+            return None;
+        }
+        let ids = serde_json::to_string(&(root, owner, card)).ok()?;
+        Some(format!("{CARD_TAG}{ids}"))
+    }
+
+    pub(super) fn maybe_notify_card(&self, owner: &str, card: &str, cx: &App) {
         if !self.prefs.notify_browser || cx.active_window().is_some() {
             return;
         }
-        let studio = self.studio.read(cx);
-        let needs_attention =
-            studio.agent.list_sessions().iter().any(|session| {
-                studio.agent.session_needs_attention(&session.id)
-            });
-        let has_error = matches!(
-            studio.agent.turn_status(),
-            flowy_agent::TurnStatus::Error { .. }
-        );
-        let still_busy = studio.total_active_work_count() > 0;
-        let session_title = studio.agent.session_title();
+        if let Some(tag) = self.pending_card_tag(owner, card, cx) {
+            flowy_shell::show_task_notification(
+                cx,
+                &tag,
+                &self.t("shell.notify_task_attention_title"),
+                &self.t("shell.notify_task_attention_body"),
+                &self.t("shell.notify_open"),
+            );
+        }
+    }
+
+    pub(super) fn open_task_notification(
+        &mut self,
+        tag: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(target) = notification_target(tag) else {
+            return;
+        };
+        self.push_section(super::Section::Studio, cx);
+        self.studio
+            .update(cx, |panel, cx| panel.open_attention_target(target, cx));
+    }
+
+    pub(super) fn maybe_notify_turn_finished(
+        &self,
+        has_error: bool,
+        title: Option<&str>,
+        cx: &App,
+    ) {
+        if !self.prefs.notify_browser || cx.active_window().is_some() {
+            return;
+        }
+        let still_busy = self.studio.read(cx).total_active_work_count() > 0;
         let Some((tag, title, body)) = turn_finished_notification_payload(
-            &self.i18n,
-            needs_attention,
-            has_error,
-            still_busy,
-            Some(&session_title),
+            &self.i18n, has_error, still_busy, title,
         ) else {
             return;
         };
-        let open = self.t("shell.notify_open");
-        flowy_shell::show_task_notification(cx, tag, &title, &body, &open);
+        flowy_shell::show_task_notification(
+            cx,
+            tag,
+            &title,
+            &body,
+            &self.t("shell.notify_open"),
+        );
     }
 
     fn start_shell_watch(&mut self, cx: &Context<'_, Self>) {
@@ -309,18 +360,7 @@ pub fn run(cx: &mut App, data_root: PathBuf) {
         stage = "app::run",
         "→ shell::install"
     );
-    flowy_shell::install(
-        flowy_shell::Brand {
-            product: crate::brand::product(),
-            bundle_id: crate::brand::bundle_id(),
-            url_scheme: crate::brand::url_scheme(),
-            logo_png: crate::brand::logo_png(),
-        },
-        |cx| {
-            ensure_shell_main_window(cx);
-        },
-        cx,
-    );
+    install_shell(cx);
     tracing::debug!(
         target: "flowy.boot",
         stage = "app::run",
@@ -545,6 +585,33 @@ fn try_acquire_opening_guard(cx: &mut App) -> Option<OpeningMainWindowGuard> {
         .map(|_| OpeningMainWindowGuard(flag))
 }
 
+pub(super) fn install_shell(cx: &mut App) {
+    flowy_shell::on_notification_opened(
+        |tag, cx| {
+            if tag.starts_with(CARD_TAG)
+                && let Some(window) = existing_main_window(cx)
+            {
+                let _ = window.update(cx, |app, _, cx| {
+                    app.open_task_notification(tag, cx);
+                });
+            }
+        },
+        cx,
+    );
+    flowy_shell::install(
+        flowy_shell::Brand {
+            product: crate::brand::product(),
+            bundle_id: crate::brand::bundle_id(),
+            url_scheme: crate::brand::url_scheme(),
+            logo_png: crate::brand::logo_png(),
+        },
+        |cx| {
+            ensure_shell_main_window(cx);
+        },
+        cx,
+    );
+}
+
 fn ensure_shell_main_window(cx: &mut App) {
     ensure_window_close_watcher(cx);
     if let Some(window) = existing_main_window(cx) {
@@ -766,35 +833,19 @@ mod notify_tests {
     }
 
     #[test]
-    fn turn_notification_payload_prioritizes_attention_error_busy_and_done() {
+    fn turn_notification_payload_suppresses_busy_completion_and_preserves_errors()
+     {
         let mut i18n = I18n::embedded("Flowy");
         i18n.set_locale(Locale::ZhCn);
-        let (tag, title, _) = turn_finished_notification_payload(
-            &i18n,
-            true,
-            true,
-            true,
-            Some("天气"),
-        )
-        .unwrap();
-        assert_eq!(tag, "task-attention");
-        assert_eq!(title, "任务需要你确认");
-
-        let (tag, title, _) = turn_finished_notification_payload(
-            &i18n,
-            false,
-            true,
-            true,
-            Some("天气"),
-        )
-        .unwrap();
+        let (tag, title, _) =
+            turn_finished_notification_payload(&i18n, true, true, Some("天气"))
+                .unwrap();
         assert_eq!(tag, "task-error");
         assert_eq!(title, "任务遇到中断");
 
         assert!(
             turn_finished_notification_payload(
                 &i18n,
-                false,
                 false,
                 true,
                 Some("天气"),
@@ -804,7 +855,6 @@ mod notify_tests {
 
         let (tag, title, body) = turn_finished_notification_payload(
             &i18n,
-            false,
             false,
             false,
             Some("深圳天气"),
@@ -818,7 +868,6 @@ mod notify_tests {
         i18n.set_locale(Locale::En);
         let (tag, title, body) = turn_finished_notification_payload(
             &i18n,
-            false,
             false,
             false,
             Some("Weather"),
