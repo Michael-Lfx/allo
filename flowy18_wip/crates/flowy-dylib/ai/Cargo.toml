@@ -1,0 +1,15 @@
+[package]
+name = "flowy-dylib-ai"
+version = "1.8.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["dylib"]
+
+[dependencies]
+flowy-dylib-net = { path = "../net" }
+rpi-agent = "0.36.1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

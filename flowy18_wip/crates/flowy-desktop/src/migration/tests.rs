@@ -562,6 +562,57 @@ fn retains_the_effective_telemetry_opt_out() {
 }
 
 #[test]
+fn preserves_legacy_turn_trace_and_seeds_session_from_history() {
+    let fixture = Fixture::new();
+    let session = SessionRecord {
+        id: "session-11".into(),
+        title: "original".into(),
+        ..SessionRecord::default()
+    };
+    write(
+        &fixture.old,
+        "sessions/history.json",
+        &serde_json::to_vec(&json!({"sessions": [session]})).unwrap(),
+    );
+    let path = "sessions/session-11.jsonl";
+    let trace = br#"{"seq":0,"time":1,"type":"turn-start","turn":1}
+{"seq":1,"time":2,"type":"turn-end","turn":1}
+"#;
+    write(&fixture.old, path, trace);
+    prepare(&fixture.new, &fixture.old).unwrap();
+    assert_eq!(fs::read(fixture.old.join(path)).unwrap(), trace);
+    assert_eq!(
+        fs::read(fixture.new.join(format!("{path}.legacy-trace.bak"))).unwrap(),
+        trace
+    );
+    let index = SessionIndex::load(&fixture.new).unwrap();
+    assert_eq!(index.get("session-11"), Some(&session));
+}
+
+#[test]
+fn refuses_mixed_turn_trace_and_session_operations() {
+    let fixture = Fixture::new();
+    let session = SessionRecord {
+        id: "session-11".into(),
+        ..SessionRecord::default()
+    };
+    write(
+        &fixture.old,
+        "sessions/history.json",
+        &serde_json::to_vec(&json!({"sessions": [session]})).unwrap(),
+    );
+    write(
+        &fixture.old,
+        "sessions/session-11.jsonl",
+        br#"{"seq":0,"time":1,"type":"turn-start"}
+{"seq":1,"time":2,"type":"turn-end","op":"unknown"}
+"#,
+    );
+    assert!(prepare(&fixture.new, &fixture.old).is_err());
+    assert!(!flowy_core::fs::exists(&fixture.new).unwrap());
+}
+
+#[test]
 fn uses_the_real_session_decoder_and_leaves_a_rebuildable_index() {
     let fixture = Fixture::new();
     write(

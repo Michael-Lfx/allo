@@ -1,0 +1,15 @@
+[package]
+name = "flowy-dylib-gpui"
+version = "1.8.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["dylib"]
+
+[dependencies]
+flowy-dylib-tools = { path = "../tools" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14" }
+gpui = { package = "gpui-pre", version = "=0.3.14", features = ["hot-reload"] }

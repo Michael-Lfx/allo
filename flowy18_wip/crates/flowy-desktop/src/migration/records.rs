@@ -21,6 +21,7 @@ pub(super) fn relocate_and_validate(
         std::cmp::Reverse(normalized_component_count(root))
     });
     let old_roots = sorted_roots.as_slice();
+    preserve_legacy_turn_traces(stage)?;
     SessionIndex::load(stage)?;
     rewrite_json(&SessionIndex::path(stage), |index| {
         paths(index, old_roots, new);
@@ -93,6 +94,56 @@ pub(super) fn relocate_and_validate(
     }
 
     verify_artifacts(&stage.join("artifacts"))
+}
+
+// Older builds wrote turn traces at paths now reserved for session snapshots.
+// Only move a complete trace in the staging copy when history can seed its log.
+fn preserve_legacy_turn_traces(stage: &Path) -> io::Result<()> {
+    let history = match fs::open(SessionIndex::legacy_history_path(stage)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let index: SessionIndex =
+        serde_json::from_reader(BufReader::new(history)).map_err(invalid)?;
+    for session in index.sessions {
+        let path = if session.archived {
+            SessionIndex::archived_session_log_path(stage, &session.id)
+        } else {
+            SessionIndex::session_log_path(stage, &session.id)
+        };
+        if !fs::exists(&path)? || !is_turn_trace(&path)? {
+            continue;
+        }
+        let backup = path.with_extension("jsonl.legacy-trace.bak");
+        if fs::exists(&backup)? {
+            return Err(invalid("legacy turn trace backup already exists"));
+        }
+        fs::rename(path, backup)?;
+    }
+    Ok(())
+}
+
+fn is_turn_trace(path: &Path) -> io::Result<bool> {
+    let mut ended = false;
+    for (seq, line) in BufReader::new(fs::open(path)?).split(b'\n').enumerate()
+    {
+        let Ok(event) = serde_json::from_slice::<Value>(&line?) else {
+            return Ok(false);
+        };
+        let Some(kind) = event["type"].as_str() else {
+            return Ok(false);
+        };
+        if event.get("op").is_some()
+            || event["seq"].as_u64() != Some(seq as u64)
+            || !event["time"].is_u64()
+            || (seq == 0 && kind != "turn-start")
+        {
+            return Ok(false);
+        }
+        ended = kind == "turn-end";
+    }
+    Ok(ended)
 }
 
 fn validate_sqlite(path: &Path, label: &str) -> io::Result<()> {

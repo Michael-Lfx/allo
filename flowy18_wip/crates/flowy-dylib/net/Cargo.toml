@@ -1,0 +1,13 @@
+[package]
+name = "flowy-dylib-net"
+version = "1.8.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["dylib"]
+
+[dependencies]
+flowy-net = { path = "../../flowy-net" }

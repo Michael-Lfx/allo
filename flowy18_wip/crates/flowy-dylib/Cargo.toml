@@ -8,9 +8,8 @@ license = "MIT"
 publish = false
 
 # Deliberately outside the flowy18 workspace members (see its `exclude`):
-# workspace-wide test/clippy runs must never link this dylib. On Windows a
-# single DLL can export at most 65535 symbols, which this crate may exceed.
-# Build it only through `flowy-desktop --features dynamic_linking`.
+# workspace-wide test/clippy runs must never link these libraries.
+# Build only through flowy-desktop with the dynamic_linking feature.
 #
 # The empty table makes this its own root; otherwise Cargo keeps searching
 # upward past the excluding workspace and lands on the outer repository's
@@ -25,7 +24,7 @@ crate-type = ["dylib"]
 # Everything rarely edited during app work. `flowy-app`, `flowy-desktop`,
 # and `flowy-local-engine` stay out so editing them never relinks this
 # library.
-[dependencies]
+[target.'cfg(not(windows))'.dependencies]
 flowy-agent = { path = "../flowy-agent" }
 flowy-agent-core = { path = "../flowy-agent-core" }
 flowy-agent-store = { path = "../flowy-agent-store" }
@@ -45,3 +44,12 @@ flowy-skills = { path = "../flowy-skills" }
 flowy-studio = { path = "../flowy-studio" }
 flowy-studio-ports = { path = "../flowy-studio-ports" }
 flowy-ui = { path = "../flowy-ui" }
+
+# Keep bundled SQLite and its consumers in the executable. Its C symbols
+# are not exported across Rust dylib boundaries. See src/lib.rs for ordering.
+[target.'cfg(windows)'.dependencies]
+flowy-dylib-office = { path = "office" }
+flowy-library = { path = "../flowy-library" }
+arrow-arith = { version = "60", default-features = false }
+arrow-cast = { version = "60", default-features = false }
+arrow-string = { version = "60", default-features = false }
