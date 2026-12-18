@@ -308,10 +308,24 @@ impl AgentRuntime {
                 active_skills,
                 authorized_attachments,
             );
-            crate::office::registry::editors(
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            let python = state
+                .managed
+                .get()
+                .filter(|_| {
+                    crate::skill_tools::excel_preflight_enabled(
+                        skills,
+                        &active_skill_ids,
+                    )
+                })
+                .and_then(|service| service.subscribe().borrow().paths())
+                .map(|paths| paths.python);
+            #[cfg(not(all(windows, target_arch = "x86_64")))]
+            let python = None;
+            crate::office::registry::inspection(
                 &run_config.registry,
                 crate::office::OfficeAccess::resolve(core_session),
-                None,
+                python,
             );
             register_builtin_web_tools(state, &run_config.registry, &id);
             run_config.pre_tool_hook = None;
@@ -349,8 +363,7 @@ impl AgentRuntime {
                         .approvals
                         .consume_irreversible_write_bypass(&bypass_sid, target_key)
                 });
-            let (write_root, edit_hook) = if core_session.role
-                == SessionRole::Worker
+            let write_root = if core_session.role == SessionRole::Worker
                 || pending_claim.is_some()
             {
                 let lease = state
@@ -382,10 +395,10 @@ impl AgentRuntime {
                     skills,
                     active_skills,
                     authorized_attachments,
-                    guarded_write.clone(),
+                    guarded_write,
                 );
                 work_slot_lease = Some(lease);
-                (ws_root, guarded_write)
+                ws_root
             } else {
                 let cap = crate::handle::work::issue_task_business_write(
                     &pool_task_id,
@@ -406,10 +419,10 @@ impl AgentRuntime {
                     skills,
                     active_skills,
                     authorized_attachments,
-                    guarded_write.clone(),
+                    guarded_write,
                 );
                 direct_business_write = Some(cap);
-                (ws_root, guarded_write)
+                ws_root
             };
             #[cfg(all(windows, target_arch = "x86_64"))]
             if scoped_target_lock.is_none()
@@ -458,9 +471,6 @@ impl AgentRuntime {
             if scoped_target_lock.is_some() {
                 run_config.registry.unregister("powershell");
                 run_config.registry.unregister("bash");
-                crate::office::registry::restrict_creators(
-                    &run_config.registry,
-                );
                 run_config.registry.unregister("web_search");
                 run_config.registry.unregister("web_fetch");
             } else {
@@ -487,7 +497,6 @@ impl AgentRuntime {
                     pre_resolved_contract,
                     claim_expected_deliverables,
                     effective_dep_ctx,
-                    edit_hook,
                     bound_verify_store,
                     run_config: &mut run_config,
                     dependency_staging_output: &mut dependency_staging_output,

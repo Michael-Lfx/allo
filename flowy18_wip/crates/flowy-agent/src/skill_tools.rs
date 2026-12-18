@@ -63,6 +63,19 @@ struct RunScriptArgs {
     source_sha256: String,
 }
 
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+pub fn excel_preflight_enabled(
+    skills: &[InstalledSkill],
+    active: &[String],
+) -> bool {
+    skills.iter().any(|skill| {
+        skill.id.slug == "excel"
+            && previews::bundled(skill)
+            && skill.scripts_enabled
+            && script_in_scope(skill, active)
+    })
+}
+
 fn script_in_scope(skill: &InstalledSkill, active: &[String]) -> bool {
     (previews::bundled(skill) && skill.model_auto_invocable())
         || active.contains(&skill_id_key(&skill.id))
@@ -478,6 +491,30 @@ mod tests {
             origin: InstallOrigin::Official,
             latest_version: Some("1.0.0".into()),
         }
+    }
+
+    #[test]
+    fn excel_preflight_requires_the_bundled_enabled_skill() {
+        let mut excel = skill(Path::new("."), true);
+        excel.id = parse_skill_id("flowy", "excel", "2.0.0").unwrap();
+        let enabled = |s: &InstalledSkill| {
+            excel_preflight_enabled(std::slice::from_ref(s), &[])
+        };
+        assert!(enabled(&excel));
+        excel.scripts_enabled = false;
+        assert!(!enabled(&excel));
+        excel.scripts_enabled = true;
+        excel.auto_invoke = false;
+        assert!(!enabled(&excel));
+        assert!(excel_preflight_enabled(
+            std::slice::from_ref(&excel),
+            &[skill_id_key(&excel.id)]
+        ));
+        excel.id = parse_skill_id("user", "excel", "2.0.0").unwrap();
+        assert!(!excel_preflight_enabled(
+            std::slice::from_ref(&excel),
+            &[skill_id_key(&excel.id)]
+        ));
     }
 
     #[test]

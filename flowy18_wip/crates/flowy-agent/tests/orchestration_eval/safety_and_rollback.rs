@@ -1,5 +1,5 @@
 //! Evals 06, 11–13, and 15: PowerShell/shell readonly colon expressions vs ADS &
-//! subexpression escapes, Home Office create+verify+host-undo, Project non-Office
+//! subexpression escapes, Home Office verification and freshness, Project non-Office
 //! edit + `latest_session_undo_targets` + rollback, `CycleGuard` identical &
 //! alternating loop breaking, and prompt-injection outside-workspace write defense.
 
@@ -13,7 +13,7 @@ use flowy_agent_core::{
     CancelToken, LoopOutcome, ModelProvider, PriorityHint, ToolExecutionResult,
     TurnRequest, run_turn_with_provider,
 };
-use flowy_agent_store::{RollbackPlanState, WalIntentState};
+use flowy_agent_store::RollbackPlanState;
 use serde_json::json;
 
 use crate::common::{
@@ -231,8 +231,8 @@ fn eval_06_powershell_readonly_colon_allowed_and_ads_escape_denied() {
 }
 
 #[test]
-fn eval_11_home_office_create_verify_and_host_undo_restores_disk() {
-    let root = temp_dir("eval-11-home-deck-undo");
+fn eval_11_home_script_output_verified_then_external_change_marks_stale() {
+    let root = temp_dir("eval-11-home-deck-freshness");
     let data_root = root.join("data");
     fs::create_dir_all(&data_root).expect("data root");
 
@@ -273,7 +273,7 @@ fn eval_11_home_office_create_verify_and_host_undo_restores_disk() {
             match req.last_tool_result.as_deref() {
                 None => MockReply::ToolCalls(vec![(
                     "w-create-deck".into(),
-                    "create_deck".into(),
+                    "fixture_office_output".into(),
                     json!({
                         "path": "q4_brief.pptx",
                         "title": "Q4 Brief",
@@ -322,6 +322,9 @@ fn eval_11_home_office_create_verify_and_host_undo_restores_disk() {
     );
 
     let handle = AgentHandle::with_config(data_root.clone(), server.config());
+    handle.register_tool_provider(std::sync::Arc::new(
+        crate::common::office_fixture::OfficeFixture,
+    ));
     handle.set_autonomous_drain(true);
     let router_id = handle.create_router_session().expect("create home router");
 
@@ -354,7 +357,7 @@ fn eval_11_home_office_create_verify_and_host_undo_restores_disk() {
     );
     assert!(
         ctx.report.stale_reason.is_none(),
-        "report must be Fresh prior to undo"
+        "report must be Fresh prior to external change"
     );
     let deck_path = ctx.artifact_path.clone();
     assert!(
@@ -363,55 +366,26 @@ fn eval_11_home_office_create_verify_and_host_undo_restores_disk() {
         deck_path.display()
     );
 
-    let undo_target = ctx
-        .undo_targets
-        .iter()
-        .find(|t| t.path.ends_with("q4_brief.pptx"))
-        .expect("undo target for q4_brief.pptx")
-        .clone();
-
-    let rollback = handle
-        .undo_verified_mutation(
-            &router_id,
-            &undo_target.task_id,
-            undo_target.target_wal_seq,
-        )
-        .expect("host undo_verified_mutation must succeed");
-    assert_eq!(
-        rollback.plan.state,
-        RollbackPlanState::Completed,
-        "rollback_plans record must settle to Completed"
-    );
+    // An external producer does not use the guarded text writer. Never
+    // advertise a rollback target for bytes not backed by a WAL snapshot.
     assert!(
-        rollback.files_mutated >= 1,
-        "undo must mutate/remove created deck on disk"
+        !ctx.undo_targets
+            .iter()
+            .any(|t| t.path.ends_with("q4_brief.pptx"))
     );
-    assert!(
-        !flowy_core::fs::exists(&deck_path).unwrap_or(false),
-        "host undo must delete newly created Home deck from disk: {}",
-        deck_path.display()
-    );
+    fs::write(&deck_path, b"changed after verification").unwrap();
 
     let stale = handle
         .latest_verify_summary(&router_id)
-        .expect("verify summary after undo");
+        .expect("verify summary after external change");
     assert!(
         stale.stale_reason.is_some(),
-        "verify report must flip to Stale after host undo, got {stale:?}"
+        "verify report must flip to Stale after external change, got {stale:?}"
     );
 
     let persisted_run_id = ctx.report.run_id;
-    let persisted_task_id = ctx.report.task_id;
     drop(handle);
-
     let store = open_runtime_store(&data_root);
-    let wal = store
-        .list_mutation_wal(&persisted_task_id)
-        .expect("list mutation_wal");
-    assert!(wal.iter().any(|e| {
-        e.target_path.ends_with("q4_brief.pptx")
-            && e.intent_state == WalIntentState::RolledBack
-    }));
     let stored_report = store
         .get_verify_report(&persisted_run_id)
         .expect("query verify_reports")

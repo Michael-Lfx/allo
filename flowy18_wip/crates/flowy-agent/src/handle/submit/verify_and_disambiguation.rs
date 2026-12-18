@@ -72,7 +72,6 @@ pub(super) struct WriteVerifyConfigInput<'a> {
     pub(super) effective_dep_ctx:
         &'a Option<crate::handle::work::DependencyContext>,
     pub(super) bound_verify_store: Option<crate::verify::BoundVerifyStore>,
-    pub(super) edit_hook: Option<flowy_agent_core::tools::GuardedWriteHook>,
     pub(super) run_config: &'a mut EngineConfig,
     pub(super) dependency_staging_output: &'a mut Option<PathBuf>,
     pub(super) staged_intents_for_turn:
@@ -118,7 +117,6 @@ impl AgentRuntime {
             pre_resolved_contract,
             claim_expected_deliverables,
             effective_dep_ctx,
-            edit_hook,
             bound_verify_store,
             run_config,
             dependency_staging_output,
@@ -310,7 +308,6 @@ impl AgentRuntime {
             );
             crate::office::registry::delivery(
                 &run_config.registry,
-                edit_hook,
                 delivery.clone(),
                 bound_verify_store,
                 semantic,
@@ -360,7 +357,7 @@ impl AgentRuntime {
                 "[TurnOutputWorkspace]\ncurrent turn output directory: {}\nREQUIRED: Always write deliverable files directly inside this exact directory (e.g. `outputs/{submission_id}/<filename>` or the full path above) BEFORE calling `publish_file`, even if the task brief mentions \"workspace root\"; `publish_file` rejects files outside this output directory.",
                 output_root.display()
             );
-            turn_workspace_block.push_str("\nFor Office files prefer validate_only for experiments when supported; avoid throwaway workbooks, documents and decks. Verify every Office output before publishing.");
+            turn_workspace_block.push_str("\nKeep temporary scripts and intermediate files separate from Office deliverables. Verify every Office output before publishing.");
             if workspace_empty {
                 turn_workspace_block.push_str(
                     "\nWorkspace status: empty (only the turn output directory exists). Do not search parent directories or run redundant glob/shell discovery looking for existing project files; build deliverables directly from scratch in the output directory above.",
@@ -420,7 +417,6 @@ impl AgentRuntime {
                 );
                 crate::office::registry::delivery(
                     &run_config.registry,
-                    edit_hook,
                     delivery,
                     bound_verify_store,
                     semantic,

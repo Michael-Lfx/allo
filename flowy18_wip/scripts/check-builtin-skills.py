@@ -39,6 +39,25 @@ def run(skill, script, *args, failure=False):
     return result.stdout
 
 
+def excel_preflight(source):
+    script = (ASSETS / "excel/preflight.py").read_text(encoding="utf8")
+    original = source.read_bytes()
+    files = set(WORK.iterdir())
+
+    def check(operation):
+        request = json.dumps([operation]).encode() + b"\n" + original
+        result = subprocess.run([sys.executable, "-I", "-B", "-S", "-c", script],
+                                input=request, capture_output=True, check=True, timeout=30)
+        assert source.read_bytes() == original and set(WORK.iterdir()) == files
+        return json.loads(result.stdout)
+
+    op = dict(type="set_cell", sheet="Sheet", cell="B1", value=20)
+    assert check(op)["status"] == "needs_verification"
+    for invalid in [dict(sheet="missing"), dict(cell="XFE1"), dict(value="=1+2"),
+                    dict(command="whoami"), dict(type="save"), dict(path="other.xlsx")]:
+        assert check(op | invalid)["status"] == "blocked"
+
+
 def office():
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -52,6 +71,7 @@ def office():
     chart.add_data(Reference(ws, min_col=2, min_row=1, max_row=2))
     ws.add_chart(chart, "D1")
     wb.save("销售 原.xlsx")
+    excel_preflight(Path("销售 原.xlsx"))
     before = Path("销售 原.xlsx").read_bytes()
     run("excel", "recalc.py", "销售 原.xlsx", "final.xlsx")
     assert Path("销售 原.xlsx").read_bytes() == before

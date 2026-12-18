@@ -114,8 +114,7 @@ pub struct DeckAnchor {
 }
 
 mod contract;
-mod edit;
-pub use edit::validate_edit_candidate;
+
 pub mod four_state_engine;
 #[cfg(test)]
 mod four_state_tests;
@@ -549,7 +548,7 @@ async fn execute_deck(
             "expected path, slides and anchors",
         );
     };
-    let path = match crate::pptx::resolve_confined_turn_path(
+    let path = match crate::office_write::resolve_confined_turn_path(
         context.cwd.as_deref(),
         context.output_root.as_deref(),
         &args.path,
@@ -632,7 +631,7 @@ async fn execute_artifact(
             "expected path and optional slides/anchors",
         );
     };
-    let path = match crate::pptx::resolve_confined_turn_path(
+    let path = match crate::office_write::resolve_confined_turn_path(
         context.cwd.as_deref(),
         context.output_root.as_deref(),
         &args.path,
@@ -657,7 +656,7 @@ async fn execute_artifact(
         );
     }
     let cross_pptx_path = match args.cross_file_pptx.as_deref() {
-        Some(raw) => match crate::pptx::resolve_confined_turn_path(
+        Some(raw) => match crate::office_write::resolve_confined_turn_path(
             context.cwd.as_deref(),
             context.output_root.as_deref(),
             raw,
@@ -846,7 +845,7 @@ pub fn definition_with_bound_store(
 ) -> Arc<ToolDefinition> {
     Arc::new(ToolDefinition::new(
         "verify_deck",
-        "Verify a generated deck before delivery. Checks host brief constraints, L1 per-slide title/body completeness, slide count, and each named shape against the expected text. Include every non-empty shape anchor (for create_deck outputs: S0-title, S0-body, S1-title, S1-body, where slide 0 title is title and slide i>0 title is '{title} · {i+1}') with the exact text passed to create_deck. Returns ok, next_action ('publish' | 'rerender_once' | 'repair_and_reverify' | 'clarify_or_rebuild'), repair_round/remaining_repair_rounds/repair_directives, and ANCHOR_MISSING / ANCHOR_DUPLICATE / ANCHOR_INVALID / VALUE_MISMATCH / STRUCTURE issues; when ok is true and next_action is 'publish', proceed to publish_file (provenance_warnings are advisory only). A failed report is not a tool error.",
+        "Verify a generated deck before delivery. Checks host brief constraints, L1 per-slide title/body completeness, slide count, and each named shape against the expected text. Include every non-empty shape anchor with its exact expected text. Set explicit shape names during Skill generation. Returns ok, next_action ('publish' | 'rerender_once' | 'repair_and_reverify' | 'clarify_or_rebuild'), repair_round/remaining_repair_rounds/repair_directives, and ANCHOR_MISSING / ANCHOR_DUPLICATE / ANCHOR_INVALID / VALUE_MISMATCH / STRUCTURE issues; when ok is true and next_action is 'publish', proceed to publish_file (provenance_warnings are advisory only). A failed report is not a tool error.",
         json!({
             "type": "object",
             "properties": {

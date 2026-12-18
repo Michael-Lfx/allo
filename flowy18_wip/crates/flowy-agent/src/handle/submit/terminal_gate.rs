@@ -33,6 +33,38 @@ pub(super) struct TerminalGateVerdict {
     pub(super) fallback_pool_status: flowy_agent_store::WorkQueueStatus,
 }
 
+/// Skill scripts write outside the text tools' WAL. Inspect the isolated
+/// turn output tree independently of script-reported paths or tool names.
+fn office_outputs(root: &Path) -> std::io::Result<Vec<PathBuf>> {
+    use flowy_core::fs;
+    use std::io::Error;
+    let mut pending = vec![root.to_path_buf()];
+    let mut remaining = 2048usize;
+    let mut paths = Vec::new();
+    while let Some(dir) = pending.pop() {
+        flowy_core::persistence::ensure_no_symlink_components(&dir)
+            .map_err(Error::other)?;
+        for entry in fs::read_dir(&dir)? {
+            remaining = remaining
+                .checked_sub(1)
+                .ok_or_else(|| Error::other("Too many turn outputs"))?;
+            let path = entry?.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if fs::is_unsafe_link_metadata(&path, &meta) {
+                return Err(Error::other("Linked turn output"));
+            }
+            if meta.is_dir() {
+                pending.push(path);
+            } else if meta.is_file()
+                && crate::handle::work::is_deterministic_office_extension(&path)
+            {
+                paths.push(path);
+            }
+        }
+    }
+    Ok(paths)
+}
+
 pub(super) fn evaluate_terminal_gate(
     input: TerminalGateInput<'_>,
 ) -> TerminalGateVerdict {
@@ -145,7 +177,7 @@ pub(super) fn evaluate_terminal_gate(
                         // Include any expected Office deliverable present on
                         // disk inside `cwd` (from both `work_contract` and
                         // subdirectory `expected_write_paths`) so shell/script
-                        // writes bypassing `create_deck`/`write_file` cannot
+                        // writes outside the text tools cannot
                         // slip past the host terminal verification gate.
                         let mut expected_office_rel_paths: Vec<(&str, &'static str)> =
                             Vec::new();
@@ -224,6 +256,22 @@ pub(super) fn evaluate_terminal_gate(
                                     expected: expected_write_paths_for_post,
                                 },
                             );
+                        }
+                        if let Some(output) = dependency_staging_output
+                            && matches!(rec.origin, flowy_agent_core::SessionOrigin::Home)
+                            && (staged.is_some() || flowy_core::fs::is_dir(output))
+                        {
+                            let Ok(files) = office_outputs(output) else {
+                                return (mutated, true, None, false);
+                            };
+                            for path in files {
+                                if !office_paths.iter().any(|p| {
+                                    p == &path || crate::verify::report_binding::paths_match_normalized(p, &path)
+                                }) {
+                                    mutated.push(path.clone());
+                                    office_paths.push(path);
+                                }
+                            }
                         }
                         let has_office = !office_paths.is_empty();
                         let sub_outcome = expected_sub.and_then(|sub| {

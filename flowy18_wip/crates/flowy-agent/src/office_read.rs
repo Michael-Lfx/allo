@@ -1305,7 +1305,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pptx_from_create_deck_reads_back_title_and_body() {
+    async fn pptx_fixture_reads_back_title_and_body() {
         let root = scratch("pptx");
         let path = root.join("deck.pptx");
         write_deck(&path, "Quarterly review", &["pipeline grew".to_owned()])

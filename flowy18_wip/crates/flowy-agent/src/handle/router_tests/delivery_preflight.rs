@@ -63,17 +63,11 @@ fn run(case: Scenario) {
                     MockReply::Text("收到".into())
                 };
             }
-            if !req.tool_names.iter().any(|t| t == "create_xlsx") {
+            if !req.tool_names.iter().any(|t| t == "fixture_office_output") {
                 return MockReply::Text("销售汇总".into());
             }
             let create = |id: &str, path: &str| {
-                call(
-                    id,
-                    "create_xlsx",
-                    json!({
-                        "path": path, "sheets":[{"name":"明细","columns":[{"header":"金额","format":"number"}],"rows":[[20],[30]]}]
-                    }),
-                )
+                call(id, "fixture_office_output", json!({"path":path}))
             };
             let Some(result) = req.last_tool_result.as_deref() else {
                 return create("probe", "probe_time.xlsx");
@@ -116,6 +110,9 @@ fn run(case: Scenario) {
         }),
     );
     let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.register_tool_provider(std::sync::Arc::new(
+        super::common::office_fixture::OfficeFixture,
+    ));
     handle.set_autonomous_drain(true);
     let id = handle.create_router_session().unwrap();
     handle
@@ -173,30 +170,8 @@ fn run(case: Scenario) {
         }
     );
     let path = lock(&probe).clone().expect("real probe created");
-    let wal = store.list_mutation_wal(&task).unwrap();
-    assert!(
-        wal.iter().any(|row| {
-            let target = std::path::Path::new(&row.target_path);
-            !crate::local_path::is_lexical_unsafe_path(target)
-                && !crate::local_path::is_lexical_unsafe_path(&path)
-                && !row.target_path.starts_with(r"\\?\")
-                && matches!(
-                    (
-                        crate::handle::work::normalize_irreversible_bypass_key(
-                            &root, target,
-                        ),
-                        crate::handle::work::normalize_irreversible_bypass_key(
-                            &root, &path,
-                        ),
-                    ),
-                    (Ok(a), Ok(b)) if a == b
-                )
-                && row.intent_state
-                    == flowy_agent_store::WalIntentState::Committed
-        }),
-        "missing Committed WAL row for probe {}: {wal:?}",
-        path.display()
-    );
+    // Script outputs do not have text-writer WAL rows. The terminal gate
+    // must discover any surviving unverified workbook on disk instead.
     assert_eq!(
         flowy_core::fs::exists(path).unwrap(),
         case == Scenario::LeftBehind

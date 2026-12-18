@@ -120,11 +120,12 @@ fn production_registry_exposes_file_and_shell_tools_without_todos() {
     let names = registry.list();
     assert!(names.iter().any(|name| name == "read_file"));
     for creator in ["create_docx", "create_xlsx", "create_deck"] {
-        assert!(names.iter().any(|name| name == creator));
+        assert!(!names.iter().any(|name| name == creator));
     }
     for late in [
         "inspect_office",
         "edit_xlsx",
+        "excel_preflight",
         "verify_deck",
         "verify_artifact",
         "publish_file",

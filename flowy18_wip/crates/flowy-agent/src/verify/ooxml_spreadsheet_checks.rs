@@ -9,7 +9,7 @@ mod formula_functions;
 mod precise_formula_tests;
 mod precision;
 pub mod static_refs;
-pub use formula_functions::{formula_help, formula_support};
+pub use formula_functions::formula_support;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Cursor;
@@ -24,7 +24,7 @@ pub use self::cross_file_consistency::{
 pub const MAX_FORMULAS: usize = 1_024;
 pub use self::calculation::{
     FormulaCellInput, FormulaCellKind, FormulaSheetInput, Scalar,
-    format_excel_number, parse_cell_coords,
+    parse_cell_coords,
 };
 use super::four_state_engine::{
     DeterministicCheckStep, FourStateRun, PHASE_L1_STRUCTURE,
@@ -34,7 +34,7 @@ use super::ooxml::{
     MAX_ARCHIVE_XML_BYTES, MAX_PPTX_ENTRIES, MAX_XLSX_CELLS,
     read_zip_xml_budgeted, resolve_xlsx_sheets,
 };
-pub use engine::{Evaluation, evaluate_checked, evaluate_with_policy};
+pub use engine::evaluate_checked;
 use formula_cache::check_model_formula_cache;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -242,91 +242,6 @@ fn parse_styles(styles_xml: Option<&str>) -> Result<Styles, String> {
         }
     }
     Ok((date_styles, currencies, clocks, style_count))
-}
-
-fn validate_calendar(model: &SpreadsheetModel) -> Result<(), String> {
-    match check_model_dates_and_calendar(model) {
-        CheckOutcome::Pass => Ok(()),
-        CheckOutcome::Fail { code, detail } => {
-            let (sheet, cell) = detail
-                .split_once(": ")
-                .and_then(|(pos, _)| pos.rsplit_once('!'))
-                .unwrap_or_default();
-            Err(serde_json::json!({
-                "status":"blocked","stage":"preflight","side_effect":"none","issues":[{
-                    "code":code,"sheet":sheet,"cell":cell,"reason":detail,
-                    "next_action":"use_typed_date_or_time"
-                }]
-            }).to_string())
-        }
-        _ => Err("unverified workbook calendar".into()),
-    }
-}
-/// Check every generated cache, then sample a bounded set of data coordinates.
-/// Row labels can repeat or be blank, so only cell addresses are unambiguous.
-pub fn generated_xlsx_anchors(
-    bytes: &[u8],
-    expected: &HashMap<(String, String), Scalar>,
-    limit: usize,
-) -> Result<Vec<super::DeckAnchor>, String> {
-    let model = parse_spreadsheet_model(bytes)?;
-    validate_calendar(&model)?;
-    if !expected.is_empty()
-        && !matches!(check_model_formula_cache(&model), CheckOutcome::Pass)
-    {
-        return Err(
-            "generated formula caches did not pass independent readback".into(),
-        );
-    }
-    for ((sheet, address), value) in expected {
-        let cell = model.get(&(sheet.to_ascii_lowercase(), address.clone()));
-        if !cell.is_some_and(|c| {
-            matches!(c.formula, CellFormula::Inline(_))
-                && c.display_text.as_ref() == value.raw()
-                && c.cell_type.as_deref().unwrap_or("n") == value.kind()
-        }) {
-            return Err(format!(
-                "{sheet}!{address}: formula cache missing or incorrect"
-            ));
-        }
-    }
-
-    let mut cells: Vec<_> = model
-        .cells
-        .into_iter()
-        .filter(|cell| cell.row_num > 1 && !cell.display_text.trim().is_empty())
-        .collect();
-    if cells.is_empty() {
-        return Err("workbook has no verifiable cells".to_owned());
-    }
-    let order = |a: &CellRecord, b: &CellRecord| {
-        matches!(a.formula, CellFormula::None)
-            .cmp(&matches!(b.formula, CellFormula::None))
-            .then_with(|| a.sheet.cmp(&b.sheet))
-            .then_with(|| a.row_num.cmp(&b.row_num))
-            .then_with(|| a.col.cmp(&b.col))
-    };
-    if cells.len() > limit {
-        cells.select_nth_unstable_by(limit, order);
-        cells.truncate(limit);
-    }
-    cells.sort_unstable_by(order);
-    Ok(cells
-        .into_iter()
-        .map(|cell| super::DeckAnchor {
-            anchor: format!("{}!{}", cell.sheet, cell.cell_ref),
-            value: cell.display_text.trim().to_owned(),
-        })
-        .collect())
-}
-
-pub fn validate_formula_caches(bytes: &[u8]) -> Result<(), String> {
-    let model = parse_spreadsheet_model(bytes)?;
-    validate_calendar(&model)?;
-    match check_model_formula_cache(&model) {
-        CheckOutcome::Pass => Ok(()),
-        _ => Err("formula cache mismatch or unverifiable workbook".into()),
-    }
 }
 
 pub fn scalar_lookup(node: roxmltree::Node<'_, '_>, address: &str) -> bool {

@@ -2,8 +2,7 @@
 //! verified rollback / summary lookup backed by the single shared `RuntimeStore`.
 //!
 //! Owns:
-//! - Production RAII `GuardedWriteHook` wired into `write_file`, `edit_file`,
-//!   `create_deck`, `create_docx`, and `create_xlsx`
+//! - Production RAII `GuardedWriteHook` wired into `write_file` and `edit_file`
 //! - `.flowy/` host metadata & `.flowy/reports/` write hard-rejection
 //! - Volume safety check (blocking exFAT/FAT32/FAT/SMB/UNC/network shares)
 //! - Host-only `execute_verified_rollback` (never exposed as a model tool)

@@ -268,6 +268,7 @@ pub(in crate::handle) fn merge_staged_providers(
         }
         if RESERVED_HOST_TOOLS.contains(&def.name.as_str())
             || crate::office::lookup(&def.name).is_some()
+            || crate::office::tracked_writer(&def.name).is_some()
             || registry.get(&def.name).is_some()
         {
             tracing::warn!(

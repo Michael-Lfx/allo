@@ -44,7 +44,7 @@ fn repair_succeeds_within_two_rounds_then_publishes() {
     let server = RouterMockServer::start(
         Arc::clone(&gate),
         Arc::new(move |req, _| {
-            if !req.tool_names.iter().any(|t| t == "create_deck") {
+            if !req.tool_names.iter().any(|t| t == "fixture_office_output") {
                 return MockReply::Text("Q3 Report".into());
             }
             maybe_capture_verify_report(
@@ -59,7 +59,7 @@ fn repair_succeeds_within_two_rounds_then_publishes() {
             match idx {
                 0 => MockReply::ToolCalls(vec![(
                     "c-create-1".into(),
-                    "create_deck".into(),
+                    "fixture_office_output".into(),
                     json!({
                         "path": "q3-report.pptx",
                         "title": "Q3 Report",
@@ -80,7 +80,7 @@ fn repair_succeeds_within_two_rounds_then_publishes() {
                 )]),
                 2 => MockReply::ToolCalls(vec![(
                     "c-create-2".into(),
-                    "create_deck".into(),
+                    "fixture_office_output".into(),
                     json!({
                         "path": "q3-report.pptx",
                         "title": "Q3 Report",
@@ -101,7 +101,7 @@ fn repair_succeeds_within_two_rounds_then_publishes() {
                 )]),
                 4 => MockReply::ToolCalls(vec![(
                     "c-create-3".into(),
-                    "create_deck".into(),
+                    "fixture_office_output".into(),
                     json!({
                         "path": "q3-report.pptx",
                         "title": "Q3 Report",
@@ -135,6 +135,9 @@ fn repair_succeeds_within_two_rounds_then_publishes() {
     );
 
     let handle = AgentHandle::with_config(root.0.clone(), server.config());
+    handle.register_tool_provider(std::sync::Arc::new(
+        crate::common::office_fixture::OfficeFixture,
+    ));
     let session_id = handle.create_home_session().expect("create home session");
     handle
         .submit_chat(1001, "create Q3 report")
@@ -222,7 +225,7 @@ fn third_consecutive_failure_locks_clarify_or_rebuild_and_blocks_publish() {
             match idx {
                 0 => MockReply::ToolCalls(vec![(
                     "c-create-1".into(),
-                    "create_deck".into(),
+                    "fixture_office_output".into(),
                     json!({"path": "lock.pptx", "title": "T", "slides": ["bad-1"]}),
                 )]),
                 1 => MockReply::ToolCalls(vec![(
@@ -239,7 +242,7 @@ fn third_consecutive_failure_locks_clarify_or_rebuild_and_blocks_publish() {
                 )]),
                 2 => MockReply::ToolCalls(vec![(
                     "c-create-2".into(),
-                    "create_deck".into(),
+                    "fixture_office_output".into(),
                     json!({"path": "lock.pptx", "title": "T", "slides": ["bad-2"]}),
                 )]),
                 3 => MockReply::ToolCalls(vec![(
@@ -256,7 +259,7 @@ fn third_consecutive_failure_locks_clarify_or_rebuild_and_blocks_publish() {
                 )]),
                 4 => MockReply::ToolCalls(vec![(
                     "c-create-3".into(),
-                    "create_deck".into(),
+                    "fixture_office_output".into(),
                     json!({"path": "lock.pptx", "title": "T", "slides": ["bad-3"]}),
                 )]),
                 5 => MockReply::ToolCalls(vec![(
@@ -286,6 +289,9 @@ fn third_consecutive_failure_locks_clarify_or_rebuild_and_blocks_publish() {
     );
 
     let handle = AgentHandle::with_config(root.0.clone(), server.config());
+    handle.register_tool_provider(std::sync::Arc::new(
+        crate::common::office_fixture::OfficeFixture,
+    ));
     let session_id = handle.create_home_session().expect("create home session");
     handle
         .submit_chat(1002, "create lock deck")
@@ -355,7 +361,7 @@ fn unchanged_artifact_hash_reverify_stops_busy_loop() {
             match idx {
                 0 => MockReply::ToolCalls(vec![(
                     "c-create".into(),
-                    "create_deck".into(),
+                    "fixture_office_output".into(),
                     json!({"path": "loop.pptx", "title": "T", "slides": ["stale"]}),
                 )]),
                 1 | 2 => MockReply::ToolCalls(vec![(
@@ -376,6 +382,9 @@ fn unchanged_artifact_hash_reverify_stops_busy_loop() {
     );
 
     let handle = AgentHandle::with_config(root.0.clone(), server.config());
+    handle.register_tool_provider(std::sync::Arc::new(
+        crate::common::office_fixture::OfficeFixture,
+    ));
     let session_id = handle.create_home_session().expect("create home session");
     handle
         .submit_chat(1003, "check busy loop")
@@ -422,7 +431,7 @@ fn anchor_missing_emits_repair_and_reverify_with_directives() {
             match step_c.fetch_add(1, Ordering::SeqCst) {
                 0 => MockReply::ToolCalls(vec![(
                     "c-create".into(),
-                    "create_deck".into(),
+                    "fixture_office_output".into(),
                     json!({"path": "anchors.pptx", "title": "T", "slides": ["body"]}),
                 )]),
                 1 => MockReply::ToolCalls(vec![(
@@ -443,6 +452,9 @@ fn anchor_missing_emits_repair_and_reverify_with_directives() {
     );
 
     let handle = AgentHandle::with_config(root.0.clone(), server.config());
+    handle.register_tool_provider(std::sync::Arc::new(
+        crate::common::office_fixture::OfficeFixture,
+    ));
     let session_id = handle.create_home_session().expect("create home session");
     handle
         .submit_chat(1004, "verify missing anchor")
@@ -499,7 +511,7 @@ fn non_repairable_structure_and_provenance_never_trigger_auto_repair() {
             match step_c.fetch_add(1, Ordering::SeqCst) {
                 0 => MockReply::ToolCalls(vec![(
                     "c-create".into(),
-                    "create_deck".into(),
+                    "fixture_office_output".into(),
                     json!({"path": "short.pptx", "title": "T", "slides": ["only-1-slide"]}),
                 )]),
                 1 => MockReply::ToolCalls(vec![(
@@ -523,6 +535,9 @@ fn non_repairable_structure_and_provenance_never_trigger_auto_repair() {
     );
 
     let handle = AgentHandle::with_config(root.0.clone(), server.config());
+    handle.register_tool_provider(std::sync::Arc::new(
+        crate::common::office_fixture::OfficeFixture,
+    ));
     let session_id = handle.create_home_session().expect("create home session");
     handle
         .submit_chat(1005, "请生成一份3页汇报 short.pptx 并核验交付")

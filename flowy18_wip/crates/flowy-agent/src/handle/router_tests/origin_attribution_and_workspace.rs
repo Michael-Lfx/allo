@@ -2110,22 +2110,19 @@ fn run_home_docx_report(attempt_copy: bool) {
                 }
                 return MockReply::Text("收到".into());
             }
-            if !req.tool_names.iter().any(|name| name == "create_docx") {
+            if !req
+                .tool_names
+                .iter()
+                .any(|name| name == "fixture_office_output")
+            {
                 return MockReply::Text("完成".into());
             }
             let Some(result) = req.last_tool_result.as_deref() else {
-                assert!(
-                    req.system_prompt
-                        .contains("immediately call verify_artifact")
-                );
+                assert!(req.system_prompt.contains("verify_artifact"));
                 return call(
                     "report-create",
-                    "create_docx",
-                    json!({
-                        "path":"季度经营报告.docx", "title":"季度经营报告",
-                        "blocks":[{"type":"paragraph","text":"本季度经营概况","bold":false},
-                                  {"type":"paragraph","text":"下季度工作计划","bold":true}]
-                    }),
+                    "fixture_office_output",
+                    json!({"path":"季度经营报告.docx"}),
                 );
             };
             let mut data = serde_json::from_str::<serde_json::Value>(result)
@@ -2170,6 +2167,9 @@ fn run_home_docx_report(attempt_copy: bool) {
         }),
     );
     let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.register_tool_provider(std::sync::Arc::new(
+        super::common::office_fixture::OfficeFixture,
+    ));
     handle.set_autonomous_drain(true);
     let router_id = handle.create_router_session().unwrap();
     handle
@@ -2199,7 +2199,7 @@ fn run_home_docx_report(attempt_copy: bool) {
 }
 
 #[test]
-fn preflight_only_reports_blocked_formula_without_publishing_or_changing_files()
+fn preflight_without_runtime_fails_closed_without_publishing_or_changing_files()
 {
     use sha2::{Digest, Sha256};
 
@@ -2238,12 +2238,14 @@ fn preflight_only_reports_blocked_formula_without_publishing_or_changing_files()
                     "dispatch_work".into(),
                     json!({
                         "mode":"xlsx_preflight",
-                        "brief": "只读工具预检任务。\n - source_path: 销售原表.xlsx\n - path: 历史预检.xlsx\n - validate_only: true\n历史 A1=100。不得真正写入或创建「历史预检.xlsx」，不得留下任何文件产物。",
+                        "brief": "只读预检销售原表.xlsx，历史 A1=100。不得真正写入或创建「历史预检.xlsx」，不得留下任何文件产物。",
                         "request_id": "preflight-only"
                     }),
                 )]);
             }
-            assert!(req.tool_names.iter().any(|name| name == "edit_xlsx"));
+            assert!(
+                req.tool_names.iter().any(|name| name == "excel_preflight")
+            );
             assert!(!req.tool_names.iter().any(|name| matches!(
                 name.as_str(),
                 "write_file"
@@ -2256,14 +2258,14 @@ fn preflight_only_reports_blocked_formula_without_publishing_or_changing_files()
             if let Some(result) = req.last_tool_result.as_deref() {
                 *capture.lock().unwrap() = result.to_owned();
                 return MockReply::Text(
-                    "预检受保护公式限制，原件未变。".into(),
+                    "预检运行环境不可用，原件未变。".into(),
                 );
             }
             MockReply::ToolCalls(vec![(
                 "check".into(),
-                "edit_xlsx".into(),
+                "excel_preflight".into(),
                 json!({
-                    "validate_only": true, "source_path": "销售原表.xlsx", "path": "历史预检.xlsx",
+                    "path": "销售原表.xlsx",
                     "revision": revision, "operations":[{"type":"set_cell","sheet":"历史","cell":"A1","value":100}]
                 }),
             )])
@@ -2304,8 +2306,8 @@ fn preflight_only_reports_blocked_formula_without_publishing_or_changing_files()
     );
     let result = observed.lock().unwrap().clone();
     assert!(
-        result.contains("PRESERVE_ONLY_FORMULA")
-            || result.contains("PRESERVED_FORMULA_AFFECTED"),
+        result.contains("RUNTIME_UNAVAILABLE")
+            || result.contains("requires managed Python"),
         "{result}"
     );
     let works = handle.child_works(&router);
@@ -2345,7 +2347,7 @@ fn w29a_bound_project_worker_unifies_office_guidance_and_blocks_bypass() {
                 }
             } else {
                 *sys_cap.lock().unwrap() = req.system_prompt.clone();
-                // Simulate a rogue worker bypassing create_deck & verify_deck by
+                // Simulate a rogue worker bypassing deck generation & verify_deck by
                 // writing decks/demo_pitch.pptx directly on disk without WAL/verify.
                 let decks_dir = ws_for_mock.join("decks");
                 let _ = std::fs::create_dir_all(&decks_dir);
@@ -2396,11 +2398,11 @@ fn w29a_bound_project_worker_unifies_office_guidance_and_blocks_bypass() {
 
     let sys = captured_worker_system.lock().unwrap().clone();
     assert!(
-        sys.contains("create_deck")
+        sys.contains("Office Skill")
             && sys.contains("verify_deck")
-            && sys.contains("immediately call verify_artifact")
-            && sys.contains("Do not post-process native Office files"),
-        "SessionOrigin::Project worker prompt must include unified Office create_deck/verify_deck guidance: {sys}"
+            && sys.contains("verify_artifact")
+            && !sys.contains("create_deck"),
+        "SessionOrigin::Project worker prompt must include unified Office deck generation/verify_deck guidance: {sys}"
     );
     let worker = handle.child_works(&router_id).into_iter().next().unwrap();
     assert!(
@@ -2666,7 +2668,7 @@ fn w29a_latest_session_undo_targets_exposes_non_office_md_and_rolls_back() {
 }
 
 #[test]
-fn w30a_project_create_deck_with_verify_and_sibling_write_completes_while_unverified_fails_closed()
+fn w30a_project_skill_deck_with_verify_and_sibling_write_completes_while_unverified_fails_closed()
  {
     let root = temp_dir("w30a-project-create-deck");
     let ws_ok = root.join("proj_verified");
@@ -2707,14 +2709,18 @@ fn w30a_project_create_deck_with_verify_and_sibling_write_completes_while_unveri
                 } else {
                     MockReply::Text("已派发演示稿任务。".into())
                 }
-            } else if !req.tool_names.iter().any(|t| t == "create_deck") {
+            } else if !req
+                .tool_names
+                .iter()
+                .any(|t| t == "fixture_office_output")
+            {
                 MockReply::Text("ok".into())
             } else if req.last_user.contains("UNVERIFIED_CASE") {
                 if req.last_tool_result.is_none() {
-                    // Hostile: calls create_deck WITHOUT calling verify_deck!
+                    // Hostile: calls deck generation WITHOUT calling verify_deck!
                     MockReply::ToolCalls(vec![(
                         "call-bad-deck".into(),
-                        "create_deck".into(),
+                        "fixture_office_output".into(),
                         json!({
                             "path": "demo_pitch.pptx",
                             "title": "Unverified Pitch",
@@ -2728,7 +2734,7 @@ fn w30a_project_create_deck_with_verify_and_sibling_write_completes_while_unveri
                 match req.last_tool_result.as_deref() {
                     None => MockReply::ToolCalls(vec![(
                         "call-ok-deck".into(),
-                        "create_deck".into(),
+                        "fixture_office_output".into(),
                         json!({
                             "path": "demo_pitch.pptx",
                             "title": "Verified Pitch",
@@ -2770,9 +2776,12 @@ fn w30a_project_create_deck_with_verify_and_sibling_write_completes_while_unveri
     );
 
     let handle = AgentHandle::with_config(root.0.clone(), server.config());
+    handle.register_tool_provider(std::sync::Arc::new(
+        super::common::office_fixture::OfficeFixture,
+    ));
     handle.set_autonomous_drain(true);
 
-    // 1. Positive: Project-mode create_deck -> verify_deck -> sibling write_file("summary.md")
+    // 1. Positive: Project-mode deck generation -> verify_deck -> sibling write_file("summary.md")
     //    MUST settle Completed (NOT DELIVERY_UNVERIFIED) and keep demo_pitch.pptx FreshPassed!
     let router_ok = handle
         .create_router_project_session(AgentWorkspace {
@@ -2802,7 +2811,7 @@ fn w30a_project_create_deck_with_verify_and_sibling_write_completes_while_unveri
                     )
                 })
         },
-        "verified project create_deck worker settles",
+        "verified project deck generation worker settles",
     );
 
     let ok_worker = handle.child_works(&router_ok).into_iter().next().unwrap();
@@ -2811,7 +2820,7 @@ fn w30a_project_create_deck_with_verify_and_sibling_write_completes_while_unveri
             ok_worker.state,
             ChildWorkState::Completed | ChildWorkState::Delivered
         ),
-        "verified Project-mode create_deck + sibling write_file must complete cleanly (not DELIVERY_UNVERIFIED): {ok_worker:?}"
+        "verified Project-mode deck generation + sibling write_file must complete cleanly (not DELIVERY_UNVERIFIED): {ok_worker:?}"
     );
     let summary_ctx = handle
         .latest_verify_summary_context(&router_ok)
@@ -2825,7 +2834,7 @@ fn w30a_project_create_deck_with_verify_and_sibling_write_completes_while_unveri
     assert!(flowy_core::fs::is_file(ws_ok.join("demo_pitch.pptx")));
     assert!(flowy_core::fs::is_file(ws_ok.join("summary.md")));
 
-    // 2. Hostile: Project-mode create_deck WITHOUT verify_deck MUST STILL fail closed!
+    // 2. Hostile: Project-mode deck generation WITHOUT verify_deck MUST STILL fail closed!
     let router_bad = handle
         .create_router_project_session(AgentWorkspace {
             project_id: "proj-w30a-bad".into(),
@@ -2854,7 +2863,7 @@ fn w30a_project_create_deck_with_verify_and_sibling_write_completes_while_unveri
                     )
                 })
         },
-        "unverified project create_deck worker settles",
+        "unverified project deck generation worker settles",
     );
 
     let bad_worker =
@@ -2862,7 +2871,7 @@ fn w30a_project_create_deck_with_verify_and_sibling_write_completes_while_unveri
     assert_eq!(
         bad_worker.state,
         ChildWorkState::Failed,
-        "unverified Project-mode create_deck without verify_deck must STILL fail closed: {bad_worker:?}"
+        "unverified Project-mode deck generation without verify_deck must STILL fail closed: {bad_worker:?}"
     );
 }
 

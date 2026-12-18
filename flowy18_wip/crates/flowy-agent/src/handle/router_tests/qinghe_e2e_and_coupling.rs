@@ -162,14 +162,14 @@ fn qinghe_e2e_approval_isolation_record_preservation_disambiguation_revision_gat
                 g.record_arrival("quote-approved-resumed");
                 return MockReply::Text("报价表审批通过，已完成生成".into());
             }
-            // Worker 2 (PPT): v1 and v2 go through real create_deck -> verify_deck -> publish_file!
+            // Worker 2 (PPT): v1 and v2 use fixture files and real verify_deck -> publish_file.
             if req.last_user.contains("qinghe_formal.pptx")
                 && req.last_user.contains("2026-11-20")
             {
                 return match req.last_tool_result.as_deref() {
                     None => MockReply::ToolCalls(vec![(
                         "qh-ppt1-create".into(),
-                        "create_deck".into(),
+                        "fixture_office_output".into(),
                         json!({
                             "path": "qinghe_formal.pptx",
                             "title": "青禾项目汇报",
@@ -220,7 +220,7 @@ fn qinghe_e2e_approval_isolation_record_preservation_disambiguation_revision_gat
                 return match req.last_tool_result.as_deref() {
                     None => MockReply::ToolCalls(vec![(
                         "qh-ppt2-create".into(),
-                        "create_deck".into(),
+                        "fixture_office_output".into(),
                         json!({
                             "path": "qinghe_formal.pptx",
                             "title": "青禾项目汇报",
@@ -274,6 +274,9 @@ fn qinghe_e2e_approval_isolation_record_preservation_disambiguation_revision_gat
     );
 
     let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.register_tool_provider(std::sync::Arc::new(
+        super::common::office_fixture::OfficeFixture,
+    ));
     handle.set_autonomous_drain(true);
     let router_id = handle.create_router_session().unwrap();
 

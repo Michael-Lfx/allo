@@ -3,8 +3,8 @@
 //! lease in a shared bound workspace.
 //!
 //! Under scoped file locking, concurrent Workers share one directory and must
-//! only mutate their declared target files through `write_file`, `edit_file`,
-//! `create_deck`, `create_docx`, or `create_xlsx`. Shell tools (`powershell` / `bash`) are therefore restricted
+//! only mutate their declared target files through `write_file` or `edit_file`.
+//! Shell tools (`powershell` / `bash`) are therefore restricted
 //! to verified read-only inspection and pure calculation commands.
 
 use super::powershell_expr_fence::{

@@ -902,22 +902,22 @@ fn xlsx_preflight_rejects_obligations_targets_home_and_write_attempts() {
         );
     }
     let registry = ToolRegistry::new();
-    crate::office_edit::register_preflight(&registry);
+    crate::office::registry::inspection(
+        &registry,
+        crate::office::OfficeAccess::ValidateOnly,
+        None,
+    );
     let mut names = registry.list();
     names.sort();
-    assert_eq!(names, ["edit_xlsx", "inspect_office"]);
-    let mut args = json!({"source_path":"source.xlsx","path":"report.xlsx","revision":"test","operations":[]});
-    for _ in 0..2 {
+    assert_eq!(names, ["excel_preflight", "inspect_office"]);
+    for key in ["command", "script", "output", "validate_only"] {
+        let args = json!({"path":"source.xlsx","revision":"test","operations":[{}],(key):"bad"});
         let result = rt.block_on(registry.execute(
-            "edit".into(),
-            "edit_xlsx".into(),
-            args.clone(),
+            "check".into(),
+            "excel_preflight".into(),
+            args,
             ctx(),
         ));
-        assert!(
-            matches!(&result,ToolExecutionResult::Error {code,..} if code=="VALIDATE_ONLY_REQUIRED"),
-            "{result:?}"
-        );
-        args["validate_only"] = json!(false);
+        assert!(matches!(result, ToolExecutionResult::Error { .. }));
     }
 }

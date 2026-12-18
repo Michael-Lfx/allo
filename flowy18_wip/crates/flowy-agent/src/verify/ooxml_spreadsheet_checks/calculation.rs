@@ -1,5 +1,5 @@
 //! Scalar results survive generation, editing and independent OOXML readback.
-/// In-memory workbook used by `create_xlsx` before any bytes are written.
+/// In-memory workbook used for formula verification.
 pub struct FormulaSheetInput {
     pub name: String,
     pub cells: Vec<FormulaCellInput>,
@@ -27,26 +27,11 @@ pub enum Scalar {
     Bool(bool),
 }
 impl Scalar {
-    pub fn cache_matches(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Number(a), Self::Number(b)) => {
-                super::precision::formula_values_match(*a, *b)
-            }
-            _ => self == other,
-        }
-    }
     pub fn raw(&self) -> String {
         match self {
             Self::Number(n) => format_excel_number(*n),
             Self::Text(t) => t.clone(),
             Self::Bool(b) => u8::from(*b).to_string(),
-        }
-    }
-    pub fn writer_result(&self) -> String {
-        match self {
-            Self::Bool(true) => "TRUE".into(),
-            Self::Bool(false) => "FALSE".into(),
-            _ => self.raw(),
         }
     }
     pub const fn kind(&self) -> &'static str {
