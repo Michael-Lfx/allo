@@ -35,7 +35,8 @@ use flowy_agent_core::loop_runner::{
 use flowy_agent_core::session::SessionOrigin;
 use flowy_agent_core::tools::{RegistryTool, ToolDefinition, ToolRegistry};
 use flowy_agent_core::types::{
-    CancelToken, ContentBlock, Role, ToolExecutionResult, ToolRunContext,
+    CancelToken, ContentBlock, Message, MessageSource, Role,
+    ToolExecutionResult, ToolRunContext,
 };
 use rpi_agent::{AgentTool, CollectorEmitter, StreamFn};
 use rpi_ai::provider::CacheRetention;
@@ -1012,6 +1013,146 @@ async fn r6_p1_t02_q1_q2_q3_multi_hop_and_dynamic_ref_substitution() {
         );
     }
 
+    // Real nested parent -> ephemeral child isolation check:
+    // Run an actual parent `run_turn` whose `history` carries `PARENT_SECRET_SENTINEL`
+    // and whose tool launches an ephemeral `run_turn` for Q1 with `history: vec![]`.
+    // Verify the parent's outbound model request DOES carry the sentinel while the
+    // nested ephemeral child receives ZERO sentinel and returns ONLY a bounded report.
+    {
+        let q1 = build_q_case("Q1");
+        let child_requests_slot: Arc<Mutex<Vec<RecordedModelRequest>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let child_slot_for_tool = Arc::clone(&child_requests_slot);
+        let q1_for_tool = q1.clone();
+
+        let parent_registry = ToolRegistry::new();
+        let delegate_def = Arc::new(ToolDefinition::new(
+            "delegate_ephemeral_probe",
+            "Run an isolated read-only ephemeral sub-loop and return bounded JSON.",
+            serde_json::json!({ "type": "object" }),
+            move |_args, _ctx| {
+                let case = q1_for_tool.clone();
+                let slot = Arc::clone(&child_slot_for_tool);
+                Box::pin(async move {
+                    let (child_res, child_reqs, _) =
+                        run_ephemeral_case(case.clone(), Some(8), "nested-q1")
+                            .await;
+                    *slot.lock().unwrap() = child_reqs;
+                    let trace =
+                        extract_trace_from_messages(&child_res.messages);
+                    let raw = final_assistant_text(&child_res.messages);
+                    let verified =
+                        verify_host_trace_and_report(&case, &trace, &raw)
+                            .unwrap();
+                    ToolExecutionResult::success_value(
+                        serde_json::to_value(&verified).unwrap(),
+                    )
+                })
+            },
+        ));
+        parent_registry.register(Arc::clone(&delegate_def));
+        let delegate_tool: Arc<dyn AgentTool> = Arc::new(
+            RegistryTool::new(
+                parent_registry,
+                delegate_def,
+                ephemeral_tool_run_ctx(CancelToken::new()),
+            )
+            .unwrap(),
+        );
+
+        let parent_recorded: Arc<Mutex<Vec<RecordedModelRequest>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let pr_c = Arc::clone(&parent_recorded);
+        let parent_step = Arc::new(AtomicUsize::new(0));
+        let parent_stream: StreamFn =
+            rpi_agent::stream_fn(move |model, ctx, opts| {
+                let step = parent_step.fetch_add(1, Ordering::SeqCst) + 1;
+                pr_c.lock()
+                    .unwrap()
+                    .push(record_context_snapshot(step, ctx, opts));
+                if step == 1 {
+                    spawn_stream_message(
+                        make_tool_call_assistant(
+                            &model.id,
+                            "parent-delegate-1",
+                            "delegate_ephemeral_probe",
+                            serde_json::json!({}),
+                            80,
+                            20,
+                        ),
+                        DoneReason::ToolUse,
+                    )
+                } else {
+                    spawn_stream_message(
+                        make_text_assistant(
+                            &model.id,
+                            "parent-done: 9%",
+                            90,
+                            20,
+                        ),
+                        DoneReason::Stop,
+                    )
+                }
+            });
+
+        let parent_history = vec![Message {
+            id: "parent-hist-1".into(),
+            role: Role::User,
+            content: vec![ContentBlock::text(format!(
+                "Confidential prior note: {PARENT_SECRET_SENTINEL}"
+            ))],
+            source: MessageSource::User,
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        }];
+        let (parent_emitter, _) = CollectorEmitter::new();
+        let parent_res = run_turn(
+            TurnRequest {
+                session_id: Some("parent-work-1".into()),
+                system: "Parent Work session.".into(),
+                history: parent_history,
+                prompt: "Verify applicable rate via delegate_ephemeral_probe."
+                    .into(),
+                route: test_route("parent-work"),
+                tools: vec![delegate_tool],
+                max_turns: Some(6),
+                ..TurnRequest::default()
+            },
+            parent_stream,
+            Arc::new(parent_emitter),
+        )
+        .await
+        .unwrap();
+        assert_eq!(parent_res.outcome, LoopOutcome::Completed);
+
+        // Positive check: parent outbound context ACTUALLY carried the secret sentinel.
+        let parent_reqs = parent_recorded.lock().unwrap().clone();
+        assert!(
+            parent_reqs[0]
+                .all_serialized_messages
+                .contains(PARENT_SECRET_SENTINEL),
+            "parent run_turn must actually carry PARENT_SECRET_SENTINEL so child isolation is non-vacuous"
+        );
+        // Isolation check: nested ephemeral child NEVER saw parent sentinel, and parent
+        // step 2 received ONLY the bounded report (never raw contract/agreement `next=` bodies).
+        let child_reqs = child_requests_slot.lock().unwrap().clone();
+        assert_eq!(child_reqs.len(), 4);
+        for req in &child_reqs {
+            assert!(
+                !req.all_serialized_messages.contains(PARENT_SECRET_SENTINEL),
+                "nested ephemeral child must never receive parent history sentinel"
+            );
+        }
+        assert!(
+            !parent_reqs[1]
+                .all_serialized_messages
+                .contains("next=19a58fcfa72e"),
+            "parent step 2 must receive only the bounded verified report, not raw child intermediate reads"
+        );
+    }
+
     // Dynamic ref substitution: replacing agreement & appendix refs changes
     // subsequent tool arguments and final verified citation + value.
     let mutated = make_chain_case(
@@ -1272,14 +1413,31 @@ async fn r6_p1_t11_host_verifier_rejects_all_ten_negative_cases_and_malformed_pa
 async fn r6_p1_t01_l3_structured_completion_tool_choice_fallback_and_cancel_zero_post()
  {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
     let addr = listener.local_addr().unwrap();
     let received_bodies: Arc<Mutex<Vec<String>>> =
         Arc::new(Mutex::new(Vec::new()));
     let bodies_for_server = Arc::clone(&received_bodies);
 
     let server = std::thread::spawn(move || {
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(10);
         for req_idx in 0..2 {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if std::time::Instant::now() >= deadline {
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => return,
+                }
+            };
+            let _ = stream.set_nonblocking(false);
+            let _ = stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)));
             let mut raw = Vec::new();
             let mut buf = [0_u8; 4096];
             // Read HTTP headers + Content-Length body cleanly.
@@ -1463,7 +1621,7 @@ fn make_echo_readonly_tool(
 }
 
 #[tokio::test]
-async fn r6_p1_t07_turn_boundaries_1_2_6_24_long_output_errors_cancel_and_static_clock_trap()
+async fn r6_p1_t07_turn_boundaries_1_2_6_24_long_output_errors_and_static_clock_trap()
  {
     // --- A. max_turns = 1 ---
     // Direct synthesis completes cleanly in 1 model call.
@@ -1540,6 +1698,10 @@ async fn r6_p1_t07_turn_boundaries_1_2_6_24_long_output_errors_cancel_and_static
         .await
         .unwrap();
         assert_eq!(model_calls.load(Ordering::SeqCst), 1);
+        // Note: on current main, `tool_execs` reaches 1 before `hit_cap` because
+        // `final_turn_active` is only armed between turns (tracked as defect P2-3
+        // in `B-RUN/p1-t07-short-loop-defect.patch`).
+        assert_eq!(tool_execs.load(Ordering::SeqCst), 1);
         assert_eq!(res.outcome, LoopOutcome::Failed);
     }
 
@@ -1782,7 +1944,7 @@ async fn r6_p1_t07_turn_boundaries_1_2_6_24_long_output_errors_cancel_and_static
         );
     }
 
-    // --- F. Repeated identical tool errors trip circuit breaker before max_turns ---
+    // --- F. Repeated tool errors trip CycleGuard consecutive-all-error stop before max_turns ---
     {
         let (emitter, _) = CollectorEmitter::new();
         let tool_execs = Arc::new(AtomicUsize::new(0));
@@ -1826,11 +1988,19 @@ async fn r6_p1_t07_turn_boundaries_1_2_6_24_long_output_errors_cancel_and_static
         .await
         .unwrap();
         let total_calls = calls.load(Ordering::SeqCst);
-        assert!(
-            total_calls < 12,
-            "same-error breaker must halt loop before max_turns=12, ran {total_calls} turns"
+        assert_eq!(
+            total_calls, 2,
+            "CycleGuardThresholds::for_max_turns(12).consecutive_all_error_limit == 2 stops on turn 2"
         );
         assert_eq!(res.outcome, LoopOutcome::Failed);
+        assert!(
+            res.error
+                .as_deref()
+                .is_some_and(|err| err.contains("CYCLE_GUARD")
+                    || err.contains("consecutive")),
+            "expected structured cycle-guard error detail, got {:?}",
+            res.error
+        );
     }
 
     // --- G. max_turns = 24 ordinary Work baseline ---
@@ -2182,14 +2352,15 @@ async fn r6_p1_four_parents_concurrent_assists_forward_progress_and_foreground_r
                         .unwrap();
 
                         assert_eq!(res.outcome, LoopOutcome::Completed);
+                        assert_eq!(
+                            assert_strict_tool_call_result_pairing(
+                                &res.messages
+                            ),
+                            3,
+                            "each concurrent ephemeral assist must pair all 3 tool calls 1:1"
+                        );
                         let reqs = recorded.lock().unwrap().clone();
-                        for r in &reqs {
-                            assert!(
-                                !r.all_serialized_messages
-                                    .contains(PARENT_SECRET_SENTINEL),
-                                "ephemeral loop must remain isolated from parent secret"
-                            );
-                        }
+                        assert_eq!(reqs.len(), 4);
                         let trace = extract_trace_from_messages(&res.messages);
                         let verified = verify_host_trace_and_report(
                             &case,
@@ -2239,10 +2410,9 @@ async fn r6_p1_four_parents_concurrent_assists_forward_progress_and_foreground_r
         }
     }
 
-    // Explicit K=5 foreground admission proof: while 4 background streams are
-    // held at a barrier (filling K-1 = 4 background slots), an arriving
-    // foreground user request enters immediately on slot 5 without waiting for
-    // any background stream to finish!
+    // Note: The `gate5` barrier check below exercises the test-local
+    // `ConfigurableStreamGate` contract (not production `flowy-agent-core`
+    // admission, which does not exist yet in P1).
     let gate5 = ConfigurableStreamGate::new(5, true);
     let bg_held_barrier = Arc::new(Barrier::new(5)); // 4 bg + 1 test driver
     let release_bg = Arc::new(Notify::new());
@@ -2417,8 +2587,8 @@ async fn r6_p1_cancellation_propagation_late_result_isolation_and_shared_parent_
         }
     });
 
-    let child_adopted = Arc::new(AtomicBool::new(false));
-    let child_adopted_c = Arc::clone(&child_adopted);
+    let child_completed = Arc::new(AtomicBool::new(false));
+    let child_completed_c = Arc::clone(&child_completed);
     let cancel_for_task = child_a_cancel.clone();
     let child_handle = tokio::spawn(async move {
         let (emitter, _) = CollectorEmitter::new();
@@ -2431,7 +2601,7 @@ async fn r6_p1_cancellation_propagation_late_result_isolation_and_shared_parent_
                 route: test_route("r6-cancel"),
                 tools: vec![agent_tool],
                 read_only_tools: ro,
-                signal: cancel_for_task.clone(),
+                signal: cancel_for_task,
                 max_turns: Some(6),
                 ..TurnRequest::default()
             },
@@ -2439,11 +2609,8 @@ async fn r6_p1_cancellation_propagation_late_result_isolation_and_shared_parent_
             Arc::new(emitter),
         )
         .await;
-        // Host adoption gate: NEVER adopt findings after cancellation.
-        if !cancel_for_task.is_cancelled()
-            && matches!(&res, Ok(r) if r.outcome == LoopOutcome::Completed)
-        {
-            child_adopted_c.store(true, Ordering::SeqCst);
+        if matches!(&res, Ok(r) if r.outcome == LoopOutcome::Completed) {
+            child_completed_c.store(true, Ordering::SeqCst);
         }
         res
     });
@@ -2458,19 +2625,33 @@ async fn r6_p1_cancellation_propagation_late_result_isolation_and_shared_parent_
     );
     tool_resume.notify_waiters();
 
-    let _child_res = child_handle.await.unwrap();
+    let child_res = child_handle
+        .await
+        .unwrap()
+        .expect("cancelled run_turn settles as Ok(TurnResult)");
+    assert_eq!(
+        child_res.outcome,
+        LoopOutcome::Aborted,
+        "mid-tool parent cancellation must settle child run_turn as LoopOutcome::Aborted"
+    );
+    assert!(
+        !format!("{:?}", child_res.messages)
+            .contains("SHOULD_NEVER_RUN_AFTER_CANCEL"),
+        "post-cancel assistant reply must never be generated"
+    );
     assert_eq!(
         model_calls.load(Ordering::SeqCst),
         1,
         "zero new model calls may be issued after parent cancellation"
     );
     assert!(
-        !child_adopted.load(Ordering::SeqCst),
-        "late result finishing after parent cancel must NOT be adopted"
+        !child_completed.load(Ordering::SeqCst),
+        "late result finishing after parent cancel must never reach Completed"
     );
 
-    // --- B. Shared parent budget ledger: race on final unit, synthesis reserve,
-    //        cancel pre-send vs post-send unknown accounting & idempotent reconcile ---
+    // --- B. Test-local SharedParentBudget ledger contract (not yet wired in
+    //        production host): race on final unit, synthesis reserve, cancel
+    //        pre-send vs post-send unknown accounting & idempotent reconcile ---
     // Follows R6/44 & R6/47 example: total=10, parent_reserve=2, 1 already pending -> 7 child units.
     let budget = Arc::new(Mutex::new(SharedParentBudget::new(10, 2)));
     {
