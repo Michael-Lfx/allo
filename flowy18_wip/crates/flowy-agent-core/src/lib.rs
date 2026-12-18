@@ -24,7 +24,8 @@ pub use acceptance::{
     ReceiptState, RetryBlockNote,
 };
 pub use engine::{
-    Engine, EngineConfig, EnqueueOutcome, RunError, TurnObserver,
+    Engine, EngineConfig, EnqueueOutcome, OutboundContextScope, RunError,
+    TurnObserver,
 };
 pub use invocation_telemetry::{
     InvocationTelemetryKind, InvocationTelemetryRecord,
@@ -277,6 +278,7 @@ mod router_core_tests {
             project_session_id: None,
             dynamic_context_tail: None,
             folded_through_user_message_id: None,
+            outbound_context_scope: None,
         };
         let engine = Arc::new(
             Engine::open(
@@ -582,6 +584,7 @@ mod router_core_tests {
             project_session_id: None,
             dynamic_context_tail: None,
             folded_through_user_message_id: None,
+            outbound_context_scope: None,
         };
         let engine = Arc::new(
             Engine::open(
@@ -726,6 +729,7 @@ mod router_core_tests {
             project_session_id: None,
             dynamic_context_tail: None,
             folded_through_user_message_id: None,
+            outbound_context_scope: None,
         };
         let engine = Arc::new(
             Engine::open(

@@ -2043,6 +2043,7 @@ async fn engine_persists_image_metadata_without_base64_and_enforces_k3_window()
         project_session_id: None,
         dynamic_context_tail: None,
         folded_through_user_message_id: None,
+        outbound_context_scope: None,
     };
     let eng = Arc::new(
         flowy_agent_core::engine::Engine::open(

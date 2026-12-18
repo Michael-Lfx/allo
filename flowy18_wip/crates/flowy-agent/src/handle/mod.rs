@@ -531,6 +531,7 @@ fn engine_config(
         project_session_id: None,
         dynamic_context_tail: None,
         folded_through_user_message_id: None,
+        outbound_context_scope: None,
     }
 }
 

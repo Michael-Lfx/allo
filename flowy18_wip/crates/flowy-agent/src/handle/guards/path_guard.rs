@@ -133,6 +133,12 @@ impl AuthorizedReadAttachments {
         self.canonical_keys
             .contains(&normalize_safe_file_key(&safe))
     }
+
+    #[must_use]
+    pub(in crate::handle) fn permits_safe_file(&self, safe: &Path) -> bool {
+        !self.canonical_keys.is_empty()
+            && self.canonical_keys.contains(&normalize_safe_file_key(safe))
+    }
 }
 
 /// Host policy for file tools. The platform shell is handled by dedicated

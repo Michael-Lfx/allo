@@ -262,6 +262,7 @@ fn p0_scenario_1_storage_wal_concurrency_and_monotonic_clock() {
         project_session_id: None,
         dynamic_context_tail: None,
         folded_through_user_message_id: None,
+        outbound_context_scope: None,
     };
     let engine = Arc::new(
         Engine::open(

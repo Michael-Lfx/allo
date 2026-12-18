@@ -77,6 +77,9 @@ pub(super) struct RunConfigBuildInput<'a> {
     pub(super) pool_task_id: String,
     pub(super) workspace_lock_scope:
         &'a crate::handle::workspace_lock::WorkspaceLockScope,
+    pub(super) resumed_context_scope:
+        Option<&'a flowy_agent_core::OutboundContextScope>,
+    pub(super) resumed_workspace_root: Option<&'a std::path::Path>,
     pub(super) pending_claim: &'a mut Option<AcceptedClaim>,
     pub(super) prepared_attachments:
         &'a mut Option<crate::session_attachments::PreparedAttachmentPromotion>,
@@ -210,6 +213,8 @@ impl AgentRuntime {
             mut pre_staged,
             pool_task_id,
             workspace_lock_scope,
+            resumed_context_scope,
+            resumed_workspace_root,
             pending_claim,
             prepared_attachments,
         } = input;
@@ -238,12 +243,36 @@ impl AgentRuntime {
         > = None;
         let mut worker_prompt_mode: Option<WorkerPromptMode> = None;
         if core_session.role == SessionRole::Router {
+            let submission_key =
+                submission.map(|sub| format!("submission-{sub:032x}"));
+            let (turn_scope, turn_workspace_root) =
+                router::space_state::resolve_router_turn_scope(
+                    &router::space_state::RouterTurnScopeQuery {
+                        store_root: &state.root,
+                        router_id: &id,
+                        core_session,
+                        submission_id: submission_key.as_deref(),
+                        origin_message_id: turn_attribution
+                            .origin_message_id
+                            .as_deref(),
+                        resumed_scope_override: resumed_context_scope,
+                        resumed_workspace_root_override: resumed_workspace_root,
+                    },
+                );
+            run_config.outbound_context_scope = Some(turn_scope.clone());
             // Router keeps thinking on, capped at low effort to bound latency.
             run_config.route.thinking = Some(ThinkingLevel::Low);
-            run_config.registry = router::router_tool_registry(
+            let inspect_scope = router::collect_router_inspect_scope(
+                turn_scope.clone(),
+                turn_workspace_root,
+                authorized_attachments,
+                effective_submission.as_ref(),
+            );
+            run_config.registry = router::router_tool_registry_for_scope(
                 Arc::downgrade(self),
                 id.clone(),
                 is_router_announcement,
+                inspect_scope,
             );
             run_config.pre_tool_hook = Some(if is_router_announcement {
                 router::build_announcement_pre_tool_hook()
@@ -273,6 +302,7 @@ impl AgentRuntime {
                     &id,
                     is_router_announcement,
                     &router_turn_context,
+                    Some(&turn_scope),
                 );
             if !is_internal_event_turn
                 && !router_turn_context.is_empty()

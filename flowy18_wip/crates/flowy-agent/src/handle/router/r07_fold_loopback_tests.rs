@@ -417,6 +417,7 @@ fn r07_loopback_fold_restart_missing_boundary_and_corrupt_state_fail_closed() {
             &root_id,
             false,
             &RouterTurnSubmissionContext::default(),
+            None,
         )
         .unwrap_or_default();
         assert!(

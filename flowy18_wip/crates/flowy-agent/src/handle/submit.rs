@@ -193,6 +193,12 @@ impl AgentRuntime {
         let resumed_scoped_write_targets = resumed
             .as_ref()
             .map_or_default(|item| item.scoped_write_targets.clone());
+        let resumed_context_scope = resumed
+            .as_ref()
+            .and_then(|item| item.context_scope_override.clone());
+        let resumed_workspace_root = resumed
+            .as_ref()
+            .and_then(|item| item.turn_workspace_root_override.clone());
         let AssembledTurnPrompt {
             skills,
             mut prepared_attachments,
@@ -319,6 +325,8 @@ impl AgentRuntime {
             pre_staged,
             pool_task_id: pool_task_id.clone(),
             workspace_lock_scope: &workspace_lock_scope,
+            resumed_context_scope: resumed_context_scope.as_ref(),
+            resumed_workspace_root: resumed_workspace_root.as_deref(),
             pending_claim: &mut pending_claim,
             prepared_attachments: &mut prepared_attachments,
         })? {

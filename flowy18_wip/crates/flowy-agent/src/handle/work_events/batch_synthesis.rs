@@ -3,9 +3,11 @@
 use std::fmt::Write as _;
 
 use flowy_agent_core::{
-    Engine, QuestionResultRecord, SessionRecord, TurnState,
+    Engine, OutboundContextScope, QuestionResultRecord, SessionRecord,
+    TurnState,
 };
 
+use crate::handle::router::space_state;
 use crate::handle::{AgentRuntime, lock};
 
 use super::deliverable_verification::origin_resolves_to_visible_user_turn;
@@ -228,8 +230,10 @@ pub(super) fn format_work_event_batch(
     harness: &AgentRuntime,
     router_id: &str,
     events: &[WorkEvent],
+    turn_scope: &OutboundContextScope,
 ) -> String {
-    let works = harness.child_works(router_id);
+    let mut works = harness.child_works(router_id);
+    works.retain(|w| space_state::child_work_matches_scope(w, turn_scope));
     let router_rec = lock(&harness.engine)
         .clone()
         .and_then(|engine| engine.session(router_id));

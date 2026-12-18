@@ -388,9 +388,14 @@ impl Engine {
                 ticket.finish();
                 return Err(RunError::NotFound(session_id.to_owned()));
             };
-            let history = slice_history_after_fold_boundary(
+            let after_fold = slice_history_after_fold_boundary(
                 &record.messages,
                 config.folded_through_user_message_id.as_deref(),
+            );
+            let history = filter_history_by_context_scope(
+                &after_fold,
+                &record.turn_context_scopes,
+                config.outbound_context_scope.as_ref(),
             );
             let origin = record.origin.clone();
             let session_role = record.role;
@@ -423,6 +428,8 @@ impl Engine {
             let previous_resolutions = record.pending_card_resolutions.clone();
             let previous_active_task_version = record.active_task_version;
             let previous_submission_scopes = record.submission_scopes.clone();
+            let previous_turn_context_scope =
+                record.turn_context_scopes.get(&turn_id).cloned();
             let previous = (
                 record.status.clone(),
                 record.updated_at,
@@ -536,6 +543,16 @@ impl Engine {
             let mut content = Vec::with_capacity(1 + prompt_images.len());
             content.push(crate::types::ContentBlock::text(&prompt.model));
             content.extend(prompt_images.iter().cloned());
+            if let Some(super::OutboundContextScope::Scoped(raw_scope)) =
+                &config.outbound_context_scope
+            {
+                let scope_key = raw_scope.trim();
+                if !scope_key.is_empty() {
+                    record
+                        .turn_context_scopes
+                        .insert(turn_id.clone(), scope_key.to_owned());
+                }
+            }
             record.messages.push(Message {
                 id: submission.map_or_else(
                     || format!("u-{now}"),
@@ -578,6 +595,11 @@ impl Engine {
                     record.pending_card_resolutions = previous_resolutions;
                     record.active_task_version = previous_active_task_version;
                     record.submission_scopes = previous_submission_scopes;
+                    if let Some(prev_scope) = previous_turn_context_scope {
+                        record.turn_context_scopes.insert(turn_id, prev_scope);
+                    } else {
+                        record.turn_context_scopes.remove(&turn_id);
+                    }
                 }
                 ticket.finish();
                 drop(inner);
@@ -1500,9 +1522,112 @@ fn slice_history_after_fold_boundary(
     messages[boundary_idx + 1 + next_rel..].to_vec()
 }
 
+fn message_recorded_scope<'a>(
+    message: &Message,
+    turn_scopes: &'a std::collections::BTreeMap<String, String>,
+) -> Option<&'a str> {
+    message
+        .turn_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .and_then(|tid| turn_scopes.get(tid))
+        .or_else(|| turn_scopes.get(&message.id))
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|scope| !scope.is_empty())
+}
+
+/// Filters outbound model history to turns attributed to the confirmed
+/// submission-time [`super::OutboundContextScope`], running strictly before
+/// compaction and message serialization without mutating durable history.
+///
+/// - `None`: leaves `messages` untouched (Workers, standard sessions, tests).
+/// - `Some(UnknownFailClosed)`: fails closed with an empty history.
+/// - `Some(Scoped(key))`: keeps only whole turns whose leader message is
+///   durably attributed to `key`, excluding foreign scopes and unattributed
+///   legacy messages without guessing ownership, while preserving valid
+///   `Assistant(ToolCall) -> ToolResult` pairing (never emitting orphaned
+///   `ToolResult` messages).
+fn filter_history_by_context_scope(
+    messages: &[Message],
+    turn_scopes: &std::collections::BTreeMap<String, String>,
+    scope: Option<&super::OutboundContextScope>,
+) -> Vec<Message> {
+    let Some(scope) = scope else {
+        return messages.to_vec();
+    };
+    let target = match scope {
+        super::OutboundContextScope::UnknownFailClosed => return Vec::new(),
+        super::OutboundContextScope::Scoped(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Vec::new();
+            }
+            trimmed
+        }
+    };
+
+    let mut out = Vec::with_capacity(messages.len());
+    let mut current_turn_included = false;
+    let mut open_tool_call_ids: HashSet<String> = HashSet::new();
+
+    for message in messages {
+        if message.role == Role::User && !is_tool_result_message(message) {
+            open_tool_call_ids.clear();
+            current_turn_included =
+                message_recorded_scope(message, turn_scopes) == Some(target);
+            if current_turn_included {
+                out.push(message.clone());
+            }
+            continue;
+        }
+        if !current_turn_included {
+            continue;
+        }
+        if let Some(msg_scope) = message_recorded_scope(message, turn_scopes)
+            && msg_scope != target
+        {
+            continue;
+        }
+        if is_tool_result_message(message) {
+            let mut has_result = false;
+            let mut all_paired = true;
+            for block in &message.content {
+                if let ContentBlock::ToolResult { tool_call_id, .. } = block {
+                    has_result = true;
+                    if !open_tool_call_ids.contains(tool_call_id) {
+                        all_paired = false;
+                        break;
+                    }
+                }
+            }
+            if has_result && all_paired {
+                out.push(message.clone());
+            }
+            continue;
+        }
+        if message.role == Role::Assistant {
+            open_tool_call_ids.clear();
+            for block in &message.content {
+                if let ContentBlock::ToolCall { id, .. } = block {
+                    open_tool_call_ids.insert(id.clone());
+                }
+            }
+            out.push(message.clone());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod fold_slice_tests {
-    use super::slice_history_after_fold_boundary;
+    use std::collections::BTreeMap;
+
+    use super::{
+        filter_history_by_context_scope, slice_history_after_fold_boundary,
+    };
+    use crate::engine::OutboundContextScope;
     use crate::types::{ContentBlock, Message, MessageSource, Role};
 
     fn msg(
@@ -1642,5 +1767,154 @@ mod fold_slice_tests {
         let evt_ids: Vec<&str> =
             sliced_evt.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(evt_ids, vec!["evt1", "cr1", "u2"]);
+    }
+
+    #[test]
+    fn context_scope_filter_isolates_scopes_preserves_tool_pairs_and_protects_legacy()
+     {
+        let mut u_legacy = msg(
+            "u-legacy",
+            Role::User,
+            MessageSource::User,
+            vec![ContentBlock::text("legacy unknown prompt")],
+        );
+        u_legacy.turn_id = None;
+        let a_legacy = msg(
+            "a-legacy",
+            Role::Assistant,
+            MessageSource::Model {
+                provider: "p".to_owned(),
+                model: "m".to_owned(),
+            },
+            vec![ContentBlock::text("legacy unknown reply")],
+        );
+
+        let mut u_a = msg(
+            "u-a",
+            Role::User,
+            MessageSource::User,
+            vec![ContentBlock::text("project a prompt")],
+        );
+        u_a.turn_id = Some("turn-a".to_owned());
+        let mut a_a_call = msg(
+            "a-a-call",
+            Role::Assistant,
+            MessageSource::Model {
+                provider: "p".to_owned(),
+                model: "m".to_owned(),
+            },
+            vec![ContentBlock::ToolCall {
+                id: "call-a1".to_owned(),
+                name: "inspect_file".to_owned(),
+                arguments: "{}".to_owned(),
+            }],
+        );
+        a_a_call.turn_id = Some("turn-a".to_owned());
+        let mut t_a = msg(
+            "t-a",
+            Role::User,
+            MessageSource::Tool {
+                tool: "inspect_file".to_owned(),
+            },
+            vec![ContentBlock::ToolResult {
+                tool_call_id: "call-a1".to_owned(),
+                content: vec![ContentBlock::text("tool result a")],
+                is_error: None,
+                artifact: None,
+            }],
+        );
+        t_a.turn_id = Some("turn-a".to_owned());
+        let mut a_a_final = msg(
+            "a-a-final",
+            Role::Assistant,
+            MessageSource::Model {
+                provider: "p".to_owned(),
+                model: "m".to_owned(),
+            },
+            vec![ContentBlock::text("reply a")],
+        );
+        a_a_final.turn_id = Some("turn-a".to_owned());
+
+        let mut u_b = msg(
+            "u-b",
+            Role::User,
+            MessageSource::User,
+            vec![ContentBlock::text("project b prompt")],
+        );
+        u_b.turn_id = Some("turn-b".to_owned());
+        let mut orphan_t_b = msg(
+            "t-b-orphan",
+            Role::User,
+            MessageSource::Tool {
+                tool: "inspect_file".to_owned(),
+            },
+            vec![ContentBlock::ToolResult {
+                tool_call_id: "missing-call".to_owned(),
+                content: vec![ContentBlock::text("orphan payload")],
+                is_error: None,
+                artifact: None,
+            }],
+        );
+        orphan_t_b.turn_id = Some("turn-b".to_owned());
+        let mut a_b = msg(
+            "a-b",
+            Role::Assistant,
+            MessageSource::Model {
+                provider: "p".to_owned(),
+                model: "m".to_owned(),
+            },
+            vec![ContentBlock::text("reply b")],
+        );
+        a_b.turn_id = Some("turn-b".to_owned());
+
+        let all = vec![
+            u_legacy, a_legacy, u_a, a_a_call, t_a, a_a_final, u_b, orphan_t_b,
+            a_b,
+        ];
+        let mut scopes = BTreeMap::new();
+        scopes.insert("turn-a".to_owned(), "project:v1:aaa".to_owned());
+        scopes.insert("turn-b".to_owned(), "project:v1:bbb".to_owned());
+
+        // None leaves history unchanged.
+        assert_eq!(
+            filter_history_by_context_scope(&all, &scopes, None).len(),
+            all.len()
+        );
+
+        // Project A gets only turn-a with complete ToolCall -> ToolResult pairing.
+        let scoped_a = filter_history_by_context_scope(
+            &all,
+            &scopes,
+            Some(&OutboundContextScope::Scoped("project:v1:aaa".to_owned())),
+        );
+        let ids_a: Vec<&str> = scoped_a.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids_a, vec!["u-a", "a-a-call", "t-a", "a-a-final"]);
+
+        // Project B gets only turn-b, drops A and legacy, and strips orphaned ToolResult.
+        let scoped_b = filter_history_by_context_scope(
+            &all,
+            &scopes,
+            Some(&OutboundContextScope::Scoped("project:v1:bbb".to_owned())),
+        );
+        let ids_b: Vec<&str> = scoped_b.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids_b, vec!["u-b", "a-b"]);
+
+        // Home and UnknownFailClosed never inherit legacy unattributed messages.
+        assert_eq!(
+            filter_history_by_context_scope(
+                &all,
+                &scopes,
+                Some(&OutboundContextScope::Scoped("home".to_owned())),
+            ),
+            Vec::<Message>::new()
+        );
+        assert_eq!(
+            filter_history_by_context_scope(
+                &all,
+                &scopes,
+                Some(&OutboundContextScope::UnknownFailClosed),
+            ),
+            Vec::<Message>::new()
+        );
     }
 }

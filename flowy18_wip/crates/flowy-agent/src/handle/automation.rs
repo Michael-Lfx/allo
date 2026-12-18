@@ -301,7 +301,29 @@ impl AgentRuntime {
             turn_id: None,
             submission: None,
         };
-        if !engine.append_message(conversation, message)? {
+        let delivery_scope = engine.session(conversation).and_then(|router| {
+            let worker_scope = router
+                .dispatch_requests
+                .get(&message.id)
+                .and_then(|dispatch| engine.session(&dispatch.worker_id))
+                .and_then(|worker| {
+                    super::router::space_state::canonical_context_scope_key(
+                        &worker.origin,
+                        worker.workspace.as_ref().map(|ws| ws.root.as_path()),
+                    )
+                });
+            worker_scope.or_else(|| {
+                super::router::space_state::canonical_context_scope_key(
+                    &router.origin,
+                    router.workspace.as_ref().map(|ws| ws.root.as_path()),
+                )
+            })
+        });
+        if !engine.append_message_with_scope(
+            conversation,
+            message,
+            delivery_scope.as_deref(),
+        )? {
             return Ok(true);
         }
         // `text` already carries the unclipped body, so strip `full_body` from

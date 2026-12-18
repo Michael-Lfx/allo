@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 
 use flowy_agent_core::{
-    FactStatus, ObjectVerifyState, PendingCard, TrackedObjectKind,
+    FactStatus, ObjectVerifyState, OutboundContextScope, PendingCard,
+    TrackedObjectKind,
     tools::ToolDefinition,
     types::{ToolCallArgs, ToolExecutionResult, ToolRunContext},
 };
@@ -17,12 +18,14 @@ use super::artifact_read::{
 };
 use super::dispatch_planner::arg_opt_str;
 use super::ownership_guard::verify_child_ownership;
+use super::space_state;
 use crate::handle::{AgentRuntime, WorkspaceTargetCandidate, lock};
 
 pub(super) fn query_work_status_tool(
     harness: Weak<AgentRuntime>,
     router_id: String,
     is_announcement: bool,
+    turn_scope: OutboundContextScope,
 ) -> Arc<ToolDefinition> {
     // Keep the tool JSON Schema 100% byte-identical between normal and
     // `[WorkEventBatch]` announcement turns so L0 KV cache Breakpoint #1 never
@@ -43,6 +46,7 @@ pub(super) fn query_work_status_tool(
         move |args: ToolCallArgs, ctx: ToolRunContext| {
             let harness = Weak::clone(&harness);
             let router_id = router_id.clone();
+            let turn_scope = turn_scope.clone();
             Box::pin(async move {
                 let Some(harness) = harness.upgrade() else {
                     return ToolExecutionResult::error(
@@ -92,8 +96,30 @@ pub(super) fn query_work_status_tool(
                                         ),
                                     )
                                 })?;
+                            let in_scope = engine
+                                .session(work_id)
+                                .is_some_and(|rec| {
+                                    space_state::session_record_matches_scope(
+                                        &rec,
+                                        &turn_scope,
+                                    )
+                                });
+                            if !in_scope {
+                                return Err((
+                                    "WORK_SCOPE_DENIED",
+                                    format!(
+                                        "cannot query work `{work_id}`: WORK_SCOPE_DENIED"
+                                    ),
+                                ));
+                            }
                         }
-                        let works = h.child_works(&rid);
+                        let mut works = h.child_works(&rid);
+                        works.retain(|w| {
+                            space_state::child_work_matches_scope(
+                                w,
+                                &turn_scope,
+                            )
+                        });
                         let store = h.state.artifact_store.get();
                         let read_outcome = if !is_announcement
                             && (include_full_text || req_artifact_id.is_some())
@@ -121,6 +147,7 @@ pub(super) fn query_work_status_tool(
                                     req_key: &req_key,
                                     origin_message_id,
                                     works: &works,
+                                    turn_scope: &turn_scope,
                                 },
                             )?)
                         } else {
@@ -158,7 +185,61 @@ pub(super) fn query_work_status_tool(
                                 obj
                             })
                             .collect();
-                        let automations = h.conversation_automations(&rid);
+                        let router_rec = engine.session(&rid);
+                        let router_matches_scope = router_rec
+                            .as_ref()
+                            .is_some_and(|rec| {
+                                space_state::session_record_matches_scope(
+                                    rec,
+                                    &turn_scope,
+                                )
+                            });
+                        let automations = if matches!(
+                            turn_scope,
+                            OutboundContextScope::UnknownFailClosed
+                        ) {
+                            Vec::new()
+                        } else {
+                            h.conversation_automations(&rid)
+                                .into_iter()
+                                .filter(|item| {
+                                    let run_worker = item
+                                        .get("last_run")
+                                        .and_then(Value::as_object)
+                                        .and_then(|run| {
+                                            run.get("work_id")
+                                                .and_then(Value::as_str)
+                                                .map(str::to_owned)
+                                                .or_else(|| {
+                                                    let run_id = run
+                                                        .get("id")
+                                                        .and_then(Value::as_str)?;
+                                                    let req_key = format!(
+                                                        "automation-run-{run_id}"
+                                                    );
+                                                    router_rec
+                                                        .as_ref()?
+                                                        .dispatch_requests
+                                                        .get(&req_key)
+                                                        .map(|d| {
+                                                            d.worker_id.clone()
+                                                        })
+                                                })
+                                        });
+                                    match run_worker {
+                                        Some(worker_id) => engine
+                                            .session(&worker_id)
+                                            .is_some_and(|w| {
+                                                space_state::session_record_matches_scope(
+                                                    &w,
+                                                    &turn_scope,
+                                                )
+                                            }),
+                                        None => router_matches_scope,
+                                    }
+                                })
+                                .collect()
+                        };
                         let mut root_obj = serde_json::Map::new();
                         root_obj.insert(
                             "root_session_id".to_owned(),

@@ -1,12 +1,17 @@
 //! Bounded per-Router Work event inbox, announcement backoff, and priority turn scheduler.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flowy_agent_core::{MessageSource, PendingRouterFollowup, SessionRole};
+use flowy_agent_core::{
+    Engine, MessageSource, OutboundContextScope, PendingRouterFollowup,
+    SessionOrigin, SessionRecord, SessionRole,
+};
 
 use crate::handle::observer::persist_index;
+use crate::handle::router::space_state;
 use crate::handle::{
     AgentRuntime, ChatLine, HostState, Ordering, ResumedSubmission, lock,
     now_ms,
@@ -575,7 +580,54 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
             // non-legacy results that lack a resolvable visible user origin.
             drained.retain(|ev| event_has_visible_origin(router, ev));
         }
-        let works_snapshot = harness.child_works(&router_id);
+        let mut batch_scope = OutboundContextScope::UnknownFailClosed;
+        let mut batch_ws_root: Option<PathBuf> = None;
+        if let Some(first) = drained.first() {
+            let (first_scope, first_ws) = resolve_work_event_scope(
+                engine_opt.as_deref(),
+                router_rec_opt.as_ref(),
+                first,
+            );
+            let first_worker_id = first.worker_id.clone();
+            batch_scope = first_scope;
+            batch_ws_root = first_ws;
+            let mut same_scope = Vec::with_capacity(drained.len());
+            let mut deferred_other_scope = Vec::new();
+            for ev in drained {
+                let (ev_scope, _) = resolve_work_event_scope(
+                    engine_opt.as_deref(),
+                    router_rec_opt.as_ref(),
+                    &ev,
+                );
+                let matches_batch = match (&batch_scope, &ev_scope) {
+                    (
+                        OutboundContextScope::Scoped(a),
+                        OutboundContextScope::Scoped(b),
+                    ) => a == b,
+                    (
+                        OutboundContextScope::UnknownFailClosed,
+                        OutboundContextScope::UnknownFailClosed,
+                    ) => ev.worker_id == first_worker_id,
+                    _ => false,
+                };
+                if matches_batch {
+                    same_scope.push(ev);
+                } else {
+                    deferred_other_scope.push(ev);
+                }
+            }
+            drained = same_scope;
+            if !deferred_other_scope.is_empty()
+                && let Some(inbox) =
+                    lock(&harness.state.router_inboxes).get_mut(&router_id)
+            {
+                inbox.requeue(deferred_other_scope);
+                inbox.in_flight.clone_from(&drained);
+            }
+        }
+        let mut works_snapshot = harness.child_works(&router_id);
+        works_snapshot
+            .retain(|w| space_state::child_work_matches_scope(w, &batch_scope));
         let all_settled_current_simple = !drained.is_empty()
             && !batch_needs_stage_synthesis(
                 &works_snapshot,
@@ -638,8 +690,12 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
             schedule_router_inbox_flush(&harness, &router_id);
             return;
         }
-        let batch_text =
-            format_work_event_batch(&harness, &router_id, &drained);
+        let batch_text = format_work_event_batch(
+            &harness,
+            &router_id,
+            &drained,
+            &batch_scope,
+        );
         let mut bytes = [0_u8; 16];
         let submission = getrandom::fill(&mut bytes)
             .ok()
@@ -667,6 +723,8 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
                 },
                 is_router_announcement: true,
                 bypass_busy_queue: true,
+                context_scope_override: Some(batch_scope),
+                turn_workspace_root_override: batch_ws_root,
                 ..ResumedSubmission::default()
             }),
         );
@@ -689,4 +747,53 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
             }
         }
     });
+}
+
+fn resolve_work_event_scope(
+    engine: Option<&Engine>,
+    router: Option<&SessionRecord>,
+    event: &WorkEvent,
+) -> (OutboundContextScope, Option<PathBuf>) {
+    if let Some(worker) = engine.and_then(|eng| eng.session(&event.worker_id)) {
+        let ws_root = (worker.origin != SessionOrigin::Home)
+            .then(|| worker.workspace.as_ref().map(|ws| ws.root.clone()))
+            .flatten();
+        let scope = space_state::outbound_scope_for_origin(
+            &worker.origin,
+            ws_root.as_deref(),
+        );
+        return (scope, ws_root);
+    }
+    if let Some(router) = router {
+        let origin_id = event.origin_message_id.as_deref().or_else(|| {
+            router
+                .dispatch_requests
+                .values()
+                .find(|d| d.worker_id == event.worker_id)
+                .and_then(|d| d.origin_message_id.as_deref())
+        });
+        if let Some(origin_id) =
+            origin_id.map(str::trim).filter(|id| !id.is_empty())
+        {
+            let recorded = router
+                .messages
+                .iter()
+                .find(|msg| msg.id == origin_id)
+                .and_then(|msg| {
+                    msg.turn_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .and_then(|tid| router.turn_context_scopes.get(tid))
+                })
+                .or_else(|| router.turn_context_scopes.get(origin_id))
+                .map(String::as_str)
+                .map(str::trim)
+                .filter(|scope| !scope.is_empty());
+            if let Some(key) = recorded {
+                return (OutboundContextScope::Scoped(key.to_owned()), None);
+            }
+        }
+    }
+    (OutboundContextScope::UnknownFailClosed, None)
 }

@@ -148,6 +148,13 @@ pub(super) struct ResumedSubmission {
     /// Verified durable per-turn workspace/origin scope carried when dequeuing
     /// a `PendingRouterFollowup`.
     pub(super) turn_scope: Option<TurnScope>,
+    /// Explicit submission-time context isolation scope carried by internal
+    /// resumed turns (e.g. `[WorkEventBatch]` announcements or restored queued
+    /// follow-ups) when not already bound in `TURN_WORKSPACE_SCOPES`.
+    pub(super) context_scope_override:
+        Option<flowy_agent_core::OutboundContextScope>,
+    /// Optional project workspace root paired with `context_scope_override`.
+    pub(super) turn_workspace_root_override: Option<PathBuf>,
 }
 
 impl Default for ResumedSubmission {
@@ -174,6 +181,8 @@ impl Default for ResumedSubmission {
             structured_submission: None,
             scoped_write_targets: Vec::new(),
             turn_scope: None,
+            context_scope_override: None,
+            turn_workspace_root_override: None,
         }
     }
 }

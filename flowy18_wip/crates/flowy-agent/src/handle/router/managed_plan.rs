@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use flowy_agent_core::{
+    ContextReference, OutboundContextScope, PromptSubmission,
     tools::ToolDefinition,
     types::{ToolCallArgs, ToolExecutionResult, ToolRunContext},
 };
@@ -20,8 +21,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::dispatch_planner::{arg_opt_str, arg_str};
-use crate::handle::guards::{confined_to, resolve_deepest_ancestor};
-use crate::handle::{AgentRuntime, lock};
+use crate::handle::AgentRuntime;
+use crate::handle::guards::{
+    AuthorizedReadAttachments, confined_to, resolve_deepest_ancestor,
+};
 
 /// Fast-lane single-file read caps (bounded below `HostImmutableConfig::budget`).
 const ROUTER_FAST_READ_DEFAULT_LINES: usize = 200;
@@ -404,15 +407,134 @@ fn is_sensitive_read_path_for_router(
         || is_flowy_internal_store_path(raw, path, workspace_root, managed_root)
 }
 
+/// Confirmed per-turn scope boundary for Router fast-lane tools (`inspect_file`,
+/// `query_work_status`, `control_work`).
+#[derive(Clone, Debug)]
+pub(in crate::handle) struct RouterInspectScope {
+    pub(in crate::handle) turn_scope: OutboundContextScope,
+    pub(in crate::handle) workspace_root: Option<PathBuf>,
+    pub(in crate::handle) authorized_attachments: AuthorizedReadAttachments,
+    pub(in crate::handle) authorized_files: Vec<PathBuf>,
+    pub(in crate::handle) authorized_dirs: Vec<PathBuf>,
+}
+
+/// Builds a [`RouterInspectScope`] from the confirmed submission-time turn
+/// scope and the current turn's explicitly authorized references/attachments.
+#[must_use]
+pub(in crate::handle) fn collect_router_inspect_scope(
+    turn_scope: OutboundContextScope,
+    workspace_root: Option<PathBuf>,
+    authorized_attachments: AuthorizedReadAttachments,
+    submission: Option<&PromptSubmission>,
+) -> RouterInspectScope {
+    let mut authorized_files = Vec::new();
+    let mut authorized_dirs = Vec::new();
+    if let Some(sub) = submission {
+        for reference in &sub.references {
+            if let ContextReference::WorkspaceFile { path, is_dir, .. } =
+                reference
+            {
+                let Some(raw) = path.to_str() else {
+                    continue;
+                };
+                if *is_dir {
+                    if ensure_no_symlink_components(path).is_ok()
+                        && let Ok(canon) = flowy_core::fs::canonicalize(path)
+                        && flowy_core::fs::is_dir(&canon)
+                    {
+                        authorized_dirs.push(canon);
+                    }
+                } else if let Some(safe) =
+                    crate::local_path::resolve_safe_local_file(raw)
+                {
+                    authorized_files.push(safe);
+                }
+            }
+        }
+    }
+    let effective_ws = match &turn_scope {
+        OutboundContextScope::Scoped(_) => workspace_root,
+        OutboundContextScope::UnknownFailClosed => None,
+    };
+    RouterInspectScope {
+        turn_scope,
+        workspace_root: effective_ws,
+        authorized_attachments,
+        authorized_files,
+        authorized_dirs,
+    }
+}
+
+fn normalized_file_identity(path: &Path) -> String {
+    let stripped = crate::local_path::strip_verbatim_prefix(path);
+    #[cfg(windows)]
+    {
+        stripped.to_string_lossy().replace('/', "\\").to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        stripped.to_string_lossy().into_owned()
+    }
+}
+
+fn is_safe_file_within_inspect_scope(
+    safe_file: &Path,
+    workspace_root: Option<&Path>,
+    managed_root: &Path,
+    scope: &RouterInspectScope,
+) -> bool {
+    let safe_str = safe_file.to_string_lossy();
+    if confined_to(managed_root, &safe_str) {
+        return true;
+    }
+    if matches!(scope.turn_scope, OutboundContextScope::Scoped(_))
+        && workspace_root.is_some_and(|root| confined_to(root, &safe_str))
+    {
+        return true;
+    }
+    if scope.authorized_attachments.permits_safe_file(safe_file) {
+        return true;
+    }
+    let safe_id = normalized_file_identity(safe_file);
+    if scope
+        .authorized_files
+        .iter()
+        .any(|allowed| normalized_file_identity(allowed) == safe_id)
+    {
+        return true;
+    }
+    scope
+        .authorized_dirs
+        .iter()
+        .any(|dir| confined_to(dir, &safe_str))
+}
+
 /// Restricted single-file read-only inspection for the 4F-1 Router fast lane.
 ///
 /// Enforces line/byte caps, blocks sensitive/credential directories and
 /// symlinks/UNC/device paths, and never acquires any Work slot or directory lock.
+#[cfg(test)]
 pub(in crate::handle) fn read_file_fast_lane(
     workspace_root: Option<&Path>,
     managed_root: &Path,
     raw_path: &str,
     requested_max_lines: Option<usize>,
+) -> Result<Value, (&'static str, String)> {
+    read_file_fast_lane_scoped(
+        workspace_root,
+        managed_root,
+        raw_path,
+        requested_max_lines,
+        None,
+    )
+}
+
+fn read_file_fast_lane_scoped(
+    workspace_root: Option<&Path>,
+    managed_root: &Path,
+    raw_path: &str,
+    requested_max_lines: Option<usize>,
+    scope: Option<&RouterInspectScope>,
 ) -> Result<Value, (&'static str, String)> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty()
@@ -504,6 +626,21 @@ pub(in crate::handle) fn read_file_fast_lane(
             format!("refused to inspect sensitive path `{trimmed}`"),
         ));
     }
+    if let Some(inspect_scope) = scope
+        && !is_safe_file_within_inspect_scope(
+            &safe_file,
+            workspace_root,
+            managed_root,
+            inspect_scope,
+        )
+    {
+        return Err((
+            "FAST_READ_DENIED",
+            format!(
+                "path `{trimmed}` is outside the active project scope and not explicitly authorized"
+            ),
+        ));
+    }
     let budget_max_lines = HostImmutableConfig::default()
         .budget()
         .max_read_file_lines();
@@ -593,6 +730,7 @@ pub fn guard_dispatch_directory_hijack(
 pub(super) fn router_inspect_file_tool(
     harness: Weak<AgentRuntime>,
     router_id: String,
+    inspect_scope: RouterInspectScope,
 ) -> Arc<ToolDefinition> {
     Arc::new(
         ToolDefinition::new(
@@ -609,6 +747,7 @@ pub(super) fn router_inspect_file_tool(
             move |args: ToolCallArgs, _ctx: ToolRunContext| {
                 let harness = Weak::clone(&harness);
                 let router_id = router_id.clone();
+                let inspect_scope = inspect_scope.clone();
                 Box::pin(async move {
                     let Some(harness) = harness.upgrade() else {
                         return ToolExecutionResult::error(
@@ -625,18 +764,15 @@ pub(super) fn router_inspect_file_tool(
                     let h = Arc::clone(&harness);
                     let rid = router_id.clone();
                     match tokio::task::spawn_blocking(move || {
-                        let ws = lock(&h.state.live)
-                            .get(&rid)
-                            .and_then(
-                                crate::handle::LiveSessionState::bound_workspace_root,
-                            );
+                        let ws = inspect_scope.workspace_root.as_deref();
                         let managed_root =
                             h.state.root.join("managed_plans").join(&rid);
-                        read_file_fast_lane(
-                            ws.as_deref(),
+                        read_file_fast_lane_scoped(
+                            ws,
                             &managed_root,
                             &path,
                             max_lines,
+                            Some(&inspect_scope),
                         )
                     })
                     .await

@@ -800,6 +800,7 @@ fn w29a_router_announcement_cache_prefix_is_byte_identical() {
         &router_id,
         true,
         &crate::handle::RouterTurnSubmissionContext::default(),
+        None,
     )
     .expect("announcement turn must carry dynamic context tail");
     assert!(

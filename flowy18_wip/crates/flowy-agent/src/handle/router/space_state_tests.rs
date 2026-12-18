@@ -519,6 +519,7 @@ fn r04_r05_fold_section_idempotent_storage_fail_closed_and_pending_settlement()
         &root_id,
         false,
         &RouterTurnSubmissionContext::default(),
+        None,
     )
     .unwrap();
     assert!(tail.contains("[FoldedHistoryBoundary: 2 section(s) folded"));
