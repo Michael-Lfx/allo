@@ -613,7 +613,9 @@ mod tests {
             count_flowy_llm_calls_by_turn,
         };
         use std::sync::Mutex;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::{
+            AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader,
+        };
 
         async fn serve_once(
             response: Option<String>,
@@ -627,20 +629,33 @@ mod tests {
                 let Ok((mut socket, _)) = listener.accept().await else {
                     return;
                 };
-                let mut buf = [0_u8; 4096];
-                let mut total = 0_usize;
-                while total < buf.len() {
-                    match socket.read(&mut buf[total..]).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            total += n;
-                            if buf[..total].windows(4).any(|w| w == b"\r\n\r\n")
-                            {
-                                break;
-                            }
-                        }
+                // Closing with unread POST bytes can reset the connection on
+                // Windows before the client receives the mock response.
+                let mut reader = BufReader::new(&mut socket);
+                let mut line = String::new();
+                let mut length = None;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).await.unwrap() == 0 {
+                        return;
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = Some(value.trim().parse::<u64>().unwrap());
                     }
                 }
+                let length = length.expect("JSON POST content length");
+                let received = tokio::io::copy(
+                    &mut reader.take(length),
+                    &mut tokio::io::sink(),
+                )
+                .await
+                .unwrap();
+                assert_eq!(received, length);
                 if let Some(resp) = response {
                     let _ = socket.write_all(resp.as_bytes()).await;
                     let _ = socket.flush().await;
