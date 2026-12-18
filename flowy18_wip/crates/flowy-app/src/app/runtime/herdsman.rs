@@ -4,20 +4,25 @@
 //! the status pipe and another polls the loopback model list. Other platforms
 //! stay empty: the status channel is a Windows named pipe.
 
+#[cfg(windows)]
 use std::io::{Read, Write};
+#[cfg(windows)]
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use flowy_agent::LlmConfig;
+use flowy_local_engine::{HerdsmanChatModel, HerdsmanLink};
+#[cfg(windows)]
 use flowy_local_engine::{
-    HerdsmanChatModel, HerdsmanLink, StatusFrame, running_chat_models,
-    status_pipe_path, take_status_frame,
+    StatusFrame, running_chat_models, status_pipe_path, take_status_frame,
 };
 use gpui::{Context, EventEmitter, Task};
 
+#[cfg(windows)]
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
+#[cfg(windows)]
 const STATUS_BUFFER_LIMIT: usize = 64 * 1024;
 
 /// Latest discovery result. `models_known` is false until a model-list request
