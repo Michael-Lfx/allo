@@ -5,6 +5,7 @@ mod analytics;
 mod branches;
 mod calendar;
 mod snapshot;
+pub mod task_projection;
 #[cfg(test)]
 mod tests;
 

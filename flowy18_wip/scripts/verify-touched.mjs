@@ -89,6 +89,7 @@ export function parsePathsText(text) {
     const normalized = line.replaceAll("\\", "/").trim();
     if (normalized) paths.add(normalized);
   }
+  if (!paths.size) throw new Error("--paths-stdin requires at least one changed path");
   return [...paths].sort();
 }
 
@@ -110,7 +111,7 @@ export function selectCratesForPlan(plan, { clippyOnly = false } = {}) {
  * Strips ANSI color escape codes so CARGO_TERM_COLOR/NEXTEST_COLOR=always works.
  */
 export function parseExecutedTestCount(output) {
-  const plain = output.replace(/\u001b\[[0-9;]*m/g, "");
+  const plain = stripAnsi(output);
   let passed = 0;
   let ran = 0;
   let hasSummary = false;
@@ -128,6 +129,42 @@ export function parseExecutedTestCount(output) {
     hasSummary = true;
   }
   return { ran, passed, hasSummary };
+}
+
+function stripAnsi(output) {
+  return output.replace(/\u001b\[[0-9;]*m/g, "");
+}
+
+const windowsAgentCases = [
+  "flowy-agent handle::tests::tool_and_skill_guards::skill_shell_guard_handles_spaces_and_real_paths",
+  "flowy-agent handle::tests::tool_and_skill_guards::skill_shell_rechecks_revoked_and_removed_roots",
+  "flowy-agent skill_tools::tests::provider_executes_an_active_skill_script_through_pi_shell",
+];
+
+function verifyWindowsAgentReport(report) {
+  const plain = stripAnsi(report);
+  const counts = parseExecutedTestCount(plain);
+  const passed = new Set();
+  const ordinals = new Set();
+  for (const line of plain.split(/\r?\n/)) {
+    const match = line.match(/^\s*PASS\s+\[[^\]]+\]\s+\(\s*(\d+)\/(\d+)\)\s+(\S+)\s+(\S+)\s*$/);
+    if (!match) continue;
+    const index = Number(match[1]);
+    if (Number(match[2]) !== counts.ran || index < 1 || index > counts.ran || ordinals.has(index)) {
+      throw new Error("Invalid Windows nextest PASS ordinal: " + match[1] + "/" + match[2]);
+    }
+    ordinals.add(index);
+    const name = match[3] + " " + match[4];
+    if (passed.has(name)) throw new Error("Duplicate Windows nextest PASS: " + name);
+    passed.add(name);
+  }
+  const missing = windowsAgentCases.filter((name) => !passed.has(name));
+  if (missing.length) throw new Error("Missing Windows nextest PASS: " + missing.join(", "));
+  const summaries = plain.match(/^[ \t]*Summary\s+\[.*$/gm);
+  if (summaries?.length !== 1 || /\b[1-9]\d* failed\b/.test(summaries[0]) ||
+      counts.ran !== passed.size || counts.passed !== passed.size) {
+    throw new Error("Windows nextest PASS records do not match the run summary");
+  }
 }
 
 export function collectChangedPaths(baseRef, run = defaultGitRun) {
@@ -424,6 +461,7 @@ export function selfTest() {
   check(() => assert.throws(() => parseCliArgs(["--crates", " , "]), /at least one crate name/));
   check(() => assert.throws(() => parseCliArgs(["--crates=flowy-ui", "--paths-stdin"]), /mutually exclusive/));
   check(() => assert.throws(() => parseCliArgs(["--unknown"]), /unknown argument/));
+  check(() => assert.throws(() => parsePathsText(" \r\n\t\n"), /at least one changed path/));
   check(() =>
     assert.deepEqual(
       parsePathsText("flowy18_wip\\crates\\flowy-agent\\src\\lib.rs\r\n\nflowy18_wip/crates/flowy-agent/src/lib.rs\nflowy18_wip/AGENTS.md\n"),
@@ -439,6 +477,37 @@ export function selfTest() {
   check(() => assert.deepEqual(parseExecutedTestCount("no test output"), { ran: 0, passed: 0, hasSummary: false }));
   check(() => assert.deepEqual(parseExecutedTestCount("running 4 tests\ntest result: \u001b[32mok\u001b[0m. 4 passed; 0 failed;\n"), { ran: 4, passed: 4, hasSummary: true }));
   check(() => assert.deepEqual(parseExecutedTestCount("\u001b[1;32mSummary\u001b[0m [ 1.2s] \u001b[1m12\u001b[0m tests run: \u001b[32m12\u001b[0m passed, 0 skipped\n"), { ran: 12, passed: 12, hasSummary: true }));
+
+  const target = "flowy-agent handle::tests::tool_and_skill_guards::skill_shell_rechecks_revoked_and_removed_roots";
+  const previous = [
+    "flowy-agent handle::tests::tool_and_skill_guards::skill_shell_guard_handles_spaces_and_real_paths",
+    "flowy-agent skill_tools::tests::provider_executes_an_active_skill_script_through_pi_shell",
+    ...Array.from({ length: 74 }, (_, i) => "flowy-agent::integration windows_case_" + i),
+  ];
+  const windowsReport = (...extras) => {
+    const tests = [...previous, ...extras];
+    const n = tests.length;
+    return tests.map((name, i) => "  \x1b[32mPASS\x1b[0m [ 0.1s] ( " + (i + 1) + "/" + n + ") " + name)
+      .concat("Summary [ 1.0s] " + n + " tests run: " + n + " passed, 893 skipped").join("\r\n");
+  };
+  check(() => verifyWindowsAgentReport(windowsReport(target)));
+  for (const report of [
+    "",
+    windowsReport(),
+    windowsReport(target + "_other"),
+    windowsReport(target.replace("flowy-agent ", "flowy-agent::integration ")),
+  ]) {
+    check(() => assert.throws(() => verifyWindowsAgentReport(report), /skill_shell_rechecks_revoked_and_removed_roots/));
+  }
+  check(() => assert.throws(() => verifyWindowsAgentReport(windowsReport(target, target)), /Duplicate/));
+  check(() => assert.throws(() => verifyWindowsAgentReport(windowsReport(target).replace("77 passed", "76 passed")), /summary/));
+  const valid = windowsReport(target);
+  check(() => assert.throws(() => verifyWindowsAgentReport(valid.replace("77 passed", "77 passed, 1 failed")), /summary/));
+  const [first, second, ...rest] = valid.split("\r\n");
+  check(() => verifyWindowsAgentReport([second, first, ...rest].join("\r\n")));
+  for (const ordinal of ["0/77", "78/77", "2/77", "1/76"]) {
+    check(() => assert.throws(() => verifyWindowsAgentReport(valid.replace("1/77", ordinal)), /ordinal/));
+  }
 
   // 3. Step planning against live workspace DAG
   const dag = loadWorkspaceDag(manifestPath);
@@ -611,6 +680,7 @@ function runFocused([crate, ...requested]) {
 }
 
 function main() {
+  if (process.argv[2] === "--check-windows-agent") return verifyWindowsAgentReport(readFileSync(0, "utf8"));
   if (process.argv[2] === "--focus") return withCargo(() => runFocused(process.argv.slice(3)));
   const opts = parseCliArgs(process.argv.slice(2));
   if (opts.selfTestMode) {
@@ -622,6 +692,7 @@ function main() {
 }
 
 function verify(opts) {
+  const suppliedPaths = opts.pathsStdin ? parsePathsText(readFileSync(0, "utf8")) : null;
   const dag = loadWorkspaceDag(manifestPath);
   let targetCrates;
   let reason;
@@ -634,14 +705,9 @@ function verify(opts) {
     targetCrates = opts.crates;
     reason = `explicit --crates override (${targetCrates.join(", ")})`;
   } else {
-    const changed = opts.pathsStdin
-      ? parsePathsText(readFileSync(0, "utf8"))
-      : collectChangedPaths(opts.baseRef);
-    const emptyReason = opts.pathsStdin
-      ? "no changed paths provided on stdin"
-      : "no changed paths detected vs base";
+    const changed = suppliedPaths ?? collectChangedPaths(opts.baseRef);
     const plan = changed.length === 0
-      ? { fullMatrix: false, directSeeds: [], affectedCrates: [], reason: emptyReason }
+      ? { fullMatrix: false, directSeeds: [], affectedCrates: [], reason: "no changed paths detected vs base" }
       : planFromPaths(changed, dag);
     targetCrates = selectCratesForPlan(plan, { clippyOnly: opts.clippyOnly });
     reason = plan.reason;

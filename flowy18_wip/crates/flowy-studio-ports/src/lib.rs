@@ -42,7 +42,7 @@ pub use board::{
     civil_month_day_in_tz, compute_daily_7d_in_tz, is_older_than_7d_in_tz,
     local_days_ago, local_tz_offset_secs, matches_day_filter,
     normalize_epoch_ms, now_epoch_ms, project_board_snapshot,
-    project_session_board_group_from_inputs,
+    project_session_board_group_from_inputs, task_projection,
 };
 pub use diagnostics::{
     ContextAccuracy, DIAGNOSTIC_TRUNCATION_MARKER, InvocationKind,
