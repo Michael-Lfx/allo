@@ -751,7 +751,10 @@ impl StudioPanel {
 
     #[must_use]
     pub(crate) const fn is_add_menu_open(&self) -> bool {
-        matches!(self.popover, ActivePopover::AddMenu)
+        matches!(
+            self.popover,
+            ActivePopover::AddMenu | ActivePopover::MemoryPicker
+        )
     }
 
     #[must_use]

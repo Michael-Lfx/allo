@@ -77,7 +77,6 @@ fn test_state(mode: ComposerSurfaceMode, legacy: bool) -> ComposerViewState {
         add_menu_open: false,
         show_memory_picker_button: false,
         show_send_with_memory: false,
-        memory_picker_open: false,
         memory_preview_notice: None,
         permission_menu_open: false,
         effective_permission_mode: flowy_agent::PermissionMode::Auto,

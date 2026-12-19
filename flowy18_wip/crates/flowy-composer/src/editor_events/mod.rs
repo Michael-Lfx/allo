@@ -348,6 +348,13 @@ impl ComposerView {
     }
 
     #[must_use]
+    pub fn memory_picker_count(&self) -> Option<usize> {
+        (self.state.show_memory_picker_button
+            && !self.state.legacy_standard_session)
+            .then(|| self.host.memory_preview().len())
+    }
+
+    #[must_use]
     pub fn memory_preview_tokens(&self) -> Vec<MemoryPreviewToken> {
         self.host.memory_preview().snapshot_tokens()
     }

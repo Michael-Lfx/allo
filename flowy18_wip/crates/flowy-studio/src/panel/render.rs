@@ -509,6 +509,60 @@ impl StudioPanel {
         }
     }
 
+    fn close_memory_submenu(&mut self, cx: &mut Context<'_, Self>) {
+        if self.popover == ActivePopover::MemoryPicker {
+            self.open_popover(ActivePopover::AddMenu);
+            self.sync_dialogue_memory_popovers(cx);
+            cx.notify();
+        }
+    }
+
+    fn add_menu_with_memory(
+        &self,
+        height: f32,
+        rtl: bool,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let panel = cx.entity().downgrade();
+        // One hit area bridges the gap and keeps outside clicks scoped to both menus.
+        let mut menus = gpui::div()
+            .id("composer-add-menus")
+            // Typing into the picker must not synthesize a pointer leave.
+            .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
+            .flex()
+            .items_end()
+            .gap(gpui::px(4.))
+            .when(rtl, |row| row.flex_row_reverse())
+            .on_hover(move |hovered, _, cx| {
+                if !*hovered {
+                    let _ = panel.update(cx, Self::close_memory_submenu);
+                }
+            })
+            .child(self.add_menu_popover(height, cx));
+        if self.popover == ActivePopover::MemoryPicker {
+            let selected_ids = self
+                .composer
+                .read(cx)
+                .memory_preview_entries()
+                .iter()
+                .map(|entry| entry.item_id.clone())
+                .collect();
+            let picker = crate::dialogue_memory::DialogueMemoryController::render_picker_popover(
+                &self.dialogue_memory, &selected_ids, height, &self.i18n, self.theme, cx,
+            );
+            menus = menus.child(
+                gpui::div()
+                    .id("memory-submenu-focus")
+                    .when_some(
+                        self.ui.overlays.read(cx).popup_focus(),
+                        |panel, focus| panel.track_focus(&focus).tab_stop(true),
+                    )
+                    .child(picker),
+            );
+        }
+        menus.into_any_element()
+    }
+
     fn add_menu_popover(
         &self,
         max_height_px: f32,
@@ -526,7 +580,20 @@ impl StudioPanel {
                     flowy_composer::AddMenuAction::OpenMentionContext => {
                         panel.open_composer_mention_trigger(window, cx);
                     }
+                    flowy_composer::AddMenuAction::OpenMemoryPicker => {
+                        if panel.popover != ActivePopover::AddMenu {
+                            return;
+                        }
+                        panel.sync_dialogue_memory_context(false, cx);
+                        panel.open_popover(ActivePopover::MemoryPicker);
+                        panel.sync_dialogue_memory_popovers(cx);
+                        cx.notify();
+                    }
+                    flowy_composer::AddMenuAction::CloseMemoryPicker => {
+                        panel.close_memory_submenu(cx);
+                    }
                     flowy_composer::AddMenuAction::OpenSkillsPage => {
+                        panel.close_memory_submenu(cx);
                         panel.add_menu_page = super::AddMenuPage::Skills;
                         cx.notify();
                     }
@@ -551,6 +618,10 @@ impl StudioPanel {
             mounted_skill_ids,
             self.agent.semantic_verify_enabled(),
             on_action,
+        )
+        .with_memory_picker(
+            self.composer.read(cx).memory_picker_count(),
+            self.popover == ActivePopover::MemoryPicker,
         )
     }
 
@@ -840,14 +911,14 @@ impl StudioPanel {
                     |h| self.model_menu(h, cx).into_any_element(),
                 ));
             }
-            ActivePopover::AddMenu => {
+            ActivePopover::AddMenu | ActivePopover::MemoryPicker => {
                 return Some(self.composer_popover_box(
-                    "composer-add-menu",
+                    self.popover.scope()?,
                     "composer-add-trigger",
                     false,
                     320.0,
                     cx,
-                    |h| self.add_menu_popover(h, cx).into_any_element(),
+                    |h| self.add_menu_with_memory(h, rtl, cx),
                 ));
             }
             ActivePopover::WorkspacePicker => {
@@ -935,32 +1006,6 @@ impl StudioPanel {
                 )
             }
             ActivePopover::None | ActivePopover::MatterSelector => return None,
-            ActivePopover::MemoryPicker => {
-                let selected_ids: std::collections::HashSet<String> = self
-                    .composer
-                    .read(cx)
-                    .memory_preview_entries()
-                    .iter()
-                    .map(|e| e.item_id.clone())
-                    .collect();
-                return Some(self.composer_popover_box(
-                    crate::dialogue_memory::MEMORY_PICKER_POPOVER_ID,
-                    crate::dialogue_memory::MEMORY_PICKER_ANCHOR_ID,
-                    false,
-                    380.0,
-                    cx,
-                    |h| {
-                        crate::dialogue_memory::DialogueMemoryController::render_picker_popover(
-                            &self.dialogue_memory,
-                            &selected_ids,
-                            h,
-                            &self.i18n,
-                            self.theme,
-                            cx,
-                        )
-                    },
-                ));
-            }
         };
         let wrapped = if above {
             theme::popover_above(id, anchor, body, &self.ui, window, cx, rtl)
@@ -1076,8 +1121,6 @@ impl Render for StudioPanel {
                     && active_sid.is_some()
                     && self.dialogue_memory.read(cx).is_available_for_ui()
                     && self.agent.current_config().uses_live(),
-                memory_picker_open: !self.work_stage.is_active()
-                    && self.popover == ActivePopover::MemoryPicker,
                 memory_preview_notice: (!self.work_stage.is_active())
                     .then(|| self.dialogue_memory.read(cx).preview_notice())
                     .flatten(),

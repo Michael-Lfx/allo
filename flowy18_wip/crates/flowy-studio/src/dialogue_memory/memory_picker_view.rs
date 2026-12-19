@@ -162,6 +162,7 @@ pub(super) fn render_memory_picker_popover(
         .debug_selector(|| "composer-memory-picker-panel".to_owned())
         .tab_group()
         .w(px(PICKER_WIDTH_PX))
+        .shadow_md()
         .rounded(theme.radius_card())
         .border_1()
         .border_color(theme.control_border())

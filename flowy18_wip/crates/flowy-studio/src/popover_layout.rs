@@ -153,7 +153,11 @@ pub fn composer_trigger_popover_above(
     let Some(bounds) = host.anchor_bounds(anchor_id) else {
         return div().id(id).into_any_element();
     };
-    let focus = host.popup_focus();
+    // Only the keyboard scope changes on hover. Keep the outer panel and its
+    // entrance spring mounted while the memory submenu opens and closes.
+    let memory_open = id == crate::dialogue_memory::MEMORY_PICKER_POPOVER_ID;
+    let panel_id = if memory_open { "composer-add-menu" } else { id };
+    let focus = host.popup_focus().filter(|_| !memory_open);
     let (open_above, max_h) =
         popover_above_metrics(bounds, workspace_height_px, max_height_px);
     let position = if open_above {
@@ -187,8 +191,8 @@ pub fn composer_trigger_popover_above(
     let outside_host = ui.overlays.downgrade();
     let outside_scope = SharedString::from(id);
     let mut panel = div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
+        .id(panel_id)
+        .debug_selector(move || panel_id.to_owned())
         .key_context("FlowyPopover")
         .occlude()
         .max_h(px(max_h))
@@ -212,7 +216,7 @@ pub fn composer_trigger_popover_above(
     let animated = if crate::motion::travel_scale(theme.motion_policy()) > 0.0 {
         gpui::AnimationExt::with_spring(
             panel,
-            SharedString::from(format!("{id}-spring")),
+            SharedString::from(format!("{panel_id}-spring")),
             gpui::SpringAnimation::new(crate::motion::spring_snappy())
                 .to(1.0_f32)
                 .from(0.0_f32),

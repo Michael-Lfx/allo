@@ -1,4 +1,4 @@
-//! Unified `+` composer popover with a fixed 5-row scrollbar-free Root menu
+//! Unified `+` composer popover with a fixed scrollbar-free Root menu
 //! and an in-place `Skills` sub-page (`AddMenuPage::Root | Skills`).
 
 use std::sync::Arc;
@@ -28,6 +28,8 @@ pub enum AddMenuPage {
 pub enum AddMenuAction {
     PickLocalFiles,
     OpenMentionContext,
+    OpenMemoryPicker,
+    CloseMemoryPicker,
     OpenSkillsPage,
     BackToRoot,
     MountSkill(SkillInvocationRef),
@@ -58,6 +60,8 @@ pub struct AddMenuPopover {
     installed_skills: Vec<SkillChip>,
     mounted_skill_ids: Vec<String>,
     verify_enabled: bool,
+    memory_count: Option<usize>,
+    memory_open: bool,
     on_action: AddMenuActionHandler,
 }
 
@@ -91,8 +95,68 @@ impl AddMenuPopover {
             installed_skills,
             mounted_skill_ids,
             verify_enabled,
+            memory_count: None,
+            memory_open: false,
             on_action,
         }
+    }
+
+    #[must_use]
+    pub const fn with_memory_picker(
+        mut self,
+        count: Option<usize>,
+        open: bool,
+    ) -> Self {
+        self.memory_count = count;
+        self.memory_open = open;
+        self
+    }
+
+    fn memory_row(
+        &self,
+        theme: ui::ResolvedTheme,
+        count: usize,
+    ) -> impl IntoElement + use<> {
+        let on_memory = Arc::clone(&self.on_action);
+        let mut title = self.i18n.t("memory.pick_button");
+        if count > 0 {
+            title = format!(
+                "{title} ({count}/{})",
+                flowy_memory::MAX_DIALOGUE_PREVIEW_ITEMS
+            );
+        }
+        let on_hover = Arc::clone(&self.on_action);
+        div()
+            .id("composer-memory-entry")
+            .rounded(theme.radius_control())
+            .when(self.memory_open, |row| row.bg(theme.soft()))
+            .on_hover(move |hovered, window, cx| {
+                if *hovered {
+                    on_hover(AddMenuAction::OpenMemoryPicker, window, cx);
+                }
+            })
+            .debug_selector(|| "composer-memory-trigger".to_owned())
+            .child(choice_row(
+                theme,
+                AddMenuRowSpec {
+                    id: "composer-add-memory".into(),
+                    icon: ui::icons::book(),
+                    icon_color: theme.muted(),
+                    title,
+                    subtitle: None,
+                    a11y_label: None,
+                    selected: false,
+                    trailing: Some(
+                        ui::icons::chevron_right()
+                            .size(px(12.))
+                            .text_color(theme.muted())
+                            .into_any_element(),
+                    ),
+                },
+                move |_, window, cx| {
+                    (on_memory)(AddMenuAction::OpenMemoryPicker, window, cx);
+                },
+            ))
     }
 
     fn root_page(&self, theme: ui::ResolvedTheme) -> impl IntoElement + use<> {
@@ -180,6 +244,16 @@ impl AddMenuPopover {
 
         let connectors_row = self.connectors_placeholder_row(theme);
         let verify_row = self.semantic_verify_row(theme);
+        let siblings = |id: &'static str| {
+            let on_action = Arc::clone(&self.on_action);
+            div().id(id).flex().flex_col().gap(px(2.)).on_hover(
+                move |hovered, window, cx| {
+                    if *hovered {
+                        on_action(AddMenuAction::CloseMemoryPicker, window, cx);
+                    }
+                },
+            )
+        };
 
         div()
             .id("composer-add-menu-root")
@@ -189,12 +263,21 @@ impl AddMenuPopover {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(files_row)
-            .child(mention_row)
-            .child(skills_row)
-            .child(connectors_row)
-            .child(div().my(px(2.)).child(ui::h_divider()))
-            .child(verify_row)
+            .child(
+                siblings("add-context-rows")
+                    .child(files_row)
+                    .child(mention_row),
+            )
+            .children(
+                self.memory_count.map(|count| self.memory_row(theme, count)),
+            )
+            .child(
+                siblings("add-tool-rows")
+                    .child(skills_row)
+                    .child(connectors_row)
+                    .child(div().my(px(2.)).child(ui::h_divider()))
+                    .child(verify_row),
+            )
     }
 
     fn skills_page(
@@ -446,7 +529,6 @@ impl RenderOnce for AddMenuPopover {
         };
         div()
             .id("composer-add-menu-panel")
-            .occlude()
             .w(px(ADD_MENU_WIDTH_PX))
             .rounded(theme.radius_card())
             .bg(theme.card())

@@ -195,11 +195,8 @@ fn ab_memory_work_isolation_fifo_and_plain_send_boundary(cx: &TestAppContext) {
     panel.read_with(&vcx, |p, cx| {
         assert_eq!(p.composer.read(cx).memory_preview_entries().len(), 0);
         assert_eq!(tray_len(p, cx), 0);
+        assert_eq!(p.composer.read(cx).memory_picker_count(), None);
     });
-    assert!(
-        vcx.debug_bounds("composer-memory-trigger").is_none(),
-        "Work stage must hide composer memory picker trigger"
-    );
     assert!(
         vcx.debug_bounds(crate::dialogue_memory::MATTER_SELECTOR_ANCHOR_ID)
             .is_none(),
@@ -257,7 +254,16 @@ fn ab_memory_work_isolation_fifo_and_plain_send_boundary(cx: &TestAppContext) {
             Some(matter_a.id.as_str())
         );
     });
+    panel.update(&mut vcx, |p, cx| {
+        p.open_popover(ActivePopover::AddMenu);
+        cx.notify();
+    });
+    draw_settled(&mut vcx);
     assert!(vcx.debug_bounds("composer-memory-trigger").is_some());
+    panel.update(&mut vcx, |p, cx| {
+        p.close_all_popovers();
+        cx.notify();
+    });
 
     // Select item_a2 on Router, then settle W1 Accepted in background:
     // Router's draft, attachment, AND memory preview must stay untouched,

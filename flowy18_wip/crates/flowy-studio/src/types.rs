@@ -233,6 +233,9 @@ impl ActivePopover {
             Self::ModelMenu => Some("model-list"),
             Self::ModelInfo => Some("model-info"),
             Self::AddMenu => Some("composer-add-menu"),
+            Self::MemoryPicker => {
+                Some(crate::dialogue_memory::MEMORY_PICKER_POPOVER_ID)
+            }
             Self::WorkspacePicker => Some("composer-workspace-picker"),
             Self::EnvStatus => Some("env-status-popover"),
             Self::BgTasks => Some("bg-tasks-popover"),
@@ -243,9 +246,6 @@ impl ActivePopover {
             Self::DrawerDiagCopy => Some("drawer-diag-copy-menu"),
             Self::MatterSelector => {
                 Some(crate::dialogue_memory::MATTER_SELECTOR_POPOVER_ID)
-            }
-            Self::MemoryPicker => {
-                Some(crate::dialogue_memory::MEMORY_PICKER_POPOVER_ID)
             }
             Self::PermissionMode => Some("permission-mode-menu"),
             Self::FullAccessConfirm => Some("full-access-confirm"),

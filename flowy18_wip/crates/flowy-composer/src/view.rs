@@ -311,9 +311,6 @@ impl ComposerView {
         let workspace_el = self.state.show_workspace_picker.then(|| {
             self.workspace_picker_trigger(window, cx).into_any_element()
         });
-        let memory_el = (self.state.show_memory_picker_button
-            && !self.state.legacy_standard_session)
-            .then(|| self.memory_picker_trigger(cx).into_any_element());
         let popup_open = self.host.is_popup_open();
 
         let token_handlers = self.build_token_handlers(cx);
@@ -550,8 +547,7 @@ impl ComposerView {
                             .items_center()
                             .gap(px(6.))
                             .child(self.add_menu_trigger(cx))
-                            .children(workspace_el)
-                            .children(memory_el),
+                            .children(workspace_el),
                     )
                     .child(
                         div()
