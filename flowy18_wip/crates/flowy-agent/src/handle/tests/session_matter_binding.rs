@@ -139,6 +139,7 @@ fn matter_test_dir(tag: &str) -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create matter test dir");
+    super::prepare_installed_bundles(&dir);
     dir
 }
 
