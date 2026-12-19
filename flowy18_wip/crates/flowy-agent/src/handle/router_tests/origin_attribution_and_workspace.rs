@@ -2896,10 +2896,25 @@ fn w30a_inspect_file_stays_read_only_and_guards_conflicting_target_locks() {
         .enable_all()
         .build()
         .unwrap();
-    let registry = super::router::router_tool_registry(
+    let project_scope = flowy_agent_core::TurnScope::project(
+        Some("proj-w30a-inspect".into()),
+        ws.clone(),
+    );
+    let outbound = super::router::space_state::outbound_scope_for_origin(
+        &project_scope.origin,
+        Some(&ws),
+    );
+    let registry = super::router::router_tool_registry_for_scope(
         Arc::downgrade(&handle.inner),
         router_id.clone(),
         false,
+        super::router::collect_router_inspect_scope(
+            outbound,
+            Some(ws.clone()),
+            Some(project_scope),
+            crate::handle::guards::AuthorizedReadAttachments::default(),
+            None,
+        ),
     );
     let inspect_tool = registry.get("inspect_file").expect("inspect_file tool");
     let dispatch_tool =

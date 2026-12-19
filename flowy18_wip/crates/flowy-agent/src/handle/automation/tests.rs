@@ -472,6 +472,80 @@ fn conversation_automations_report_host_state_for_the_router() {
     );
     assert!(listed[0]["last_run"].is_null(), "{listed:?}");
 
+    let project_a = TurnScope::project(Some("alpha".into()), scratch.0.clone());
+    let project_b = TurnScope::project(Some("beta".into()), scratch.0.clone());
+    for (scope, title) in [(&project_a, "A only"), (&project_b, "B only")] {
+        service
+            .create_in_scope(
+                &router_id,
+                input(title),
+                &serde_json::to_string(scope).unwrap(),
+            )
+            .unwrap();
+    }
+    for (scope, title) in [
+        (project_a, Some("A only")),
+        (project_b, Some("B only")),
+        (TurnScope::home(), Some("Daily digest")),
+        (
+            TurnScope {
+                origin: SessionOrigin::Unknown,
+                workspace: None,
+            },
+            None,
+        ),
+    ] {
+        let ws = scope.workspace.as_ref().map(|w| w.root.clone());
+        let key = crate::handle::router::space_state::outbound_scope_for_origin(
+            &scope.origin,
+            ws.as_deref(),
+        );
+        let inspect = crate::handle::router::collect_router_inspect_scope(
+            key,
+            ws,
+            Some(scope.clone()),
+            crate::handle::guards::AuthorizedReadAttachments::default(),
+            None,
+        );
+        let registry = crate::handle::router::router_tool_registry_for_scope(
+            Arc::downgrade(&handle.inner),
+            router_id.clone(),
+            false,
+            inspect,
+        );
+        let tool = registry.get("query_work_status").unwrap();
+        let result = handle.runtime_handle().block_on((tool.execute)(
+            flowy_agent_core::ToolCallArgs {
+                call_id: "status".into(),
+                name: "query_work_status".into(),
+                arguments: serde_json::json!({}),
+            },
+            flowy_agent_core::ToolRunContext {
+                project_session_id: None,
+                signal: flowy_agent_core::types::CancelToken::new(),
+                agent_id: Some(router_id.clone()),
+                cwd: None,
+                todos: None,
+                submission_id: None,
+                session_origin: scope.origin,
+                output_root: None,
+                artifact_delivery_available: false,
+            },
+        ));
+        let flowy_agent_core::ToolExecutionResult::Success { value, .. } =
+            result
+        else {
+            panic!("status query failed: {result:?}");
+        };
+        let titles = value["automations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["title"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(titles, title.into_iter().collect::<Vec<_>>());
+    }
+
     handle.set_automation_service(None);
     assert_eq!(
         handle
@@ -1354,4 +1428,234 @@ fn r5_invalid_scope_never_confirms_or_enables_unconfirmed_automation() {
         after.paused_reason,
         Some(flowy_automation::PausedReason::Unconfirmed)
     );
+}
+
+#[test]
+fn worker_authority_precedes_dispatch_index_and_ignores_request_prefix() {
+    use flowy_agent_core::WorkerProvenance;
+    let root = Scratch::new("pre-ledger");
+    let handle = echo_handle(&root.0);
+    install_service(&handle);
+    let router = handle.ensure_primary_router_session().unwrap();
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+    let weak = Arc::downgrade(&handle.inner);
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = Arc::clone(&captured);
+    handle.set_after_worker_strict_enqueue_before_ledger_hook(Some(Arc::new(
+        move |rid, wid| {
+            let runtime = weak.upgrade().unwrap();
+            let rec = engine.session(wid).unwrap();
+            assert!(
+                !engine
+                    .session(rid)
+                    .unwrap()
+                    .dispatch_requests
+                    .values()
+                    .any(|row| row.worker_id == wid)
+            );
+            lock(&observed).push((
+                rec.worker_provenance,
+                runtime.automation_tools_for(&rec).is_some(),
+            ));
+            Ok(())
+        },
+    )));
+    handle
+        .inner
+        .dispatch_work_from_router(
+            &router,
+            DispatchWorkRequest {
+                brief: "ordinary interactive request".into(),
+                requested_mode: Some(WorkAccessMode::ReadWrite),
+                request_id: Some(format!(
+                    "{RUN_REQUEST_PREFIX}{}",
+                    RunId::generate()
+                )),
+                completes_request: true,
+                ..DispatchWorkRequest::default()
+            },
+        )
+        .unwrap();
+    dispatch_user_work(&handle, &router, WorkAccessMode::ReadOnly);
+    handle
+        .inner
+        .dispatch_run(
+            &automation(&router, Access::Write),
+            RunId::generate(),
+            "scheduled request",
+        )
+        .unwrap();
+    handle.set_after_worker_strict_enqueue_before_ledger_hook(None);
+    assert_eq!(
+        *lock(&captured),
+        [
+            (WorkerProvenance::Interactive, true),
+            (WorkerProvenance::Interactive, false),
+            (WorkerProvenance::Automation, false),
+        ]
+    );
+}
+#[test]
+fn automation_completes_once_after_ledger_eviction_and_reopen() {
+    use crate::handle::router_tests::common::{
+        MockReply, PromptGate, RouterMockServer, is_router_req,
+    };
+    let root = Scratch::new("run-evicted");
+    let gate = PromptGate::new();
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(|req, gate| {
+            if is_router_req(req) {
+                return MockReply::Text("unexpected router turn".into());
+            }
+            gate.enter_and_wait("evict");
+            MockReply::Text("eviction-report-128".into())
+        }),
+    );
+    let handle = AgentHandle::with_config(root.0.clone(), server.config());
+    handle.set_autonomous_drain(true);
+    let router = handle.ensure_primary_router_session().unwrap();
+    handle.rename_session(&router, "Automation test").unwrap();
+    let task = automation(&router, Access::Read);
+    let mut run = Run::started(task.id, now_ms());
+    let executor = handle.automation_executor();
+    let (runner, owned, id) = (Arc::clone(&executor), task.clone(), run.id);
+    let job = handle.runtime_handle().spawn(async move {
+        runner.run(&owned, id, RunCancel::default()).await
+    });
+    gate.wait_for_key("evict", Duration::from_secs(10));
+    let workers = handle.child_works(&router);
+    assert_eq!(workers.len(), 1);
+    let worker = &workers[0].work_id;
+    assert!(
+        record(&handle, &router)
+            .dispatch_requests
+            .values()
+            .any(|d| d.worker_id == *worker)
+    );
+    evict_dispatch_index(&handle, &router, &[worker]);
+    gate.release_all();
+    let report = handle.runtime_handle().block_on(async {
+        tokio::time::timeout(Duration::from_secs(15), job)
+            .await
+            .unwrap()
+            .unwrap()
+    });
+    assert_eq!(report.outcome, RunOutcome::Succeeded);
+    assert_eq!(report.work_id.as_ref(), Some(worker));
+    run.work_id = report.work_id;
+    run.output = report.output;
+    run.status = RunStatus::Succeeded;
+    run.finished_at_ms = Some(now_ms());
+    assert!(
+        handle
+            .runtime_handle()
+            .block_on(executor.deliver(&task, &run))
+    );
+    let verify = |handle: &AgentHandle| {
+        let session = record(handle, &router);
+        assert_eq!(session.question_results.len(), 0);
+        assert_eq!(session.open_goals.len(), 0);
+        let results = session
+            .messages
+            .iter()
+            .filter(|m| matches!(m.source, MessageSource::AutomationResult(_)))
+            .collect::<Vec<_>>();
+        assert_eq!(results.len(), 1);
+        assert!(results[0].text().contains("eviction-report-128"));
+        assert!(
+            !session
+                .messages
+                .iter()
+                .any(|m| m.text().contains("[WorkEventBatch]"))
+        );
+        assert!(
+            !session
+                .dispatch_requests
+                .values()
+                .any(|d| d.worker_id == *worker)
+        );
+    };
+    verify(&handle);
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+    engine.insert_session(record(&handle, &router)).unwrap();
+    drop(engine);
+    drop(executor);
+    drop(handle);
+    let reopened = AgentHandle::with_config(root.0.clone(), server.config());
+    // Boot repairs the dispatch index from durable receipts. Evict again
+    // before replay so a repaired cache cannot mask a provenance regression.
+    assert_eq!(
+        record(&reopened, worker).worker_provenance,
+        flowy_agent_core::WorkerProvenance::Automation
+    );
+    evict_dispatch_index(&reopened, &router, &[worker]);
+    verify(&reopened);
+    assert!(reopened.inner.deliver_run(&task, &run).unwrap());
+    verify(&reopened);
+    assert!(!server.recorded().iter().any(is_router_req));
+}
+
+impl AgentHandle {
+    pub(in crate::handle) fn seed_delayed_automation_for_scope_test(
+        &self,
+        router: &str,
+        scope: &TurnScope,
+    ) {
+        let mut task = automation(router, Access::Read);
+        task.context_scope_json = Some(serde_json::to_string(scope).unwrap());
+        let run = Run {
+            status: RunStatus::Succeeded,
+            output: Some("REPORT_ALPHA_9510 alpha/quote.xlsx".into()),
+            finished_at_ms: Some(now_ms()),
+            ..Run::started(task.id, now_ms())
+        };
+        for _ in 0..2 {
+            assert!(self.inner.deliver_run(&task, &run).unwrap());
+        }
+        let engine = lock(&self.inner.engine).clone().unwrap();
+        let mut rec = record(self, router);
+        assert_eq!(
+            rec.messages
+                .iter()
+                .filter(|m| matches!(
+                    m.source,
+                    MessageSource::AutomationResult(_)
+                ))
+                .count(),
+            1
+        );
+        rec.status = flowy_agent_core::TurnState::Running;
+        engine.insert_session(rec).unwrap();
+        let text = "REMINDER_ALPHA_9511";
+        let reminder = Automation {
+            action: Action::Reminder {
+                text: text.to_owned(),
+            },
+            ..task
+        };
+        assert!(
+            self.inner
+                .post_reminder(&reminder, RunId::generate(), text)
+                .unwrap()
+        );
+        let mut rec = record(self, router);
+        assert!(
+            !rec.messages
+                .iter()
+                .any(|m| matches!(m.source, MessageSource::Reminder { .. }))
+        );
+        rec.status = flowy_agent_core::TurnState::Completed;
+        engine.insert_session(rec).unwrap();
+        crate::handle::router_tests::common::wait_until(
+            Duration::from_secs(5),
+            || {
+                record(self, router)
+                    .messages
+                    .iter()
+                    .any(|m| matches!(m.source, MessageSource::Reminder { .. }))
+            },
+            "deferred reminder is durable before reopening",
+        );
+    }
 }

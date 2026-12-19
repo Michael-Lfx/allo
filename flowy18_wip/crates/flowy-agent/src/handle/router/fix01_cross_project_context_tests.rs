@@ -957,7 +957,8 @@ fn fix01_compaction_isolates_before_checkpoint_and_never_leaks_a_summary_into_b(
 
     // Small context_window=5000 (trigger=4096) guarantees `<conversation-checkpoint>`
     // compaction triggers once a scope accumulates ~4 padded turns.
-    let handle = AgentHandle::with_config(store_dir, server.config(5_000));
+    let handle =
+        AgentHandle::with_config(store_dir.clone(), server.config(5_000));
     handle
         .inner
         .state
@@ -1071,6 +1072,46 @@ fn fix01_compaction_isolates_before_checkpoint_and_never_leaks_a_summary_into_b(
         "COMPACT_REPLY_B_1_9204",
         "COMPACT_B_TURN_1",
     ];
+    handle.seed_delayed_automation_for_scope_test(
+        &root_id,
+        &flowy_agent_core::TurnScope::project(
+            Some(ws_a.project_id.clone()),
+            ws_a.root.clone(),
+        ),
+    );
+    drop(handle);
+    let handle = AgentHandle::with_config(store_dir, server.config(5_000));
+    handle.set_autonomous_drain(false);
+    assert_eq!(handle.ensure_primary_router_session().unwrap(), root_id);
+    for (id, workspace, prompt) in [
+        (0xF102_0181, Some(ws_b), "B cold check"),
+        (0xF102_0182, None, "Home cold check"),
+    ] {
+        let before = server.router_posts().len();
+        handle
+            .submit_primary_router_chat_if_active(
+                id,
+                prompt,
+                Some(&root_id),
+                handle.context_generation(),
+                workspace,
+            )
+            .unwrap();
+        let posts = wait_router_settled(&handle, &server, &root_id, before, 1);
+        for post in &posts {
+            assert_zero_canaries(
+                post,
+                prompt,
+                &[
+                    "REPORT_ALPHA_9510",
+                    "alpha/quote.xlsx",
+                    "REMINDER_ALPHA_9511",
+                    "COMPACT_GOAL_A_9101",
+                ],
+            );
+        }
+    }
+
     let before_a_back = server.router_posts().len();
     let gen_a_back = handle.context_generation();
     handle
@@ -1084,6 +1125,8 @@ fn fix01_compaction_isolates_before_checkpoint_and_never_leaks_a_summary_into_b(
         .expect("submit A back");
     let posts_a_back =
         wait_router_settled(&handle, &server, &root_id, before_a_back, 1);
+    assert!(posts_a_back[0].raw_body.contains("REPORT_ALPHA_9510"));
+    assert!(!posts_a_back[0].raw_body.contains("REMINDER_ALPHA_9511"));
     assert_zero_canaries(
         &posts_a_back[0],
         "A-return-after-compact",
@@ -1185,6 +1228,62 @@ fn fix01_delayed_worker_announcement_stays_scoped_and_never_leaks_to_b() {
     let root_id = handle.ensure_primary_router_session().unwrap();
     handle.rename_session(&root_id, "FIX01 Delayed").unwrap();
 
+    // A visible legacy question can survive without a recorded turn scope.
+    // Its missing Worker must not synthesize evidence or block the next batch.
+    {
+        use crate::handle::work_events::{
+            WorkEvent, WorkEventKind, origin_resolves_to_visible_user_turn,
+            push_work_event, schedule_router_inbox_flush,
+        };
+        let engine = lock(&handle.inner.engine).clone().unwrap();
+        let mut router = engine.session(&root_id).unwrap();
+        let origin = "visible-no-scope";
+        router.messages.push(Message {
+            id: origin.to_owned(),
+            role: Role::User,
+            content: vec![ContentBlock::text("UNSCOPED_ANNOUNCEMENT_9303")],
+            source: MessageSource::User,
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        });
+        assert!(origin_resolves_to_visible_user_turn(&router, Some(origin)));
+        assert!(router.turn_context_scopes.is_empty());
+        assert_eq!(router.question_results.len(), 0);
+        assert!(engine.session("missing-worker").is_none());
+        engine.insert_session(router).unwrap();
+        let posts_before = server.router_posts().len();
+        push_work_event(
+            &handle.inner.state,
+            &root_id,
+            WorkEvent {
+                worker_id: "missing-worker".to_owned(),
+                submission_id: None,
+                contract_revision: None,
+                origin_message_id: Some(origin.to_owned()),
+                result_key: None,
+                kind: WorkEventKind::WaitingForUser,
+                observed_at_ms: 1,
+            },
+        );
+        schedule_router_inbox_flush(&handle.inner, &root_id);
+        assert!(wait_until(Duration::from_secs(5), || {
+            lock(&handle.inner.state.router_inboxes)
+                .get(&root_id)
+                .is_some_and(|inbox| {
+                    inbox.events.is_empty()
+                        && inbox.in_flight.is_empty()
+                        && !inbox.announcement_in_flight
+                        && !inbox.flush_scheduled
+                })
+        }));
+        assert_eq!(server.router_posts().len(), posts_before);
+        let saved = engine.session(&root_id).unwrap();
+        assert_eq!(saved.question_results.len(), 0);
+        assert_eq!(saved.messages.len(), 1);
+    }
+
     // 1. Project A dispatches 2 background Workers that stay blocked at TimeoutGate.
     let before_a = server.router_posts().len();
     let gen_a = handle.context_generation();
@@ -1275,7 +1374,11 @@ fn fix01_delayed_worker_announcement_stays_scoped_and_never_leaks_to_b() {
         assert_zero_canaries(
             ann,
             "delayed-A-announcement",
-            &["DELAY_PROMPT_B_1", "DELAY_REPLY_B_1"],
+            &[
+                "DELAY_PROMPT_B_1",
+                "DELAY_REPLY_B_1",
+                "UNSCOPED_ANNOUNCEMENT_9303",
+            ],
         );
     }
 

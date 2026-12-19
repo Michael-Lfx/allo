@@ -385,7 +385,7 @@ async fn same_conversation_scopes_isolate_all_management_tools() {
         let cancelled = call(
             principal,
             "automation_cancel_run",
-            json!({ "run_id": RunId::generate().to_string() }),
+            json!({ "run_id": owner_run_id }),
         )
         .await;
         assert_eq!(
@@ -430,4 +430,39 @@ async fn same_conversation_scopes_isolate_all_management_tools() {
     .await;
     assert_eq!(owner_get["conversation_id"], "r-shared");
     assert!(owner_get.get("context_scope_json").is_none());
+}
+
+// start_now records the run before spawning the executor. On the current-thread
+// runtime these synchronous tool calls can inspect it before the first poll.
+#[tokio::test]
+async fn home_can_cancel_its_own_live_run_but_project_cannot() {
+    let service = service();
+    service.set_signed_in(true);
+    let home = registry(&service, "shared");
+    let project = ToolRegistry::new();
+    register(
+        &project,
+        &service,
+        "shared",
+        &TurnScope::project(Some("alpha".into()), std::env::temp_dir()),
+    );
+    let task = call(
+        &home,
+        "automation_create",
+        json!({ "definition": weekly_definition("read") }),
+    )
+    .await;
+    let started = call(
+        &home,
+        "automation_run_now",
+        json!({ "automation_id": task["id"] }),
+    )
+    .await;
+    let id = started["run"]["id"].as_str().expect("live Home run");
+    let args = json!({ "run_id": id });
+    let denied = call(&project, "automation_cancel_run", args.clone()).await;
+    assert_eq!(denied["error"], "not_found");
+    let cancelled = call(&home, "automation_cancel_run", args).await;
+    assert_eq!(cancelled["run_id"], id);
+    assert_eq!(cancelled["cancelled"], true);
 }

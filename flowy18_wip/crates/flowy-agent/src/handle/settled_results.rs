@@ -583,6 +583,7 @@ mod tests {
 
         let mut worker = SessionRecord {
             id: "worker-1".into(),
+            worker_provenance: flowy_agent_core::WorkerProvenance::Interactive,
             root_session_id: Some("router-1".into()),
             updated_at: 2_500,
             status: TurnState::Running,
@@ -687,6 +688,7 @@ mod tests {
         );
         let mut run_worker = SessionRecord {
             id: "worker-auto-42".into(),
+            worker_provenance: flowy_agent_core::WorkerProvenance::Automation,
             root_session_id: Some("router-auto".into()),
             updated_at: 2_100,
             status: TurnState::Completed,
