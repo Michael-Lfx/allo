@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -428,6 +428,60 @@ describe("pre-push flowy18 trigger logic", () => {
       rmSync(sandbox, { recursive: true, force: true });
     }
   });
+
+  test("reads a shared commit once per push, checks every new ref and fails on a bad later ref", () => {
+    const repo = mkdtempSync(join(tmpdir(), "pre-push refs "));
+    try {
+      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+      env.GIT_CONFIG_NOSYSTEM = "1";
+      env.GIT_CONFIG_GLOBAL = join(repo, "empty.gitconfig");
+      env.GIT_AUTHOR_NAME = env.GIT_COMMITTER_NAME = "Test User";
+      env.GIT_AUTHOR_EMAIL = env.GIT_COMMITTER_EMAIL = "test@example.com";
+      const git = (...args) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8", windowsHide: true }).trim();
+      git("init", "-q");
+      const scripts = join(repo, "flowy18_wip", "scripts");
+      mkdirSync(scripts, { recursive: true });
+      const hook = join(repo, "scripts", "pre-push-flowy18.mjs");
+      mkdirSync(join(repo, "scripts"));
+      writeFileSync(hook, readFileSync(new URL("./pre-push-flowy18.mjs", import.meta.url)));
+      writeFileSync(join(scripts, "check-fast.mjs"), 'console.log("fast");');
+      writeFileSync(join(scripts, "verify-touched.mjs"), 'import { readFileSync } from "node:fs"; process.stdout.write(readFileSync(0));');
+
+      function commit(path) {
+        writeFileSync(join(repo, path), "input");
+        git("add", path);
+        git("commit", "-qm", "test: add " + path);
+        return git("rev-parse", "HEAD");
+      }
+      const first = commit("flowy18_wip/Cargo.toml");
+      const second = commit("flowy18_wip/Cargo.lock");
+      const trace = join(repo, "git.trace");
+      const zero = "0".repeat(first.length);
+      const run = (tip) => spawnSync(process.execPath, [hook, "origin"], {
+        cwd: repo,
+        input: "refs/heads/a " + first + " refs/heads/a " + zero + "\nrefs/heads/b " + tip + " refs/heads/b " + zero + "\n",
+        env: { ...env, GIT_TRACE2_EVENT: trace, FLOWY_SKIP_PREPUSH_CHECK: "", FLOWY_SKIP_PREPUSH_CLIPPY: "" },
+        encoding: "utf8",
+        windowsHide: true,
+      });
+      for (let n = 0; n < 2; n++) {
+        writeFileSync(trace, "");
+        const result = run(second);
+        expect(result.status).toBe(0);
+        expect(result.stdout.trim().split(/\r?\n/)).toEqual(["fast", "flowy18_wip/Cargo.toml", "flowy18_wip/Cargo.lock"]);
+        const starts = readFileSync(trace, "utf8").trim().split(/\r?\n/).map((line) => JSON.parse(line))
+          .filter((event) => event.event === "start").map((event) => event.argv);
+        expect(starts.filter((args) => args.includes("rev-list"))).toHaveLength(2);
+        expect(starts.filter((args) => args.includes("diff-tree")).map((args) => args.at(-1))).toEqual([first, second]);
+      }
+      const failed = run("f".repeat(first.length));
+      expect(failed.status).toBe(1);
+      expect(failed.stderr).toContain("[pre-push] ERROR:");
+      expect(failed.stdout).toBe("");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   test("fails closed when git rev-list fails unless FLOWY_SKIP_PREPUSH_CHECK=1", () => {
     const sandbox = mkdtempSync(join(tmpdir(), "pre-push-flowy18-gitfail-"));

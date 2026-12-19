@@ -76,7 +76,7 @@ function runGit(cwd, args, { allowFailure = false } = {}) {
   return { ok: result.status === 0, stdout: result.stdout };
 }
 
-function changedFilesForPushUpdate(repoRoot, remoteName, update) {
+function changedFilesForPushUpdate(repoRoot, remoteName, update, inspectedCommits) {
   if (!ZERO_OID_RE.test(update.remoteOid)) {
     const diff = runGit(
       repoRoot,
@@ -93,6 +93,7 @@ function changedFilesForPushUpdate(repoRoot, remoteName, update) {
   const revList = runGit(repoRoot, ["rev-list", update.localOid, "--not", remoteSel]);
   const files = new Set();
   for (const sha of revList.stdout.split(/\r?\n/).filter(Boolean)) {
+    if (inspectedCommits.has(sha)) continue;
     const show = runGit(repoRoot, [
       "diff-tree",
       "--no-commit-id",
@@ -104,6 +105,7 @@ function changedFilesForPushUpdate(repoRoot, remoteName, update) {
       sha,
     ]);
     for (const f of show.stdout.split(/\r?\n/).filter(Boolean)) files.add(f);
+    inspectedCommits.add(sha);
   }
   return [...files];
 }
@@ -161,10 +163,12 @@ export function runPrePushCheck({
 
   let pushedPaths;
   try {
+    // Overlapping new refs share commits, but each ref still needs its own range lookup.
+    const inspectedCommits = new Set();
     pushedPaths = collectPushedPaths({
       updates,
       listChangedFiles:
-        listChangedFiles ?? ((u) => changedFilesForPushUpdate(repoRoot, remoteName, u)),
+        listChangedFiles ?? ((u) => changedFilesForPushUpdate(repoRoot, remoteName, u, inspectedCommits)),
     });
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
