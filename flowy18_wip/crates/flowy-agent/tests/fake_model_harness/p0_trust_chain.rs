@@ -262,6 +262,7 @@ fn p0_scenario_1_storage_wal_concurrency_and_monotonic_clock() {
         project_session_id: None,
         dynamic_context_tail: None,
         folded_through_user_message_id: None,
+        outbound_context_scope: None,
     };
     let engine = Arc::new(
         Engine::open(
@@ -498,8 +499,12 @@ fn p0_scenario_2_scope_handle_toctou_and_router_isolation() {
     // Real run_turn_with_provider wired to production Router isolation functions:
     // `issue_router_managed_plan_write`, `write_managed_plan`, and `guard_dispatch_directory_hijack`.
     let plan_cap = Arc::new(
-        issue_router_managed_plan_write(&managed_root, "router-p0-s2")
-            .expect("issue real ManagedPlanWrite"),
+        issue_router_managed_plan_write(
+            &managed_root,
+            "router-p0-s2",
+            &flowy_agent_core::OutboundContextScope::Scoped("home".into()),
+        )
+        .expect("issue real ManagedPlanWrite"),
     );
     let cap_for_tool = Arc::clone(&plan_cap);
     let registry = ToolRegistry::new();

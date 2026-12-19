@@ -442,6 +442,7 @@ fn round2_review_disambiguation_preserves_other_results_in_the_batch() {
                 role: SessionRole::Worker,
                 access_mode,
                 root_session_id: Some(router.clone()),
+                origin: flowy_agent_core::SessionOrigin::Home,
                 ..Default::default()
             })
             .unwrap();
@@ -487,11 +488,14 @@ fn round2_review_disambiguation_preserves_other_results_in_the_batch() {
             observed_at_ms: now_ms(),
         },
     );
-    lock(&handle.inner.state.router_inboxes)
-        .entry(router.clone())
-        .or_default()
-        .events
-        .extend(events);
+    for event in events {
+        work_events::push_worker_work_event(
+            &handle.inner.state,
+            &router,
+            event,
+            Some(&engine),
+        );
+    }
     handle.set_autonomous_drain(true);
     work_events::schedule_router_inbox_flush(&handle.inner, &router);
     wait_until(
@@ -845,10 +849,31 @@ fn stage_b_gate1_and_gate3_fast_lane_runs_under_4_slot_saturation_and_blocks_bus
             .unwrap_or(false),
         "user business directory must receive 0 bytes from Router"
     );
-    let managed_plan_path = root
-        .join("managed_plans")
-        .join(&routers[0])
-        .join("sprint-plan.md");
+    let router_plans = root.join("managed_plans").join(&routers[0]);
+    let plan_for = |idx: usize| {
+        let key =
+            crate::handle::router::space_state::canonical_context_scope_key(
+                &SessionOrigin::Project {
+                    project_id: Some(format!("p-sat-{}", idx + 1)),
+                },
+                Some(&workspaces[idx]),
+            )
+            .expect("project scope");
+        let digest = key.strip_prefix("project:v1:").expect("project key");
+        router_plans.join(format!("project-v1-{digest}/sprint-plan.md"))
+    };
+    let managed_plan_path = plan_for(0);
+    for forbidden in [
+        router_plans.join("sprint-plan.md"),
+        router_plans.join("home/sprint-plan.md"),
+        plan_for(1),
+        workspaces[0].join("sprint-plan.md"),
+    ] {
+        assert!(
+            !flowy_core::fs::exists(&forbidden).unwrap(),
+            "{forbidden:?}"
+        );
+    }
     assert_eq!(
         std::fs::read_to_string(&managed_plan_path).unwrap(),
         "# Sprint Plan\n- Stay responsive\n"

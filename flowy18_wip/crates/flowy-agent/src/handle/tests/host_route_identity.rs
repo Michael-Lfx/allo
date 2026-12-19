@@ -532,6 +532,7 @@ fn dm08_route_mismatch_and_unverified_subject_block_all_outbound_requests_until_
         next_run_at_ms: None,
         created_at_ms: 1_000,
         updated_at_ms: 1_000,
+        context_scope_json: Some("{\"origin\":{\"kind\":\"home\"}}".to_owned()),
     };
     let executor = handle.automation_executor();
     assert!(
@@ -1366,6 +1367,7 @@ fn l2_automation_deliver_drops_confirm_and_delivery_after_epoch_switch() {
         next_run_at_ms: None,
         created_at_ms: 1,
         updated_at_ms: 1,
+        context_scope_json: Some("{\"origin\":{\"kind\":\"home\"}}".to_owned()),
     };
     let cancel = AutoCancel::default();
     let run_id = RunId::generate();

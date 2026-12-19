@@ -319,6 +319,7 @@ impl AgentRuntime {
             pre_staged,
             pool_task_id: pool_task_id.clone(),
             workspace_lock_scope: &workspace_lock_scope,
+            confirmed_turn_scope: effective_turn_scope.as_ref(),
             pending_claim: &mut pending_claim,
             prepared_attachments: &mut prepared_attachments,
         })? {

@@ -844,6 +844,18 @@ fn round2_t01_f2_two_cards_out_of_order_duplicate_and_stale_restart() {
             .target_candidates
             .insert(c.candidate_id.clone(), c.clone());
     }
+    // The real submission path persists each original submission's complete
+    // TurnScope. Both cards belong to proj-cards, so selecting either after a
+    // cold reopen must recover that exact project binding (never the current
+    // Router window or a hash-only key).
+    let cards_scope = flowy_agent_core::TurnScope::project(
+        Some("proj-cards".into()),
+        ws.clone(),
+    );
+    r_rec
+        .submission_scopes
+        .insert(o1.clone(), cards_scope.clone());
+    r_rec.submission_scopes.insert(o2.clone(), cards_scope);
     r_rec.card_origins.insert("card-f2-1".into(), o1);
     r_rec.card_origins.insert("card-f2-2".into(), o2);
     r_rec.pending_cards = vec![
@@ -960,6 +972,352 @@ fn round2_t01_f2_two_cards_out_of_order_duplicate_and_stale_restart() {
     });
     assert_eq!(stale_click, Err("notice.target_changed_reselect"));
     assert_eq!(report_execs.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn card_resume_keeps_original_project_scope_when_router_window_moves_to_identical_b_files()
+ {
+    for mode in ["normal", "restart", "revoked"] {
+        let restart = mode == "restart";
+        let revoked = mode == "revoked";
+        let root = temp_dir(&format!("card-resume-cross-project-{mode}"))
+            .0
+            .clone();
+        let project_a = root.join("alpha-project");
+        let project_b = root.join("beta-secret-project");
+        for ws in [&project_a, &project_b] {
+            std::fs::create_dir_all(ws.join("docs")).unwrap();
+            std::fs::create_dir_all(ws.join("old")).unwrap();
+            std::fs::write(ws.join("docs/spec.md"), "spec v1\n").unwrap();
+            std::fs::write(ws.join("old/spec.md"), "spec v1\n").unwrap();
+        }
+        let worker_runs = Arc::new(AtomicUsize::new(0));
+        let worker_runs_c = Arc::clone(&worker_runs);
+        let server = RouterMockServer::start(
+            PromptGate::new(),
+            Arc::new(move |req, _gate| {
+                if is_router_req(req) {
+                    if req.last_user.contains("[CardChoiceConfirmed]")
+                        && req.last_tool_result.is_none()
+                    {
+                        let chosen_id = req
+                            .last_user
+                            .split(|ch: char| {
+                                ch.is_whitespace()
+                                    || matches!(
+                                        ch,
+                                        '[' | ']'
+                                            | '('
+                                            | ')'
+                                            | ','
+                                            | '`'
+                                            | '='
+                                            | '"'
+                                            | '\''
+                                    )
+                            })
+                            .find(|tok| tok.starts_with("file:"))
+                            .expect("chosen candidate id")
+                            .to_owned();
+                        return MockReply::ToolCalls(vec![(
+                            "c-cross-dispatch".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "cross-edit-selected-spec",
+                                "mode": "read_write",
+                                "request_id": "req-cross-card-run",
+                                "target_object_ids": [chosen_id]
+                            }),
+                        )]);
+                    }
+                    return MockReply::Text("已处理。".into());
+                }
+                if req.last_tool_result.is_none() {
+                    worker_runs_c.fetch_add(1, Ordering::SeqCst);
+                    return MockReply::ToolCalls(vec![(
+                        "w-cross-edit".into(),
+                        "edit_file".into(),
+                        json!({
+                            "path": "docs/spec.md",
+                            "old_string": "spec v1",
+                            "new_string": "spec v2"
+                        }),
+                    )]);
+                }
+                MockReply::Text("docs/spec.md 已更新为 spec v2。".into())
+            }),
+        );
+        let handle0 = AgentHandle::with_config(root.clone(), server.config());
+        let router_id = handle0
+            .create_router_project_session(AgentWorkspace {
+                project_id: "alpha".into(),
+                root: project_a.clone(),
+            })
+            .unwrap();
+        drop(handle0);
+        let origin = format!("submission-{:032x}", 77801_u128);
+        let cand_docs = super::target_scope::verify_workspace_regular_file(
+            &project_a,
+            "docs/spec.md",
+            Some(&origin),
+        )
+        .unwrap();
+        let cand_old = super::target_scope::verify_workspace_regular_file(
+            &project_a,
+            "old/spec.md",
+            Some(&origin),
+        )
+        .unwrap();
+        {
+            let mut idx = flowy_agent_core::SessionIndex::load(&root).unwrap();
+            let rec = idx
+                .sessions
+                .iter_mut()
+                .find(|rec| rec.id == router_id)
+                .unwrap();
+            rec.status = flowy_agent_core::TurnState::WaitingForUser;
+            rec.messages.push(flowy_agent_core::Message {
+                id: origin.clone(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "修改 spec.md",
+                )],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+                turn_id: None,
+                submission: None,
+            });
+            for cand in [&cand_docs, &cand_old] {
+                rec.target_candidates
+                    .insert(cand.candidate_id.clone(), cand.clone());
+            }
+            rec.submission_scopes.insert(
+                origin.clone(),
+                flowy_agent_core::TurnScope::project(
+                    Some("alpha".into()),
+                    project_a.clone(),
+                ),
+            );
+            rec.card_origins.insert("card-cross".into(), origin.clone());
+            rec.pending_cards.push(PendingCard::Disambiguation {
+                card_id: "card-cross".into(),
+                created_at_ms: now_ms(),
+                prompt: "修改 spec.md".into(),
+                impact_boundary: "仅修改选中 spec.md".into(),
+                options: vec![
+                    flowy_agent_core::DisambiguationOption {
+                        object_id: cand_docs.candidate_id.clone(),
+                        label: "docs/spec.md".into(),
+                        anchor_summary: "docs/spec.md".into(),
+                        extension: "md".into(),
+                    },
+                    flowy_agent_core::DisambiguationOption {
+                        object_id: cand_old.candidate_id,
+                        label: "old/spec.md".into(),
+                        anchor_summary: "old/spec.md".into(),
+                        extension: "md".into(),
+                    },
+                ],
+                allow_multi: false,
+                dispatch_receipt_id: None,
+                submission: None,
+            });
+            // User switched the single Router's window to B before resolving
+            // A's card. B has identical path names and identical bytes.
+            rec.origin = flowy_agent_core::SessionOrigin::Project {
+                project_id: Some("beta".into()),
+            };
+            rec.workspace = Some(flowy_agent_core::SessionWorkspace {
+                root: project_b.clone(),
+            });
+            idx.save(&root).unwrap();
+        }
+        if revoked {
+            std::fs::remove_dir_all(&project_a).unwrap();
+        }
+        let handle = AgentHandle::with_config(root.clone(), server.config());
+        handle.set_autonomous_drain(true);
+        let cards = handle.root_pending_cards(&router_id);
+        assert_eq!(cards.len(), 1);
+        if restart {
+            handle.set_before_card_resume_submit_hook(Some(Arc::new(
+                |_session, _card| Err("INJECTED_CRASH_AFTER_LOCK"),
+            )));
+        }
+        let clicked = handle.apply_card_action(CardAction::ResolveCard {
+            session_id: router_id.clone(),
+            card_id: "card-cross".into(),
+            selection: CardSelection::Disambiguate {
+                object_ids: vec![cand_docs.candidate_id],
+            },
+        });
+        if revoked {
+            assert_eq!(clicked, Err("project.folder_unavailable"));
+            assert_eq!(worker_runs.load(Ordering::SeqCst), 0);
+            assert!(!handle.has_busy_session());
+            assert_eq!(handle.root_pending_cards(&router_id).len(), 1);
+            assert!(!flowy_core::fs::exists(&project_a).unwrap());
+            assert_eq!(
+                std::fs::read_to_string(project_b.join("docs/spec.md"))
+                    .unwrap(),
+                "spec v1\n"
+            );
+            let engine = lock(&handle.inner.engine).clone().unwrap();
+            assert!(engine.sessions().into_iter().all(|rec| {
+                rec.role != SessionRole::Worker
+                    || rec.root_session_id.as_deref()
+                        != Some(router_id.as_str())
+            }));
+            drop(engine);
+            drop(handle);
+        } else if restart {
+            assert_eq!(clicked, Err("INJECTED_CRASH_AFTER_LOCK"));
+            let idx = flowy_agent_core::SessionIndex::load(&root).unwrap();
+            let rec =
+                idx.sessions.iter().find(|rec| rec.id == router_id).unwrap();
+            let staged = rec
+                .pending_card_resolution
+                .as_ref()
+                .expect("selected card staged before crash");
+            let expected_root =
+                crate::resolve_safe_local_dir(&project_a).unwrap();
+            assert_eq!(
+                staged.scoped_target_lock.as_ref().unwrap().workspace_root,
+                expected_root,
+                "staged target lock must belong to original project A"
+            );
+            assert_eq!(
+                staged.origin_message_id.as_deref(),
+                Some(origin.as_str())
+            );
+            drop(idx);
+            drop(handle);
+            let reopened =
+                AgentHandle::with_config(root.clone(), server.config());
+            reopened.set_autonomous_drain(true);
+            wait_until(
+                Duration::from_secs(8),
+                || {
+                    worker_runs.load(Ordering::SeqCst) == 1
+                        && !reopened.has_busy_session()
+                        && std::fs::read_to_string(
+                            project_a.join("docs/spec.md"),
+                        )
+                        .is_ok_and(|body| body.contains("spec v2"))
+                },
+                "restarted card resume executes in original project A",
+            );
+            assert_eq!(
+                std::fs::read_to_string(project_a.join("docs/spec.md"))
+                    .unwrap(),
+                "spec v2\n"
+            );
+            assert_eq!(
+                std::fs::read_to_string(project_a.join("old/spec.md")).unwrap(),
+                "spec v1\n"
+            );
+            assert_eq!(
+                std::fs::read_to_string(project_b.join("docs/spec.md"))
+                    .unwrap(),
+                "spec v1\n"
+            );
+            assert_eq!(
+                std::fs::read_to_string(project_b.join("old/spec.md")).unwrap(),
+                "spec v1\n"
+            );
+            let engine = lock(&reopened.inner.engine).clone().unwrap();
+            let workers: Vec<_> = engine
+                .sessions()
+                .into_iter()
+                .filter(|rec| {
+                    rec.role == SessionRole::Worker
+                        && rec.root_session_id.as_deref()
+                            == Some(router_id.as_str())
+                })
+                .collect();
+            assert_eq!(
+                workers.len(),
+                1,
+                "exactly one Worker for selected card"
+            );
+            assert_eq!(worker_runs.load(Ordering::SeqCst), 1);
+            assert!(matches!(
+                workers[0].origin,
+                flowy_agent_core::SessionOrigin::Project { ref project_id }
+                    if project_id.as_deref() == Some("alpha")
+            ));
+            assert_eq!(
+                workers[0].workspace.as_ref().unwrap().root,
+                crate::resolve_safe_local_dir(&project_a).unwrap()
+            );
+            drop(engine);
+            drop(reopened);
+        } else {
+            assert!(clicked.is_ok(), "normal selection: {clicked:?}");
+            wait_until(
+                Duration::from_secs(8),
+                || {
+                    worker_runs.load(Ordering::SeqCst) == 1
+                        && !handle.has_busy_session()
+                        && std::fs::read_to_string(
+                            project_a.join("docs/spec.md"),
+                        )
+                        .is_ok_and(|body| body.contains("spec v2"))
+                },
+                "normal selected card resolves to project A",
+            );
+            assert_eq!(
+                std::fs::read_to_string(project_a.join("docs/spec.md"))
+                    .unwrap(),
+                "spec v2\n"
+            );
+            assert_eq!(
+                std::fs::read_to_string(project_b.join("docs/spec.md"))
+                    .unwrap(),
+                "spec v1\n"
+            );
+            let engine = lock(&handle.inner.engine).clone().unwrap();
+            let worker = engine
+                .sessions()
+                .into_iter()
+                .find(|rec| {
+                    rec.role == SessionRole::Worker
+                        && rec.root_session_id.as_deref()
+                            == Some(router_id.as_str())
+                })
+                .expect("one dispatched Worker");
+            assert_eq!(
+                worker.workspace.as_ref().unwrap().root,
+                crate::resolve_safe_local_dir(&project_a).unwrap()
+            );
+            drop(engine);
+            drop(handle);
+        }
+        if !revoked {
+            let recorded = server.recorded();
+            assert!(
+                recorded
+                    .iter()
+                    .any(|req| req.last_user.contains("[CardChoiceConfirmed]"))
+            );
+            for req in &recorded {
+                for field in [
+                    req.last_user.as_str(),
+                    req.system_prompt.as_str(),
+                    req.dynamic_context_tail.as_deref().unwrap_or(""),
+                    req.last_tool_result.as_deref().unwrap_or(""),
+                ] {
+                    assert!(
+                        !field.contains("beta-secret-project"),
+                        "outbound model request for A must not carry B workspace content/path: {field}"
+                    );
+                }
+            }
+            assert_eq!(worker_runs.load(Ordering::SeqCst), 1);
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
 
 #[test]

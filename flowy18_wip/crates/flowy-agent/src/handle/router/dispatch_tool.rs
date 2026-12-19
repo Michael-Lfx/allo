@@ -3,7 +3,8 @@
 use std::sync::{Arc, Weak};
 
 use flowy_agent_core::{
-    DependencyMode, WorkAccessMode, WorkDependencySpec,
+    DependencyMode, OutboundContextScope, TurnScope, WorkAccessMode,
+    WorkDependencySpec,
     tools::ToolDefinition,
     types::{ToolCallArgs, ToolExecutionResult, ToolRunContext},
 };
@@ -15,9 +16,34 @@ use super::dispatch_planner::{arg_opt_str, arg_str, parse_work_access_mode};
 use super::managed_plan::guard_dispatch_directory_hijack;
 use crate::handle::{AgentRuntime, WorkspaceTargetCandidate, lock};
 
+#[cfg(test)]
 pub(in crate::handle) fn dispatch_work_tool(
     harness: Weak<AgentRuntime>,
     router_id: String,
+) -> Arc<ToolDefinition> {
+    dispatch_work_tool_impl(harness, router_id, None)
+}
+
+/// Production Router registry variant bound to the confirmed submission scope.
+/// Unknown or key-only project scopes fail closed instead of falling back to
+/// the Router record or Home.
+pub(in crate::handle) fn dispatch_work_tool_bound(
+    harness: Weak<AgentRuntime>,
+    router_id: String,
+    outbound_scope: OutboundContextScope,
+    confirmed_turn_scope: Option<TurnScope>,
+) -> Arc<ToolDefinition> {
+    dispatch_work_tool_impl(
+        harness,
+        router_id,
+        Some((outbound_scope, confirmed_turn_scope)),
+    )
+}
+
+fn dispatch_work_tool_impl(
+    harness: Weak<AgentRuntime>,
+    router_id: String,
+    bound_scope: Option<(OutboundContextScope, Option<TurnScope>)>,
 ) -> Arc<ToolDefinition> {
     Arc::new(ToolDefinition::new(
         "dispatch_work",
@@ -43,12 +69,34 @@ pub(in crate::handle) fn dispatch_work_tool(
         move |args: ToolCallArgs, ctx: ToolRunContext| {
             let harness = Weak::clone(&harness);
             let router_id = router_id.clone();
+            let bound_scope = bound_scope.clone();
             Box::pin(async move {
                 let Some(harness) = harness.upgrade() else {
                     return ToolExecutionResult::error(
                         "HOST_UNAVAILABLE",
                         "agent host is shutting down",
                     );
+                };
+                let explicit_dispatch_turn_scope = match bound_scope {
+                    None => None,
+                    Some((OutboundContextScope::UnknownFailClosed, _)) => {
+                        return ToolExecutionResult::error(
+                            "WORK_SCOPE_DENIED",
+                            "WORK_SCOPE_DENIED: dispatch_work requires a confirmed project or Home scope",
+                        );
+                    }
+                    Some((OutboundContextScope::Scoped(key), confirmed)) => {
+                        if key == "home" {
+                            Some(confirmed.unwrap_or_else(TurnScope::home))
+                        } else if let Some(scope) = confirmed {
+                            Some(scope)
+                        } else {
+                            return ToolExecutionResult::error(
+                                "WORK_SCOPE_DENIED",
+                                "WORK_SCOPE_DENIED: project dispatch scope could not be fully recovered",
+                            );
+                        }
+                    }
                 };
                 let title = arg_opt_str(&args.arguments, "title");
                 let brief = arg_str(&args.arguments, "brief").to_owned();
@@ -241,6 +289,8 @@ pub(in crate::handle) fn dispatch_work_tool(
                     context_references: turn_submission.context_references,
                     authorized_attachments: turn_submission
                         .authorized_attachments,
+                    automation_turn_scope: None,
+                    explicit_dispatch_turn_scope,
                 };
                 let caller_sub_for_err = req.caller_submission_id.clone();
                 let brief_for_err = req.brief.clone();

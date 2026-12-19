@@ -3,7 +3,8 @@
 use std::sync::{Arc, Weak};
 
 use flowy_agent_core::{
-    PreToolDecision, PreToolHook, TrackedObjectKind, WorkAccessMode,
+    OutboundContextScope, PreToolDecision, PreToolHook, TrackedObjectKind,
+    WorkAccessMode,
     tools::{ToolDefinition, ToolRegistry},
     types::{ToolCallArgs, ToolExecutionResult, ToolRunContext},
 };
@@ -11,10 +12,13 @@ use serde_json::json;
 
 use super::card_routing::ask_user_choice_tool;
 use super::dispatch_planner::{arg_opt_str, arg_str};
-use super::dispatch_tool::dispatch_work_tool;
-use super::managed_plan::{router_inspect_file_tool, router_write_plan_tool};
+use super::dispatch_tool::dispatch_work_tool_bound;
+use super::managed_plan::{
+    RouterInspectScope, router_inspect_file_tool, router_write_plan_tool,
+};
+use super::space_state;
 use super::status_query_tool::query_work_status_tool;
-use crate::handle::{AgentRuntime, RouterTurnSubmissionContext};
+use crate::handle::{AgentRuntime, RouterTurnSubmissionContext, lock};
 
 /// Hard character budget for the Router read-only child-Work status header.
 const MAX_STATUS_HEADER_CHARS: usize = 900;
@@ -24,7 +28,8 @@ const MAX_ROUTER_PROVIDER_HINTS: usize = 8;
 const MAX_ROUTER_PROVIDER_HINT_CHARS: usize = 160;
 const MAX_ROUTER_PROVIDER_TOTAL_CHARS: usize = 600;
 
-/// Assemble the Router's 4F-1 fast-lane tool set.
+/// Assemble the Router's 4F-1 fast-lane tool set using the session's own
+/// default origin/workspace scope (used by compatibility callers and tests).
 ///
 /// Both normal Router turns and automatic `[WorkEventBatch]` announcement turns
 /// register the exact same deterministic tool list and JSON schemas so the L0
@@ -32,27 +37,117 @@ const MAX_ROUTER_PROVIDER_TOTAL_CHARS: usize = 600;
 /// restrictions are physically enforced by [`build_announcement_pre_tool_hook`]
 /// (and `query_work_status`'s runtime `ARTIFACT_READ_DISALLOWED` guard) instead
 /// of mutating the tool definitions.
+#[cfg(test)]
 pub(in crate::handle) fn router_tool_registry(
     harness: Weak<AgentRuntime>,
     router_id: String,
     is_announcement: bool,
+) -> ToolRegistry {
+    use crate::handle::guards::AuthorizedReadAttachments;
+    use flowy_agent_core::SessionOrigin;
+    let default_scope = harness.upgrade().map_or_else(
+        || RouterInspectScope {
+            turn_scope: OutboundContextScope::UnknownFailClosed,
+            workspace_root: None,
+            confirmed_turn_scope: None,
+            authorized_attachments: AuthorizedReadAttachments::default(),
+            authorized_files: Vec::new(),
+            authorized_dirs: Vec::new(),
+        },
+        |h| {
+            let live_ws = lock(&h.state.live).get(&router_id).and_then(
+                crate::handle::LiveSessionState::bound_workspace_root,
+            );
+            let engine_opt = lock(&h.engine).clone();
+            let (turn_scope, workspace_root) = engine_opt
+                .as_ref()
+                .and_then(|eng| eng.session(&router_id))
+                .map_or_else(
+                    || {
+                        let scope = live_ws.as_deref().map_or(
+                            OutboundContextScope::UnknownFailClosed,
+                            |ws| {
+                                space_state::outbound_scope_for_origin(
+                                    &SessionOrigin::Project {
+                                        project_id: None,
+                                    },
+                                    Some(ws),
+                                )
+                            },
+                        );
+                        (scope, live_ws.clone())
+                    },
+                    |rec| {
+                        let ws = (rec.origin != SessionOrigin::Home)
+                            .then(|| {
+                                rec.workspace
+                                    .as_ref()
+                                    .map(|w| w.root.clone())
+                                    .or_else(|| live_ws.clone())
+                            })
+                            .flatten();
+                        let scope = space_state::outbound_scope_for_origin(
+                            &rec.origin,
+                            ws.as_deref(),
+                        );
+                        (scope, ws)
+                    },
+                );
+            RouterInspectScope {
+                turn_scope,
+                workspace_root,
+                confirmed_turn_scope: None,
+                authorized_attachments: AuthorizedReadAttachments::default(),
+                authorized_files: Vec::new(),
+                authorized_dirs: Vec::new(),
+            }
+        },
+    );
+    router_tool_registry_for_scope(
+        harness,
+        router_id,
+        is_announcement,
+        default_scope,
+    )
+}
+
+/// Assemble the Router's 4F-1 fast-lane tool set bound to one confirmed
+/// submission-time [`RouterInspectScope`].
+pub(in crate::handle) fn router_tool_registry_for_scope(
+    harness: Weak<AgentRuntime>,
+    router_id: String,
+    is_announcement: bool,
+    inspect_scope: RouterInspectScope,
 ) -> ToolRegistry {
     let registry = ToolRegistry::new();
     registry.register(query_work_status_tool(
         Weak::clone(&harness),
         router_id.clone(),
         is_announcement,
+        inspect_scope.turn_scope.clone(),
     ));
-    registry
-        .register(dispatch_work_tool(Weak::clone(&harness), router_id.clone()));
-    registry
-        .register(control_work_tool(Weak::clone(&harness), router_id.clone()));
+    registry.register(dispatch_work_tool_bound(
+        Weak::clone(&harness),
+        router_id.clone(),
+        inspect_scope.turn_scope.clone(),
+        inspect_scope.confirmed_turn_scope.clone(),
+    ));
+    registry.register(control_work_tool(
+        Weak::clone(&harness),
+        router_id.clone(),
+        inspect_scope.turn_scope.clone(),
+    ));
     registry.register(ask_user_choice_tool());
     registry.register(router_inspect_file_tool(
         Weak::clone(&harness),
         router_id.clone(),
+        inspect_scope.clone(),
     ));
-    registry.register(router_write_plan_tool(harness, router_id));
+    registry.register(router_write_plan_tool(
+        harness,
+        router_id,
+        inspect_scope,
+    ));
     registry
 }
 
@@ -80,6 +175,7 @@ pub(in crate::handle) fn build_announcement_pre_tool_hook() -> PreToolHook {
 fn control_work_tool(
     harness: Weak<AgentRuntime>,
     router_id: String,
+    turn_scope: OutboundContextScope,
 ) -> Arc<ToolDefinition> {
     Arc::new(ToolDefinition::new(
         "control_work",
@@ -97,6 +193,7 @@ fn control_work_tool(
         move |args: ToolCallArgs, _ctx: ToolRunContext| {
             let harness = Weak::clone(&harness);
             let router_id = router_id.clone();
+            let turn_scope = turn_scope.clone();
             Box::pin(async move {
                 let Some(harness) = harness.upgrade() else {
                     return ToolExecutionResult::error(
@@ -110,6 +207,29 @@ fn control_work_tool(
                     return ToolExecutionResult::error(
                         "INVALID_ARGS",
                         "`work_id` is required",
+                    );
+                }
+                let scope_ok = {
+                    let h = Arc::clone(&harness);
+                    let wid = work_id.clone();
+                    let scope = turn_scope.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let engine = lock(&h.engine).clone()?;
+                        let rec = engine.session(&wid)?;
+                        Some(space_state::session_record_matches_scope(
+                            &rec, &scope,
+                        ))
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                };
+                if scope_ok == Some(false) {
+                    return ToolExecutionResult::error(
+                        "WORK_SCOPE_DENIED",
+                        format!(
+                            "cannot control work `{work_id}`: WORK_SCOPE_DENIED"
+                        ),
                     );
                 }
                 match action.as_str() {
@@ -210,9 +330,13 @@ pub(in crate::handle) fn build_router_dynamic_context_tail(
     router_id: &str,
     is_announcement: bool,
     turn_ctx: &RouterTurnSubmissionContext,
+    turn_scope: Option<&OutboundContextScope>,
 ) -> Option<String> {
     let mut out = String::new();
-    let works = harness.child_works(router_id);
+    let mut works = harness.child_works(router_id);
+    if let Some(scope) = turn_scope {
+        works.retain(|w| space_state::child_work_matches_scope(w, scope));
+    }
     if !works.is_empty() {
         let mut header = String::from("[ChildWorksReadOnlySnapshot]\n");
         for work in works.iter().take(MAX_HEADER_WORKS) {

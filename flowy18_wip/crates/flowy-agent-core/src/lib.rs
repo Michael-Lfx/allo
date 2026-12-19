@@ -24,7 +24,8 @@ pub use acceptance::{
     ReceiptState, RetryBlockNote,
 };
 pub use engine::{
-    Engine, EngineConfig, EnqueueOutcome, RunError, TurnObserver,
+    Engine, EngineConfig, EnqueueOutcome, OutboundContextScope, RunError,
+    TurnObserver,
 };
 pub use invocation_telemetry::{
     InvocationTelemetryKind, InvocationTelemetryRecord,
@@ -75,8 +76,8 @@ pub use session::{
     SessionWorkspace, StopHandoffManifest, SubmissionAttribution,
     SubmissionOutcome, TrackedObject, TrackedObjectKind, TurnScope, TurnState,
     TurnUsageRuntimeContext, WorkAccessMode, WorkContract, WorkDependencySpec,
-    WorkspaceTargetCandidate, brief_fingerprint, count_flowy_llm_calls_by_turn,
-    is_scratch_deliverable_name,
+    WorkerProvenance, WorkspaceTargetCandidate, brief_fingerprint,
+    count_flowy_llm_calls_by_turn, is_scratch_deliverable_name,
 };
 pub use tools::{
     ActivatedToolSet, MAX_ACTIVATED_TOOLS_PER_TURN, SearchableToolEntry,
@@ -277,6 +278,7 @@ mod router_core_tests {
             project_session_id: None,
             dynamic_context_tail: None,
             folded_through_user_message_id: None,
+            outbound_context_scope: None,
         };
         let engine = Arc::new(
             Engine::open(
@@ -582,6 +584,7 @@ mod router_core_tests {
             project_session_id: None,
             dynamic_context_tail: None,
             folded_through_user_message_id: None,
+            outbound_context_scope: None,
         };
         let engine = Arc::new(
             Engine::open(
@@ -726,6 +729,7 @@ mod router_core_tests {
             project_session_id: None,
             dynamic_context_tail: None,
             folded_through_user_message_id: None,
+            outbound_context_scope: None,
         };
         let engine = Arc::new(
             Engine::open(

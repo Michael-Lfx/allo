@@ -674,6 +674,19 @@ impl Engine {
         session_id: &str,
         message: Message,
     ) -> std::io::Result<bool> {
+        self.append_message_with_scope(session_id, message, None)
+    }
+
+    /// Appends a standalone message and, when `context_scope` is provided,
+    /// atomically records its canonical scope attribution in
+    /// `SessionRecord::turn_context_scopes` so later scoped turns can see it
+    /// only within the matching scope.
+    pub fn append_message_with_scope(
+        &self,
+        session_id: &str,
+        message: Message,
+        context_scope: Option<&str>,
+    ) -> std::io::Result<bool> {
         let mut inner = self.lock_inner();
         let Some(record) = inner.index.get_mut(session_id) else {
             return Err(std::io::Error::new(
@@ -694,16 +707,47 @@ impl Engine {
         {
             return Ok(false);
         }
+        let normalized_scope = context_scope
+            .map(str::trim)
+            .filter(|scope| !scope.is_empty())
+            .map(str::to_owned);
+        let scope_key = message
+            .turn_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(message.id.as_str())
+            .to_owned();
+        let previous_scope = normalized_scope.as_ref().and_then(|scope| {
+            record
+                .turn_context_scopes
+                .insert(scope_key.clone(), scope.clone())
+        });
         record.messages.push(message.clone());
-        if let Err(error) = crate::session::SessionIndex::append_session_message(
-            &self.root, session_id, &message,
-        ) {
+        let saved = if normalized_scope.is_some() {
+            self.persist_session_locked(&inner, session_id)
+        } else {
+            let res = crate::session::SessionIndex::append_session_message(
+                &self.root, session_id, &message,
+            );
+            if res.is_ok() {
+                self.note_direct_append_locked(&inner, session_id);
+            }
+            res
+        };
+        if let Err(error) = saved {
             if let Some(record) = inner.index.get_mut(session_id) {
                 record.messages.pop();
+                if normalized_scope.is_some() {
+                    if let Some(prev) = previous_scope {
+                        record.turn_context_scopes.insert(scope_key, prev);
+                    } else {
+                        record.turn_context_scopes.remove(&scope_key);
+                    }
+                }
             }
             return Err(error);
         }
-        self.note_direct_append_locked(&inner, session_id);
         drop(inner);
         Ok(true)
     }

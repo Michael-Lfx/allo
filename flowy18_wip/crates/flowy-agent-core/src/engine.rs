@@ -95,6 +95,20 @@ pub trait TurnObserver: Send + Sync {
     fn telemetry(&self, _session: &str, _record: &InvocationTelemetryRecord) {}
 }
 
+/// Confirmed submission-time context isolation scope applied by
+/// [`Engine::prepare`] to outbound model history without mutating durable
+/// `SessionRecord::messages`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutboundContextScope {
+    /// Keep only turns durably attributed to this exact canonical scope key.
+    /// Turns from other scopes or without recorded attribution (legacy /
+    /// unknown) are omitted fail-closed without guessing ownership.
+    Scoped(String),
+    /// Current turn's scope could not be verified (e.g. `SessionOrigin::Unknown`);
+    /// emit empty outbound history and do not attribute this turn to any scope.
+    UnknownFailClosed,
+}
+
 /// Everything needed to run a turn in this engine.
 #[derive(Clone)]
 pub struct EngineConfig {
@@ -131,6 +145,9 @@ pub struct EngineConfig {
     /// (including assistant replies and `ToolCall`/`ToolResult` pairs) from
     /// the outbound `history` slice without mutating `SessionRecord::messages`.
     pub folded_through_user_message_id: Option<String>,
+    /// Optional submission-time outbound context scope filter applied after
+    /// fold slicing and strictly before compaction/model serialization.
+    pub outbound_context_scope: Option<OutboundContextScope>,
 }
 
 impl std::fmt::Debug for EngineConfig {

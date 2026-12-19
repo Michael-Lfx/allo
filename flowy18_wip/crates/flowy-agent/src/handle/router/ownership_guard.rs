@@ -144,6 +144,9 @@ pub(super) fn resolve_dispatch_target_scope(
     let object_owners =
         resolve_owned_objects(engine, router_id, &contract_object_ids)?;
     let mut effective_target = req.target_work_id.clone();
+    if req.automation_turn_scope.is_some() && !candidate_ids.is_empty() {
+        return Err("INVALID_TARGET_CANDIDATE");
+    }
     if !object_owners.is_empty() {
         let unique_workers: BTreeSet<&str> =
             object_owners.values().map(String::as_str).collect();
@@ -172,25 +175,32 @@ pub(super) fn resolve_dispatch_target_scope(
             .get(chosen_id)
             .cloned()
             .ok_or("INVALID_TARGET_CANDIDATE")?;
-        let ws_root = parent
-            .workspace
+        // A confirmed dispatch scope owns its target root. The Router record's
+        // current window may already point at another project with an
+        // identical path/content hash and must never supply this lock root.
+        let bound_scope = req
+            .explicit_dispatch_turn_scope
             .as_ref()
-            .map(|w| w.root.clone())
-            .or_else(|| {
-                engine
-                    .child_sessions(router_id)
-                    .into_iter()
-                    .find_map(|child| {
-                        child
-                            .target_candidates
-                            .contains_key(chosen_id)
-                            .then(|| {
-                                child.workspace.as_ref().map(|w| w.root.clone())
-                            })
-                            .flatten()
-                    })
-            })
-            .ok_or("TARGET_CHANGED_RESELECT")?;
+            .or(req.automation_turn_scope.as_ref());
+        let ws_root = match bound_scope {
+            Some(scope) => scope.workspace.as_ref().map(|w| w.root.clone()),
+            None => parent.workspace.as_ref().map(|w| w.root.clone()),
+        }
+        .or_else(|| {
+            engine
+                .child_sessions(router_id)
+                .into_iter()
+                .find_map(|child| {
+                    child
+                        .target_candidates
+                        .contains_key(chosen_id)
+                        .then(|| {
+                            child.workspace.as_ref().map(|w| w.root.clone())
+                        })
+                        .flatten()
+                })
+        })
+        .ok_or("TARGET_CHANGED_RESELECT")?;
         let current =
             crate::handle::target_scope::verify_workspace_regular_file(
                 &ws_root,
@@ -216,7 +226,32 @@ pub(super) fn resolve_dispatch_target_scope(
             origin_message_id: origin_message_id.map(str::to_owned),
         });
     } else if req.requested_mode != Some(WorkAccessMode::ReadOnly) {
-        if let Some(existing_lock) = origin_message_id
+        if let Some(automation_scope) = req.automation_turn_scope.as_ref() {
+            // Background automation is independent from the Router's active
+            // chat turn: never reuse its locks, candidates or directory scan.
+            if effective_target.is_none()
+                && let Some(ws_root) = automation_scope
+                    .workspace
+                    .as_ref()
+                    .map(|ws| ws.root.as_path())
+            {
+                let bare_names =
+                    crate::handle::target_scope::extract_bare_filenames(brief);
+                let combined = crate::handle::target_scope::scan_workspace_candidates_for_names(
+                    ws_root,
+                    &bare_names,
+                    None,
+                );
+                if crate::handle::target_scope::find_ambiguous_candidate_group(
+                    &combined,
+                    Some(brief),
+                )
+                .is_some()
+                {
+                    return Err("AMBIGUOUS_TARGET_REQUIRES_CHOICE");
+                }
+            }
+        } else if let Some(existing_lock) = origin_message_id
             .and_then(|oid| parent.resolved_target_locks.get(oid))
         {
             crate::handle::target_scope::revalidate_target_lock(existing_lock)

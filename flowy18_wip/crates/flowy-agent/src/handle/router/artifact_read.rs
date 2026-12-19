@@ -2,9 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use flowy_agent_core::{Engine, SessionRecord};
+use flowy_agent_core::{Engine, OutboundContextScope, SessionRecord};
 use serde_json::{Value, json};
 
+use super::space_state;
 use super::{ChildWorkState, ChildWorkSummary};
 use crate::handle::{AgentRuntime, now_ms};
 
@@ -100,23 +101,35 @@ fn artifact_read_scope(
     router: &SessionRecord,
     followup_origin: Option<&str>,
     requested_work: Option<&str>,
+    allowed_work_ids: &BTreeSet<String>,
+    turn_scope: &OutboundContextScope,
 ) -> (BTreeSet<String>, Option<String>) {
     if let Some(work_id) = requested_work {
-        return (BTreeSet::from([work_id.to_owned()]), None);
+        if allowed_work_ids.contains(work_id) {
+            return (BTreeSet::from([work_id.to_owned()]), None);
+        }
+        return (BTreeSet::new(), None);
     }
     let origins =
         crate::handle::work_events::visible_user_message_origins(router);
     let end = followup_origin
         .and_then(|id| origins.iter().position(|origin| origin == id))
         .unwrap_or(origins.len());
-    // Only the latest question that actually dispatched work can be the
-    // implicit source. A missing report must never fall back to an older one.
+    // Only the latest question in the active scope that actually dispatched
+    // work can be the implicit source. A missing report must never fall back
+    // to an older one or a different project scope.
     for origin in origins[..end].iter().rev() {
+        if space_state::message_recorded_scope_mismatch(
+            router, origin, turn_scope,
+        ) {
+            continue;
+        }
         let works: BTreeSet<_> = router
             .dispatch_requests
             .values()
             .filter(|dispatch| {
                 dispatch.origin_message_id.as_ref() == Some(origin)
+                    && allowed_work_ids.contains(&dispatch.worker_id)
             })
             .map(|dispatch| dispatch.worker_id.clone())
             .collect();
@@ -133,6 +146,7 @@ fn collect_verified_readable_artifacts(
     router: &SessionRecord,
     work_ids: &BTreeSet<String>,
     source_origin: Option<&str>,
+    turn_scope: &OutboundContextScope,
 ) -> Vec<VerifiedReadableArtifact> {
     let Some(store) = store else {
         return Vec::new();
@@ -142,6 +156,7 @@ fn collect_verified_readable_artifacts(
     for worker in engine.child_sessions(&router.id) {
         if worker.root_session_id.as_deref() != Some(router.id.as_str())
             || !work_ids.contains(&worker.id)
+            || !space_state::session_record_matches_scope(&worker, turn_scope)
         {
             continue;
         }
@@ -239,6 +254,7 @@ pub(super) struct RestrictedReadInput<'a> {
     pub(super) req_key: &'a str,
     pub(super) origin_message_id: Option<String>,
     pub(super) works: &'a [ChildWorkSummary],
+    pub(super) turn_scope: &'a OutboundContextScope,
 }
 
 fn persist_paste_result(
@@ -324,10 +340,14 @@ pub(super) fn handle_restricted_artifact_read(
             "conversation is unavailable".to_owned(),
         )
     })?;
+    let allowed_work_ids: BTreeSet<String> =
+        input.works.iter().map(|w| w.work_id.clone()).collect();
     let (source_works, source_origin) = artifact_read_scope(
         &router,
         input.origin_message_id.as_deref(),
         input.filter_work_id,
+        &allowed_work_ids,
+        input.turn_scope,
     );
     let candidates = collect_verified_readable_artifacts(
         engine,
@@ -335,6 +355,7 @@ pub(super) fn handle_restricted_artifact_read(
         &router,
         &source_works,
         source_origin.as_deref(),
+        input.turn_scope,
     );
     let selected: Option<VerifiedReadableArtifact> = if let Some(wanted) =
         input.req_artifact_id

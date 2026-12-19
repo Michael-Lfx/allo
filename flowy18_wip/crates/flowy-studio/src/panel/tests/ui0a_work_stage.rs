@@ -1285,7 +1285,12 @@ fn supp_round4_anchor_settled_across_view_decision_and_revision_paths(
                         "titled": true,
                         "updated_at": 200,
                         "role": "router",
+                        "origin": { "kind": "home" },
                         "status": {"kind": "waiting_for_user"},
+                        "card_origins": { "card-r4-1": "m-u-24" },
+                        "submission_scopes": {
+                            "m-u-24": { "origin": { "kind": "home" } }
+                        },
                         "pending_cards": [{
                             "kind": "disambiguation",
                             "card_id": "card-r4-1",

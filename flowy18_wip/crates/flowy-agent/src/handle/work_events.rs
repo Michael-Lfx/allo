@@ -28,10 +28,12 @@ pub(super) use goal_belief::capability_goal_met;
 pub(super) use goal_continuation::{
     try_park_readonly_disambiguation_for_worker, worker_goal_needs_wake,
 };
+#[cfg(test)]
+pub(super) use inbox::push_work_event;
 pub(super) use inbox::{
     MAX_ROUTER_FOLLOWUPS, RouterInbox, WorkEvent, WorkEventKind,
-    clear_announcement_in_flight, push_work_event, schedule_router_inbox_flush,
-    settle_announcement,
+    clear_announcement_in_flight, push_worker_work_event,
+    schedule_router_inbox_flush, settle_announcement,
 };
 pub(super) use result_settlement::{
     CommitResultInput, commit_worker_question_result, worker_failure_error_key,

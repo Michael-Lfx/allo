@@ -77,6 +77,9 @@ pub(super) struct RunConfigBuildInput<'a> {
     pub(super) pool_task_id: String,
     pub(super) workspace_lock_scope:
         &'a crate::handle::workspace_lock::WorkspaceLockScope,
+    /// The already verified submission-time `TurnScope` from admission. This is
+    /// the single source of truth for outbound context, tools and plan roots.
+    pub(super) confirmed_turn_scope: Option<&'a flowy_agent_core::TurnScope>,
     pub(super) pending_claim: &'a mut Option<AcceptedClaim>,
     pub(super) prepared_attachments:
         &'a mut Option<crate::session_attachments::PreparedAttachmentPromotion>,
@@ -210,6 +213,7 @@ impl AgentRuntime {
             mut pre_staged,
             pool_task_id,
             workspace_lock_scope,
+            confirmed_turn_scope,
             pending_claim,
             prepared_attachments,
         } = input;
@@ -238,12 +242,56 @@ impl AgentRuntime {
         > = None;
         let mut worker_prompt_mode: Option<WorkerPromptMode> = None;
         if core_session.role == SessionRole::Router {
+            let submission_key =
+                submission.map(|sub| format!("submission-{sub:032x}"));
+            let (turn_scope, turn_workspace_root) =
+                if let Some(scope) = confirmed_turn_scope {
+                    let workspace_root = match scope.origin {
+                        flowy_agent_core::SessionOrigin::Home => None,
+                        _ => scope.workspace.as_ref().map(|ws| ws.root.clone()),
+                    };
+                    (
+                        router::space_state::outbound_scope_for_origin(
+                            &scope.origin,
+                            workspace_root.as_deref(),
+                        ),
+                        workspace_root,
+                    )
+                } else {
+                    router::space_state::resolve_router_turn_scope(
+                        &router::space_state::RouterTurnScopeQuery {
+                            store_root: &state.root,
+                            core_session,
+                            submission_id: submission_key.as_deref(),
+                            origin_message_id: turn_attribution
+                                .origin_message_id
+                                .as_deref(),
+                        },
+                    )
+                };
+            run_config.outbound_context_scope = Some(turn_scope.clone());
             // Router keeps thinking on, capped at low effort to bound latency.
             run_config.route.thinking = Some(ThinkingLevel::Low);
-            run_config.registry = router::router_tool_registry(
+            let dispatch_turn_scope =
+                confirmed_turn_scope.cloned().or_else(|| match &turn_scope {
+                    flowy_agent_core::OutboundContextScope::Scoped(key) if key == "home" => {
+                        Some(flowy_agent_core::TurnScope::home())
+                    }
+                    flowy_agent_core::OutboundContextScope::Scoped(_)
+                    | flowy_agent_core::OutboundContextScope::UnknownFailClosed => None,
+                });
+            let inspect_scope = router::collect_router_inspect_scope(
+                turn_scope.clone(),
+                turn_workspace_root,
+                dispatch_turn_scope,
+                authorized_attachments,
+                effective_submission.as_ref(),
+            );
+            run_config.registry = router::router_tool_registry_for_scope(
                 Arc::downgrade(self),
                 id.clone(),
                 is_router_announcement,
+                inspect_scope,
             );
             run_config.pre_tool_hook = Some(if is_router_announcement {
                 router::build_announcement_pre_tool_hook()
@@ -273,6 +321,7 @@ impl AgentRuntime {
                     &id,
                     is_router_announcement,
                     &router_turn_context,
+                    Some(&turn_scope),
                 );
             if !is_internal_event_turn
                 && !router_turn_context.is_empty()
@@ -696,13 +745,14 @@ impl AgentRuntime {
             );
         }
         if core_session.scoped_target_lock.is_none()
-            && let Some((service, conversation)) =
+            && let Some((service, conversation, context_scope)) =
                 self.automation_tools_for(core_session)
         {
             crate::automation_tools::register(
                 &run_config.registry,
                 &service,
                 &conversation,
+                &context_scope,
             );
         }
         if let Some(mode) = worker_prompt_mode {

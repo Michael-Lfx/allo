@@ -18,7 +18,7 @@ pub use coordination_types::{
     GOAL_CONTINUATION_BUDGET, GoalPhase, GoalStep, OpenGoal,
     PendingRouterFollowup, QuestionResultRecord, SessionRole,
     SubmissionAttribution, TurnScope, WorkAccessMode, WorkDependencySpec,
-    brief_fingerprint,
+    WorkerProvenance, brief_fingerprint,
 };
 pub use jsonl_store::{
     CURRENT_HISTORY_SCHEMA_VERSION, DEFAULT_ARCHIVE_RETENTION_DAYS,

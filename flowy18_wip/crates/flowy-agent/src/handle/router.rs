@@ -19,6 +19,8 @@ mod dispatch_execution;
 mod dispatch_planner;
 mod dispatch_tool;
 mod fast_lane;
+#[cfg(test)]
+mod fix01_cross_project_context_tests;
 mod managed_plan;
 mod ownership_guard;
 #[cfg(test)]
@@ -37,12 +39,17 @@ pub(super) use self::child_projection::{
 };
 pub(super) use self::dispatch_planner::dispatch_fingerprint;
 #[cfg(test)]
-pub(super) use self::dispatch_tool::dispatch_work_tool;
+pub(super) use self::dispatch_tool::{
+    dispatch_work_tool, dispatch_work_tool_bound,
+};
+#[cfg(test)]
+pub(super) use self::fast_lane::router_tool_registry;
 pub(super) use self::fast_lane::{
     build_announcement_pre_tool_hook, build_router_dynamic_context_tail,
     build_router_system_prompt, normalize_router_provider_hint,
-    router_tool_registry,
+    router_tool_registry_for_scope,
 };
+pub(super) use self::managed_plan::collect_router_inspect_scope;
 pub use self::managed_plan::{
     ManagedPlanWriteReceipt, guard_dispatch_directory_hijack,
     issue_router_managed_plan_write, write_managed_plan,
@@ -165,6 +172,12 @@ pub(super) struct DispatchWorkRequest {
     pub(super) inherited_skills: Vec<SkillInvocationRef>,
     pub(super) context_references: Vec<ContextReference>,
     pub(super) authorized_attachments: Vec<AttachmentReference>,
+    /// Host-only scope override for automation runs. Never populated from
+    /// model tool arguments.
+    pub(super) automation_turn_scope: Option<flowy_agent_core::TurnScope>,
+    /// Host-only scope binding for ordinary model-initiated `dispatch_work`.
+    pub(super) explicit_dispatch_turn_scope:
+        Option<flowy_agent_core::TurnScope>,
 }
 
 impl Default for DispatchWorkRequest {
@@ -185,6 +198,8 @@ impl Default for DispatchWorkRequest {
             inherited_skills: Vec::new(),
             context_references: Vec::new(),
             authorized_attachments: Vec::new(),
+            automation_turn_scope: None,
+            explicit_dispatch_turn_scope: None,
         }
     }
 }

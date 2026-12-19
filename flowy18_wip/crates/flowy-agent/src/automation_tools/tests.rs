@@ -41,7 +41,7 @@ fn registry(
     conversation: &str,
 ) -> ToolRegistry {
     let registry = ToolRegistry::new();
-    register(&registry, service, conversation);
+    register(&registry, service, conversation, &TurnScope::home());
     registry
 }
 
@@ -301,4 +301,168 @@ async fn invalid_arguments_are_reported_to_the_model() {
     )
     .await;
     assert_eq!(manual["error"], "invalid_request");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn same_conversation_scopes_isolate_all_management_tools() {
+    let service = service();
+    service.set_signed_in(true);
+    let scope_a = TurnScope::project(
+        Some("alpha".to_owned()),
+        std::env::temp_dir().join("flowy-auto-scope-alpha"),
+    );
+    let scope_b = TurnScope::project(
+        Some("beta".to_owned()),
+        std::env::temp_dir().join("flowy-auto-scope-beta"),
+    );
+    let registry_a = ToolRegistry::new();
+    register(&registry_a, &service, "r-shared", &scope_a);
+    let registry_b = ToolRegistry::new();
+    register(&registry_b, &service, "r-shared", &scope_b);
+    let registry_home = registry(&service, "r-shared");
+
+    let created = call(
+        &registry_a,
+        "automation_create",
+        json!({ "definition": weekly_definition("read") }),
+    )
+    .await;
+    let id = created["id"].clone();
+    assert!(id.is_string(), "{created:?}");
+    let started = call(
+        &registry_a,
+        "automation_run_now",
+        json!({ "automation_id": id }),
+    )
+    .await;
+    let owner_run_id = started["run"]["id"].clone();
+    assert!(owner_run_id.is_string(), "{started:?}");
+    let foreign_cancel = call(
+        &registry_b,
+        "automation_cancel_run",
+        json!({ "run_id": owner_run_id }),
+    )
+    .await;
+    assert_eq!(
+        foreign_cancel["error"], "not_found",
+        "B must not cancel A's actual run: {foreign_cancel:?}"
+    );
+    assert_eq!(
+        call(&registry_b, "automation_list", json!({})).await["automations"],
+        json!([])
+    );
+    assert_eq!(
+        call(&registry_home, "automation_list", json!({})).await["automations"],
+        json!([])
+    );
+    let definition = weekly_definition("write");
+    for (principal, label) in [(&registry_b, "B"), (&registry_home, "Home")] {
+        for name in [
+            "automation_get",
+            "automation_pause",
+            "automation_resume",
+            "automation_delete",
+            "automation_history",
+            "automation_run_now",
+        ] {
+            let result =
+                call(principal, name, json!({ "automation_id": id })).await;
+            assert_eq!(
+                result["error"], "not_found",
+                "{label} {name}: {result:?}"
+            );
+        }
+        let updated = call(
+            principal,
+            "automation_update",
+            json!({ "automation_id": id, "definition": definition }),
+        )
+        .await;
+        assert_eq!(
+            updated["error"], "not_found",
+            "{label} update: {updated:?}"
+        );
+        let cancelled = call(
+            principal,
+            "automation_cancel_run",
+            json!({ "run_id": owner_run_id }),
+        )
+        .await;
+        assert_eq!(
+            cancelled["error"], "not_found",
+            "{label} cancel: {cancelled:?}"
+        );
+    }
+    // Legacy rows without a persisted scope are invisible even to Home.
+    let legacy = service
+        .create(
+            "r-shared",
+            AutomationInput {
+                title: "legacy unscoped".into(),
+                action: Action::Reminder {
+                    text: "legacy".into(),
+                },
+                trigger: TriggerSpec::Once {
+                    scheduled_at_ms: flowy_automation::now_ms() + 86_400_000,
+                },
+                access: Access::Read,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        call(&registry_home, "automation_list", json!({})).await["automations"],
+        json!([])
+    );
+    assert_eq!(
+        call(
+            &registry_home,
+            "automation_get",
+            json!({ "automation_id": legacy.id.to_string() })
+        )
+        .await["error"],
+        "not_found"
+    );
+    let owner_get = call(
+        &registry_a,
+        "automation_get",
+        json!({ "automation_id": id }),
+    )
+    .await;
+    assert_eq!(owner_get["conversation_id"], "r-shared");
+    assert!(owner_get.get("context_scope_json").is_none());
+}
+
+// start_now records the run before spawning the executor. On the current-thread
+// runtime these synchronous tool calls can inspect it before the first poll.
+#[tokio::test]
+async fn home_can_cancel_its_own_live_run_but_project_cannot() {
+    let service = service();
+    service.set_signed_in(true);
+    let home = registry(&service, "shared");
+    let project = ToolRegistry::new();
+    register(
+        &project,
+        &service,
+        "shared",
+        &TurnScope::project(Some("alpha".into()), std::env::temp_dir()),
+    );
+    let task = call(
+        &home,
+        "automation_create",
+        json!({ "definition": weekly_definition("read") }),
+    )
+    .await;
+    let started = call(
+        &home,
+        "automation_run_now",
+        json!({ "automation_id": task["id"] }),
+    )
+    .await;
+    let id = started["run"]["id"].as_str().expect("live Home run");
+    let args = json!({ "run_id": id });
+    let denied = call(&project, "automation_cancel_run", args.clone()).await;
+    assert_eq!(denied["error"], "not_found");
+    let cancelled = call(&home, "automation_cancel_run", args).await;
+    assert_eq!(cancelled["run_id"], id);
+    assert_eq!(cancelled["cancelled"], true);
 }

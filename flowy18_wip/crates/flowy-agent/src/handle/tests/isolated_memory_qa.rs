@@ -1380,6 +1380,8 @@ fn dm18_dm20_dm21_extended_guards_after_gate_forget_and_followup() {
         .expect("inflight item");
 
     let router = handle.create_router_session().expect("router");
+    // Keep the automatic title request out of the paging POST count.
+    handle.rename_session(&router, "Paging test").unwrap();
     let other_router = handle.create_router_session().expect("other router");
     *lock(&handle.inner.state.active) = Some(router.clone());
 
@@ -1844,6 +1846,7 @@ fn dm18_dm20_dm21_extended_guards_after_gate_forget_and_followup() {
         all_posts.len() > posts_before,
         "expected ordinary follow-up POST"
     );
+    assert_eq!(all_posts.len(), posts_before + 1);
     let ord_body = &all_posts[posts_before].body;
     assert!(ord_body.contains("普通续聊问候"));
     for needle in [

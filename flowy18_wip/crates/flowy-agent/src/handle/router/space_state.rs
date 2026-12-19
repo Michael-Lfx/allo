@@ -14,7 +14,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use flowy_agent_core::{
-    Engine, SessionOrigin, SessionRole, SubmissionOutcome, TurnState,
+    Engine, OutboundContextScope, SessionOrigin, SessionRecord, SessionRole,
+    SubmissionOutcome, TurnState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -844,6 +845,255 @@ pub(in crate::handle) fn lookup_turn_workspace_scope_with_record(
                 .and_then(|orig| parent.submission_scopes.get(orig))
         })?;
     Some(TurnWorkspaceScope::from_turn_scope(durable))
+}
+
+/// Recovers the full live-validated `TurnScope` for a Router card resume from
+/// the host's original card-origin/submission record. Both the durable B1 map
+/// and its process-local mirror must agree when present; a hash-only or
+/// missing record is rejected instead of borrowing the current Router window.
+pub(in crate::handle) fn recover_card_resume_turn_scope(
+    root: &Path,
+    record: &flowy_agent_core::SessionRecord,
+    origin_message_id: Option<&str>,
+) -> Result<Option<flowy_agent_core::TurnScope>, &'static str> {
+    if record.role != SessionRole::Router {
+        return Ok(None);
+    }
+    let Some(origin) =
+        origin_message_id.map(str::trim).filter(|id| !id.is_empty())
+    else {
+        return Err("project.folder_unavailable");
+    };
+    let durable = record.submission_scopes.get(origin).cloned();
+    let in_memory =
+        lookup_turn_workspace_scope(root, &record.id, None, Some(origin))
+            .map(|scope| scope.to_turn_scope());
+    let scope = match (durable, in_memory) {
+        (Some(durable), Some(in_memory)) => {
+            let durable_key = canonical_context_scope_key(
+                &durable.origin,
+                durable.workspace.as_ref().map(|ws| ws.root.as_path()),
+            );
+            let memory_key = canonical_context_scope_key(
+                &in_memory.origin,
+                in_memory.workspace.as_ref().map(|ws| ws.root.as_path()),
+            );
+            if durable_key.is_none() || durable_key != memory_key {
+                return Err("project.folder_unavailable");
+            }
+            durable
+        }
+        (Some(durable), None) => durable,
+        (None, Some(in_memory)) => in_memory,
+        (None, None) => return Err("project.folder_unavailable"),
+    };
+    let verified = match crate::handle::sessions::validate_turn_scope(&scope) {
+        Ok(verified) => verified,
+        Err(reason) => return Err(reason.notice_key()),
+    };
+    Ok(Some(verified))
+}
+
+/// Computes the canonical, collision-resistant outbound context scope key
+/// for a session/turn origin and optional workspace directory.
+///
+/// - `SessionOrigin::Home` -> `Some("home")` (ignores per-session internal
+///   Home sandbox directories so the Home primary Router and Home Workers
+///   share one scope without colliding with any project scope).
+/// - `SessionOrigin::Project { project_id }` -> `Some("project:v1:<sha256>")`
+///   hashing both trimmed `project_id` and normalized `workspace_root` (so
+///   same-named project directories under different paths never collide), or
+///   `None` when both are absent.
+/// - `SessionOrigin::Unknown` -> `None` (fail-closed; never guesses ownership).
+#[must_use]
+pub fn canonical_context_scope_key(
+    origin: &SessionOrigin,
+    workspace_root: Option<&Path>,
+) -> Option<String> {
+    use sha2::{Digest as _, Sha256};
+
+    match origin {
+        SessionOrigin::Home => Some("home".to_owned()),
+        SessionOrigin::Unknown => None,
+        SessionOrigin::Project { project_id } => {
+            let pid = project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty());
+            let norm_root = workspace_root
+                .map(|root| {
+                    normalize_store_root(root).to_string_lossy().into_owned()
+                })
+                .filter(|root| !root.trim().is_empty());
+            let mut hasher = Sha256::new();
+            match (pid, norm_root.as_deref()) {
+                (Some(id), Some(root)) => {
+                    hasher.update(b"id:");
+                    hasher.update(id.as_bytes());
+                    hasher.update(b"\0root:");
+                    hasher.update(root.as_bytes());
+                }
+                (None, Some(root)) => {
+                    hasher.update(b"root:");
+                    hasher.update(root.as_bytes());
+                }
+                (Some(id), None) => {
+                    hasher.update(b"id:");
+                    hasher.update(id.as_bytes());
+                }
+                (None, None) => return None,
+            }
+            let digest = hasher.finalize();
+            let mut hex = String::with_capacity(64);
+            for byte in digest {
+                use std::fmt::Write as _;
+                let _ = write!(&mut hex, "{byte:02x}");
+            }
+            Some(format!("project:v1:{hex}"))
+        }
+    }
+}
+
+#[must_use]
+pub(in crate::handle) fn outbound_scope_for_origin(
+    origin: &SessionOrigin,
+    workspace_root: Option<&Path>,
+) -> OutboundContextScope {
+    canonical_context_scope_key(origin, workspace_root).map_or(
+        OutboundContextScope::UnknownFailClosed,
+        OutboundContextScope::Scoped,
+    )
+}
+
+#[must_use]
+pub(in crate::handle) fn child_work_matches_scope(
+    work: &super::ChildWorkSummary,
+    scope: &OutboundContextScope,
+) -> bool {
+    let OutboundContextScope::Scoped(target) = scope else {
+        return false;
+    };
+    canonical_context_scope_key(&work.origin, work.workspace_root.as_deref())
+        .is_some_and(|key| key == *target)
+}
+
+#[must_use]
+pub(in crate::handle) fn session_record_matches_scope(
+    record: &SessionRecord,
+    scope: &OutboundContextScope,
+) -> bool {
+    let OutboundContextScope::Scoped(target) = scope else {
+        return false;
+    };
+    canonical_context_scope_key(
+        &record.origin,
+        record.workspace.as_ref().map(|ws| ws.root.as_path()),
+    )
+    .is_some_and(|key| key == *target)
+}
+
+/// Returns `true` when `message_id` has a recorded scope in
+/// `router.turn_context_scopes` that explicitly disagrees with `scope` (or
+/// when `scope` is `UnknownFailClosed`).
+#[must_use]
+pub(in crate::handle) fn message_recorded_scope_mismatch(
+    router: &SessionRecord,
+    message_id: &str,
+    scope: &OutboundContextScope,
+) -> bool {
+    let OutboundContextScope::Scoped(target) = scope else {
+        return true;
+    };
+    let Some(msg) = router.messages.iter().find(|m| m.id == message_id) else {
+        return false;
+    };
+    let recorded = msg
+        .turn_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .and_then(|tid| router.turn_context_scopes.get(tid))
+        .or_else(|| router.turn_context_scopes.get(&msg.id))
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    recorded.is_some_and(|recorded_key| recorded_key != target.as_str())
+}
+
+pub(in crate::handle) struct RouterTurnScopeQuery<'a> {
+    pub(in crate::handle) store_root: &'a Path,
+    pub(in crate::handle) core_session: &'a SessionRecord,
+    pub(in crate::handle) submission_id: Option<&'a str>,
+    pub(in crate::handle) origin_message_id: Option<&'a str>,
+}
+
+/// Resolves the confirmed `(OutboundContextScope, workspace_root)` for an
+/// internal Router turn that did not arrive with an admitted `TurnScope`.
+/// First uses the durable B1 submission/origin scope and its in-memory mirror,
+/// then the recorded `origin_message_id` scope for card resume or goal
+/// continuation. Anything else fails closed; Router record origin/workspace
+/// and the active window are never guessed as a fallback owner.
+#[must_use]
+pub(in crate::handle) fn resolve_router_turn_scope(
+    query: &RouterTurnScopeQuery<'_>,
+) -> (OutboundContextScope, Option<PathBuf>) {
+    if let Some(ws_scope) = lookup_turn_workspace_scope_with_record(
+        query.store_root,
+        query.core_session,
+        query.submission_id,
+        query.origin_message_id,
+    ) {
+        let ws_root = (ws_scope.origin != SessionOrigin::Home)
+            .then(|| ws_scope.workspace.map(|ws| ws.root))
+            .flatten();
+        let scope =
+            outbound_scope_for_origin(&ws_scope.origin, ws_root.as_deref());
+        return (scope, ws_root);
+    }
+
+    if let Some(origin_id) = query
+        .origin_message_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        && let Some(orig_msg) = query
+            .core_session
+            .messages
+            .iter()
+            .find(|msg| msg.id == origin_id)
+    {
+        let recorded = orig_msg
+            .turn_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .and_then(|tid| query.core_session.turn_context_scopes.get(tid))
+            .or_else(|| query.core_session.turn_context_scopes.get(origin_id))
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|scope| !scope.is_empty());
+        return match recorded {
+            Some(key) => {
+                let scope = OutboundContextScope::Scoped(key.to_owned());
+                let ws_root = (key != "home"
+                    && session_record_matches_scope(
+                        query.core_session,
+                        &scope,
+                    ))
+                .then(|| {
+                    query
+                        .core_session
+                        .workspace
+                        .as_ref()
+                        .map(|ws| ws.root.clone())
+                })
+                .flatten();
+                (scope, ws_root)
+            }
+            None => (OutboundContextScope::UnknownFailClosed, None),
+        };
+    }
+
+    (OutboundContextScope::UnknownFailClosed, None)
 }
 
 /// Returns `true` for internal host control prompts that must be excluded from

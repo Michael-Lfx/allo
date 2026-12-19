@@ -315,7 +315,7 @@ impl AgentRuntime {
                 })
                 .unwrap_or(false)
         {
-            crate::handle::work_events::push_work_event(
+            crate::handle::work_events::push_worker_work_event(
                 &self.state,
                 &root_id,
                 crate::handle::work_events::WorkEvent {
@@ -327,6 +327,7 @@ impl AgentRuntime {
                     kind: crate::handle::work_events::WorkEventKind::Failed,
                     observed_at_ms: now,
                 },
+                Some(engine),
             );
             crate::handle::work_events::schedule_router_inbox_flush(self, &root_id);
         }

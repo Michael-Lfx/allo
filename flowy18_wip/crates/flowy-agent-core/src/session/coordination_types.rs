@@ -38,6 +38,23 @@ pub enum WorkAccessMode {
     ReadWrite,
 }
 
+/// Trusted host-stamped provenance of a Worker session. Persisted with the
+/// Worker so tool admission and result settlement do not depend on bounded
+/// Router dispatch indexes or model-supplied identifiers.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerProvenance {
+    /// Dispatched by a user/ordinary Router turn, including explicit retries.
+    Interactive,
+    /// Created by the trusted host automation executor.
+    Automation,
+    /// Legacy or not yet durably attributed; callers must fail closed.
+    #[default]
+    Unknown,
+}
+
 impl WorkAccessMode {
     #[must_use]
     pub const fn is_default(&self) -> bool {

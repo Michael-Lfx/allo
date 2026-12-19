@@ -179,10 +179,24 @@ fn eval_02_router_inspect_and_write_plan_blocks_sensitive_env() {
         "sensitive .env contents must never leak into tool results"
     );
 
-    let managed_plan = data_root
-        .join("managed_plans")
-        .join(&router_id)
-        .join("launch-plan.md");
+    assert_eq!(
+        handle.active_session_id().as_deref(),
+        Some(router_id.as_str())
+    );
+    let scope = handle.active_context_scope_key().expect("project scope");
+    let digest = scope.strip_prefix("project:v1:").expect("project key");
+    let router_plans = data_root.join("managed_plans").join(&router_id);
+    let managed_plan =
+        router_plans.join(format!("project-v1-{digest}/launch-plan.md"));
+    for forbidden in [
+        router_plans.join("launch-plan.md"),
+        router_plans.join("home/launch-plan.md"),
+    ] {
+        assert!(
+            !flowy_core::fs::exists(&forbidden).unwrap(),
+            "{forbidden:?}"
+        );
+    }
     assert!(
         flowy_core::fs::is_file(&managed_plan),
         "write_plan must persist inside managed_plans dir: {}",

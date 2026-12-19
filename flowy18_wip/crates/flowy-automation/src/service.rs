@@ -71,7 +71,7 @@ impl AutomationService {
         conversation_id: &str,
         input: AutomationInput,
     ) -> Result<Automation, ServiceError> {
-        self.create_with(conversation_id, input, true)
+        self.create_with(conversation_id, input, true, None)
     }
 
     /// Created by the agent on the user's behalf: saved paused, with no
@@ -82,7 +82,42 @@ impl AutomationService {
         conversation_id: &str,
         input: AutomationInput,
     ) -> Result<Automation, ServiceError> {
-        self.create_with(conversation_id, input, false)
+        self.create_with(conversation_id, input, false, None)
+    }
+
+    /// Creates a paused automation permanently owned by a validated host
+    /// context scope (serialized by the caller). Legacy unscoped creation
+    /// stays available to existing UI/API callers but never matches a scoped
+    /// agent tool principal.
+    pub fn create_pending_in_scope(
+        &self,
+        conversation_id: &str,
+        input: AutomationInput,
+        context_scope_json: &str,
+    ) -> Result<Automation, ServiceError> {
+        if context_scope_json.trim().is_empty() {
+            return Err(ServiceError::Invalid("context scope is missing"));
+        }
+        self.create_with(
+            conversation_id,
+            input,
+            false,
+            Some(context_scope_json),
+        )
+    }
+
+    /// Confirmed variant used by trusted host setup/tests; agent tools always
+    /// create unconfirmed agent tasks pending verification.
+    pub fn create_in_scope(
+        &self,
+        conversation_id: &str,
+        input: AutomationInput,
+        context_scope_json: &str,
+    ) -> Result<Automation, ServiceError> {
+        if context_scope_json.trim().is_empty() {
+            return Err(ServiceError::Invalid("context scope is missing"));
+        }
+        self.create_with(conversation_id, input, true, Some(context_scope_json))
     }
 
     fn create_with(
@@ -90,6 +125,7 @@ impl AutomationService {
         conversation_id: &str,
         input: AutomationInput,
         confirmed: bool,
+        context_scope_json: Option<&str>,
     ) -> Result<Automation, ServiceError> {
         validate(&input)?;
         if conversation_id.trim().is_empty() {
@@ -112,6 +148,7 @@ impl AutomationService {
             next_run_at_ms: None,
             created_at_ms: now,
             updated_at_ms: now,
+            context_scope_json: context_scope_json.map(str::to_owned),
         };
         self.save(automation, now)
     }

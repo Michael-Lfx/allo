@@ -209,7 +209,6 @@ impl AgentRuntime {
         } else {
             None
         };
-        self.validate_session_workspace_by_record(&id, &core_session)?;
         let is_card_resume = resumed.as_ref().is_some_and(|item| {
             matches!(item.prompt_source, MessageSource::CardResume)
                 || item.contract.is_some()
@@ -244,6 +243,14 @@ impl AgentRuntime {
         } else {
             None
         };
+        if let Some(scope) = effective_turn_scope.as_ref() {
+            // This turn owns its already verified scope; a stale directory
+            // bound to the shared Router window must not block it.
+            sessions::validate_turn_scope(scope)
+                .map_err(contracts::FollowupScopeBlockReason::notice_key)?;
+        } else {
+            self.validate_session_workspace_by_record(&id, &core_session)?;
+        }
         if let Some(expected_ver) =
             pending_claim.as_ref().and_then(|c| c.expected_task_version)
         {

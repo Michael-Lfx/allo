@@ -864,6 +864,7 @@ fn work_event_batch_and_prompt_surface_active_sibling_discipline() {
                                 &rid,
                                 true,
                                 &crate::handle::RouterTurnSubmissionContext::default(),
+                                None,
                             )
                             .unwrap_or_default();
                     }

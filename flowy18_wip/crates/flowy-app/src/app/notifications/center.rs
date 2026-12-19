@@ -322,7 +322,12 @@ impl NotificationCenter {
                 redact_trace_text(auto.title.trim())
             };
             let conv_id = &auto.conversation_id;
-            let viewing = viewing_auto || is_viewing_session(sync, conv_id);
+            let active_scope = sync.agent.active_context_scope_key();
+            let same_space = active_scope.is_some()
+                && flowy_agent::automation_context_scope_key(&auto).as_deref()
+                    == active_scope.as_deref();
+            let viewing = viewing_auto
+                || (is_viewing_session(sync, conv_id) && same_space);
             for run in runs {
                 let item = automation_run_item(
                     sync.i18n,

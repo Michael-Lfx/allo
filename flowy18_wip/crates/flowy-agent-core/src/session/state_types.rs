@@ -315,6 +315,10 @@ pub struct SessionRecord {
     pub role: SessionRole,
     #[serde(default, skip_serializing_if = "WorkAccessMode::is_default")]
     pub access_mode: WorkAccessMode,
+    /// Host-stamped at Worker creation; never derived from model arguments or
+    /// the bounded Router dispatch index.
+    #[serde(default)]
+    pub worker_provenance: super::coordination_types::WorkerProvenance,
     /// Explicit validation-only dispatch. Ordinary read-only workers and
     /// sessions created before this flag must retain their original toolset.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -365,6 +369,12 @@ pub struct SessionRecord {
     /// root session strictly for filtering dialogue memory candidates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matter_id: Option<String>,
+    /// Durable mapping from `turn_id` (or direct-appended message `id`) to its
+    /// confirmed canonical outbound context scope key (`home` or
+    /// `project:v1:<sha256>`). Used strictly for outbound model-context
+    /// filtering without mutating local history or guessing legacy scopes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub turn_context_scopes: BTreeMap<String, String>,
 }
 
 impl SessionRecord {
@@ -394,6 +404,7 @@ impl SessionRecord {
             archived: self.archived,
             role: self.role,
             access_mode: self.access_mode,
+            worker_provenance: self.worker_provenance,
             xlsx_preflight: self.xlsx_preflight,
             pending_router_followups: self.pending_router_followups.clone(),
             dispatch_requests: self.dispatch_requests.clone(),
@@ -416,6 +427,7 @@ impl SessionRecord {
             telemetry: Vec::new(),
             last_route_key: self.last_route_key.clone(),
             matter_id: self.matter_id.clone(),
+            turn_context_scopes: self.turn_context_scopes.clone(),
         }
     }
 }
@@ -480,6 +492,35 @@ mod tests {
             serialized.get("matter_id").and_then(|v| v.as_str()),
             Some("sub-matter-01"),
             "SessionRecord and metadata_only_clone must preserve matter_id"
+        );
+    }
+
+    #[test]
+    fn turn_context_scopes_roundtrips_json_and_metadata_patch() {
+        let empty: SessionRecord =
+            serde_json::from_str(r#"{"id":"s-legacy"}"#).unwrap();
+        assert!(empty.turn_context_scopes.is_empty());
+        assert!(
+            serde_json::to_value(&empty)
+                .unwrap()
+                .get("turn_context_scopes")
+                .is_none(),
+            "empty turn_context_scopes must be omitted from JSON"
+        );
+
+        let mut record = empty;
+        record
+            .turn_context_scopes
+            .insert("turn-a".to_owned(), "project:v1:abc".to_owned());
+        let patch = serde_json::to_vec(&record.metadata_only_clone()).unwrap();
+        let restored: SessionRecord = serde_json::from_slice(&patch).unwrap();
+        assert_eq!(
+            restored
+                .turn_context_scopes
+                .get("turn-a")
+                .map(String::as_str),
+            Some("project:v1:abc"),
+            "SessionRecord and metadata_only_clone must preserve turn_context_scopes"
         );
     }
 }
