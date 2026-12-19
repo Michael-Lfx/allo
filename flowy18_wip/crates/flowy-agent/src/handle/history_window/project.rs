@@ -920,13 +920,9 @@ pub(super) fn classify_window_rows(
     {
         for work in input.child_works {
             let child_info = meta.child_meta.get(&work.work_id);
-            let origin_opt = meta
-                .dispatch_requests
-                .values()
-                .find(|d| d.worker_id == work.work_id)
-                .and_then(|d| d.origin_message_id.clone())
-                .or_else(|| child_info.and_then(|c| c.default_origin.clone()));
-            let turn_opt = match origin_opt.as_deref() {
+            let origin_opt =
+                child_info.and_then(|c| c.default_origin.as_deref());
+            let turn_opt = match origin_opt {
                 Some(orig) => input.origin.origin_to_turn.get(orig).copied(),
                 None if child_info.is_some_and(|c| c.is_legacy_unversioned) => {
                     input

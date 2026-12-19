@@ -214,7 +214,10 @@ fn assemble_session_inputs(
     summaries: Vec<SessionSummary>,
     live_entries: &mut HashMap<String, LiveBoardEntry>,
     live_reported: &HashMap<String, ReportedContextUsage>,
-    record_by_id: &HashMap<&str, &SessionRecord>,
+    (record_by_id, artifacts): (
+        &HashMap<&str, &SessionRecord>,
+        Option<ArtifactLookup<'_>>,
+    ),
     children_by_root: &HashMap<&str, Vec<&SessionRecord>>,
     turn_usage_runtime: TurnUsageRuntimeContext<'_>,
     mut build_child_works: impl FnMut(
@@ -247,7 +250,10 @@ fn assemble_session_inputs(
             && let Some(&router_rec) = record_by_id.get(summary.id.as_str())
         {
             append_projected_question_results_for_record(
-                router_rec, &mut lines,
+                router_rec,
+                &mut lines,
+                artifacts,
+                |id| record_by_id.get(id).copied(),
             );
             append_pending_router_followups_for_record(router_rec, &mut lines);
         }
@@ -569,7 +575,7 @@ impl AgentHandle {
                         summaries,
                         &mut live_entries,
                         &live_reported_contexts,
-                        &record_by_id,
+                        (&record_by_id, artifacts),
                         &children_by_root,
                         TurnUsageRuntimeContext {
                             active_session_ids: Some(&merged_active_ids),
@@ -715,7 +721,7 @@ impl AgentHandle {
             summaries,
             &mut live_entries,
             &live_reported_contexts,
-            &HashMap::new(),
+            (&HashMap::new(), None),
             &HashMap::new(),
             TurnUsageRuntimeContext::default(),
             |_, _, _| Vec::new(),
@@ -970,7 +976,12 @@ impl AgentHandle {
         if role == SessionRole::Router
             && let Some(rec) = target_rec
         {
-            append_projected_question_results_for_record(rec, &mut lines);
+            append_projected_question_results_for_record(
+                rec,
+                &mut lines,
+                artifacts,
+                |id| record_by_id.get(id).copied(),
+            );
             append_pending_router_followups_for_record(rec, &mut lines);
         }
 

@@ -2,10 +2,13 @@
 
 use flowy_agent_core::{
     AcceptanceQueue, ContentBlock, Engine, Message, MessageSource,
-    QuestionResultRecord, Role, SessionRecord, TurnState,
+    QuestionResultRecord, Role, SessionRecord, SubmissionOutcome, TurnState,
+    WorkContract,
 };
 
-use crate::handle::{AgentRuntime, HostState, lock, now_ms};
+use crate::handle::{
+    AgentRuntime, HostState, lock, now_ms, work::receipt_matches_submission,
+};
 
 use super::batch_synthesis::{batch_needs_stage_synthesis, result_for_event};
 use super::deliverable_verification::{
@@ -36,7 +39,7 @@ pub(in crate::handle) fn commit_worker_question_result(
     state: &HostState,
     input: CommitResultInput<'_>,
 ) -> std::io::Result<Option<CommitResultOutcome>> {
-    let (Some(worker_rec), Some(router_rec)) = (
+    let (Some(mut worker_rec), Some(router_rec)) = (
         engine.session(input.worker_id),
         engine.session(input.router_id),
     ) else {
@@ -51,84 +54,6 @@ pub(in crate::handle) fn commit_worker_question_result(
             matches!(s.status, crate::handle::TurnStatus::DeliveryFailed)
         })
     {
-        return Ok(None);
-    }
-
-    let live_lines = lock(&state.live)
-        .get(input.worker_id)
-        .map(|s| s.projection.lines.clone());
-    let slice =
-        submission_message_slice(&worker_rec.messages, input.submission_id);
-    let verified = verify_submission_deliverables(
-        &worker_rec,
-        state.artifact_store.get(),
-        input.submission_id,
-        None,
-        false,
-        true,
-    );
-    let (extracted_body, artifact_ids, effective_is_error, contract_missing) =
-        if input.is_error {
-            let msg = input
-                .error_body
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("chat.status_error");
-            (msg.to_owned(), Vec::new(), true, Vec::new())
-        } else {
-            let final_body = confirmed_final_assistant_body(
-                slice,
-                live_lines.as_deref(),
-                input.submission_id.is_none(),
-            )
-            .unwrap_or_default();
-            let has_usable = !final_body.trim().is_empty()
-                || !verified.matched_artifact_ids.is_empty();
-            if has_usable {
-                if !verified.missing_items.is_empty()
-                    && let Some(sub) = input.submission_id
-                {
-                    let _ = engine.set_submission_outcome(
-                        input.worker_id,
-                        sub,
-                        flowy_agent_core::SubmissionOutcome::Partial {
-                            missing: verified.missing_items.clone(),
-                        },
-                    );
-                }
-                (
-                    final_body,
-                    verified.matched_artifact_ids,
-                    false,
-                    verified.missing_items,
-                )
-            } else {
-                if let Some(sub) = input.submission_id {
-                    let already_failed = matches!(
-                        worker_rec.submission_outcomes.get(sub),
-                        Some(
-                            flowy_agent_core::SubmissionOutcome::Failed { .. }
-                        )
-                    );
-                    if !already_failed {
-                        let _ = engine.set_submission_outcome(
-                            input.worker_id,
-                            sub,
-                            flowy_agent_core::SubmissionOutcome::Failed {
-                                message: "MISSING_DELIVERABLE".to_owned(),
-                            },
-                        );
-                    }
-                }
-                (
-                    "chat.result_missing_deliverable".to_owned(),
-                    Vec::new(),
-                    true,
-                    verified.missing_items,
-                )
-            }
-        };
-    if extracted_body.trim().is_empty() && artifact_ids.is_empty() {
         return Ok(None);
     }
 
@@ -149,16 +74,146 @@ pub(in crate::handle) fn commit_worker_question_result(
                 .and_then(|s| s.active_dispatch_receipt_id.clone())
         });
 
-    let contract_revision = input
-        .submission_id
-        .and_then(|sub| worker_rec.submission_revisions.get(sub).copied())
-        .or_else(|| worker_rec.work_contract.as_ref().map(|c| c.revision))
-        .unwrap_or(0);
-
     let queue = AcceptanceQueue::new(state.root.clone());
     let receipt_record = effective_receipt_id
         .as_deref()
         .and_then(|rid| queue.get(rid).ok().flatten());
+
+    let bound = receipt_record.as_ref().filter(|receipt| {
+        input.submission_id.is_some_and(|sub| {
+            receipt_matches_submission(&worker_rec, sub, receipt)
+        }) && input.attempt_id.is_none_or(|attempt| {
+            receipt.last_attempt_id.as_deref() == Some(attempt)
+        })
+    });
+    let active = worker_rec.work_contract.as_ref().map(|c| c.revision);
+    let revision = input.submission_id.map_or(active, |sub| {
+        worker_rec
+            .submission_revisions
+            .get(sub)
+            .copied()
+            .or_else(|| bound.and_then(|r| r.expected_task_version))
+    });
+    let contract_revision = revision.unwrap_or_default();
+    let historical = input.submission_id.filter(|_| {
+        revision.is_none()
+            || contract_revision
+                != active.unwrap_or_else(|| worker_rec.current_task_version())
+    });
+    if historical.is_some() {
+        // The journal omits empty lists, including on legacy receipts.
+        // Scope only this session snapshot, never the live Work contract.
+        worker_rec.work_contract = bound
+            .filter(|r| !r.expected_deliverables.is_empty())
+            .map(|r| WorkContract {
+                revision: contract_revision,
+                required_items: r.expected_deliverables.clone(),
+                ..WorkContract::default()
+            });
+    }
+    let previous =
+        historical.and_then(|sub| worker_rec.submission_outcomes.get(sub));
+
+    let live_lines = lock(&state.live)
+        .get(input.worker_id)
+        .map(|s| s.projection.lines.clone());
+    let slice =
+        submission_message_slice(&worker_rec.messages, input.submission_id);
+    let mut verified = verify_submission_deliverables(
+        &worker_rec,
+        state.artifact_store.get(),
+        input.submission_id,
+        None,
+        false,
+        true,
+    );
+    // A dispatch can add requirements to an existing contract. Its list
+    // alone cannot supersede the submission's persisted missing items.
+    let update_partial = match previous {
+        Some(SubmissionOutcome::Partial { missing }) => {
+            let mut combined = Vec::new();
+            for item in missing.iter().chain(&verified.missing_items) {
+                if !combined.contains(item) {
+                    combined.push(item.clone());
+                }
+            }
+            verified.missing_items = combined;
+            worker_rec.work_contract.is_some()
+                && verified.missing_items != *missing
+        }
+        Some(SubmissionOutcome::Failed { .. } | SubmissionOutcome::Aborted) => {
+            false
+        }
+        None | Some(SubmissionOutcome::Completed) => true,
+    };
+    let (extracted_body, artifact_ids, effective_is_error, contract_missing) =
+        if input.is_error {
+            let msg = input
+                .error_body
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("chat.status_error");
+            (msg.to_owned(), Vec::new(), true, Vec::new())
+        } else {
+            let final_body = confirmed_final_assistant_body(
+                slice,
+                live_lines.as_deref(),
+                input.submission_id.is_none(),
+            )
+            .unwrap_or_default();
+            let has_usable = !final_body.trim().is_empty()
+                || !verified.matched_artifact_ids.is_empty();
+            if has_usable {
+                if !verified.missing_items.is_empty()
+                    && update_partial
+                    && let Some(sub) = input.submission_id
+                {
+                    let _ = engine.set_submission_outcome(
+                        input.worker_id,
+                        sub,
+                        SubmissionOutcome::Partial {
+                            missing: verified.missing_items.clone(),
+                        },
+                    );
+                }
+                (
+                    final_body,
+                    verified.matched_artifact_ids,
+                    false,
+                    verified.missing_items,
+                )
+            } else {
+                if historical.is_some() && worker_rec.work_contract.is_none() {
+                    return Ok(None);
+                }
+                if previous.is_none()
+                    && let Some(sub) = input.submission_id
+                {
+                    let already_failed = matches!(
+                        worker_rec.submission_outcomes.get(sub),
+                        Some(SubmissionOutcome::Failed { .. })
+                    );
+                    if !already_failed {
+                        let _ = engine.set_submission_outcome(
+                            input.worker_id,
+                            sub,
+                            SubmissionOutcome::Failed {
+                                message: "MISSING_DELIVERABLE".to_owned(),
+                            },
+                        );
+                    }
+                }
+                (
+                    "chat.result_missing_deliverable".to_owned(),
+                    Vec::new(),
+                    true,
+                    verified.missing_items,
+                )
+            }
+        };
+    if extracted_body.trim().is_empty() && artifact_ids.is_empty() {
+        return Ok(None);
+    }
 
     let origin_message_id = input
         .submission_id
@@ -695,3 +750,6 @@ mod tests {
         assert!(shown.contains("CYCLE_GUARD_TRIPPED"));
     }
 }
+
+#[cfg(test)]
+mod recovery_tests;

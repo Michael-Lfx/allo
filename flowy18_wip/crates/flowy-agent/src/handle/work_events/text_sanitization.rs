@@ -2,7 +2,9 @@
 
 use flowy_agent_core::QuestionResultRecord;
 
-use super::deliverable_verification::is_control_signal_text;
+use super::deliverable_verification::{
+    extract_result_evidence, is_control_signal_text,
+};
 
 fn is_generated_work_id(token: &str) -> bool {
     let Some(rest) = token.strip_prefix("w-") else {
@@ -298,11 +300,26 @@ fn format_evidence_footer(
             extras.push(format!("数据时点：{clean_ts}"));
         }
     }
-    let unmentioned_missing: Vec<String> = missing_items
-        .iter()
-        .map(|m| sanitize_user_facing_text(m.trim()))
-        .filter(|m| !m.is_empty() && !body_text.contains(m.as_str()))
-        .collect();
+    // A filename in a title or a success claim is not a missing-item notice.
+    let mut unmentioned_missing = Vec::new();
+    if !missing_items.is_empty() {
+        let reported: Vec<_> = body_text
+            .lines()
+            .flat_map(|line| extract_result_evidence(line).2)
+            .collect();
+        for item in missing_items {
+            let clean = sanitize_user_facing_text(item.trim());
+            if !clean.is_empty()
+                && !reported.iter().any(|seen| {
+                    seen == &clean
+                        || seen.trim_end_matches(['.', '。']) == clean
+                })
+                && !unmentioned_missing.contains(&clean)
+            {
+                unmentioned_missing.push(clean);
+            }
+        }
+    }
     if !unmentioned_missing.is_empty() {
         extras.push(format!("缺项：{}", unmentioned_missing.join("、")));
     }
@@ -371,6 +388,8 @@ pub(in crate::handle) fn render_origin_group_text(
         if let Some(ts) = &rec.data_timestamp {
             latest_ts = Some(ts.clone());
         }
+        // Settlement already merged explicit data gaps with missing files.
+        // Re-parsing the original prose would revive resolved warnings.
         for m in &rec.missing_items {
             if !all_missing.contains(m) {
                 all_missing.push(m.clone());
@@ -393,3 +412,6 @@ pub(in crate::handle) fn render_origin_group_text(
     }
     base
 }
+
+#[cfg(test)]
+mod report_tests;
