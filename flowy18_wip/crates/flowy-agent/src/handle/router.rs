@@ -38,7 +38,7 @@ pub(super) use self::child_projection::{
     live_lines_verification_passed,
 };
 pub(super) use self::dispatch_planner::{
-    dispatch_fingerprint, recover_goal_steps,
+    dispatch_fingerprint, recover_goal_steps, single_step_gap,
 };
 #[cfg(test)]
 pub(super) use self::dispatch_tool::{

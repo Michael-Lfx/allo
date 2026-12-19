@@ -2043,6 +2043,62 @@ fn stage5_tc01_and_tc06_prompt_copy_hygiene_and_event_gating() {
         );
     }
 
+    // An informational gap in an otherwise delivered report must not
+    // schedule another Router turn, even after recovery. The original
+    // "idle" observation can precede an asynchronous continuation.
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+    let mut saved = flowy_agent_core::SessionIndex::load(&root)
+        .unwrap()
+        .sessions
+        .into_iter()
+        .find(|s| s.id == router_id)
+        .unwrap();
+    let result = &saved.question_results[0];
+    assert!(!result.missing_items.is_empty());
+    assert_eq!(result.artifact_ids.len(), 1);
+    let worker = engine.session(&result.worker_id).unwrap();
+    let sub = result.submission_id.clone().unwrap();
+    assert_eq!(
+        worker.submission_outcomes[&sub],
+        SubmissionOutcome::Completed
+    );
+    assert!(!work_events::worker_goal_needs_wake(
+        &engine, &router_id, &worker.id,
+    ));
+    let receipts = AcceptanceQueue::new(root.to_path_buf()).all().unwrap();
+    assert!(saved.open_goals.is_empty());
+    assert!(!router::recover_goal_steps(
+        &mut saved,
+        &receipts,
+        std::slice::from_ref(&worker),
+    ));
+    assert!(saved.open_goals.is_empty());
+    assert!(
+        !server
+            .recorded()
+            .iter()
+            .any(|req| req.last_user.starts_with("[GoalContinuation]"))
+    );
+
+    // A delivered file is not sufficient when the host also found a
+    // required item missing. Model partial settlement on a private snapshot.
+    let mut partial = worker;
+    saved.question_results[0]
+        .missing_items
+        .push("appendix.md".into());
+    partial.submission_outcomes.insert(
+        sub,
+        SubmissionOutcome::Partial {
+            missing: vec!["appendix.md".into()],
+        },
+    );
+    assert!(router::recover_goal_steps(
+        &mut saved,
+        &receipts,
+        &[partial]
+    ));
+    assert_eq!(saved.open_goals.len(), 1);
+
     // 5) Cancelled background task updates status cleanly without spurious WorkEventBatch chatter.
     let prior_batches = announce_batches.lock().unwrap().len();
     handle

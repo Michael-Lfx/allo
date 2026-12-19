@@ -500,6 +500,30 @@ fn bind_legacy_steps(
     changed
 }
 
+/// Settlement includes both informational caveats copied from the body and
+/// missing deliverables in the displayed result. A verified file can carry
+/// the former without reopening its task. Actual shortages persist as
+/// Partial on the submission, even if other files have been delivered.
+pub(in crate::handle) fn single_step_gap(
+    worker: &SessionRecord,
+    result: &flowy_agent_core::QuestionResultRecord,
+) -> bool {
+    if result.missing_items.is_empty() {
+        return false;
+    }
+    let delivered = !result.is_error
+        && !result.artifact_ids.is_empty()
+        && result.submission_id.as_ref().is_some_and(|sub| {
+            worker.submission_revisions.get(sub)
+                == Some(&result.contract_revision)
+                && matches!(
+                    worker.submission_outcomes.get(sub),
+                    Some(flowy_agent_core::SubmissionOutcome::Completed)
+                )
+        });
+    !delivered
+}
+
 /// Resume interrupted registration from accepted work in journal order.
 /// This is also the only place a single final dispatch opens a goal: once
 /// the host has committed a concrete gap on that exact submission.
@@ -526,21 +550,21 @@ pub(in crate::handle) fn recover_goal_steps(
         ) else {
             continue;
         };
-        if !workers.iter().any(|w| {
+        let Some(worker) = workers.iter().find(|w| {
             w.id == *id
                 && w.worker_provenance
                     == flowy_agent_core::WorkerProvenance::Interactive
                 && !w.xlsx_preflight
-        }) {
+        }) else {
             continue;
-        }
+        };
         let missing = record.question_results.iter().any(|result| {
             result.worker_id == *id
                 && result.origin_message_id.as_ref() == Some(origin)
                 && result.receipt_id.as_ref() == Some(&receipt.id)
                 && result.submission_id.is_some()
                 && result.submission_id == receipt.submission_id
-                && !result.missing_items.is_empty()
+                && single_step_gap(worker, result)
         });
         if stage != DispatchStage::Single || missing {
             changed |= register_dispatch(

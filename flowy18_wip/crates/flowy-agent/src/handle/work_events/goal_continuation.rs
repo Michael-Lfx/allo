@@ -344,6 +344,9 @@ pub(in crate::handle) fn worker_goal_needs_wake(
             && r.origin_message_id.as_ref().is_some_and(|origin| {
                 !record.open_goals.iter().any(|goal| goal.origin_message_id == *origin)
             })
+            && engine.with_session(worker_id, |worker| {
+                crate::handle::router::single_step_gap(worker, r)
+            }).unwrap_or(false)
     })
 }
 

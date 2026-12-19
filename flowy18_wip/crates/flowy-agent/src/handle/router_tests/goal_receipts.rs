@@ -590,6 +590,7 @@ enum End {
     Success,
     Failed,
     Partial,
+    TextGap,
 }
 
 fn goal_server(
@@ -616,6 +617,9 @@ fn goal_server(
                             End::Failed => MockReply::HttpStatus(
                                 400,
                                 "INVALID_ARGS: missing region".into(),
+                            ),
+                            End::TextGap => MockReply::Text(
+                                "甲地 7 人。\n缺项：乙地名单".into(),
                             ),
                             End::Partial => {
                                 MockReply::Text("已核对甲地人数。".into())
@@ -746,6 +750,10 @@ fn terminal_loopback(single: bool, end: End) {
     assert_eq!(result.submission_id, last.submission_id);
     assert_eq!(result.attempt_id, last.last_attempt_id);
     assert_eq!(result.is_error, end == End::Failed);
+    if end == End::TextGap {
+        assert_eq!(result.missing_items, ["乙地名单"]);
+        assert!(result.artifact_ids.is_empty());
+    }
     if end == End::Partial {
         assert_eq!(result.missing_items, ["regions.pdf"]);
         assert_eq!(
@@ -869,6 +877,11 @@ fn loopback_terminal_partial_never_closes() {
 #[test]
 fn loopback_single_step_success_skips_continuation() {
     terminal_loopback(true, End::Success);
+}
+
+#[test]
+fn loopback_single_step_text_gap_wakes_once() {
+    terminal_loopback(true, End::TextGap);
 }
 
 #[test]
