@@ -45,17 +45,25 @@ fn router_scope_matches(
     message_id: &str,
     worker: &SessionRecord,
 ) -> bool {
-    let recorded = router.submission_scopes.get(message_id);
-    if recorded.is_none() && router.turn_context_scopes.is_empty() {
-        return true;
-    }
     let scope = space_state::outbound_scope_for_origin(
         &worker.origin,
         worker.workspace.as_ref().map(|ws| ws.root.as_path()),
     );
-    !space_state::message_recorded_scope_mismatch(router, message_id, &scope)
+    recorded_scope_matches(router, message_id, &scope)
+}
+
+pub(super) fn recorded_scope_matches(
+    router: &SessionRecord,
+    message_id: &str,
+    scope: &flowy_agent_core::OutboundContextScope,
+) -> bool {
+    let recorded = router.submission_scopes.get(message_id);
+    if recorded.is_none() && router.turn_context_scopes.is_empty() {
+        return true;
+    }
+    !space_state::message_recorded_scope_mismatch(router, message_id, scope)
         && recorded.is_none_or(|r| {
-            scope
+            *scope
                 == space_state::outbound_scope_for_origin(
                     &r.origin,
                     r.workspace.as_ref().map(|ws| ws.root.as_path()),
@@ -75,6 +83,50 @@ fn messages_for_turn(slice: &[Message]) -> Cow<'_, [Message]> {
     } else {
         Cow::Owned(slice.iter().filter(|m| same_turn(m)).cloned().collect())
     }
+}
+
+// Preflight disambiguation completes the original claim before a Worker
+// runs. Confirmation starts a new submission, without a new queue attempt.
+// Only the exact consumed card can connect its answer to the parked question.
+fn confirmed_card_resume(
+    worker: &SessionRecord,
+    sub: &str,
+    receipt: &flowy_agent_core::AcceptedMessage,
+) -> bool {
+    let (Some(parked), Some(origin), Some(attr)) = (
+        receipt.submission_id.as_deref(),
+        receipt.origin_message_id.as_ref(),
+        worker.submission_attributions.get(sub),
+    ) else {
+        return false;
+    };
+    let Some(card) = attr
+        .dispatch_identity
+        .as_deref()
+        .and_then(|id| id.strip_prefix("resume:"))
+    else {
+        return false;
+    };
+    parked != sub
+        && card.strip_prefix("disambig-") == Some(parked)
+        && worker.consumed_card_resolutions.contains(card)
+        && worker.card_origins.get(card).is_none_or(|id| id == origin)
+        && receipt.completed_at_ms.is_some()
+        && !receipt.dead
+        && !receipt.quarantined
+        && !receipt.needs_verification
+        && receipt.target_session_id.as_ref() == Some(&worker.id)
+        && receipt.router_session_id == worker.root_session_id
+        && attr.router_session_id == receipt.router_session_id
+        && attr.origin_message_id.as_ref() == Some(origin)
+        && attr.receipt_id.as_ref() == Some(&receipt.id)
+        && attr.attempt_id.is_none()
+        && worker.submission_revisions.get(sub)
+            == Some(&worker.current_task_version())
+        && latest_session_submission_id(worker).as_deref() == Some(sub)
+        && !worker.submission_attributions.iter().any(|(other, a)| {
+            other != sub && a.dispatch_identity == attr.dispatch_identity
+        })
 }
 
 pub(in crate::handle) fn commit_worker_question_result(
@@ -119,11 +171,15 @@ pub(in crate::handle) fn commit_worker_question_result(
         .flatten();
     let bound = receipt.as_ref();
     let attempt = bound.and_then(|r| r.last_attempt_id.as_deref());
+    let resumed = bound.is_some_and(|r| {
+        message_receipt == Some(r.id.as_str())
+            && confirmed_card_resume(&worker_rec, sub, r)
+    });
     let invalid_receipt = receipt_id.is_some()
         && bound.is_none_or(|r| {
             r.cancelled
                 || attempt.is_none()
-                || !receipt_matches_submission(&worker_rec, sub, r)
+                || !(resumed || receipt_matches_submission(&worker_rec, sub, r))
         });
     let scoped = super::goal_belief::submission_scope_matches(&worker_rec, sub);
     // Unscoped historical snapshots still support recovery of the original
@@ -135,7 +191,9 @@ pub(in crate::handle) fn commit_worker_question_result(
     if invalid_receipt
         || (!scoped && !unscoped_history)
         || message_receipt.is_some_and(|id| Some(id) != receipt_id)
-        || input.attempt_id.is_some_and(|id| Some(id) != attempt)
+        || input
+            .attempt_id
+            .is_some_and(|id| resumed || Some(id) != attempt)
         || attribution
             .and_then(|a| a.router_session_id.as_deref())
             .is_some_and(|id| id != input.router_id)
@@ -374,7 +432,7 @@ pub(in crate::handle) fn commit_worker_question_result(
         worker_id: input.worker_id.to_owned(),
         worker_title,
         receipt_id: effective_receipt_id,
-        attempt_id: attempt.map(str::to_owned),
+        attempt_id: attempt.filter(|_| !resumed).map(str::to_owned),
         submission_id: Some(sub.to_owned()),
         contract_revision,
         body: extracted_body,

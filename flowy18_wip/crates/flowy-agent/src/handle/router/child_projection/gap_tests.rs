@@ -359,6 +359,14 @@ fn sc03c_same_line_gap_survives_success_prose() {
     let dir = tempfile::tempdir().unwrap();
     let (handle, router) = conversation(dir.path());
     let record = settle(&handle, &router, "已完成，合计 17。缺项：区域汇总");
+    for body in ["已完成，合计 17；缺项：区域汇总", "Done; Missing: 区域汇总"]
+    {
+        assert_eq!(
+            work_events::extract_result_evidence(body).2,
+            [GAP],
+            "{body}"
+        );
+    }
     assert_eq!(record.missing_items, [GAP]);
     assert_partial(&handle.child_works(&router)[0]);
     for history in histories(&handle, &router) {

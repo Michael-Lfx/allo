@@ -290,7 +290,9 @@ fn build_child_status_hint(
         ChildWorkState::Stopped => localize("chat.status_stopped"),
         ChildWorkState::Retrying => localize("board.receipt_retrying"),
         ChildWorkState::Queued => localize("chat.bg_work_queued"),
-        ChildWorkState::Partial if !work.missing_items.is_empty() => {
+        ChildWorkState::Partial | ChildWorkState::Delivered
+            if !work.missing_items.is_empty() =>
+        {
             clip_label(&redact_trace_text(&work.missing_items.join(", ")), 96)
         }
         ChildWorkState::Delivered => {

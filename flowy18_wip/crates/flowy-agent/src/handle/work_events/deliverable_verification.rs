@@ -552,7 +552,7 @@ fn missing_list(line: &str) -> Option<&str> {
     .find_map(|tag| line.split_once(tag))?;
     let list = list.split([';', '；']).next()?;
     if prefix.is_empty()
-        || prefix.trim_end().ends_with('。')
+        || prefix.trim_end().ends_with(['。', ';', '；'])
         || prefix.ends_with(". ")
     {
         return Some(list);

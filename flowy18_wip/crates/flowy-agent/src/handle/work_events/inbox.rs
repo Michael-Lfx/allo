@@ -1056,9 +1056,15 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
                 inbox.in_flight.clone_from(&drained);
             }
         }
+        // Check the full original submission scope before including even
+        // metadata in an outbound request. The group shares one origin.
+        let scope_conflict = drained.first()
+            .and_then(|ev| ev.origin_message_id.as_deref())
+            .zip(router_rec_opt.as_ref())
+            .is_some_and(|(id, router)| !super::result_settlement::recorded_scope_matches(router, id, &batch_scope));
         if !drained.is_empty()
             && (matches!(batch_scope, OutboundContextScope::UnknownFailClosed)
-                || batch_turn_scope.is_none())
+                || batch_turn_scope.is_none() || scope_conflict)
         {
             // An unattributed legacy/removed Worker has no model-visible
             // owner. Keep it out of every Router prompt and result evidence;

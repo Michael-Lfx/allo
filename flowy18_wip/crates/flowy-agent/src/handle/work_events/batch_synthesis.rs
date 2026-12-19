@@ -328,7 +328,7 @@ pub(super) fn format_work_event_batch(
             .filter_map(|event| result_for_event(router, event))
             .filter_map(|r| r.origin_message_id.as_deref())
             .filter(|origin| {
-                !space_state::message_recorded_scope_mismatch(
+                super::result_settlement::recorded_scope_matches(
                     router, origin, turn_scope,
                 )
             })

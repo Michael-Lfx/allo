@@ -1530,6 +1530,23 @@ fn router_group_populates_child_workers_assistant_summary_and_session_kpis() {
         "verify.card.passed"
     );
 
+    // File verification cannot cover a separate data gap reported by this Worker.
+    let mut with_gap = child_works[0].clone();
+    with_gap.delivered_artifact_ids.push("art-2".into());
+    with_gap.missing_items.push("区域汇总".into());
+    let (_, projected) = crate::router_projection::project_router_children(
+        &parent,
+        &[with_gap],
+        &std::collections::BTreeSet::new(),
+        &|k| k.to_owned(),
+        |wid| child_lines.get(wid).cloned().unwrap_or_default(),
+        |_| Vec::new(),
+        |_| None,
+    );
+    assert_eq!(projected[0].state, flowy_agent::ChildWorkState::Delivered);
+    assert_eq!(projected[0].deliverable_count, 2);
+    assert_eq!(projected[0].status_hint, "区域汇总");
+
     assert_eq!(router_group.child_workers[1].session_id, w2_id);
     assert_eq!(router_group.child_workers[1].title, "Audit Worker");
     assert!(!router_group.child_workers[1].is_running);

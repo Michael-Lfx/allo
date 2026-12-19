@@ -338,6 +338,15 @@ fn sc03c_worker_503_reclaim_invalidates_already_saved_summary() {
 
 #[test]
 fn sc03c_coalesced_replays_keep_each_question_with_its_own_evidence() {
+    replay_two_questions(false);
+}
+
+#[test]
+fn sc03c_conflicting_saved_scope_withholds_the_whole_announcement() {
+    replay_two_questions(true);
+}
+
+fn replay_two_questions(conflicting_scope: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let server = RouterMockServer::start(
         PromptGate::new(),
@@ -388,6 +397,17 @@ fn sc03c_coalesced_replays_keep_each_question_with_its_own_evidence() {
     let engine = lock(&handle.inner.engine).clone().unwrap();
     let records = engine.session(&router).unwrap().question_results;
     assert_eq!(records.len(), 4);
+    if conflicting_scope {
+        // Inject a conflict between two persisted scope records after delivery.
+        let mut saved = engine.session(&router).unwrap();
+        let north =
+            saved.messages.iter().find(|m| m.text() == "north").unwrap();
+        saved.submission_scopes.insert(
+            north.id.clone(),
+            TurnScope::project(Some("other".into()), tmp.path().to_owned()),
+        );
+        engine.insert_session(saved).unwrap();
+    }
     let replay = || {
         for rec in &records {
             push_worker_work_event(
@@ -431,6 +451,20 @@ fn sc03c_coalesced_replays_keep_each_question_with_its_own_evidence() {
         .filter(|r| r.last_user.starts_with("[WorkEventBatch]"))
         .map(|r| r.last_user)
         .collect();
+    if conflicting_scope {
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        assert!(
+            reports[0].contains("south-one")
+                && reports[0].contains("south-two")
+        );
+        for r in records.iter().filter(|r| r.body.contains("north")) {
+            assert!(
+                !reports[0].contains(&r.worker_id)
+                    && !reports[0].contains(&r.body)
+            );
+        }
+        return;
+    }
     assert_eq!(reports.len(), 2, "{reports:?}");
     for (question, other) in [("north", "south"), ("south", "north")] {
         assert_eq!(
