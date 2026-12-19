@@ -276,24 +276,24 @@ pub(in crate::handle) fn recover_session_deletions(
             lock(&state.direct_user_provenance)
                 .remove_session(&plan.session_id);
         };
-        let result =
-            match plan.state {
-                SessionDeletionState::Prepared
-                    if session_exists && !any_child_missing =>
-                {
-                    store.cancel_session_deletion(&plan.session_id)
-                }
-                SessionDeletionState::Prepared => {
-                    roll_forward(&mut deleted);
-                    store.commit_session_deletion(&plan.session_id).and_then(
-                        |()| store.cleanup_session_deletion(&plan.session_id),
-                    )
-                }
-                SessionDeletionState::Committed => {
-                    roll_forward(&mut deleted);
-                    store.cleanup_session_deletion(&plan.session_id)
-                }
-            };
+        let result = match plan.state {
+            SessionDeletionState::Prepared
+                if session_exists && !any_child_missing =>
+            {
+                store.cancel_session_deletion(&plan.session_id)
+            }
+            // A pre-upgrade host may have committed the artifact plan
+            // without retiring tasks. Both operations are idempotent.
+            SessionDeletionState::Prepared
+            | SessionDeletionState::Committed => {
+                roll_forward(&mut deleted);
+                state
+                    .commit_session_deletion(store, &plan.session_id)
+                    .and_then(|()| {
+                        store.cleanup_session_deletion(&plan.session_id)
+                    })
+            }
+        };
         if let Err(error) = result {
             log_storage_io_error(
                 "recover session deletion",
@@ -384,7 +384,7 @@ pub(in crate::handle) fn migrate_legacy_source_deletions(
         deleted.insert(session_id.clone());
         let result = store
             .prepare_session_deletion(&session_id, &[], &[])
-            .and_then(|()| store.commit_session_deletion(&session_id))
+            .and_then(|()| state.commit_session_deletion(store, &session_id))
             .and_then(|()| store.cleanup_session_deletion(&session_id));
         if let Err(error) = result {
             log_storage_io_error(

@@ -6,13 +6,17 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use crate::store_error::{StoreError, StoreResult};
 
 /// Latest schema version created by this binary.
-pub const CURRENT_SCHEMA_VERSION: u32 = 5;
+pub const CURRENT_SCHEMA_VERSION: u32 = 6;
 
 /// Highest `min_reader_version` supported by this binary.
-pub const READER_SCHEMA_VERSION: u32 = 5;
+pub const READER_SCHEMA_VERSION: u32 = 6;
 
 /// Minimum reader version stamped into newly initialized databases.
-pub const INITIAL_MIN_READER_VERSION: u32 = 5;
+pub const INITIAL_MIN_READER_VERSION: u32 = 6;
+
+/// Protocol 5 proves the writer held the shared lock across a prepared mutation.
+/// Schema-only upgrades must preserve recovery of these existing WAL entries.
+pub(crate) const WAL_WRITER_PROTOCOL: u32 = 5;
 
 /// Default total CAS quota budget (1 GiB) seeded when initializing `quota_ledger`.
 pub const DEFAULT_TOTAL_QUOTA_BYTES: u64 = 1024 * 1024 * 1024;
@@ -26,6 +30,7 @@ const V4_WAL_ROLLBACK_PINS_SQL: &str = include_str!("v4_wal_rollback_pins.sql");
 const V5_WRITER_PROTOCOL_COLUMN_SQL: &str = "ALTER TABLE wal_rollback_pins ADD COLUMN writer_protocol INTEGER NOT NULL DEFAULT 4 CHECK (writer_protocol >= 4);";
 const V5_WAL_WRITER_PROTOCOL_COLUMN_SQL: &str = "ALTER TABLE mutation_wal ADD COLUMN writer_protocol INTEGER NOT NULL DEFAULT 4 CHECK (writer_protocol >= 4);";
 const V5_WRITER_PROTOCOL_SQL: &str = include_str!("v5_writer_protocol.sql");
+const V6_ROUTER_TASKS_SQL: &str = include_str!("v6_router_tasks.sql");
 
 /// Metadata read from `schema_meta` for compatibility checks and diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,8 +59,8 @@ pub(crate) fn apply_migrations(
     rollback_reserve_bytes: u64,
     now_ms: i64,
 ) -> StoreResult<SchemaMetadata> {
-    // Pre-v5 connections can outlive the migration. Only v5-aware connections
-    // register the capability required by the persistent CAS, WAL, and plan triggers.
+    // Persistent triggers check the schema capability of each connection,
+    // including handles opened before another process upgraded the database.
     conn.create_scalar_function(
         "flowy_store_writer_version",
         0,
@@ -189,6 +194,25 @@ pub(crate) fn apply_migrations(
         .map_err(StoreError::from_sqlite)?;
     }
 
+    let v6_applied: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 6",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(StoreError::from_sqlite)?;
+
+    if v6_applied.is_none() {
+        tx.execute_batch(V6_ROUTER_TASKS_SQL)
+            .map_err(StoreError::from_sqlite)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?1, ?2, ?3)",
+            params![6_i64, "v6_router_tasks", now_ms],
+        )
+        .map_err(StoreError::from_sqlite)?;
+    }
+
     tx.execute(
         "INSERT OR IGNORE INTO schema_meta (id, current_version, min_reader_version, updated_at_ms)
          VALUES (1, ?1, ?2, ?3)",
@@ -309,4 +333,47 @@ fn decode_positive_u32(raw: i64) -> Option<u32> {
         return None;
     }
     u32::try_from(raw).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CURRENT_SCHEMA_VERSION, READER_SCHEMA_VERSION, StoreError,
+        apply_migrations, read_existing_schema_meta,
+    };
+    use rusqlite::{Connection, params};
+
+    #[test]
+    fn v5_reader_cannot_open_an_upgraded_runtime() {
+        let mut db = Connection::open_in_memory().expect("empty runtime");
+        let installed =
+            apply_migrations(&mut db, 0, 1).expect("install runtime schema");
+        let meta = read_existing_schema_meta(&db)
+            .expect("read schema metadata")
+            .expect("schema row");
+        assert_eq!(meta, installed);
+        // A v5 reader accepts a future database if its reader floor still permits v5.
+        assert!(meta.min_reader_version > 5, "v5 reader could open {meta:?}");
+        let future = CURRENT_SCHEMA_VERSION + 1;
+        db.execute(
+            "UPDATE schema_meta SET current_version = ?1, min_reader_version = ?2 WHERE id = 1",
+            params![future, READER_SCHEMA_VERSION],
+        ).expect("compatible future schema");
+        assert_eq!(
+            apply_migrations(&mut db, 0, 2)
+                .expect("compatible future reader")
+                .current_version,
+            future
+        );
+
+        db.execute(
+            "UPDATE schema_meta SET min_reader_version = ?1 WHERE id = 1",
+            [future],
+        )
+        .expect("raise future reader requirement");
+        assert!(matches!(
+            apply_migrations(&mut db, 0, 3),
+            Err(StoreError::SchemaMismatch { db_min_reader_version, reader_version: READER_SCHEMA_VERSION }) if db_min_reader_version == future
+        ));
+    }
 }

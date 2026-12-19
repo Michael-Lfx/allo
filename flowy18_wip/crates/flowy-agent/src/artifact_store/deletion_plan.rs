@@ -373,6 +373,7 @@ impl ArtifactStore {
             schema_version: 1,
             session_id: session_id.to_owned(),
             state: SessionDeletionState::Prepared,
+            router_tasks_retired: false,
             artifact_ids: artifacts.into_iter().collect(),
             submission_ids: submissions.into_iter().collect(),
             child_session_ids: children.into_iter().collect(),
@@ -412,10 +413,13 @@ impl ArtifactStore {
         let _guard = self.lock();
         let path = self.session_deletion_path(session_id);
         let mut plan = read_session_deletion_plan(&path, session_id)?;
-        if plan.state == SessionDeletionState::Committed {
+        if plan.state == SessionDeletionState::Committed
+            && plan.router_tasks_retired
+        {
             return Ok(());
         }
         plan.state = SessionDeletionState::Committed;
+        plan.router_tasks_retired = true;
         self.write_metadata_locked(&path, &plan)
     }
 
@@ -503,6 +507,9 @@ impl ArtifactStore {
         if plan.state != SessionDeletionState::Committed {
             return Err(invalid("session deletion is not committed"));
         }
+        if !plan.router_tasks_retired {
+            return Err(invalid("session tasks pending retirement"));
+        }
         remove_file_if_exists(&self.source_deletion_path(session_id))?;
         remove_file_if_exists(&path)
     }
@@ -570,6 +577,10 @@ pub struct SessionDeletionPlan {
     schema_version: u32,
     pub session_id: String,
     pub state: SessionDeletionState,
+    // Pre-v6 hosts committed artifact cleanup without retiring tasks.
+    // Keep their marker until the host confirms both operations.
+    #[serde(default)]
+    router_tasks_retired: bool,
     artifact_ids: Vec<String>,
     submission_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

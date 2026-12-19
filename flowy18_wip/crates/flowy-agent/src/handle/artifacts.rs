@@ -9,6 +9,25 @@ use super::{
 };
 use crate::artifact_store::PublicationState;
 
+impl HostState {
+    // Once session removal is durable, leave the plan Prepared until the
+    // runtime scrub succeeds. Recovery can safely repeat both operations.
+    pub(super) fn commit_session_deletion(
+        &self,
+        store: &ArtifactStore,
+        session_id: &str,
+    ) -> std::io::Result<()> {
+        if flowy_core::fs::exists(self.root.join("runtime.sqlite"))? {
+            self.work_pool
+                .ensure_store()
+                .map_err(std::io::Error::other)?
+                .retire_router_tasks(session_id)
+                .map_err(std::io::Error::other)?;
+        }
+        store.commit_session_deletion(session_id)
+    }
+}
+
 impl AgentHandle {
     /// The host-side artifact catalog API. A missing store means startup
     /// storage initialization failed; callers should surface a storage error.
@@ -320,7 +339,9 @@ impl AgentHandle {
         // The conversation removal is the logical deletion commit point. The
         // committed plan keeps artifacts hidden and makes physical cleanup
         // retryable even if the process exits midway.
-        if let Err(error) = store.commit_session_deletion(session_id) {
+        if let Err(error) =
+            self.inner.state.commit_session_deletion(&store, session_id)
+        {
             log_storage_io_error(
                 "commit session deletion",
                 &self.inner.state.root.join("artifacts"),

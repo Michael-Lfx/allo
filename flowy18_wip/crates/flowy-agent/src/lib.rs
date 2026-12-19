@@ -75,8 +75,9 @@ pub use flowy_agent_core::{
     },
 };
 pub use flowy_agent_store::{
-    ActionReversibility, CheckOutcome, NamedCheckOutcome,
-    PreservedConflictCopy, ReportStaleReason, RollbackReport,
+    ActionReversibility, BoardTaskId, CheckOutcome, NamedCheckOutcome,
+    PreservedConflictCopy, ReportStaleReason, RollbackReport, RouterTask,
+    RouterTaskChange, RouterTaskCursor, RouterTaskDraft, RouterTaskPage,
     VerifyReportRecord,
 };
 pub use flowy_skills::{InstallOrigin, InstalledSkill};
@@ -99,11 +100,11 @@ pub use handle::{
     MAX_ISOLATED_QA_MEMORY_CHARS, ManagedPlanWriteReceipt, MessageSearchHit,
     PendingFoldIntent, PendingFoldResolution, PreciseSearchResults,
     PrimaryRouterStatus, ReportedContextUsage, RoutedPendingCard,
-    SearchStatsSnapshot, SessionDeliverablesSummary, SessionInspectorSnapshot,
-    SessionInvocationRecord, SessionSearchHit, SessionSummary,
-    SettledSessionResult, StopTarget, StopWorkResult, TaskTarget,
-    VerifiedDirectUserMessage, VerifiedSummaryContext, VerifiedUndoTarget,
-    WindowReadStats, WorkSearchHit, WorkStatus,
+    ScopedRouterTaskPage, SearchStatsSnapshot, SessionDeliverablesSummary,
+    SessionInspectorSnapshot, SessionInvocationRecord, SessionSearchHit,
+    SessionSummary, SettledSessionResult, StopTarget, StopWorkResult,
+    TaskTarget, VerifiedDirectUserMessage, VerifiedSummaryContext,
+    VerifiedUndoTarget, WindowReadStats, WorkSearchHit, WorkStatus,
     check_isolated_qa_destination_budget, compose_isolated_qa_prompts,
     count_isolated_qa_memory_chars, guard_dispatch_directory_hijack,
     is_plain_text_submission, issue_router_managed_plan_write,

@@ -15,6 +15,18 @@ pub enum StoreError {
     #[error("sqlite database busy timeout exceeded")]
     BusyTimeout,
 
+    /// Invalid plan contents or page request. Never echo user-supplied text.
+    #[error("invalid router task: {0}")]
+    InvalidRouterTask(&'static str),
+
+    /// The requested goal or plan is unavailable in this scope.
+    #[error("router task or plan not found")]
+    RouterTaskNotFound,
+
+    /// A replay, edit or cursor conflicts with the persisted plan.
+    #[error("router task conflict")]
+    RouterTaskConflict,
+
     /// The bounded pending work queue has reached its capacity limit.
     #[error("work queue is full (limit: {limit})")]
     QueueFull { limit: usize },

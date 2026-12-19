@@ -2,6 +2,7 @@
 
 mod persistence_records;
 mod read_queries;
+mod router_tasks;
 mod short_write_tx;
 mod wal_verify_tx;
 mod writer_lock;
@@ -37,6 +38,10 @@ pub use persistence_records::{
     WalIntentState, WorkQueueItem, WorkQueueStatus,
 };
 pub(crate) use read_queries::PreparedPinCandidate;
+pub use router_tasks::{
+    RouterTask, RouterTaskChange, RouterTaskCursor, RouterTaskDraft,
+    RouterTaskPage, RouterTaskScope,
+};
 pub use short_write_tx::ShortWriteTx;
 use writer_lock::WriterLockGate;
 pub use writer_lock::{WriterExclusiveGuard, WriterSharedGuard};

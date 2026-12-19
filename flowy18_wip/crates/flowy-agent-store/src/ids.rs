@@ -80,6 +80,12 @@ macro_rules! define_string_id {
 }
 
 define_string_id!(
+    BoardTaskId,
+    "BoardTaskId",
+    "board",
+    "Persistent Router goal identity, independent of execution receipts."
+);
+define_string_id!(
     SessionId,
     "SessionId",
     "sess",

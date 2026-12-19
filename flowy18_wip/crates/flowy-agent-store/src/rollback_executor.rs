@@ -30,7 +30,7 @@ use crate::local_file_io::{
     to_db_u64, validate_absolute_lexical_path,
 };
 use crate::rollback_quarantine;
-use crate::schema::CURRENT_SCHEMA_VERSION;
+use crate::schema::WAL_WRITER_PROTOCOL;
 use crate::sqlite_runtime::{
     MutationWalEntry, QuotaReservationKind, RuntimeStore, TaskResourceKind,
     WalIntentState as W, WriterExclusiveGuard, WriterSharedGuard,
@@ -298,7 +298,7 @@ impl RollbackExecutor {
             tid,
             target,
             volume_file_id,
-            CURRENT_SCHEMA_VERSION,
+            WAL_WRITER_PROTOCOL,
         )?;
         Ok(PreparedMutationGuard {
             executor: self.clone(),
