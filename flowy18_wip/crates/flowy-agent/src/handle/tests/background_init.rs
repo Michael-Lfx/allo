@@ -671,6 +671,8 @@ fn active_llm_supports_vision_reflects_effective_config() {
     {
         let root = std::env::temp_dir()
             .join(format!("flowy-vision-flag-{}", next_stamp()));
+        std::fs::create_dir(&root).unwrap();
+        super::prepare_installed_bundles(&root);
         let handle = AgentHandle::with_config(
             root.clone(),
             LlmConfig {

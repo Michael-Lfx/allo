@@ -2101,6 +2101,7 @@ fn prepared_undo_preserves_external_changes_and_deletion() {
             std::fs::write(&path, b"base").expect("seed base");
         }
 
+        crate::handle::tests::prepare_installed_bundles(&root);
         let handle = crate::AgentHandle::with_config(
             root.clone(),
             crate::LlmConfig::default(),
@@ -2242,6 +2243,7 @@ fn prepared_undo_supports_conflict_preserving_recovery_retry_and_reopen() {
             std::fs::write(&path, b"base").expect("seed base");
         }
 
+        crate::handle::tests::prepare_installed_bundles(&root);
         let handle = crate::AgentHandle::with_config(
             root.clone(),
             crate::LlmConfig::default(),
@@ -2364,6 +2366,7 @@ fn prepared_undo_supports_conflict_preserving_recovery_retry_and_reopen() {
     let tid_retry = flowy_agent_store::TaskId::new("task-retry-ok").expect("t");
 
     let sid_retry = {
+        crate::handle::tests::prepare_installed_bundles(&root_retry);
         let handle = crate::AgentHandle::with_config(
             root_retry.clone(),
             crate::LlmConfig::default(),
@@ -2474,6 +2477,7 @@ fn prepared_undo_supports_conflict_preserving_recovery_retry_and_reopen() {
         if existing {
             std::fs::write(&path, b"base").expect("seed base");
         }
+        crate::handle::tests::prepare_installed_bundles(&root);
         let handle = crate::AgentHandle::with_config(
             root.clone(),
             crate::LlmConfig::default(),
