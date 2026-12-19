@@ -476,6 +476,7 @@ impl AgentHandle {
             .autonomous_drain
             .store(enabled, Ordering::Release);
         if enabled {
+            self.inner.schedule_pending_router_followups();
             self.inner.kick_autonomous_drain();
         }
     }

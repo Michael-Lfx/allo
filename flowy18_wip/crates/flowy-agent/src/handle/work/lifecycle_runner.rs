@@ -155,6 +155,30 @@ impl AgentRuntime {
             self.state.push_update(AgentUpdate::Session {
                 id: worker_id.to_owned(),
             });
+            if matches!(outcome, "cancelled" | "stopping") {
+                let _ = engine.update_open_goals(root_session_id, |record| {
+                    let mut changed = false;
+                    for goal in &mut record.open_goals {
+                        if goal.phase == flowy_agent_core::GoalPhase::Active
+                            && goal.steps.iter().any(|step| {
+                                step.work_id == worker_id
+                                    && (step.failure_sig.is_none()
+                                        || step
+                                            .receipt_id
+                                            .as_ref()
+                                            .is_some_and(|id| {
+                                                cancelled_receipt_ids
+                                                    .contains(id)
+                                            }))
+                            })
+                        {
+                            goal.phase = flowy_agent_core::GoalPhase::Blocked;
+                            changed = true;
+                        }
+                    }
+                    changed
+                });
+            }
             self.state.push_update(AgentUpdate::Session {
                 id: root_session_id.to_owned(),
             });

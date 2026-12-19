@@ -150,7 +150,10 @@ pub(super) fn dispatch_goal_key(
     let mut paths: Vec<_> = req
         .expected_files
         .iter()
-        .map(|path| path.trim().replace('\\', "/"))
+        .map(|path| {
+            crate::handle::workspace_lock::normalize_target_file_key(path)
+                .unwrap_or_else(|| path.trim().replace('\\', "/"))
+        })
         .collect();
     paths.sort_unstable();
     paths.dedup();
@@ -368,72 +371,182 @@ pub(super) fn gate_open_goal_dispatch(
     Err("GOAL_BUDGET_EXHAUSTED")
 }
 
-pub(super) fn record_goal_step(
-    engine: &Engine,
-    router_id: &str,
-    origin_message_id: &str,
-    objective: &str,
-    work_id: &str,
-    brief: &str,
+fn register_dispatch(
+    record: &mut SessionRecord,
+    receipt: &flowy_agent_core::AcceptedMessage,
+    worker_id: &str,
     completes_request: bool,
-) -> std::io::Result<()> {
-    let origin = origin_message_id.to_owned();
-    let objective: String = objective.chars().take(2_000).collect();
-    let work_id = work_id.to_owned();
-    let preview: String = brief.trim().chars().take(180).collect();
-    let hash = brief_fingerprint(brief);
-    engine
-        .update_open_goals(router_id, |record| {
-            let phase = if completes_request {
-                GoalPhase::Done
-            } else {
-                GoalPhase::Active
-            };
-            if let Some(goal) = record
-                .open_goals
-                .iter_mut()
-                .find(|goal| goal.origin_message_id == origin)
-            {
-                if goal.phase == GoalPhase::Blocked
-                    || goal.steps.iter().any(|step| step.work_id == work_id)
-                {
-                    return false;
-                }
-                if !goal.steps.is_empty() {
-                    goal.continuations_used =
-                        goal.continuations_used.saturating_add(1);
-                }
-                goal.steps.push(flowy_agent_core::GoalStep {
-                    work_id,
-                    brief_hash: hash,
-                    brief_preview: preview,
-                    failure_sig: None,
-                });
-                if completes_request || goal.phase == GoalPhase::Active {
-                    goal.phase = phase;
-                }
-                return true;
+    reopen_missing: bool,
+) -> bool {
+    let Some(origin) = receipt.origin_message_id.as_ref() else {
+        return false;
+    };
+    let goal = record
+        .open_goals
+        .iter_mut()
+        .find(|goal| goal.origin_message_id == *origin);
+    let step = || flowy_agent_core::GoalStep {
+        work_id: worker_id.to_owned(),
+        receipt_id: Some(receipt.id.clone()),
+        revision_receipt_id: None,
+        task_version: receipt.expected_task_version,
+        completes_request,
+        brief_hash: brief_fingerprint(&receipt.text),
+        brief_preview: receipt.text.trim().chars().take(180).collect(),
+        failure_sig: None,
+    };
+    if let Some(goal) = goal {
+        if goal.phase != GoalPhase::Active
+            || goal
+                .steps
+                .iter()
+                .any(|s| s.receipt_id.as_ref() == Some(&receipt.id))
+        {
+            return false;
+        }
+        goal.continuations_used = goal.continuations_used.saturating_add(1);
+        goal.steps.push(step());
+        return true;
+    }
+    if completes_request && !reopen_missing {
+        return false;
+    }
+    let objective = record
+        .messages
+        .iter()
+        .find(|msg| &msg.id == origin)
+        .map_or_default(flowy_agent_core::Message::text);
+    record.open_goals.push(OpenGoal {
+        origin_message_id: origin.clone(),
+        objective: objective.chars().take(2_000).collect(),
+        phase: GoalPhase::Active,
+        continuations_used: 0,
+        budget: flowy_agent_core::GOAL_CONTINUATION_BUDGET,
+        steps: vec![step()],
+        continued_through_work_id: None,
+        continued_through_receipt_id: None,
+    });
+    true
+}
+
+/// Old active goals predate per-step receipt ids. Upgrade only a unique
+/// journal entry with matching ownership and worker-side attribution.
+fn bind_legacy_steps(
+    record: &mut SessionRecord,
+    receipts: &[flowy_agent_core::AcceptedMessage],
+    workers: &[SessionRecord],
+) -> bool {
+    let mut changed = false;
+    for goal in &mut record.open_goals {
+        if goal.phase != GoalPhase::Active {
+            continue;
+        }
+        for step in &mut goal.steps {
+            if step.receipt_id.is_some() {
+                continue;
             }
-            if completes_request {
-                return false;
-            }
-            record.open_goals.push(OpenGoal {
-                origin_message_id: origin,
-                objective,
-                phase,
-                continuations_used: 0,
-                budget: flowy_agent_core::GOAL_CONTINUATION_BUDGET,
-                steps: vec![flowy_agent_core::GoalStep {
-                    work_id,
-                    brief_hash: hash,
-                    brief_preview: preview,
-                    failure_sig: None,
-                }],
-                continued_through_work_id: None,
+            changed = true;
+            let mut matches = receipts.iter().filter(|r| {
+                r.strict_target
+                    && !r.cancelled
+                    && dispatch_stamp(r).is_none()
+                    && r.router_session_id.as_ref() == Some(&record.id)
+                    && r.origin_message_id.as_ref()
+                        == Some(&goal.origin_message_id)
+                    && r.target_session_id.as_ref().or(r.session_hint.as_ref())
+                        == Some(&step.work_id)
+                    && brief_fingerprint(&r.text) == step.brief_hash
+                    && workers.iter().any(|worker| {
+                        worker.id == step.work_id
+                            && worker
+                                .receipt_attributions
+                                .get(&r.id)
+                                .is_some_and(|a| {
+                                    a.receipt_id.as_ref() == Some(&r.id)
+                                        && a.origin_message_id
+                                            == r.origin_message_id
+                                        && a.router_session_id
+                                            == r.router_session_id
+                                })
+                    })
             });
-            true
-        })
-        .map(|_| ())
+            let (Some(receipt), None) = (matches.next(), matches.next()) else {
+                goal.phase = GoalPhase::Blocked;
+                break;
+            };
+            step.receipt_id = Some(receipt.id.clone());
+            step.task_version = receipt.expected_task_version;
+            if goal.continued_through_work_id.as_ref() == Some(&step.work_id) {
+                goal.continued_through_receipt_id = Some(receipt.id.clone());
+                goal.continued_through_work_id = None;
+            }
+        }
+    }
+    changed
+}
+
+/// Resume interrupted registration from accepted work in journal order.
+/// This is also the only place a single final dispatch opens a goal: once
+/// the host has committed a concrete gap on that exact submission.
+pub(in crate::handle) fn recover_goal_steps(
+    record: &mut SessionRecord,
+    receipts: &[flowy_agent_core::AcceptedMessage],
+    workers: &[SessionRecord],
+) -> bool {
+    let mut changed = bind_legacy_steps(record, receipts, workers);
+    let mut started = std::collections::BTreeSet::new();
+    for receipt in receipts {
+        if receipt.router_session_id.as_ref() != Some(&record.id)
+            || receipt.cancelled
+            || !receipt.strict_target
+        {
+            continue;
+        }
+        if let Some(origin) = receipt.origin_message_id.as_ref()
+            && record.open_goals.iter().any(|g| {
+                g.steps
+                    .iter()
+                    .any(|step| step.receipt_id.as_ref() == Some(&receipt.id))
+            })
+        {
+            started.insert(origin);
+            continue;
+        }
+        let (Some(origin), Some(id), Some((completes, _))) = (
+            receipt.origin_message_id.as_ref(),
+            receipt
+                .target_session_id
+                .as_ref()
+                .or(receipt.session_hint.as_ref()),
+            dispatch_stamp(receipt),
+        ) else {
+            continue;
+        };
+        if !workers.iter().any(|w| {
+            w.id == *id
+                && w.worker_provenance
+                    == flowy_agent_core::WorkerProvenance::Interactive
+                && !w.xlsx_preflight
+        }) {
+            continue;
+        }
+        let missing = record.question_results.iter().any(|result| {
+            result.worker_id == *id
+                && result.origin_message_id.as_ref() == Some(origin)
+                && result.receipt_id.as_ref() == Some(&receipt.id)
+                && result.submission_id.is_some()
+                && result.submission_id == receipt.submission_id
+                && !result.missing_items.is_empty()
+        });
+        if !completes || missing {
+            started.insert(origin);
+        }
+        if started.contains(origin) {
+            changed |=
+                register_dispatch(record, receipt, id, completes, missing);
+        }
+    }
+    changed
 }
 
 #[derive(Clone, Copy)]
@@ -477,7 +590,10 @@ fn receipt_failed(
         return false;
     }
     worker.submission_attributions.iter().any(|(id, attr)| {
-        attr.receipt_id.as_ref() == Some(&receipt.id)
+        (receipt.attempts == 1
+            || receipt.submission_id.is_some()
+            || attr.attempt_id.is_some())
+            && attr.receipt_id.as_ref() == Some(&receipt.id)
             && attr.router_session_id == receipt.router_session_id
             && attr.origin_message_id == receipt.origin_message_id
             && receipt

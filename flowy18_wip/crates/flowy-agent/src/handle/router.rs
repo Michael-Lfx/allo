@@ -37,7 +37,9 @@ pub(super) use self::child_projection::{
     ChildLiveView, build_child_works_from_records,
     live_lines_verification_passed,
 };
-pub(super) use self::dispatch_planner::dispatch_fingerprint;
+pub(super) use self::dispatch_planner::{
+    dispatch_fingerprint, recover_goal_steps,
+};
 #[cfg(test)]
 pub(super) use self::dispatch_tool::{
     dispatch_work_tool, dispatch_work_tool_bound,

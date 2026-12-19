@@ -11,7 +11,7 @@ use flowy_agent_core::{
 
 use super::dispatch_planner::{
     dispatch_fingerprint_for_request, dispatch_goal_key,
-    gate_open_goal_dispatch, gate_same_production_goal, record_goal_step,
+    gate_open_goal_dispatch, gate_same_production_goal,
     resolve_dispatch_expected_deliverables,
     resolve_dispatch_expected_deliverables_with_fallback, stamped_fingerprint,
 };
@@ -35,6 +35,48 @@ pub(super) enum DispatchIntent {
 }
 
 impl AgentRuntime {
+    /// Rebuild missing registrations even if the previous host died after
+    /// accepting work and before it saved the router ledger.
+    pub(in crate::handle) fn recover_open_goals(
+        &self,
+        engine: &flowy_agent_core::Engine,
+    ) {
+        let _dispatch = lock(&self.state.dispatch);
+        let Ok(receipts) = AcceptanceQueue::new(self.state.root.clone()).all()
+        else {
+            self.state.report_storage_error();
+            return;
+        };
+        let routers: std::collections::BTreeSet<_> = receipts
+            .iter()
+            .filter(|receipt| {
+                !receipt.cancelled && receipt.origin_message_id.is_some()
+            })
+            .filter_map(|receipt| receipt.router_session_id.as_deref())
+            .collect();
+        for router_id in routers {
+            if !engine
+                .with_session(router_id, |record| {
+                    record.role == SessionRole::Router
+                })
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let workers = engine.child_sessions(router_id);
+            if engine
+                .update_open_goals(router_id, |record| {
+                    super::dispatch_planner::recover_goal_steps(
+                        record, &receipts, &workers,
+                    )
+                })
+                .is_err()
+            {
+                self.state.report_storage_error();
+            }
+        }
+    }
+
     pub(in crate::handle) fn dispatch_work_from_router(
         self: &Arc<Self>,
         router_id: &str,
@@ -272,6 +314,15 @@ impl AgentRuntime {
             let queue = AcceptanceQueue::new(self.state.root.clone());
             // A missing journal must not be confused with a negative lookup.
             // In particular a legacy key with no recorded intent is replay-only.
+            let tracks_goal = intent == DispatchIntent::Standard
+                && req.automation_turn_scope.is_none()
+                && origin_message_id.as_ref().is_some_and(|origin| {
+                    !req.completes_request
+                        || parent
+                            .open_goals
+                            .iter()
+                            .any(|g| &g.origin_message_id == origin)
+                });
             let previous = if let Some(old) = explicit_request_id
                 .and_then(|key| parent.dispatch_requests.get(key))
             {
@@ -305,6 +356,11 @@ impl AgentRuntime {
                         None,
                     )?
                     .ok_or("IDEMPOTENCY_CONFLICT")?;
+                if tracks_goal {
+                    self.reconcile_dispatch_steps(
+                        &engine, router_id, &queue, false,
+                    )?;
+                }
                 return Ok(dedup);
             }
             if let Some(origin) = origin_message_id.as_deref() {
@@ -762,32 +818,12 @@ impl AgentRuntime {
                 mode = ?access_mode,
                 "work accepted into durable queue"
             );
-            if let Some(origin) = origin_message_id.as_deref() {
-                let objective = parent
-                    .messages
-                    .iter()
-                    .find(|message| message.id == origin)
-                    .map_or_default(flowy_agent_core::Message::text);
-                if record_goal_step(
-                    &engine,
-                    router_id,
-                    origin,
-                    &objective,
-                    &worker_id,
-                    brief,
-                    req.completes_request,
-                )
-                .is_err()
-                {
-                    let _ = queue.cancel(&receipt.id, now_ms());
-                    self.state.work_pool.settle_task_status(
-                        &receipt.id,
-                        flowy_agent_store::WorkQueueStatus::Cancelled,
-                    );
-                    rollback_new_worker();
-                    self.state.report_storage_error();
-                    return Err("STORAGE_ERROR");
-                }
+            if tracks_goal {
+                // Both queues are durable. On an index error recovery can
+                // register this dispatch without another enqueue.
+                self.reconcile_dispatch_steps(
+                    &engine, router_id, &queue, true,
+                )?;
             }
             let _ = engine.record_worker_receipt_attribution(
                 &worker_id,

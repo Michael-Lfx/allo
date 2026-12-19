@@ -165,6 +165,16 @@ pub enum GoalPhase {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoalStep {
     pub work_id: String,
+    /// Original accepted dispatch. A correction supersedes its execution,
+    /// but must not turn replay of the original receipt into a new step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_receipt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub completes_request: bool,
     pub brief_hash: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub brief_preview: String,
@@ -194,6 +204,8 @@ pub struct OpenGoal {
     pub steps: Vec<GoalStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continued_through_work_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued_through_receipt_id: Option<String>,
 }
 
 /// Stable brief identity used to reject a repeated path.

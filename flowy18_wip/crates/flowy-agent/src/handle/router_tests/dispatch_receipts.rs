@@ -555,3 +555,94 @@ fn retry_limit_survives_dispatch_ledger_eviction_and_restart() {
     f.assert_exhausted(request(4, true));
     f.assert_exhausted(request(5, false));
 }
+
+#[test]
+fn retry_limit_normalizes_path_aliases_but_preserves_parent_directories() {
+    let f = DispatchFixture::new();
+    let for_file = |n, path: &str| DispatchWorkRequest {
+        expected_files: vec![path.into()],
+        ..request(n, false)
+    };
+    for n in [1, 2] {
+        let accepted = f.send(for_file(n, "episode-b.txt")).unwrap();
+        f.fail(&accepted, n);
+    }
+    for (n, alias) in [
+        (3, r#""episode-b.txt""#),
+        (4, "`episode-b.txt`"),
+        (5, "./episode-b.txt"),
+    ] {
+        f.assert_exhausted(for_file(n, alias));
+    }
+    let other = f.send(for_file(6, "archive/episode-b.txt")).unwrap();
+    assert!(!other.deduplicated);
+    let receipt = f.queue.get(&other.receipt_id).unwrap().unwrap();
+    assert_eq!(receipt.expected_write_paths, ["archive/episode-b.txt"]);
+    assert_eq!(f.queue.all().unwrap().len(), 3);
+}
+
+#[test]
+fn unbound_failure_requires_unambiguous_attempt_attribution() {
+    for reclaimed in [false, true] {
+        let f = DispatchFixture::new();
+        let first = f.send(request(1, false)).unwrap();
+        f.fail(&first, 1);
+
+        let second = f.send(request(2, false)).unwrap();
+        let receipt = &second.receipt_id;
+        let claim = f
+            .queue
+            .take(receipt, "original", now_ms(), 60_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.origin_message_id.as_deref(), Some(ORIGIN));
+        assert_eq!(claim.attempts, 1);
+        assert!(claim.submission_id.is_none());
+
+        // Receipt-only attribution can identify a single claim. Once another
+        // lease takes over, this same report cannot prove that claim failed.
+        let engine = f.engine();
+        let mut worker = engine.session(&second.work_id).unwrap();
+        let attr = worker.receipt_attributions[receipt].clone();
+        assert_eq!(attr.receipt_id.as_ref(), Some(receipt));
+        assert_eq!(attr.origin_message_id.as_deref(), Some(ORIGIN));
+        assert!(attr.attempt_id.is_none());
+        let submission = "submission-00000000000000000000000000000066";
+        worker
+            .submission_attributions
+            .insert(submission.into(), attr);
+        worker.status = TurnState::Error {
+            message: "segment_save failed".into(),
+        };
+        engine.insert_session(worker).unwrap();
+        engine
+            .set_submission_outcome(
+                &second.work_id,
+                submission,
+                SubmissionOutcome::Failed {
+                    message: "segment_save failed".into(),
+                },
+            )
+            .unwrap();
+
+        let last = if reclaimed {
+            assert!(f.queue.release(receipt, "original", now_ms(), 0).unwrap());
+            let claim = f
+                .queue
+                .take(receipt, "replacement", now_ms(), 60_000)
+                .unwrap()
+                .unwrap();
+            assert_eq!(claim.attempts, 2);
+            assert!(claim.submission_id.is_none());
+            "replacement"
+        } else {
+            "original"
+        };
+        assert!(f.queue.give_up(receipt, last, now_ms()).unwrap());
+        if reclaimed {
+            let retry = f.send(request(3, false)).unwrap();
+            f.fail(&retry, 3);
+        }
+        f.assert_exhausted(request(4, false));
+    }
+}
