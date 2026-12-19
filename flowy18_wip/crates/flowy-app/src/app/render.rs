@@ -262,10 +262,24 @@ impl FlowyApp {
                         setup, self.theme, &self.i18n, cx,
                     )
                 });
-                canvas
-                    .flex_col()
-                    .children(progress)
-                    .child(self.studio.clone())
+                let canvas = canvas.flex_col().children(progress);
+                let studio = self.studio.clone();
+                if self.section == Section::Studio
+                    && self.active_dialog == state::ActiveDialog::QuickSearch
+                {
+                    // Typing and async results each paint the modal. GPUI
+                    // invalidates the underlying view on notify or resize.
+                    canvas.child(
+                        studio.cached(
+                            gpui::StyleRefinement::default()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full(),
+                        ),
+                    )
+                } else {
+                    canvas.child(studio)
+                }
             }
         };
         if self.section != Section::Updates

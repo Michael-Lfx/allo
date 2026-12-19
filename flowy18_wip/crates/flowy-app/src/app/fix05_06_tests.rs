@@ -885,6 +885,12 @@ fn fix06_structural_change_bumps_revision_and_refreshes_open_search(
     });
     settle_frames(&mut vcx);
 
+    assert_eq!(app.read_with(&vcx, |app, _| app.section), Section::Studio);
+    vcx.simulate_resize(gpui::size(px(900.), px(640.)));
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |app, _| {
+        assert_eq!(app.active_dialog, state::ActiveDialog::QuickSearch);
+    });
     let rev_before = agent.search_revision();
     let renamed_sid = agent.create_session().expect("create session");
     agent
