@@ -30,12 +30,15 @@ fn del01_crossed_key_and_name_are_order_independent() {
     let b = ("b.pdf", "a");
     let a = ("a.pdf", "z");
     for pair in [[b, a], [a, b]] {
-        assert!(contract.missing_deliverables(&pair).is_empty());
+        assert_eq!(contract.missing_deliverables(&pair), Vec::<String>::new());
         for receipt in pair {
             let mut repeated = pair.to_vec();
             for pos in 0..=pair.len() {
                 repeated.insert(pos, receipt);
-                assert!(contract.missing_deliverables(&repeated).is_empty());
+                assert_eq!(
+                    contract.missing_deliverables(&repeated),
+                    Vec::<String>::new()
+                );
                 repeated.remove(pos);
             }
         }
@@ -48,7 +51,7 @@ fn del01_a_filename_can_be_reassigned_to_its_key() {
     let a = ("a.pdf", "b");
     let z = ("z.pdf", "a");
     for pair in [[a, z], [z, a]] {
-        assert!(contract.missing_deliverables(&pair).is_empty());
+        assert_eq!(contract.missing_deliverables(&pair), Vec::<String>::new());
     }
 }
 
@@ -58,10 +61,9 @@ fn del01_explicit_items_have_priority_over_extension_slots() {
         let contract = pdfs(&names);
         let a = ("a.pdf", "");
         assert_eq!(contract.missing_deliverables(&[a]), ["*.pdf"]);
-        assert!(
-            contract
-                .missing_deliverables(&[a, ("c.pdf", "")])
-                .is_empty()
+        assert_eq!(
+            contract.missing_deliverables(&[a, ("c.pdf", "")]),
+            Vec::<String>::new()
         );
         assert_eq!(
             contract.missing_deliverables(&[("c.txt", "a")]),
@@ -74,14 +76,16 @@ fn del01_explicit_items_have_priority_over_extension_slots() {
 fn del01_short_and_full_keys_require_the_right_extension() {
     let contract = pdfs(&["a.pdf"]);
     for key in ["a", "a.pdf", "A", "A.PDF"] {
-        assert!(
-            contract
-                .missing_deliverables(&[("renamed.PDF", key)])
-                .is_empty()
+        assert_eq!(
+            contract.missing_deliverables(&[("renamed.PDF", key)]),
+            Vec::<String>::new()
         );
         assert_eq!(contract.missing_deliverables(&[("c.txt", key)]), ["a.pdf"]);
     }
-    assert!(contract.missing_deliverables(&[("A.PDF", "")]).is_empty());
+    assert_eq!(
+        contract.missing_deliverables(&[("A.PDF", "")]),
+        Vec::<String>::new()
+    );
     assert_eq!(contract.missing_deliverables(&[("b.pdf", "")]), ["a.pdf"]);
 }
 
@@ -103,12 +107,14 @@ fn del01_only_identical_pairs_collapse() {
         ("A.PDF", "key"),
         ("a.pdf", "KEY"),
     ] {
-        assert!(contract.missing_deliverables(&[one, other]).is_empty());
+        assert_eq!(
+            contract.missing_deliverables(&[one, other]),
+            Vec::<String>::new()
+        );
     }
-    assert!(
-        WorkContract::default()
-            .missing_deliverables(&[one])
-            .is_empty()
+    assert_eq!(
+        WorkContract::default().missing_deliverables(&[one]),
+        Vec::<String>::new()
     );
 }
 

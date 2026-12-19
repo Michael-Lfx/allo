@@ -2992,7 +2992,7 @@ fn del01_settled_worker(
         false,
         true,
     );
-    assert!(verified.corrupt_or_unreadable_ids.is_empty());
+    assert_eq!(verified.corrupt_or_unreadable_ids, Vec::<String>::new());
     assert_eq!(verified.matched_artifact_ids, commit.artifact_ids);
     assert_eq!(verified.missing_items, status.missing_items);
     assert_eq!(child.delivered_artifact_ids, commit.artifact_ids);
@@ -3074,7 +3074,7 @@ fn del01_worker_duplicate_publish_revise_late_result_and_reopen() {
             .contains(&first.delivered_artifact_ids[0])
     );
     assert_eq!(filled.outcome, Some(SubmissionOutcome::Completed));
-    assert!(filled.missing_items.is_empty());
+    assert_eq!(filled.missing_items, Vec::<String>::new());
     let retry = handle
         .revise_work(&router, worker, "both-copies", "req-both")
         .unwrap();

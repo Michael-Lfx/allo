@@ -180,7 +180,7 @@ pub(in crate::handle) struct VerifiedDeliverables {
     pub(in crate::handle) corrupt_or_unreadable_ids: Vec<String>,
 }
 
-pub(in crate::handle) fn available_delivery(
+pub(in crate::handle) const fn available_delivery(
     item: &crate::artifact_store::ArtifactRecord,
 ) -> bool {
     item.available
@@ -441,7 +441,7 @@ fn extract_worker_submission_output_verified(
 }
 
 /// Extract verifiable source URLs, timestamps, and explicit missing items.
-pub(super) fn extract_result_evidence(
+pub(in crate::handle) fn extract_result_evidence(
     body: &str,
 ) -> (Vec<String>, Option<String>, Vec<String>) {
     let mut sources = Vec::new();

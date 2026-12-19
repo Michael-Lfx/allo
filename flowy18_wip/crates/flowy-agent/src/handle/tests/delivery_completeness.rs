@@ -336,6 +336,36 @@ fn del01_late_old_revision_uses_the_original_deficit_once_across_reopen() {
 }
 
 #[test]
+fn del01_result_body_cannot_expand_historical_requirements() {
+    for (item, expected) in [
+        ("b.pdf", partial(&["a.pdf"])),
+        ("风速", SubmissionOutcome::Completed),
+    ] {
+        let fixture = Fixture::new(&["a.pdf"]);
+        fixture
+            .engine
+            .record_question_result(
+                "router",
+                QuestionResultRecord {
+                    worker_id: "worker".into(),
+                    submission_id: Some("submission-1".into()),
+                    contract_revision: 1,
+                    result_key: "sub:submission-1".into(),
+                    body: format!("缺项：{item}"),
+                    missing_items: vec![item.into(), "a.pdf".into()],
+                    ..QuestionResultRecord::default()
+                },
+            )
+            .unwrap();
+        fixture.start("submission-2", contract(2, &["c.pdf"]));
+        fixture.publish("submission-override-1", 1, "a.pdf", "a");
+        fixture.reconcile(1);
+        assert_eq!(fixture.outcome("submission-1"), expected);
+        assert_eq!(fixture.outcome("submission-2"), partial(&["c.pdf"]));
+    }
+}
+
+#[test]
 fn del01_old_partial_without_original_requirements_cannot_reuse_a_receipt() {
     let fixture = Fixture::new(&["a.pdf", "b.pdf"]);
     fixture.publish("submission-1", 1, "b.pdf", "a.pdf");
@@ -388,7 +418,7 @@ fn del01_foreign_delivery_cannot_be_committed_or_used_for_another_session() {
         true,
     );
     assert_eq!(verified.corrupt_or_unreadable_ids, [id]);
-    assert!(verified.delivered_artifact_ids.is_empty());
+    assert_eq!(verified.delivered_artifact_ids, Vec::<String>::new());
     assert_eq!(verified.missing_items, ["a.pdf"]);
 }
 
@@ -410,7 +440,7 @@ fn del01_board_recomputation_ignores_trashed_artifacts() {
         sessions["worker"].clone()
     };
     assert_eq!(board().delivered_artifact_ids, std::slice::from_ref(&id));
-    assert!(board().missing_items.is_empty());
+    assert_eq!(board().missing_items, Vec::<String>::new());
     fixture.store.trash(&id).unwrap();
     let verified = work_events::verify_submission_deliverables(
         &record,
@@ -423,7 +453,77 @@ fn del01_board_recomputation_ignores_trashed_artifacts() {
     assert_eq!(verified.missing_items, ["a.pdf"]);
     let status = board();
     assert_eq!(status.missing_items, verified.missing_items);
-    assert!(status.delivered_artifact_ids.is_empty());
+    assert_eq!(status.delivered_artifact_ids, Vec::<String>::new());
+}
+
+#[test]
+fn del01_replayed_legacy_override_stays_in_its_original_revision() {
+    let root = tempfile::tempdir().unwrap();
+    let handle = super::AgentHandle::with_config(
+        root.path().to_owned(),
+        LlmConfig::default(),
+    );
+    let session = handle.create_home_session().unwrap();
+    let engine = super::lock(&handle.inner.engine).clone().unwrap();
+    let dir = engine
+        .session(&session)
+        .unwrap()
+        .workspace
+        .unwrap()
+        .root
+        .join("outputs/submission-1");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.pdf");
+    std::fs::write(&file, b"%PDF-1.4\na.pdf\n%%EOF").unwrap();
+    let start = |rev, sub| {
+        engine
+            .set_session_work_contract(
+                &session,
+                contract(rev, &["a.pdf"]),
+                Some(sub),
+            )
+            .unwrap();
+        engine
+            .set_submission_outcome(&session, sub, partial(&["a.pdf"]))
+            .unwrap();
+    };
+    start(1, "submission-1");
+    let gate =
+        crate::delivery::DeliveryStore::new(root.path().join("delivery"));
+    let report = gate.record_report(&file, Vec::new(), 100).unwrap();
+    assert_eq!(report.contract_revision, None);
+    let deliver = || {
+        handle
+            .override_deliver_artifact(
+                &session,
+                &report.id,
+                &file.display().to_string(),
+            )
+            .unwrap()
+    };
+    let id = deliver();
+    let original = handle
+        .artifact(&id)
+        .unwrap()
+        .unwrap()
+        .manifest
+        .receipt
+        .submission_id;
+    let before = engine.session(&session).unwrap();
+    assert_eq!(before.submission_revisions[&original], 1);
+    assert_eq!(
+        before.submission_outcomes["submission-1"],
+        SubmissionOutcome::Completed
+    );
+    start(2, "submission-2");
+    assert_eq!(deliver(), id);
+    let after = engine.session(&session).unwrap();
+    assert_eq!(
+        after.submission_outcomes["submission-2"],
+        partial(&["a.pdf"])
+    );
+    assert_eq!(after.submission_revisions[&original], 1);
+    assert_eq!(after.delivery_commits.len(), before.delivery_commits.len());
 }
 
 #[test]

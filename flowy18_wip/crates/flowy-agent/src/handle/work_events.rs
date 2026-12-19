@@ -19,7 +19,8 @@ pub(super) use batch_synthesis::{
     sibling_work_counts, worker_needs_optional_summary,
 };
 pub(super) use deliverable_verification::{
-    available_delivery, extract_worker_submission_output, formal_delivery_pair,
+    available_delivery, extract_result_evidence,
+    extract_worker_submission_output, formal_delivery_pair,
     is_result_deliverable_to_chat, is_visible_user_prompt,
     origin_resolves_to_visible_user_turn, verify_submission_deliverables,
     verify_submission_deliverables_with_lookup, visible_user_message_origins,

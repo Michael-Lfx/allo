@@ -1,6 +1,8 @@
 //! Submission commit detection and partial-work deliverable reconciliation across revisions.
 
-use crate::handle::work_events::{available_delivery, formal_delivery_pair};
+use crate::handle::work_events::{
+    available_delivery, extract_result_evidence, formal_delivery_pair,
+};
 use crate::handle::{
     ArtifactStore, Engine, MessageSource, Role, SessionRecord,
     SubmissionOutcome, TurnState,
@@ -145,15 +147,22 @@ fn contract_from_uncredited_result(
             && !result.legacy_fallback
             && result.artifact_ids.is_empty()
     })?;
-    if outstanding.is_empty()
-        || !outstanding
-            .iter()
-            .all(|label| result.missing_items.contains(label))
+    // Settlement prepends missing data from prose and merges duplicate
+    // labels. A filename there makes the original contract ambiguous.
+    let (_, _, prose) = extract_result_evidence(&result.body);
+    if prose
+        .iter()
+        .any(|label| std::path::Path::new(label).extension().is_some())
     {
         return None;
     }
-    let specs = result
-        .missing_items
+    let original = result.missing_items.strip_prefix(prose.as_slice())?;
+    if outstanding.is_empty()
+        || !outstanding.iter().all(|label| original.contains(label))
+    {
+        return None;
+    }
+    let specs = original
         .iter()
         .map(|label| {
             label
@@ -167,8 +176,7 @@ fn contract_from_uncredited_result(
         required_items,
         ..WorkContract::default()
     };
-    (contract.missing_deliverables(&[]) == result.missing_items)
-        .then_some(contract)
+    (contract.missing_deliverables(&[]) == original).then_some(contract)
 }
 
 fn reconcile_partial_work_inner(
