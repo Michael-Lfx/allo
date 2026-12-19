@@ -11,6 +11,7 @@
  *
  * Usage:
  *   bun flowy18_wip/scripts/verify-touched.mjs
+ *   bun flowy18_wip/scripts/verify-touched.mjs --focus flowy-agent module::case1 module::case2
  *   bun flowy18_wip/scripts/verify-touched.mjs --clippy-only
  *   bun flowy18_wip/scripts/verify-touched.mjs --crates flowy-ui,flowy-agent
  *   bun flowy18_wip/scripts/verify-touched.mjs --dry-run
@@ -18,8 +19,10 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   assertSafeCrateName,
@@ -265,38 +268,41 @@ function detectNextest() {
   return res.status === 0;
 }
 
+function spawnStep(step, options) {
+  return spawnSync(step.cmd, step.args, {
+    env: process.env,
+    cwd: step.cwd,
+    windowsHide: true,
+    ...options,
+  });
+}
+
 function runStep(step) {
   console.log(`[verify-touched] ${step.label}...`);
   if (!step.assertTests) {
-    const res = spawnSync(step.cmd, step.args, {
-      cwd: step.cwd,
-      stdio: "inherit",
-      windowsHide: true,
-    });
+    const res = spawnStep(step, { stdio: "inherit" });
     if (res.error) throw new Error(`failed to invoke ${step.cmd}: ${res.error.message}`);
-    if (res.status !== 0) process.exit(res.status ?? 1);
+    if (res.status !== 0) throw Object.assign(new Error(step.label + " failed"), { exitCode: res.status ?? 1 });
     return;
   }
 
-  const res = spawnSync(step.cmd, step.args, {
-    cwd: step.cwd,
+  const res = spawnStep(step, {
     encoding: "utf8",
     stdio: ["inherit", "pipe", "pipe"],
-    windowsHide: true,
     maxBuffer: 64 * 1024 * 1024,
   });
   if (res.stdout) process.stdout.write(res.stdout);
   if (res.stderr) process.stderr.write(res.stderr);
   if (res.error) throw new Error(`failed to invoke ${step.cmd}: ${res.error.message}`);
-  if (res.status !== 0) process.exit(res.status ?? 1);
+  if (res.status !== 0) throw Object.assign(new Error(step.label + " failed"), { exitCode: res.status ?? 1 });
 
   const combined = `${res.stdout ?? ""}\n${res.stderr ?? ""}`;
+  if (step.exactNames) verifyExactTests(res.stdout, step.exactNames);
   const counts = parseExecutedTestCount(combined);
   if (!counts.hasSummary || counts.passed <= 0) {
-    console.error(
+    throw new Error(
       `[verify-touched] ANTI-FAKE-GREEN FAILURE in "${step.label}": expected > 0 executed/passed tests, parsed ran=${counts.ran}, passed=${counts.passed}`,
     );
-    process.exit(1);
   }
   console.log(`[verify-touched] verified ${counts.passed} passed test(s) in "${step.label}"`);
 }
@@ -308,6 +314,56 @@ export function selfTest() {
     assertions++;
   };
 
+  const shared = resolve(tmpdir(), "shared-build");
+  const a = buildDirectory(shared, "/first/worktree");
+  const b = buildDirectory(shared, "/second/worktree");
+  check(() => assert.notEqual(a, b, "different worktrees cannot share Cargo outputs"));
+  check(() => assert.equal(a, buildDirectory(shared, "/first/worktree")));
+  check(() => assert.equal(dirname(a), shared));
+  check(() => assert.equal(buildDirectory("", repoRoot), undefined));
+  check(() => assert.throws(() => buildDirectory("../other", repoRoot), /absolute/));
+
+  check(() => {
+    const previous = process.env.CARGO_BUILD_BUILD_DIR;
+    try {
+      process.env.CARGO_BUILD_BUILD_DIR = shared;
+      const result = spawnStep({
+        cmd: process.execPath,
+        args: ["-e", "process.stdout.write(process.env.CARGO_BUILD_BUILD_DIR ?? '')"],
+        cwd: repoRoot,
+      }, { encoding: "utf8" });
+      assert.equal(result.status, 0);
+      assert.equal(result.stdout, shared, "child must receive selected build directory");
+    } finally {
+      if (previous === undefined) delete process.env.CARGO_BUILD_BUILD_DIR;
+      else process.env.CARGO_BUILD_BUILD_DIR = previous;
+    }
+  });
+
+  const temp = mkdtempSync(resolve(tmpdir(), "flowy-verify-"));
+  const file = resolve(temp, "test.lock");
+  try {
+    check(() => assert.throws(() => withLock(file, () => {
+      assert.throws(() => withLock(file, () => assert.fail("double owner"), 0), /busy/);
+      throw new Error("failed command");
+    }), /failed command/));
+    check(() => assert.equal(withLock(file, () => 42), 42));
+    check(() => {
+      withLock(file, () => writeFileSync(file, "replacement"));
+      assert.equal(readFileSync(file, "utf8"), "replacement");
+    });
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+
+  const cases = ["scope::visible", "scope::hidden"];
+  const record = "running 2 tests\ntest scope::visible ... ok\ntest scope::hidden ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+  check(() => verifyExactTests(record, cases));
+  check(() => assert.throws(() => verifyExactTests(record, [...cases, "scope::typo"]), /scope::typo/));
+  check(() => assert.throws(() => verifyExactTests(record.replace("hidden", "visible"), cases), /hidden/));
+  check(() => assert.throws(() => verifyExactTests(record.replace("2 passed", "0 passed"), cases)));
+  check(() => assert.throws(() => verifyExactTests(record.replace("... ok", "... ignored"), cases)));
+  check(() => assert.throws(() => verifyExactTests(record + "\n" + record, cases)));
   // 1. CLI parsing
   check(() =>
     assert.deepEqual(parseCliArgs([]), {
@@ -485,12 +541,87 @@ export function selfTest() {
   console.log(`Flowy 1.8 verify-touched: ${assertions} contract assertions passed`);
 }
 
+function withLock(file, run, timeoutMs = 30 * 60_000) {
+  const start = Date.now();
+  const owner = JSON.stringify({ pid: process.pid, start, repoRoot });
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  let waiting = false;
+  for (;;) {
+    try {
+      writeFileSync(file, owner, { flag: "wx" });
+      break;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      if (Date.now() - start >= timeoutMs) {
+        throw new Error("Verification busy. Check the owner and Cargo processes before removing " + file);
+      }
+      if (!waiting) console.log("[verify-touched] waiting for " + file);
+      waiting = true;
+      Atomics.wait(pause, 0, 0, 250);
+    }
+  }
+  try {
+    console.log("[verify-touched] acquired after " + (Date.now() - start) + " ms, CARGO_BUILD_BUILD_DIR=" +
+      (process.env.CARGO_BUILD_BUILD_DIR || "(Cargo config)"));
+    return run();
+  } finally {
+    if (readFileSync(file, "utf8") === owner) unlinkSync(file);
+  }
+}
+
+function buildDirectory(parent, workspace) {
+  if (!parent) return undefined;
+  if (!isAbsolute(parent)) throw new Error("flowy18.verifyBuildRoot requires an absolute path");
+  const key = createHash("sha256").update(workspace).digest("hex").slice(0, 20);
+  return resolve(parent, "flowy18-" + key);
+}
+
+function withCargo(run) {
+  const parent = defaultGitRun(["config", "--local", "--get", "--default", "", "flowy18.verifyBuildRoot"]).trim();
+  const dir = buildDirectory(parent, flowyRoot);
+  if (dir) process.env.CARGO_BUILD_BUILD_DIR = dir;
+  const common = defaultGitRun(["rev-parse", "--path-format=absolute", "--git-common-dir"]).trim();
+  return withLock(resolve(common, "flowy18-verify.lock"), run);
+}
+
+function verifyExactTests(output, names) {
+  const passed = new Set([...output.matchAll(/^test (\S+) \.\.\. ok\r?$/gm)].map((m) => m[1]));
+  const missing = names.filter((name) => !passed.has(name));
+  if (missing.length) throw new Error("Missing passing tests: " + missing.join(", "));
+  const counts = parseExecutedTestCount(output);
+  if (passed.size !== names.length || counts.passed !== names.length || counts.ran !== names.length) {
+    throw new Error("Expected exactly " + names.length + " passing library tests");
+  }
+}
+
+function runFocused([crate, ...requested]) {
+  assertSafeCrateName(crate);
+  const names = [...new Set(requested)];
+  if (!names.length || names.some((name) => !/^[\p{L}\p{N}_]+(?:::[\p{L}\p{N}_]+)*$/u.test(name))) {
+    throw new Error("--focus requires a crate and exact library test names from --list");
+  }
+  runStep({
+    label: "Focused library tests (" + crate + ")",
+    cmd: "cargo",
+    args: ["test", "-p", crate, "--lib", "--locked", "--", "--exact", "--test-threads=1", "--color=never", ...names],
+    cwd: flowyRoot,
+    assertTests: true,
+    exactNames: names,
+  });
+}
+
 function main() {
+  if (process.argv[2] === "--focus") return withCargo(() => runFocused(process.argv.slice(3)));
   const opts = parseCliArgs(process.argv.slice(2));
   if (opts.selfTestMode) {
     selfTest();
     return;
   }
+  if (opts.dryRun) return verify(opts);
+  return withCargo(() => verify(opts));
+}
+
+function verify(opts) {
   const dag = loadWorkspaceDag(manifestPath);
   let targetCrates;
   let reason;
@@ -547,5 +678,10 @@ const isDirectRun =
       ? invokedPath.toLowerCase() === scriptPath.toLowerCase()
       : invokedPath === scriptPath));
 if (isDirectRun) {
-  main();
+  try {
+    main();
+  } catch (error) {
+    console.error("[verify-touched]", error.message);
+    process.exitCode = error.exitCode ?? 1;
+  }
 }
