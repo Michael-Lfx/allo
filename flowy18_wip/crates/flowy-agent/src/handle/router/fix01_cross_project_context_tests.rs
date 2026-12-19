@@ -438,7 +438,7 @@ fn unique_fix01_dir(tag: &str) -> PathBuf {
     ));
     let _ = flowy_core::fs::remove_dir_all(&dir);
     flowy_core::fs::create_dir_all(&dir).expect("create fix01 temp dir");
-    dir
+    crate::resolve_safe_local_dir(&dir).expect("resolve fix01 temp dir")
 }
 
 fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
