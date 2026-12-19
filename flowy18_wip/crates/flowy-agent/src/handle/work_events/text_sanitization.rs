@@ -388,10 +388,9 @@ pub(in crate::handle) fn render_origin_group_text(
         if let Some(ts) = &rec.data_timestamp {
             latest_ts = Some(ts.clone());
         }
-        // Summaries replace the individual replies, so carry over explicit
-        // gaps from the original prose even after file gaps are reconciled.
-        let (_, _, reported) = extract_result_evidence(&rec.body);
-        for m in reported.iter().chain(&rec.missing_items) {
+        // Settlement already merged explicit data gaps with missing files.
+        // Re-parsing the original prose would revive resolved warnings.
+        for m in &rec.missing_items {
             if !all_missing.contains(m) {
                 all_missing.push(m.clone());
             }

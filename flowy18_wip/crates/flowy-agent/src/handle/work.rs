@@ -26,7 +26,7 @@ pub(super) use self::board_projection::{
 };
 pub(super) use self::dependency_gate::{
     DependencyContext, DependencyValidatingCommitter, PredecessorReadiness,
-    effective_receipt_dependency, evaluate_predecessor,
+    deliverable_from_label, effective_receipt_dependency, evaluate_predecessor,
     receipt_matches_submission, recover_session_deliveries,
     revision_source_dependency,
 };

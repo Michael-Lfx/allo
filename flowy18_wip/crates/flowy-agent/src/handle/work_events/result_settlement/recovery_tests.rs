@@ -1,14 +1,16 @@
 //! Restart reconciliation of previously committed Worker submissions.
 
 use flowy_agent_core::{
-    DispatchOrigin, RequiredDeliverable, SessionIndex, SubmissionAttribution,
-    SubmissionOutcome, WorkContract,
+    DispatchOrigin, DispatchRecord, RequiredDeliverable, SessionIndex,
+    SubmissionAttribution, SubmissionOutcome, WorkContract,
 };
 
 use crate::handle::{
-    AcceptanceQueue, AgentHandle, ChatLine, ChatLineRole, ContentBlock,
-    LlmConfig, Message, MessageSource, Role, SessionRecord, SessionRole,
-    TurnState, now_ms, router::DispatchWorkRequest,
+    AcceptanceQueue, AgentHandle, ChatHistoryDirection,
+    ChatHistoryWindowRequest, ChatLine, ChatLineRole, ContentBlock, LlmConfig,
+    Message, MessageSource, QuestionTurnPhase, Role, SessionRecord,
+    SessionRole, TurnState, now_ms,
+    router::{DispatchWorkRequest, dispatch_fingerprint},
 };
 
 const ROUTER: &str = "settlement-router";
@@ -59,19 +61,19 @@ fn missing(names: &[&str]) -> SubmissionOutcome {
 
 // Seed the crash boundary after both turns committed but before journal
 // settlement. A normal revision cancels the first receipt (tested below).
-fn check_recovery(
+fn seed_recovery(
     version: Option<u32>,
     declared: &[&str],
     previous: SubmissionOutcome,
     current: &[&str],
-    expected: &SubmissionOutcome,
-) {
+    request_ids: Option<[&str; 2]>,
+) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     flowy_core::fs::create_dir_all(root.join("sessions")).unwrap();
     let queue = AcceptanceQueue::new(root.to_path_buf());
     let past = now_ms().saturating_sub(120_000);
-    let router = SessionRecord {
+    let mut router = SessionRecord {
         id: ROUTER.into(),
         role: SessionRole::Router,
         messages: vec![
@@ -106,18 +108,32 @@ fn check_recovery(
         .into(),
         ..Default::default()
     };
-    for (sub, origin, revision, required) in [
-        (OLD, FIRST, version, declared),
-        (NEW, SECOND, Some(2), current),
+    let [first_request, second_request] =
+        request_ids.unwrap_or([FIRST, SECOND]);
+    for (sub, origin, revision, required, request) in [
+        (OLD, FIRST, version, declared, first_request),
+        (NEW, SECOND, Some(2), current, second_request),
     ] {
+        let past = past + u64::from(request_ids.is_some() && sub == NEW);
         let receipt = queue
             .accept_strict_with_origin(
                 WORKER,
                 sub,
-                Some(origin),
+                Some(request),
                 DispatchOrigin {
                     router_session_id: Some(ROUTER.into()),
                     origin_message_id: Some(origin.into()),
+                    dispatch_identity: request_ids
+                        .map(|_| format!("req:{request}")),
+                    dispatch_fingerprint: request_ids.map(|_| {
+                        dispatch_fingerprint(
+                            "dispatch",
+                            (sub == NEW).then_some(WORKER),
+                            None,
+                            sub,
+                            &[],
+                        )
+                    }),
                     expected_task_version: revision,
                     expected_deliverables: files(required),
                     ..Default::default()
@@ -127,6 +143,20 @@ fn check_recovery(
             .unwrap();
         queue.take(&receipt.id, origin, past, 10).unwrap().unwrap();
         assert!(queue.bind(&receipt.id, origin, WORKER, sub, past).unwrap());
+        if let Some(fingerprint) = receipt.dispatch_fingerprint {
+            router.dispatch_requests.insert(
+                request.into(),
+                DispatchRecord {
+                    request_id: request.into(),
+                    fingerprint,
+                    worker_id: WORKER.into(),
+                    receipt_id: receipt.id.clone(),
+                    origin_message_id: Some(origin.into()),
+                    dispatch_identity: receipt.dispatch_identity,
+                    created_at_ms: receipt.created_at_ms,
+                },
+            );
+        }
         if let Some(rev) = revision {
             worker.submission_revisions.insert(sub.into(), rev);
         }
@@ -148,6 +178,19 @@ fn check_recovery(
     .save(root)
     .unwrap();
 
+    dir
+}
+
+fn check_recovery(
+    version: Option<u32>,
+    declared: &[&str],
+    previous: SubmissionOutcome,
+    current: &[&str],
+    expected: &SubmissionOutcome,
+) {
+    let dir = seed_recovery(version, declared, previous, current, None);
+    let root = dir.path();
+    let queue = AcceptanceQueue::new(root);
     let old_missing = match expected {
         SubmissionOutcome::Partial { missing } => {
             missing.iter().map(String::as_str).collect()
@@ -298,4 +341,94 @@ fn ordinary_revision_cancels_the_prior_receipt_before_restart() {
     assert!(!new.cancelled);
     assert_eq!(new.expected_task_version, Some(2));
     assert_eq!(new.attempts, 0);
+}
+
+#[test]
+fn later_completion_does_not_mark_an_earlier_partial_question_complete() {
+    // Request keys sort independently of the two turns' chronology.
+    for keys in [["z", "a"], ["a", "z"]] {
+        let dir = seed_recovery(
+            Some(1),
+            &[REPORT],
+            SubmissionOutcome::Completed,
+            &[],
+            Some(keys),
+        );
+        for opening in 0..2 {
+            let handle = AgentHandle::with_config(
+                dir.path().to_path_buf(),
+                LlmConfig::default(),
+            );
+            handle.select_session(ROUTER).unwrap();
+            let disk = SessionIndex::load(dir.path()).unwrap();
+            let outcomes = &disk.get(WORKER).unwrap().submission_outcomes;
+            assert_eq!(outcomes[OLD], missing(&[REPORT]));
+            assert_eq!(outcomes[NEW], SubmissionOutcome::Completed);
+            let router = disk.get(ROUTER).unwrap();
+            assert_eq!(router.dispatch_requests.len(), 2);
+            for (key, origin) in keys.into_iter().zip([FIRST, SECOND]) {
+                let result = router
+                    .question_results
+                    .iter()
+                    .find(|r| r.origin_message_id.as_deref() == Some(origin))
+                    .unwrap();
+                assert_eq!(
+                    result.receipt_id.as_ref(),
+                    Some(&router.dispatch_requests[key].receipt_id)
+                );
+            }
+            let window =
+                handle.chat_history_window(&ChatHistoryWindowRequest {
+                    session_id: ROUTER.into(),
+                    view_instance: 1,
+                    request_seq: 1,
+                    direction: ChatHistoryDirection::Latest,
+                    max_turns: 2,
+                    max_bytes: 4096,
+                    known_revision: None,
+                    known_summary_revision: None,
+                });
+            let badges =
+                [handle.chat_history(), window.history].map(|history| {
+                    for (body, incomplete) in
+                        [(OLD_BODY, true), (NEW_BODY, false)]
+                    {
+                        let reply = history
+                            .rows
+                            .iter()
+                            .enumerate()
+                            .find_map(|(i, line)| match line {
+                                ChatLine::Assistant { text, .. }
+                                    if text.contains(body)
+                                        && history.role_at(i)
+                                            == ChatLineRole::PublicReply =>
+                                {
+                                    Some(text)
+                                }
+                                _ => None,
+                            })
+                            .unwrap();
+                        assert_eq!(reply.contains(REPORT), incomplete);
+                    }
+                    history
+                        .question_statuses
+                        .into_iter()
+                        .map(|s| {
+                            (s.origin_key, s.turn_index, s.phase, s.work_id)
+                        })
+                        .collect::<Vec<_>>()
+                });
+            let expected = vec![(
+                format!("msg:{SECOND}"),
+                1,
+                QuestionTurnPhase::Completed,
+                Some(WORKER.to_owned()),
+            )];
+            assert_eq!(
+                badges,
+                [expected.clone(), expected],
+                "keys={keys:?}, opening={opening}"
+            );
+        }
+    }
 }

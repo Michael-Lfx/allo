@@ -102,13 +102,42 @@ fn open(root: &Path) -> AgentHandle {
 }
 
 fn settle(root: &Path, claim: &str, missing: &[&str]) -> AgentHandle {
+    let handle = settle_report(
+        root,
+        claim,
+        missing,
+        RequiredDeliverable {
+            filename: Some(FILE.into()),
+            extension: "csv".into(),
+        },
+    );
+    assert_eq!(
+        handle.work_status(SUB).unwrap().outcome,
+        Some(SubmissionOutcome::Partial {
+            missing: vec![FILE.into()]
+        })
+    );
+    handle
+}
+
+fn settle_report(
+    root: &Path,
+    claim: &str,
+    missing: &[&str],
+    required: RequiredDeliverable,
+) -> AgentHandle {
+    let prompt = if required.filename.is_some() {
+        "Deliver report.csv."
+    } else {
+        "Deliver a CSV file."
+    };
     let workspace = root.join("sessions/workspaces").join(WORK);
     std::fs::create_dir_all(&workspace).unwrap();
     let router = SessionRecord {
         id: ROUTER.into(),
         title: "Review".into(),
         role: SessionRole::Router,
-        messages: vec![message(QUESTION, Role::User, "Deliver report.csv.")],
+        messages: vec![message(QUESTION, Role::User, prompt)],
         ..Default::default()
     };
     let worker = SessionRecord {
@@ -122,15 +151,12 @@ fn settle(root: &Path, claim: &str, missing: &[&str]) -> AgentHandle {
         status: TurnState::Completed,
         active_task_version: Some(1),
         messages: vec![
-            message(SUB, Role::User, "Deliver report.csv."),
+            message(SUB, Role::User, prompt),
             message("answer", Role::Assistant, claim),
         ],
         work_contract: Some(WorkContract {
             revision: 1,
-            required_items: vec![RequiredDeliverable {
-                filename: Some(FILE.into()),
-                extension: "csv".into(),
-            }],
+            required_items: vec![required],
             ..Default::default()
         }),
         submission_revisions: BTreeMap::from([(SUB.into(), 1)]),
@@ -172,12 +198,7 @@ fn settle(root: &Path, claim: &str, missing: &[&str]) -> AgentHandle {
     assert_eq!(record.body, claim);
     assert_eq!(record.missing_items, missing);
     assert_eq!(record.artifact_ids, Vec::<String>::new());
-    assert_eq!(
-        handle.work_status(SUB).unwrap().outcome,
-        Some(SubmissionOutcome::Partial {
-            missing: vec![FILE.into()]
-        })
-    );
+
     handle
 }
 
@@ -260,6 +281,105 @@ fn override_clears_only_the_obsolete_warning_after_reopen() {
     let claim = "Delivered the file.\n缺项：区域统计";
     let handle = settle(root, claim, &["区域统计", FILE]);
     check_views(&handle, claim, true);
+    supplement_report(root, &handle);
+    check_views(&handle, claim, false);
+    drop(handle);
+    let reopened = open(root);
+    check_views(&reopened, claim, false);
+
+    check_revised_summary(root, reopened, claim);
+}
+
+#[test]
+fn supplement_clears_explicit_file_gap_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let claim = "缺项：report.csv、区域统计";
+    let handle = settle(root, claim, &[FILE, "区域统计"]);
+    check_views(&handle, claim, true);
+    supplement_report(root, &handle);
+
+    // Capture the direct replies before installing a summary for the same
+    // question. A cache hit and a fresh handle must show the same correction.
+    let live = direct_replies(&handle);
+    drop(handle);
+    let reopened = open(root);
+    let restored = direct_replies(&reopened);
+    check_revised_summary(root, reopened, claim);
+    for text in live.into_iter().chain(restored) {
+        assert_eq!(text.matches("缺项：区域统计").count(), 1, "{text}");
+        assert_eq!(text.matches("已补交：report.csv").count(), 1, "{text}");
+        assert!(!text.contains(WARNING), "{text}");
+    }
+
+    // The same formal receipt also fulfills a format-only contract.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let claim = "缺项：*.csv、区域统计";
+    let handle = settle_report(
+        root,
+        claim,
+        &["*.csv", "区域统计"],
+        RequiredDeliverable {
+            filename: None,
+            extension: "csv".into(),
+        },
+    );
+    assert_eq!(
+        handle.work_status(SUB).unwrap().outcome,
+        Some(SubmissionOutcome::Partial {
+            missing: vec!["*.csv".into()]
+        })
+    );
+    for text in direct_replies(&handle) {
+        assert_eq!(text.matches(claim).count(), 1, "{text}");
+    }
+    supplement_report(root, &handle);
+    let live = direct_replies(&handle);
+    drop(handle);
+    let reopened = open(root);
+    let restored = direct_replies(&reopened);
+    check_revised_summary(root, reopened, claim);
+    for text in live.into_iter().chain(restored) {
+        assert_eq!(text.matches("缺项：区域统计").count(), 1, "{text}");
+        assert_eq!(text.matches("已补交：").count(), 1, "{text}");
+        assert!(!text.contains("缺项：*.csv"), "{text}");
+    }
+}
+
+fn direct_replies(handle: &AgentHandle) -> [String; 4] {
+    let full = handle.chat_history();
+    let window = latest_window(handle).history;
+    for history in [&full, &window] {
+        let index = history.rows.iter().position(|line|
+            matches!(line, ChatLine::Assistant { text, .. } if text.contains("区域统计"))
+        ).unwrap();
+        assert_eq!(history.role_at(index), ChatLineRole::PublicReply);
+    }
+    [
+        full.rows,
+        window.rows,
+        handle
+            .session_board_snapshot_inputs(ROUTER, &[])
+            .sessions
+            .remove(0)
+            .lines,
+        handle.session_inspector_snapshot(ROUTER, false).lines,
+    ]
+    .map(|rows| {
+        let mut replies = rows.into_iter().filter_map(|line| match line {
+            ChatLine::Assistant { text, .. } if text.contains("区域统计") => {
+                Some(text)
+            }
+            _ => None,
+        });
+        let text = replies.next().unwrap();
+        assert!(replies.next().is_none());
+        text
+    })
+}
+
+fn supplement_report(root: &Path, handle: &AgentHandle) {
     let path = root.join("sessions/workspaces").join(WORK).join(FILE);
     let bytes = b"total\n17\n";
     std::fs::write(&path, bytes).unwrap();
@@ -282,11 +402,9 @@ fn override_clears_only_the_obsolete_warning_after_reopen() {
     let status = handle.work_status(SUB).unwrap();
     assert_eq!(status.outcome, Some(SubmissionOutcome::Completed));
     assert_eq!(status.delivered_artifact_ids, [id]);
-    check_views(&handle, claim, false);
-    drop(handle);
-    let reopened = open(root);
-    check_views(&reopened, claim, false);
+}
 
+fn check_revised_summary(root: &Path, reopened: AgentHandle, claim: &str) {
     // A later contract must not bring back a fulfilled file warning in the
     // original summary, nor suppress an independent gap from the prose.
     let engine = lock(&reopened.inner.engine).clone().unwrap();

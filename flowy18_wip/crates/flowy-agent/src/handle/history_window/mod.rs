@@ -35,12 +35,13 @@ use self::project::{
     resolve_card_origin_turn, resolve_turn_range,
 };
 use crate::handle::chat_projection::{
-    append_projected_question_results_for_range, artifact_receipt_key,
-    projected_question_results,
+    QuestionSupplement, append_projected_question_results_for_range,
+    artifact_receipt_key, child_status_origin, projected_question_results,
+    question_supplements,
 };
 use crate::handle::{
-    AgentHandle, AttentionItem, ChatHistory, ChatLine, ChildWorkSummary,
-    TurnStatus, attention, lock, now_ms, observer,
+    AgentHandle, ArtifactLookup, AttentionItem, ChatHistory, ChatLine,
+    ChildWorkSummary, TurnStatus, attention, lock, now_ms, observer,
 };
 use crate::projection::estimate_line_bytes;
 
@@ -271,6 +272,7 @@ struct ChildMetaSnapshot {
 struct RouterMetaSnapshot {
     child_ids: Vec<String>,
     question_results: Vec<QuestionResultRecord>,
+    supplements: Vec<QuestionSupplement>,
     pending_cards: Vec<PendingCard>,
     card_origins: BTreeMap<String, String>,
     dispatch_requests: BTreeMap<String, DispatchRecord>,
@@ -333,6 +335,7 @@ struct RevisionStampInput<'a> {
     status: &'a TurnStatus,
     summary_rev: u64,
     meta_fp: u64,
+    supplement_fp: Option<u64>,
     child_works: &'a [ChildWorkSummary],
     child_lines: &'a [ChildLineSnapshot],
 }
@@ -463,7 +466,15 @@ impl AgentHandle {
             if !meta.question_results.is_empty() {
                 projected_result_rows =
                     append_projected_question_results_for_range(
-                        &meta.question_results,
+                        &projected_question_results(
+                            &meta.question_results,
+                            &meta.supplements,
+                            self.inner
+                                .state
+                                .artifact_store
+                                .get()
+                                .map(|store| ArtifactLookup::Live(store)),
+                        ),
                         &cached.origin.origin_to_turn,
                         live_read.first_turn,
                         live_read.end_turn,
@@ -975,7 +986,8 @@ fn read_router_meta(
                     has_legacy_unversioned |= is_legacy;
                     child.id.hash(&mut h);
                     is_legacy.hash(&mut h);
-                    attention::default_origin_message_id(child).hash(&mut h);
+                    child_status_origin(rec, &child.id, Some(child))
+                        .hash(&mut h);
                     child_ok &= hash_child_engine_record(&mut ch, child);
                     child_records.push(child);
                 }
@@ -1054,8 +1066,10 @@ fn read_router_meta(
                 child_meta.insert(
                     child.id.clone(),
                     ChildMetaSnapshot {
-                        default_origin: attention::default_origin_message_id(
-                            child,
+                        default_origin: child_status_origin(
+                            rec,
+                            &child.id,
+                            Some(child),
                         ),
                         is_legacy_unversioned: is_legacy,
                     },
@@ -1063,10 +1077,10 @@ fn read_router_meta(
             }
             RouterMetaSnapshot {
                 child_ids: child_ids.unwrap_or_default(),
-                question_results: projected_question_results(rec, |id| {
+                question_results: rec.question_results.clone(),
+                supplements: question_supplements(rec, |id| {
                     child_records.iter().copied().find(|child| child.id == id)
-                })
-                .into_owned(),
+                }),
                 pending_cards: rec.pending_cards.clone(),
                 card_origins: rec.card_origins.clone(),
                 dispatch_requests: rec.dispatch_requests.clone(),
@@ -1223,6 +1237,9 @@ fn read_live_window(
         status: &status,
         summary_rev: boundary.summary_revision,
         meta_fp: router_meta.and_then(|m| m.meta_fingerprint).unwrap_or(0),
+        supplement_fp: router_meta
+            .filter(|m| !m.supplements.is_empty())
+            .and(cached.child_works_fp),
         child_works,
         child_lines,
     });
@@ -1372,6 +1389,7 @@ fn compute_window_revision(input: &RevisionStampInput<'_>) -> u64 {
     }
     input.summary_rev.hash(&mut h);
     input.meta_fp.hash(&mut h);
+    input.supplement_fp.hash(&mut h);
     input.child_works.len().hash(&mut h);
     for w in input.child_works {
         w.work_id.hash(&mut h);

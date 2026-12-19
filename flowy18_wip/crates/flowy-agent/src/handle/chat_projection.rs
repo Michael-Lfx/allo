@@ -116,15 +116,37 @@ impl AgentHandle {
         let Some(engine) = lock(&self.inner.engine).clone() else {
             return BTreeSet::new();
         };
-        engine.with_sessions(|records| {
-            let Some(router) = records.iter().find(|rec| rec.id == router_id)
-            else {
-                return BTreeSet::new();
-            };
-            append_projected_question_results_for_record(router, rows, |id| {
-                records.iter().find(|rec| rec.id == id)
+        // Resolve the Worker and its commits in one engine snapshot, then
+        // consult the live artifact store only after releasing the engine.
+        let Some((results, supplements, origins)) =
+            engine.with_sessions(|records| {
+                let router = records.iter().find(|rec| rec.id == router_id)?;
+                if router.question_results.is_empty() {
+                    return None;
+                }
+                let supplements = question_supplements(router, |id| {
+                    records.iter().find(|rec| rec.id == id)
+                });
+                Some((
+                    router.question_results.clone(),
+                    supplements,
+                    attention::build_origin_turn_index(router),
+                ))
             })
-        })
+        else {
+            return BTreeSet::new();
+        };
+        let artifacts = self
+            .inner
+            .state
+            .artifact_store
+            .get()
+            .map(|store| ArtifactLookup::Live(store));
+        append_full_results(
+            &projected_question_results(&results, &supplements, artifacts),
+            &origins,
+            rows,
+        )
     }
 
     /// Deterministically project owned child Workers' `Verification` (tagged
@@ -461,16 +483,8 @@ impl AgentHandle {
             for work in &child_works {
                 let child_rec =
                     engine.as_ref().and_then(|e| e.session(&work.work_id));
-                let origin_opt = rec
-                    .dispatch_requests
-                    .values()
-                    .find(|d| d.worker_id == work.work_id)
-                    .and_then(|d| d.origin_message_id.clone())
-                    .or_else(|| {
-                        child_rec
-                            .as_ref()
-                            .and_then(attention::default_origin_message_id)
-                    });
+                let origin_opt =
+                    child_status_origin(rec, &work.work_id, child_rec.as_ref());
                 let turn_opt = match origin_opt.as_deref() {
                     Some(origin) => oi.origin_to_turn.get(origin).copied(),
                     None if child_rec.as_ref().is_some_and(|child| {
@@ -1285,14 +1299,47 @@ pub(super) fn turn_usage_index_for_record(
     SessionTurnUsageIndex::merge_records_with_runtime(records, runtime)
 }
 
-/// Use the settled submission's file gaps after a supplemental delivery.
-/// The current contract may already describe a different revision. The
-/// original prose and its explicit data gaps are preserved by the renderer.
-pub(super) fn projected_question_results<'a, 'w>(
-    router: &'a SessionRecord,
+/// Prefer the current submission's origin. Dispatch request IDs sort by key.
+pub(super) fn child_status_origin(
+    router: &SessionRecord,
+    work_id: &str,
+    child: Option<&SessionRecord>,
+) -> Option<String> {
+    let current = child.and_then(|worker| {
+        let sub = super::work::latest_session_submission_id(worker)?;
+        worker.submission_attributions.get(&sub)
+    });
+    if let Some(attr) = current
+        && let Some(origin) = attr.origin_message_id.as_ref()
+        && attr
+            .router_session_id
+            .as_deref()
+            .is_none_or(|id| id == router.id)
+    {
+        return Some(origin.clone());
+    }
+    router
+        .dispatch_requests
+        .values()
+        .find(|d| d.worker_id == work_id)
+        .and_then(|d| d.origin_message_id.clone())
+        .or_else(|| child.and_then(attention::default_origin_message_id))
+}
+
+#[derive(Debug)]
+pub(super) struct QuestionSupplement {
+    index: usize,
+    resolved: Vec<String>,
+    receipts: Vec<(String, String)>,
+}
+
+/// Retain just the proof needed to check a later delivery outside the engine
+/// lock. A newer contract cannot settle a previous question.
+pub(super) fn question_supplements<'w>(
+    router: &SessionRecord,
     lookup: impl Fn(&str) -> Option<&'w SessionRecord>,
-) -> Cow<'a, [QuestionResultRecord]> {
-    let mut projected = Cow::Borrowed(router.question_results.as_slice());
+) -> Vec<QuestionSupplement> {
+    let mut updates = Vec::new();
     for (index, result) in router.question_results.iter().enumerate() {
         if result.missing_items.is_empty()
             || result.is_error
@@ -1310,13 +1357,6 @@ pub(super) fn projected_question_results<'a, 'w>(
             || worker.role != SessionRole::Worker
             || revision == 0
             || worker.submission_revisions.get(sub) != Some(&revision)
-            || !worker.delivery_commits.iter().any(|commit| {
-                commit.session_id == worker.id
-                    && commit.completed_successfully
-                    && !commit.artifact_ids.is_empty()
-                    && worker.submission_revisions.get(&commit.submission_id)
-                        == Some(&revision)
-            })
         {
             continue;
         }
@@ -1325,30 +1365,186 @@ pub(super) fn projected_question_results<'a, 'w>(
             Some(SubmissionOutcome::Partial { missing }) => missing,
             _ => continue,
         };
-        if result.missing_items != outstanding {
-            outstanding
-                .clone_into(&mut projected.to_mut()[index].missing_items);
+        let resolved: Vec<_> = result
+            .missing_items
+            .iter()
+            .filter(|m| !outstanding.contains(m))
+            .cloned()
+            .collect();
+        if resolved.is_empty() {
+            continue;
+        }
+        let mut receipts = Vec::new();
+        for commit in &worker.delivery_commits {
+            if commit.session_id == worker.id
+                && commit.completed_successfully
+                && worker.submission_revisions.get(&commit.submission_id)
+                    == Some(&revision)
+            {
+                receipts.extend(
+                    commit
+                        .artifact_ids
+                        .iter()
+                        .map(|id| (id.clone(), commit.submission_id.clone())),
+                );
+            }
+        }
+        if !receipts.is_empty() {
+            updates.push(QuestionSupplement {
+                index,
+                resolved,
+                receipts,
+            });
+        }
+    }
+    updates
+}
+
+pub(super) fn projected_question_results<'a>(
+    records: &'a [QuestionResultRecord],
+    updates: &[QuestionSupplement],
+    artifacts: Option<ArtifactLookup<'_>>,
+) -> Cow<'a, [QuestionResultRecord]> {
+    let mut projected = Cow::Borrowed(records);
+    let Some(store) = artifacts else {
+        return projected;
+    };
+    for update in updates {
+        let result = &records[update.index];
+        // Match the whole set at once, including outstanding files, so
+        // one receipt cannot clear both a filename and a format requirement.
+        let contract = flowy_agent_core::WorkContract {
+            required_items: result
+                .missing_items
+                .iter()
+                .filter_map(|label| super::work::deliverable_from_label(label))
+                .collect(),
+            ..Default::default()
+        };
+        if contract.required_items.is_empty() {
+            continue;
+        }
+        let delivered: Vec<_> = update
+            .receipts
+            .iter()
+            .filter_map(|(id, sub)| {
+                store.get(id).filter(|item| {
+                    item.manifest.receipt.session_id == result.worker_id
+                        && item.manifest.receipt.submission_id == *sub
+                        && work_events::available_delivery(item)
+                })
+            })
+            .collect();
+        let pairs: Vec<_> = delivered
+            .iter()
+            .filter_map(work_events::formal_delivery_pair)
+            .collect();
+        let missing = contract.missing_deliverables(&pairs);
+        let supplied: Vec<_> = contract
+            .required_items
+            .iter()
+            .map(flowy_agent_core::RequiredDeliverable::label)
+            .filter(|label| {
+                update.resolved.contains(label) && !missing.contains(label)
+            })
+            .collect();
+        if !supplied.is_empty() {
+            let current = &mut projected.to_mut()[update.index];
+            current
+                .missing_items
+                .retain(|item| !supplied.contains(item));
+            revise_explicit_gaps(current, &supplied);
         }
     }
     projected
 }
 
+/// Only rewrite standalone tagged lists in the display copy. Never substitute
+/// filenames in ordinary prose or code.
+fn revise_explicit_gaps(
+    result: &mut QuestionResultRecord,
+    supplied: &[String],
+) {
+    let mut fence = None;
+    let mut confirmed = Vec::new();
+    let mut lines = Vec::new();
+    for line in result.body.lines() {
+        if let Some(marker) = ["```", "~~~"]
+            .into_iter()
+            .find(|&marker| line.trim_start().starts_with(marker))
+        {
+            if fence == Some(marker) {
+                fence = None;
+            } else if fence.is_none() {
+                fence = Some(marker);
+            }
+        }
+        if fence.is_none()
+            && let Some((tag, list)) = line.split_once([':', '：'])
+            && matches!(tag, "缺项" | "未获取到" | "Missing" | "missing")
+        {
+            let (resolved, remaining): (Vec<_>, Vec<_>) = list
+                .split(['、', ',', '，'])
+                .map(str::trim)
+                .partition(|&item| supplied.iter().any(|label| label == item));
+            if !resolved.is_empty()
+                && remaining.iter().all(|&item| {
+                    result.missing_items.iter().any(|label| label == item)
+                })
+            {
+                for item in resolved {
+                    if !confirmed.contains(&item) {
+                        confirmed.push(item);
+                    }
+                }
+                if !remaining.is_empty() {
+                    lines.push(format!("缺项：{}", remaining.join("、")));
+                }
+                continue;
+            }
+        }
+        lines.push(line.to_owned());
+    }
+    if !confirmed.is_empty() {
+        lines.push(format!("已补交：{}", confirmed.join("、")));
+        result.body = lines.join("\n");
+    }
+}
+
 pub(super) fn append_projected_question_results_for_record<'w>(
     router_rec: &SessionRecord,
     rows: &mut Vec<ChatLine>,
+    artifacts: Option<ArtifactLookup<'_>>,
     lookup: impl Fn(&str) -> Option<&'w SessionRecord>,
 ) -> BTreeSet<usize> {
     if router_rec.question_results.is_empty() {
         return BTreeSet::new();
     }
+    let supplements = question_supplements(router_rec, lookup);
+    let results = projected_question_results(
+        &router_rec.question_results,
+        &supplements,
+        artifacts,
+    );
+    append_full_results(
+        &results,
+        &attention::build_origin_turn_index(router_rec),
+        rows,
+    )
+}
+
+fn append_full_results(
+    results: &[QuestionResultRecord],
+    origins: &attention::OriginTurnIndex,
+    rows: &mut Vec<ChatLine>,
+) -> BTreeSet<usize> {
     let total_turns = rows
         .iter()
         .filter(|line| matches!(line, ChatLine::User { .. }))
         .count();
-    let origin_index = attention::build_origin_turn_index(router_rec);
     append_projected_question_results_for_range(
-        &projected_question_results(router_rec, lookup),
-        &origin_index.origin_to_turn,
+        results,
+        &origins.origin_to_turn,
         0,
         total_turns,
         true,
