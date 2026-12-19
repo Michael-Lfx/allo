@@ -15,14 +15,17 @@ use rpi_agent::{
     AgentContext, AgentEmitter, AgentEvent, AgentMessage, StreamFn,
     run_agent_loop,
 };
-use rpi_ai::types::{AssistantMessageEvent, UserContent, UserMessage};
+use rpi_ai::types::{
+    AssistantMessageEvent, Content, StopReason, UserContent, UserMessage,
+};
 
 use super::context_compaction::{MessageProvenance, prepare_outbound_inputs};
 use super::cycle_guard::{CycleGuard, CycleTrip};
 use super::loop_hooks::{
     StopHookInputs, TOOL_TURN_FINAL_TEXT, TOOL_TURN_STEERING_AT,
-    TOOL_TURN_STEERING_TEXT, build_before_tool_call, build_prepare_next_turn,
-    build_should_stop_hook, build_steering_hook, unknown_tool_hint_hook,
+    TOOL_TURN_STEERING_TEXT, TurnMode, build_before_tool_call,
+    build_prepare_next_turn, build_should_stop_hook, build_steering_hook,
+    unknown_tool_hint_hook,
 };
 use super::message_codec::{log_preview, to_host_messages};
 use super::prompt_cache_fence::{
@@ -46,7 +49,10 @@ use crate::multimodal::{
     VisionDowngradeReason, is_vision_unsupported_400_error,
 };
 use crate::session::PendingCard;
-use crate::types::{ContentBlock, Role};
+use crate::tools::{
+    RegistryTool, TOOL_SEARCH_NAME, ToolExposure, ToolRegistry,
+};
+use crate::types::{ContentBlock, Role, ToolRunContext};
 
 struct OutputTrackingEmitter {
     inner: Arc<dyn AgentEmitter>,
@@ -88,6 +94,76 @@ struct TurnAttemptOutcome {
     emitted_output: bool,
 }
 
+/// Run a text-only check with an explicit model-turn budget.
+///
+/// The host supplies the authorized subset in `read_only_tools` and the scoped
+/// registry. The request signal controls model and tool calls. Parent history,
+/// tool adapters and activation state are not inputs.
+pub async fn run_ephemeral_read_turn(
+    mut request: TurnRequest,
+    registry: &ToolRegistry,
+    mut run_ctx: ToolRunContext,
+    stream_fn: StreamFn,
+    emit: Arc<dyn AgentEmitter>,
+) -> Result<TurnResult, String> {
+    let Some(turns) = request.max_turns.filter(|&n| n > 0) else {
+        return Err("EPHEMERAL_READ_BUDGET_REQUIRED".into());
+    };
+    if !request.tools.is_empty()
+        || !request.deferred_tools.is_empty()
+        || request.activated_tools.is_some()
+        || !request.history.is_empty()
+        || !request.prompt_images.is_empty()
+        || !request.core_skills.is_empty()
+        || request.dynamic_context_tail.is_some()
+        || request.retry_boundary.is_some()
+    {
+        return Err("EPHEMERAL_READ_REQUIRES_ISOLATED_INPUT".into());
+    }
+
+    // A fork keeps the accepted definition but not duplicate-name diagnostics.
+    if let Some(name) = registry
+        .duplicate_tool_names()
+        .into_iter()
+        .find(|name| request.read_only_tools.contains(name))
+    {
+        return Err(format!("EPHEMERAL_READ_TOOL_DENIED: {name}"));
+    }
+    // RegistryTool looks up its body by name at execution. Pin the definitions
+    // and guards together so a later registration cannot replace a checked read.
+    let scoped = registry.fork();
+    run_ctx.signal = request.signal.clone();
+    run_ctx.todos = None;
+    run_ctx.output_root = None;
+    run_ctx.artifact_delivery_available = false;
+    for name in &request.read_only_tools {
+        let definition = scoped
+            .get(name)
+            .filter(|def| {
+                def.is_read_only()
+                    && def.exposure() == ToolExposure::Eager
+                    && !def.supports_artifact_delivery()
+                    && name != TOOL_SEARCH_NAME
+            })
+            .ok_or_else(|| format!("EPHEMERAL_READ_TOOL_DENIED: {name}"))?;
+        request.tools.push(Arc::new(RegistryTool::new(
+            scoped.clone(),
+            definition,
+            run_ctx.clone(),
+        )?));
+    }
+
+    // Reads have no parent write progress. The other cycle checks still apply.
+    request.committed_wal_seq = None;
+    request.ledger_seq = None;
+    if turns == 1 {
+        request.dynamic_context_tail = Some(TOOL_TURN_FINAL_TEXT.into());
+    }
+    run_turn_attempt(&request, false, stream_fn, emit, TurnMode::EphemeralRead)
+        .await
+        .result
+}
+
 /// Run one turn.
 ///
 /// `Err` means the loop itself failed to start or returned an error; a provider
@@ -112,7 +188,14 @@ pub async fn run_turn(
         {
             hook(reason);
         }
-        let attempt = run_turn_attempt(&request, false, stream_fn, emit).await;
+        let attempt = run_turn_attempt(
+            &request,
+            false,
+            stream_fn,
+            emit,
+            TurnMode::Standard,
+        )
+        .await;
         return attempt.result.map(|mut res| {
             res.vision_downgraded = downgrade;
             res
@@ -124,6 +207,7 @@ pub async fn run_turn(
         true,
         Arc::clone(&stream_fn),
         Arc::clone(&emit),
+        TurnMode::Standard,
     )
     .await;
     let should_fallback_retry = first.attempted_live_images > 0
@@ -152,7 +236,9 @@ pub async fn run_turn(
     if let Some(hook) = request.on_vision_downgrade.as_ref() {
         hook(VisionDowngradeReason::GatewayRejectedImageInput);
     }
-    let retry = run_turn_attempt(&request, false, stream_fn, emit).await;
+    let retry =
+        run_turn_attempt(&request, false, stream_fn, emit, TurnMode::Standard)
+            .await;
     retry.result.map(|mut res| {
         res.vision_downgraded =
             Some(VisionDowngradeReason::GatewayRejectedImageInput);
@@ -165,6 +251,7 @@ async fn run_turn_attempt(
     supports_vision: bool,
     stream_fn: StreamFn,
     emit: Arc<dyn AgentEmitter>,
+    mode: TurnMode,
 ) -> TurnAttemptOutcome {
     let max_turns = request
         .max_turns
@@ -256,7 +343,9 @@ async fn run_turn_attempt(
     let outbound_system = frozen_fence.outbound_system_prompt().to_owned();
     let cache_fence = Arc::new(Mutex::new(frozen_fence));
     let active_tools_snapshot = Arc::new(Mutex::new(initial_tools.clone()));
-    let final_turn_active = Arc::new(AtomicBool::new(false));
+    let final_turn_active = Arc::new(AtomicBool::new(
+        mode == TurnMode::EphemeralRead && max_turns == 1,
+    ));
     let prepare_next_turn = Some(build_prepare_next_turn(
         &initial_tools,
         request.deferred_tools.clone(),
@@ -354,6 +443,7 @@ async fn run_turn_attempt(
             Arc::clone(&suspended_card),
             Arc::clone(&final_turn_active),
             read_only_tools_exact,
+            mode,
         )
     });
 
@@ -384,6 +474,7 @@ async fn run_turn_attempt(
     );
 
     let should_stop_after_turn = build_should_stop_hook(StopHookInputs {
+        mode,
         max_turns,
         steering_at,
         final_at,
@@ -562,6 +653,14 @@ async fn run_turn_attempt(
                 "MAX_TOOL_TURNS_REACHED: reached maximum tool turn limit ({max_turns}) without completing a final answer"
             )),
         )
+    } else if mode == TurnMode::EphemeralRead
+        && raw_outcome == LoopOutcome::Completed
+        && !has_ephemeral_answer(&new_messages)
+    {
+        (
+            LoopOutcome::Failed,
+            Some("EPHEMERAL_READ_INCOMPLETE_ANSWER".into()),
+        )
     } else {
         (raw_outcome, raw_failure)
     };
@@ -604,6 +703,17 @@ async fn run_turn_attempt(
         attempted_live_images,
         emitted_output: has_emitted_output,
     }
+}
+
+fn has_ephemeral_answer(messages: &[AgentMessage]) -> bool {
+    let Some(AgentMessage::Assistant(last)) = messages.last() else {
+        return false;
+    };
+    last.stop_reason == StopReason::Stop
+        && last.content.iter().any(|part| {
+            matches!(part, Content::Text(text) if !text.text.trim().is_empty())
+        })
+        && !last.content.iter().any(|part| matches!(part, Content::ToolCall(_)))
 }
 
 fn wrap_stream_with_budget_guard(

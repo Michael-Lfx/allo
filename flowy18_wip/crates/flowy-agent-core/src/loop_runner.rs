@@ -58,7 +58,7 @@ pub use sidecar_completion::{
     complete_structured_with_stream, complete_structured_with_telemetry,
     complete_text_with_telemetry,
 };
-pub use turn_executor::run_turn;
+pub use turn_executor::{run_ephemeral_read_turn, run_turn};
 
 /// Hard ceiling on assistant/tool-loop turns inside a single submission.
 pub const MAX_TOOL_TURNS_PER_SUBMISSION: usize = 24;

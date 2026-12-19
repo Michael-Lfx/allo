@@ -28,6 +28,9 @@ use rpi_ai::types::{
     Message as RpiMessage, StopReason, ToolCall, ToolCallType, UserContent,
 };
 
+#[path = "prompt_cache_and_compaction_probes/ephemeral.rs"]
+mod ephemeral;
+
 fn test_route(context_window: u64) -> ModelRoute {
     ModelRoute {
         provider: "flowy".into(),

@@ -30,6 +30,12 @@ pub(super) const TOOL_TURN_STEERING_TEXT: &str = "Turn 20 reached. Stop broad di
 /// Final-turn notice asking the model to synthesize a grounded final answer.
 pub(super) const TOOL_TURN_FINAL_TEXT: &str = "Final turn: read, search, and other discovery tools are no longer available. Reply now with your final answer using only the evidence already collected. State what you verified, and list anything you did not get to check or could not complete. Do not start new investigation.";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TurnMode {
+    Standard,
+    EphemeralRead,
+}
+
 fn next_approval_card_id(now: u64) -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     format!("approval-{now}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
@@ -41,6 +47,7 @@ pub(super) fn build_before_tool_call(
     suspended_card: Arc<Mutex<Option<PendingCard>>>,
     final_turn_active: Arc<AtomicBool>,
     read_only_tools: Arc<HashSet<String>>,
+    mode: TurnMode,
 ) -> rpi_agent::hooks::BeforeToolCall {
     Arc::new(move |ctx, _signal| {
         if cancel_for_hook.is_cancelled() {
@@ -68,6 +75,20 @@ pub(super) fn build_before_tool_call(
                         "TOOL_APPROVAL_REQUIRED: turn suspended awaiting user confirmation"
                             .to_owned(),
                     ),
+                    terminate: true,
+                    args: None,
+                })
+            });
+        }
+        // The provider can send a tool block despite a text stop reason.
+        // The loop executes such blocks before consulting the stop hook.
+        if mode == TurnMode::EphemeralRead
+            && ctx.assistant_message.stop_reason != StopReason::ToolUse
+        {
+            return Box::pin(async {
+                Some(BeforeToolCallResult {
+                    block: true,
+                    reason: Some("EPHEMERAL_READ_INVALID_TOOL_STOP".into()),
                     terminate: true,
                     args: None,
                 })
@@ -148,6 +169,7 @@ pub(super) fn build_before_tool_call(
 }
 
 pub(super) struct StopHookInputs {
+    pub(super) mode: TurnMode,
     pub(super) max_turns: usize,
     pub(super) steering_at: usize,
     pub(super) final_at: usize,
@@ -233,7 +255,8 @@ pub(super) fn build_should_stop_hook(
                 _ => None,
             })
             .unwrap_or(false);
-        if (inputs.steering_at..inputs.max_turns).contains(&assistant_turns)
+        if inputs.mode == TurnMode::Standard
+            && (inputs.steering_at..inputs.max_turns).contains(&assistant_turns)
             && last_needs_tool
             && !awaiting_approval
             && !inputs.steering_sent.load(Ordering::SeqCst)
@@ -296,7 +319,11 @@ pub(super) fn build_should_stop_hook(
         {
             inputs.cap_slot.store(true, Ordering::SeqCst);
         }
-        let stop = awaiting_approval
+        // A read can continue only after a genuine tool round.
+        let end_read = inputs.mode == TurnMode::EphemeralRead
+            && (!last_needs_tool || ctx.tool_results.is_empty());
+        let stop = end_read
+            || awaiting_approval
             || hit_cap
             || cycle_trip.is_some()
             || same_error_trip.is_some();
