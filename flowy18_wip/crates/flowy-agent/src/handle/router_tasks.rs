@@ -22,8 +22,11 @@ mod tests;
 const UNAVAILABLE: &str = "project.folder_unavailable";
 const STORAGE_FAILED: &str = "notice.session_storage_failed";
 
-/// Snapshot for projection outside the render loop. Retain the returned
-/// scope and page revision when checking that a delayed response is current.
+/// Snapshot for projection outside the render loop.
+///
+/// Retain the original request's router ID with the returned scope and revision.
+/// Check all three before publication. Never relabel a delayed page with a
+/// newly focused router, even if both scopes and revisions are equal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedRouterTaskPage {
     pub turn_scope: TurnScope,
@@ -171,7 +174,9 @@ impl AgentHandle {
             {
                 return Err(UNAVAILABLE);
             }
-            session.workspace.clone()
+            let workspace = session.workspace.clone();
+            drop(live);
+            workspace
         };
         let scope = match &record.origin {
             SessionOrigin::Unknown => return Err(UNAVAILABLE),
@@ -210,7 +215,8 @@ impl AgentHandle {
                 }
             }
         };
-        validate_turn_scope(&scope).map_err(|reason| reason.notice_key())
+        validate_turn_scope(&scope)
+            .map_err(super::FollowupScopeBlockReason::notice_key)
     }
 }
 

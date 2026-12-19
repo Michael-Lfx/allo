@@ -26,17 +26,20 @@ impl Drop for Fixture {
     }
 }
 
-fn board_scope(root: &str, page: &ScopedRouterTaskPage) -> TaskBoardScope {
+fn board_scope(
+    root: &str,
+    page: &ScopedRouterTaskPage,
+) -> Result<TaskBoardScope, &'static str> {
     TaskBoardScope::new(root, page.turn_scope.clone(), page.page.revision)
-        .unwrap()
+        .ok_or("invalid request scope")
 }
 
 fn collect(
     host: &AgentHandle,
     root: &str,
     page: &ScopedRouterTaskPage,
-) -> PendingTaskBoard {
-    let scope = board_scope(root, page);
+) -> Result<PendingTaskBoard, &'static str> {
+    let scope = board_scope(root, page)?;
     let tasks = page
         .page
         .tasks
@@ -53,7 +56,8 @@ fn collect(
         .collect::<Vec<_>>();
     let inputs =
         host.session_board_snapshot_inputs(root, &host.visible_acceptances());
-    project_task_board(&inputs, &scope, &tasks, &[]).unwrap()
+    project_task_board(&inputs, &scope, &tasks, &[])
+        .ok_or("invalid task projection")
 }
 
 fn read_projected(
@@ -65,14 +69,14 @@ fn read_projected(
     let mut ids = Vec::new();
     for &size in sizes {
         let page = host.router_task_page(root, cursor.as_ref(), 32)?;
-        let batch = collect(host, root, &page);
+        let batch = collect(host, root, &page)?;
         let fresh = host.router_task_page(root, None, 1)?;
         let board = batch
-            .into_current(Some(&board_scope(root, &fresh)))
-            .unwrap();
+            .into_current(Some(&board_scope(root, &fresh)?))
+            .ok_or("current projection rejected")?;
         assert_eq!(board.tasks.len(), size);
         assert_eq!(page.page.tasks.len(), size);
-        assert!(board.ungrouped.is_empty());
+        assert_eq!(board.ungrouped.len(), 0);
         for (projected, stored) in board.tasks.iter().zip(&page.page.tasks) {
             assert_eq!(projected.task_id, stored.task_id.as_str());
             assert_eq!(projected.goal_rev, 1);
@@ -87,7 +91,7 @@ fn read_projected(
                 }
             );
             assert!(!projected.has_assignment);
-            assert!(projected.assignments.is_empty());
+            assert_eq!(projected.assignments.len(), 0);
             ids.push(projected.task_id.clone());
         }
         cursor = page.page.next;
@@ -98,10 +102,10 @@ fn read_projected(
 }
 
 fn verify_unassigned(host: &AgentHandle, root: &str) {
-    assert!(host.child_works(root).is_empty());
+    assert_eq!(host.child_works(root).len(), 0);
     assert_eq!(host.active_claim_count(), 0);
-    assert!(host.pending_acceptances().is_empty());
-    assert!(host.visible_acceptances().is_empty());
+    assert_eq!(host.pending_acceptances().len(), 0);
+    assert_eq!(host.visible_acceptances().len(), 0);
 }
 
 fn append(
@@ -154,15 +158,15 @@ fn reject_late_batches(
     first_project: AgentWorkspace,
 ) -> TestResult {
     let old = host.router_task_page(root, None, 1)?;
-    let revoked = collect(host, root, &old);
-    let outdated = collect(host, root, &old);
+    let revoked = collect(host, root, &old)?;
+    let outdated = collect(host, root, &old)?;
     let first = &old.page.tasks[0];
     host.set_workspace_for_new_sessions(None);
     let current = host.router_task_page(root, None, 1)?;
-    assert!(current.page.tasks.is_empty());
+    assert_eq!(current.page.tasks.len(), 0);
     assert!(
         revoked
-            .into_current(Some(&board_scope(root, &current)))
+            .into_current(Some(&board_scope(root, &current)?))
             .is_none()
     );
     host.set_workspace_for_new_sessions(Some(first_project));
@@ -175,7 +179,7 @@ fn reject_late_batches(
     let current = host.router_task_page(root, None, 1)?;
     assert!(
         outdated
-            .into_current(Some(&board_scope(root, &current)))
+            .into_current(Some(&board_scope(root, &current)?))
             .is_none()
     );
     Ok(())
@@ -187,7 +191,8 @@ fn run_stage(dir: &Path, stage: usize) -> TestResult {
     fs::create_dir_all(&project_dir)?;
     let project = AgentWorkspace {
         project_id: "planned".into(),
-        root: resolve_safe_local_dir(&project_dir).unwrap(),
+        root: resolve_safe_local_dir(&project_dir)
+            .ok_or("temporary project unavailable")?,
     };
     let previous = dir.join("observed-ids.json");
     let sizes: &[usize] = match stage {
@@ -197,11 +202,14 @@ fn run_stage(dir: &Path, stage: usize) -> TestResult {
         _ => &[32, 32, 1],
     };
     if stage > 0 {
-        let root = host.primary_router_id().unwrap();
+        let root = host.primary_router_id().ok_or("missing primary router")?;
         host.select_session(&root)?;
         host.set_workspace_for_new_sessions(Some(project.clone()));
         let page = host.router_task_page(&root, None, 1)?;
-        assert_eq!(page.turn_scope.workspace.unwrap().root, project.root);
+        assert_eq!(
+            page.turn_scope.workspace.ok_or("missing workspace")?.root,
+            project.root
+        );
         let expected: Vec<String> =
             serde_json::from_slice(&fs::read(&previous)?)?;
         assert_eq!(read_projected(&host, &root, sizes)?, expected);
@@ -218,7 +226,7 @@ fn run_stage(dir: &Path, stage: usize) -> TestResult {
     };
     host.set_workspace_for_new_sessions(Some(project.clone()));
     append(&host, stage, project, sizes.iter().sum(), next.iter().sum())?;
-    let root = host.primary_router_id().unwrap();
+    let root = host.primary_router_id().ok_or("missing primary router")?;
     let observed = read_projected(&host, &root, next)?;
     fs::write(previous, serde_json::to_vec(&observed)?)?;
     Ok(())

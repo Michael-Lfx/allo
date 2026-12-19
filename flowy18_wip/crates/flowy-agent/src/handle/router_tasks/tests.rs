@@ -144,7 +144,7 @@ fn plan_only_survives_restart_without_dispatch() {
         write_managed_plan(&cap, "legacy.md", "- [ ] Legacy plan").unwrap();
     let source = admit(&host, &router, 101, None);
     let second = admit(&host, &router, 102, None);
-    assert!(tasks(&host, &router).is_empty());
+    assert_eq!(tasks(&host, &router).len(), 0);
     let before = activity(&host, &router, &server);
     assert!(before.model >= 2);
     assert_eq!(
@@ -216,7 +216,7 @@ fn router_tasks_follow_authorized_home_and_projects() {
     let mut rows = Vec::new();
     for (n, space) in [(201, None), (202, Some(&a)), (203, Some(&b))] {
         let source = admit(&host, &router, n, space);
-        assert!(tasks(&host, &router).is_empty());
+        assert_eq!(tasks(&host, &router).len(), 0);
         let batch = host
             .save_router_tasks(&router, &source, None, &[draft("a")])
             .unwrap();
@@ -229,7 +229,7 @@ fn router_tasks_follow_authorized_home_and_projects() {
         assert_eq!(&tasks(&host, &router), expected);
     }
     let other = host.create_router_project_session(b.clone()).unwrap();
-    assert!(tasks(&host, &other).is_empty());
+    assert_eq!(tasks(&host, &other).len(), 0);
     assert_denied(&host, &router, &rows[2][0].plan_key, &rows[2][0]);
     assert!(
         host.save_router_tasks(
@@ -297,7 +297,7 @@ fn rejects_untrusted_sources_and_cross_scope_changes() {
         )
         .is_err()
     );
-    assert!(tasks(&host, &router).is_empty());
+    assert_eq!(tasks(&host, &router).len(), 0);
     let saved = host
         .save_router_tasks(&router, &project_source, None, &[draft("a")])
         .unwrap();

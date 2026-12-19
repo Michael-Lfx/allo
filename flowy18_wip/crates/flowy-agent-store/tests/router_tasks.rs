@@ -1,4 +1,4 @@
-//! File-backed Router task contract. All business writes use RuntimeStore.
+//! File-backed Router task contract. All business writes use `RuntimeStore`.
 use std::path::PathBuf;
 use std::sync::Barrier;
 
@@ -319,7 +319,7 @@ fn replay_does_not_restore_deleted_items_or_retired_roots() -> TestResult {
     assert_eq!(deleted.row_rev, 2);
     drop(store);
     let store = db.open()?;
-    assert!(store.router_task_page(&scope, None, 1)?.tasks.is_empty());
+    assert_eq!(store.router_task_page(&scope, None, 1)?.tasks.len(), 0);
     assert_eq!(
         store.save_router_tasks(&scope, "plan", None, &batch)?,
         [deleted]
@@ -334,7 +334,7 @@ fn replay_does_not_restore_deleted_items_or_retired_roots() -> TestResult {
             )
             .is_err()
     );
-    assert!(store.router_task_page(&scope, None, 1)?.tasks.is_empty());
+    assert_eq!(store.router_task_page(&scope, None, 1)?.tasks.len(), 0);
     let restored = store.change_router_task(
         &scope,
         &first.task_id,
@@ -350,7 +350,7 @@ fn replay_does_not_restore_deleted_items_or_retired_roots() -> TestResult {
     let store = db.open()?;
     assert_eq!(
         store.save_router_tasks(&scope, "plan", None, &batch)?,
-        [restored.clone()]
+        std::slice::from_ref(&restored)
     );
     assert_eq!(store.router_task_page(&scope, None, 1)?.tasks, [restored]);
     let home = space("root", "home");

@@ -18,6 +18,7 @@ pub struct RouterTaskScope {
 }
 
 /// Dependencies name stable local keys in this plan, including sibling drafts.
+///
 /// A local key is limited to 256 bytes, a title to 4 KiB and acceptance to
 /// 64 KiB of UTF-8. Overlong fields are rejected without truncating any goal.
 #[derive(Clone, Debug, PartialEq, Eq)]
