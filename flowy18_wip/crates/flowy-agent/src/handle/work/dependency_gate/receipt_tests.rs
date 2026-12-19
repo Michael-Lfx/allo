@@ -288,7 +288,7 @@ fn check_dependent_continuation(retry_and_restart: bool) {
         blocked.last_error.as_deref(),
         Some("DEPENDENCY_PREDECESSOR_FAILED_OR_CANCELLED")
     );
-    assert!(f.queue.pending().unwrap().is_empty());
+    assert_eq!(f.queue.pending().unwrap(), Vec::<AcceptedMessage>::new());
     let requests = f.server.recorded();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].last_user.contains("Summarize local notes"));
@@ -409,7 +409,7 @@ fn check_revision_dependency(
     );
     assert_eq!(revised.dependency, expected);
 
-    if interrupted && let Some(next) = next {
+    if interrupted {
         // Replay a continuation accepted after registration but before recovery.
         let pending = registered.revision_ledger.last().unwrap();
         assert!(pending.receipt_id.is_none());
@@ -423,12 +423,45 @@ fn check_revision_dependency(
             expected
         );
 
-        // Compaction may retain the initial dispatch but drop the continuation.
-        journal.retain(|r| r.id != next);
+        // A live, unversioned continuation in the same millisecond could
+        // have arrived on either side of registration.
+        journal.last_mut().unwrap().created_at_ms = pending.created_at_ms;
         assert_eq!(
             revision_source_dependency(&registered, pending, &journal),
+            None,
+            "unproven order for same-millisecond continuation"
+        );
+
+        // A recovered revision receipt may itself have been enqueued later.
+        let recovered = f.engine().session(worker).unwrap();
+        let correction = recovered.revision_ledger.last().unwrap();
+        assert_eq!(correction.receipt_id.as_ref(), Some(&revised.id));
+        journal.push(AcceptedMessage {
+            dependency: None,
+            ..revised
+        });
+        assert_eq!(
+            revision_source_dependency(&recovered, correction, &journal),
             None
         );
+        // Drop the recovered receipt and the live continuation.
+        journal.truncate(journal.len() - 2);
+        let source = journal.last_mut().unwrap();
+        assert!(source.cancelled);
+        source.created_at_ms = pending.created_at_ms;
+        assert_eq!(
+            revision_source_dependency(&registered, pending, &journal),
+            expected
+        );
+
+        if let Some(next) = next {
+            // Compaction may retain the initial dispatch but drop the continuation.
+            journal.retain(|r| r.id != next);
+            assert_eq!(
+                revision_source_dependency(&registered, pending, &journal),
+                None
+            );
+        }
     }
 }
 

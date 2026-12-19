@@ -118,7 +118,10 @@ impl Scenario {
 
     fn prepare(&self, work: &str, sub: &str, file: &str) -> ArtifactReceipt {
         let root = self.engine.session(work).unwrap().workspace.unwrap().root;
-        if file.ends_with(".xlsx") {
+        if Path::new(file)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"))
+        {
             let mut book = rust_xlsxwriter::Workbook::new();
             book.add_worksheet().write_string(0, 0, sub).unwrap();
             book.save(root.join(file)).unwrap();

@@ -142,6 +142,14 @@ pub(in crate::handle) fn revision_source_dependency(
             .get(source.submission_id.as_ref()?)
             .copied()
     });
+    // Recovery may enqueue the revision after a new continuation. A tied
+    // timestamp alone cannot place that continuation before registration.
+    if source.created_at_ms == revision.created_at_ms
+        && version.is_none()
+        && !source.cancelled
+    {
+        return None;
+    }
     if !source.strict_target
         || source.router_session_id != worker.root_session_id
         || version.is_some_and(|v| v != previous)
