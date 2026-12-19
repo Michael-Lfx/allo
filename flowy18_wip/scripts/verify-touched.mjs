@@ -461,6 +461,23 @@ export async function selfTest() {
     rmSync(temp, { recursive: true, force: true });
   }
 
+  const unexpectedLock = () => assert.fail("invalid input queued for Cargo");
+  check(() => assert.throws(() => main(["--paths-stdin"], unexpectedLock, () => "  "), /at least one changed path/));
+  check(() => assert.throws(() => main(["--focus", "flowy-core", "bad filter"], unexpectedLock), /exact library/));
+  check(() => {
+    const events = [];
+    main(["--paths-stdin"], () => events.push("lock"), () => {
+      events.push("input");
+      return "flowy18_wip/crates/flowy-core/src/lib.rs";
+    });
+    assert.deepEqual(events, ["input", "lock"]);
+  });
+  check(() => {
+    const step = focusedStep(["flowy-core", "a", "b", "a"]);
+    assert.deepEqual(step.exactNames, ["a", "b"]);
+    assert.deepEqual(step.args.slice(-3), ["--color=never", "a", "b"]);
+  });
+
   const cases = ["scope::visible", "scope::hidden"];
   const record = "running 2 tests\ntest scope::visible ... ok\ntest scope::hidden ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
   check(() => verifyExactTests(record, cases));
@@ -743,35 +760,38 @@ function verifyExactTests(output, names) {
   }
 }
 
-function runFocused([crate, ...requested]) {
+function focusedStep([crate, ...requested]) {
   assertSafeCrateName(crate);
   const names = [...new Set(requested)];
   if (!names.length || names.some((name) => !/^[\p{L}\p{N}_]+(?:::[\p{L}\p{N}_]+)*$/u.test(name))) {
     throw new Error("--focus requires a crate and exact library test names from --list");
   }
-  return runStep({
+  return {
     label: "Focused library tests (" + crate + ")",
     cmd: "cargo",
     args: ["test", "-p", crate, "--lib", "--locked", "--", "--exact", "--test-threads=1", "--color=never", ...names],
     cwd: flowyRoot,
     assertTests: true,
     exactNames: names,
-  });
+  };
 }
 
-function main() {
-  if (process.argv[2] === "--check-windows-agent") return verifyWindowsAgentReport(readFileSync(0, "utf8"));
-  if (process.argv[2] === "--focus") return withCargo(() => runFocused(process.argv.slice(3)));
-  const opts = parseCliArgs(process.argv.slice(2));
-  if (opts.selfTestMode) {
-    return selfTest();
+function main(args, acquire = withCargo, readInput = () => readFileSync(0, "utf8")) {
+  if (args[0] === "--check-windows-agent") return verifyWindowsAgentReport(readInput());
+  if (args[0] === "--focus") {
+    const step = focusedStep(args.slice(1));
+    return acquire(() => runStep(step));
   }
-  if (opts.dryRun) return verify(opts);
-  return withCargo(() => verify(opts));
+  const opts = parseCliArgs(args);
+  if (opts.selfTestMode) return selfTest();
+
+  // A slow pipe must not reserve Cargo. Read live Git and workspace state only after waiting.
+  const suppliedPaths = opts.pathsStdin ? parsePathsText(readInput()) : null;
+  if (opts.dryRun) return verify(opts, suppliedPaths);
+  return acquire(() => verify(opts, suppliedPaths));
 }
 
-async function verify(opts) {
-  const suppliedPaths = opts.pathsStdin ? parsePathsText(readFileSync(0, "utf8")) : null;
+async function verify(opts, suppliedPaths) {
   const dag = loadWorkspaceDag(manifestPath);
   let targetCrates;
   let reason;
@@ -826,7 +846,7 @@ const isDirectRun =
       : invokedPath === scriptPath));
 if (isDirectRun) {
   try {
-    await main();
+    await main(process.argv.slice(2));
   } catch (error) {
     console.error("[verify-touched]", error.message);
     process.exitCode = error.exitCode ?? 1;
