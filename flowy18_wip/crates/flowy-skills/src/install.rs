@@ -365,14 +365,13 @@ impl<T: crate::CatalogTransport + InstallTransport> SkillInstaller<T> {
         self.install_with_previous(requested, Some(previous), progress)
     }
 
-    fn install_with_previous(
-        &self,
+    fn ensure_community_slot(
+        store: &Store,
         requested: &SkillId,
         previous: Option<&InstallRecord>,
-        progress: &mut dyn FnMut(InstallProgress),
-    ) -> Result<InstallOutcome, InstallError> {
+    ) -> Result<(), InstallError> {
         if previous.is_some_and(|r| r.origin == InstallOrigin::Official)
-            || Store::open(&self.db_path())?.installed()?.iter().any(|r| {
+            || store.installed()?.iter().any(|r| {
                 r.origin == InstallOrigin::Official
                     && r.id.owner_handle == requested.owner_handle
                     && r.id.slug == requested.slug
@@ -382,6 +381,20 @@ impl<T: crate::CatalogTransport + InstallTransport> SkillInstaller<T> {
                 "Built-in skills are updated only with Flowy".into(),
             ));
         }
+        Ok(())
+    }
+
+    fn install_with_previous(
+        &self,
+        requested: &SkillId,
+        previous: Option<&InstallRecord>,
+        progress: &mut dyn FnMut(InstallProgress),
+    ) -> Result<InstallOutcome, InstallError> {
+        Self::ensure_community_slot(
+            &Store::open(&self.db_path())?,
+            requested,
+            previous,
+        )?;
         progress(InstallProgress::Downloading);
         let id = if requested.version == UNVERSIONED {
             self.fetch_latest_id(requested)?
@@ -394,17 +407,6 @@ impl<T: crate::CatalogTransport + InstallTransport> SkillInstaller<T> {
         progress(InstallProgress::Validating);
         let staging = self.staging_path();
         let install_root = install_dir(&self.root, &id);
-        if fs::exists(&install_root)? {
-            let store = Store::open(&self.db_path())?;
-            let recorded =
-                store.installed()?.iter().any(|record| record.id == id);
-            if recorded {
-                return Err(InstallError::AlreadyInstalled(
-                    install_root.display().to_string(),
-                ));
-            }
-            fs::remove_dir_all(&install_root)?;
-        }
         let guard = StagingGuard(Some(staging.clone()));
         let content_hash = match &downloaded {
             InstallPackage::Zip(bytes) => {
@@ -433,6 +435,18 @@ impl<T: crate::CatalogTransport + InstallTransport> SkillInstaller<T> {
         record = advance(&record, InstallEvent::Staged)?;
         progress(InstallProgress::Committing);
         let store = Store::open(&self.db_path())?;
+        let _publication = lock_publication(&self.root)?;
+        Self::ensure_community_slot(&store, &id, previous)?;
+        if fs::exists(&install_root)? {
+            let recorded =
+                store.installed()?.iter().any(|record| record.id == id);
+            if recorded {
+                return Err(InstallError::AlreadyInstalled(
+                    install_root.display().to_string(),
+                ));
+            }
+            fs::remove_dir_all(&install_root)?;
+        }
         if let Some(parent) = install_root.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -607,6 +621,21 @@ impl<T: crate::CatalogTransport + InstallTransport> SkillInstaller<T> {
     fn db_path(&self) -> PathBuf {
         self.root.join("skills").join("market.sqlite3")
     }
+}
+
+// The final directory can exist before its SQLite row is visible.
+pub fn lock_publication(root: &Path) -> io::Result<std::fs::File> {
+    let path = root.join("skills").join("publish.lock");
+    flowy_core::persistence::ensure_no_symlink_components(&path)?;
+    let file = fs::open_with(
+        &path,
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false),
+    )?;
+    file.lock()?;
+    Ok(file)
 }
 
 pub fn install_dir(root: &Path, id: &SkillId) -> PathBuf {
@@ -847,6 +876,37 @@ mod tests {
             "latestVersion": { "version": version }
         })
         .to_string()
+    }
+
+    #[test]
+    fn official_publication_during_download_prevents_a_community_takeover() {
+        let dir = TestDir::new("overlapping-install");
+        let installer = SkillInstaller::new(
+            dir.0.clone(),
+            FakeTransport {
+                metadata: metadata_body("3.0.0"),
+                package: package(),
+            },
+        );
+        let requested = parse_skill_id("flowy", "pdf", "3.0.0").unwrap();
+        let result = installer.install(&requested, &mut |step| {
+            if step == InstallProgress::Committing {
+                crate::seed_official(&dir.0).unwrap();
+            }
+        });
+        assert!(matches!(result, Err(InstallError::Rejected(_))));
+        assert!(!fs::exists(install_dir(&dir.0, &requested)).unwrap());
+        let catalog = crate::load_installed(&dir.0).unwrap();
+        assert_eq!(
+            catalog.skills.len(),
+            crate::bundled_official().unwrap().len()
+        );
+        assert!(
+            catalog
+                .skills
+                .iter()
+                .all(|item| item.origin == InstallOrigin::Official)
+        );
     }
 
     #[test]

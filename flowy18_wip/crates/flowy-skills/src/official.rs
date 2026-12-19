@@ -1,6 +1,6 @@
 use crate::{
-    IdError, InstallOrigin, InstallRecord, InstallStep, SkillId, Store,
-    StoreError, install_dir, parse_skill_id,
+    IdError, InstallOrigin, InstallRecord, SkillId, Store, StoreError,
+    install_dir, parse_skill_id,
 };
 use flowy_core::fs;
 use serde::Deserialize;
@@ -155,57 +155,45 @@ fn seed_official_catalog(
     skills: Vec<OfficialSkill>,
 ) -> Result<Vec<InstallRecord>, OfficialError> {
     let store = Store::open(&root.join("skills").join("market.sqlite3"))?;
-    let mut records = Vec::new();
+    let _publication = crate::install::lock_publication(root)?;
+    let installed = store.installed()?;
+    let mut prepared = Vec::with_capacity(skills.len());
     for skill in skills {
+        if installed.iter().any(|saved| {
+            saved.origin != InstallOrigin::Official
+                && saved.id.owner_handle == skill.id.owner_handle
+                && saved.id.slug == skill.id.slug
+        }) {
+            continue;
+        }
         let markdown = bundled_markdown(&skill.id.slug).ok_or_else(|| {
             OfficialError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 format!("missing bundled skill {}", skill.id.slug),
             ))
         })?;
-        let existing =
-            store.find_install(&skill.id.owner_handle, &skill.id.slug)?;
-        if existing
-            .as_ref()
-            .is_some_and(|r| r.origin != InstallOrigin::Official)
-        {
-            // Never replace a local import or a community install with a bundled identity.
-            continue;
-        }
-        let content_hash = install_bundle(
+        let hash = install_bundle(
             &install_dir(root, &skill.id),
             &bundle(&skill.id.slug, markdown),
         )?;
-        let mut record = existing.unwrap_or_else(|| {
-            InstallRecord::official(
-                skill.id.clone(),
-                skill.title.clone(),
-                skill.summary.clone(),
-                skill.auto_invoke,
-            )
-        });
-        record.id = skill.id;
-        record.step = InstallStep::Commit;
-        record.origin = InstallOrigin::Official;
-        record.content_hash = content_hash;
-        record.display_name = skill.title;
-        record.summary = skill.summary;
+        let mut record = InstallRecord::official(
+            skill.id,
+            skill.title,
+            skill.summary,
+            skill.auto_invoke,
+        );
+        record.content_hash = hash;
         record.latest_version = Some(record.id.version.clone());
         record.checked_at = Some(crate::install::unix_now());
-        store.upsert_install(&record)?;
-        for stale in store.installed()?.into_iter().filter(|saved| {
-            saved.id.owner_handle == record.id.owner_handle
-                && saved.id.slug == record.id.slug
-                && saved.id.version != record.id.version
-                && saved.origin == InstallOrigin::Official
-        }) {
-            store.remove_install(&stale.id)?;
-            let stale_dir = install_dir(root, &stale.id);
-            if fs::exists(&stale_dir)? {
-                fs::remove_dir_all(stale_dir)?;
-            }
+        prepared.push(record);
+    }
+    let (records, stale) = store.publish_official(&installed, prepared)?;
+    for id in stale {
+        let dir = install_dir(root, &id);
+        flowy_core::persistence::ensure_no_symlink_components(&dir)?;
+        if fs::exists(&dir)? {
+            fs::remove_dir_all(dir)?;
         }
-        records.push(record);
     }
     Ok(records)
 }
@@ -232,6 +220,7 @@ pub fn parse_official(body: &str) -> Result<Vec<OfficialSkill>, OfficialError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::InstallStep;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 

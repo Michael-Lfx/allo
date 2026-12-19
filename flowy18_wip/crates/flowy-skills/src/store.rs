@@ -449,6 +449,48 @@ impl Store {
         Ok(records)
     }
 
+    pub(crate) fn publish_official(
+        &self,
+        before: &[InstallRecord],
+        prepared: Vec<InstallRecord>,
+    ) -> Result<(Vec<InstallRecord>, Vec<crate::SkillId>), StoreError> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let current = self.installed()?;
+        let mut published = Vec::with_capacity(prepared.len());
+        let mut stale = Vec::new();
+        for mut record in prepared {
+            let versions = current.iter().filter(|saved| {
+                saved.id.owner_handle == record.id.owner_handle
+                    && saved.id.slug == record.id.slug
+            });
+            if versions.clone().any(|saved| {
+                saved.origin != InstallOrigin::Official
+                    || (saved.id != record.id
+                        && !before.iter().any(|old| old.id == saved.id))
+            }) {
+                continue;
+            }
+            if let Some(saved) =
+                versions.clone().max_by_key(|saved| saved.installed_at)
+            {
+                record.installed_at = saved.installed_at;
+                record.auto_invoke = saved.auto_invoke;
+                record.scripts_enabled = saved.scripts_enabled;
+            }
+            self.upsert_install(&record)?;
+            for old in versions.filter(|saved| saved.id != record.id) {
+                self.remove_install(&old.id)?;
+                stale.push(old.id.clone());
+            }
+            published.push(record);
+        }
+        tx.commit()?;
+        Ok((published, stale))
+    }
+
     pub fn find_install(
         &self,
         owner_handle: &str,
@@ -813,6 +855,111 @@ mod tests {
             installs: None,
             updated_at_ms: None,
         }
+    }
+
+    #[test]
+    fn failed_official_seed_publishes_no_partial_catalog() {
+        let db = TestDb::new("official-rollback");
+        let path = db.dir.join("skills/market.sqlite3");
+        let store = Store::open(&path).unwrap();
+        store
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER reject_second BEFORE INSERT ON install \
+                 WHEN (SELECT count(*) FROM install) = 1 \
+                 BEGIN SELECT RAISE(ABORT, 'second install rejected'); END;",
+            )
+            .unwrap();
+        let err = crate::seed_official(&db.dir).unwrap_err();
+        assert!(err.to_string().contains("second install rejected"));
+        assert_eq!(store.installed().unwrap(), Vec::<InstallRecord>::new());
+
+        store
+            .connection
+            .execute_batch("DROP TRIGGER reject_second")
+            .unwrap();
+        let expected = crate::bundled_official().unwrap().len();
+        assert_eq!(crate::seed_official(&db.dir).unwrap().len(), expected);
+        assert_eq!(store.installed().unwrap().len(), expected);
+    }
+
+    #[test]
+    fn official_upgrade_retires_the_old_bundle_only_after_commit() {
+        let db = TestDb::new("official-upgrade");
+        let store = Store::open(&db.dir.join("skills/market.sqlite3")).unwrap();
+        let mut old = InstallRecord::official(
+            parse_skill_id("flowy", "excel", "0.1.0").unwrap(),
+            "Excel".into(),
+            String::new(),
+            false,
+        );
+        old.scripts_enabled = false;
+        old.installed_at = 17;
+        store.upsert_install(&old).unwrap();
+        let dir = crate::install_dir(&db.dir, &old.id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), b"old").unwrap();
+        store
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER keep_old BEFORE DELETE ON install \
+                 BEGIN SELECT RAISE(ABORT, 'keep old'); END;",
+            )
+            .unwrap();
+        let err = crate::seed_official(&db.dir).unwrap_err();
+        assert!(err.to_string().contains("keep old"));
+        assert_eq!(store.installed().unwrap(), vec![old.clone()]);
+        assert_eq!(fs::read(dir.join("SKILL.md")).unwrap(), b"old");
+
+        store
+            .connection
+            .execute_batch("DROP TRIGGER keep_old")
+            .unwrap();
+        crate::seed_official(&db.dir).unwrap();
+        let next = store.find_install("flowy", "excel").unwrap().unwrap();
+        assert_ne!(next.id, old.id);
+        assert_eq!(next.installed_at, 17);
+        assert!(next.checked_at.is_some());
+        assert!(!next.auto_invoke);
+        assert!(!next.scripts_enabled);
+        assert!(!fs::exists(dir).unwrap());
+        assert!(!store.installed().unwrap().contains(&old));
+    }
+
+    #[test]
+    fn official_publish_respects_edits_during_file_preparation() {
+        let db = TestDb::new("official-edits");
+        let store = Store::open(&db.path).unwrap();
+        let other = Store::open(&db.path).unwrap();
+        let mut prepared = Vec::new();
+        for slug in ["excel", "pdf", "docx"] {
+            prepared.push(InstallRecord::official(
+                parse_skill_id("flowy", slug, "2.0.0").unwrap(),
+                slug.into(),
+                String::new(),
+                true,
+            ));
+        }
+        store.upsert_install(&prepared[0]).unwrap();
+        let before = store.installed().unwrap();
+        other.set_auto_invoke(&prepared[0].id, false).unwrap();
+        other.set_scripts_enabled(&prepared[0].id, false).unwrap();
+        let mut community = InstallRecord::community(prepared[1].id.clone());
+        community.step = InstallStep::Commit;
+        other.upsert_install(&community).unwrap();
+        let mut newer = prepared[2].clone();
+        newer.id.version = "3.0.0".into();
+        other.upsert_install(&newer).unwrap();
+        let expected = other.installed().unwrap();
+
+        let (published, stale) =
+            store.publish_official(&before, prepared).unwrap();
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].id.slug, "excel");
+        assert!(!published[0].auto_invoke);
+        assert!(!published[0].scripts_enabled);
+        assert_eq!(stale, Vec::<crate::SkillId>::new());
+        assert_eq!(store.installed().unwrap(), expected);
     }
 
     #[test]
