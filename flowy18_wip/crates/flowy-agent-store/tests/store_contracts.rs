@@ -4343,15 +4343,21 @@ fn v4_database_upgrades_to_v5_preserving_vouchers_at_protocol_4_and_blocking_sta
         .execute_batch("DROP TRIGGER interrupt_v5_upgrade;")
         .expect("drop interrupt trigger");
 
-    // Upgrade v4 -> v5 succeeds atomically.
+    // Upgrade from v4 through v5 to the current schema succeeds atomically.
     let store = RuntimeStore::open(
         &db_path,
         BootId::new("boot-v5-upgrade").expect("boot"),
         HostImmutableConfig::default(),
     )
-    .expect("upgrade v4 -> v5");
-    assert_eq!(store.schema_metadata().current_version, 5);
-    assert_eq!(store.schema_metadata().min_reader_version, 5);
+    .expect("upgrade from v4");
+    assert_eq!(
+        store.schema_metadata().current_version,
+        flowy_agent_store::CURRENT_SCHEMA_VERSION
+    );
+    assert_eq!(
+        store.schema_metadata().min_reader_version,
+        flowy_agent_store::INITIAL_MIN_READER_VERSION
+    );
     drop(store);
 
     let conn = open_raw_sqlite(&db_path);
@@ -4406,10 +4412,11 @@ fn v4_database_upgrades_to_v5_preserving_vouchers_at_protocol_4_and_blocking_sta
     }
     drop(stale_v4);
 
-    // Downgrade guard: future min_reader_version = 6 fails closed with SchemaMismatch.
+    // A future reader floor must still fail closed.
+    let future = flowy_agent_store::READER_SCHEMA_VERSION + 1;
     conn.execute(
-        "UPDATE schema_meta SET current_version = 6, min_reader_version = 6 WHERE id = 1",
-        [],
+        "UPDATE schema_meta SET current_version = ?1, min_reader_version = ?1 WHERE id = 1",
+        [future],
     )
     .expect("bump future min_reader_version");
     drop(conn);
@@ -4418,14 +4425,14 @@ fn v4_database_upgrades_to_v5_preserving_vouchers_at_protocol_4_and_blocking_sta
         BootId::new("boot-v5-downgrade").expect("boot"),
         HostImmutableConfig::default(),
     )
-    .expect_err("reader v5 must reject min_reader_version = 6");
+    .expect_err("reader must reject a future min_reader_version");
     assert!(
         matches!(
             downgrade_err,
             flowy_agent_store::StoreError::SchemaMismatch {
-                db_min_reader_version: 6,
-                reader_version: 5,
-            }
+                db_min_reader_version,
+                reader_version: flowy_agent_store::READER_SCHEMA_VERSION,
+            } if db_min_reader_version == future
         ),
         "expected SchemaMismatch, got {downgrade_err:?}"
     );

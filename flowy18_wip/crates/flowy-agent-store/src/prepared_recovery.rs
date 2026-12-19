@@ -23,7 +23,7 @@ use crate::rollback_executor::{
     RollbackError, RollbackExecutor, SQL_ABORT_WAL, SQL_ACT, unsettled_wal_seqs,
 };
 use crate::rollback_quarantine;
-use crate::schema::CURRENT_SCHEMA_VERSION;
+use crate::schema::WAL_WRITER_PROTOCOL;
 use crate::sqlite_runtime::{
     MutationWalEntry, PreparedPinCandidate, WalIntentState as W,
     WriterExclusiveGuard,
@@ -175,7 +175,7 @@ impl RollbackExecutor {
             }
         };
 
-        if cand.writer_protocol < i64::from(CURRENT_SCHEMA_VERSION) {
+        if cand.writer_protocol < i64::from(WAL_WRITER_PROTOCOL) {
             return Ok(CandidateOutcome::UnprovenProtocol);
         }
         if !cand.is_tail || cand.has_active_plan || cand.has_running_work {
@@ -271,7 +271,7 @@ impl RollbackExecutor {
         let (failed_str, prep_str) =
             (W::Failed.as_db_str(), W::Prepared.as_db_str());
         let now = current_epoch_ms();
-        let min_protocol = i64::from(CURRENT_SCHEMA_VERSION);
+        let min_protocol = i64::from(WAL_WRITER_PROTOCOL);
 
         let outcome = self.store().with_short_write_tx(|tx| {
             let wal_row: Option<(String, Option<String>, String, i64)> = tx
