@@ -3,7 +3,7 @@
 
 use flowy_core::fs;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use flowy_agent_core::types::{Message, Role};
@@ -25,13 +25,37 @@ pub(super) fn is_candidate_id(oid: &str) -> bool {
 }
 
 #[must_use]
-fn make_candidate_id(rel_path: &str) -> String {
-    let key = if cfg!(windows) {
+fn normalized_workspace_root_key(workspace_root: &Path) -> String {
+    let resolved =
+        resolve_safe_local_dir(workspace_root).unwrap_or_else(|| {
+            std::path::absolute(workspace_root)
+                .unwrap_or_else(|_| workspace_root.to_path_buf())
+        });
+    let clean = crate::local_path::strip_verbatim_prefix(&resolved);
+    let slash = clean.to_string_lossy().replace('\\', "/");
+    let trimmed = slash.trim_end_matches('/');
+    if cfg!(windows) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+#[must_use]
+pub(super) fn workspace_roots_equal(a: &Path, b: &Path) -> bool {
+    normalized_workspace_root_key(a) == normalized_workspace_root_key(b)
+}
+
+#[must_use]
+fn make_candidate_id(workspace_root: &Path, rel_path: &str) -> String {
+    let root_key = normalized_workspace_root_key(workspace_root);
+    let rel_key = if cfg!(windows) {
         rel_path.to_ascii_lowercase()
     } else {
         rel_path.to_owned()
     };
-    let digest = crate::delivery::hash_bytes(key.as_bytes());
+    let composite = format!("{root_key}\0{rel_key}");
+    let digest = crate::delivery::hash_bytes(composite.as_bytes());
     format!("{CANDIDATE_PREFIX}{}", &digest[..16])
 }
 
@@ -54,6 +78,22 @@ pub(super) fn verify_workspace_regular_file(
     raw: &str,
     origin_message_id: Option<&str>,
 ) -> Result<WorkspaceTargetCandidate, &'static str> {
+    verify_workspace_regular_file_in_project(
+        workspace_root,
+        None,
+        raw,
+        origin_message_id,
+    )
+}
+
+/// Same as [`verify_workspace_regular_file`] while durably recording the
+/// originating workspace root and optional `project_id` on the candidate.
+pub(super) fn verify_workspace_regular_file_in_project(
+    workspace_root: &Path,
+    project_id: Option<&str>,
+    raw: &str,
+    origin_message_id: Option<&str>,
+) -> Result<WorkspaceTargetCandidate, &'static str> {
     let snapshot = inspect_confined_workspace_file(
         workspace_root,
         raw,
@@ -64,13 +104,28 @@ pub(super) fn verify_workspace_regular_file(
     if rel_path.is_empty() {
         return Err("notice.target_changed_reselect");
     }
+    let abs_root = if workspace_root.is_absolute() {
+        workspace_root.to_path_buf()
+    } else {
+        std::path::absolute(workspace_root)
+            .map_err(|_| "notice.target_changed_reselect")?
+    };
+    let canon_root: PathBuf = resolve_safe_local_dir(&abs_root)
+        .map(|p| crate::local_path::strip_verbatim_prefix(&p))
+        .ok_or("notice.target_changed_reselect")?;
+    let normalized_project_id = project_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
     Ok(WorkspaceTargetCandidate {
-        candidate_id: make_candidate_id(&rel_path),
+        candidate_id: make_candidate_id(&canon_root, &rel_path),
         rel_path,
         sha256: snapshot.info.sha256.to_hex(),
         byte_len: snapshot.info.byte_len,
         modified_ms: snapshot.modified_ms,
         origin_message_id: origin_message_id.map(str::to_owned),
+        workspace_root: Some(canon_root),
+        project_id: normalized_project_id,
     })
 }
 
@@ -79,8 +134,10 @@ pub(super) fn verify_workspace_regular_file(
 pub(super) fn revalidate_target_lock(
     lock: &ScopedFileEditLock,
 ) -> Result<(), &'static str> {
+    let safe_root =
+        crate::handle::validate_bound_workspace_dir(&lock.workspace_root)?;
     let current = verify_workspace_regular_file(
-        &lock.workspace_root,
+        &safe_root,
         &lock.rel_path,
         lock.origin_message_id.as_deref(),
     )?;
@@ -225,8 +282,9 @@ pub(super) fn prompt_has_edit_intent(text: &str) -> bool {
 /// symlinks/reparse points and vendor folders) for regular files whose basename
 /// matches one of `basenames`.
 #[must_use]
-pub(super) fn scan_workspace_candidates_for_names(
+pub(super) fn scan_workspace_candidates_for_names_in_project(
     workspace_root: &Path,
+    project_id: Option<&str>,
     basenames: &[String],
     origin_message_id: Option<&str>,
 ) -> Vec<WorkspaceTargetCandidate> {
@@ -271,7 +329,11 @@ pub(super) fn scan_workspace_candidates_for_names(
                 if depth < MAX_SCAN_DEPTH
                     && !matches!(
                         name_str.as_ref(),
-                        ".git" | "node_modules" | "target" | ".worktrees"
+                        ".git"
+                            | ".flowy"
+                            | "node_modules"
+                            | "target"
+                            | ".worktrees"
                     )
                 {
                     stack.push((path, depth + 1));
@@ -283,8 +345,9 @@ pub(super) fn scan_workspace_candidates_for_names(
                     .iter()
                     .any(|wanted| name_str.eq_ignore_ascii_case(wanted))
                 && let Ok(rel) = path.strip_prefix(&canon_root)
-                && let Ok(cand) = verify_workspace_regular_file(
+                && let Ok(cand) = verify_workspace_regular_file_in_project(
                     &canon_root,
+                    project_id,
                     &rel.to_string_lossy(),
                     origin_message_id,
                 )
@@ -599,6 +662,7 @@ mod tests {
             rel_path: verified.rel_path,
             expected_sha256: verified.sha256,
             workspace_root: ws.clone(),
+            project_id: None,
             card_id: Some("card-1".into()),
             origin_message_id: Some("m-1".into()),
         };
@@ -629,6 +693,7 @@ mod tests {
             rel_path: verified.rel_path.clone(),
             expected_sha256: verified.sha256,
             workspace_root: ws.clone(),
+            project_id: None,
             card_id: Some("card-g".into()),
             origin_message_id: None,
         });

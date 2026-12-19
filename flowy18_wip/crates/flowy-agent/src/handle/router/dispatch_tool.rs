@@ -272,6 +272,8 @@ fn dispatch_work_tool_impl(
                             &router_id, sub,
                         )
                     });
+                let error_dispatch_turn_scope =
+                    explicit_dispatch_turn_scope.clone();
                 let req = DispatchWorkRequest {
                     title,
                     brief,
@@ -310,9 +312,9 @@ fn dispatch_work_tool_impl(
                     Ok(Err(code))
                         if code == "AMBIGUOUS_TARGET_REQUIRES_CHOICE" =>
                     {
-                        let cands: Vec<Value> = lock(&h_err.engine)
-                            .as_ref()
-                            .and_then(|eng| {
+                        let engine_snapshot = lock(&h_err.engine).clone();
+                        let snapshot = engine_snapshot.as_ref().and_then(
+                            |eng| {
                                 let rec = eng.session(&rid_err)?;
                                 let origin_id = caller_sub_for_err
                                     .as_deref()
@@ -329,21 +331,24 @@ fn dispatch_work_tool_impl(
                                     .map_or_default(
                                         flowy_agent_core::Message::text,
                                     );
-                                let ws_root = rec
+                                let effective_scope = h_err
+                                    .resolve_effective_dispatch_scope(
+                                        &rec,
+                                        caller_sub_for_err.as_deref(),
+                                        origin_id.as_deref(),
+                                        error_dispatch_turn_scope.as_ref(),
+                                    );
+                                let authorized_root = effective_scope
                                     .workspace
                                     .as_ref()
-                                    .map(|w| w.root.clone())
-                                    .or_else(|| {
-                                        eng.child_sessions(&rid_err)
-                                            .into_iter()
-                                            .find_map(|child| {
-                                                child
-                                                    .workspace
-                                                    .as_ref()
-                                                    .map(|w| w.root.clone())
-                                            })
-                                    });
-                                let fresh: Vec<WorkspaceTargetCandidate> = rec
+                                    .filter(|_| {
+                                        matches!(
+                                            effective_scope.origin,
+                                            flowy_agent_core::SessionOrigin::Project { .. }
+                                        )
+                                    })
+                                    .map(|ws| ws.root.clone())?;
+                                let scoped: Vec<_> = rec
                                     .target_candidates
                                     .values()
                                     .filter(|c| {
@@ -351,52 +356,96 @@ fn dispatch_work_tool_impl(
                                             || c.origin_message_id.as_deref()
                                                 == origin_id.as_deref()
                                     })
-                                    .filter(|c| {
-                                        ws_root.as_ref().is_none_or(|ws| {
-                                            crate::handle::target_scope::verify_workspace_regular_file(
-                                                ws,
-                                                &c.rel_path,
-                                                None,
-                                            )
-                                            .is_ok_and(|cur| {
-                                                cur.sha256.eq_ignore_ascii_case(
-                                                    &c.sha256,
-                                                )
-                                            })
-                                        })
-                                    })
                                     .cloned()
+                                    .filter_map(|c| {
+                                        let cand_root =
+                                            super::ownership_guard::resolve_candidate_workspace_root(
+                                                eng,
+                                                &h_err.state.root,
+                                                &rec,
+                                                &c.candidate_id,
+                                                &c,
+                                            )?;
+                                        if !crate::handle::target_scope::workspace_roots_equal(
+                                            &cand_root,
+                                            &authorized_root,
+                                        ) {
+                                            return None;
+                                        }
+                                        let safe_root =
+                                            crate::handle::validate_bound_workspace_dir(
+                                                &cand_root,
+                                            )
+                                            .ok()?;
+                                        Some((c, safe_root))
+                                    })
                                     .collect();
-                                let check_text =
-                                    format!("{origin_prompt}\n{brief_for_err}");
-                                let group =
+                                Some((origin_prompt, scoped))
+                            },
+                        );
+                        let cands: Vec<Value> = if let Some((
+                            origin_prompt,
+                            scoped,
+                        )) = snapshot
+                        {
+                            // Disk verification runs after all engine/outer
+                            // guards above have been released.
+                            #[cfg(test)]
+                            {
+                                let hook = lock(
+                                    &h_err
+                                        .state
+                                        .before_ambiguous_candidate_verify_hook,
+                                )
+                                .clone();
+                                if let Some(hook) = hook {
+                                    hook();
+                                }
+                            }
+                            let mut fresh: Vec<WorkspaceTargetCandidate> = scoped
+                                .into_iter()
+                                .filter_map(|(c, safe_root)| {
+                                    let current =
+                                        crate::handle::target_scope::verify_workspace_regular_file(
+                                            &safe_root,
+                                            &c.rel_path,
+                                            None,
+                                        )
+                                        .ok()?;
+                                    current
+                                        .sha256
+                                        .eq_ignore_ascii_case(&c.sha256)
+                                        .then_some(c)
+                                })
+                                .collect();
+                            fresh.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+                            let check_text =
+                                format!("{origin_prompt}\n{brief_for_err}");
+                            let group =
                                     crate::handle::target_scope::find_ambiguous_candidate_group(
                                         &fresh,
                                         Some(&check_text),
                                     )
                                     .map_or(fresh, |(_, g)| g);
-                                Some(
-                                    group
-                                        .into_iter()
-                                        .map(|c| {
-                                            let ext = std::path::Path::new(
-                                                &c.rel_path,
-                                            )
-                                            .extension()
-                                            .and_then(|s| s.to_str())
-                                            .unwrap_or("")
-                                            .to_owned();
-                                            json!({
-                                                "object_id": c.candidate_id,
-                                                "label": c.rel_path,
-                                                "anchor_summary": c.rel_path,
-                                                "extension": ext,
-                                            })
-                                        })
-                                        .collect(),
-                                )
-                            })
-                            .unwrap_or_default();
+                            group
+                                .into_iter()
+                                .map(|c| {
+                                    let ext = std::path::Path::new(&c.rel_path)
+                                        .extension()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("")
+                                        .to_owned();
+                                    json!({
+                                        "object_id": c.candidate_id,
+                                        "label": c.rel_path,
+                                        "anchor_summary": c.rel_path,
+                                        "extension": ext,
+                                    })
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
                         let payload = json!({
                             "error": code,
                             "candidates": cands,

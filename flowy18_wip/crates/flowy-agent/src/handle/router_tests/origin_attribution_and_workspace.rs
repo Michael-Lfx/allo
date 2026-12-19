@@ -910,6 +910,8 @@ fn pr3_unattributed_worker_cards_disambig_dead_event_and_attentions_never_pollut
                     byte_len: 32,
                     modified_ms: now,
                     origin_message_id: None,
+                    workspace_root: None,
+                    project_id: None,
                 },
             ),
             (
@@ -921,6 +923,8 @@ fn pr3_unattributed_worker_cards_disambig_dead_event_and_attentions_never_pollut
                     byte_len: 32,
                     modified_ms: now,
                     origin_message_id: None,
+                    workspace_root: None,
+                    project_id: None,
                 },
             ),
         ]),

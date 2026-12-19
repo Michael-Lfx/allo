@@ -54,7 +54,9 @@ pub use self::managed_plan::{
     ManagedPlanWriteReceipt, guard_dispatch_directory_hijack,
     issue_router_managed_plan_write, write_managed_plan,
 };
-pub(super) use self::ownership_guard::verify_child_ownership;
+pub(super) use self::ownership_guard::{
+    resolve_candidate_workspace_root, verify_child_ownership,
+};
 
 /// Structured result returned by `dispatch_work` and `revise_work`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

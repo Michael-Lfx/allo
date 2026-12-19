@@ -223,6 +223,22 @@ pub(in crate::handle) struct TurnWorkspaceScope {
 }
 
 impl TurnWorkspaceScope {
+    pub(in crate::handle) fn project_id(&self) -> Option<String> {
+        match &self.origin {
+            SessionOrigin::Project { project_id } => project_id
+                .clone()
+                .filter(|id| !id.trim().is_empty())
+                .or_else(|| {
+                    self.workspace
+                        .as_ref()
+                        .map(|ws| ws.project_id.trim())
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned)
+                }),
+            _ => None,
+        }
+    }
+
     pub(in crate::handle) fn from_turn_scope(
         scope: &flowy_agent_core::TurnScope,
     ) -> Self {
@@ -748,6 +764,21 @@ pub(in crate::handle) fn record_turn_workspace_scope_with_engine(
                 }
                 for item in &rec.pending_router_followups {
                     keep.insert((rec.id.clone(), item.submission_id.clone()));
+                }
+                for card in &rec.pending_cards {
+                    if let Some(origin) = rec.card_origins.get(card.card_id()) {
+                        keep.insert((rec.id.clone(), origin.clone()));
+                    }
+                }
+                for staged in &rec.pending_card_resolutions {
+                    if let Some(origin) = &staged.origin_message_id {
+                        keep.insert((rec.id.clone(), origin.clone()));
+                    }
+                }
+                if let Some(staged) = &rec.pending_card_resolution
+                    && let Some(origin) = &staged.origin_message_id
+                {
+                    keep.insert((rec.id.clone(), origin.clone()));
                 }
             }
             keep

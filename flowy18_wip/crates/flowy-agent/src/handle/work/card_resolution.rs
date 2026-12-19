@@ -3,7 +3,9 @@
 use flowy_agent_core::SessionRole;
 use flowy_agent_store::ActionReversibility;
 
-use super::resume_planner::{CardResumeSpec, build_disambig_resume_plan};
+use super::resume_planner::{
+    CardResumeSpec, DisambigResumeAuthority, build_disambig_resume_plan,
+};
 use crate::handle::approval_gate::DenialRollback;
 use crate::handle::guards::{
     burn_scope_ticket, consume_scope_ticket,
@@ -202,12 +204,15 @@ impl AgentHandle {
                     )?;
                 let plan = build_disambig_resume_plan(
                     &engine,
+                    &self.inner.state.root,
                     &record,
                     disambig_card,
                     &object_ids,
                     card_origin,
-                    None,
-                    trusted_turn_scope.as_ref(),
+                    DisambigResumeAuthority {
+                        previous_contract_override: None,
+                        trusted_turn_scope: trusted_turn_scope.as_ref(),
+                    },
                 )?;
                 let removed_card = engine
                     .begin_card_resolution_with_lock(
