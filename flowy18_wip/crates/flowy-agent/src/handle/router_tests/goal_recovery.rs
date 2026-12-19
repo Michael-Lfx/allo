@@ -50,7 +50,7 @@ fn interrupted_registration_replays_one_receipt_and_one_step() {
         assert_eq!(accepted.len(), 1);
         assert_eq!(
             run.engine.session(&run.router).unwrap().open_goals,
-            [] as [OpenGoal; 0]
+            Vec::<OpenGoal>::new()
         );
         let run = run.restart(LlmConfig {
             api_key: None,
@@ -197,7 +197,7 @@ fn replaying_a_single_dispatch_cannot_append_it_to_a_later_goal() {
     let old = run.send("single", LAST, None, true).unwrap();
     assert_eq!(
         run.engine.session(&run.router).unwrap().open_goals,
-        [] as [OpenGoal; 0]
+        Vec::<OpenGoal>::new()
     );
     run.send("first", FIRST, None, false).unwrap();
     let goal = run.goal();

@@ -412,7 +412,7 @@ fn rollback_cancel_and_reclaimed_attempts_do_not_spend_extra_retries() {
     f.handle.set_before_worker_strict_enqueue_hook(None);
     assert_eq!(
         f.queue.all().unwrap(),
-        [] as [flowy_agent_core::AcceptedMessage; 0]
+        Vec::<flowy_agent_core::AcceptedMessage>::new()
     );
     assert_eq!(f.engine().child_sessions(&f.router).len(), 0);
 

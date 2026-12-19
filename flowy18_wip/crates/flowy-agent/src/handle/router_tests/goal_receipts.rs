@@ -706,7 +706,7 @@ fn terminal_loopback(single: bool, end: End) {
     assert_eq!(last.state_at(now_ms()), ReceiptState::Running);
     assert!(!visible_reply(&handle, &router, TOTAL));
     if single {
-        assert_eq!(pending.open_goals, [] as [OpenGoal; 0]);
+        assert_eq!(pending.open_goals, Vec::<OpenGoal>::new());
     } else {
         let goal = &pending.open_goals[0];
         assert_eq!(goal.phase, GoalPhase::Active);
@@ -754,7 +754,7 @@ fn terminal_loopback(single: bool, end: End) {
         );
     }
     if single && success {
-        assert_eq!(record.open_goals, [] as [OpenGoal; 0]);
+        assert_eq!(record.open_goals, Vec::<OpenGoal>::new());
     } else {
         assert_eq!(record.open_goals.len(), 1);
         let goal = &record.open_goals[0];
