@@ -740,6 +740,12 @@ impl AgentHandle {
                         } else {
                             let disp_id =
                                 req_id_opt.map(|r| format!("req:{r}"));
+                            let dependency =
+                                super::work::revision_source_dependency(
+                                    &rec,
+                                    &pending_corr,
+                                    &recovered_receipts,
+                                );
                             if let Ok(receipt) = boot_q
                                 .accept_strict_with_origin(
                                     &rec.id,
@@ -769,7 +775,7 @@ impl AgentHandle {
                                                 contract.required_items.clone()
                                             }),
                                         expected_write_paths: Vec::new(),
-                                        dependency: None,
+                                        dependency,
                                     },
                                     now_ms(),
                                 )

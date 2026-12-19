@@ -27,7 +27,7 @@ pub(super) use self::board_projection::{
 pub(super) use self::dependency_gate::{
     DependencyContext, DependencyValidatingCommitter, PredecessorReadiness,
     effective_receipt_dependency, evaluate_predecessor,
-    recover_session_deliveries,
+    recover_session_deliveries, revision_source_dependency,
 };
 pub(super) use self::mutation_guard::{
     IrreversibleBypassCheck, LatestVerifyRef, OfficeGateContext,

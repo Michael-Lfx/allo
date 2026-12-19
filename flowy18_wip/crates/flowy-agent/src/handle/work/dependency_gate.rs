@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use flowy_agent_core::{
     CorrectionStatus, DeliveryCommit, DeliveryCommitter, DependencyMode,
-    SessionRole, WorkDependencySpec,
+    SessionRole, SubmissionOutcome, TurnState, WorkDependencySpec,
 };
 
 use crate::artifact_store::PublicationState;
@@ -77,18 +77,107 @@ pub(in crate::handle) enum PredecessorReadiness {
     Invalid(String),
 }
 
+fn is_dispatch_snapshot(receipt: &AcceptedMessage) -> bool {
+    receipt.strict_target
+        && receipt.dispatch_fingerprint.is_some()
+        && receipt.expected_task_version.is_none_or(|v| v == 1)
+}
+
 pub(in crate::handle) fn effective_receipt_dependency(
     engine: &Engine,
     receipt: &AcceptedMessage,
 ) -> Option<WorkDependencySpec> {
-    if let Some(dep) = receipt.dependency.clone() {
-        return Some(dep);
+    if let Some(dep) = &receipt.dependency {
+        return Some(dep.clone());
+    }
+    // A fingerprinted dispatch owns its optional dependency, even when
+    // the journal omitted None. Older revisions may lack a snapshot.
+    if is_dispatch_snapshot(receipt) {
+        return None;
     }
     let target = receipt
         .target_session_id
         .as_deref()
         .or(receipt.session_hint.as_deref())?;
-    engine.session(target).and_then(|rec| rec.dependency)
+    let worker = engine.session(target)?;
+    if receipt.dispatch_fingerprint.is_none() {
+        return worker.dependency;
+    }
+    let revision = worker.revision_ledger.iter().find(|rev| {
+        rev.receipt_id.as_ref() == Some(&receipt.id)
+            && Some(rev.target_version) == receipt.expected_task_version
+    })?;
+    let receipts = AcceptanceQueue::new(engine.root()).all().ok()?;
+    revision_source_dependency(&worker, revision, &receipts)
+}
+
+/// An interrupted or pre-snapshot revision may only inherit the binding
+/// proven for the version it replaced. The latest Work may already differ.
+pub(in crate::handle) fn revision_source_dependency(
+    worker: &SessionRecord,
+    revision: &flowy_agent_core::CorrectionRecord,
+    receipts: &[AcceptedMessage],
+) -> Option<WorkDependencySpec> {
+    let previous = revision.target_version.checked_sub(1)?;
+    let mut sources = receipts.iter().filter(|r| {
+        r.strict_target
+            && r.target_session_id.as_ref() == Some(&worker.id)
+            && r.router_session_id == worker.root_session_id
+            && r.created_at_ms <= revision.created_at_ms
+            && r.expected_task_version
+                .or_else(|| {
+                    worker
+                        .submission_revisions
+                        .get(r.submission_id.as_ref()?)
+                        .copied()
+                })
+                .is_none_or(|v| v == previous)
+    });
+    let binding = sources.next()?.dependency.as_ref()?;
+    sources
+        .all(|r| r.dependency.as_ref() == Some(binding))
+        .then(|| binding.clone())
+}
+
+pub(in crate::handle) fn receipt_matches_submission(
+    worker: &SessionRecord,
+    sub: &str,
+    receipt: &AcceptedMessage,
+) -> bool {
+    fn compatible<T: PartialEq>(a: Option<T>, b: Option<T>) -> bool {
+        a.zip(b).is_none_or(|(a, b)| a == b)
+    }
+
+    receipt.target_session_id.as_ref() == Some(&worker.id)
+        && receipt.submission_id.as_deref() == Some(sub)
+        && compatible(receipt.session_hint.as_ref(), Some(&worker.id))
+        && compatible(
+            receipt.router_session_id.as_ref(),
+            worker.root_session_id.as_ref(),
+        )
+        && compatible(
+            receipt.expected_task_version.as_ref(),
+            worker.submission_revisions.get(sub),
+        )
+        && worker.submission_attributions.get(sub).is_none_or(|a| {
+            compatible(a.receipt_id.as_ref(), Some(&receipt.id))
+                && compatible(
+                    a.attempt_id.as_ref(),
+                    receipt.last_attempt_id.as_ref(),
+                )
+                && compatible(
+                    a.origin_message_id.as_ref(),
+                    receipt.origin_message_id.as_ref(),
+                )
+                && compatible(
+                    a.router_session_id.as_ref(),
+                    receipt.router_session_id.as_ref(),
+                )
+                && compatible(
+                    a.dispatch_identity.as_ref(),
+                    receipt.dispatch_identity.as_ref(),
+                )
+        })
 }
 
 fn collect_predecessor_version_evidence(
@@ -96,80 +185,88 @@ fn collect_predecessor_version_evidence(
     store: Option<&ArtifactStore>,
     version: u32,
 ) -> (Vec<DependencyDeliverable>, bool, Option<String>) {
-    let mut matching_subs: Vec<String> = Vec::new();
-    for (sub_id, rev) in &rec.submission_revisions {
-        if *rev == version && !matching_subs.contains(sub_id) {
-            matching_subs.push(sub_id.clone());
-        }
-    }
-    let legacy_v1 = version == 1 && rec.submission_revisions.is_empty();
-    let mut had_commit_for_ver = false;
-    let mut artifact_ids_for_ver: Vec<String> = Vec::new();
-    for commit in &rec.delivery_commits {
-        let belongs = matching_subs.iter().any(|s| s == &commit.submission_id)
-            || (legacy_v1
-                && !rec
-                    .submission_revisions
-                    .contains_key(&commit.submission_id));
-        if belongs {
-            had_commit_for_ver = true;
-            if !matching_subs.contains(&commit.submission_id) {
-                matching_subs.push(commit.submission_id.clone());
-            }
-            for aid in &commit.artifact_ids {
-                if !artifact_ids_for_ver.contains(aid) {
-                    artifact_ids_for_ver.push(aid.clone());
-                }
-            }
-        }
-    }
+    let legacy_v1 = version == 1
+        && rec.current_task_version() <= 1
+        && rec.submission_revisions.is_empty();
+    let same_version = |id: &str| {
+        legacy_v1 || rec.submission_revisions.get(id) == Some(&version)
+    };
+    let commits: Vec<_> = rec
+        .delivery_commits
+        .iter()
+        .filter(|commit| {
+            commit.completed_successfully
+                && commit.session_id == rec.id
+                && same_version(&commit.submission_id)
+                && !matches!(
+                    rec.submission_outcomes.get(&commit.submission_id),
+                    Some(
+                        SubmissionOutcome::Failed { .. }
+                            | SubmissionOutcome::Aborted
+                    )
+                )
+        })
+        .collect();
+    let had_commit = !commits.is_empty();
     let mut deliverables = Vec::new();
-    if let Some(store) = store
-        && !artifact_ids_for_ver.is_empty()
+    if had_commit
+        && let Some(store) = store
         && let Ok(records) = store.list()
     {
-        for artifact_id in &artifact_ids_for_ver {
-            if let Some(art) = records.iter().find(|r| {
-                r.manifest.receipt.artifact_id == *artifact_id
-                    && r.manifest.publication_state
-                        == PublicationState::Committed
-                    && !r.manifest.superseded
-            }) {
-                deliverables.push(DependencyDeliverable {
-                    artifact_id: art.manifest.receipt.artifact_id.clone(),
-                    display_name: art.manifest.receipt.display_name.clone(),
-                    delivery_key: art.manifest.receipt.delivery_key.clone(),
-                    sha256: art.manifest.receipt.sha256.clone(),
-                });
+        for record in records {
+            let manifest = record.manifest;
+            let receipt = manifest.receipt;
+            if receipt.session_id != rec.id
+                || manifest.publication_state != PublicationState::Committed
+                || manifest.superseded
+                || !commits.iter().any(|commit| {
+                    commit.submission_id == receipt.submission_id
+                        && commit.artifact_ids.contains(&receipt.artifact_id)
+                })
+            {
+                continue;
             }
+            deliverables.push(DependencyDeliverable {
+                artifact_id: receipt.artifact_id,
+                display_name: receipt.display_name,
+                delivery_key: receipt.delivery_key,
+                sha256: receipt.sha256,
+            });
         }
     }
-    let mut summary_excerpt: Option<String> = None;
-    for sub_id in matching_subs.iter().rev() {
-        if let Some((text, _)) =
+    // Submission ids are random. Read in message order and always slice at
+    // the exact user prompt, including the unversioned text-only case.
+    let summary_excerpt = rec.messages.iter().rev().find_map(|message| {
+        if message.role != flowy_agent_core::Role::User
+            || !same_version(&message.id)
+        {
+            return None;
+        }
+        let settled = match rec.submission_outcomes.get(&message.id) {
+            Some(
+                SubmissionOutcome::Completed
+                | SubmissionOutcome::Partial { .. },
+            ) => true,
+            None => {
+                legacy_v1
+                    && rec.status == TurnState::Completed
+                    && rec.submission_outcomes.is_empty()
+            }
+            _ => false,
+        };
+        if !settled {
+            return None;
+        }
+        let (text, _) =
             crate::handle::work_events::extract_worker_submission_output(
                 rec,
                 None,
-                Some(sub_id.as_str()),
-            )
-            && !text.trim().is_empty()
-        {
-            summary_excerpt =
-                Some(flowy_agent_core::log_preview(text.trim(), 600));
-            break;
-        }
-    }
-    if summary_excerpt.is_none()
-        && matching_subs.is_empty()
-        && let Some((text, _)) =
-            crate::handle::work_events::extract_worker_submission_output(
-                rec, None, None,
-            )
-        && !text.trim().is_empty()
-    {
-        summary_excerpt = Some(flowy_agent_core::log_preview(text.trim(), 600));
-    }
-    (deliverables, had_commit_for_ver, summary_excerpt)
+                Some(&message.id),
+            )?;
+        (!text.trim().is_empty())
+            .then(|| flowy_agent_core::log_preview(text.trim(), 600))
+    });
+    (deliverables, had_commit, summary_excerpt)
 }
 
 pub(in crate::handle) fn evaluate_predecessor(
@@ -205,9 +302,13 @@ pub(in crate::handle) fn evaluate_predecessor(
         .revision_ledger
         .iter()
         .any(|c| matches!(c.status, CorrectionStatus::Registered));
-    let pred_receipts: Vec<AcceptedMessage> = queue
-        .all()
-        .unwrap_or_default()
+    let Ok(receipts) = queue.all() else {
+        return PredecessorReadiness::Invalid(
+            "DEPENDENCY_RECEIPTS_UNAVAILABLE: cannot verify predecessor"
+                .to_owned(),
+        );
+    };
+    let pred_receipts: Vec<_> = receipts
         .into_iter()
         .filter(|r| {
             r.target_session_id.as_deref().or(r.session_hint.as_deref())
@@ -223,12 +324,12 @@ pub(in crate::handle) fn evaluate_predecessor(
         || !pred.pending_cards.is_empty()
         || matches!(
             pred.status,
-            flowy_agent_core::TurnState::Running
-                | flowy_agent_core::TurnState::Stopping
-                | flowy_agent_core::TurnState::WaitingForUser
+            TurnState::Running
+                | TurnState::Stopping
+                | TurnState::WaitingForUser
         );
 
-    match spec.mode {
+    let version = match spec.mode {
         DependencyMode::CurrentValid => {
             if let Some(expected) = expected_bound_version
                 && pred_current_version != expected
@@ -248,109 +349,78 @@ pub(in crate::handle) fn evaluate_predecessor(
                     PredecessorReadiness::Waiting
                 };
             }
-            let (deliverables, had_commit, summary_excerpt) =
-                collect_predecessor_version_evidence(
-                    &pred,
-                    store,
-                    pred_current_version,
-                );
-            let latest_receipt_failed_or_cancelled = pred_receipts
+            if matches!(
+                pred.status,
+                TurnState::Error { .. } | TurnState::Stopped
+            ) || pred_receipts
                 .iter()
                 .rev()
                 .find(|r| {
                     r.expected_task_version
                         .is_none_or(|v| v == pred_current_version)
                 })
-                .is_some_and(|r| r.dead || r.cancelled);
-            let has_completed_outcome =
-                pred.submission_revisions.iter().any(|(sub_id, ver)| {
-                    *ver == pred_current_version
-                        && matches!(
-                            pred.submission_outcomes.get(sub_id),
-                            Some(
-                                flowy_agent_core::SubmissionOutcome::Completed
-                            )
-                        )
-                }) || (pred_current_version == 1
-                    && pred.submission_revisions.is_empty()
-                    && pred.status == flowy_agent_core::TurnState::Completed);
-
-            if had_commit && deliverables.is_empty() {
-                return PredecessorReadiness::Invalid(
-                    "DEPENDENCY_DELIVERABLES_MISSING: predecessor artifacts were deleted"
-                        .to_owned(),
-                );
-            }
-            if matches!(
-                pred.status,
-                flowy_agent_core::TurnState::Error { .. }
-                    | flowy_agent_core::TurnState::Stopped
-            ) || (latest_receipt_failed_or_cancelled
-                && deliverables.is_empty())
+                .is_some_and(|r| r.dead || r.cancelled)
             {
                 return PredecessorReadiness::Invalid(
                     "DEPENDENCY_PREDECESSOR_FAILED_OR_CANCELLED".to_owned(),
                 );
             }
-            if deliverables.is_empty()
-                && !has_completed_outcome
-                && pred.status == flowy_agent_core::TurnState::Idle
-            {
-                return PredecessorReadiness::Waiting;
-            }
-            PredecessorReadiness::Ready(DependencyContext {
-                spec: spec.clone(),
-                bound_version: pred_current_version,
-                deliverables,
-                summary_excerpt,
-            })
+            pred_current_version
         }
         DependencyMode::PinnedVersion => {
-            let target_ver = spec.pinned_version.unwrap_or(1).max(1);
-            if pred_current_version < target_ver
-                || (pred_current_version == target_ver && pred_is_busy)
+            let target = spec.pinned_version.unwrap_or(0);
+            if target == 0
+                || target > pred_current_version
+                || expected_bound_version.is_some_and(|bound| bound != target)
             {
-                return if pred_is_busy {
-                    PredecessorReadiness::Waiting
-                } else {
-                    PredecessorReadiness::Invalid(format!(
-                        "DEPENDENCY_PINNED_VERSION_NOT_FOUND: {} has no v{target_ver}",
-                        pred.id
-                    ))
-                };
-            }
-            let (deliverables, had_commit, summary_excerpt) =
-                collect_predecessor_version_evidence(&pred, store, target_ver);
-            if had_commit && deliverables.is_empty() {
                 return PredecessorReadiness::Invalid(format!(
-                    "DEPENDENCY_PINNED_ARTIFACTS_DELETED: {} v{target_ver} artifacts were deleted",
+                    "DEPENDENCY_PINNED_VERSION_NOT_FOUND: {} has no v{target}",
                     pred.id
                 ));
             }
-            let has_completed_outcome =
-                pred.submission_revisions.iter().any(|(sub_id, ver)| {
-                    *ver == target_ver
-                        && matches!(
-                            pred.submission_outcomes.get(sub_id),
-                            Some(
-                                flowy_agent_core::SubmissionOutcome::Completed
-                            )
-                        )
-                }) || (!had_commit && summary_excerpt.is_some());
-            if deliverables.is_empty() && !has_completed_outcome {
-                return PredecessorReadiness::Invalid(format!(
-                    "DEPENDENCY_PINNED_VERSION_UNAVAILABLE: {} v{target_ver} produced no deliverable",
-                    pred.id
-                ));
+            if target == pred_current_version && pred_is_busy {
+                return PredecessorReadiness::Waiting;
             }
-            PredecessorReadiness::Ready(DependencyContext {
-                spec: spec.clone(),
-                bound_version: target_ver,
-                deliverables,
-                summary_excerpt,
-            })
+            target
         }
+    };
+    let (deliverables, had_commit, summary_excerpt) =
+        collect_predecessor_version_evidence(&pred, store, version);
+    if spec.mode == DependencyMode::CurrentValid
+        && pred.status == TurnState::Idle
+        && !had_commit
+        && summary_excerpt.is_none()
+        && pred.submission_revisions.values().all(|&v| v != version)
+        && !pred.revision_ledger.iter().any(|revision| {
+            revision.target_version == version
+                && revision.status == CorrectionStatus::Superseded
+        })
+    {
+        return PredecessorReadiness::Waiting;
     }
+    if deliverables.is_empty() && (had_commit || summary_excerpt.is_none()) {
+        let reason = match (spec.mode, had_commit) {
+            (DependencyMode::PinnedVersion, true) => {
+                "DEPENDENCY_PINNED_ARTIFACTS_DELETED"
+            }
+            (DependencyMode::PinnedVersion, false) => {
+                "DEPENDENCY_PINNED_VERSION_UNAVAILABLE"
+            }
+            (DependencyMode::CurrentValid, _) => {
+                "DEPENDENCY_DELIVERABLES_MISSING"
+            }
+        };
+        return PredecessorReadiness::Invalid(format!(
+            "{reason}: {} v{version} has no usable output",
+            pred.id
+        ));
+    }
+    PredecessorReadiness::Ready(DependencyContext {
+        spec: spec.clone(),
+        bound_version: version,
+        deliverables,
+        summary_excerpt,
+    })
 }
 
 /// Recover prepared deliveries under the dispatch lock, or before startup publishes the engine.
@@ -374,9 +444,28 @@ pub(in crate::handle) fn recover_session_deliveries(
                 &commit.submission_id,
             )?
         {
-            return Err(std::io::Error::other(
-                "dependency binding unavailable for an uncommitted delivery",
-            ));
+            let receipts = AcceptanceQueue::new(engine.root()).all()?;
+            let mut bound = receipts.iter().filter(|receipt| {
+                receipt_matches_submission(
+                    record,
+                    &commit.submission_id,
+                    receipt,
+                )
+            });
+            if commit.session_id != record.id
+                || !bound.next().is_some_and(|receipt| {
+                    is_dispatch_snapshot(receipt)
+                        && receipt.dependency.is_none()
+                        && !receipt.dead
+                        && !receipt.cancelled
+                        && !receipt.quarantined
+                })
+                || bound.next().is_some()
+            {
+                return Err(std::io::Error::other(
+                    "dependency binding unavailable for an uncommitted delivery",
+                ));
+            }
         }
         commit_with_current_dependency(engine, state, store, commit)?;
     }
@@ -469,3 +558,6 @@ impl DeliveryCommitter for DependencyValidatingCommitter {
         .map_err(|error| error.to_string())
     }
 }
+
+#[cfg(test)]
+mod receipt_tests;

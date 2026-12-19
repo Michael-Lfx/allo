@@ -245,7 +245,7 @@ impl AgentRuntime {
         let claim_expected_deliverables = pending_claim
             .as_ref()
             .map_or_default(|claim| claim.expected_deliverables.clone());
-        if effective_dep_ctx.is_none()
+        if pending_claim.is_none()
             && core_session.role == SessionRole::Worker
             && let Some(dep) = core_session.dependency.as_ref()
         {

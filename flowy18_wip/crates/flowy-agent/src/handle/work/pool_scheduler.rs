@@ -76,6 +76,7 @@ impl AgentRuntime {
             already_enqueued,
             latest_receipt_is_plain,
             prior_worker_submission,
+            dependency,
         ) = {
             let _dispatch = lock(&self.state.dispatch);
             let engine =
@@ -213,6 +214,10 @@ impl AgentRuntime {
             // revisions preserve active turn scope while plain continuations
             // never resurrect an earlier turn's attachments or skills.
             let latest_receipt = self.latest_worker_receipt(worker_id);
+            let dependency = latest_receipt.as_ref().map_or_else(
+                || worker.dependency.clone(),
+                |receipt| super::effective_receipt_dependency(&engine, receipt),
+            );
             let latest_receipt_is_plain = latest_receipt
                 .as_ref()
                 .is_some_and(|receipt| receipt.submission.is_none());
@@ -246,6 +251,7 @@ impl AgentRuntime {
                 false,
                 latest_receipt_is_plain,
                 prior_worker_submission,
+                dependency,
             )
         };
         let _ = already_enqueued;
@@ -345,7 +351,7 @@ impl AgentRuntime {
                     .and_then(|record| record.work_contract)
                     .map_or_default(|contract| contract.required_items),
                 expected_write_paths: Vec::new(),
-                dependency: None,
+                dependency,
             };
             let inherited_submission = if latest_receipt_is_plain {
                 None
