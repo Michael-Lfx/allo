@@ -141,7 +141,7 @@ impl AgentHandle {
             .state
             .artifact_store
             .get()
-            .map(|store| ArtifactLookup::Live(store));
+            .map(ArtifactLookup::Live);
         append_full_results(
             &projected_question_results(&results, &supplements, artifacts),
             &origins,
@@ -1368,7 +1368,9 @@ pub(super) fn question_supplements<'w>(
         let resolved: Vec<_> = result
             .missing_items
             .iter()
-            .filter(|m| !outstanding.contains(m))
+            .filter(|m| {
+                !outstanding.iter().any(|item| item.eq_ignore_ascii_case(m))
+            })
             .cloned()
             .collect();
         if resolved.is_empty() {
@@ -1417,6 +1419,9 @@ pub(super) fn projected_question_results<'a>(
             required_items: result
                 .missing_items
                 .iter()
+                // Settlement records the formal label separately from a
+                // sentence-final mention. Do not count punctuation as an extension.
+                .filter(|label| !label.ends_with(['.', '。']))
                 .filter_map(|label| super::work::deliverable_from_label(label))
                 .collect(),
             ..Default::default()
@@ -1449,11 +1454,10 @@ pub(super) fn projected_question_results<'a>(
             })
             .collect();
         if !supplied.is_empty() {
-            let current = &mut projected.to_mut()[update.index];
-            current
-                .missing_items
-                .retain(|item| !supplied.contains(item));
-            revise_explicit_gaps(current, &supplied);
+            revise_explicit_gaps(
+                &mut projected.to_mut()[update.index],
+                &supplied,
+            );
         }
     }
     projected
@@ -1465,6 +1469,17 @@ fn revise_explicit_gaps(
     result: &mut QuestionResultRecord,
     supplied: &[String],
 ) {
+    // Only normalize a list entry when comparing it with a proven label.
+    let supplied_label = |item: &str| {
+        let name = item.trim_end_matches(['.', '。']);
+        supplied
+            .iter()
+            .map(String::as_str)
+            .find(|label| label.eq_ignore_ascii_case(name))
+    };
+    result
+        .missing_items
+        .retain(|item| supplied_label(item).is_none());
     let mut fence = None;
     let mut confirmed = Vec::new();
     let mut lines = Vec::new();
@@ -1483,10 +1498,15 @@ fn revise_explicit_gaps(
             && let Some((tag, list)) = line.split_once([':', '：'])
             && matches!(tag, "缺项" | "未获取到" | "Missing" | "missing")
         {
-            let (resolved, remaining): (Vec<_>, Vec<_>) = list
-                .split(['、', ',', '，'])
-                .map(str::trim)
-                .partition(|&item| supplied.iter().any(|label| label == item));
+            let mut resolved = Vec::new();
+            let mut remaining = Vec::new();
+            for item in list.split(['、', ',', '，']).map(str::trim) {
+                if let Some(label) = supplied_label(item) {
+                    resolved.push(label);
+                } else {
+                    remaining.push(item);
+                }
+            }
             if !resolved.is_empty()
                 && remaining.iter().all(|&item| {
                     result.missing_items.iter().any(|label| label == item)

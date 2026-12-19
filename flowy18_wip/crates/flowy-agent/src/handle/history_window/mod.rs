@@ -473,7 +473,7 @@ impl AgentHandle {
                                 .state
                                 .artifact_store
                                 .get()
-                                .map(|store| ArtifactLookup::Live(store)),
+                                .map(ArtifactLookup::Live),
                         ),
                         &cached.origin.origin_to_turn,
                         live_read.first_turn,

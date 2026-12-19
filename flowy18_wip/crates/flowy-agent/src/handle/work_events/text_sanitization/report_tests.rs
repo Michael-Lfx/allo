@@ -292,24 +292,42 @@ fn override_clears_only_the_obsolete_warning_after_reopen() {
 
 #[test]
 fn supplement_clears_explicit_file_gap_only() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let claim = "缺项：report.csv、区域统计";
-    let handle = settle(root, claim, &[FILE, "区域统计"]);
-    check_views(&handle, claim, true);
-    supplement_report(root, &handle);
+    for (claim, missing) in [
+        ("缺项：report.csv、区域统计", &[FILE, "区域统计"][..]),
+        (
+            "缺项：区域统计、report.csv。",
+            &["区域统计", "report.csv。", FILE],
+        ),
+        (
+            "Missing: 区域统计, report.csv.",
+            &["区域统计", "report.csv.", FILE],
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let handle = settle(root, claim, missing);
+        if claim.starts_with(WARNING) {
+            check_views(&handle, claim, true);
+        }
+        for text in direct_replies(&handle) {
+            assert_eq!(text.matches(claim).count(), 1, "{text}");
+            assert_eq!(text.matches(FILE).count(), 1, "{text}");
+        }
+        supplement_report(root, &handle);
 
-    // Capture the direct replies before installing a summary for the same
-    // question. A cache hit and a fresh handle must show the same correction.
-    let live = direct_replies(&handle);
-    drop(handle);
-    let reopened = open(root);
-    let restored = direct_replies(&reopened);
-    check_revised_summary(root, reopened, claim);
-    for text in live.into_iter().chain(restored) {
-        assert_eq!(text.matches("缺项：区域统计").count(), 1, "{text}");
-        assert_eq!(text.matches("已补交：report.csv").count(), 1, "{text}");
-        assert!(!text.contains(WARNING), "{text}");
+        // Capture the direct replies before installing a summary for the same
+        // question. A cache hit and a fresh handle must show the same correction.
+        let live = direct_replies(&handle);
+        drop(handle);
+        let reopened = open(root);
+        let restored = direct_replies(&reopened);
+        check_revised_summary(root, reopened, claim);
+        for text in live.into_iter().chain(restored) {
+            assert_eq!(text.matches("缺项：区域统计").count(), 1, "{text}");
+            assert_eq!(text.matches("已补交：report.csv").count(), 1, "{text}");
+            assert_eq!(text.matches(FILE).count(), 1, "{text}");
+            assert!(!text.contains(WARNING), "{text}");
+        }
     }
 
     // The same formal receipt also fulfills a format-only contract.
