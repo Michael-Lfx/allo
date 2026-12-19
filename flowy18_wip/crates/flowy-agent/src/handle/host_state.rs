@@ -239,6 +239,17 @@ pub(super) struct HostState {
     /// Monotonic counter bumped whenever any telemetry record is pushed live,
     /// allowing UI diagnostics caches to detect updates without locking.
     pub(super) telemetry_revision: AtomicU64,
+    /// Monotonic revision bumped whenever sessions, messages, artifacts,
+    /// skills, fold boundaries, or service epochs mutate, enabling lock-free
+    /// cache validation for Quick Search.
+    pub(super) search_revision: AtomicU64,
+    /// Cumulative search invocation and workload counters (strictly relaxed
+    /// atomics; zero lock overhead).
+    pub(super) search_precise_calls: AtomicU64,
+    pub(super) search_sessions_calls: AtomicU64,
+    pub(super) search_deletion_plan_fs_checks: AtomicU64,
+    pub(super) search_workers_materialized: AtomicU64,
+    pub(super) search_lines_scanned: AtomicU64,
     /// Owned approval sub-state encapsulating the four leaf approval mutexes
     /// (`approved_tool_calls`, `pending_provider_approvals`, `denied_tool_turns`,
     /// `irreversible_write_bypasses`).
@@ -465,6 +476,12 @@ impl HostState {
             tool_started_at: Mutex::new(HashMap::new()),
             live_telemetry: Mutex::new(HashMap::new()),
             telemetry_revision: AtomicU64::new(0),
+            search_revision: AtomicU64::new(1),
+            search_precise_calls: AtomicU64::new(0),
+            search_sessions_calls: AtomicU64::new(0),
+            search_deletion_plan_fs_checks: AtomicU64::new(0),
+            search_workers_materialized: AtomicU64::new(0),
+            search_lines_scanned: AtomicU64::new(0),
             approvals: ApprovalGate::new(),
             active: Mutex::new(None),
             active_claims: Mutex::new(HashMap::new()),
@@ -682,7 +699,12 @@ impl HostState {
         }
     }
 
+    pub(super) fn bump_search_revision(&self) {
+        self.search_revision.fetch_add(1, Ordering::Release);
+    }
+
     pub(super) fn push_update(&self, update: AgentUpdate) {
+        self.bump_search_revision();
         lock(&self.updates).push_back(update);
     }
 

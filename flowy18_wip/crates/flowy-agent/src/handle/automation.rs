@@ -374,6 +374,7 @@ impl AgentRuntime {
             .lines
             .push(line);
         persist_index(&self.state).map_err(std::io::Error::other)?;
+        self.state.bump_search_revision();
         self.state.stream_changed(conversation);
         Ok(true)
     }
@@ -456,6 +457,7 @@ impl AgentRuntime {
             .lines
             .push(line);
         persist_index(&self.state).map_err(std::io::Error::other)?;
+        self.state.bump_search_revision();
         self.state.stream_changed(conversation);
         if deferred_history {
             let expected_epoch = self.service_epoch();

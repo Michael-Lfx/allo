@@ -46,6 +46,17 @@ pub struct PreciseSearchResults {
     pub messages: Vec<MessageSearchHit>,
 }
 
+/// Cumulative search workload counters captured by [`super::AgentHandle`] for
+/// latency diagnostics, regression assertions, and `VERIFY.md` benchmarks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchStatsSnapshot {
+    pub precise_calls: u64,
+    pub session_calls: u64,
+    pub deletion_plan_fs_checks: u64,
+    pub workers_materialized: u64,
+    pub lines_scanned: u64,
+}
+
 /// One scored child-Worker match returned by
 /// [`super::AgentHandle::search_precise`].
 #[derive(Clone, Debug, PartialEq, Eq)]

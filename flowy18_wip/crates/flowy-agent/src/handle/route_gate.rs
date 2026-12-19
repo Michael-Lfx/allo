@@ -59,10 +59,13 @@ impl AgentRuntime {
     }
 
     pub(in crate::handle) fn bump_service_epoch(&self) -> u64 {
-        self.state
+        let next = self
+            .state
             .service_epoch
             .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1)
+            .wrapping_add(1);
+        self.state.bump_search_revision();
+        next
     }
 
     #[must_use]
@@ -71,10 +74,13 @@ impl AgentRuntime {
     }
 
     pub(in crate::handle) fn bump_route_revision(&self) -> u64 {
-        self.state
+        let next = self
+            .state
             .route_revision
             .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1)
+            .wrapping_add(1);
+        self.state.bump_search_revision();
+        next
     }
 
     #[must_use]

@@ -59,6 +59,7 @@ enum PendingJumpCompletion {
     },
     Turn {
         turn_index: usize,
+        return_anchor: Option<QuoteReturnAnchor>,
     },
     Verification {
         report_id: String,
@@ -317,7 +318,10 @@ pub(super) fn handle_history_page_request<P: HistoryPagingHost>(
                 }),
             )
         }
-        HistoryPageRequest::LocateTurn { turn_index } => {
+        HistoryPageRequest::LocateTurn {
+            turn_index,
+            return_anchor,
+        } => {
             let (vi, seq) = host.history_window_mut().begin_around();
             (
                 HistoryPageKind::Around,
@@ -326,7 +330,10 @@ pub(super) fn handle_history_page_request<P: HistoryPagingHost>(
                 ChatHistoryDirection::Around(ChatHistoryAnchor::TurnIndex(
                     turn_index,
                 )),
-                Some(PendingJumpCompletion::Turn { turn_index }),
+                Some(PendingJumpCompletion::Turn {
+                    turn_index,
+                    return_anchor,
+                }),
             )
         }
         HistoryPageRequest::LocateVerification {
@@ -349,7 +356,14 @@ pub(super) fn handle_history_page_request<P: HistoryPagingHost>(
             )
         }
         HistoryPageRequest::ReturnToQuoteOrigin { anchor } => {
-            let Some(id) = anchor.message_id.clone() else {
+            let direction = if let Some(id) = anchor.message_id.clone() {
+                ChatHistoryDirection::Around(ChatHistoryAnchor::Message {
+                    kind: anchor.row_kind,
+                    id,
+                })
+            } else if let Some(turn) = anchor.turn_index {
+                ChatHistoryDirection::Around(ChatHistoryAnchor::TurnIndex(turn))
+            } else {
                 host.emit_paging_notice(
                     Some("notice.quote_target_missing"),
                     cx,
@@ -361,10 +375,7 @@ pub(super) fn handle_history_page_request<P: HistoryPagingHost>(
                 HistoryPageKind::Around,
                 vi,
                 seq,
-                ChatHistoryDirection::Around(ChatHistoryAnchor::Message {
-                    kind: anchor.row_kind,
-                    id,
-                }),
+                direction,
                 Some(PendingJumpCompletion::ReturnQuote { anchor }),
             )
         }
@@ -582,9 +593,12 @@ fn apply_jump_completion<P: HistoryPagingHost>(
                 );
             });
         }
-        Some(PendingJumpCompletion::Turn { turn_index }) => {
+        Some(PendingJumpCompletion::Turn {
+            turn_index,
+            return_anchor,
+        }) => {
             feed.clone().update(cx, |feed, cx| {
-                let _ = feed.focus_loaded_turn(turn_index, cx);
+                let _ = feed.focus_loaded_turn(turn_index, return_anchor, cx);
             });
         }
         Some(PendingJumpCompletion::Verification {
@@ -601,7 +615,7 @@ fn apply_jump_completion<P: HistoryPagingHost>(
         }
         Some(PendingJumpCompletion::ReturnQuote { anchor }) => {
             feed.clone().update(cx, |feed, cx| {
-                let _ = feed.restore_quote_return_anchor(anchor, false, cx);
+                let _ = feed.restore_loaded_quote_return_anchor(anchor, cx);
             });
         }
         Some(PendingJumpCompletion::JumpLatest) => {

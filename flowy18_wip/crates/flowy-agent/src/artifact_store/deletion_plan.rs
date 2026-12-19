@@ -2,7 +2,7 @@
 //! and superseded conversation-import retirement.
 
 use flowy_core::fs;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
 use std::path::Path;
 
@@ -240,6 +240,32 @@ impl ArtifactStore {
         validate_identifier(session_id).is_ok()
             && fs::exists(self.session_deletion_path(session_id))
                 .unwrap_or(false)
+    }
+
+    /// Returns all session IDs currently carrying an active deletion plan in a
+    /// single directory read instead of per-session `fs::exists` probing.
+    pub(crate) fn active_deletion_plan_ids(&self) -> HashSet<String> {
+        let dir = self.inner.root.join("session-deletions");
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return HashSet::new();
+        };
+        let mut ids = HashSet::new();
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|ft| ft.is_file()) {
+                continue;
+            }
+            let path = entry.path();
+            if path.extension().and_then(|value| value.to_str()) != Some("json")
+            {
+                continue;
+            }
+            if let Some(stem) = path.file_stem().and_then(|v| v.to_str())
+                && validate_identifier(stem).is_ok()
+            {
+                ids.insert(stem.to_owned());
+            }
+        }
+        ids
     }
 
     pub(crate) fn prepare_session_deletion(

@@ -15,6 +15,11 @@ use gpui::{AnyElement, FontWeight, ListOffset, div, prelude::*, px};
 pub struct QuoteReturnAnchor {
     pub row_kind: Option<ChatHistoryRowKind>,
     pub message_id: Option<String>,
+    /// Global 0-based turn index of the anchor row for ID-less rows
+    /// (`Status` / `ToolCall` / `Verification` / legacy ID-less messages) so
+    /// a cross-page return can re-open `Around(TurnIndex)` and land on the
+    /// owning turn even after the original loaded window is replaced.
+    pub turn_index: Option<usize>,
     pub row_id: Option<u64>,
     pub content_fingerprint: Option<(u64, u64)>,
     pub offset_px: f32,

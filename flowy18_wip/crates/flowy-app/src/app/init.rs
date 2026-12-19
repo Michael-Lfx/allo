@@ -392,6 +392,7 @@ impl FlowyApp {
                     if matches!(event, InputEvent::Change) {
                         app.quick_search.selected = 0;
                         app.quick_search.scroll.scroll_to_item(0);
+                        app.maybe_refresh_quick_search(cx);
                         cx.notify();
                     }
                 },

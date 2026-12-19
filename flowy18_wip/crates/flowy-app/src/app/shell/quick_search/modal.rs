@@ -28,7 +28,7 @@ pub(in crate::app) struct QuickSearchModalProps<'a> {
     pub(in crate::app) scope: SearchScope,
     pub(in crate::app) selected: usize,
     pub(in crate::app) scroll: &'a ScrollHandle,
-    pub(in crate::app) rows: Vec<QuickSearchRow>,
+    pub(in crate::app) rows: &'a [QuickSearchRow],
     pub(in crate::app) theme: ResolvedTheme,
     pub(in crate::app) ui: &'a UiContext,
     pub(in crate::app) i18n: &'a I18n,
@@ -180,7 +180,7 @@ fn render_scope_bar(
 }
 
 fn render_results_list(
-    rows: Vec<QuickSearchRow>,
+    rows: &[QuickSearchRow],
     selected: usize,
     query_tokens: &[Vec<char>],
     scroll: &ScrollHandle,
@@ -221,7 +221,7 @@ fn render_results_list(
     }
 
     let mut last_section: Option<&'static str> = None;
-    for (idx, row) in rows.into_iter().enumerate() {
+    for (idx, row) in rows.iter().enumerate() {
         if last_section != Some(row.section_key) {
             last_section = Some(row.section_key);
             list = list.child(
@@ -239,8 +239,8 @@ fn render_results_list(
         let is_selected = idx == selected;
         let target = row.target.clone();
         let icon = search_row_icon(&row.target, theme);
-        let title = row.title;
-        let label = row.a11y_label;
+        let title = row.title.clone();
+        let label = row.a11y_label.clone();
         let title_node = highlighted_text(
             title,
             query_tokens,
@@ -249,9 +249,9 @@ fn render_results_list(
             accent,
             accent_bg,
         );
-        let subtitle_node = row.subtitle.map(|sub| {
+        let subtitle_node = row.subtitle.as_ref().map(|sub| {
             highlighted_text(
-                sub,
+                sub.clone(),
                 query_tokens,
                 sub_font.clone(),
                 theme.muted(),
@@ -259,7 +259,7 @@ fn render_results_list(
                 accent_bg,
             )
         });
-        let badge = row.badge;
+        let badge = row.badge.clone();
         let hover_bg = if is_selected {
             theme.dock_selected()
         } else {

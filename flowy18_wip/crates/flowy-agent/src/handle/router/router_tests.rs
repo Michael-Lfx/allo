@@ -1026,6 +1026,10 @@ fn scoped_managed_plan_roots_isolate_a_b_home_and_reject_unknown() {
     assert_eq!(denied_b.1, super::managed_plan::FAST_READ_DENIED_MESSAGE);
     let explicit_file = root.join("explicit-user-doc.txt");
     std::fs::write(&explicit_file, "explicitly authorized").unwrap();
+    let explicit_file = crate::local_path::resolve_safe_local_file(
+        &explicit_file.to_string_lossy(),
+    )
+    .expect("resolve explicitly authorized file");
     let unknown_scope = inspect(&unknown, vec![explicit_file.clone()]);
     let explicit_read = super::managed_plan::read_file_fast_lane_scoped(
         None,

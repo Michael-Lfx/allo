@@ -1389,6 +1389,7 @@ impl StudioPanel {
         if !same_work {
             self.stash_active_view_draft(cx);
             self.work_stage.expanded_substeps.clear();
+            self.work_stage.clear_message_focus();
             self.work_stage
                 .scroll
                 .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
@@ -1454,6 +1455,7 @@ impl StudioPanel {
             .or(receipt.session_hint.as_deref())
             .map(|sid| self.agent.root_session_id(sid));
         self.work_stage.expanded_substeps.clear();
+        self.work_stage.clear_message_focus();
         self.work_stage
             .scroll
             .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
@@ -1481,6 +1483,7 @@ impl StudioPanel {
         self.stash_active_view_draft(cx);
         self.work_stage.active_view = crate::work_stage::ActiveWorkView::Router;
         self.work_stage.expanded_substeps.clear();
+        self.work_stage.clear_message_focus();
         self.revision_target = None;
         self.clear_pending_composer_inputs();
         if let Some(active_root) = self.agent.active_session_id() {
@@ -1564,6 +1567,124 @@ impl StudioPanel {
                 ..
             } => Some((root_session_id.as_str(), work_id.as_str())),
             _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn work_stage_scroll_offset(&self) -> gpui::Point<gpui::Pixels> {
+        self.work_stage.scroll.offset()
+    }
+
+    pub(crate) fn focus_work_stage_anchor(
+        &mut self,
+        root_session_id: &str,
+        work_id: &str,
+        anchor: flowy_agent::ChatHistoryAnchor,
+        expand_substep_key: Option<String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(key) = expand_substep_key {
+            self.work_stage.expanded_substeps.insert(key);
+        }
+        self.work_stage.highlight_epoch =
+            self.work_stage.highlight_epoch.wrapping_add(1);
+        let epoch = self.work_stage.highlight_epoch;
+        let focus = crate::work_stage::WorkStageMessageFocus {
+            root_session_id: root_session_id.to_owned(),
+            work_id: work_id.to_owned(),
+            anchor,
+            epoch,
+        };
+        self.work_stage.pending_scroll_focus = Some(focus.clone());
+        self.work_stage.pending_scroll_retries = 0;
+        self.work_stage.highlighted_message = Some(focus);
+        self.work_stage.rendered_focus_child.set(None);
+        self.work_stage.highlight_task =
+            Some(cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(crate::motion::COPY_FEEDBACK)
+                    .await;
+                let _ = weak.update(cx, |panel, cx| {
+                    if panel
+                        .work_stage
+                        .highlighted_message
+                        .as_ref()
+                        .is_some_and(|m| m.epoch == epoch)
+                    {
+                        panel.work_stage.highlighted_message = None;
+                        panel.work_stage.highlight_task = None;
+                        cx.notify();
+                    }
+                });
+            }));
+        cx.notify();
+    }
+
+    pub(crate) fn apply_pending_work_stage_scroll(
+        &mut self,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) {
+        if self.surface != StudioSurface::Chat || !self.work_stage.is_active() {
+            return;
+        }
+        let Some(focus) = self.work_stage.pending_scroll_focus.clone() else {
+            return;
+        };
+        let matches_active = matches!(
+            &self.work_stage.active_view,
+            crate::work_stage::ActiveWorkView::WorkSession {
+                root_session_id,
+                work_id,
+                ..
+            } if root_session_id == &focus.root_session_id
+                && work_id == &focus.work_id
+        );
+        if !matches_active {
+            self.work_stage.pending_scroll_focus = None;
+            self.work_stage.pending_scroll_retries = 0;
+            return;
+        }
+        if let Some((epoch, child_idx)) =
+            self.work_stage.rendered_focus_child.get()
+            && epoch == focus.epoch
+        {
+            let vp = self.work_stage.scroll.bounds();
+            if vp.size.height > gpui::px(0.)
+                && let Some(item_bounds) =
+                    self.work_stage.scroll.bounds_for_item(child_idx)
+            {
+                let current = self.work_stage.scroll.offset();
+                let max_y =
+                    self.work_stage.scroll.max_offset().y.max(gpui::px(0.));
+                let desired_top = vp.origin.y
+                    + (vp.size.height - item_bounds.size.height)
+                        .max(gpui::px(0.))
+                        * 0.35;
+                let next_y = (desired_top - item_bounds.origin.y)
+                    .clamp(-max_y, gpui::px(0.));
+                self.work_stage
+                    .scroll
+                    .set_offset(gpui::point(current.x, next_y));
+                self.work_stage.pending_scroll_focus = None;
+                self.work_stage.pending_scroll_retries = 0;
+                let weak = cx.weak_entity();
+                window.on_next_frame(move |_, cx| {
+                    let _ = weak.update(cx, |_, cx| cx.notify());
+                });
+                return;
+            }
+            self.work_stage.scroll.scroll_to_item(child_idx);
+        }
+        if self.work_stage.pending_scroll_retries < 8 {
+            self.work_stage.pending_scroll_retries += 1;
+            let weak = cx.weak_entity();
+            window.on_next_frame(move |_, cx| {
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            });
+        } else {
+            self.work_stage.pending_scroll_focus = None;
+            self.work_stage.pending_scroll_retries = 0;
         }
     }
 

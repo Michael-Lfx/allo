@@ -98,7 +98,7 @@ pub use handle::{
     MAX_ISOLATED_QA_MEMORY_CHARS, ManagedPlanWriteReceipt, MessageSearchHit,
     PendingFoldIntent, PendingFoldResolution, PreciseSearchResults,
     PrimaryRouterStatus, ReportedContextUsage, RoutedPendingCard,
-    SessionDeliverablesSummary, SessionInspectorSnapshot,
+    SearchStatsSnapshot, SessionDeliverablesSummary, SessionInspectorSnapshot,
     SessionInvocationRecord, SessionSearchHit, SessionSummary,
     SettledSessionResult, StopTarget, StopWorkResult, TaskTarget,
     VerifiedDirectUserMessage, VerifiedSummaryContext, VerifiedUndoTarget,

@@ -122,9 +122,9 @@ pub use self::contracts::{
     CardSelection, FoldBoundary, FoldSectionOutcome, FoldState,
     FollowupScopeBlockReason, FollowupScopeStatus, MessageSearchHit,
     PendingFoldIntent, PendingFoldResolution, PreciseSearchResults,
-    PrimaryRouterStatus, ReportedContextUsage, SessionInvocationRecord,
-    SessionSearchHit, SessionSummary, StopTarget, TaskTarget, WorkSearchHit,
-    WorkStatus,
+    PrimaryRouterStatus, ReportedContextUsage, SearchStatsSnapshot,
+    SessionInvocationRecord, SessionSearchHit, SessionSummary, StopTarget,
+    TaskTarget, WorkSearchHit, WorkStatus,
 };
 pub use self::direct_user_provenance::{
     VerifiedDirectUserMessage, is_plain_text_submission, sha256_bytes,
