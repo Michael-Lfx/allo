@@ -118,24 +118,37 @@ pub(in crate::handle) fn revision_source_dependency(
     receipts: &[AcceptedMessage],
 ) -> Option<WorkDependencySpec> {
     let previous = revision.target_version.checked_sub(1)?;
-    let mut sources = receipts.iter().filter(|r| {
-        r.strict_target
-            && r.target_session_id.as_ref() == Some(&worker.id)
-            && r.router_session_id == worker.root_session_id
+    // A gap in the Work's journal can hide a later, independent dispatch.
+    let retained = receipts
+        .iter()
+        .filter(|r| worker.receipt_attributions.contains_key(&r.id))
+        .count();
+    if retained < worker.receipt_attributions.len() {
+        return None;
+    }
+    // Replay preserves acceptance order, including receipts cancelled by
+    // this revision. Choose the last source before checking its binding.
+    let end = match &revision.receipt_id {
+        Some(id) => receipts.iter().position(|r| &r.id == id)?,
+        None => receipts.len(),
+    };
+    let source = receipts[..end].iter().rfind(|r| {
+        r.target_session_id.as_ref() == Some(&worker.id)
             && r.created_at_ms <= revision.created_at_ms
-            && r.expected_task_version
-                .or_else(|| {
-                    worker
-                        .submission_revisions
-                        .get(r.submission_id.as_ref()?)
-                        .copied()
-                })
-                .is_none_or(|v| v == previous)
+    })?;
+    let version = source.expected_task_version.or_else(|| {
+        worker
+            .submission_revisions
+            .get(source.submission_id.as_ref()?)
+            .copied()
     });
-    let binding = sources.next()?.dependency.as_ref()?;
-    sources
-        .all(|r| r.dependency.as_ref() == Some(binding))
-        .then(|| binding.clone())
+    if !source.strict_target
+        || source.router_session_id != worker.root_session_id
+        || version.is_some_and(|v| v != previous)
+    {
+        return None;
+    }
+    source.dependency.clone()
 }
 
 pub(in crate::handle) fn receipt_matches_submission(

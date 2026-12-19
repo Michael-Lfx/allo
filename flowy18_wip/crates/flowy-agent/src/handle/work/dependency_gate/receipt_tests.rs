@@ -355,24 +355,31 @@ fn explicit_and_legacy_receipts_keep_their_own_dependency_rules() {
 
 #[test]
 fn revisions_inherit_the_predecessor_before_later_dispatches() {
-    check_revision_dependency(true, Some(current("one")));
-    check_revision_dependency(false, Some(current("one")));
-    check_revision_dependency(false, None);
+    check_revision_dependency(true, false, Some(current("one")));
+    check_revision_dependency(false, false, Some(current("one")));
+    check_revision_dependency(false, true, None);
+    check_revision_dependency(true, true, None);
+    check_revision_dependency(false, true, Some(current("two")));
+    check_revision_dependency(true, true, Some(current("two")));
 }
 
 fn check_revision_dependency(
     interrupted: bool,
+    continuation: bool,
     expected: Option<WorkDependencySpec>,
 ) {
     let f = Fixture::new();
-    for id in ["one", "two"] {
+    for id in ["one", "two", "three"] {
         f.engine().insert_session(f.source(id)).unwrap();
     }
     let first = f.dispatch("Use first report", None, Some(current("one")));
     let worker = &first.work_id;
-    if expected.is_none() {
-        f.dispatch("Independent continuation", Some(worker), None);
-    }
+    let next = continuation.then(|| {
+        let next =
+            f.dispatch("Continue report", Some(worker), expected.clone());
+        assert_eq!(f.receipt(&next.receipt_id).dependency, expected);
+        next.receipt_id
+    });
     if interrupted {
         f.handle
             .set_before_revise_enqueue_hook(Some(Arc::new(|_, _| {
@@ -383,6 +390,7 @@ fn check_revision_dependency(
         f.handle
             .revise_work(&f.router, worker, "Correct report", "rev");
     assert_eq!(revision.is_err(), interrupted);
+    let registered = f.engine().session(worker).unwrap();
     let f = f.reopen();
     let revised = f
         .queue
@@ -391,12 +399,37 @@ fn check_revision_dependency(
         .into_iter()
         .find(|r| r.expected_task_version == Some(2))
         .unwrap();
-    f.dispatch("Use second report", Some(worker), Some(current("two")));
+    let third =
+        f.dispatch("Use third report", Some(worker), Some(current("three")));
     assert_eq!(
         effective_receipt_dependency(&f.engine(), &revised),
         expected,
-        "interrupted={interrupted}"
+        "interrupted={interrupted}, continuation={continuation}, registered={:?}",
+        revised.dependency
     );
+    assert_eq!(revised.dependency, expected);
+
+    if interrupted && let Some(next) = next {
+        // Replay a continuation accepted after registration but before recovery.
+        let pending = registered.revision_ledger.last().unwrap();
+        assert!(pending.receipt_id.is_none());
+        let mut journal = f.queue.all().unwrap();
+        journal.retain(|r| r.id != revised.id);
+        let later = journal.last_mut().unwrap();
+        assert_eq!(later.id, third.receipt_id);
+        later.created_at_ms = pending.created_at_ms + 1;
+        assert_eq!(
+            revision_source_dependency(&registered, pending, &journal),
+            expected
+        );
+
+        // Compaction may retain the initial dispatch but drop the continuation.
+        journal.retain(|r| r.id != next);
+        assert_eq!(
+            revision_source_dependency(&registered, pending, &journal),
+            None
+        );
+    }
 }
 
 #[test]
