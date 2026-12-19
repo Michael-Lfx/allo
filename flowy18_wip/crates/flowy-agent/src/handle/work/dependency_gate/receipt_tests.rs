@@ -620,3 +620,135 @@ fn valid_versions_keep_their_own_summary_and_artifacts() {
     assert!(matches!(f.check(&current("source"), Some(1)), Invalid(_)));
     assert!(matches!(f.check(&pin(2), None), Invalid(_)));
 }
+
+#[test]
+fn card_resume_uses_only_the_original_receipt_dependency() {
+    let independent = resume_card(None, true, false);
+    let bound = resume_card(Some(current("source")), true, false);
+    let expired = resume_card(Some(current("source")), false, true);
+    let replaced = resume_card(Some(current("source")), true, true);
+    assert!(
+        matches!(independent, Ok(None))
+            && matches!(&bound, Ok(Some(id)) if id == "source")
+            && expired.is_err()
+            && replaced.is_err(),
+        "resumed predecessor: independent={independent:?}, bound={bound:?}, expired={expired:?}, expired with later dispatch={replaced:?}"
+    );
+}
+
+fn resume_card(
+    dependency: Option<WorkDependencySpec>,
+    append: bool,
+    expire: bool,
+) -> Result<Option<String>, &'static str> {
+    use crate::handle::{CardAction, CardActionOutcome, CardSelection};
+    use flowy_agent_core::{PendingCard, RequiredDeliverable, WorkContract};
+
+    let f = Fixture::new();
+    let engine = f.engine();
+    for id in ["source", "later"] {
+        engine.insert_session(f.source(id)).unwrap();
+    }
+    let original =
+        f.dispatch("把刚才那份的报价改成 32 万元。", None, dependency);
+    let worker = &original.work_id;
+    // A prior contract with two writable files makes the first claim park
+    // a real disambiguation card before it sends any HTTP request.
+    let mut record = engine.session(worker).unwrap();
+    record.work_contract = Some(WorkContract {
+        revision: 1,
+        required_items: ["sales.xlsx", "detail.xlsx"]
+            .map(|name| RequiredDeliverable {
+                filename: Some(name.into()),
+                extension: "xlsx".into(),
+            })
+            .into(),
+        ..Default::default()
+    });
+    engine.insert_session(record).unwrap();
+    let run = f.handle.run_accepted_once().unwrap().unwrap();
+    assert_eq!(run.receipt_id, original.receipt_id);
+    let parked = engine.session(worker).unwrap();
+    let [
+        PendingCard::Disambiguation {
+            card_id,
+            options,
+            dispatch_receipt_id,
+            ..
+        },
+    ] = parked.pending_cards.as_slice()
+    else {
+        panic!("expected a parked card, got {:?}", parked.pending_cards);
+    };
+    assert_eq!(dispatch_receipt_id.as_ref(), Some(&original.receipt_id));
+    assert!(f.receipt(&original.receipt_id).completed_at_ms.is_some());
+    assert!(f.server.recorded().is_empty());
+    let later = append.then(|| {
+        f.dispatch(
+            "Include another report",
+            Some(worker),
+            Some(current("later")),
+        )
+    });
+    if expire {
+        engine.remove_session("source").unwrap();
+    }
+    let result = f.handle.apply_card_action(CardAction::ResolveCard {
+        session_id: worker.clone(),
+        card_id: card_id.clone(),
+        selection: CardSelection::Disambiguate {
+            object_ids: vec![options[0].object_id.clone()],
+        },
+    });
+    if let Some(later) = later {
+        assert_eq!(f.receipt(&later.receipt_id).attempts, 0);
+    }
+    if let Err(error) = result {
+        assert!(f.server.recorded().is_empty());
+        let restored = engine.session(worker).unwrap();
+        assert_eq!(restored.status, TurnState::WaitingForUser);
+        assert!(
+            restored
+                .pending_cards
+                .iter()
+                .any(|c| c.card_id() == card_id)
+        );
+        return Err(error);
+    }
+    assert!(matches!(
+        result,
+        Ok(CardActionOutcome::CardResolved { resumed: true, .. })
+    ));
+    wait_until(
+        Duration::from_secs(6),
+        || !f.handle.session_status(worker).is_busy(),
+        "resumed worker settled",
+    );
+    let requests = f.server.recorded();
+    assert_eq!(requests.len(), 1);
+    let resumed = engine.session(worker).unwrap();
+    let message = resumed
+        .messages
+        .iter()
+        .rfind(|m| m.role == Role::User)
+        .unwrap();
+    assert_eq!(
+        message.dispatch_receipt_id.as_ref(),
+        Some(&original.receipt_id)
+    );
+    let tail = requests[0]
+        .dynamic_context_tail
+        .as_deref()
+        .unwrap_or_default();
+    let predecessor = tail
+        .lines()
+        .find_map(|line| line.strip_prefix("depends_on_work_id: "));
+    assert_eq!(tail.contains("[DependencyContext]"), predecessor.is_some());
+    if predecessor.is_some() {
+        assert!(
+            tail.contains("bound_version: v1") && tail.contains("FIRST_ONLY"),
+            "{tail}"
+        );
+    }
+    Ok(predecessor.map(str::to_owned))
+}

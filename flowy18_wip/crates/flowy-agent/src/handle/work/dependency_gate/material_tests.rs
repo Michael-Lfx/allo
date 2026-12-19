@@ -723,4 +723,129 @@ fn pinned_workbooks_use_the_bound_contract_only() {
     }
 }
 
+#[test]
+fn pinned_partial_preserves_proven_file_gaps() {
+    use crate::handle::work_events::{
+        CommitResultInput, commit_worker_question_result,
+    };
+    use flowy_agent_core::WorkContract;
+
+    let sales = &[SALES][..];
+    let both = &[SALES, DETAIL][..];
+    let mut blocked = Vec::new();
+    for (declared, gap) in [
+        (sales, "data_timestamp"),
+        (sales, DETAIL),
+        (&[][..], DETAIL),
+        (both, DETAIL),
+    ] {
+        let case = Scenario::new(declared, sales);
+        let queue = AcceptanceQueue::new(case.root.path());
+        let receipt = queue
+            .all()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.submission_id.as_deref() == Some(SOURCE))
+            .unwrap();
+        assert_eq!(
+            receipt.target_session_id.as_deref(),
+            Some(case.source.as_str())
+        );
+        assert_eq!(receipt.expected_task_version, Some(1));
+        assert_eq!(receipt.state_at(now_ms()), ReceiptState::Completed);
+        assert_eq!(
+            receipt
+                .expected_deliverables
+                .iter()
+                .map(flowy_agent_core::RequiredDeliverable::label)
+                .collect::<Vec<_>>(),
+            declared,
+        );
+        let partial = SubmissionOutcome::Partial {
+            missing: vec![gap.into()],
+        };
+        if gap == "data_timestamp" {
+            case.engine
+                .set_submission_outcome(&case.source, SOURCE, partial.clone())
+                .unwrap();
+        } else if declared == both {
+            // Remove the original receipt through normal terminal-history retention.
+            let completed = receipt.completed_at_ms.unwrap();
+            for offset in 1..=200 {
+                let later = completed + offset;
+                let other = queue.accept(None, "unrelated", later).unwrap();
+                assert!(queue.cancel(&other.id, later).unwrap());
+            }
+            queue.compact_with_thresholds(1, 0).unwrap();
+            assert_eq!(queue.get(&receipt.id).unwrap(), None);
+        } else {
+            // The effective contract can include obligations beyond this dispatch.
+            let effective = WorkContract {
+                revision: 1,
+                required_items: crate::verify::parse_deliverable_specs(&[
+                    SALES.into(),
+                    DETAIL.into(),
+                ]),
+                ..Default::default()
+            };
+            case.engine
+                .set_session_work_contract(&case.source, effective, None)
+                .unwrap();
+            let _ = commit_worker_question_result(
+                &case.engine,
+                &case.handle.inner.state,
+                CommitResultInput {
+                    router_id: &case.router,
+                    worker_id: &case.source,
+                    receipt_id: Some(&receipt.id),
+                    attempt_id: receipt.last_attempt_id.as_deref(),
+                    submission_id: Some(SOURCE),
+                    is_error: false,
+                    error_body: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                queue.get(&receipt.id).unwrap().as_ref(),
+                Some(&receipt)
+            );
+        }
+        let current = WorkContract {
+            revision: 2,
+            required_items: crate::verify::parse_deliverable_specs(&[
+                SALES.into()
+            ]),
+            ..Default::default()
+        };
+        case.engine
+            .set_session_work_contract(&case.source, current, None)
+            .unwrap();
+        let source = case.engine.session(&case.source).unwrap();
+        assert_eq!(source.current_task_version(), 2);
+        assert_eq!(source.submission_revisions[SOURCE], 1);
+        assert_eq!(source.submission_outcomes[SOURCE], partial);
+        assert!(
+            case.store
+                .has_delivery_marker(&case.source, SOURCE)
+                .unwrap()
+        );
+        let [_, pinned] = case.specs();
+        if gap == "data_timestamp" {
+            let context = case.ready(&pinned);
+            assert_eq!(context.deliverables.len(), 1);
+            assert_eq!(context.deliverables[0].artifact_id, case.source_id());
+        } else {
+            for bound in [None, Some(1)] {
+                blocked.push((declared, bound, case.evaluate(&pinned, bound)));
+            }
+        }
+    }
+    assert!(
+        blocked
+            .iter()
+            .all(|(_, _, result)| matches!(result, Invalid(_))),
+        "{blocked:?}"
+    );
+}
+
 mod publication;

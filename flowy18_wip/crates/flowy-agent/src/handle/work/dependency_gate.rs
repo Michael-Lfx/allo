@@ -200,6 +200,19 @@ pub(in crate::handle) fn receipt_matches_submission(
         })
 }
 
+pub(in crate::handle) fn deliverable_from_label(
+    label: &str,
+) -> Option<flowy_agent_core::RequiredDeliverable> {
+    // The parser accepts bare words as extensions. Only accept labels that
+    // round-trip through the same format used for settled file gaps.
+    let spec = label
+        .strip_prefix("*.")
+        .map_or_else(|| label.to_owned(), |extension| format!(".{extension}"));
+    crate::verify::parse_deliverable_specs(&[spec])
+        .into_iter()
+        .find(|item| item.label() == label)
+}
+
 fn collect_predecessor_version_evidence(
     rec: &mut SessionRecord,
     store: Option<&ArtifactStore>,
@@ -214,11 +227,11 @@ fn collect_predecessor_version_evidence(
     };
     // Only change this session snapshot. The active contract may have added
     // or removed files since the pinned submission was accepted.
-    if rec
+    let reconstruct_contract = rec
         .work_contract
         .as_ref()
-        .is_none_or(|wc| wc.revision != version)
-    {
+        .is_none_or(|wc| wc.revision != version);
+    if reconstruct_contract {
         let required_items = receipts
             .iter()
             .filter(|receipt| {
@@ -248,6 +261,21 @@ fn collect_predecessor_version_evidence(
             )
     });
     let had_commit = !rec.delivery_commits.is_empty();
+    // A retained dispatch can describe only part of the historical contract.
+    // Its list cannot clear settled file gaps, even after journal compaction.
+    if reconstruct_contract
+        && rec.submission_outcomes.iter().any(|(sub, outcome)| {
+            let SubmissionOutcome::Partial { missing } = outcome else {
+                return false;
+            };
+            same_version(sub)
+                && missing
+                    .iter()
+                    .any(|label| deliverable_from_label(label).is_some())
+        })
+    {
+        return (Vec::new(), had_commit, None);
+    }
     // A newer publication at the same source path can hide an old id from
     // list() even though the store can still read its historical bytes.
     let mut visible = std::collections::BTreeMap::new();

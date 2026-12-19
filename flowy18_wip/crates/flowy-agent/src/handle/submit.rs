@@ -68,6 +68,72 @@ pub(super) fn committed_partial_worker(
         })
 }
 
+fn resumed_worker_dependency(
+    engine: &super::Engine,
+    state: &super::HostState,
+    worker: &super::SessionRecord,
+    receipt_id: Option<&str>,
+) -> Result<Option<super::work::DependencyContext>, &'static str> {
+    use super::work::PredecessorReadiness;
+
+    let queue = AcceptanceQueue::new(state.root.clone());
+    let dependency = if let Some(id) = receipt_id {
+        // Parking a disambiguation card completes its receipt. Its resumed
+        // turn has a new submission id but still owns the original dispatch.
+        let receipt = queue
+            .get(id)
+            .map_err(|_| "notice.session_storage_failed")?
+            .filter(|r| {
+                r.strict_target
+                    && !r.dead
+                    && !r.cancelled
+                    && !r.quarantined
+                    && r.submission_id.as_deref().is_some_and(|sub| {
+                        super::work::receipt_matches_submission(worker, sub, r)
+                    })
+            })
+            .ok_or("notice.card_selection_invalid")?;
+        if receipt.dispatch_fingerprint.is_none()
+            && receipt.dependency.is_none()
+            && worker.dependency.is_some()
+            && worker.receipt_attributions.keys().any(|other| other != id)
+        {
+            return Err("notice.card_selection_invalid");
+        }
+        super::work::effective_receipt_dependency(engine, &receipt)
+    } else {
+        worker.dependency.clone()
+    };
+    let Some(dep) = dependency else {
+        return Ok(None);
+    };
+    if receipt_id.is_some() {
+        let router = worker
+            .root_session_id
+            .as_deref()
+            .ok_or("notice.card_selection_invalid")?;
+        super::router::verify_child_ownership(
+            engine,
+            router,
+            &dep.depends_on_work_id,
+        )
+        .map_err(|_| "notice.agent_failed")?;
+    }
+    match super::work::evaluate_predecessor(
+        engine,
+        state,
+        &queue,
+        state.artifact_store.get(),
+        &dep,
+        None,
+    ) {
+        PredecessorReadiness::Ready(ctx) => Ok(Some(ctx)),
+        _ if receipt_id.is_none() => Ok(None),
+        PredecessorReadiness::Waiting => Err("notice.agent_busy"),
+        PredecessorReadiness::Invalid(_) => Err("notice.agent_failed"),
+    }
+}
+
 #[derive(Default)]
 pub(super) struct TargetedSubmitRequest<'a> {
     pub(super) explicit_session_id: Option<&'a str>,
@@ -239,26 +305,21 @@ impl AgentRuntime {
                     && core_session.pending_cards.is_empty(),
             },
         );
-        let mut effective_dep_ctx = pending_claim
-            .as_ref()
-            .and_then(|claim| claim.dependency_context.clone());
+        let effective_dep_ctx = match &pending_claim {
+            Some(claim) => claim.dependency_context.clone(),
+            None if core_session.role == SessionRole::Worker => {
+                resumed_worker_dependency(
+                    &engine,
+                    state,
+                    &core_session,
+                    turn_dispatch_receipt_id.as_deref(),
+                )?
+            }
+            None => None,
+        };
         let claim_expected_deliverables = pending_claim
             .as_ref()
             .map_or_default(|claim| claim.expected_deliverables.clone());
-        if pending_claim.is_none()
-            && core_session.role == SessionRole::Worker
-            && let Some(dep) = core_session.dependency.as_ref()
-        {
-            let dep_queue = AcceptanceQueue::new(state.root.clone());
-            let dep_store = self.state.artifact_store.get();
-            if let super::work::PredecessorReadiness::Ready(ctx) =
-                super::work::evaluate_predecessor(
-                    &engine, state, &dep_queue, dep_store, dep, None,
-                )
-            {
-                effective_dep_ctx = Some(ctx);
-            }
-        }
         let pool_task_id = pending_claim
             .as_ref()
             .map(|claim| claim.receipt_id.clone())
