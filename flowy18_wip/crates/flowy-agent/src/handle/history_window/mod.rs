@@ -36,6 +36,7 @@ use self::project::{
 };
 use crate::handle::chat_projection::{
     append_projected_question_results_for_range, artifact_receipt_key,
+    projected_question_results,
 };
 use crate::handle::{
     AgentHandle, AttentionItem, ChatHistory, ChatLine, ChildWorkSummary,
@@ -982,8 +983,18 @@ fn read_router_meta(
         }
         child_records.len().hash(&mut h);
         child_records.len().hash(&mut ch);
-        let meta_fingerprint = meta_ok.then(|| h.finish());
         let child_engine_fp = child_ok.then(|| ch.finish());
+        // A supplemental delivery can change a projected footer without
+        // changing the Router's saved question results.
+        let has_gaps = rec
+            .question_results
+            .iter()
+            .any(|r| !r.missing_items.is_empty());
+        if has_gaps {
+            child_engine_fp.hash(&mut h);
+        }
+        let meta_fingerprint =
+            (meta_ok && (!has_gaps || child_ok)).then(|| h.finish());
 
         let meta_unchanged =
             prev_meta_fp.is_some() && prev_meta_fp == meta_fingerprint;
@@ -1052,7 +1063,10 @@ fn read_router_meta(
             }
             RouterMetaSnapshot {
                 child_ids: child_ids.unwrap_or_default(),
-                question_results: rec.question_results.clone(),
+                question_results: projected_question_results(rec, |id| {
+                    child_records.iter().copied().find(|child| child.id == id)
+                })
+                .into_owned(),
                 pending_cards: rec.pending_cards.clone(),
                 card_origins: rec.card_origins.clone(),
                 dispatch_requests: rec.dispatch_requests.clone(),

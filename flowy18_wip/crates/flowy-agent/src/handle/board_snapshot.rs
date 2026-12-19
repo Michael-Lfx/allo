@@ -247,7 +247,9 @@ fn assemble_session_inputs(
             && let Some(&router_rec) = record_by_id.get(summary.id.as_str())
         {
             append_projected_question_results_for_record(
-                router_rec, &mut lines,
+                router_rec,
+                &mut lines,
+                |id| record_by_id.get(id).copied(),
             );
             append_pending_router_followups_for_record(router_rec, &mut lines);
         }
@@ -970,7 +972,11 @@ impl AgentHandle {
         if role == SessionRole::Router
             && let Some(rec) = target_rec
         {
-            append_projected_question_results_for_record(rec, &mut lines);
+            append_projected_question_results_for_record(
+                rec,
+                &mut lines,
+                |id| record_by_id.get(id).copied(),
+            );
             append_pending_router_followups_for_record(rec, &mut lines);
         }
 

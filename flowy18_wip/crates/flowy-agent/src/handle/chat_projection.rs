@@ -6,12 +6,14 @@
 //! record projection helpers consumed by `board_snapshot`, `attention`,
 //! `router`, `work`, and `work_events`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 
 use flowy_agent_core::{
-    AcceptedMessage, SessionRecord, SessionRole, SessionTurnUsageIndex,
-    TurnUsageRuntimeContext, types::Role,
+    AcceptedMessage, QuestionResultRecord, SessionRecord, SessionRole,
+    SessionTurnUsageIndex, SubmissionOutcome, TurnUsageRuntimeContext,
+    types::Role,
 };
 
 use super::{
@@ -114,11 +116,15 @@ impl AgentHandle {
         let Some(engine) = lock(&self.inner.engine).clone() else {
             return BTreeSet::new();
         };
-        engine
-            .with_session(router_id, |router_rec| {
-                append_projected_question_results_for_record(router_rec, rows)
+        engine.with_sessions(|records| {
+            let Some(router) = records.iter().find(|rec| rec.id == router_id)
+            else {
+                return BTreeSet::new();
+            };
+            append_projected_question_results_for_record(router, rows, |id| {
+                records.iter().find(|rec| rec.id == id)
             })
-            .unwrap_or_default()
+        })
     }
 
     /// Deterministically project owned child Workers' `Verification` (tagged
@@ -1066,6 +1072,14 @@ pub(super) fn build_question_turn_status(
             .any(|w| w.state == ChildWorkState::Stopped)
         {
             QuestionTurnPhase::Stopped
+        } else if input
+            .works
+            .iter()
+            .any(|w| w.state == ChildWorkState::Partial)
+        {
+            // A terminal turn can still lack deliverables. Studio renders
+            // Completed as a success checkmark, so omit that optional badge.
+            return None;
         } else {
             QuestionTurnPhase::Completed
         };
@@ -1271,9 +1285,58 @@ pub(super) fn turn_usage_index_for_record(
     SessionTurnUsageIndex::merge_records_with_runtime(records, runtime)
 }
 
-pub(super) fn append_projected_question_results_for_record(
+/// Use the settled submission's file gaps after a supplemental delivery.
+/// The current contract may already describe a different revision. The
+/// original prose and its explicit data gaps are preserved by the renderer.
+pub(super) fn projected_question_results<'a, 'w>(
+    router: &'a SessionRecord,
+    lookup: impl Fn(&str) -> Option<&'w SessionRecord>,
+) -> Cow<'a, [QuestionResultRecord]> {
+    let mut projected = Cow::Borrowed(router.question_results.as_slice());
+    for (index, result) in router.question_results.iter().enumerate() {
+        if result.missing_items.is_empty()
+            || result.is_error
+            || result.legacy_fallback
+        {
+            continue;
+        }
+        let (Some(sub), Some(worker)) =
+            (result.submission_id.as_deref(), lookup(&result.worker_id))
+        else {
+            continue;
+        };
+        let revision = result.contract_revision;
+        if worker.root_session_id.as_deref() != Some(router.id.as_str())
+            || worker.role != SessionRole::Worker
+            || revision == 0
+            || worker.submission_revisions.get(sub) != Some(&revision)
+            || !worker.delivery_commits.iter().any(|commit| {
+                commit.session_id == worker.id
+                    && commit.completed_successfully
+                    && !commit.artifact_ids.is_empty()
+                    && worker.submission_revisions.get(&commit.submission_id)
+                        == Some(&revision)
+            })
+        {
+            continue;
+        }
+        let outstanding: &[String] = match worker.submission_outcomes.get(sub) {
+            Some(SubmissionOutcome::Completed) => &[],
+            Some(SubmissionOutcome::Partial { missing }) => missing,
+            _ => continue,
+        };
+        if result.missing_items != outstanding {
+            outstanding
+                .clone_into(&mut projected.to_mut()[index].missing_items);
+        }
+    }
+    projected
+}
+
+pub(super) fn append_projected_question_results_for_record<'w>(
     router_rec: &SessionRecord,
     rows: &mut Vec<ChatLine>,
+    lookup: impl Fn(&str) -> Option<&'w SessionRecord>,
 ) -> BTreeSet<usize> {
     if router_rec.question_results.is_empty() {
         return BTreeSet::new();
@@ -1284,7 +1347,7 @@ pub(super) fn append_projected_question_results_for_record(
         .count();
     let origin_index = attention::build_origin_turn_index(router_rec);
     append_projected_question_results_for_range(
-        &router_rec.question_results,
+        &projected_question_results(router_rec, lookup),
         &origin_index.origin_to_turn,
         0,
         total_turns,
