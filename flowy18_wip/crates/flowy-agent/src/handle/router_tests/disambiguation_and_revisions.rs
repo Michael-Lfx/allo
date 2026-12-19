@@ -2844,3 +2844,406 @@ fn s2_t2c_counterexamples_cross_root_stale_revision_corrupt_trashed_never_guess(
     assert!(failed_save.is_error());
     assert!(format!("{failed_save:?}").contains("ARTIFACT_RESULT_SAVE_FAILED"));
 }
+
+fn del01_delivery_server(gate: Arc<PromptGate>) -> RouterMockServer {
+    let step = AtomicUsize::new(0);
+    RouterMockServer::start(
+        gate,
+        Arc::new(move |req, g| {
+            if is_router_req(req) {
+                if req.last_user.contains(
+                    "stale_event_superseded(event_rev=v2,current_rev=v3)",
+                ) {
+                    g.record_arrival("late-v2");
+                }
+                return if req.last_tool_result.is_none()
+                    && matches!(
+                        req.last_user.as_str(),
+                        "first-copy" | "short-key" | "new-copy"
+                    ) {
+                    MockReply::ToolCalls(vec![(
+                        "dispatch-pdfs".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": req.last_user,
+                            "expected_files": ["a.pdf", "b.pdf"],
+                            "mode": "read_write",
+                            "request_id": "req-pdfs"
+                        }),
+                    )])
+                } else {
+                    MockReply::Text("已收到".into())
+                };
+            }
+            if req.last_tool_result.is_none() {
+                step.store(0, Ordering::SeqCst);
+            }
+            let n = step.fetch_add(1, Ordering::SeqCst);
+            let call = |tool: &str, args: Value| {
+                MockReply::ToolCalls(vec![(
+                    if req.last_user == "reused-call" && tool == "publish_file"
+                    {
+                        "pdf-new-copy-1".into()
+                    } else {
+                        format!("pdf-{}-{n}", req.last_user)
+                    },
+                    tool.into(),
+                    args,
+                )])
+            };
+            let write = |name: &str| {
+                let path =
+                    Path::new(req.turn_output_dir().unwrap_or(".")).join(name);
+                call(
+                    "write_file",
+                    json!({"path": path, "content": format!("%PDF-1.4\n{name}\n%%EOF\n")}),
+                )
+            };
+            let publish = |name: &str, key: &str| {
+                call(
+                    "publish_file",
+                    json!({"path": name, "delivery_key": key, "display_name": name}),
+                )
+            };
+            match (req.last_user.as_str(), n) {
+                ("first-copy" | "both-copies" | "new-copy", 0) => {
+                    write("b.pdf")
+                }
+                ("first-copy", 1 | 2) | ("both-copies", 1) => {
+                    publish("b.pdf", "a")
+                }
+                ("both-copies", 2) | ("reused-call" | "only-a", 0) => {
+                    write("a.pdf")
+                }
+                ("reused-call" | "only-a", 1) => publish("a.pdf", "a"),
+                ("both-copies", 3) => publish("a.pdf", "z"),
+                ("new-copy", 1) => publish("b.pdf", "b"),
+                ("short-key", 0) => write("renamed.pdf"),
+                ("short-key", 1) => publish("renamed.pdf", "a"),
+                _ => MockReply::Text("已提交本轮文件".into()),
+            }
+        }),
+    )
+}
+
+fn del01_wait_for_result(handle: &AgentHandle, router: &str, revision: u32) {
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+    wait_until(
+        Duration::from_secs(15),
+        || {
+            !handle.has_busy_session()
+                && engine.session(router).unwrap().question_results.iter().any(
+                    |r| {
+                        r.contract_revision == revision
+                            && r.receipt_id.as_deref().is_some_and(|id| {
+                                handle.receipt_state(id)
+                                    == Some(ReceiptState::Completed)
+                            })
+                    },
+                )
+        },
+        "Worker committed its result and settled the receipt",
+    );
+}
+
+fn del01_settled_worker(
+    handle: &AgentHandle,
+    router: &str,
+    revision: u32,
+) -> WorkStatus {
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+    del01_wait_for_result(handle, router, revision);
+    let children = handle.child_works(router);
+    assert_eq!(children.len(), 1);
+    let child = &children[0];
+    let worker = &child.work_id;
+    let status = handle.session_work_status(worker).unwrap();
+    let sub = status.submission_id.as_deref().unwrap();
+    let record = engine.session(worker).unwrap();
+    assert_eq!(record.status, TurnState::Completed);
+    assert_eq!(record.submission_revisions[sub], revision);
+    assert_eq!(status.contract_revision, Some(revision));
+    assert_eq!(
+        status
+            .required_items
+            .iter()
+            .map(|item| item.label())
+            .collect::<Vec<_>>(),
+        ["a.pdf", "b.pdf"]
+    );
+    assert_eq!(
+        status.outcome.as_ref(),
+        Some(&record.submission_outcomes[sub])
+    );
+
+    let commit = record
+        .delivery_commits
+        .iter()
+        .find(|c| c.submission_id == sub)
+        .unwrap();
+    assert!(commit.completed_successfully);
+    assert_eq!(commit.artifact_ids, status.delivered_artifact_ids);
+    let store = handle.artifact_store().unwrap();
+    let verified = super::work_events::verify_submission_deliverables(
+        &record,
+        Some(&store),
+        Some(sub),
+        None,
+        false,
+        true,
+    );
+    assert!(verified.corrupt_or_unreadable_ids.is_empty());
+    assert_eq!(verified.matched_artifact_ids, commit.artifact_ids);
+    assert_eq!(verified.missing_items, status.missing_items);
+    assert_eq!(child.delivered_artifact_ids, commit.artifact_ids);
+    assert_eq!(child.missing_items, status.missing_items);
+    assert_eq!(
+        child.state,
+        if status.missing_items.is_empty() {
+            ChildWorkState::Delivered
+        } else {
+            ChildWorkState::Partial
+        }
+    );
+    let receipt = handle.receipt_by_id(&status.work_id).unwrap();
+    let (sessions, works) =
+        handle.board_work_contracts(&[(receipt, ReceiptState::Completed)]);
+    assert_eq!(sessions[worker], status);
+    assert_eq!(works[&status.work_id], status);
+    status
+}
+
+#[test]
+fn del01_worker_duplicate_publish_revise_late_result_and_reopen() {
+    let root = temp_dir("del01-revision");
+    let gate = PromptGate::new();
+    let server = del01_delivery_server(Arc::clone(&gate));
+    // Home Workers publish from a private outputs/<submission> inside the temporary workspace.
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router = handle.create_router_session().unwrap();
+    handle
+        .submit_router_message(&router, 67001, "first-copy")
+        .unwrap();
+    let first = del01_settled_worker(&handle, &router, 1);
+    let worker = first.session_id.as_deref().unwrap();
+    assert_eq!(first.delivered_artifact_ids.len(), 1);
+    assert_eq!(first.missing_items.len(), 1);
+    assert_eq!(
+        first.outcome,
+        Some(SubmissionOutcome::Partial {
+            missing: first.missing_items.clone()
+        })
+    );
+    let record = lock(&handle.inner.engine)
+        .as_ref()
+        .unwrap()
+        .session(worker)
+        .unwrap();
+    let reports: Vec<_> = record
+        .messages
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult {
+                artifact: Some(receipt),
+                ..
+            } => Some(receipt),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reports.len(), 2);
+    assert_ne!(reports[0].tool_call_id, reports[1].tool_call_id);
+    for report in &reports {
+        assert_eq!(report.artifact_id, first.delivered_artifact_ids[0]);
+        assert_eq!(
+            (report.display_name.as_str(), report.delivery_key.as_str()),
+            ("b.pdf", "a")
+        );
+    }
+
+    let second = handle
+        .revise_work(&router, worker, "both-copies", "req-both")
+        .unwrap();
+    let filled = del01_settled_worker(&handle, &router, 2);
+    assert_eq!(filled.work_id, second.receipt_id);
+    assert_eq!(filled.delivered_artifact_ids.len(), 2);
+    assert!(
+        !filled
+            .delivered_artifact_ids
+            .contains(&first.delivered_artifact_ids[0])
+    );
+    assert_eq!(filled.outcome, Some(SubmissionOutcome::Completed));
+    assert!(filled.missing_items.is_empty());
+    let retry = handle
+        .revise_work(&router, worker, "both-copies", "req-both")
+        .unwrap();
+    assert!(retry.deduplicated);
+    assert_eq!(retry.receipt_id, second.receipt_id);
+
+    handle
+        .revise_work(&router, worker, "new-copy", "req-new")
+        .unwrap();
+    let latest = del01_settled_worker(&handle, &router, 3);
+    assert_eq!(latest.delivered_artifact_ids.len(), 1);
+    assert_eq!(latest.missing_items, ["a.pdf"]);
+    assert_eq!(
+        latest.outcome,
+        Some(SubmissionOutcome::Partial {
+            missing: vec!["a.pdf".into()]
+        })
+    );
+    handle.inject_work_event_for_test(
+        &router,
+        worker,
+        filled.submission_id.clone(),
+        Some(2),
+    );
+    gate.wait_for_key("late-v2", Duration::from_secs(10));
+    wait_idle(&handle, &router, "stale result announcement");
+    assert_eq!(del01_settled_worker(&handle, &router, 3), latest);
+
+    drop(handle);
+    let reopened =
+        AgentHandle::with_config(root.to_path_buf(), server.config());
+    assert_eq!(del01_settled_worker(&reopened, &router, 3), latest);
+    let restored = lock(&reopened.inner.engine)
+        .as_ref()
+        .unwrap()
+        .session(worker)
+        .unwrap();
+    for status in [&first, &filled, &latest] {
+        let sub = status.submission_id.as_deref().unwrap();
+        assert_eq!(
+            restored.submission_outcomes.get(sub),
+            status.outcome.as_ref()
+        );
+    }
+}
+
+#[test]
+fn del01_worker_short_key_survives_host_verification() {
+    let root = temp_dir("del01-key");
+    let server = del01_delivery_server(PromptGate::new());
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router = handle.create_router_session().unwrap();
+    handle
+        .submit_router_message(&router, 67002, "short-key")
+        .unwrap();
+    let status = del01_settled_worker(&handle, &router, 1);
+    assert_eq!(status.delivered_artifact_ids.len(), 1);
+    let receipt = handle
+        .artifact(&status.delivered_artifact_ids[0])
+        .unwrap()
+        .unwrap()
+        .manifest
+        .receipt;
+    assert_eq!(receipt.display_name, "renamed.pdf");
+    assert_eq!(receipt.delivery_key, "a");
+    assert_eq!(status.missing_items, ["b.pdf"]);
+    assert_eq!(
+        status.outcome,
+        Some(SubmissionOutcome::Partial {
+            missing: vec!["b.pdf".into()]
+        })
+    );
+}
+
+#[test]
+fn del01_reused_tool_id_does_not_import_an_older_commit() {
+    let root = temp_dir("del01-call");
+    let server = del01_delivery_server(PromptGate::new());
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router = handle.create_router_session().unwrap();
+    handle
+        .submit_router_message(&router, 67003, "new-copy")
+        .unwrap();
+    let first = del01_settled_worker(&handle, &router, 1);
+    assert_eq!(first.missing_items, ["a.pdf"]);
+    let worker = first.session_id.as_deref().unwrap();
+    handle
+        .revise_work(&router, worker, "reused-call", "req-reuse")
+        .unwrap();
+    del01_wait_for_result(&handle, &router, 2);
+    let second = handle.session_work_status(worker).unwrap();
+    let receipt = |status: &WorkStatus| {
+        assert_eq!(status.delivered_artifact_ids.len(), 1);
+        handle
+            .artifact(&status.delivered_artifact_ids[0])
+            .unwrap()
+            .unwrap()
+            .manifest
+            .receipt
+    };
+    let old = receipt(&first);
+    let new = receipt(&second);
+    assert_eq!(old.tool_call_id, new.tool_call_id);
+    assert_ne!(old.submission_id, new.submission_id);
+    assert_ne!(old.artifact_id, new.artifact_id);
+    assert_eq!(new.display_name, "a.pdf");
+    assert_eq!(second.missing_items, ["b.pdf"]);
+    let record = lock(&handle.inner.engine)
+        .as_ref()
+        .unwrap()
+        .session(worker)
+        .unwrap();
+    let verified = super::work_events::verify_submission_deliverables(
+        &record,
+        Some(&handle.artifact_store().unwrap()),
+        Some(&new.submission_id),
+        None,
+        false,
+        true,
+    );
+    assert_eq!(verified.matched_artifact_ids, [new.artifact_id]);
+    assert_eq!(verified.missing_items, ["b.pdf"]);
+    let router_record = lock(&handle.inner.engine)
+        .as_ref()
+        .unwrap()
+        .session(&router)
+        .unwrap();
+    let result = router_record
+        .question_results
+        .iter()
+        .find(|r| r.submission_id.as_ref() == Some(&new.submission_id))
+        .unwrap();
+    assert_eq!(result.artifact_ids, second.delivered_artifact_ids);
+    assert_eq!(result.missing_items, second.missing_items);
+}
+
+#[test]
+fn del01_old_work_id_does_not_borrow_new_revision_artifacts() {
+    let root = temp_dir("del01-old-work");
+    let server = del01_delivery_server(PromptGate::new());
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router = handle.create_router_session().unwrap();
+    handle
+        .submit_router_message(&router, 67004, "new-copy")
+        .unwrap();
+    let first = del01_settled_worker(&handle, &router, 1);
+    let worker = first.session_id.as_deref().unwrap();
+    handle
+        .revise_work(&router, worker, "only-a", "req-a")
+        .unwrap();
+    let second = del01_settled_worker(&handle, &router, 2);
+    assert_eq!(first.missing_items, ["a.pdf"]);
+    assert_eq!(second.missing_items, ["b.pdf"]);
+    assert_ne!(first.delivered_artifact_ids, second.delivered_artifact_ids);
+    let receipt = handle.receipt_by_id(&first.work_id).unwrap();
+    let (_, by_work) =
+        handle.board_work_contracts(&[(receipt, ReceiptState::Completed)]);
+    for old in [
+        handle.work_status(&first.work_id).unwrap(),
+        handle
+            .work_status(first.submission_id.as_deref().unwrap())
+            .unwrap(),
+        by_work[&first.work_id].clone(),
+    ] {
+        assert_eq!(old.delivered_artifact_ids, first.delivered_artifact_ids);
+        assert_eq!(old.outcome, first.outcome);
+        assert_eq!(old.missing_items, first.missing_items);
+    }
+}

@@ -3,7 +3,7 @@
 //! Owns session deliverable/object contract structs and matching logic; does
 //! not touch disk persistence or session index state.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -100,6 +100,60 @@ impl RequiredDeliverable {
         self.filename
             .clone()
             .unwrap_or_else(|| format!("*.{}", self.extension))
+    }
+
+    fn matches_receipt(&self, name: &str, key: &str) -> bool {
+        let ext = Path::new(name).extension().and_then(|e| e.to_str());
+        let Some(expected) = self.filename.as_deref() else {
+            return ext
+                .is_some_and(|e| e.eq_ignore_ascii_case(&self.extension));
+        };
+        if name.eq_ignore_ascii_case(expected) {
+            return true;
+        }
+        if key.is_empty()
+            || ext.map(str::to_ascii_lowercase).as_deref()
+                != Some(self.extension.as_str())
+        {
+            return false;
+        }
+        let suffix = format!(".{}", self.extension);
+        if key.to_ascii_lowercase().ends_with(&suffix) {
+            key.eq_ignore_ascii_case(expected)
+        } else {
+            format!("{key}{suffix}").eq_ignore_ascii_case(expected)
+        }
+    }
+
+    fn assign_receipt<'a>(
+        &'a self,
+        receipts: &[(&str, &str)],
+        owners: &mut [Option<&'a Self>],
+    ) -> bool {
+        // Search for a free receipt before moving any earlier assignment.
+        // Each visited receipt records who wants it and which slot they free.
+        let mut pending = VecDeque::from([(self, None)]);
+        let mut path = vec![None; receipts.len()];
+        while let Some((req, from)) = pending.pop_front() {
+            for (i, &(name, key)) in receipts.iter().enumerate() {
+                if path[i].is_some() || !req.matches_receipt(name, key) {
+                    continue;
+                }
+                path[i] = Some((req, from));
+                if let Some(owner) = owners[i] {
+                    pending.push_back((owner, Some(i)));
+                    continue;
+                }
+                let mut slot = i;
+                while let Some((claim, previous)) = path[slot] {
+                    owners[slot] = Some(claim);
+                    let Some(prev) = previous else { break };
+                    slot = prev;
+                }
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -233,76 +287,42 @@ impl WorkContract {
         if self.required_items.is_empty() {
             return Vec::new();
         }
-        let mut used = vec![false; delivered.len()];
-        for (idx, (name, key)) in delivered.iter().enumerate() {
-            if is_scratch_deliverable_name(name, key) {
-                used[idx] = true;
-            }
-        }
-        let mut missing = Vec::new();
-        // Match explicit filenames first so extension-only items cannot steal them.
-        for req in self
-            .required_items
+        let mut receipts: Vec<_> = delivered
             .iter()
-            .filter(|item| item.filename.is_some())
-        {
-            let expected = req.filename.as_deref().unwrap_or("");
-            let matched =
-                delivered.iter().enumerate().find(|(idx, (name, key))| {
-                    if used[*idx] {
-                        return false;
-                    }
-                    if name.eq_ignore_ascii_case(expected) {
-                        return true;
-                    }
-                    let actual_ext = Path::new(name)
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .map(str::to_ascii_lowercase);
-                    if actual_ext.as_deref() == Some(req.extension.as_str())
-                        && !key.is_empty()
-                    {
-                        let keyed = if key
-                            .to_ascii_lowercase()
-                            .ends_with(&format!(".{}", req.extension))
-                        {
-                            (*key).to_owned()
-                        } else {
-                            format!("{key}.{}", req.extension)
-                        };
-                        return keyed.eq_ignore_ascii_case(expected);
-                    }
-                    false
-                });
-            if let Some((idx, _)) = matched {
-                used[idx] = true;
+            .copied()
+            .filter(|(name, key)| !is_scratch_deliverable_name(name, key))
+            .collect();
+        receipts.sort_unstable();
+        receipts.dedup();
+
+        // Prefer exact names on ties, but allow later claims to reassign them.
+        let mut owners = vec![None; receipts.len()];
+        let mut pending = Vec::new();
+        for req in &self.required_items {
+            let Some(expected) = req.filename.as_deref() else {
+                continue;
+            };
+            if let Some(i) =
+                receipts.iter().zip(&owners).position(|((name, _), owner)| {
+                    owner.is_none() && name.eq_ignore_ascii_case(expected)
+                })
+            {
+                owners[i] = Some(req);
             } else {
-                missing.push(req.label());
+                pending.push(req);
             }
         }
-        for req in self
-            .required_items
-            .iter()
-            .filter(|item| item.filename.is_none())
-        {
-            let matched =
-                delivered.iter().enumerate().find(|(idx, (name, _))| {
-                    if used[*idx] {
-                        return false;
-                    }
-                    Path::new(name)
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .is_some_and(|ext| {
-                            ext.eq_ignore_ascii_case(&req.extension)
-                        })
-                });
-            if let Some((idx, _)) = matched {
-                used[idx] = true;
-            } else {
-                missing.push(req.label());
-            }
-        }
-        missing
+        pending.extend(
+            self.required_items.iter().filter(|r| r.filename.is_none()),
+        );
+        pending
+            .into_iter()
+            .filter(|&req| !req.assign_receipt(&receipts, &mut owners))
+            .map(RequiredDeliverable::label)
+            .collect()
     }
 }
+
+#[cfg(test)]
+#[path = "work_contract_tests.rs"]
+mod tests;
