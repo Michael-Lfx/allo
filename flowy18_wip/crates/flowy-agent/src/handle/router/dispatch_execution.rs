@@ -10,10 +10,10 @@ use flowy_agent_core::{
 };
 
 use super::dispatch_planner::{
-    dispatch_fingerprint_for_request, gate_open_goal_dispatch,
-    gate_same_production_goal, record_goal_step,
+    dispatch_fingerprint_for_request, dispatch_goal_key,
+    gate_open_goal_dispatch, gate_same_production_goal, record_goal_step,
     resolve_dispatch_expected_deliverables,
-    resolve_dispatch_expected_deliverables_with_fallback,
+    resolve_dispatch_expected_deliverables_with_fallback, stamped_fingerprint,
 };
 use super::managed_plan::guard_dispatch_directory_hijack;
 use super::ownership_guard::{
@@ -260,26 +260,53 @@ impl AgentRuntime {
                     Vec::new()
                 }
             };
-            let fingerprint = dispatch_fingerprint_for_request(
+            let payload = dispatch_fingerprint_for_request(
                 &req,
                 brief,
                 &expected_deliverables,
                 &propagated_context,
             );
-            if let Some(dedup) = self.lookup_idempotent_dispatch(
-                &engine,
-                router_id,
-                explicit_request_id,
-                dispatch_identity.as_deref(),
-                &fingerprint,
-                None,
-            )? {
+            let goal_key = dispatch_goal_key(&req, &effective_scope)?;
+            let fingerprint =
+                stamped_fingerprint(&payload, &goal_key, req.completes_request);
+            let queue = AcceptanceQueue::new(self.state.root.clone());
+            // A missing journal must not be confused with a negative lookup.
+            // In particular a legacy key with no recorded intent is replay-only.
+            let previous = if let Some(old) = explicit_request_id
+                .and_then(|key| parent.dispatch_requests.get(key))
+            {
+                Some(old.fingerprint.clone())
+            } else {
+                queue
+                    .find_by_dispatch_identity(
+                        router_id,
+                        dispatch_identity.as_deref(),
+                        explicit_request_id,
+                    )
+                    .map_err(|_| "STORAGE_ERROR")?
+                    .map(|receipt| {
+                        receipt
+                            .dispatch_fingerprint
+                            .ok_or("IDEMPOTENCY_CONFLICT")
+                    })
+                    .transpose()?
+            };
+            if let Some(old) = previous {
+                if old != payload && old != fingerprint {
+                    return Err("IDEMPOTENCY_CONFLICT");
+                }
+                let dedup = self
+                    .lookup_idempotent_dispatch(
+                        &engine,
+                        router_id,
+                        explicit_request_id,
+                        dispatch_identity.as_deref(),
+                        &old,
+                        None,
+                    )?
+                    .ok_or("IDEMPOTENCY_CONFLICT")?;
                 return Ok(dedup);
             }
-            let origin_message_id =
-                req.caller_submission_id.as_deref().and_then(|sub| {
-                    engine.origin_message_id_for_submission(router_id, sub)
-                });
             if let Some(origin) = origin_message_id.as_deref() {
                 gate_open_goal_dispatch(
                     &engine, router_id, &parent, origin, brief,
@@ -303,14 +330,14 @@ impl AgentRuntime {
             {
                 return Err("XLSX_PREFLIGHT_REQUIRES_INDEPENDENT_PROJECT_TASK");
             }
-            if effective_target.is_none() {
-                gate_same_production_goal(
-                    &engine,
-                    router_id,
-                    origin_message_id.as_deref(),
-                    req.goal_capability.as_deref(),
-                )?;
-            }
+            gate_same_production_goal(
+                &engine,
+                &parent,
+                &queue,
+                origin_message_id.as_deref(),
+                &req,
+                &goal_key,
+            )?;
             if let Some(dep) = req.dependency.as_ref() {
                 validate_dependency_spec(
                     &engine,
@@ -603,7 +630,6 @@ impl AgentRuntime {
                 self.state.report_storage_error();
                 return Err("STORAGE_ERROR");
             }
-            let queue = AcceptanceQueue::new(self.state.root.clone());
             if crate::handle::gate_trace::enabled() {
                 tracing::debug!(
                     target: "flowy.delivery_gate", stage = "dispatch_plan",

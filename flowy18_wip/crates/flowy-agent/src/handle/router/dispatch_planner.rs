@@ -132,6 +132,66 @@ pub(super) fn dispatch_fingerprint_for_request(
     crate::delivery::hash_bytes(encoded.as_bytes())
 }
 
+/// A journal entry must identify both a replay of one call and a retry of
+/// the same work. Only the latter survives changes of caller key, worker,
+/// or instructions. Keep the original payload digest for legacy lookups.
+pub(super) fn dispatch_goal_key(
+    req: &DispatchWorkRequest,
+    scope: &super::ownership_guard::EffectiveDispatchScope,
+) -> Result<String, &'static str> {
+    let scope = super::space_state::canonical_context_scope_key(
+        &scope.origin,
+        scope.workspace.as_ref().map(|ws| ws.root.as_path()),
+    )
+    .ok_or("WORK_SCOPE_DENIED")?;
+    let mut objects = req.target_object_ids.clone();
+    objects.sort_unstable();
+    objects.dedup();
+    let mut paths: Vec<_> = req
+        .expected_files
+        .iter()
+        .map(|path| path.trim().replace('\\', "/"))
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    let goal = serde_json::to_vec(&(
+        scope,
+        req.goal_capability.as_deref().map(str::trim),
+        objects,
+        paths,
+    ))
+    .map_err(|_| "INVALID_ARGS")?;
+    Ok(crate::delivery::hash_bytes(&goal))
+}
+
+pub(super) fn stamped_fingerprint(
+    payload: &str,
+    goal_key: &str,
+    completes_request: bool,
+) -> String {
+    let kind = if completes_request { "final" } else { "step" };
+    format!("dispatch-v2:{kind}:{goal_key}:{payload}")
+}
+
+/// Parsed only from host-written dispatch records. In particular revisions,
+/// resumes and pre-v2 receipts do not imply permission to finish a request.
+pub(in crate::handle) fn dispatch_stamp(
+    receipt: &flowy_agent_core::AcceptedMessage,
+) -> Option<(bool, &str)> {
+    let stamp = receipt
+        .dispatch_fingerprint
+        .as_deref()?
+        .strip_prefix("dispatch-v2:")?;
+    let (kind, rest) = stamp.split_once(':')?;
+    let (key, payload) = rest.split_once(':')?;
+    let completes = match kind {
+        "step" => false,
+        "final" => true,
+        _ => return None,
+    };
+    (key.len() == 64 && payload.len() == 64).then_some((completes, key))
+}
+
 fn push_unique_deliverable(
     out: &mut Vec<flowy_agent_core::RequiredDeliverable>,
     item: flowy_agent_core::RequiredDeliverable,
@@ -409,45 +469,107 @@ pub(super) fn production_goal_block(
     None
 }
 
+fn receipt_failed(
+    receipt: &flowy_agent_core::AcceptedMessage,
+    worker: &SessionRecord,
+) -> bool {
+    if !(receipt.dead || receipt.completed_at_ms.is_some()) {
+        return false;
+    }
+    worker.submission_attributions.iter().any(|(id, attr)| {
+        attr.receipt_id.as_ref() == Some(&receipt.id)
+            && attr.router_session_id == receipt.router_session_id
+            && attr.origin_message_id == receipt.origin_message_id
+            && receipt
+                .submission_id
+                .as_ref()
+                .is_none_or(|bound| bound == id)
+            && attr.attempt_id.as_ref().is_none_or(|attempt| {
+                Some(attempt) == receipt.last_attempt_id.as_ref()
+            })
+            && matches!(
+                worker.submission_outcomes.get(id),
+                Some(flowy_agent_core::SubmissionOutcome::Failed { .. })
+            )
+    })
+}
+
 pub(super) fn gate_same_production_goal(
     engine: &Engine,
-    router_id: &str,
-    origin_message_id: Option<&str>,
-    goal_capability: Option<&str>,
+    parent: &SessionRecord,
+    queue: &flowy_agent_core::AcceptanceQueue,
+    origin: Option<&str>,
+    req: &DispatchWorkRequest,
+    goal_key: &str,
 ) -> Result<(), &'static str> {
-    let Some(goal) = goal_capability
+    let Some(goal) = req
+        .goal_capability
+        .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty())
     else {
         return Ok(());
     };
-    let Some(parent) = engine.session(router_id) else {
-        return Ok(());
-    };
-    let on_request: Vec<String> = parent
-        .dispatch_requests
-        .values()
-        .filter(|record| {
-            origin_message_id.is_some_and(|origin| {
-                record.origin_message_id.as_deref() == Some(origin)
-            })
-        })
-        .map(|record| record.worker_id.clone())
-        .collect();
-    let children = engine.child_sessions(router_id);
-    let watches: Vec<StepWatch<'_>> = children
-        .iter()
-        .map(|child| StepWatch {
-            goal: child
-                .work_contract
-                .as_ref()
-                .and_then(|contract| contract.goal_capability.as_deref()),
-            busy: child.status.is_busy()
-                || matches!(child.status, TurnState::WaitingForUser),
-            failed: matches!(child.status, TurnState::Error { .. }),
-            on_this_request: on_request.iter().any(|id| id == &child.id),
-        })
-        .collect();
+    let receipts = queue.all().map_err(|_| "STORAGE_ERROR")?;
+    let children = engine.child_sessions(&parent.id);
+    let by_id: std::collections::BTreeMap<_, _> =
+        children.iter().map(|child| (&child.id, child)).collect();
+    let mut watches = Vec::new();
+    for receipt in &receipts {
+        if receipt.router_session_id.as_ref() != Some(&parent.id)
+            || receipt.cancelled
+            || !receipt.strict_target
+        {
+            continue;
+        }
+        let Some(worker_id) = receipt
+            .target_session_id
+            .as_ref()
+            .or(receipt.session_hint.as_ref())
+        else {
+            continue;
+        };
+        let Some(worker) = by_id.get(worker_id) else {
+            continue;
+        };
+        if let Some((_, key)) = dispatch_stamp(receipt) {
+            if key != goal_key {
+                continue;
+            }
+        } else {
+            // A legacy receipt has no capability snapshot. Only use an
+            // unambiguous contract, never the latest goal of a reused worker.
+            if worker.receipt_attributions.len() != 1
+                || !worker.receipt_attributions.contains_key(&receipt.id)
+                || worker
+                    .work_contract
+                    .as_ref()
+                    .and_then(|contract| contract.goal_capability.as_deref())
+                    != Some(goal)
+                || !req.target_object_ids.is_empty()
+                || receipt.expected_write_paths != req.expected_files
+            {
+                continue;
+            }
+        }
+        let on_this_request =
+            origin.is_some() && receipt.origin_message_id.as_deref() == origin;
+        if on_this_request
+            && (receipt.needs_verification || receipt.quarantined)
+        {
+            return Err("notice.retry_needs_verification");
+        }
+        let terminal = receipt.dead || receipt.completed_at_ms.is_some();
+        watches.push(StepWatch {
+            goal: Some(goal),
+            busy: !terminal
+                && (worker.status.is_busy()
+                    || worker.status == TurnState::WaitingForUser
+                    || receipt.lease.is_some()),
+            failed: on_this_request && receipt_failed(receipt, worker),
+            on_this_request,
+        });
+    }
     match production_goal_block(goal, &watches) {
         Some(reason) => Err(reason),
         None => Ok(()),
