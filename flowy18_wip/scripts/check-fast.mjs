@@ -22,20 +22,26 @@ if (process.argv.includes("--diff")) {
   steps.push({ label: "Git whitespace / conflict check", cmd: "git", args: ["diff", "--check"], cwd: repoRoot });
 }
 
-for (const step of steps) {
-  console.log(`[flowy18 check-fast] ${step.label}...`);
+const started = performance.now();
+for (const [index, step] of steps.entries()) {
+  const prefix = `[flowy18 check-fast] [${index + 1}/${steps.length}] ${step.label}`;
+  console.log(prefix + "...");
+  const start = performance.now();
   const result = spawnSync(step.cmd, step.args, {
     cwd: step.cwd,
     stdio: "inherit",
     windowsHide: true,
   });
+  const elapsed = Math.round(performance.now() - start);
   if (result.error) {
-    console.error(`[flowy18 check-fast] FAILED to invoke ${step.cmd}: ${result.error.message}`);
+    console.error(`${prefix} failed to invoke ${step.cmd} (${elapsed} ms): ${result.error.message}`);
     process.exit(1);
   }
   if (result.status !== 0) {
+    console.error(`${prefix} failed with ${result.signal ?? result.status} (${elapsed} ms)`);
     process.exit(result.status ?? 1);
   }
+  console.log(`${prefix} done (${elapsed} ms)`);
 }
 
-console.log("[flowy18 check-fast] all fast checks passed");
+console.log(`[flowy18 check-fast] all fast checks passed (${Math.round(performance.now() - started)} ms)`);
