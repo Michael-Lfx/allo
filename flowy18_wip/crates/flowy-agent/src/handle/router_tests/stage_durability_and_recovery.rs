@@ -2054,7 +2054,8 @@ fn stage5_tc01_and_tc06_prompt_copy_hygiene_and_event_gating() {
         .find(|s| s.id == router_id)
         .unwrap();
     let result = &saved.question_results[0];
-    assert!(!result.missing_items.is_empty());
+    assert_eq!(result.missing_items.len(), 1);
+    assert!(result.missing_items[0].contains("北向资金盘中实时明细"));
     assert_eq!(result.artifact_ids.len(), 1);
     let worker = engine.session(&result.worker_id).unwrap();
     let sub = result.submission_id.clone().unwrap();
@@ -2066,13 +2067,13 @@ fn stage5_tc01_and_tc06_prompt_copy_hygiene_and_event_gating() {
         &engine, &router_id, &worker.id,
     ));
     let receipts = AcceptanceQueue::new(root.to_path_buf()).all().unwrap();
-    assert!(saved.open_goals.is_empty());
+    assert_eq!(saved.open_goals, Vec::<flowy_agent_core::OpenGoal>::new());
     assert!(!router::recover_goal_steps(
         &mut saved,
         &receipts,
         std::slice::from_ref(&worker),
     ));
-    assert!(saved.open_goals.is_empty());
+    assert_eq!(saved.open_goals, Vec::<flowy_agent_core::OpenGoal>::new());
     assert!(
         !server
             .recorded()

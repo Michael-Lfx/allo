@@ -752,7 +752,7 @@ fn terminal_loopback(single: bool, end: End) {
     assert_eq!(result.is_error, end == End::Failed);
     if end == End::TextGap {
         assert_eq!(result.missing_items, ["乙地名单"]);
-        assert!(result.artifact_ids.is_empty());
+        assert_eq!(result.artifact_ids, Vec::<String>::new());
     }
     if end == End::Partial {
         assert_eq!(result.missing_items, ["regions.pdf"]);
