@@ -1086,11 +1086,9 @@ pub(super) fn build_question_turn_status(
             .any(|w| w.state == ChildWorkState::Stopped)
         {
             QuestionTurnPhase::Stopped
-        } else if input
-            .works
-            .iter()
-            .any(|w| w.state == ChildWorkState::Partial)
-        {
+        } else if input.works.iter().any(|w| {
+            w.state == ChildWorkState::Partial || !w.missing_items.is_empty()
+        }) {
             // A terminal turn can still lack deliverables. Studio renders
             // Completed as a success checkmark, so omit that optional badge.
             return None;
@@ -1573,6 +1571,26 @@ fn append_full_results(
     )
 }
 
+pub(super) fn valid_summary<'a>(
+    group: &[&'a QuestionResultRecord],
+) -> Option<(&'a str, u32, Vec<&'a str>)> {
+    let max_rev = group.iter().map(|r| r.contract_revision).max().unwrap_or(0);
+    let mut cur_keys: Vec<&str> =
+        group.iter().map(|r| r.result_key.as_str()).collect();
+    cur_keys.sort_unstable();
+    cur_keys.dedup();
+    let body = group.iter().find_map(|r| {
+        let body = r.summary_body.as_deref()?;
+        let rev = r.summary_contract_revision?;
+        let mut sum_keys: Vec<&str> =
+            r.summary_result_keys.iter().map(String::as_str).collect();
+        sum_keys.sort_unstable();
+        sum_keys.dedup();
+        (rev == max_rev && sum_keys == cur_keys).then_some(body)
+    })?;
+    Some((body, max_rev, cur_keys))
+}
+
 /// Projects committed `QuestionResultRecord`s into a contiguous window of
 /// Router user turns `[first_turn_index, end_turn_index)` (plus `tail_inserts`
 /// only when `include_tail` is true), matching full-history projection verbatim.
@@ -1661,23 +1679,7 @@ pub(super) fn append_projected_question_results_for_range(
             ),
             None => (user_positions.last().copied().unwrap_or(0), rows.len()),
         };
-        let max_rev =
-            group.iter().map(|r| r.contract_revision).max().unwrap_or(0);
-        let mut cur_keys: Vec<&str> =
-            group.iter().map(|r| r.result_key.as_str()).collect();
-        cur_keys.sort_unstable();
-        cur_keys.dedup();
-        let valid_summary = group.iter().find_map(|r| {
-            let body = r.summary_body.as_deref()?;
-            let rev = r.summary_contract_revision?;
-            let mut sum_keys: Vec<&str> =
-                r.summary_result_keys.iter().map(String::as_str).collect();
-            sum_keys.sort_unstable();
-            sum_keys.dedup();
-            (rev == max_rev && sum_keys == cur_keys).then_some(body)
-        });
-
-        if let Some(summary) = valid_summary {
+        if let Some((summary, max_rev, cur_keys)) = valid_summary(&group) {
             let combined_raw_body = group
                 .iter()
                 .filter(|r| !r.is_error && !r.body.trim().is_empty())

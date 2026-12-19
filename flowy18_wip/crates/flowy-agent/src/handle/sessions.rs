@@ -1222,8 +1222,9 @@ impl AgentHandle {
                     .state
                     .search_workers_materialized
                     .fetch_add(children.len() as u64, Ordering::Relaxed);
+                // Search uses the formal state and title only.
                 let summaries = build_child_works_from_records(
-                    root_id,
+                    (root_id, &[]),
                     &children,
                     &receipts_by_owner,
                     artifact_snapshot

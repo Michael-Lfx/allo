@@ -1,179 +1,311 @@
-//! Whether a declared capability predicate is already true.
+//! Whether a declared capability was fulfilled by this Worker submission.
+
+use std::collections::HashMap;
 
 use flowy_agent_core::{
-    ContentBlock, Engine, Message, SessionRecord, SessionRole,
+    AcceptanceQueue, ContentBlock, Engine, Message, MessageSource, Role,
+    SessionRecord, SessionRole,
 };
 
-/// The worker declared one tool as its goal, has no file predicate left,
-/// and that tool already returned success.
+use super::deliverable_verification::{
+    is_visible_user_prompt, submission_message_slice,
+};
+use crate::handle::{router::space_state, work::receipt_matches_submission};
+
 pub(in crate::handle) fn capability_goal_met(
     engine: &Engine,
     worker_id: &str,
+    submission_id: Option<&str>,
 ) -> bool {
-    engine
-        .session(worker_id)
-        .is_some_and(|record| declared_capability_succeeded(&record))
-}
-
-fn declared_capability_succeeded(record: &SessionRecord) -> bool {
-    if record.role != SessionRole::Worker {
-        return false;
-    }
-    let Some(contract) = record.work_contract.as_ref() else {
+    let (Some(sub), Some(worker)) = (submission_id, engine.session(worker_id))
+    else {
         return false;
     };
-    if !contract.required_items.is_empty() {
-        return false;
-    }
-    let Some(name) = contract.goal_capability.as_deref() else {
+    let Some(contract) = worker.work_contract.as_ref() else {
         return false;
     };
-    succeeded_tool_names(&record.messages)
-        .iter()
-        .any(|tool| tool == name)
+    let Some(goal) = contract.goal_capability.as_deref() else {
+        return false;
+    };
+    // The capability is only a tool name. It cannot discharge a file
+    // contract or select a particular tracked object.
+    if !contract.required_items.is_empty()
+        || !contract.objects.is_empty()
+        || worker.scoped_target_lock.is_some()
+        || !succeeded_tool_names(&worker, Some(sub))
+            .iter()
+            .any(|name| name == goal)
+    {
+        return false;
+    }
+    let Some(id) = worker
+        .submission_attributions
+        .get(sub)
+        .and_then(|attr| attr.receipt_id.as_deref())
+    else {
+        return false;
+    };
+    // A retry can rebind a receipt even while the old messages survive.
+    AcceptanceQueue::new(engine.root())
+        .get(id)
+        .ok()
+        .flatten()
+        .is_some_and(|receipt| {
+            receipt.strict_target
+                && !receipt.cancelled
+                && !receipt.dead
+                && !receipt.quarantined
+                && !receipt.needs_verification
+                && receipt.expected_deliverables.is_empty()
+                && receipt.expected_write_paths.is_empty()
+                && receipt.router_session_id == worker.root_session_id
+                && receipt.last_attempt_id.is_some()
+                && receipt_matches_submission(&worker, sub, &receipt)
+        })
 }
 
-/// Tool names that already have a non-error result, in first-success order.
-pub(in crate::handle) fn succeeded_tool_names(
-    messages: &[Message],
-) -> Vec<String> {
-    let mut names = Vec::new();
+pub(super) fn submission_scope_matches(
+    worker: &SessionRecord,
+    sub: &str,
+) -> bool {
+    let scope = space_state::outbound_scope_for_origin(
+        &worker.origin,
+        worker.workspace.as_ref().map(|ws| ws.root.as_path()),
+    );
+    !space_state::message_recorded_scope_mismatch(worker, sub, &scope)
+        && worker.submission_scopes.get(sub).is_none_or(|recorded| {
+            let expected = space_state::outbound_scope_for_origin(
+                &recorded.origin,
+                recorded.workspace.as_ref().map(|ws| ws.root.as_path()),
+            );
+            scope == expected
+        })
+}
+
+/// The same attributed turn bounds tool successes and failure diagnostics.
+/// Missing or compacted anchors must never reopen the whole conversation.
+pub(super) fn submission_tool_messages<'a>(
+    worker: &'a SessionRecord,
+    submission_id: Option<&str>,
+) -> &'a [Message] {
+    let Some(sub) = submission_id else {
+        return &[];
+    };
+    let (Some(attr), Some(&version)) = (
+        worker.submission_attributions.get(sub),
+        worker.submission_revisions.get(sub),
+    ) else {
+        return &[];
+    };
+    let messages = submission_message_slice(&worker.messages, Some(sub));
+    let Some((anchor, messages)) = messages.split_first() else {
+        return &[];
+    };
+    let Some(turn) =
+        anchor.turn_id.as_deref().filter(|id| !id.trim().is_empty())
+    else {
+        return &[];
+    };
+    let Some(receipt) = attr
+        .receipt_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+    else {
+        return &[];
+    };
+    if worker.role != SessionRole::Worker
+        || version == 0
+        || version != worker.current_task_version()
+        || worker
+            .work_contract
+            .as_ref()
+            .is_some_and(|c| c.revision != 0 && c.revision != version)
+        || worker
+            .root_session_id
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty())
+        || attr.router_session_id != worker.root_session_id
+        || attr
+            .attempt_id
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty())
+        || worker
+            .receipt_attributions
+            .get(receipt)
+            .is_some_and(|issued| {
+                issued.router_session_id != attr.router_session_id
+                    || issued.dispatch_identity != attr.dispatch_identity
+                    || issued.receipt_id != attr.receipt_id
+                    || issued.origin_message_id.is_some()
+                        && issued.origin_message_id != attr.origin_message_id
+            })
+        || !is_visible_user_prompt(anchor)
+        || anchor.dispatch_receipt_id.as_deref() != Some(receipt)
+        || worker
+            .messages
+            .iter()
+            .filter(|msg| msg.id == sub)
+            .nth(1)
+            .is_some()
+    {
+        return &[];
+    }
+
+    if !submission_scope_matches(worker, sub) {
+        return &[];
+    }
     for message in messages {
+        if message.turn_id.as_deref() != Some(turn)
+            || message
+                .dispatch_receipt_id
+                .as_deref()
+                .is_some_and(|id| id != receipt)
+            || !message.content.iter().all(|block| match block {
+                ContentBlock::ToolCall { .. } => {
+                    message.role == Role::Assistant
+                        && matches!(message.source, MessageSource::Model { .. })
+                }
+                ContentBlock::ToolResult { .. } => {
+                    message.role == Role::User
+                        && matches!(message.source, MessageSource::Tool { .. })
+                }
+                _ => true,
+            })
+        {
+            return &[];
+        }
+    }
+    messages
+}
+
+/// Provider ids can repeat across tools. A repeated call or reply for the
+/// same (id, tool) is ambiguous even when one reply reports success.
+pub(in crate::handle) fn succeeded_tool_names(
+    worker: &SessionRecord,
+    submission_id: Option<&str>,
+) -> Vec<String> {
+    #[derive(PartialEq, Eq)]
+    enum Call {
+        Pending,
+        Succeeded,
+        Rejected,
+    }
+
+    let mut calls = HashMap::new();
+    let mut arguments = HashMap::new();
+    let mut order = Vec::new();
+    for message in submission_tool_messages(worker, submission_id) {
         for block in &message.content {
-            let ContentBlock::ToolResult {
-                tool_call_id,
-                is_error,
-                ..
-            } = block
-            else {
-                continue;
-            };
-            if *is_error == Some(true) {
-                continue;
+            match block {
+                ContentBlock::ToolCall {
+                    id,
+                    name,
+                    arguments: raw,
+                } if !id.trim().is_empty() && !name.trim().is_empty() => {
+                    calls
+                        .entry((id, name))
+                        .and_modify(|state| *state = Call::Rejected)
+                        .or_insert(Call::Pending);
+
+                    // Without a typed target on the goal, different argument
+                    // objects cannot prove that two calls address the same item.
+                    let args = serde_json::from_str::<serde_json::Value>(raw)
+                        .ok()
+                        .filter(serde_json::Value::is_object);
+                    arguments
+                        .entry(name)
+                        .and_modify(|prior| {
+                            if *prior != args {
+                                *prior = None;
+                            }
+                        })
+                        .or_insert(args);
+                }
+                ContentBlock::ToolResult {
+                    tool_call_id,
+                    is_error,
+                    ..
+                } => {
+                    let MessageSource::Tool { tool } = &message.source else {
+                        continue;
+                    };
+                    let key = (tool_call_id, tool);
+                    let state = calls.entry(key).or_insert(Call::Rejected);
+                    if *state == Call::Pending && *is_error == Some(false) {
+                        *state = Call::Succeeded;
+                        order.push(key);
+                    } else {
+                        *state = Call::Rejected;
+                    }
+                }
+                _ => {}
             }
-            let Some(name) = tool_name_for_call(messages, tool_call_id) else {
-                continue;
-            };
-            if names.iter().any(|existing| existing == &name) {
-                continue;
-            }
-            names.push(name);
+        }
+    }
+    let mut names = Vec::new();
+    for key in order {
+        if calls[&key] == Call::Succeeded
+            && arguments.remove(key.1).flatten().is_some()
+        {
+            names.push(key.1.clone());
         }
     }
     names
 }
 
-fn tool_name_for_call(messages: &[Message], call_id: &str) -> Option<String> {
-    for message in messages {
-        for block in &message.content {
-            if let ContentBlock::ToolCall { id, name, .. } = block
-                && id == call_id
-            {
-                return Some(name.clone());
-            }
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use flowy_agent_core::{
-        Message, MessageSource, RequiredDeliverable, Role, WorkContract,
-    };
-
-    fn message(content: Vec<ContentBlock>) -> Message {
-        Message {
-            id: "m".into(),
-            role: Role::Assistant,
-            content,
-            source: MessageSource::Model {
-                provider: "t".into(),
-                model: "t".into(),
-            },
-            display_text: None,
-            dispatch_receipt_id: None,
-            turn_id: None,
-            submission: None,
-        }
-    }
-
-    fn call(id: &str, name: &str) -> ContentBlock {
-        ContentBlock::ToolCall {
-            id: id.into(),
-            name: name.into(),
-            arguments: "{}".into(),
-        }
-    }
-
-    fn result(id: &str, is_error: Option<bool>) -> ContentBlock {
-        ContentBlock::ToolResult {
-            tool_call_id: id.into(),
-            content: vec![ContentBlock::text("ok")],
-            is_error,
-            artifact: None,
-        }
-    }
-
-    fn worker(goal: Option<&str>, messages: Vec<Message>) -> SessionRecord {
-        let mut record = SessionRecord {
-            role: SessionRole::Worker,
-            ..SessionRecord::default()
-        };
-        record.work_contract = goal.map(|name| WorkContract {
-            goal_capability: Some(name.to_owned()),
-            ..WorkContract::default()
-        });
-        record.messages = messages;
-        record
-    }
+    use super::submission_tests::{Fixture, trace};
+    use super::succeeded_tool_names;
+    use flowy_agent_core::{ContentBlock, RequiredDeliverable};
 
     #[test]
     fn success_then_a_later_error_still_meets_the_declared_tool() {
-        let record = worker(
-            Some("opus_create"),
-            vec![
-                message(vec![call("c1", "opus_create")]),
-                message(vec![result("c1", Some(false))]),
-                message(vec![call("c2", "powershell")]),
-                message(vec![result("c2", Some(true))]),
-            ],
-        );
-        assert!(declared_capability_succeeded(&record));
+        let f = Fixture::for_goal("A", "opus_create");
+        let mut record = f.record();
+        record
+            .messages
+            .extend(trace(&f.sub, "c1", "opus_create", "A", true));
+        record
+            .messages
+            .extend(trace(&f.sub, "c2", "powershell", "A", false));
+        assert!(f.met(record.clone()));
         assert_eq!(
-            succeeded_tool_names(&record.messages),
+            succeeded_tool_names(&record, Some(&f.sub)),
             vec!["opus_create".to_owned()]
         );
     }
 
     #[test]
     fn an_error_result_does_not_meet_the_declared_tool() {
-        let record = worker(
-            Some("opus_create"),
-            vec![
-                message(vec![call("c1", "opus_create")]),
-                message(vec![result("c1", Some(true))]),
-            ],
-        );
-        assert!(!declared_capability_succeeded(&record));
+        let f = Fixture::for_goal("A", "opus_create");
+        let mut record = f.record();
+        record
+            .messages
+            .extend(trace(&f.sub, "c1", "opus_create", "A", false));
+        assert!(!f.met(record));
     }
 
     #[test]
     fn a_file_predicate_keeps_the_capability_from_completing_the_task() {
-        let mut record = worker(
-            Some("create_docx"),
-            vec![
-                message(vec![call("c1", "create_docx")]),
-                message(vec![result("c1", None)]),
-            ],
-        );
-        if let Some(contract) = record.work_contract.as_mut() {
-            contract.required_items.push(RequiredDeliverable {
+        let f = Fixture::for_goal("A", "create_docx");
+        let mut record = f.record();
+        let [call, mut result] = trace(&f.sub, "c1", "create_docx", "A", true);
+        if let ContentBlock::ToolResult { is_error, .. } =
+            &mut result.content[0]
+        {
+            *is_error = None;
+        }
+        record.messages.extend([call, result]);
+        record.work_contract.as_mut().unwrap().required_items.push(
+            RequiredDeliverable {
                 filename: Some("chapter.docx".into()),
                 extension: "docx".into(),
-            });
-        }
-        assert!(!declared_capability_succeeded(&record));
+            },
+        );
+        assert!(!f.met(record));
     }
 }
+
+#[cfg(test)]
+mod submission_tests;

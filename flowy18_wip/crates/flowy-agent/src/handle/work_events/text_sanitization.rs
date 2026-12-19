@@ -3,7 +3,7 @@
 use flowy_agent_core::QuestionResultRecord;
 
 use super::deliverable_verification::{
-    extract_result_evidence, is_control_signal_text,
+    explicit_missing_items, is_control_signal_text,
 };
 
 fn is_generated_work_id(token: &str) -> bool {
@@ -303,10 +303,7 @@ fn format_evidence_footer(
     // A filename in a title or a success claim is not a missing-item notice.
     let mut unmentioned_missing = Vec::new();
     if !missing_items.is_empty() {
-        let reported: Vec<_> = body_text
-            .lines()
-            .flat_map(|line| extract_result_evidence(line).2)
-            .collect();
+        let reported = explicit_missing_items(body_text);
         for item in missing_items {
             let clean = sanitize_user_facing_text(item.trim());
             if !clean.is_empty()

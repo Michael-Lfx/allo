@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use flowy_agent_core::{
     Engine, MessageSource, OutboundContextScope, PendingRouterFollowup,
-    SessionOrigin, SessionRecord, SessionRole, TurnScope,
+    QuestionResultRecord, SessionOrigin, SessionRecord, SessionRole, TurnScope,
 };
 
 use crate::handle::observer::persist_index;
@@ -95,7 +95,7 @@ impl EventKey {
 
 /// Attribution frozen when the event enters the inbox. It never consults the
 /// current Router window, a later worker mutation, or ambient process state.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct FrozenScope {
     outbound: OutboundContextScope,
     turn_scope: Option<TurnScope>,
@@ -166,6 +166,8 @@ pub(in crate::handle) struct RouterInbox {
     /// The batch the in-flight announcement turn is reporting. Kept until the
     /// turn settles so a failed announcement can put it back.
     pub(in crate::handle) in_flight: Vec<WorkEvent>,
+    /// The same scoped records that were rendered for this announcement.
+    in_flight_evidence: Vec<QuestionResultRecord>,
     /// Consecutive failed announcements of the current batch.
     pub(in crate::handle) failed_attempts: usize,
     /// No batch is announced before this epoch ms (retry backoff); `0` = none.
@@ -318,6 +320,20 @@ fn push_work_event_with_scope(
     let mut inboxes = lock(&state.router_inboxes);
     let inbox = inboxes.entry(router_id.to_owned()).or_default();
     let key = EventKey::from_event(&event);
+    if event.result_key.is_some()
+        && event.submission_id.is_some()
+        && inbox.scopes.get(&key) == frozen_scope.as_ref()
+        && inbox.in_flight.iter().any(|sent| {
+            sent.worker_id == event.worker_id
+                && sent.submission_id == event.submission_id
+                && sent.contract_revision == event.contract_revision
+                && sent.origin_message_id == event.origin_message_id
+                && sent.result_key == event.result_key
+                && sent.kind == event.kind
+        })
+    {
+        return;
+    }
     if let Some(existing) = inbox.events.iter_mut().find(|item| {
         item.worker_id == event.worker_id
             && item.submission_id == event.submission_id
@@ -354,6 +370,7 @@ pub(in crate::handle) fn clear_announcement_in_flight(
     let mut inboxes = lock(&state.router_inboxes);
     if let Some(inbox) = inboxes.get_mut(router_id) {
         let batch = std::mem::take(&mut inbox.in_flight);
+        inbox.in_flight_evidence.clear();
         inbox.fallback_generation = inbox.fallback_generation.wrapping_add(1);
         inbox.announcement_in_flight = false;
         inbox.failed_attempts = 0;
@@ -390,6 +407,7 @@ pub(in crate::handle) fn settle_announcement(
             return;
         };
         let batch = std::mem::take(&mut inbox.in_flight);
+        let evidence = std::mem::take(&mut inbox.in_flight_evidence);
         if !failed || batch.is_empty() {
             inbox.announcement_in_flight = false;
             inbox.failed_attempts = 0;
@@ -406,6 +424,7 @@ pub(in crate::handle) fn settle_announcement(
                     &engine,
                     router_id,
                     &batch,
+                    &evidence,
                     reply_submission,
                 );
             }
@@ -674,17 +693,15 @@ impl AgentRuntime {
             {
                 continue;
             }
-            if let Some(existing_key) = event.result_key.as_ref()
-                && let Some(deliverable) = engine
+            if let Some(existing_key) = event.result_key.as_ref() {
+                if engine
                     .with_session(router_id, |r| {
-                        r.question_results
-                            .iter()
-                            .find(|item| &item.result_key == existing_key)
-                            .map(|item| is_result_deliverable_to_chat(r, item))
+                        result_for_event(r, event).is_some_and(|item| {
+                            is_result_deliverable_to_chat(r, item)
+                        })
                     })
-                    .flatten()
-            {
-                if deliverable {
+                    .unwrap_or(false)
+                {
                     keys_to_mark.push(existing_key.clone());
                 }
                 continue;
@@ -961,7 +978,19 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
         if let Some(router) = router_rec_opt.as_ref() {
             // Never dispatch Router announcement/summary turns for committed
             // non-legacy results that lack a resolvable visible user origin.
-            drained.retain(|ev| event_has_visible_origin(router, ev));
+            drained.retain(|ev| {
+                if !event_has_visible_origin(router, ev) {
+                    return false;
+                }
+                let Some(record) = result_for_event(router, ev) else {
+                    return true;
+                };
+                // Direct visibility alone does not mean synthesis succeeded.
+                let group: Vec<_> = router.question_results.iter().filter(|r|
+                    !r.legacy_fallback && r.origin_message_id == record.origin_message_id
+                ).collect();
+                crate::handle::chat_projection::valid_summary(&group).is_none()
+            });
         }
         let invisible_consumed: Vec<WorkEvent> = before_visibility
             .into_iter()
@@ -988,6 +1017,7 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
                 &frozen_scopes,
             );
             let first_worker_id = first.worker_id.clone();
+            let first_origin = first.origin_message_id.clone();
             batch_scope = first_frozen.outbound;
             batch_turn_scope = first_frozen.turn_scope;
             let mut same_scope = Vec::with_capacity(drained.len());
@@ -1010,7 +1040,8 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
                     ) => ev.worker_id == first_worker_id,
                     _ => false,
                 };
-                if matches_batch {
+                // A single reply can be attributed to only one question.
+                if matches_batch && ev.origin_message_id == first_origin {
                     same_scope.push(ev);
                 } else {
                     deferred_other_scope.push(ev);
@@ -1122,12 +1153,15 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
             schedule_router_inbox_flush(&harness, &router_id);
             return;
         }
-        let batch_text = format_work_event_batch(
+        let (batch_text, evidence) = format_work_event_batch(
             &harness,
             &router_id,
             &drained,
             &batch_scope,
         );
+        if let Some(inbox) = lock(&harness.state.router_inboxes).get_mut(&router_id) {
+            inbox.in_flight_evidence = evidence;
+        }
         let mut bytes = [0_u8; 16];
         let submission = getrandom::fill(&mut bytes)
             .ok()
@@ -1179,6 +1213,7 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
                             inboxes.entry(router_id.clone()).or_default();
                         inbox.announcement_in_flight = false;
                         inbox.in_flight.clear();
+                        inbox.in_flight_evidence.clear();
                         inbox.requeue(drained);
                     } else {
                         inboxes.remove(&router_id);
@@ -1571,3 +1606,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+#[cfg(test)]
+mod continuation_tests;
+#[cfg(test)]
+mod replay_tests;

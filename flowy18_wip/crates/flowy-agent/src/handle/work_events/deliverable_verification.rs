@@ -487,25 +487,84 @@ pub(in crate::handle) fn extract_result_evidence(
             "Timestamp:",
         ],
     );
-    let missing_raw = extract_tagged_value(
-        body,
-        &[
-            "缺项：",
-            "缺项:",
-            "未获取到：",
-            "未获取到:",
-            "Missing:",
-            "missing:",
-        ],
-    );
-    let missing_items = missing_raw.map_or_default(|val| {
-        val.split([',', '，', '、', ';', '；'])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect()
-    });
-    (sources, data_timestamp, missing_items)
+    (sources, data_timestamp, explicit_missing_items(body))
+}
+
+// Only a current list or the existing evidence footer can declare a gap.
+// Preserve the original labels for reconciliation, including punctuation.
+pub(super) fn explicit_missing_items(body: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    let mut fence = None;
+    let mut quote_next = false;
+    for line in body.lines().map(str::trim) {
+        let quoted = std::mem::take(&mut quote_next);
+        if let Some(marker) =
+            ["```", "~~~"].into_iter().find(|&m| line.starts_with(m))
+        {
+            if fence == Some(marker) {
+                fence = None;
+            } else if fence.is_none() {
+                fence = Some(marker);
+            }
+            continue;
+        }
+        if fence.is_some() || quoted || line.starts_with('>') {
+            continue;
+        }
+        if let Some((header, content)) = line.split_once([':', '：'])
+            && matches!(
+                header.trim(),
+                "引用历史" | "历史引用" | "引用" | "示例" | "Example" | "Quote"
+            )
+        {
+            quote_next = content.trim().is_empty();
+            continue;
+        }
+        let Some(list) = missing_list(line) else {
+            continue;
+        };
+        for item in list.split(['、', ',', '，']).map(str::trim) {
+            let label = item.trim_end_matches(['.', '。']);
+            if matches!(label, "" | "无" | "暂无" | "已补齐")
+                || label.eq_ignore_ascii_case("none")
+                || label.ends_with("（已补齐）")
+                || label.ends_with("(已补齐)")
+                || items.iter().any(|seen| seen == item)
+            {
+                continue;
+            }
+            items.push(item.to_owned());
+        }
+    }
+    items
+}
+
+fn missing_list(line: &str) -> Option<&str> {
+    let (prefix, list) = [
+        "缺项：",
+        "缺项:",
+        "未获取到：",
+        "未获取到:",
+        "Missing:",
+        "missing:",
+    ]
+    .into_iter()
+    .find_map(|tag| line.split_once(tag))?;
+    let list = list.split([';', '；']).next()?;
+    if prefix.is_empty()
+        || prefix.trim_end().ends_with('。')
+        || prefix.ends_with(". ")
+    {
+        return Some(list);
+    }
+    let metadata = prefix.ends_with(char::is_whitespace)
+        && prefix
+            .split_once("来源：")
+            .is_some_and(|(_, data)| data.contains("截至："));
+    if prefix == "数据不足（" || metadata {
+        return Some(list.strip_suffix('）').unwrap_or(list));
+    }
+    None
 }
 
 fn extract_tagged_value(text: &str, tags: &[&str]) -> Option<String> {
