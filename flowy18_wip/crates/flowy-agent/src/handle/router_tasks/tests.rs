@@ -354,17 +354,22 @@ fn stale_hosts_reject_archived_and_deleted_roots() {
 
 #[test]
 fn prepared_deletion_retires_tasks_on_restart() {
-    recover_root_deletion(false);
+    recover_root_deletion(false, false);
 }
 
 #[test]
 fn legacy_committed_deletion_retires_tasks_on_restart() {
-    recover_root_deletion(true);
+    recover_root_deletion(true, false);
 }
 
-fn recover_root_deletion(committed: bool) {
+#[test]
+fn legacy_committed_deletion_retries_after_busy_runtime() {
+    recover_root_deletion(true, true);
+}
+
+fn recover_root_deletion(committed: bool, block_first_boot: bool) {
     let dir = temp_dir("plan-interrupted-delete");
-    let router = {
+    let (router, blocker) = {
         let host =
             AgentHandle::with_config(dir.to_path_buf(), LlmConfig::default());
         let router = host.ensure_primary_router_session().unwrap();
@@ -379,13 +384,41 @@ fn recover_root_deletion(committed: bool) {
         engine.remove_session(&router).unwrap();
         // Interrupt either side of the old host's artifact-only commit.
         if committed {
-            host.artifact_store()
+            let marker = host
+                .artifact_store()
                 .unwrap()
-                .commit_session_deletion(&router)
-                .unwrap();
+                .root()
+                .join("session-deletions")
+                .join(format!("{router}.json"));
+            let mut plan: serde_json::Value =
+                serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+            plan["state"] = serde_json::json!("committed");
+            plan.as_object_mut().unwrap().remove("router_tasks_retired");
+            fs::write(marker, serde_json::to_vec(&plan).unwrap()).unwrap();
         }
-        router
+        (router, host.inner.state.work_pool.runtime_store().unwrap())
     };
+    if block_first_boot {
+        // Hold a real SQLite write transaction on a second connection until
+        // startup has tried to persist the index and finalize the deletion.
+        let first = blocker
+            .with_short_write_tx(|_| {
+                Ok(AgentHandle::with_config(
+                    dir.to_path_buf(),
+                    LlmConfig::default(),
+                ))
+            })
+            .unwrap();
+        assert!(
+            first
+                .artifact_store()
+                .unwrap()
+                .has_active_deletion_plan(&router),
+            "lost the retry marker while runtime.sqlite was busy"
+        );
+        assert!(first.router_task_page(&router, None, 1).is_err());
+    }
+    drop(blocker);
     let host =
         AgentHandle::with_config(dir.to_path_buf(), LlmConfig::default());
     assert!(
