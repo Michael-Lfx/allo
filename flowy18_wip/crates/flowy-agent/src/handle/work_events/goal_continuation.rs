@@ -4,8 +4,9 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use flowy_agent_core::{
-    Engine, GoalPhase, GoalStep, MessageSource, PendingCard, Role,
-    SessionRecord,
+    AcceptedMessage, Engine, GoalPhase, GoalStep, MessageSource, OpenGoal,
+    PendingCard, QuestionResultRecord, Role, SessionRecord, SubmissionOutcome,
+    TurnState,
 };
 
 use crate::handle::observer::persist_index;
@@ -17,13 +18,6 @@ use super::deliverable_verification::{
     is_result_deliverable_to_chat, is_visible_user_prompt,
 };
 use super::inbox::{WorkEvent, WorkEventKind};
-
-struct ArmedContinuation {
-    origin_message_id: String,
-    work_id: String,
-    previous_through: Option<String>,
-    prompt: String,
-}
 
 fn later_user_message(record: &SessionRecord, origin_message_id: &str) -> bool {
     let Some(pos) = record
@@ -38,49 +32,255 @@ fn later_user_message(record: &SessionRecord, origin_message_id: &str) -> bool {
     })
 }
 
-fn settled_failure_sig(
-    state: crate::handle::router::ChildWorkState,
-    missing: &[String],
-) -> Option<String> {
-    use crate::handle::router::ChildWorkState;
-
-    match state {
-        ChildWorkState::Completed | ChildWorkState::Delivered => {
-            Some(String::new())
+fn consumed(goal: &OpenGoal) -> bool {
+    goal.steps.last().is_some_and(|step| {
+        if let Some(id) = step.current_receipt() {
+            goal.continued_through_receipt_id.as_deref() == Some(id)
+        } else {
+            goal.continued_through_work_id.as_ref() == Some(&step.work_id)
         }
-        ChildWorkState::Stopped => Some("stopped".to_owned()),
-        ChildWorkState::Failed | ChildWorkState::Partial => {
-            let missing: String = missing.join(",").chars().take(180).collect();
-            Some(format!("{}:{missing}", state.as_str()))
-        }
-        _ => None,
-    }
+    })
 }
 
-fn refresh_goal_step(
-    step: &mut GoalStep,
-    works: &[crate::handle::router::ChildWorkSummary],
-    settled_results: &[(String, String)],
+/// A correction replaces the last dispatch it was issued against. Later
+/// plain dispatches on that worker must not adopt a prior correction.
+fn apply_corrections(
+    goal: &mut OpenGoal,
+    workers: &[SessionRecord],
+    receipts: &[AcceptedMessage],
 ) -> bool {
-    let sig = works
-        .iter()
-        .find(|work| work.work_id == step.work_id)
-        .and_then(|work| settled_failure_sig(work.state, &work.missing_items))
-        .or_else(|| {
-            settled_results
-                .iter()
-                .rev()
-                .find(|(worker_id, _)| worker_id == &step.work_id)
-                .map(|(_, sig)| sig.clone())
+    let mut pending = false;
+    for worker in workers {
+        if !goal.steps.iter().any(|s| s.work_id == worker.id) {
+            continue;
+        }
+        let Some(revision) = worker.revision_ledger.iter().rev().find(|rev| {
+            rev.origin_message_id.as_ref() == Some(&goal.origin_message_id)
+                && rev.status != flowy_agent_core::CorrectionStatus::Superseded
+        }) else {
+            continue;
+        };
+        // The next dispatch may already exist when the first wake arrives.
+        // Associate the correction with the last prior dispatch, not the
+        // worker's last dispatch as of this wake.
+        let before = if let Some(id) = &revision.receipt_id {
+            if goal.steps.iter().any(|s| {
+                s.work_id == worker.id
+                    && s.revision_receipt_id.as_ref() == Some(id)
+                    && s.task_version == Some(revision.target_version)
+            }) {
+                // Already bound. Validate the outcome even when this
+                // correction itself is no longer in the terminal journal.
+                continue;
+            }
+            let Some(end) = receipts.iter().position(|r| r.id == *id) else {
+                goal.phase = GoalPhase::Blocked;
+                return true;
+            };
+            &receipts[..end]
+        } else {
+            receipts
+        };
+        let target = goal.steps.iter().rposition(|s| {
+            s.work_id == worker.id
+                && before.iter().any(|r| Some(&r.id) == s.receipt_id.as_ref())
         });
-    let Some(sig) = sig else {
+        let step = if let Some(index) = target {
+            &mut goal.steps[index]
+        } else {
+            // No earlier receipt remains. A unique, already verified
+            // predecessor with a lower version still identifies the target.
+            let mut prior =
+                goal.steps.iter_mut().filter(|s| s.work_id == worker.id);
+            let (Some(only), None) = (prior.next(), prior.next()) else {
+                goal.phase = GoalPhase::Blocked;
+                return true;
+            };
+            if receipts
+                .iter()
+                .any(|r| Some(&r.id) == only.receipt_id.as_ref())
+            {
+                // The visible dispatch followed the correction.
+                continue;
+            }
+            if only.task_version.is_none() || only.failure_sig.is_none() {
+                goal.phase = GoalPhase::Blocked;
+                return true;
+            }
+            only
+        };
+        if revision.target_version <= step.task_version.unwrap_or(0) {
+            continue;
+        }
+        if let Some(id) = &revision.receipt_id {
+            step.revision_receipt_id = Some(id.clone());
+            step.task_version = Some(revision.target_version);
+            step.brief_hash =
+                flowy_agent_core::brief_fingerprint(&revision.brief);
+            step.brief_preview = clip_chars(revision.brief.trim(), 180);
+        } else {
+            pending = true;
+        }
+        step.failure_sig = None;
+        step.displaced_result = None;
+        goal.continued_through_work_id = None;
+        goal.continued_through_receipt_id = None;
+    }
+    pending
+}
+
+fn matching_result<'a>(
+    origin: &str,
+    step: &'a GoalStep,
+    results: &'a [QuestionResultRecord],
+) -> Option<&'a QuestionResultRecord> {
+    let id = step.current_receipt()?;
+    results
+        .iter()
+        .chain(step.displaced_result.as_deref())
+        .find(|r| {
+            r.worker_id == step.work_id
+                && r.origin_message_id.as_deref() == Some(origin)
+                && r.receipt_id.as_deref() == Some(id)
+                && step
+                    .task_version
+                    .is_none_or(|version| version == r.contract_revision)
+        })
+}
+
+/// Ordinary terminal receipts age out of a shared journal. Reconfirm a
+/// previously verified success from both sides of its durable submission
+/// binding. An absent receipt alone cannot establish a terminal outcome.
+fn compacted_success(
+    origin: &str,
+    step: &GoalStep,
+    worker: &SessionRecord,
+    results: &[QuestionResultRecord],
+) -> bool {
+    let Some(result) = matching_result(origin, step, results) else {
         return false;
     };
-    if step.failure_sig.as_deref() == Some(sig.as_str()) {
+    let (Some(root), Some(sub), Some(attempt), Some(version)) = (
+        worker.root_session_id.as_ref(),
+        result.submission_id.as_ref(),
+        result.attempt_id.as_ref(),
+        step.task_version,
+    ) else {
         return false;
+    };
+    step.failure_sig.as_deref() == Some("")
+        && !result.is_error
+        && result.missing_items.is_empty()
+        && worker.submission_revisions.get(sub) == Some(&version)
+        && matches!(
+            worker.submission_outcomes.get(sub),
+            Some(SubmissionOutcome::Completed)
+        )
+        && worker.submission_attributions.get(sub).is_some_and(|attr| {
+            attr.receipt_id == result.receipt_id
+                && attr.origin_message_id == result.origin_message_id
+                && attr.router_session_id.as_ref() == Some(root)
+                && attr.attempt_id.as_ref() == Some(attempt)
+        })
+}
+
+/// A worker can accept a new brief without changing its session id. Neither
+/// its current status nor its last answer proves anything about this receipt.
+fn step_outcome(
+    origin: &str,
+    step: &mut GoalStep,
+    receipts: &[AcceptedMessage],
+    workers: &[SessionRecord],
+    results: &[QuestionResultRecord],
+) -> Option<String> {
+    let id = step.current_receipt()?;
+    let worker = workers.iter().find(|w| w.id == step.work_id);
+    let Some(receipt) = receipts.iter().find(|r| r.id == id) else {
+        return Some(
+            if worker
+                .is_some_and(|w| compacted_success(origin, step, w, results))
+            {
+                String::new()
+            } else {
+                "stopped".into()
+            },
+        );
+    };
+    let worker = worker?;
+    if receipt.origin_message_id.as_deref() != Some(origin)
+        || receipt.router_session_id != worker.root_session_id
+        || receipt
+            .target_session_id
+            .as_ref()
+            .or(receipt.session_hint.as_ref())
+            != Some(&worker.id)
+    {
+        return None;
     }
-    step.failure_sig = Some(sig);
-    true
+    if receipt.cancelled || receipt.quarantined || receipt.needs_verification {
+        return Some("stopped".into());
+    }
+    if receipt.completed_at_ms.is_none() && !receipt.dead {
+        return None;
+    }
+    let sub = receipt.submission_id.as_ref()?;
+    let attr = worker.submission_attributions.get(sub)?;
+    if attr.receipt_id.as_ref() != Some(&receipt.id)
+        || attr.origin_message_id != receipt.origin_message_id
+        || attr.router_session_id != receipt.router_session_id
+        || attr.attempt_id.as_ref().is_some_and(|attempt| {
+            Some(attempt) != receipt.last_attempt_id.as_ref()
+        })
+    {
+        return None;
+    }
+    let version = worker.submission_revisions.get(sub).copied();
+    if let (Some(expected), Some(actual)) = (step.task_version, version)
+        && expected != actual
+    {
+        return None;
+    }
+    if step.task_version.is_none() {
+        step.task_version = version;
+    }
+    let outcome = worker.submission_outcomes.get(sub)?;
+    if matches!(outcome, SubmissionOutcome::Aborted) {
+        return Some("stopped".into());
+    }
+    let result = matching_result(origin, step, results);
+    if let Some(result) = result {
+        if result.submission_id.as_ref() != Some(sub)
+            || result.attempt_id.as_ref().is_some_and(|attempt| {
+                Some(attempt) != receipt.last_attempt_id.as_ref()
+            })
+        {
+            return None;
+        }
+        if result.is_error {
+            return Some(format!(
+                "failed:{}",
+                clip_chars(result.body.trim(), 120)
+            ));
+        }
+        if !result.missing_items.is_empty() {
+            return Some(format!(
+                "partial:{}",
+                clip_chars(&result.missing_items.join(","), 180)
+            ));
+        }
+    }
+    match outcome {
+        SubmissionOutcome::Completed if !receipt.dead => {
+            result.map(|_| String::new())
+        }
+        SubmissionOutcome::Partial { missing } => {
+            Some(format!("partial:{}", clip_chars(&missing.join(","), 180)))
+        }
+        SubmissionOutcome::Failed { .. } | SubmissionOutcome::Completed => {
+            Some("failed".into())
+        }
+        SubmissionOutcome::Aborted => Some("stopped".into()),
+    }
 }
 
 fn clip_chars(text: &str, max_chars: usize) -> String {
@@ -103,12 +303,12 @@ fn format_goal_continuation(
             Some(sig) => sig,
             None => "running",
         };
-        let evidence = record
-            .question_results
-            .iter()
-            .rev()
-            .find(|result| result.worker_id == step.work_id)
-            .map_or_default(|result| clip_chars(result.body.trim(), 240));
+        let evidence = matching_result(
+            &goal.origin_message_id,
+            step,
+            &record.question_results,
+        )
+        .map_or_default(|result| clip_chars(result.body.trim(), 240));
         let _ = writeln!(
             out,
             "{}. brief: {}\n   outcome: {outcome}\n   evidence: {evidence}",
@@ -119,29 +319,239 @@ fn format_goal_continuation(
     clip_chars(&out, 3_500)
 }
 
-/// True when `worker_id` is the latest step of an active goal that has not
-/// yet woken a continuation turn.
+/// The last *settling* worker need not be the last dispatched worker.
 pub(in crate::handle) fn worker_goal_needs_wake(
     engine: &Engine,
     router_id: &str,
     worker_id: &str,
 ) -> bool {
-    engine.session(router_id).is_some_and(|record| {
-        record.open_goals.iter().any(|goal| {
-            goal.phase == GoalPhase::Active
-                && goal.steps.last().is_some_and(|step| {
-                    step.work_id == worker_id
-                        && goal.continued_through_work_id.as_deref()
-                            != Some(worker_id)
+    let Some(record) = engine.session(router_id) else {
+        return false;
+    };
+    record.open_goals.iter().any(|goal| {
+        goal.phase == GoalPhase::Active
+            && goal.steps.iter().any(|step| step.work_id == worker_id)
+            && (!consumed(goal) || engine.with_session(worker_id, |worker| {
+                worker.revision_ledger.iter().any(|entry| {
+                    entry.origin_message_id.as_ref() == Some(&goal.origin_message_id)
+                        && entry.status != flowy_agent_core::CorrectionStatus::Superseded
+                        && !goal.steps.iter().any(|step| step.revision_receipt_id == entry.receipt_id)
                 })
-        })
+            }).unwrap_or(false))
+    }) || record.question_results.iter().any(|r| {
+        r.worker_id == worker_id && r.receipt_id.is_some()
+            && !r.missing_items.is_empty()
+            && r.origin_message_id.as_ref().is_some_and(|origin| {
+                !record.open_goals.iter().any(|goal| goal.origin_message_id == *origin)
+            })
+            && engine.with_session(worker_id, |worker| {
+                crate::handle::router::single_step_gap(worker, r)
+            }).unwrap_or(false)
     })
+}
+
+fn continuation_id(router_id: &str, goal: &OpenGoal) -> Option<u128> {
+    use sha2::{Digest as _, Sha256};
+    let mut hash = Sha256::new();
+    for id in ["goal-continuation-v1", router_id, &goal.origin_message_id]
+        .into_iter()
+        .chain(
+            goal.steps
+                .iter()
+                .map(GoalStep::current_receipt)
+                .collect::<Option<Vec<_>>>()?,
+        )
+    {
+        hash.update(id.as_bytes());
+        hash.update([0]);
+    }
+    Some(u128::from_le_bytes(hash.finalize()[..16].try_into().ok()?))
+}
+
+impl AgentRuntime {
+    /// Called under the dispatch lock. On new work preserve proven results
+    /// before a reused worker can overwrite the (origin, worker) result slot.
+    /// A replay only repairs registrations and never settles another turn.
+    pub(in crate::handle) fn reconcile_dispatch_steps(
+        &self,
+        engine: &Engine,
+        router_id: &str,
+        queue: &flowy_agent_core::AcceptanceQueue,
+        new_dispatch: bool,
+    ) -> Result<(), &'static str> {
+        let receipts = queue.all().map_err(|_| "STORAGE_ERROR")?;
+        let workers = engine.child_sessions(router_id);
+        engine
+            .update_open_goals(router_id, |record| {
+                if new_dispatch {
+                    refresh_goals(record, &receipts, &workers)
+                } else {
+                    crate::handle::router::recover_goal_steps(
+                        record, &receipts, &workers,
+                    )
+                }
+            })
+            .map(|_| ())
+            .map_err(|_| {
+                self.state.report_storage_error();
+                "STORAGE_ERROR"
+            })
+    }
+}
+
+fn refresh_goals(
+    record: &mut SessionRecord,
+    receipts: &[AcceptedMessage],
+    workers: &[SessionRecord],
+) -> bool {
+    let previous = record.open_goals.clone();
+    crate::handle::router::recover_goal_steps(record, receipts, workers);
+    for goal in &mut record.open_goals {
+        if goal.phase != GoalPhase::Active {
+            continue;
+        }
+        if apply_corrections(goal, workers, receipts) {
+            continue;
+        }
+        for step in &mut goal.steps {
+            step.failure_sig = step_outcome(
+                &goal.origin_message_id,
+                step,
+                receipts,
+                workers,
+                &record.question_results,
+            );
+        }
+        if goal
+            .steps
+            .iter()
+            .any(|step| step.failure_sig.as_deref() == Some("stopped"))
+        {
+            goal.phase = GoalPhase::Blocked;
+            continue;
+        }
+        if goal.steps.iter().any(|step| step.failure_sig.is_none()) {
+            continue;
+        }
+        if goal.steps.last().is_some_and(|step| step.completes_request)
+            && goal
+                .steps
+                .iter()
+                .all(|step| step.failure_sig.as_deref() == Some(""))
+        {
+            goal.phase = GoalPhase::Done;
+        } else if goal.continuations_used >= goal.budget {
+            goal.phase = GoalPhase::Blocked;
+        }
+    }
+    previous != record.open_goals
+}
+
+fn mark_consumed(record: &mut SessionRecord, goal: &OpenGoal) -> bool {
+    let Some(entry) = record.open_goals.iter_mut().find(|g| *g == goal) else {
+        return false;
+    };
+    entry.continued_through_receipt_id = entry
+        .steps
+        .last()
+        .and_then(GoalStep::current_receipt)
+        .map(str::to_owned);
+    entry.continued_through_work_id = None;
+    true
+}
+
+fn dispatch_scope(
+    root: &std::path::Path,
+    record: &SessionRecord,
+    goal: &OpenGoal,
+    workers: &[SessionRecord],
+) -> Option<flowy_agent_core::TurnScope> {
+    use crate::handle::router::space_state;
+    let origin = goal.origin_message_id.as_str();
+    let position = record
+        .messages
+        .iter()
+        .position(|msg| msg.id == origin && is_visible_user_prompt(msg))?;
+    if later_user_message(record, origin) || record.status == TurnState::Stopped
+    {
+        return None;
+    }
+    if let Some(boundary) =
+        space_state::resolve_outbound_fold_boundary(root, &record.id).ok()?
+    {
+        let end = record
+            .messages
+            .iter()
+            .position(|message| message.id == boundary)?;
+        if position <= end {
+            return None;
+        }
+    }
+    let scope =
+        space_state::recover_card_resume_turn_scope(root, record, Some(origin))
+            .ok()??;
+    let outbound = space_state::outbound_scope_for_origin(
+        &scope.origin,
+        scope.workspace.as_ref().map(|ws| ws.root.as_path()),
+    );
+    for step in &goal.steps {
+        let worker = workers.iter().find(|w| w.id == step.work_id)?;
+        if !space_state::session_record_matches_scope(worker, &outbound)
+            || worker.worker_provenance
+                != flowy_agent_core::WorkerProvenance::Interactive
+        {
+            return None;
+        }
+    }
+    Some(scope)
 }
 
 pub(super) fn schedule_goal_continuation(
     harness: &Arc<AgentRuntime>,
     router_id: &str,
 ) {
+    drive_goal(
+        harness,
+        router_id,
+        #[cfg(test)]
+        None,
+    );
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Interruption {
+    BeforeSubmit,
+    BeforeCursor,
+}
+
+fn drive_goal(
+    harness: &Arc<AgentRuntime>,
+    router_id: &str,
+    #[cfg(test)] interrupt: Option<Interruption>,
+) {
+    let Some(engine) = lock(&harness.engine).clone() else {
+        return;
+    };
+    let Some(snapshot) = engine.session(router_id) else {
+        return;
+    };
+    if !snapshot
+        .open_goals
+        .iter()
+        .any(|g| g.phase == GoalPhase::Active)
+        && !snapshot
+            .question_results
+            .iter()
+            .any(|r| !r.missing_items.is_empty())
+    {
+        return;
+    }
+    let pre_staged = harness.pre_stage_worker_providers(Some(router_id));
+    // Serialize with cancellation, corrections, new dispatches and submissions.
+    // Submit the same deterministic turn after an interruption. No reservation
+    // can be mistaken for delivery and there is no late rollback to race.
+    let _dispatch = lock(&harness.state.dispatch);
     if lock(&harness.state.router_inboxes)
         .get(router_id)
         .is_some_and(|inbox| {
@@ -149,174 +559,110 @@ pub(super) fn schedule_goal_continuation(
         })
         || harness.is_session_busy_or_active(router_id)
         || harness.is_blocking_waiting_for_user(router_id)
+        || harness
+            .state
+            .shutdown_requested
+            .load(std::sync::atomic::Ordering::Acquire)
     {
         return;
     }
-    let Some(engine) = lock(&harness.engine).clone() else {
+    let Ok(receipts) =
+        flowy_agent_core::AcceptanceQueue::new(harness.state.root.clone())
+            .all()
+    else {
         return;
     };
-    let works = harness.child_works(router_id);
-    let mut armed: Option<ArmedContinuation> = None;
-    let saved = engine.update_open_goals(router_id, |record| {
-        armed = None;
-        let settled_results: Vec<(String, String)> = record
-            .question_results
-            .iter()
-            .map(|result| {
-                let sig = if result.is_error {
-                    format!("failed:{}", clip_chars(result.body.trim(), 120))
-                } else if result.missing_items.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        "partial:{}",
-                        clip_chars(&result.missing_items.join(","), 180)
-                    )
-                };
-                (result.worker_id.clone(), sig)
-            })
-            .collect();
-        let mut changed = false;
-        for goal in &mut record.open_goals {
-            for step in &mut goal.steps {
-                changed |= refresh_goal_step(step, &works, &settled_results);
-            }
-        }
-        for index in 0..record.open_goals.len() {
-            if record.open_goals[index].phase != GoalPhase::Active {
-                continue;
-            }
-            let origin = record.open_goals[index].origin_message_id.clone();
-            let stopped = record.open_goals[index]
-                .steps
-                .iter()
-                .any(|step| step.failure_sig.as_deref() == Some("stopped"));
-            if later_user_message(record, &origin) || stopped {
-                record.open_goals[index].phase = GoalPhase::Done;
-                changed = true;
-                continue;
-            }
-            let settled = !record.open_goals[index].steps.is_empty()
-                && record.open_goals[index]
-                    .steps
-                    .iter()
-                    .all(|step| step.failure_sig.is_some());
-            if !settled || armed.is_some() {
-                continue;
-            }
-            let latest = record.open_goals[index]
-                .steps
-                .last()
-                .map_or_default(|step| step.work_id.clone());
-            if latest.is_empty()
-                || record.open_goals[index]
-                    .continued_through_work_id
-                    .as_deref()
-                    == Some(latest.as_str())
-            {
-                continue;
-            }
-            let previous_through =
-                record.open_goals[index].continued_through_work_id.clone();
-            let prompt =
-                format_goal_continuation(record, &record.open_goals[index]);
-            record.open_goals[index].continued_through_work_id =
-                Some(latest.clone());
-            armed = Some(ArmedContinuation {
-                origin_message_id: origin,
-                work_id: latest,
-                previous_through,
-                prompt,
-            });
-            changed = true;
-        }
-        changed
-    });
-    if !matches!(saved, Ok(true)) {
+    let workers = engine.child_sessions(router_id);
+    if engine
+        .update_open_goals(router_id, |record| {
+            refresh_goals(record, &receipts, &workers)
+        })
+        .is_err()
+    {
+        harness.state.report_storage_error();
         return;
     }
-    let Some(armed) = armed else {
+    let Some(record) = engine.session(router_id) else {
         return;
     };
-    let rollback_continuation =
-        |origin: &str, work_id: &str, previous: Option<String>| {
-            let _ = engine.update_open_goals(router_id, |record| {
-                let Some(goal) = record
-                    .open_goals
-                    .iter_mut()
-                    .find(|goal| goal.origin_message_id == origin)
-                else {
-                    return false;
-                };
-                if goal.continued_through_work_id.as_deref() != Some(work_id) {
-                    return false;
-                }
-                goal.continued_through_work_id.clone_from(&previous);
-                true
-            });
+    for goal in &record.open_goals {
+        if goal.phase != GoalPhase::Active
+            || consumed(goal)
+            || goal.steps.is_empty()
+            || goal.steps.iter().any(|s| s.failure_sig.is_none())
+            || workers.iter().any(|worker| {
+                goal.steps.iter().any(|step| step.work_id == worker.id)
+                    && (worker.status.is_busy()
+                        || worker.status == TurnState::WaitingForUser
+                        || !worker.pending_cards.is_empty())
+            })
+        {
+            continue;
+        }
+        let Some(submission) = continuation_id(router_id, goal) else {
+            continue;
         };
-    let Some(router_record) = engine.session(router_id) else {
-        rollback_continuation(
-            &armed.origin_message_id,
-            &armed.work_id,
-            armed.previous_through.clone(),
-        );
+        let submitted =
+            engine.submitted_session(submission).as_deref() == Some(router_id);
+        if !submitted {
+            let Some(scope) =
+                dispatch_scope(&harness.state.root, &record, goal, &workers)
+            else {
+                let _ = engine.update_open_goals(router_id, |current| {
+                    let Some(entry) =
+                        current.open_goals.iter_mut().find(|g| *g == goal)
+                    else {
+                        return false;
+                    };
+                    entry.phase = GoalPhase::Blocked;
+                    true
+                });
+                continue;
+            };
+            #[cfg(test)]
+            if interrupt == Some(Interruption::BeforeSubmit) {
+                return;
+            }
+            let prompt = format_goal_continuation(&record, goal);
+            let result = harness.submit_message_targeted_locked(
+                Some(router_id),
+                &prompt,
+                Some(submission),
+                None,
+                None,
+                Some(ResumedSubmission {
+                    skip_contract_evolve: true,
+                    model_prompt_override: Some(prompt.clone()),
+                    display_text_override: Some(String::new()),
+                    skip_push_user_line: true,
+                    prompt_source: MessageSource::SystemEvent {
+                        event_kind: "goal_continuation".to_owned(),
+                    },
+                    is_router_announcement: false,
+                    bypass_busy_queue: true,
+                    origin_message_id: Some(goal.origin_message_id.clone()),
+                    turn_scope: Some(scope),
+                    pre_staged,
+                    ..ResumedSubmission::default()
+                }),
+            );
+            if result.is_err() {
+                return;
+            }
+        }
+        #[cfg(test)]
+        if interrupt == Some(Interruption::BeforeCursor) {
+            return;
+        }
+        if engine
+            .update_open_goals(router_id, |current| {
+                mark_consumed(current, goal)
+            })
+            .is_err()
+        {
+            harness.state.report_storage_error();
+        }
         return;
-    };
-    let Some(recovered_scope) =
-        crate::handle::router::space_state::recover_card_resume_turn_scope(
-            &harness.state.root,
-            &router_record,
-            Some(&armed.origin_message_id),
-        )
-        .ok()
-        .flatten()
-    else {
-        rollback_continuation(
-            &armed.origin_message_id,
-            &armed.work_id,
-            armed.previous_through.clone(),
-        );
-        return;
-    };
-    let mut bytes = [0_u8; 16];
-    let submission = getrandom::fill(&mut bytes)
-        .ok()
-        .map(|()| u128::from_le_bytes(bytes));
-    tracing::info!(
-        target: "flowy.timeline",
-        event = "goal_continuation_dispatched",
-        root_session_id = %router_id,
-        origin_message_id = %armed.origin_message_id,
-        "dispatched goal continuation"
-    );
-    let res = harness.submit_message_targeted(
-        Some(router_id),
-        &armed.prompt,
-        submission,
-        None,
-        None,
-        Some(ResumedSubmission {
-            skip_contract_evolve: true,
-            model_prompt_override: Some(armed.prompt.clone()),
-            display_text_override: Some(String::new()),
-            skip_push_user_line: true,
-            prompt_source: MessageSource::SystemEvent {
-                event_kind: "goal_continuation".to_owned(),
-            },
-            is_router_announcement: false,
-            bypass_busy_queue: true,
-            origin_message_id: Some(armed.origin_message_id.clone()),
-            turn_scope: Some(recovered_scope),
-            ..ResumedSubmission::default()
-        }),
-    );
-    if res.is_err() {
-        rollback_continuation(
-            &armed.origin_message_id,
-            &armed.work_id,
-            armed.previous_through.clone(),
-        );
     }
 }
 
@@ -472,6 +818,10 @@ pub(in crate::handle) fn try_park_readonly_disambiguation_for_worker(
     state.push_update(crate::handle::AgentUpdate::Sessions);
     true
 }
+
+#[cfg(test)]
+#[path = "../router_tests/goal_receipts.rs"]
+mod goal_receipts;
 
 /// If a settled `ReadOnly` Worker discovered `>= 2` same-basename regular
 /// workspace files for an originating user prompt expressing modification

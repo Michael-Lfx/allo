@@ -137,21 +137,30 @@ impl AgentRuntime {
     }
 
     pub(super) fn schedule_pending_router_followups(self: &Arc<Self>) {
+        let Some(engine) = lock(&self.engine).clone() else {
+            return;
+        };
+        if !self.state.shutdown_requested.load(Ordering::Acquire) {
+            self.recover_open_goals(&engine);
+        }
         if self.state.shutdown_requested.load(Ordering::Acquire)
             || !self.can_run_turns()
         {
             return;
         }
-        let engine = lock(&self.engine).clone();
-        let Some(engine) = engine else {
-            return;
-        };
         let routers: Vec<String> = engine
             .sessions()
             .into_iter()
             .filter(|rec| {
                 rec.role == SessionRole::Router
-                    && !rec.pending_router_followups.is_empty()
+                    && (!rec.pending_router_followups.is_empty()
+                        || (self
+                            .state
+                            .autonomous_drain
+                            .load(Ordering::Acquire)
+                            && rec.open_goals.iter().any(|g| {
+                                g.phase == flowy_agent_core::GoalPhase::Active
+                            })))
                     && self.is_session_route_allowed(&rec.id)
             })
             .map(|rec| rec.id)

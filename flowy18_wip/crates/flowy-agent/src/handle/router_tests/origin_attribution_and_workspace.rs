@@ -1554,7 +1554,7 @@ fn open_goal_continues_after_a_prerequisite_and_rejects_the_same_brief() {
 
     let server = RouterMockServer::start(
         Arc::clone(&gate),
-        Arc::new(move |req, _| {
+        Arc::new(move |req, gate| {
             if is_router_req(req) {
                 if req.last_user.starts_with("[GoalContinuation]") {
                     tools_slot.lock().unwrap().push(req.tool_names.clone());
@@ -1606,6 +1606,7 @@ fn open_goal_continues_after_a_prerequisite_and_rejects_the_same_brief() {
                 return MockReply::Text("survey done".into());
             }
             if req.last_user == "implement-step" {
+                gate.enter_and_wait("implement-step");
                 return MockReply::Text("implemented".into());
             }
             MockReply::Text("ok".into())
@@ -1618,14 +1619,27 @@ fn open_goal_continues_after_a_prerequisite_and_rejects_the_same_brief() {
     handle
         .submit_router_message(&router_id, 91_001, "refactor the service")
         .unwrap();
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+    gate.wait_for_key("implement-step", Duration::from_secs(8));
+    let pending = engine.session(&router_id).unwrap().open_goals.remove(0);
+    gate.release("implement-step");
+    assert_eq!(pending.phase, flowy_agent_core::GoalPhase::Active);
+    assert_eq!(pending.steps.len(), 2);
+    assert_eq!(pending.steps[1].failure_sig, None);
     wait_until(
         Duration::from_secs(8),
         || {
             !handle.has_busy_session()
+                && !handle.has_active_claim()
                 && handle.child_works(&router_id).len() == 2
                 && saw_same_path.load(Ordering::SeqCst)
+                && engine.with_session(&router_id, |record| {
+                    record.open_goals.first().is_some_and(|goal| {
+                        goal.phase == flowy_agent_core::GoalPhase::Done
+                    })
+                }) == Some(true)
         },
-        "goal continuation dispatches the next step",
+        "the final worker finishes and its receipt settles the goal",
     );
     let tools = continuation_tools.lock().unwrap().clone();
     assert!(
@@ -1635,7 +1649,6 @@ fn open_goal_continues_after_a_prerequisite_and_rejects_the_same_brief() {
         }),
         "continuation turn keeps the normal router tools: {tools:?}"
     );
-    let engine = lock(&handle.inner.engine).clone().unwrap();
     let goal = engine
         .session(&router_id)
         .and_then(|record| record.open_goals.into_iter().next())

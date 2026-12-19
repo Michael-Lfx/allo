@@ -165,11 +165,34 @@ pub enum GoalPhase {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoalStep {
     pub work_id: String,
+    /// Original accepted dispatch. A correction supersedes its execution,
+    /// but must not turn replay of the original receipt into a new step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_receipt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub completes_request: bool,
     pub brief_hash: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub brief_preview: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_sig: Option<String>,
+    /// Evidence displaced from the router's (origin, worker) chat slot by
+    /// a later step. It is still subject to lease and submission validation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub displaced_result: Option<Box<QuestionResultRecord>>,
+}
+
+impl GoalStep {
+    #[must_use]
+    pub fn current_receipt(&self) -> Option<&str> {
+        self.revision_receipt_id
+            .as_deref()
+            .or(self.receipt_id.as_deref())
+    }
 }
 
 const fn default_goal_budget() -> u32 {
@@ -194,6 +217,53 @@ pub struct OpenGoal {
     pub steps: Vec<GoalStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continued_through_work_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued_through_receipt_id: Option<String>,
+}
+
+impl OpenGoal {
+    /// Preserve attribution, never a second copy of the visible reply. A
+    /// late, older dispatch cannot certify the newer step that it displaces.
+    pub(crate) fn retain_displaced_result(
+        &mut self,
+        previous: &QuestionResultRecord,
+        next: &QuestionResultRecord,
+    ) {
+        if self.phase != GoalPhase::Active
+            || previous.origin_message_id.as_ref()
+                != Some(&self.origin_message_id)
+            || previous.worker_id != next.worker_id
+            || previous.submission_id.is_none()
+        {
+            return;
+        }
+        let (Some(old), Some(new)) = (&previous.receipt_id, &next.receipt_id)
+        else {
+            return;
+        };
+        let Some(end) = self.steps.iter().position(|s| {
+            s.work_id == next.worker_id
+                && s.current_receipt() == Some(new.as_str())
+        }) else {
+            return;
+        };
+        if let Some(step) = self.steps[..end].iter_mut().find(|s| {
+            s.work_id == previous.worker_id
+                && s.current_receipt() == Some(old.as_str())
+        }) {
+            step.displaced_result = Some(Box::new(QuestionResultRecord {
+                worker_id: previous.worker_id.clone(),
+                origin_message_id: previous.origin_message_id.clone(),
+                receipt_id: previous.receipt_id.clone(),
+                submission_id: previous.submission_id.clone(),
+                attempt_id: previous.attempt_id.clone(),
+                contract_revision: previous.contract_revision,
+                is_error: previous.is_error,
+                missing_items: previous.missing_items.clone(),
+                ..Default::default()
+            }));
+        }
+    }
 }
 
 /// Stable brief identity used to reject a repeated path.

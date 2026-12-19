@@ -10,10 +10,10 @@ use flowy_agent_core::{
 };
 
 use super::dispatch_planner::{
-    dispatch_fingerprint_for_request, gate_open_goal_dispatch,
-    gate_same_production_goal, record_goal_step,
+    dispatch_fingerprint_for_request, dispatch_goal_key,
+    gate_open_goal_dispatch, gate_same_production_goal,
     resolve_dispatch_expected_deliverables,
-    resolve_dispatch_expected_deliverables_with_fallback,
+    resolve_dispatch_expected_deliverables_with_fallback, stamped_fingerprint,
 };
 use super::managed_plan::guard_dispatch_directory_hijack;
 use super::ownership_guard::{
@@ -35,6 +35,48 @@ pub(super) enum DispatchIntent {
 }
 
 impl AgentRuntime {
+    /// Rebuild missing registrations even if the previous host died after
+    /// accepting work and before it saved the router ledger.
+    pub(in crate::handle) fn recover_open_goals(
+        &self,
+        engine: &flowy_agent_core::Engine,
+    ) {
+        let _dispatch = lock(&self.state.dispatch);
+        let Ok(receipts) = AcceptanceQueue::new(self.state.root.clone()).all()
+        else {
+            self.state.report_storage_error();
+            return;
+        };
+        let routers: std::collections::BTreeSet<_> = receipts
+            .iter()
+            .filter(|receipt| {
+                !receipt.cancelled && receipt.origin_message_id.is_some()
+            })
+            .filter_map(|receipt| receipt.router_session_id.as_deref())
+            .collect();
+        for router_id in routers {
+            if !engine
+                .with_session(router_id, |record| {
+                    record.role == SessionRole::Router
+                })
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let workers = engine.child_sessions(router_id);
+            if engine
+                .update_open_goals(router_id, |record| {
+                    super::dispatch_planner::recover_goal_steps(
+                        record, &receipts, &workers,
+                    )
+                })
+                .is_err()
+            {
+                self.state.report_storage_error();
+            }
+        }
+    }
+
     pub(in crate::handle) fn dispatch_work_from_router(
         self: &Arc<Self>,
         router_id: &str,
@@ -260,26 +302,83 @@ impl AgentRuntime {
                     Vec::new()
                 }
             };
-            let fingerprint = dispatch_fingerprint_for_request(
+            let payload = dispatch_fingerprint_for_request(
                 &req,
                 brief,
                 &expected_deliverables,
                 &propagated_context,
             );
-            if let Some(dedup) = self.lookup_idempotent_dispatch(
-                &engine,
-                router_id,
-                explicit_request_id,
-                dispatch_identity.as_deref(),
-                &fingerprint,
-                None,
-            )? {
+            let goal_key = dispatch_goal_key(&req, &effective_scope)?;
+            let queue = AcceptanceQueue::new(self.state.root.clone());
+            // A missing journal must not be confused with a negative lookup.
+            // In particular a legacy key with no recorded intent is replay-only.
+            let tracks_goal = intent == DispatchIntent::Standard
+                && req.automation_turn_scope.is_none()
+                && origin_message_id.as_ref().is_some_and(|origin| {
+                    !req.completes_request
+                        || parent
+                            .open_goals
+                            .iter()
+                            .any(|g| &g.origin_message_id == origin)
+                });
+            let fingerprint = stamped_fingerprint(
+                &payload,
+                &goal_key,
+                req.completes_request,
+                tracks_goal,
+            );
+            let previous = if let Some(old) = explicit_request_id
+                .and_then(|key| parent.dispatch_requests.get(key))
+            {
+                Some(old.fingerprint.clone())
+            } else {
+                queue
+                    .find_by_dispatch_identity(
+                        router_id,
+                        dispatch_identity.as_deref(),
+                        explicit_request_id,
+                    )
+                    .map_err(|_| "STORAGE_ERROR")?
+                    .map(|receipt| {
+                        receipt
+                            .dispatch_fingerprint
+                            .ok_or("IDEMPOTENCY_CONFLICT")
+                    })
+                    .transpose()?
+            };
+            if let Some(old) = previous {
+                // Replaying the same call can observe a different open-goal
+                // set. Only the original stamp controls step registration.
+                let matches_request = old == payload
+                    || old == fingerprint
+                    || (req.completes_request
+                        && old
+                            == stamped_fingerprint(
+                                &payload,
+                                &goal_key,
+                                true,
+                                !tracks_goal,
+                            ));
+                if !matches_request {
+                    return Err("IDEMPOTENCY_CONFLICT");
+                }
+                let dedup = self
+                    .lookup_idempotent_dispatch(
+                        &engine,
+                        router_id,
+                        explicit_request_id,
+                        dispatch_identity.as_deref(),
+                        &old,
+                        None,
+                    )?
+                    .ok_or("IDEMPOTENCY_CONFLICT")?;
+                if tracks_goal {
+                    self.reconcile_dispatch_steps(
+                        &engine, router_id, &queue, false,
+                    )?;
+                }
                 return Ok(dedup);
             }
-            let origin_message_id =
-                req.caller_submission_id.as_deref().and_then(|sub| {
-                    engine.origin_message_id_for_submission(router_id, sub)
-                });
             if let Some(origin) = origin_message_id.as_deref() {
                 gate_open_goal_dispatch(
                     &engine, router_id, &parent, origin, brief,
@@ -303,14 +402,14 @@ impl AgentRuntime {
             {
                 return Err("XLSX_PREFLIGHT_REQUIRES_INDEPENDENT_PROJECT_TASK");
             }
-            if effective_target.is_none() {
-                gate_same_production_goal(
-                    &engine,
-                    router_id,
-                    origin_message_id.as_deref(),
-                    req.goal_capability.as_deref(),
-                )?;
-            }
+            gate_same_production_goal(
+                &engine,
+                &parent,
+                &queue,
+                origin_message_id.as_deref(),
+                &req,
+                &goal_key,
+            )?;
             if let Some(dep) = req.dependency.as_ref() {
                 validate_dependency_spec(
                     &engine,
@@ -517,7 +616,7 @@ impl AgentRuntime {
                             active_turn_prev_status: None,
                             card_receipts: BTreeMap::new(),
                             active_dispatch_receipt_id: None,
-                            last_route_key: parent.last_route_key.clone(),
+                            last_route_key: parent.last_route_key,
                             matter_id: None,
                             created_in_service_epoch: Some(
                                 self.service_epoch(),
@@ -603,7 +702,6 @@ impl AgentRuntime {
                 self.state.report_storage_error();
                 return Err("STORAGE_ERROR");
             }
-            let queue = AcceptanceQueue::new(self.state.root.clone());
             if crate::handle::gate_trace::enabled() {
                 tracing::debug!(
                     target: "flowy.delivery_gate", stage = "dispatch_plan",
@@ -736,32 +834,12 @@ impl AgentRuntime {
                 mode = ?access_mode,
                 "work accepted into durable queue"
             );
-            if let Some(origin) = origin_message_id.as_deref() {
-                let objective = parent
-                    .messages
-                    .iter()
-                    .find(|message| message.id == origin)
-                    .map_or_default(flowy_agent_core::Message::text);
-                if record_goal_step(
-                    &engine,
-                    router_id,
-                    origin,
-                    &objective,
-                    &worker_id,
-                    brief,
-                    req.completes_request,
-                )
-                .is_err()
-                {
-                    let _ = queue.cancel(&receipt.id, now_ms());
-                    self.state.work_pool.settle_task_status(
-                        &receipt.id,
-                        flowy_agent_store::WorkQueueStatus::Cancelled,
-                    );
-                    rollback_new_worker();
-                    self.state.report_storage_error();
-                    return Err("STORAGE_ERROR");
-                }
+            if tracks_goal {
+                // Both queues are durable. On an index error recovery can
+                // register this dispatch without another enqueue.
+                self.reconcile_dispatch_steps(
+                    &engine, router_id, &queue, true,
+                )?;
             }
             let _ = engine.record_worker_receipt_attribution(
                 &worker_id,

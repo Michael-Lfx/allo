@@ -355,10 +355,15 @@ impl AgentRuntime {
                 prompt = prompt.with_submission(sub.clone());
             }
         }
+        // Keep the continuation prompt internal, but render its answer just
+        // as history restore does. Summary-only announcements remain hidden.
+        let is_internal_event_turn = is_router_announcement
+            || matches!(
+                prompt.source,
+                MessageSource::SystemEvent { .. } | MessageSource::CardResume
+            );
         let is_background_announcement = is_router_announcement
-            || matches!(prompt.source, MessageSource::SystemEvent { .. });
-        let is_internal_event_turn = is_background_announcement
-            || matches!(prompt.source, MessageSource::CardResume);
+            || matches!(&prompt.source, MessageSource::SystemEvent { event_kind } if event_kind != "goal_continuation");
         let skip_auto_title =
             core_session.role == SessionRole::Worker || is_internal_event_turn;
         let pre_resolved_contract =
