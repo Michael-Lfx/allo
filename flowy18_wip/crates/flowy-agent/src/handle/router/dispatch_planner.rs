@@ -167,32 +167,45 @@ pub(super) fn dispatch_goal_key(
     Ok(crate::delivery::hash_bytes(&goal))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DispatchStage {
+    Single,
+    Prerequisite,
+    Final,
+}
+
 pub(super) fn stamped_fingerprint(
     payload: &str,
     goal_key: &str,
     completes_request: bool,
+    tracks_goal: bool,
 ) -> String {
-    let kind = if completes_request { "final" } else { "step" };
+    let kind = match (completes_request, tracks_goal) {
+        (false, _) => "step",
+        (true, true) => "final",
+        (true, false) => "single",
+    };
     format!("dispatch-v2:{kind}:{goal_key}:{payload}")
 }
 
-/// Parsed only from host-written dispatch records. In particular revisions,
-/// resumes and pre-v2 receipts do not imply permission to finish a request.
-pub(in crate::handle) fn dispatch_stamp(
+/// Goal membership is fixed at acceptance. Older prerequisites may later
+/// leave the journal, and a standalone request can predate a new goal.
+fn dispatch_stamp(
     receipt: &flowy_agent_core::AcceptedMessage,
-) -> Option<(bool, &str)> {
+) -> Option<(DispatchStage, &str)> {
     let stamp = receipt
         .dispatch_fingerprint
         .as_deref()?
         .strip_prefix("dispatch-v2:")?;
     let (kind, rest) = stamp.split_once(':')?;
     let (key, payload) = rest.split_once(':')?;
-    let completes = match kind {
-        "step" => false,
-        "final" => true,
+    let stage = match kind {
+        "step" => DispatchStage::Prerequisite,
+        "final" => DispatchStage::Final,
+        "single" => DispatchStage::Single,
         _ => return None,
     };
-    (key.len() == 64 && payload.len() == 64).then_some((completes, key))
+    (key.len() == 64 && payload.len() == 64).then_some((stage, key))
 }
 
 fn push_unique_deliverable(
@@ -496,7 +509,6 @@ pub(in crate::handle) fn recover_goal_steps(
     workers: &[SessionRecord],
 ) -> bool {
     let mut changed = bind_legacy_steps(record, receipts, workers);
-    let mut started = std::collections::BTreeSet::new();
     for receipt in receipts {
         if receipt.router_session_id.as_ref() != Some(&record.id)
             || receipt.cancelled
@@ -504,17 +516,7 @@ pub(in crate::handle) fn recover_goal_steps(
         {
             continue;
         }
-        if let Some(origin) = receipt.origin_message_id.as_ref()
-            && record.open_goals.iter().any(|g| {
-                g.steps
-                    .iter()
-                    .any(|step| step.receipt_id.as_ref() == Some(&receipt.id))
-            })
-        {
-            started.insert(origin);
-            continue;
-        }
-        let (Some(origin), Some(id), Some((completes, _))) = (
+        let (Some(origin), Some(id), Some((stage, _))) = (
             receipt.origin_message_id.as_ref(),
             receipt
                 .target_session_id
@@ -540,12 +542,14 @@ pub(in crate::handle) fn recover_goal_steps(
                 && result.submission_id == receipt.submission_id
                 && !result.missing_items.is_empty()
         });
-        if !completes || missing {
-            started.insert(origin);
-        }
-        if started.contains(origin) {
-            changed |=
-                register_dispatch(record, receipt, id, completes, missing);
+        if stage != DispatchStage::Single || missing {
+            changed |= register_dispatch(
+                record,
+                receipt,
+                id,
+                stage != DispatchStage::Prerequisite,
+                missing,
+            );
         }
     }
     changed

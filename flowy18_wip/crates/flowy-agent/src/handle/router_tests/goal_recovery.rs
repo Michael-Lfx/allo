@@ -209,6 +209,20 @@ fn replaying_a_single_dispatch_cannot_append_it_to_a_later_goal() {
     assert_eq!(run.restart(config).goal(), goal);
 }
 
+fn other_completion(run: &GoalRun) {
+    let other = run
+        .queue
+        .accept(Some("unrelated"), "other session", now_ms())
+        .unwrap();
+    assert!(
+        run.queue
+            .take(&other.id, "other", now_ms(), 60_000)
+            .unwrap()
+            .is_some()
+    );
+    assert!(run.queue.complete(&other.id, "other", now_ms()).unwrap());
+}
+
 /// Let other sessions age the first completed receipt out of the shared
 /// journal. Neither a larger history limit nor a fabricated saved goal is
 /// involved in the positive case.
@@ -221,19 +235,7 @@ fn after_compaction(reuse: bool) -> GoalRun {
         .unwrap();
     assert_eq!(run.goal().steps[0].failure_sig.as_deref(), Some(""));
     assert_eq!(run.goal().steps[1].failure_sig, None);
-    let fill = || {
-        let other = run
-            .queue
-            .accept(Some("unrelated"), "other session", now_ms())
-            .unwrap();
-        assert!(
-            run.queue
-                .take(&other.id, "other", now_ms(), 60_000)
-                .unwrap()
-                .is_some()
-        );
-        assert!(run.queue.complete(&other.id, "other", now_ms()).unwrap());
-    };
+    let fill = || other_completion(&run);
     for _ in 0..198 {
         fill();
     }
@@ -326,6 +328,101 @@ fn missing_journal_without_current_proof_blocks_recovery() {
     run.schedule();
     assert_eq!(run.goal().phase, GoalPhase::Done);
     assert_eq!(run.queue.all().unwrap().len(), 200);
+}
+
+#[test]
+fn revision_supersedes_compacted_success_before_it_can_close() {
+    let run = after_compaction(false);
+    let worker = &run.goal().steps[0].work_id;
+    let revision = run
+        .handle
+        .revise_work(&run.router, worker, NEXT, "correction")
+        .unwrap();
+    assert_eq!(
+        run.handle.receipt_state(&revision.receipt_id),
+        Some(ReceiptState::Queued)
+    );
+    run.schedule();
+    let pending = run.goal();
+    assert_eq!(pending.phase, GoalPhase::Active);
+    assert_eq!(
+        pending.steps[0].revision_receipt_id.as_ref(),
+        Some(&revision.receipt_id)
+    );
+    assert_eq!(pending.steps[0].failure_sig, None);
+    assert_eq!(pending.steps[0].task_version, Some(2));
+    run.complete(&revision);
+    run.schedule();
+    assert_eq!(run.goal().phase, GoalPhase::Done);
+}
+
+fn evict_old_terminals(run: &GoalRun) {
+    for _ in 0..200 {
+        other_completion(run);
+    }
+    run.queue.compact_with_thresholds(0, 0).unwrap();
+}
+
+#[test]
+fn verified_correction_survives_its_own_journal_eviction() {
+    let run = GoalRun::new();
+    let first = run.consumed_prerequisite();
+    let revision = run
+        .handle
+        .revise_work(&run.router, &first.work_id, NEXT, "correction")
+        .unwrap();
+    run.schedule();
+    run.complete(&revision);
+    let last = run.send("final", LAST, None, true).unwrap();
+    let active = run.goal();
+    assert_eq!(active.steps[0].task_version, Some(2));
+    assert_eq!(active.steps[0].failure_sig.as_deref(), Some(""));
+    evict_old_terminals(&run);
+    assert!(run.queue.get(&revision.receipt_id).unwrap().is_none());
+    run.complete(&last);
+    let config = run.handle.current_config();
+    let run = run.restart(config);
+    run.schedule();
+    let settled = run.goal();
+    assert_eq!(settled.phase, GoalPhase::Done);
+    assert_eq!(
+        settled.steps[0].revision_receipt_id.as_ref(),
+        Some(&revision.receipt_id)
+    );
+    assert_eq!(settled.continuations_used, 1);
+}
+
+#[test]
+fn new_final_dispatch_after_compaction_survives_registration_loss() {
+    let run = GoalRun::new();
+    let first = run.consumed_prerequisite();
+    evict_old_terminals(&run);
+    assert!(run.queue.get(&first.receipt_id).unwrap().is_none());
+    let old = run.goal();
+    let last = run.send("last", LAST, None, true).unwrap();
+    let pending = run.goal();
+    assert_eq!(pending.steps.len(), 2);
+    assert_eq!(pending.steps[1].receipt_id.as_ref(), Some(&last.receipt_id));
+    assert_eq!(pending.continuations_used, 1);
+    assert_eq!(pending.phase, GoalPhase::Active);
+    // Restore the index as it was just before acceptance. Rebuild only
+    // from the surviving journal and the previously settled goal.
+    run.engine
+        .update_open_goals(&run.router, |rec| {
+            rec.open_goals[0] = old;
+            true
+        })
+        .unwrap();
+    let config = run.handle.current_config();
+    let run = run.restart(config);
+    assert_eq!(run.goal(), pending);
+    let replay = run.send("last", LAST, None, true).unwrap();
+    assert!(replay.deduplicated);
+    assert_eq!(replay.receipt_id, last.receipt_id);
+    assert_eq!(run.goal(), pending);
+    run.complete(&last);
+    run.schedule();
+    assert_eq!(run.goal().phase, GoalPhase::Done);
 }
 
 #[test]

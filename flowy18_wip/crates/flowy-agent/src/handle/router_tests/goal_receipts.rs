@@ -831,6 +831,16 @@ fn terminal_loopback(single: bool, end: End) {
         actual.iter().all(|r| r.attempts == 1
             && r.target_session_id == last.target_session_id)
     );
+    if !single {
+        let versions: Vec<_> = restored.open_goals[0]
+            .steps
+            .iter()
+            .map(|s| s.task_version)
+            .collect();
+        assert_eq!(versions, [Some(1), Some(2), Some(3)]);
+        assert_eq!(result.contract_revision, 3);
+        assert_eq!(reopened.child_works(&router)[0].contract_revision, Some(3));
+    }
     let continuations = requests
         .iter()
         .filter(|r| {

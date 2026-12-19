@@ -64,6 +64,15 @@ fn apply_corrections(
         // Associate the correction with the last prior dispatch, not the
         // worker's last dispatch as of this wake.
         let before = if let Some(id) = &revision.receipt_id {
+            if goal.steps.iter().any(|s| {
+                s.work_id == worker.id
+                    && s.revision_receipt_id.as_ref() == Some(id)
+                    && s.task_version == Some(revision.target_version)
+            }) {
+                // Already bound. Validate the outcome even when this
+                // correction itself is no longer in the terminal journal.
+                continue;
+            }
             let Some(end) = receipts.iter().position(|r| r.id == *id) else {
                 goal.phase = GoalPhase::Blocked;
                 return true;
@@ -72,11 +81,33 @@ fn apply_corrections(
         } else {
             receipts
         };
-        let Some(step) = goal.steps.iter_mut().rfind(|s| {
+        let target = goal.steps.iter().rposition(|s| {
             s.work_id == worker.id
                 && before.iter().any(|r| Some(&r.id) == s.receipt_id.as_ref())
-        }) else {
-            continue;
+        });
+        let step = if let Some(index) = target {
+            &mut goal.steps[index]
+        } else {
+            // No earlier receipt remains. A unique, already verified
+            // predecessor with a lower version still identifies the target.
+            let mut prior =
+                goal.steps.iter_mut().filter(|s| s.work_id == worker.id);
+            let (Some(only), None) = (prior.next(), prior.next()) else {
+                goal.phase = GoalPhase::Blocked;
+                return true;
+            };
+            if receipts
+                .iter()
+                .any(|r| Some(&r.id) == only.receipt_id.as_ref())
+            {
+                // The visible dispatch followed the correction.
+                continue;
+            }
+            if only.task_version.is_none() || only.failure_sig.is_none() {
+                goal.phase = GoalPhase::Blocked;
+                return true;
+            }
+            only
         };
         if revision.target_version <= step.task_version.unwrap_or(0) {
             continue;

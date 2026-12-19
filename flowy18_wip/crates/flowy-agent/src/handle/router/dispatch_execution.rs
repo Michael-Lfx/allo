@@ -309,8 +309,6 @@ impl AgentRuntime {
                 &propagated_context,
             );
             let goal_key = dispatch_goal_key(&req, &effective_scope)?;
-            let fingerprint =
-                stamped_fingerprint(&payload, &goal_key, req.completes_request);
             let queue = AcceptanceQueue::new(self.state.root.clone());
             // A missing journal must not be confused with a negative lookup.
             // In particular a legacy key with no recorded intent is replay-only.
@@ -323,6 +321,12 @@ impl AgentRuntime {
                             .iter()
                             .any(|g| &g.origin_message_id == origin)
                 });
+            let fingerprint = stamped_fingerprint(
+                &payload,
+                &goal_key,
+                req.completes_request,
+                tracks_goal,
+            );
             let previous = if let Some(old) = explicit_request_id
                 .and_then(|key| parent.dispatch_requests.get(key))
             {
@@ -343,7 +347,19 @@ impl AgentRuntime {
                     .transpose()?
             };
             if let Some(old) = previous {
-                if old != payload && old != fingerprint {
+                // Replaying the same call can observe a different open-goal
+                // set. Only the original stamp controls step registration.
+                let matches_request = old == payload
+                    || old == fingerprint
+                    || (req.completes_request
+                        && old
+                            == stamped_fingerprint(
+                                &payload,
+                                &goal_key,
+                                true,
+                                !tracks_goal,
+                            ));
+                if !matches_request {
                     return Err("IDEMPOTENCY_CONFLICT");
                 }
                 let dedup = self
