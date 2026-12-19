@@ -562,11 +562,21 @@ pub(in crate::handle) fn worker_failure_evidence(
     } else {
         shown.as_str()
     };
-    let goal = rec
-        .work_contract
-        .as_ref()
-        .and_then(|contract| contract.goal_capability.as_deref())
-        .unwrap_or("-");
+    let goal = super::goal_belief::submission_goal(
+        engine,
+        &rec,
+        submission_id,
+        rec.work_contract
+            .iter()
+            .filter_map(|contract| contract.goal_capability.as_deref())
+            .chain(messages.iter().flat_map(|m| &m.content).filter_map(
+                |block| match block {
+                    ContentBlock::ToolCall { name, .. } => Some(name.as_str()),
+                    _ => None,
+                },
+            )),
+    )
+    .unwrap_or("-");
     let succeeded =
         super::goal_belief::succeeded_tool_names(&rec, submission_id).join(",");
     failure_evidence_line(
@@ -830,28 +840,17 @@ pub(super) fn reconcile_successful_announcement(
                 })
             })
         });
-    let mut summary_saved = false;
-    if needs_synthesis
+    let summary_saved = needs_synthesis
         && summary_grounded
-        && let (Some(origin_id), Some(summary)) = (single_origin, summary_text)
-    {
-        let expected_revs: Vec<_> = evidence
-            .iter()
-            .map(|r| (r.result_key.clone(), r.contract_revision))
-            .collect();
-        if engine
-            .record_question_summary(
-                router_id,
-                origin_id,
-                &expected_revs,
-                summary,
-            )
-            .unwrap_or(false)
-        {
-            summary_saved = true;
-            harness.state.stream_changed(router_id);
-        }
-    }
+        && single_origin.zip(summary_text).is_some_and(
+            |(origin_id, summary)| {
+                engine
+                    .record_question_summary_for_results(
+                        router_id, origin_id, evidence, summary,
+                    )
+                    .unwrap_or(false)
+            },
+        );
     let _ = engine.mark_question_results_delivered(
         router_id,
         &keys_for_slot,

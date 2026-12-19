@@ -608,6 +608,19 @@ fn check_summary(replacement: Replacement, late: bool, anchor_east: bool) {
         let before = f.results();
         f.announce(&batch, draft_id, DRAFT);
         assert_eq!(f.results(), before);
+        // The replacement could also race the interval after the host
+        // checks the prompt and before the Engine takes its write lock.
+        assert!(
+            !f.engine()
+                .record_question_summary_for_results(
+                    ROUTER,
+                    QUESTION,
+                    &batch,
+                    DRAFT.to_owned()
+                )
+                .unwrap()
+        );
+        assert_eq!(f.results(), before);
     }
     check_visible_pair(&f);
     let f = f.reopen();

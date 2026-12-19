@@ -17,51 +17,61 @@ pub(in crate::handle) fn capability_goal_met(
     worker_id: &str,
     submission_id: Option<&str>,
 ) -> bool {
-    let (Some(sub), Some(worker)) = (submission_id, engine.session(worker_id))
-    else {
+    let Some(worker) = engine.session(worker_id) else {
         return false;
     };
     let Some(contract) = worker.work_contract.as_ref() else {
         return false;
     };
-    let Some(goal) = contract.goal_capability.as_deref() else {
-        return false;
-    };
-    // The capability is only a tool name. It cannot discharge a file
-    // contract or select a particular tracked object.
     if !contract.required_items.is_empty()
         || !contract.objects.is_empty()
         || worker.scoped_target_lock.is_some()
-        || !succeeded_tool_names(&worker, Some(sub))
-            .iter()
-            .any(|name| name == goal)
     {
         return false;
     }
-    let Some(id) = worker
-        .submission_attributions
-        .get(sub)
-        .and_then(|attr| attr.receipt_id.as_deref())
-    else {
+    let tools = succeeded_tool_names(&worker, submission_id);
+    if tools.is_empty() {
         return false;
-    };
-    // A retry can rebind a receipt even while the old messages survive.
-    AcceptanceQueue::new(engine.root())
-        .get(id)
-        .ok()
-        .flatten()
-        .is_some_and(|receipt| {
-            receipt.strict_target
-                && !receipt.cancelled
-                && !receipt.dead
-                && !receipt.quarantined
-                && !receipt.needs_verification
-                && receipt.expected_deliverables.is_empty()
-                && receipt.expected_write_paths.is_empty()
-                && receipt.router_session_id == worker.root_session_id
-                && receipt.last_attempt_id.is_some()
-                && receipt_matches_submission(&worker, sub, &receipt)
-        })
+    }
+    submission_goal(
+        engine,
+        &worker,
+        submission_id,
+        tools.iter().map(String::as_str),
+    )
+    .is_some()
+}
+
+pub(super) fn submission_goal<'a>(
+    engine: &Engine,
+    worker: &SessionRecord,
+    submission_id: Option<&str>,
+    mut candidates: impl Iterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let sub = submission_id?;
+    let root = worker.root_session_id.as_ref()?;
+    let attr = worker.submission_attributions.get(sub)?;
+    let id = attr.receipt_id.as_deref()?;
+    let receipt = AcceptanceQueue::new(engine.root()).get(id).ok()??;
+    if !receipt.strict_target
+        || receipt.cancelled
+        || receipt.dead
+        || receipt.quarantined
+        || receipt.needs_verification
+        || !receipt.expected_deliverables.is_empty()
+        || !receipt.expected_write_paths.is_empty()
+        || receipt.router_session_id.as_ref() != Some(root)
+        || attr.origin_message_id != receipt.origin_message_id
+        || attr.router_session_id != receipt.router_session_id
+        || attr.attempt_id != receipt.last_attempt_id
+        || receipt.last_attempt_id.is_none()
+        || !receipt_matches_submission(worker, sub, &receipt)
+    {
+        return None;
+    }
+    candidates.find(|name| {
+        crate::handle::router::receipt_has_tool_goal(worker, &receipt, name)
+    })
 }
 
 pub(super) fn submission_scope_matches(

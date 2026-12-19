@@ -208,6 +208,31 @@ fn dispatch_stamp(
     (key.len() == 64 && payload.len() == 64).then_some((stage, key))
 }
 
+/// Use the goal accepted for this receipt. A later dispatch can already
+/// have changed the Worker's current capability without claiming a turn.
+pub(in crate::handle) fn receipt_has_tool_goal(
+    worker: &SessionRecord,
+    receipt: &flowy_agent_core::AcceptedMessage,
+    capability: &str,
+) -> bool {
+    let Some((_, key)) = dispatch_stamp(receipt) else {
+        return false;
+    };
+    let scope = super::ownership_guard::EffectiveDispatchScope {
+        origin: worker.origin.clone(),
+        workspace: worker
+            .workspace
+            .as_ref()
+            .map(|ws| crate::AgentWorkspace::for_root(ws.root.clone())),
+        confirmed_scope: true,
+    };
+    let goal = DispatchWorkRequest {
+        goal_capability: Some(capability.to_owned()),
+        ..Default::default()
+    };
+    dispatch_goal_key(&goal, &scope).is_ok_and(|candidate| candidate == key)
+}
+
 fn push_unique_deliverable(
     out: &mut Vec<flowy_agent_core::RequiredDeliverable>,
     item: flowy_agent_core::RequiredDeliverable,

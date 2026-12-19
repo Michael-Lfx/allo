@@ -221,14 +221,18 @@ impl Engine {
         let prev_updated = record.updated_at;
         let updated_at = incoming.updated_at_ms;
         let incoming_origin = incoming.origin_message_id.clone();
-        let incoming_rev = incoming.contract_revision;
-        let incoming_key = incoming.result_key.clone();
         if let Some(pos) = slot {
             let existing = &mut record.question_results[pos];
             if incoming.contract_revision < existing.contract_revision {
                 return Ok(false);
             }
             if incoming.contract_revision == existing.contract_revision
+                && incoming.result_key == existing.result_key
+                && incoming.attempt_id == existing.attempt_id
+                && incoming.sources == existing.sources
+                && incoming.data_timestamp == existing.data_timestamp
+                && incoming.missing_items == existing.missing_items
+                && incoming.legacy_fallback == existing.legacy_fallback
                 && incoming.submission_id == existing.submission_id
                 && incoming.receipt_id == existing.receipt_id
                 && incoming.body == existing.body
@@ -249,22 +253,12 @@ impl Engine {
         } else {
             record.question_results.push(incoming);
         }
-        // Invalidate any stale summary on sibling results for the same origin
-        // when a new result commits or advances `contract_revision`.
+        // Reclaim can replace one answer without changing its key or the
+        // group's maximum revision. Only an equivalent replay (above) can
+        // leave a synthesis of the previous set intact.
         if let Some(origin) = incoming_origin.as_deref() {
             for entry in &mut record.question_results {
-                if entry.origin_message_id.as_deref() != Some(origin) {
-                    continue;
-                }
-                let stale_rev = entry
-                    .summary_contract_revision
-                    .is_some_and(|rev| rev < incoming_rev);
-                let new_uncovered = entry.summary_body.is_some()
-                    && !entry
-                        .summary_result_keys
-                        .iter()
-                        .any(|k| k == &incoming_key);
-                if stale_rev || new_uncovered {
+                if entry.origin_message_id.as_deref() == Some(origin) {
                     entry.summary_body = None;
                     entry.summary_contract_revision = None;
                     entry.summary_result_keys.clear();
@@ -344,14 +338,67 @@ impl Engine {
         expected_revisions: &[(String, u32)],
         summary_body: String,
     ) -> std::io::Result<bool> {
+        self.save_question_summary(
+            router_id,
+            origin_message_id,
+            expected_revisions,
+            &[],
+            summary_body,
+        )
+    }
+
+    /// Attach an asynchronous report only if its exact inputs are current
+    /// under the same lock that persists it, including same-key retries.
+    pub fn record_question_summary_for_results(
+        &self,
+        router_id: &str,
+        origin_message_id: &str,
+        evidence: &[crate::session::QuestionResultRecord],
+        summary_body: String,
+    ) -> std::io::Result<bool> {
+        let expected: Vec<_> = evidence
+            .iter()
+            .map(|r| (r.result_key.clone(), r.contract_revision))
+            .collect();
+        self.save_question_summary(
+            router_id,
+            origin_message_id,
+            &expected,
+            evidence,
+            summary_body,
+        )
+    }
+
+    fn save_question_summary(
+        &self,
+        router_id: &str,
+        origin_message_id: &str,
+        expected_revisions: &[(String, u32)],
+        evidence: &[crate::session::QuestionResultRecord],
+        summary_body: String,
+    ) -> std::io::Result<bool> {
         let trimmed = summary_body.trim();
         if trimmed.is_empty() || expected_revisions.is_empty() {
             return Ok(false);
         }
         let mut inner = self.lock_inner();
+        if evidence.iter().any(|r| {
+            inner.index.get(&r.worker_id).is_none_or(|worker| {
+                worker.root_session_id.as_deref() != Some(router_id)
+                    || worker.current_task_version() != r.contract_revision
+            })
+        }) {
+            return Ok(false);
+        }
         let Some(record) = inner.index.get_mut(router_id) else {
             return Ok(false);
         };
+        if evidence
+            .iter()
+            .any(|r| !record.question_results.contains(r))
+        {
+            return Ok(false);
+        }
         let mut expected_max_rev = 0_u32;
         let mut expected_keys = Vec::with_capacity(expected_revisions.len());
         for (result_key, expected_rev) in expected_revisions {

@@ -687,6 +687,12 @@ fn sc03c_pending_continuation_cannot_change_the_claimed_goal() {
                 [if saved { GOAL } else { "glob" }]
             );
             let reopened = capability_goal_met(&cold, &f.worker, Some(&f.sub));
+            let evidence =
+                worker_failure_evidence(&cold, &f.worker, Some(&f.sub), 1);
+            assert!(
+                evidence.starts_with(&format!("goal={GOAL} ")),
+                "{evidence}"
+            );
             observations.push((replacement, saved, hot, reopened));
         }
     }
