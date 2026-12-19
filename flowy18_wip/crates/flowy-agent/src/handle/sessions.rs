@@ -177,20 +177,17 @@ impl AgentHandle {
         HashMap<String, flowy_agent_core::PermissionMode>,
         HashMap<String, flowy_agent_core::PermissionMode>,
     ) {
-        let persisted = engine
-            .map(|engine| {
-                engine.with_sessions(|records| {
-                    records
-                        .iter()
-                        .filter_map(|record| {
-                            let mode = record.permission_mode.normalized();
-                            mode.is_full_access()
-                                .then(|| (record.id.clone(), mode))
-                        })
-                        .collect()
-                })
+        let persisted = engine.map_or_default(|engine| {
+            engine.with_sessions(|records| {
+                records
+                    .iter()
+                    .filter_map(|record| {
+                        let mode = record.permission_mode.normalized();
+                        mode.is_full_access().then(|| (record.id.clone(), mode))
+                    })
+                    .collect()
             })
-            .unwrap_or_default();
+        });
         let effective = lock(&self.inner.state.session_permissions)
             .iter()
             .filter_map(|(id, runtime)| {
@@ -243,10 +240,10 @@ impl AgentHandle {
                 return Err("notice.agent_failed");
             }
             live.iter()
-                .filter_map(|(id, child)| {
-                    (child.root_session_id.as_deref() == Some(session_id))
-                        .then(|| id.clone())
+                .filter(|(_, child)| {
+                    child.root_session_id.as_deref() == Some(session_id)
                 })
+                .map(|(id, _)| id.clone())
                 .collect()
         };
 

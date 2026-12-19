@@ -142,7 +142,7 @@ impl StudioTopBarView {
                     row.child(crate::permission_marker::full_access_chip(
                         "session-full-access-badge",
                         self.i18n.t("chat.full_access"),
-                        &theme,
+                        theme,
                     ))
                 })
                 .when_some(

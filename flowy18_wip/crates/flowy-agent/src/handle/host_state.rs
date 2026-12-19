@@ -228,6 +228,7 @@ pub(super) struct SessionPermissionRuntime {
     pub(super) effective_mode: flowy_agent_core::PermissionMode,
     pub(super) permission_epoch: u64,
     pub(super) authorized_external_roots: std::collections::BTreeSet<PathBuf>,
+    attached_files: std::collections::BTreeSet<String>,
 }
 
 /// Rejects overbroad external folder grants such as filesystem roots (`/` or
@@ -252,6 +253,9 @@ pub(super) fn is_overbroad_external_root(path: &Path) -> bool {
 }
 
 pub(super) struct HostState {
+    pub(super) guardian: super::guardian::Guardian,
+    pub(super) external_tickets:
+        Mutex<HashMap<String, (String, String, String)>>,
     pub(super) managed:
         std::sync::Arc<std::sync::OnceLock<flowy_runtime::Environment>>,
     pub(super) root: PathBuf,
@@ -521,6 +525,8 @@ impl HostState {
             search_lines_scanned: AtomicU64::new(0),
             approvals: ApprovalGate::new(),
             session_permissions: Mutex::new(HashMap::new()),
+            guardian: super::guardian::Guardian::default(),
+            external_tickets: Mutex::default(),
             active: Mutex::new(None),
             active_claims: Mutex::new(HashMap::new()),
             workspace_locks: WorkspaceLockTable::new(),
@@ -827,8 +833,11 @@ impl HostState {
         entry.permission_epoch = entry.permission_epoch.saturating_add(1);
         if !normalized.is_full_access() {
             entry.authorized_external_roots.clear();
+            entry.attached_files.clear();
         }
-        entry.permission_epoch
+        let epoch = entry.permission_epoch;
+        drop(map);
+        epoch
     }
 
     pub(super) fn authorize_external_root(
@@ -843,7 +852,41 @@ impl HostState {
         let mut map = lock(&self.session_permissions);
         let entry = map.entry(root_session_id.to_owned()).or_default();
         entry.authorized_external_roots.insert(resolved.clone());
+        drop(map);
         Ok(resolved)
+    }
+
+    /// Only a direct, non-staged attachment can authorize the exact file.
+    /// A pasted snippet, a reference or a sibling never inherits access.
+    pub(super) fn attach_user_files(
+        &self,
+        root: &str,
+        input: &flowy_agent_core::PromptSubmission,
+        epoch: u64,
+    ) {
+        let files: Vec<_> = input
+            .attachments
+            .iter()
+            .filter(|a| !a.staged)
+            .filter_map(|a| {
+                crate::local_path::resolve_safe_local_file(a.path.to_str()?)
+            })
+            .map(|p| crate::handle::guards::normalize_cwd_key(&p))
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        let mut map = lock(&self.session_permissions);
+        if self
+            .service_epoch
+            .load(std::sync::atomic::Ordering::Acquire)
+            == epoch
+        {
+            map.entry(root.to_owned())
+                .or_default()
+                .attached_files
+                .extend(files);
+        }
     }
 
     pub(super) fn is_authorized_external_path(
@@ -855,13 +898,20 @@ impl HostState {
         let Some(entry) = map.get(root_session_id) else {
             return false;
         };
-        entry
-            .authorized_external_roots
-            .iter()
-            .any(|root| crate::handle::guards::confined_to(root, raw_path))
+        let attached = entry.attached_files.contains(
+            &crate::handle::guards::normalize_cwd_key(Path::new(raw_path)),
+        );
+        let roots = entry.authorized_external_roots.clone();
+        drop(map);
+        attached
+            || roots
+                .iter()
+                .any(|root| crate::handle::guards::confined_to(root, raw_path))
     }
 
     pub(super) fn clear_all_session_permissions(&self) {
         lock(&self.session_permissions).clear();
+        self.guardian.clear();
+        lock(&self.external_tickets).clear();
     }
 }

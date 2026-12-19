@@ -191,7 +191,7 @@ pub(super) fn render_receipt_row(
                                                 id.0, id.1
                                             )),
                                             ctx.full_access_label.to_owned(),
-                                            &theme,
+                                            theme,
                                         ),
                                     )
                                 }),
@@ -459,7 +459,7 @@ pub fn render_child_work_row(
                                             id.0, id.1
                                         )),
                                         ctx.full_access_label.to_owned(),
-                                        &theme,
+                                        theme,
                                     ),
                                 )
                             }),

@@ -298,7 +298,7 @@ impl BoardView {
                     full_access_chip(
                         "board-session-full-access-badge",
                         self.t("chat.full_access"),
-                        &self.theme,
+                        self.theme,
                     )
                 });
                 div()
@@ -333,7 +333,7 @@ impl BoardView {
                             .text_color(self.theme.muted())
                             .child(group.workspace_display.clone()),
                     )
-                    .when_some(access_chip, |row, chip| row.child(chip))
+                    .when_some(access_chip, gpui::ParentElement::child)
                     .child(
                         div()
                             .px(px(8.))

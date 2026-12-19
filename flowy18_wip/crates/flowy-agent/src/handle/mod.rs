@@ -71,6 +71,7 @@ mod chat_projection;
 mod contracts;
 mod direct_user_provenance;
 mod gate_trace;
+mod guardian;
 mod guards;
 mod history_window;
 mod host_state;

@@ -13,7 +13,7 @@ use flowy_agent_core::{
 
 use crate::handle::guards::{
     AuthorizedReadAttachments, PreStagedWorkerProviders, PreToolHookSpec,
-    build_pre_tool_hook, merge_staged_providers, mount_tool_providers,
+    build_reviewed_hook, merge_staged_providers, mount_tool_providers,
     normalize_cwd_key, read_only_tool_registry_with_attachments,
     scoped_write_tool_registry, session_working_directory,
     stage_tool_providers,
@@ -256,6 +256,7 @@ impl AgentRuntime {
             prepared_attachments,
         } = input;
         let state = &self.state;
+        let write_permit = Arc::clone(&authorized_attachments.write_permit);
         let mut run_config = engine_config(config, &cwd, &state.root);
         if core_session.role != SessionRole::Worker {
             run_config.folded_through_user_message_id =
@@ -486,11 +487,12 @@ impl AgentRuntime {
                     })?;
                 let ws_root = business_write.workspace_root().to_path_buf();
                 let guarded_write =
-                    Some(crate::handle::work::build_guarded_write_hook(
+                    Some(crate::handle::work::build_permitted_write_hook(
                         Arc::clone(&live_runtime_store),
                         pool_task_id.clone(),
                         ws_root.clone(),
                         Some(irreversible_bypass),
+                        Arc::clone(&write_permit),
                     ));
                 run_config.registry = scoped_write_tool_registry(
                     business_write,
@@ -511,11 +513,12 @@ impl AgentRuntime {
                 .map_err(map_capability_err)?;
                 let ws_root = cap.workspace_root().to_path_buf();
                 let guarded_write =
-                    Some(crate::handle::work::build_guarded_write_hook(
+                    Some(crate::handle::work::build_permitted_write_hook(
                         Arc::clone(&live_runtime_store),
                         pool_task_id.clone(),
                         ws_root.clone(),
                         Some(irreversible_bypass),
+                        Arc::clone(&write_permit),
                     ));
                 run_config.registry = scoped_write_tool_registry(
                     &cap,
@@ -781,34 +784,51 @@ impl AgentRuntime {
                     (current > 0).then_some(current)
                 })
                 .filter(|&version| version > 0);
+            let automation = core_session
+                .root_session_id
+                .as_deref()
+                .is_some_and(|root| Self::is_run_worker(engine, root, &id));
             run_config.pre_tool_hook = Some(crate::skill_tools::guard_vision(
                 config.effective_supports_vision(),
-                build_pre_tool_hook(PreToolHookSpec {
-                    session_id: id,
-                    submission_id: submission
-                        .map(|s| format!("submission-{s:032x}")),
-                    claim: pending_claim.as_ref().map(|claim| {
-                        (claim.receipt_id.clone(), claim.attempt_id.clone())
-                    }),
-                    expected_task_version: pinned_task_version,
-                    dependency_context: effective_dep_ctx.clone(),
-                    staging_output: dependency_staging_output.clone(),
-                    cwd,
-                    origin: core_session.origin.clone(),
-                    active_skill_ids,
-                    state: Arc::clone(state),
-                    registry: run_config.registry.clone(),
-                    providers,
-                    mounted_provenance: mounted.provenance,
-                    process_nonce: self.process_nonce.clone(),
-                    force_reconfirm_tools,
-                    allowed_write_targets: if scoped_target_lock.is_some() {
-                        None
-                    } else {
-                        workspace_lock_scope.target_files().cloned()
+                build_reviewed_hook(
+                    PreToolHookSpec {
+                        session_id: id,
+                        submission_id: submission
+                            .map(|s| format!("submission-{s:032x}")),
+                        claim: pending_claim.as_ref().map(|claim| {
+                            (claim.receipt_id.clone(), claim.attempt_id.clone())
+                        }),
+                        expected_task_version: pinned_task_version,
+                        dependency_context: effective_dep_ctx.clone(),
+                        staging_output: dependency_staging_output.clone(),
+                        cwd,
+                        origin: core_session.origin.clone(),
+                        active_skill_ids,
+                        state: Arc::clone(state),
+                        registry: run_config.registry.clone(),
+                        providers,
+                        mounted_provenance: mounted.provenance,
+                        process_nonce: self.process_nonce.clone(),
+                        force_reconfirm_tools,
+                        allowed_write_targets: if scoped_target_lock.is_some() {
+                            None
+                        } else {
+                            workspace_lock_scope.target_files().cloned()
+                        },
+                        has_scoped_target_lock: scoped_target_lock.is_some(),
                     },
-                    has_scoped_target_lock: scoped_target_lock.is_some(),
-                }),
+                    automation,
+                    Some(Arc::downgrade(self)),
+                    write_permit,
+                    staged_intents_for_turn.clone(),
+                    crate::handle::guardian::Reviewer::for_turn(
+                        state,
+                        engine,
+                        turn_attribution,
+                        &run_config.route,
+                        config.api_key.as_deref(),
+                    ),
+                ),
             ));
         }
         if core_session.role == SessionRole::Worker

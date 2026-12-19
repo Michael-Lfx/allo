@@ -3051,6 +3051,91 @@ fn scope_confirm_pre_tool_hook_enforces_irreversible_bypass_symlink_immutable_co
         flowy_agent_core::PreToolDecision::Allow
     );
 
+    // TC06 / TC07: a worker takes a new lease, but may never inherit
+    // access to unapproved outside directories merely by raising its mode.
+    state.set_runtime_permission_mode(
+        &sid,
+        flowy_agent_core::PermissionMode::FullAccess,
+    );
+    let extra = serde_json::json!({"path":"extra.md","content":"x"});
+    assert_eq!(
+        hook("expand", "write_file", &extra),
+        flowy_agent_core::PreToolDecision::Allow
+    );
+    let outside_temp = tempfile::tempdir().unwrap();
+    let external_dir = outside_temp.path().join("external");
+    std::fs::create_dir_all(&external_dir).unwrap();
+    let external = external_dir.join("doc.txt");
+    std::fs::write(&external, b"old").unwrap();
+    let outside = serde_json::json!({"path":external,"content":"new"});
+    let flowy_agent_core::PreToolDecision::SuspendWithCard {
+        card: flowy_agent_core::PendingCard::ScopeConfirm { args_hash, .. },
+        ..
+    } = hook("ext", "write_file", &outside)
+    else {
+        panic!("missing external directory confirmation")
+    };
+    state.approvals.grant_tool_call(
+        &sid,
+        super::ApprovedToolGrant::host("write_file".into(), args_hash),
+    );
+    assert_eq!(
+        hook("ext-ok", "write_file", &outside),
+        flowy_agent_core::PreToolDecision::Allow
+    );
+    assert!(
+        state.is_authorized_external_path(&sid, external.to_str().unwrap())
+    );
+    assert_eq!(
+        hook("ext-again", "write_file", &outside),
+        flowy_agent_core::PreToolDecision::Allow
+    );
+    state.set_runtime_permission_mode(
+        &sid,
+        flowy_agent_core::PermissionMode::Auto,
+    );
+    assert!(
+        !state.is_authorized_external_path(&sid, external.to_str().unwrap())
+    );
+    assert!(matches!(
+        hook("ext-new", "write_file", &outside),
+        flowy_agent_core::PreToolDecision::SuspendWithCard { .. }
+    ));
+
+    // Explicit attachments authorize a single named file, never siblings.
+    let attachment = flowy_agent_core::PromptSubmission {
+        text: "edit doc".into(),
+        attachments: vec![flowy_agent_core::AttachmentReference {
+            path: external.clone(),
+            mime: "text/plain".into(),
+            display_name: "doc.txt".into(),
+            byte_len: 3,
+            staged: false,
+        }],
+        ..Default::default()
+    };
+    state.attach_user_files(
+        &sid,
+        &attachment,
+        state
+            .service_epoch
+            .load(std::sync::atomic::Ordering::Acquire),
+    );
+    assert!(
+        state.is_authorized_external_path(&sid, external.to_str().unwrap())
+    );
+    assert!(!state.is_authorized_external_path(
+        &sid,
+        external_dir.join("other.txt").to_str().unwrap()
+    ));
+    state.set_runtime_permission_mode(
+        &sid,
+        flowy_agent_core::PermissionMode::Auto,
+    );
+    assert!(
+        !state.is_authorized_external_path(&sid, external.to_str().unwrap())
+    );
+
     // 5) IrreversibleLocal (> rollback_reserve_bytes) suspends with
     //    IrreversibleLocal ScopeConfirmCard; once approved, PreToolHook arms
     //    a one-shot bypass consumed by mutation_guard, then re-suspends next call.

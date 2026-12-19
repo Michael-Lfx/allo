@@ -930,3 +930,54 @@ fn credits_view_state_labels_are_distinct_from_real_zero_in_all_locales() {
         }
     }
 }
+
+#[gpui::test]
+fn tc14_permission_confirmation_and_downgrade_in_both_themes(
+    cx: &mut TestAppContext,
+) {
+    use flowy_agent::PermissionMode;
+    for mode in [flowy_ui::ThemeMode::Light, flowy_ui::ThemeMode::Dark] {
+        let root = crate::test_support::temp_test_path("flowy-permission-mode");
+        let (panel, view) = cx.add_window_view(|window, cx| {
+            let ui = UiContext::new(
+                flowy_ui::ThemeOptions {
+                    mode,
+                    ..Default::default()
+                },
+                false,
+                cx,
+            );
+            StudioPanel::new(
+                crate::test_support::test_studio_config(root.clone()),
+                ui,
+                window,
+                cx,
+            )
+        });
+        let sid = panel.update(view, |panel, cx| {
+            let sid = panel.agent.create_home_session().unwrap();
+            panel.request_permission_mode(PermissionMode::FullAccess, cx);
+            assert!(matches!(panel.popover, ActivePopover::FullAccessConfirm));
+            assert_eq!(
+                panel.agent.session_effective_permission_mode(&sid),
+                PermissionMode::Auto
+            );
+            sid
+        });
+        view.run_until_parked();
+        panel.update(view, |panel, cx| {
+            panel.confirm_full_access(cx);
+            assert_eq!(
+                panel.agent.session_effective_permission_mode(&sid),
+                PermissionMode::FullAccess
+            );
+            panel.request_permission_mode(PermissionMode::Auto, cx);
+            assert_eq!(
+                panel.agent.session_effective_permission_mode(&sid),
+                PermissionMode::Auto
+            );
+        });
+        drop(panel);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

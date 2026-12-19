@@ -274,6 +274,10 @@ fn qinghe_e2e_approval_isolation_record_preservation_disambiguation_revision_gat
     );
 
     let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    handle.bind_managed_runtime(flowy_runtime::Environment::for_shell_test(
+        &handle.inner.state.root,
+    ));
     handle.register_tool_provider(std::sync::Arc::new(
         super::common::office_fixture::OfficeFixture,
     ));
@@ -494,6 +498,10 @@ fn qinghe_e2e_approval_isolation_record_preservation_disambiguation_revision_gat
     drop(handle);
     let reopened =
         AgentHandle::with_config(root.to_path_buf(), server.config());
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    reopened.bind_managed_runtime(flowy_runtime::Environment::for_shell_test(
+        &reopened.inner.state.root,
+    ));
     reopened.set_autonomous_drain(true);
 
     let routed_cards = reopened.root_pending_cards(&router_id);

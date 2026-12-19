@@ -17,37 +17,39 @@ use crate::scope::action_policy::{
 use crate::scope::handle_guard::WriteActor;
 
 /// Stable hard-deny and approval reason codes split by root cause.
-pub(crate) const CODE_IMMUTABLE_HOST_CONFIG: &str = "IMMUTABLE_HOST_CONFIG";
-pub(crate) const CODE_RESERVED_REPORT_SLOT: &str = "RESERVED_REPORT_SLOT";
-pub(crate) const CODE_RESERVED_HOST_METADATA_PATH: &str =
+pub(super) const CODE_IMMUTABLE_HOST_CONFIG: &str = "IMMUTABLE_HOST_CONFIG";
+pub(super) const CODE_RESERVED_REPORT_SLOT: &str = "RESERVED_REPORT_SLOT";
+pub(super) const CODE_RESERVED_HOST_METADATA_PATH: &str =
     "RESERVED_HOST_METADATA_PATH";
-pub(crate) const CODE_SYMLINK_OR_UNSAFE_REPARSE: &str =
+pub(super) const CODE_SYMLINK_OR_UNSAFE_REPARSE: &str =
     "SYMLINK_OR_UNSAFE_REPARSE_DENIED";
-pub(crate) const CODE_USER_DENIED: &str = "USER_DENIED";
-pub(crate) const CODE_EXTERNAL_DIR_CONFIRM: &str =
+pub(super) const CODE_USER_DENIED: &str = "USER_DENIED";
+pub(super) const CODE_EXTERNAL_DIR_CONFIRM: &str =
     "EXTERNAL_DIRECTORY_CONFIRM_REQUIRED";
-pub(crate) const CODE_EXCEEDS_ROLLBACK_RESERVE: &str =
+pub(super) const CODE_EXCEEDS_ROLLBACK_RESERVE: &str =
     "EXCEEDS_ROLLBACK_RESERVE_CONFIRM_REQUIRED";
-pub(crate) const CODE_PERMANENT_DELETE_CONFIRM: &str =
+pub(super) const CODE_PERMANENT_DELETE_CONFIRM: &str =
     "PERMANENT_DELETE_CONFIRM_REQUIRED";
-pub(crate) const CODE_WORKSPACE_SCOPE_EXPAND: &str =
+pub(super) const CODE_WORKSPACE_SCOPE_EXPAND: &str =
     "WORKSPACE_SCOPE_EXPAND_REQUIRED";
-pub(crate) const CODE_RECOVERABLE_TRASH_DELETE: &str =
+#[cfg(test)]
+pub(super) const CODE_RECOVERABLE_TRASH_DELETE: &str =
     "RECOVERABLE_TRASH_DELETE_REVIEW";
-pub(crate) const CODE_MANAGED_DEPENDENCY_INSTALL: &str =
+pub(super) const CODE_MANAGED_DEPENDENCY_INSTALL: &str =
     "MANAGED_DEPENDENCY_INSTALL_REVIEW";
-pub(crate) const CODE_DECLARED_EXTERNAL_SEND: &str =
+#[cfg(test)]
+pub(super) const CODE_DECLARED_EXTERNAL_SEND: &str =
     "DECLARED_EXTERNAL_SEND_REVIEW";
-pub(crate) const CODE_THIRD_PARTY_SCRIPT: &str =
+pub(super) const CODE_THIRD_PARTY_SCRIPT: &str =
     "THIRD_PARTY_SCRIPT_CONFIRM_REQUIRED";
-pub(crate) const CODE_UNVERIFIED_COMMAND_SIDE_EFFECTS: &str =
+pub(super) const CODE_UNVERIFIED_COMMAND_SIDE_EFFECTS: &str =
     "UNVERIFIED_COMMAND_CONFIRM_REQUIRED";
-pub(crate) const CODE_PROVIDER_CONFIRM: &str = "PROVIDER_CONFIRM_REQUIRED";
+pub(super) const CODE_PROVIDER_CONFIRM: &str = "PROVIDER_CONFIRM_REQUIRED";
 
 /// Determines whether a pending approval risk may be relaxed by session
 /// `FullAccess` or must remain an explicit user confirmation floor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum ApprovalFloor {
+pub(super) enum ApprovalFloor {
     /// Routine controlled risks inside the workspace or authorized external
     /// folders: bypassed with zero prompts and zero Guardian calls under
     /// [`PermissionMode::FullAccess`].
@@ -62,7 +64,7 @@ pub(crate) enum ApprovalFloor {
 
 /// Canonical target zone classified by the host before policy evaluation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum TargetZone {
+pub(super) enum TargetZone {
     Workspace,
     ManagedScratch,
     AuthorizedExternal,
@@ -73,7 +75,7 @@ pub(crate) enum TargetZone {
 
 /// Structured target reference collected by the host from verified tool args.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum TargetRef {
+pub(super) enum TargetRef {
     Path {
         normalized: PathBuf,
         zone: TargetZone,
@@ -82,6 +84,7 @@ pub(crate) enum TargetRef {
         symlink_or_unsafe_reparse: bool,
         in_declared_write_targets: bool,
     },
+    #[cfg(test)]
     Network {
         destination: String,
         user_specified: bool,
@@ -93,10 +96,12 @@ pub(crate) enum TargetRef {
 
 /// Named risk classification produced by [`evaluate_tool_policy`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum RiskKind {
+pub(super) enum RiskKind {
     WorkspaceScopeExpand,
     ManagedDependencyInstall,
+    #[cfg(test)]
     RecoverableTrashDelete,
+    #[cfg(test)]
     DeclaredExternalSend,
     ThirdPartyScript,
     UnverifiedCommandSideEffects,
@@ -108,24 +113,24 @@ pub(crate) enum RiskKind {
 
 /// One structured risk finding attached to [`PolicyVerdict::RequireApproval`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RiskFinding {
-    pub(crate) code: &'static str,
-    pub(crate) kind: RiskKind,
-    pub(crate) floor: ApprovalFloor,
-    pub(crate) reviewable: bool,
-    pub(crate) target_index: Option<usize>,
-    pub(crate) reason: String,
+pub(super) struct RiskFinding {
+    pub(super) code: &'static str,
+    pub(super) kind: RiskKind,
+    pub(super) floor: ApprovalFloor,
+    pub(super) reviewable: bool,
+    pub(super) target_index: Option<usize>,
+    pub(super) reason: String,
 }
 
 /// Execution obligations that MUST still be enforced even when a call is
 /// allowed (including under `FullAccess`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ExecutionObligations {
-    pub(crate) require_wal_backup: bool,
-    pub(crate) require_workspace_lock_expand: bool,
-    pub(crate) require_irreversible_bypass_audit: bool,
-    pub(crate) require_provider_binding_check: bool,
-    pub(crate) record_audit_event: bool,
+pub(super) struct ExecutionObligations {
+    pub(super) require_wal_backup: bool,
+    pub(super) require_workspace_lock_expand: bool,
+    pub(super) require_irreversible_bypass_audit: bool,
+    pub(super) require_provider_binding_check: bool,
+    pub(super) record_audit_event: bool,
 }
 
 impl ExecutionObligations {
@@ -148,7 +153,7 @@ impl ExecutionObligations {
 
 /// Outcome of the pure local policy evaluator before mode/Guardian routing.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum PolicyVerdict {
+pub(super) enum PolicyVerdict {
     Allow {
         obligations: ExecutionObligations,
     },
@@ -167,7 +172,7 @@ pub(crate) enum PolicyVerdict {
 /// Final routed action produced by [`route_verdict`] after applying session
 /// [`PermissionMode`] and Guardian availability.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RoutedDecision {
+pub(super) enum RoutedDecision {
     Allow,
     Review,
     Ask,
@@ -176,27 +181,27 @@ pub(crate) enum RoutedDecision {
 
 /// Host-collected facts evaluated by [`evaluate_tool_policy`].
 #[derive(Clone, Debug)]
-pub(crate) struct PolicyRequest<'a> {
-    pub(crate) tool_name: &'a str,
-    pub(crate) platform: TargetPlatform,
-    pub(crate) is_read_only: bool,
-    pub(crate) is_host_orchestration: bool,
-    pub(crate) is_official_bundled_skill_script: bool,
-    pub(crate) is_raw_shell: bool,
-    pub(crate) modifies_host_config: Option<HostImmutableField>,
-    pub(crate) turn_denied_reason: Option<&'a str>,
-    pub(crate) shell_hard_deny: Option<(&'static str, String)>,
-    pub(crate) provider_hard_deny: Option<String>,
-    pub(crate) rollback_reserve_bytes: u64,
-    pub(crate) has_scoped_write_targets: bool,
-    pub(crate) targets: Vec<TargetRef>,
-    pub(crate) extra_risks: Vec<RiskFinding>,
-    pub(crate) obligations: ExecutionObligations,
+pub(super) struct PolicyRequest<'a> {
+    pub(super) tool_name: &'a str,
+    pub(super) platform: TargetPlatform,
+    pub(super) is_read_only: bool,
+    pub(super) is_host_orchestration: bool,
+    pub(super) is_official_bundled_skill_script: bool,
+    pub(super) is_raw_shell: bool,
+    pub(super) modifies_host_config: Option<HostImmutableField>,
+    pub(super) turn_denied_reason: Option<&'a str>,
+    pub(super) shell_hard_deny: Option<(&'static str, String)>,
+    pub(super) provider_hard_deny: Option<String>,
+    pub(super) rollback_reserve_bytes: u64,
+    pub(super) has_scoped_write_targets: bool,
+    pub(super) targets: Vec<TargetRef>,
+    pub(super) extra_risks: Vec<RiskFinding>,
+    pub(super) obligations: ExecutionObligations,
 }
 
 impl<'a> PolicyRequest<'a> {
     #[must_use]
-    pub(crate) fn new(tool_name: &'a str, platform: TargetPlatform) -> Self {
+    pub(super) fn new(tool_name: &'a str, platform: TargetPlatform) -> Self {
         Self {
             tool_name,
             platform,
@@ -220,7 +225,7 @@ impl<'a> PolicyRequest<'a> {
 /// Pure local policy evaluator. Never performs I/O, never acquires locks, and
 /// never mutates or consumes approval grants.
 #[must_use]
-pub(crate) fn evaluate_tool_policy(req: &PolicyRequest<'_>) -> PolicyVerdict {
+pub(super) fn evaluate_tool_policy(req: &PolicyRequest<'_>) -> PolicyVerdict {
     if !req.is_read_only
         && let Some(reason) = req.turn_denied_reason
     {
@@ -395,7 +400,6 @@ fn evaluate_target(
             if *exists
                 && *zone != TargetZone::ManagedScratch
                 && let Some(size) = *byte_size
-                && req.rollback_reserve_bytes > 0
                 && size > req.rollback_reserve_bytes
             {
                 obligations.require_irreversible_bypass_audit = true;
@@ -436,6 +440,7 @@ fn evaluate_target(
                 }
             }
         }
+        #[cfg(test)]
         TargetRef::Network {
             destination,
             user_specified,
@@ -489,7 +494,7 @@ fn evaluate_target(
 /// Order-independent worst-wins aggregator:
 /// `HardDeny > RequireApproval(ExplicitUser) > RequireApproval(SessionMode) > Allow`.
 #[must_use]
-pub(crate) fn aggregate_verdicts(verdicts: &[PolicyVerdict]) -> PolicyVerdict {
+pub(super) fn aggregate_verdicts(verdicts: &[PolicyVerdict]) -> PolicyVerdict {
     let mut combined_obligations = ExecutionObligations::default();
     let mut combined_risks: Vec<RiskFinding> = Vec::new();
     let mut worst_floor = ApprovalFloor::SessionMode;
@@ -542,7 +547,7 @@ pub(crate) fn aggregate_verdicts(verdicts: &[PolicyVerdict]) -> PolicyVerdict {
 
 /// Applies the 5x3 truth table from `session-permission-mode.zh.md` §3.1.
 #[must_use]
-pub(crate) const fn route_verdict(
+pub(super) const fn route_verdict(
     verdict: &PolicyVerdict,
     mode: PermissionMode,
     guardian_available: bool,
@@ -730,7 +735,13 @@ mod tests {
 
     #[test]
     fn tc04_multi_target_aggregation_is_order_independent() {
-        let upload = session_risk(true);
+        let mut request =
+            PolicyRequest::new("send_file", TargetPlatform::current());
+        request.targets.push(TargetRef::Network {
+            destination: "example.invalid".into(),
+            user_specified: true,
+        });
+        let upload = evaluate_tool_policy(&request);
         let trash = PolicyVerdict::RequireApproval {
             risks: vec![RiskFinding {
                 code: CODE_RECOVERABLE_TRASH_DELETE,
@@ -752,7 +763,7 @@ mod tests {
 
         // (a) upload + recoverable trash => SessionMode + reviewable
         let a1 = aggregate_verdicts(&[upload.clone(), trash.clone()]);
-        let a2 = aggregate_verdicts(&[trash.clone(), upload.clone()]);
+        let a2 = aggregate_verdicts(&[trash, upload.clone()]);
         assert_eq!(
             route_verdict(&a1, PermissionMode::Auto, true),
             RoutedDecision::Review

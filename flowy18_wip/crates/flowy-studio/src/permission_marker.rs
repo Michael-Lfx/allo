@@ -7,10 +7,10 @@ use gpui::{
 
 /// Compact attention chip used on the chat header, task rows, and background
 /// work cards while the effective mode is full access.
-pub(crate) fn full_access_chip(
+pub fn full_access_chip(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
-    theme: &theme::ResolvedTheme,
+    theme: theme::ResolvedTheme,
 ) -> AnyElement {
     let element_id: ElementId = id.into();
     div()

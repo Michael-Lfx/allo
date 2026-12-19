@@ -114,7 +114,7 @@ impl BoardView {
                 full_access_chip(
                     ("board-scope-full-access", idx as u64),
                     self.t("chat.full_access"),
-                    &self.theme,
+                    self.theme,
                 )
             });
             list = list.child(
@@ -165,7 +165,7 @@ impl BoardView {
                         .text_color(self.theme.ink())
                         .child(group.title.clone()),
                 )
-                .when_some(access_chip, |row, chip| row.child(chip))
+                .when_some(access_chip, gpui::ParentElement::child)
                 .child(
                     div()
                         .flex_none()

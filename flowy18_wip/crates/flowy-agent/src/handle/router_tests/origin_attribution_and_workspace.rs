@@ -1902,6 +1902,10 @@ fn worker_plain_continuation_card_resume_and_revise_do_not_resurrect_prior_turn_
     );
 
     let handle = AgentHandle::with_config(data_root, server.config());
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    handle.bind_managed_runtime(flowy_runtime::Environment::for_shell_test(
+        &handle.inner.state.root,
+    ));
     handle.replace_skill_catalog(vec![alpha_skill]);
     handle.set_autonomous_drain(true);
 

@@ -148,7 +148,11 @@ fn eval_06_powershell_readonly_colon_allowed_and_ads_escape_denied() {
         }),
     );
 
-    let handle = AgentHandle::with_config(data_root, server.config());
+    let handle = AgentHandle::with_config(data_root.clone(), server.config());
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    handle.bind_managed_runtime(flowy_runtime::Environment::for_shell_test(
+        &data_root,
+    ));
     handle.replace_skill_catalog(vec![skill]);
     handle.set_autonomous_drain(true);
     let router_id = handle

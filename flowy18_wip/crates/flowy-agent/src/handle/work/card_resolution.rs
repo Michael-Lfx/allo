@@ -536,17 +536,33 @@ impl AgentHandle {
                 }
                 let current_cwd =
                     self.inner.resolve_session_cwd(session_id, &record);
-                let expanded_write_targets: Vec<String> =
-                    if allowed_write_targets.is_empty() {
-                        Vec::new()
-                    } else {
-                        let mut merged: BTreeSet<String> =
-                            allowed_write_targets.into_iter().collect();
-                        for target in &targets {
-                            merged.insert(target.relative_path.clone());
-                        }
-                        merged.into_iter().collect()
-                    };
+                let root_path = std::path::Path::new(&root_dir);
+                let external =
+                    crate::handle::lock(&self.inner.state.external_tickets)
+                        .get(&ticket_id)
+                        .is_some_and(|(worker, workspace, parent)| {
+                            worker == session_id
+                                && *workspace
+                                    == crate::handle::guards::normalize_cwd_key(
+                                        &current_cwd,
+                                    )
+                                && *parent
+                                    == crate::handle::guards::normalize_cwd_key(
+                                        root_path,
+                                    )
+                        });
+                let expanded_write_targets: Vec<String> = if external {
+                    allowed_write_targets
+                } else if allowed_write_targets.is_empty() {
+                    Vec::new()
+                } else {
+                    let mut merged: BTreeSet<String> =
+                        allowed_write_targets.into_iter().collect();
+                    for target in &targets {
+                        merged.insert(target.relative_path.clone());
+                    }
+                    merged.into_iter().collect()
+                };
                 if let Some(access_mode) =
                     self.inner.session_access_mode(session_id)
                 {
@@ -583,9 +599,10 @@ impl AgentHandle {
                         "notice.session_storage_failed"
                     })?
                     .ok_or("notice.card_not_found")?;
-                let root_path = std::path::Path::new(&root_dir);
-                let root_unchanged =
-                    crate::handle::guards::normalize_cwd_key(root_path)
+                crate::handle::lock(&self.inner.state.external_tickets)
+                    .remove(&ticket_id);
+                let root_unchanged = external
+                    || crate::handle::guards::normalize_cwd_key(root_path)
                         == crate::handle::guards::normalize_cwd_key(
                             &current_cwd,
                         );
@@ -594,10 +611,7 @@ impl AgentHandle {
                     Err("session workspace root changed during approval wait"
                         .to_owned())
                 } else if let Err(drift_reason) =
-                    verify_scope_confirm_targets_unchanged(
-                        &current_cwd,
-                        &targets,
-                    )
+                    verify_scope_confirm_targets_unchanged(root_path, &targets)
                 {
                     burn_scope_ticket(&self.inner.state, &ticket_id);
                     Err(drift_reason)
@@ -607,8 +621,9 @@ impl AgentHandle {
                 };
                 match validation {
                     Ok(()) => {
-                        let needs_irreversible_grant = reversibility
-                            == ActionReversibility::IrreversibleLocal;
+                        let needs_irreversible_grant = external
+                            || reversibility
+                                == ActionReversibility::IrreversibleLocal;
                         let approval_grant =
                             needs_irreversible_grant.then(|| {
                                 let grant = ApprovedToolGrant::host(

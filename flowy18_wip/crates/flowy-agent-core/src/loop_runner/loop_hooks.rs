@@ -113,35 +113,68 @@ pub(super) fn build_before_tool_call(
             return Box::pin(async { None });
         };
         let decision = hook(&ctx.tool_call.id, &ctx.tool_call.name, ctx.args);
-        let result = match decision {
-            PreToolDecision::Allow => None,
-            PreToolDecision::Deny { reason } => Some(BeforeToolCallResult {
-                block: true,
-                reason: Some(reason),
-                terminate: false,
-                args: None,
-            }),
-            PreToolDecision::Ask {
-                target_summary,
-                args_hash,
-                risk_reason,
-                command_preview,
-            } => {
-                let now = u64::try_from(now_ms()).unwrap_or(0);
-                let card = PendingCard::ToolApproval {
-                    card_id: next_approval_card_id(now),
-                    created_at_ms: now,
-                    tool_name: ctx.tool_call.name.clone(),
+        let tool_name = ctx.tool_call.name.clone();
+        let suspended_card = Arc::clone(&suspended_card);
+        let cancel = cancel_for_hook.clone();
+        Box::pin(async move {
+            let decision = match decision {
+                PreToolDecision::Review(review) => review.resolve().await,
+                other => other,
+            };
+            if cancel.is_cancelled()
+                || suspended_card
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some()
+            {
+                return Some(BeforeToolCallResult {
+                    block: true,
+                    reason: Some(
+                        "STALE_APPROVAL: turn cancelled or suspended".into(),
+                    ),
+                    terminate: true,
+                    args: None,
+                });
+            }
+            match decision {
+                PreToolDecision::Review(_) => Some(BeforeToolCallResult {
+                    block: true,
+                    reason: Some(
+                        "STALE_APPROVAL: nested review rejected".into(),
+                    ),
+                    terminate: true,
+                    args: None,
+                }),
+                PreToolDecision::Allow => None,
+                PreToolDecision::Deny { reason } => {
+                    Some(BeforeToolCallResult {
+                        block: true,
+                        reason: Some(reason),
+                        terminate: false,
+                        args: None,
+                    })
+                }
+                PreToolDecision::Ask {
                     target_summary,
                     args_hash,
                     risk_reason,
                     command_preview,
-                };
-                *suspended_card
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    Some(card);
-                Some(BeforeToolCallResult {
+                } => {
+                    let now = u64::try_from(now_ms()).unwrap_or(0);
+                    let card = PendingCard::ToolApproval {
+                        card_id: next_approval_card_id(now),
+                        created_at_ms: now,
+                        tool_name,
+                        target_summary,
+                        args_hash,
+                        risk_reason,
+                        command_preview,
+                    };
+                    *suspended_card
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some(card);
+                    Some(BeforeToolCallResult {
                             block: true,
                             reason: Some(
                                 "TOOL_APPROVAL_REQUIRED: awaiting explicit user confirmation"
@@ -150,21 +183,21 @@ pub(super) fn build_before_tool_call(
                             terminate: true,
                             args: None,
                         })
+                }
+                PreToolDecision::SuspendWithCard { card, reason } => {
+                    *suspended_card
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some(card);
+                    Some(BeforeToolCallResult {
+                        block: true,
+                        reason: Some(reason),
+                        terminate: true,
+                        args: None,
+                    })
+                }
             }
-            PreToolDecision::SuspendWithCard { card, reason } => {
-                *suspended_card
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    Some(card);
-                Some(BeforeToolCallResult {
-                    block: true,
-                    reason: Some(reason),
-                    terminate: true,
-                    args: None,
-                })
-            }
-        };
-        Box::pin(async move { result })
+        })
     })
 }
 

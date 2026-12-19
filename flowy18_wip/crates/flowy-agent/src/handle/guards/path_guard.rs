@@ -18,6 +18,7 @@ use crate::handle::lock;
 #[derive(Clone, Debug, Default)]
 pub(in crate::handle) struct AuthorizedReadAttachments {
     canonical_keys: HashSet<String>,
+    pub(in crate::handle) write_permit: Arc<Mutex<Option<String>>>,
 }
 
 fn normalize_safe_file_key(path: &Path) -> String {
@@ -110,7 +111,10 @@ impl AuthorizedReadAttachments {
                 admit(path, true);
             }
         }
-        Self { canonical_keys }
+        Self {
+            canonical_keys,
+            ..Default::default()
+        }
     }
 
     pub(in crate::handle) fn permits(&self, root: &Path, raw: &str) -> bool {
@@ -191,7 +195,11 @@ pub(in crate::handle) fn path_guard(
     let writable =
         crate::office_write::is_guarded_file_writer(args.name.as_str());
     if writable {
-        if host_local_write_allowed(raw) {
+        if !authorized_attachments.permits(root, raw)
+            && host_local_write_allowed(raw)
+            && lock(&authorized_attachments.write_permit).as_deref()
+                == Some(raw)
+        {
             return None;
         }
         return Some(format!("path escapes the working directory: {raw}"));

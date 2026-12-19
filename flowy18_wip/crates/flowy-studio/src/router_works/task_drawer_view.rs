@@ -462,7 +462,7 @@ fn render_row(
                                         stable_work_id_hash(&row.work_id)
                                     )),
                                     full_access_label.to_owned(),
-                                    &theme,
+                                    theme,
                                 ),
                             )
                         }),

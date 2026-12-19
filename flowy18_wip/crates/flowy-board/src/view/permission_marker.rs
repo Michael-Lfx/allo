@@ -6,10 +6,10 @@ use gpui::{
 };
 
 /// Compact attention chip for board session rows and the scope list.
-pub(crate) fn full_access_chip(
+pub fn full_access_chip(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
-    theme: &theme::ResolvedTheme,
+    theme: theme::ResolvedTheme,
 ) -> AnyElement {
     let element_id: ElementId = id.into();
     div()

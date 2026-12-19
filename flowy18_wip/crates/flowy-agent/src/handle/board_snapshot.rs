@@ -1252,8 +1252,8 @@ mod tests {
         let batched_locks = thread_lock_count();
 
         assert!(
-            batched_locks <= 5,
-            "batched board_snapshot_inputs must acquire <= 5 HostState locks (1 per mutex: engine, active, live, live_telemetry, external_effect_verifier), got {batched_locks}"
+            batched_locks <= 6,
+            "batched board_snapshot_inputs must acquire <= 6 HostState locks (1 per mutex: engine, active, live, live_telemetry, external_effect_verifier, session_permissions), got {batched_locks}"
         );
         assert!(
             batched_elapsed.as_secs() < 5,
@@ -1382,8 +1382,8 @@ mod tests {
         let single = handle.session_board_snapshot_inputs(target_router, &[]);
         let single_locks = thread_lock_count();
         assert!(
-            single_locks <= 5,
-            "single-session board inputs must acquire <= 5 locks, got {single_locks}"
+            single_locks <= 6,
+            "single-session board inputs must acquire <= 6 locks including session permissions, got {single_locks}"
         );
         assert_eq!(single.sessions.len(), 1);
         let full_router = batched

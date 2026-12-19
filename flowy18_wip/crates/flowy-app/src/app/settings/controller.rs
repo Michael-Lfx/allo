@@ -51,6 +51,7 @@ pub(in crate::app) enum Picker {
 pub(in crate::app) enum PrefToggle {
     Notify,
     Telemetry,
+    Guardian,
     LaunchAtLogin,
     Activity,
     Creation,

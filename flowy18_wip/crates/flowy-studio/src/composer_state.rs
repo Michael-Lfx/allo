@@ -99,11 +99,7 @@ pub fn build_composer_view_state(
     .flatten();
     let (persisted_permission, effective_permission) = active_sid
         .as_deref()
-        .map(|sid| inputs.agent.session_permission_view(sid))
-        .unwrap_or((
-            flowy_agent::PermissionMode::Auto,
-            flowy_agent::PermissionMode::Auto,
-        ));
+        .map_or_default(|sid| inputs.agent.session_permission_view(sid));
     let permission_fell_back = persisted_permission.is_full_access()
         && !effective_permission.is_full_access();
     crate::composer::ComposerViewState {

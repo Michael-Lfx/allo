@@ -191,6 +191,10 @@ fn pr2b_two_workers_approval_isolation_child_card_projection_and_override() {
     );
 
     let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    handle.bind_managed_runtime(flowy_runtime::Environment::for_shell_test(
+        &root,
+    ));
     handle.register_tool_provider(std::sync::Arc::new(
         crate::common::office_fixture::OfficeFixture,
     ));

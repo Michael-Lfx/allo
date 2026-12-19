@@ -11,6 +11,8 @@ mod dependency_gate;
 mod lifecycle_runner;
 mod memory_probe;
 mod mutation_guard;
+#[cfg(test)]
+pub(super) use self::mutation_guard::build_guarded_write_hook;
 mod pool_scheduler;
 mod resume_planner;
 mod revision_reconcile;
@@ -32,7 +34,7 @@ pub(super) use self::dependency_gate::{
 };
 pub(super) use self::mutation_guard::{
     IrreversibleBypassCheck, LatestVerifyRef, OfficeGateContext,
-    TaskWalEntries, build_guarded_write_hook,
+    TaskWalEntries, build_permitted_write_hook,
     collect_latest_session_undo_targets,
     collect_latest_session_undo_targets_from_wals,
     collect_undo_targets_for_task, collect_undo_targets_from_wal,

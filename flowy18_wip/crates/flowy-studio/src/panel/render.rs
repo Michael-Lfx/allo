@@ -532,7 +532,7 @@ impl StudioPanel {
             .flex()
             .items_end()
             .gap(gpui::px(4.))
-            .when(rtl, |row| row.flex_row_reverse())
+            .when(rtl, gpui::Styled::flex_row_reverse)
             .on_hover(move |hovered, _, cx| {
                 if !*hovered {
                     let _ = panel.update(cx, Self::close_memory_submenu);
@@ -758,8 +758,9 @@ impl StudioPanel {
             .agent
             .active_session_id()
             .as_deref()
-            .map(|sid| self.agent.session_effective_permission_mode(sid))
-            .unwrap_or(flowy_agent::PermissionMode::Auto);
+            .map_or(flowy_agent::PermissionMode::Auto, |sid| {
+                self.agent.session_effective_permission_mode(sid)
+            });
         let choose_auto = cx.listener(|panel, _, _, cx| {
             panel
                 .request_permission_mode(flowy_agent::PermissionMode::Auto, cx);
@@ -770,13 +771,8 @@ impl StudioPanel {
                 cx,
             );
         });
-        gpui::div()
-            .w(gpui::px(280.))
+        crate::menus::popover_card("permission-mode-card", 280., 6., 4., theme)
             .max_h(gpui::px(max_height_px))
-            .flex()
-            .flex_col()
-            .gap(theme.space(4.))
-            .p(theme.space(6.))
             .child(self.permission_mode_row(
                 "permission-mode-auto",
                 auto_label,

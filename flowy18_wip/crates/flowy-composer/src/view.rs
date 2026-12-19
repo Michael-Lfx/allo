@@ -547,6 +547,7 @@ impl ComposerView {
                             .items_center()
                             .gap(px(6.))
                             .child(self.add_menu_trigger(cx))
+                            .children(self.permission_selector(cx))
                             .children(workspace_el),
                     )
                     .child(
@@ -555,7 +556,6 @@ impl ComposerView {
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .children(self.permission_selector(cx))
                             .child(self.model_selector(cx))
                             .children(
                                 self.vision_unsupported_indicator(window, cx),

@@ -167,6 +167,9 @@ impl AgentHandle {
         // can race with deletion.
         lock(&self.inner.state.router_inboxes).remove(session_id);
         lock(&self.inner.state.session_permissions).remove(session_id);
+        self.inner.state.guardian.forget(session_id);
+        lock(&self.inner.state.external_tickets)
+            .retain(|_, (owner, _, _)| owner != session_id);
         {
             let live = lock(&self.inner.state.live);
             if let Some(session) = live.get(session_id) {

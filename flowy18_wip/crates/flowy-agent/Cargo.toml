@@ -48,6 +48,7 @@ url.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+flowy-runtime = { workspace = true, features = ["test-support"] }
 tempfile = "3"
 flowy-agent = { path = ".", default-features = false, features = ["test-support"] }
 flowy-net = { workspace = true, features = ["test-support"] }

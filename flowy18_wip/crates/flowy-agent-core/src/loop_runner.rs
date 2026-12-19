@@ -117,9 +117,64 @@ impl ModelRoute {
     }
 }
 
+/// One pending host decision. Clones share a single claim, never a cached approval.
+type ReviewTask = Box<dyn FnOnce() -> PreToolDecision + Send>;
+#[derive(Clone)]
+pub struct ReviewHook(Arc<std::sync::Mutex<Option<ReviewTask>>>);
+
+impl std::fmt::Debug for ReviewHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReviewHook(..)")
+    }
+}
+impl PartialEq for ReviewHook {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for ReviewHook {}
+
+impl ReviewHook {
+    pub fn new(
+        task: impl FnOnce() -> PreToolDecision + Send + 'static,
+    ) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(Some(Box::new(task)))))
+    }
+
+    async fn resolve(self) -> PreToolDecision {
+        let task = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(task) = task
+            && let Ok(decision) = tokio::task::spawn_blocking(task).await
+            && !matches!(decision, PreToolDecision::Review(_))
+        {
+            return decision;
+        }
+        PreToolDecision::Deny {
+            reason: "STALE_APPROVAL: review unavailable".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn review_can_be_claimed_only_once() {
+    let pending = ReviewHook::new(|| PreToolDecision::Allow);
+    let (a, b) = tokio::join!(pending.clone().resolve(), pending.resolve());
+    assert!(matches!(
+        (a, b),
+        (PreToolDecision::Allow, PreToolDecision::Deny { .. })
+            | (PreToolDecision::Deny { .. }, PreToolDecision::Allow)
+    ));
+}
+
 /// Decision returned by a host-owned [`PreToolHook`] inside `before_tool_call`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreToolDecision {
+    Review(ReviewHook),
     Allow,
     Deny {
         reason: String,

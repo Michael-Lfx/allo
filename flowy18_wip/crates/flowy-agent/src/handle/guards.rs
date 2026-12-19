@@ -31,7 +31,9 @@ pub(super) use self::path_guard::{
     AuthorizedReadAttachments, path_guard, resolve_deepest_ancestor,
 };
 pub use self::path_guard::{confined_to, host_local_write_allowed};
-pub(super) use self::pre_tool_hook::{PreToolHookSpec, build_pre_tool_hook};
+#[cfg(test)]
+pub(super) use self::pre_tool_hook::build_pre_tool_hook;
+pub(super) use self::pre_tool_hook::{PreToolHookSpec, build_reviewed_hook};
 pub(super) use self::provider_staging::canonical_tool_args_hash;
 pub(super) use self::provider_staging::{
     MountedProviders, PreStagedWorkerProviders, merge_staged_providers,
@@ -49,46 +51,54 @@ pub(super) fn staged_office_guard(
     intents: crate::publish_tool::StagedIntentLog,
 ) -> ToolGuard {
     Arc::new(move |args| {
-        let powershell = match args.name.as_str() {
-            "powershell" => true,
-            "bash" => false,
-            _ => return None,
-        };
-        let command = args.arguments.get("command")?.as_str()?;
-        let names: Vec<_> = super::lock(&intents)
-            .iter()
-            .filter_map(|(_, path, _)| {
-                let path = Path::new(path);
-                if !super::work::is_deterministic_office_extension(path) {
-                    return None;
-                }
-                Some(path.file_name()?.to_str()?.to_owned())
-            })
-            .collect();
-        if names.is_empty() {
-            return None;
-        }
-        // Match literal filenames, not substrings such as report.docx in other-report.docx.
-        let references_staged_file =
-            skill_shell_parser::extract_shell_words(command, powershell)
-                .iter()
-                .any(|word| {
-                    let name = word
-                        .text
-                        .rsplit(['/', '\\', '='])
-                        .next()
-                        .unwrap_or_default();
-                    names.iter().any(|staged| name.eq_ignore_ascii_case(staged))
-                });
-        if !references_staged_file
-            || readonly_shell_fence::is_verified_readonly_shell_command(
-                command, powershell,
-            )
-        {
-            return None;
-        }
-        Some("OFFICE_ALREADY_STAGED: The verified file is already staged for delivery. Do not copy or modify it. Finish the turn if all requested files are staged.".to_owned())
+        staged_office_denial(&intents, &args.name, &args.arguments)
     })
+}
+
+fn staged_office_denial(
+    intents: &crate::publish_tool::StagedIntentLog,
+    name: &str,
+    arguments: &serde_json::Value,
+) -> Option<String> {
+    let powershell = match name {
+        "powershell" => true,
+        "bash" => false,
+        _ => return None,
+    };
+    let command = arguments.get("command")?.as_str()?;
+    let names: Vec<_> = super::lock(intents)
+        .iter()
+        .filter_map(|(_, path, _)| {
+            let path = Path::new(path);
+            if !super::work::is_deterministic_office_extension(path) {
+                return None;
+            }
+            Some(path.file_name()?.to_str()?.to_owned())
+        })
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    // Match literal filenames, not substrings such as report.docx in other-report.docx.
+    let references_staged_file =
+        skill_shell_parser::extract_shell_words(command, powershell)
+            .iter()
+            .any(|word| {
+                let name = word
+                    .text
+                    .rsplit(['/', '\\', '='])
+                    .next()
+                    .unwrap_or_default();
+                names.iter().any(|staged| name.eq_ignore_ascii_case(staged))
+            });
+    if !references_staged_file
+        || readonly_shell_fence::is_verified_readonly_shell_command(
+            command, powershell,
+        )
+    {
+        return None;
+    }
+    Some("OFFICE_ALREADY_STAGED: The verified file is already staged for delivery. Do not copy or modify it. Finish the turn if all requested files are staged.".to_owned())
 }
 
 pub(super) fn ensure_tool_cwd(root: &Path) -> PathBuf {
