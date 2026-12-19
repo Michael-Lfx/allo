@@ -1,10 +1,13 @@
 //! Submission commit detection and partial-work deliverable reconciliation across revisions.
 
-use crate::artifact_store::PublicationState;
+use crate::handle::work_events::{
+    available_delivery, extract_result_evidence, formal_delivery_pair,
+};
 use crate::handle::{
     ArtifactStore, Engine, MessageSource, Role, SessionRecord,
     SubmissionOutcome, TurnState,
 };
+use flowy_agent_core::WorkContract;
 
 pub(in crate::handle) fn latest_session_submission_id(
     record: &SessionRecord,
@@ -98,22 +101,19 @@ pub(in crate::handle) fn submission_committed_in_session(
 }
 
 /// Re-evaluate `Partial` submissions for `target_revision` after an override.
-///
-/// `extra_delivered` passes a single reused snapshot's `(display_name,
-/// delivery_key)` without mutating a prior turn's `submission_revisions`.
 pub(in crate::handle) fn reconcile_partial_work_after_override(
     engine: &Engine,
     store: &ArtifactStore,
     session_id: &str,
     target_revision: Option<u32>,
-    extra_delivered: Option<(&str, &str)>,
+    required_committed_pair: Option<(&str, &str)>,
 ) {
     reconcile_partial_work_inner(
         engine,
         store,
         session_id,
         target_revision,
-        extra_delivered,
+        required_committed_pair,
     );
 }
 
@@ -132,28 +132,51 @@ pub(in crate::handle) fn reconcile_partial_work_for_revision(
     );
 }
 
-fn missing_item_satisfied(
-    missing_label: &str,
-    delivered: &[(&str, &str)],
-) -> bool {
-    let label = missing_label.trim();
-    if label.is_empty() {
-        return false;
+fn contract_from_uncredited_result(
+    router: &SessionRecord,
+    worker: &str,
+    submission: &str,
+    revision: u32,
+    outstanding: &[String],
+) -> Option<WorkContract> {
+    let result = router.question_results.iter().find(|result| {
+        result.worker_id == worker
+            && result.submission_id.as_deref() == Some(submission)
+            && result.contract_revision == revision
+            && !result.is_error
+            && !result.legacy_fallback
+            && result.artifact_ids.is_empty()
+    })?;
+    // Settlement prepends missing data from prose and merges duplicate
+    // labels. A filename there makes the original contract ambiguous.
+    let (_, _, prose) = extract_result_evidence(&result.body);
+    if prose
+        .iter()
+        .any(|label| std::path::Path::new(label).extension().is_some())
+    {
+        return None;
     }
-    let lower = label.to_ascii_lowercase();
-    delivered.iter().any(|(name, key)| {
-        let name_lower = name.to_ascii_lowercase();
-        let key_lower = key.to_ascii_lowercase();
-        if let Some(ext) = lower.strip_prefix("*.") {
-            let suffix = format!(".{ext}");
-            name_lower.ends_with(&suffix) || key_lower.ends_with(&suffix)
-        } else if lower.contains('.') {
-            name_lower == lower || key_lower == lower
-        } else {
-            let suffix = format!(".{lower}");
-            name_lower.ends_with(&suffix) || key_lower.ends_with(&suffix)
-        }
-    })
+    let original = result.missing_items.strip_prefix(prose.as_slice())?;
+    if outstanding.is_empty()
+        || !outstanding.iter().all(|label| original.contains(label))
+    {
+        return None;
+    }
+    let specs = original
+        .iter()
+        .map(|label| {
+            label
+                .strip_prefix("*.")
+                .map_or_else(|| label.clone(), |ext| format!(".{ext}"))
+        })
+        .collect::<Vec<_>>();
+    let required_items = crate::verify::parse_deliverable_specs(&specs);
+    let contract = WorkContract {
+        revision,
+        required_items,
+        ..WorkContract::default()
+    };
+    (contract.missing_deliverables(&[]) == original).then_some(contract)
 }
 
 fn reconcile_partial_work_inner(
@@ -161,7 +184,7 @@ fn reconcile_partial_work_inner(
     store: &ArtifactStore,
     session_id: &str,
     target_revision: Option<u32>,
-    extra_delivered: Option<(&str, &str)>,
+    required_committed_pair: Option<(&str, &str)>,
 ) {
     let Some(record) = engine.session(session_id) else {
         return;
@@ -169,44 +192,10 @@ fn reconcile_partial_work_inner(
     let Some(contract) = record.work_contract.as_ref() else {
         return;
     };
-    if contract.required_items.is_empty() {
-        return;
-    }
     let active_rev = target_revision.unwrap_or(contract.revision);
-    let Ok(committed_ids) = store.committed_ids() else {
+    if active_rev == contract.revision && contract.required_items.is_empty() {
         return;
-    };
-    let mut delivered: Vec<(String, String)> = Vec::new();
-    for commit in &record.delivery_commits {
-        let commit_rev = record
-            .submission_revisions
-            .get(&commit.submission_id)
-            .copied();
-        if commit_rev != Some(active_rev) {
-            continue;
-        }
-        for artifact_id in &commit.artifact_ids {
-            if committed_ids.contains(artifact_id)
-                && let Ok(Some(item)) = store.get(artifact_id)
-                && !matches!(
-                    item.manifest.publication_state,
-                    PublicationState::Deleted | PublicationState::DeletePending
-                )
-            {
-                delivered.push((
-                    item.manifest.receipt.display_name,
-                    item.manifest.receipt.delivery_key,
-                ));
-            }
-        }
     }
-    if let Some((name, key)) = extra_delivered {
-        delivered.push((name.to_owned(), key.to_owned()));
-    }
-    let pairs: Vec<(&str, &str)> = delivered
-        .iter()
-        .map(|(n, k)| (n.as_str(), k.as_str()))
-        .collect();
     let legacy_untagged = record.submission_revisions.is_empty()
         && active_rev == contract.revision;
     let partial_subs: Vec<(String, Vec<String>)> = record
@@ -226,20 +215,63 @@ fn reconcile_partial_work_inner(
     if partial_subs.is_empty() {
         return;
     }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut delivered = Vec::new();
+    for commit in &record.delivery_commits {
+        if !commit.completed_successfully
+            || commit.session_id != session_id
+            || !(record.submission_revisions.get(&commit.submission_id)
+                == Some(&active_rev)
+                || (legacy_untagged && active_rev == 1))
+        {
+            continue;
+        }
+        for id in &commit.artifact_ids {
+            if seen.insert(id)
+                && let Ok(Some(item)) = store.get(id)
+                && item.manifest.receipt.session_id == session_id
+                && item.manifest.receipt.submission_id == commit.submission_id
+                && available_delivery(&item)
+                && let Some((name, key)) = formal_delivery_pair(&item)
+                && store.read_payload(id).is_ok()
+            {
+                delivered.push((name.to_owned(), key.to_owned()));
+            }
+        }
+    }
+    let pairs: Vec<_> = delivered
+        .iter()
+        .map(|(n, k)| (n.as_str(), k.as_str()))
+        .collect();
+    if required_committed_pair.is_some_and(|pair| !pairs.contains(&pair)) {
+        return;
+    }
     let current_rev_missing = (active_rev == contract.revision)
         .then(|| contract.missing_deliverables(&pairs));
+    let router = record
+        .root_session_id
+        .as_deref()
+        .filter(|_| current_rev_missing.is_none())
+        .and_then(|id| engine.session(id));
     for (sub_id, old_missing) in partial_subs {
         let missing = if let Some(computed) = &current_rev_missing {
             computed.clone()
+        } else if let Some(previous) = router.as_ref().and_then(|parent| {
+            contract_from_uncredited_result(
+                parent,
+                session_id,
+                &sub_id,
+                active_rev,
+                &old_missing,
+            )
+        }) {
+            previous.missing_deliverables(&pairs)
         } else {
-            // Older revision after `record.work_contract` evolved: narrow the
-            // recorded `Partial { missing }` list against `active_rev`'s
-            // delivered items rather than injecting newer-revision items.
-            old_missing
-                .into_iter()
-                .filter(|item| !missing_item_satisfied(item, &pairs))
-                .collect()
+            continue;
         };
+        if missing == old_missing {
+            continue;
+        }
         let next = if missing.is_empty() {
             SubmissionOutcome::Completed
         } else {

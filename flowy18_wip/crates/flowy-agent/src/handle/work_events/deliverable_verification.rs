@@ -180,33 +180,39 @@ pub(in crate::handle) struct VerifiedDeliverables {
     pub(in crate::handle) corrupt_or_unreadable_ids: Vec<String>,
 }
 
-fn deliverable_item_matches_artifact(
-    req: &flowy_agent_core::RequiredDeliverable,
-    filename: &str,
-    delivery_key: &str,
+pub(in crate::handle) const fn available_delivery(
+    item: &crate::artifact_store::ArtifactRecord,
 ) -> bool {
-    fn base_of(s: &str) -> &str {
-        std::path::Path::new(s)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(s)
+    item.available
+        && !item.corrupt
+        && matches!(
+            item.manifest.publication_state,
+            crate::artifact_store::PublicationState::Committed
+        )
+        && !item.manifest.superseded
+        && item.preference.trashed_at_ms.is_none()
+}
+
+pub(in crate::handle) fn formal_delivery_pair(
+    item: &crate::artifact_store::ArtifactRecord,
+) -> Option<(&str, &str)> {
+    let manifest = &item.manifest;
+    let receipt = &manifest.receipt;
+    let name = if receipt.display_name.trim().is_empty() {
+        &manifest.original_basename
+    } else {
+        &receipt.display_name
+    };
+    let key = receipt.delivery_key.as_str();
+    if flowy_agent_core::is_scratch_deliverable_name(name, key)
+        || flowy_agent_core::is_scratch_deliverable_name(
+            &manifest.source_relative_path,
+            "",
+        )
+    {
+        return None;
     }
-    if let Some(expected) = req.filename.as_deref() {
-        let exp_base = base_of(expected);
-        return filename.eq_ignore_ascii_case(expected)
-            || base_of(filename).eq_ignore_ascii_case(exp_base)
-            || delivery_key.eq_ignore_ascii_case(expected)
-            || base_of(delivery_key).eq_ignore_ascii_case(exp_base);
-    }
-    let ext = req.extension.trim_start_matches('.');
-    std::path::Path::new(filename)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
-        || std::path::Path::new(delivery_key)
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+    Some((name, key))
 }
 
 /// Strictly verify committed deliverables scoped to `target_sub` (or active
@@ -259,18 +265,27 @@ pub(in crate::handle) fn verify_submission_deliverables_with_lookup(
     let mut seen_ids = std::collections::BTreeSet::new();
 
     for commit in &worker_rec.delivery_commits {
-        if !commit.completed_successfully {
+        if !commit.completed_successfully || commit.session_id != worker_rec.id
+        {
             continue;
         }
         let matches_scope = if let Some(sub) = target_sub {
             commit.submission_id == sub
-                || (!sub_tool_call_ids.is_empty()
+                || (worker_rec.submission_revisions.get(sub)
+                    == worker_rec
+                        .submission_revisions
+                        .get(&commit.submission_id)
+                    && !sub_tool_call_ids.is_empty()
                     && artifacts.is_some_and(|lookup| {
                         commit.artifact_ids.iter().any(|aid| {
                             lookup.get(aid).is_some_and(|rec| {
-                                sub_tool_call_ids.contains(
-                                    rec.manifest.receipt.tool_call_id.as_str(),
-                                )
+                                rec.manifest.conversation_import
+                                    && sub_tool_call_ids.contains(
+                                        rec.manifest
+                                            .receipt
+                                            .tool_call_id
+                                            .as_str(),
+                                    )
                             })
                         })
                     }))
@@ -304,34 +319,20 @@ pub(in crate::handle) fn verify_submission_deliverables_with_lookup(
                 continue;
             };
             if rec.manifest.receipt.session_id != worker_rec.id
-                || !rec.available
-                || rec.corrupt
-                || !matches!(
-                    rec.manifest.publication_state,
-                    crate::artifact_store::PublicationState::Committed
-                )
-                || rec.manifest.superseded
-                || rec.preference.trashed_at_ms.is_some()
+                || rec.manifest.receipt.submission_id != commit.submission_id
+                || !available_delivery(&rec)
                 || (verify_payload && !lookup.payload_readable(aid))
             {
                 corrupt_or_unreadable_ids.push(aid.clone());
                 continue;
             }
-            let fname = if rec.manifest.receipt.display_name.trim().is_empty() {
-                rec.manifest.original_basename.clone()
-            } else {
-                rec.manifest.receipt.display_name.clone()
-            };
-            let dkey = rec.manifest.receipt.delivery_key.clone();
-            if flowy_agent_core::is_scratch_deliverable_name(&fname, &dkey)
-                || flowy_agent_core::is_scratch_deliverable_name(
-                    &rec.manifest.source_relative_path,
-                    "",
-                )
-            {
-                continue;
+            if let Some((name, key)) = formal_delivery_pair(&rec) {
+                verified_entries.push((
+                    aid.clone(),
+                    name.to_owned(),
+                    key.to_owned(),
+                ));
             }
-            verified_entries.push((aid.clone(), fname, dkey));
         }
     }
 
@@ -363,13 +364,18 @@ pub(in crate::handle) fn verify_submission_deliverables_with_lookup(
         };
     }
 
+    let contract_for_check = flowy_agent_core::WorkContract {
+        required_items: non_scratch_required,
+        ..flowy_agent_core::WorkContract::default()
+    };
     let mut matched_artifact_ids = Vec::new();
     let mut matched_pairs: Vec<(String, String)> = Vec::new();
     for (aid, fname, dkey) in verified_entries {
         if artifacts.is_none()
-            || non_scratch_required.iter().any(|req| {
-                deliverable_item_matches_artifact(req, &fname, &dkey)
-            })
+            || contract_for_check
+                .missing_deliverables(&[(&fname, &dkey)])
+                .len()
+                < contract_for_check.required_items.len()
         {
             matched_artifact_ids.push(aid);
             if !fname.is_empty() || !dkey.is_empty() {
@@ -381,10 +387,6 @@ pub(in crate::handle) fn verify_submission_deliverables_with_lookup(
         .iter()
         .map(|(a, b)| (a.as_str(), b.as_str()))
         .collect();
-    let contract_for_check = flowy_agent_core::WorkContract {
-        required_items: non_scratch_required,
-        ..flowy_agent_core::WorkContract::default()
-    };
     let missing_items = contract_for_check.missing_deliverables(&pair_refs);
     VerifiedDeliverables {
         delivered_artifact_ids: matched_artifact_ids.clone(),
@@ -439,7 +441,7 @@ fn extract_worker_submission_output_verified(
 }
 
 /// Extract verifiable source URLs, timestamps, and explicit missing items.
-pub(super) fn extract_result_evidence(
+pub(in crate::handle) fn extract_result_evidence(
     body: &str,
 ) -> (Vec<String>, Option<String>, Vec<String>) {
     let mut sources = Vec::new();

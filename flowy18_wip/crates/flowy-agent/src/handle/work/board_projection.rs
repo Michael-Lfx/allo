@@ -1,12 +1,36 @@
 //! Work status queries and single-pass Work Board contract projections.
 
 use super::revision_reconcile::latest_session_submission_id;
-use crate::artifact_store::PublicationState;
+use crate::handle::work_events::{available_delivery, formal_delivery_pair};
+
 use crate::handle::router::{ChildWorkSummary, RoutedPendingCard};
 use crate::handle::{
     AcceptanceQueue, AcceptedMessage, AgentHandle, BTreeSet, ReceiptState,
     SessionRecord, SubmissionOutcome, WorkStatus, lock, now_ms,
 };
+
+#[derive(Clone)]
+struct BoardDelivery {
+    session: String,
+    submission: String,
+    name: String,
+    key: String,
+}
+
+fn board_delivery(
+    record: crate::artifact_store::ArtifactRecord,
+) -> Option<BoardDelivery> {
+    if !available_delivery(&record) {
+        return None;
+    }
+    let (name, key) = formal_delivery_pair(&record)?;
+    Some(BoardDelivery {
+        name: name.to_owned(),
+        key: key.to_owned(),
+        session: record.manifest.receipt.session_id,
+        submission: record.manifest.receipt.submission_id,
+    })
+}
 
 pub(in crate::handle) fn build_offline_work_contracts(
     visible_receipts: &[(AcceptedMessage, ReceiptState)],
@@ -63,22 +87,11 @@ pub(in crate::handle) fn compute_board_work_contracts_from_records(
         ids
     });
 
-    let mut artifact_cache: HashMap<
-        String,
-        Option<(PublicationState, String, String)>,
-    > = HashMap::new();
+    let mut artifact_cache = HashMap::new();
     let mut lookup_artifact = |id: &str| {
         artifact_cache
             .entry(id.to_owned())
-            .or_insert_with(|| {
-                artifacts.and_then(|lookup| lookup.get(id)).map(|item| {
-                    (
-                        item.manifest.publication_state,
-                        item.manifest.receipt.display_name,
-                        item.manifest.receipt.delivery_key,
-                    )
-                })
-            })
+            .or_insert_with(|| artifacts?.get(id).and_then(board_delivery))
             .clone()
     };
 
@@ -348,15 +361,8 @@ impl AgentHandle {
         let committed_ids = store
             .and_then(|s| s.committed_ids().ok())
             .unwrap_or_default();
-        let mut lookup_artifact = |id: &str| {
-            store.and_then(|s| s.get(id).ok()).flatten().map(|item| {
-                (
-                    item.manifest.publication_state,
-                    item.manifest.receipt.display_name,
-                    item.manifest.receipt.delivery_key,
-                )
-            })
-        };
+        let mut lookup_artifact =
+            |id: &str| store?.get(id).ok().flatten().and_then(board_delivery);
         build_work_status_borrowed(
             work_id,
             receipt_state,
@@ -395,7 +401,7 @@ fn build_work_status_borrowed<F>(
     lookup_artifact: &mut F,
 ) -> WorkStatus
 where
-    F: FnMut(&str) -> Option<(PublicationState, String, String)>,
+    F: FnMut(&str) -> Option<BoardDelivery>,
 {
     let mut delivered_artifact_ids = Vec::new();
     let mut contract_revision = None;
@@ -403,67 +409,54 @@ where
     let mut outcome = None;
     let mut missing_items = Vec::new();
     if let Some(rec) = record {
-        contract_revision = [
-            rec.active_task_version,
-            submission_id
-                .as_deref()
-                .and_then(|sub| rec.submission_revisions.get(sub).copied()),
-            rec.work_contract.as_ref().map(|c| c.revision),
-        ]
-        .into_iter()
-        .flatten()
-        .max();
-        required_items = rec
+        contract_revision = submission_id
+            .as_deref()
+            .and_then(|sub| rec.submission_revisions.get(sub).copied())
+            .or_else(|| {
+                rec.active_task_version
+                    .max(rec.work_contract.as_ref().map(|c| c.revision))
+            });
+        let contract = rec
             .work_contract
             .as_ref()
-            .map_or_default(|c| c.required_items.clone());
+            .filter(|c| Some(c.revision) == contract_revision);
+        required_items = contract.map_or_default(|c| c.required_items.clone());
         outcome = submission_id
             .as_deref()
             .and_then(|sub| rec.submission_outcomes.get(sub).cloned());
+        let mut delivered_meta = Vec::new();
         for commit in &rec.delivery_commits {
-            let belongs = match submission_id.as_deref() {
-                Some(sub) => {
-                    commit.submission_id == sub
-                        || contract_revision.is_some_and(|rev| {
-                            rec.submission_revisions
-                                .get(&commit.submission_id)
-                                .copied()
-                                == Some(rev)
-                        })
-                }
-                None => true,
-            };
-            if belongs {
-                for artifact_id in &commit.artifact_ids {
-                    if committed_ids.contains(artifact_id)
-                        && !delivered_artifact_ids.contains(artifact_id)
-                        && lookup_artifact(artifact_id).is_none_or(
-                            |(pub_state, _, _)| {
-                                !matches!(
-                                    pub_state,
-                                    PublicationState::Deleted
-                                        | PublicationState::DeletePending
-                                )
-                            },
-                        )
-                    {
-                        delivered_artifact_ids.push(artifact_id.clone());
-                    }
+            if !commit.completed_successfully || commit.session_id != rec.id {
+                continue;
+            }
+            let belongs = submission_id.as_ref() == Some(&commit.submission_id)
+                || contract_revision.is_some_and(|rev| {
+                    rec.submission_revisions.get(&commit.submission_id)
+                        == Some(&rev)
+                })
+                || (submission_id.is_none()
+                    && rec.submission_revisions.is_empty());
+            if !belongs {
+                continue;
+            }
+            for id in &commit.artifact_ids {
+                if committed_ids.contains(id)
+                    && !delivered_artifact_ids.contains(id)
+                    && let Some(item) = lookup_artifact(id)
+                    && item.session == rec.id
+                    && item.submission == commit.submission_id
+                {
+                    delivered_artifact_ids.push(id.clone());
+                    delivered_meta.push((item.name, item.key));
                 }
             }
         }
         if let Some(SubmissionOutcome::Partial { missing }) = &outcome {
             missing_items.clone_from(missing);
         } else if !matches!(outcome, Some(SubmissionOutcome::Completed))
-            && let Some(contract) = &rec.work_contract
+            && let Some(contract) = contract
             && !contract.required_items.is_empty()
         {
-            let delivered_meta: Vec<(String, String)> = delivered_artifact_ids
-                .iter()
-                .filter_map(|id| {
-                    lookup_artifact(id).map(|(_, name, key)| (name, key))
-                })
-                .collect();
             let pairs: Vec<(&str, &str)> = delivered_meta
                 .iter()
                 .map(|(n, k)| (n.as_str(), k.as_str()))

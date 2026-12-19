@@ -5,6 +5,7 @@ use super::*;
 mod background_init;
 mod card_and_session_guards;
 mod concurrency_locks;
+mod delivery_completeness;
 mod direct_user_provenance;
 mod host_route_identity;
 mod isolated_memory_qa;

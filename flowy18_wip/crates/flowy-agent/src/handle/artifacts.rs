@@ -724,29 +724,34 @@ impl AgentHandle {
             })
         {
             let _ = gate.confirm_delivered_by_hash(&current_hash, now);
-            if let Some(rev) = target_revision
-                && existing
-                    .manifest
-                    .receipt
-                    .submission_id
-                    .starts_with("submission-override-")
+            let receipt = &existing.manifest.receipt;
+            let recorded = core_session
+                .submission_revisions
+                .get(&receipt.submission_id)
+                .copied();
+            // A legacy report can prove revision one only. Replaying a receipt
+            // must never reassign its commit to a later version of the work.
+            if let Some(rev) = recorded
+                .or(latest.contract_revision)
+                .or_else(|| current_contract_revision.filter(|&rev| rev == 1))
             {
-                let _ = engine.record_submission_revision(
+                if recorded.is_none()
+                    && receipt.submission_id.starts_with("submission-override-")
+                {
+                    let _ = engine.record_submission_revision(
+                        session_id,
+                        &receipt.submission_id,
+                        rev,
+                    );
+                }
+                reconcile_partial_work_after_override(
+                    &engine,
+                    &store,
                     session_id,
-                    &existing.manifest.receipt.submission_id,
-                    rev,
+                    Some(rev),
+                    Some((&receipt.display_name, &receipt.delivery_key)),
                 );
             }
-            reconcile_partial_work_after_override(
-                &engine,
-                &store,
-                session_id,
-                target_revision,
-                Some((
-                    existing.manifest.receipt.display_name.as_str(),
-                    existing.manifest.receipt.delivery_key.as_str(),
-                )),
-            );
             let existing_id = existing.manifest.receipt.artifact_id;
             finish_override_live_update(
                 state,
