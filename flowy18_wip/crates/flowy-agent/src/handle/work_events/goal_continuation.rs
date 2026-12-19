@@ -32,15 +32,9 @@ fn later_user_message(record: &SessionRecord, origin_message_id: &str) -> bool {
     })
 }
 
-fn current_receipt(step: &GoalStep) -> Option<&str> {
-    step.revision_receipt_id
-        .as_deref()
-        .or(step.receipt_id.as_deref())
-}
-
 fn consumed(goal: &OpenGoal) -> bool {
     goal.steps.last().is_some_and(|step| {
-        if let Some(id) = current_receipt(step) {
+        if let Some(id) = step.current_receipt() {
             goal.continued_through_receipt_id.as_deref() == Some(id)
         } else {
             goal.continued_through_work_id.as_ref() == Some(&step.work_id)
@@ -57,31 +51,37 @@ fn apply_corrections(
 ) -> bool {
     let mut pending = false;
     for worker in workers {
-        let Some(step) =
-            goal.steps.iter_mut().rfind(|s| s.work_id == worker.id)
-        else {
+        if !goal.steps.iter().any(|s| s.work_id == worker.id) {
             continue;
-        };
+        }
         let Some(revision) = worker.revision_ledger.iter().rev().find(|rev| {
             rev.origin_message_id.as_ref() == Some(&goal.origin_message_id)
                 && rev.status != flowy_agent_core::CorrectionStatus::Superseded
-                && rev.target_version > step.task_version.unwrap_or(0)
         }) else {
             continue;
         };
+        // The next dispatch may already exist when the first wake arrives.
+        // Associate the correction with the last prior dispatch, not the
+        // worker's last dispatch as of this wake.
+        let before = if let Some(id) = &revision.receipt_id {
+            let Some(end) = receipts.iter().position(|r| r.id == *id) else {
+                goal.phase = GoalPhase::Blocked;
+                return true;
+            };
+            &receipts[..end]
+        } else {
+            receipts
+        };
+        let Some(step) = goal.steps.iter_mut().rfind(|s| {
+            s.work_id == worker.id
+                && before.iter().any(|r| Some(&r.id) == s.receipt_id.as_ref())
+        }) else {
+            continue;
+        };
+        if revision.target_version <= step.task_version.unwrap_or(0) {
+            continue;
+        }
         if let Some(id) = &revision.receipt_id {
-            let dispatched = receipts
-                .iter()
-                .position(|r| Some(&r.id) == step.receipt_id.as_ref());
-            let corrected = receipts.iter().position(|r| r.id == *id);
-            match (dispatched, corrected) {
-                (Some(start), Some(end)) if start >= end => continue,
-                (Some(_), Some(_)) => {}
-                _ => {
-                    goal.phase = GoalPhase::Blocked;
-                    return true;
-                }
-            }
             step.revision_receipt_id = Some(id.clone());
             step.task_version = Some(revision.target_version);
             step.brief_hash =
@@ -91,6 +91,7 @@ fn apply_corrections(
             pending = true;
         }
         step.failure_sig = None;
+        step.displaced_result = None;
         goal.continued_through_work_id = None;
         goal.continued_through_receipt_id = None;
     }
@@ -99,18 +100,57 @@ fn apply_corrections(
 
 fn matching_result<'a>(
     origin: &str,
-    step: &GoalStep,
+    step: &'a GoalStep,
     results: &'a [QuestionResultRecord],
 ) -> Option<&'a QuestionResultRecord> {
-    let id = current_receipt(step)?;
-    results.iter().find(|r| {
-        r.worker_id == step.work_id
-            && r.origin_message_id.as_deref() == Some(origin)
-            && r.receipt_id.as_deref() == Some(id)
-            && step
-                .task_version
-                .is_none_or(|version| version == r.contract_revision)
-    })
+    let id = step.current_receipt()?;
+    results
+        .iter()
+        .chain(step.displaced_result.as_deref())
+        .find(|r| {
+            r.worker_id == step.work_id
+                && r.origin_message_id.as_deref() == Some(origin)
+                && r.receipt_id.as_deref() == Some(id)
+                && step
+                    .task_version
+                    .is_none_or(|version| version == r.contract_revision)
+        })
+}
+
+/// Ordinary terminal receipts age out of a shared journal. Reconfirm a
+/// previously verified success from both sides of its durable submission
+/// binding. An absent receipt alone cannot establish a terminal outcome.
+fn compacted_success(
+    origin: &str,
+    step: &GoalStep,
+    worker: &SessionRecord,
+    results: &[QuestionResultRecord],
+) -> bool {
+    let Some(result) = matching_result(origin, step, results) else {
+        return false;
+    };
+    let (Some(root), Some(sub), Some(attempt), Some(version)) = (
+        worker.root_session_id.as_ref(),
+        result.submission_id.as_ref(),
+        result.attempt_id.as_ref(),
+        step.task_version,
+    ) else {
+        return false;
+    };
+    step.failure_sig.as_deref() == Some("")
+        && !result.is_error
+        && result.missing_items.is_empty()
+        && worker.submission_revisions.get(sub) == Some(&version)
+        && matches!(
+            worker.submission_outcomes.get(sub),
+            Some(SubmissionOutcome::Completed)
+        )
+        && worker.submission_attributions.get(sub).is_some_and(|attr| {
+            attr.receipt_id == result.receipt_id
+                && attr.origin_message_id == result.origin_message_id
+                && attr.router_session_id.as_ref() == Some(root)
+                && attr.attempt_id.as_ref() == Some(attempt)
+        })
 }
 
 /// A worker can accept a new brief without changing its session id. Neither
@@ -122,9 +162,20 @@ fn step_outcome(
     workers: &[SessionRecord],
     results: &[QuestionResultRecord],
 ) -> Option<String> {
-    let worker = workers.iter().find(|w| w.id == step.work_id)?;
-    let id = current_receipt(step)?;
-    let receipt = receipts.iter().find(|r| r.id == id)?;
+    let id = step.current_receipt()?;
+    let worker = workers.iter().find(|w| w.id == step.work_id);
+    let Some(receipt) = receipts.iter().find(|r| r.id == id) else {
+        return Some(
+            if worker
+                .is_some_and(|w| compacted_success(origin, step, w, results))
+            {
+                String::new()
+            } else {
+                "stopped".into()
+            },
+        );
+    };
+    let worker = worker?;
     if receipt.origin_message_id.as_deref() != Some(origin)
         || receipt.router_session_id != worker.root_session_id
         || receipt
@@ -189,13 +240,7 @@ fn step_outcome(
     }
     match outcome {
         SubmissionOutcome::Completed if !receipt.dead => {
-            // A later answer can replace the router's (origin, worker) slot.
-            // Keep only the already-verified outcome of this very step.
-            if result.is_some() {
-                Some(String::new())
-            } else {
-                step.failure_sig.clone()
-            }
+            result.map(|_| String::new())
         }
         SubmissionOutcome::Partial { missing } => {
             Some(format!("partial:{}", clip_chars(&missing.join(","), 180)))
@@ -279,7 +324,7 @@ fn continuation_id(router_id: &str, goal: &OpenGoal) -> Option<u128> {
         .chain(
             goal.steps
                 .iter()
-                .map(current_receipt)
+                .map(GoalStep::current_receipt)
                 .collect::<Option<Vec<_>>>()?,
         )
     {
@@ -375,7 +420,7 @@ fn mark_consumed(record: &mut SessionRecord, goal: &OpenGoal) -> bool {
     entry.continued_through_receipt_id = entry
         .steps
         .last()
-        .and_then(current_receipt)
+        .and_then(GoalStep::current_receipt)
         .map(str::to_owned);
     entry.continued_through_work_id = None;
     true

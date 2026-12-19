@@ -48,12 +48,9 @@ fn interrupted_registration_replays_one_receipt_and_one_step() {
         assert_eq!(send(&run).unwrap_err(), "INTERRUPTED_AFTER_ENQUEUE");
         let accepted = run.queue.all().unwrap();
         assert_eq!(accepted.len(), 1);
-        assert!(
-            run.engine
-                .session(&run.router)
-                .unwrap()
-                .open_goals
-                .is_empty()
+        assert_eq!(
+            run.engine.session(&run.router).unwrap().open_goals,
+            [] as [OpenGoal; 0]
         );
         let run = run.restart(LlmConfig {
             api_key: None,
@@ -198,12 +195,9 @@ fn lost_scope_fold_or_later_user_turn_cannot_authorize_a_continuation() {
 fn replaying_a_single_dispatch_cannot_append_it_to_a_later_goal() {
     let run = GoalRun::new();
     let old = run.send("single", LAST, None, true).unwrap();
-    assert!(
-        run.engine
-            .session(&run.router)
-            .unwrap()
-            .open_goals
-            .is_empty()
+    assert_eq!(
+        run.engine.session(&run.router).unwrap().open_goals,
+        [] as [OpenGoal; 0]
     );
     run.send("first", FIRST, None, false).unwrap();
     let goal = run.goal();
@@ -213,6 +207,125 @@ fn replaying_a_single_dispatch_cannot_append_it_to_a_later_goal() {
     assert_eq!(run.goal(), goal);
     let config = run.handle.current_config();
     assert_eq!(run.restart(config).goal(), goal);
+}
+
+/// Let other sessions age the first completed receipt out of the shared
+/// journal. Neither a larger history limit nor a fabricated saved goal is
+/// involved in the positive case.
+fn after_compaction(reuse: bool) -> GoalRun {
+    let run = GoalRun::new();
+    let first = run.send("first", FIRST, None, false).unwrap();
+    run.complete(&first);
+    let last = run
+        .send("last", LAST, reuse.then_some(&first.work_id), true)
+        .unwrap();
+    assert_eq!(run.goal().steps[0].failure_sig.as_deref(), Some(""));
+    assert_eq!(run.goal().steps[1].failure_sig, None);
+    let fill = || {
+        let other = run
+            .queue
+            .accept(Some("unrelated"), "other session", now_ms())
+            .unwrap();
+        assert!(
+            run.queue
+                .take(&other.id, "other", now_ms(), 60_000)
+                .unwrap()
+                .is_some()
+        );
+        assert!(run.queue.complete(&other.id, "other", now_ms()).unwrap());
+    };
+    for _ in 0..198 {
+        fill();
+    }
+    if !reuse {
+        fill();
+    }
+    run.complete(&last);
+    run.queue.compact_with_thresholds(0, 0).unwrap();
+    if reuse {
+        let before = run.queue.all().unwrap();
+        assert_eq!(before.len(), 200);
+        assert!(before.iter().any(|r| r.id == first.receipt_id));
+        let mut record = run.engine.session(&run.router).unwrap();
+        super::super::refresh_goals(
+            &mut record,
+            &before,
+            &run.engine.child_sessions(&run.router),
+        );
+        assert_eq!(record.open_goals[0].phase, GoalPhase::Done);
+        fill();
+        run.queue.compact_with_thresholds(0, 0).unwrap();
+    }
+    assert_eq!(run.queue.all().unwrap().len(), 200);
+    assert!(run.queue.get(&first.receipt_id).unwrap().is_none());
+    assert!(run.queue.get(&last.receipt_id).unwrap().is_some());
+    let config = run.handle.current_config();
+    run.restart(config)
+}
+
+#[test]
+fn verified_steps_survive_terminal_history_compaction() {
+    let run = after_compaction(true);
+    run.schedule();
+    let goal = run.goal();
+    assert_eq!(goal.phase, GoalPhase::Done);
+    assert_eq!(goal.steps[0].failure_sig.as_deref(), Some(""));
+    assert_eq!(goal.steps[1].failure_sig.as_deref(), Some(""));
+    assert_eq!(goal.continuations_used, 1);
+    run.schedule();
+    assert_eq!(run.goal(), goal);
+    assert_eq!(run.queue.all().unwrap().len(), 200);
+}
+
+#[test]
+fn missing_journal_without_current_proof_blocks_recovery() {
+    let run = after_compaction(false);
+    let receipts = run.queue.all().unwrap();
+    let original = run.engine.session(&run.router).unwrap();
+    let first = &original.open_goals[0].steps[0];
+    let sub = original
+        .question_results
+        .iter()
+        .find(|r| r.receipt_id == first.receipt_id)
+        .unwrap()
+        .submission_id
+        .as_ref()
+        .unwrap();
+    for cause in ["unsettled", "attempt", "owner", "version", "missing"] {
+        let mut record = original.clone();
+        let mut workers = run.engine.child_sessions(&run.router);
+        let worker =
+            workers.iter_mut().find(|w| w.id == first.work_id).unwrap();
+        match cause {
+            "unsettled" => record.open_goals[0].steps[0].failure_sig = None,
+            "attempt" => {
+                worker
+                    .submission_attributions
+                    .get_mut(sub)
+                    .unwrap()
+                    .attempt_id = Some("old-lease".into());
+            }
+            "owner" => {
+                worker
+                    .submission_attributions
+                    .get_mut(sub)
+                    .unwrap()
+                    .router_session_id = Some("another-router".into());
+            }
+            "version" => {
+                worker.submission_revisions.insert(sub.clone(), 2);
+            }
+            _ => record
+                .question_results
+                .retain(|r| r.receipt_id != first.receipt_id),
+        }
+        super::super::refresh_goals(&mut record, &receipts, &workers);
+        assert_eq!(record.open_goals[0].phase, GoalPhase::Blocked, "{cause}");
+        assert_eq!(record.open_goals[0].continuations_used, 1);
+    }
+    run.schedule();
+    assert_eq!(run.goal().phase, GoalPhase::Done);
+    assert_eq!(run.queue.all().unwrap().len(), 200);
 }
 
 #[test]

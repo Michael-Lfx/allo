@@ -152,7 +152,7 @@ impl GoalRun {
             .settle_task_status(rid, WorkQueueStatus::Completed);
     }
 
-    fn complete(&self, dispatch: &DispatchWorkResult) {
+    fn settle_receipt(&self, dispatch: &DispatchWorkResult) {
         let worker = &dispatch.work_id;
         let rid = &dispatch.receipt_id;
         let (attempt, sub) = self.claim(dispatch);
@@ -193,6 +193,11 @@ impl GoalRun {
         assert_eq!(result.submission_id.as_ref(), Some(&sub));
         assert!(!result.is_error);
         self.finish_receipt(rid, &attempt);
+    }
+
+    fn complete(&self, dispatch: &DispatchWorkResult) {
+        self.settle_receipt(dispatch);
+        let worker = &dispatch.work_id;
         let child = self
             .handle
             .child_works(&self.router)
@@ -288,7 +293,10 @@ fn cancelled_receipt_blocks_after_reopen() {
     let first = run.consumed_prerequisite();
     let last = run.send("final", LAST, Some(&first.work_id), true).unwrap();
     let stop = run.handle.cancel_work(&run.router, &last.work_id).unwrap();
-    assert_eq!(stop.cancelled_receipt_ids, [last.receipt_id.clone()]);
+    assert_eq!(
+        stop.cancelled_receipt_ids,
+        std::slice::from_ref(&last.receipt_id)
+    );
     let config = run.handle.current_config();
     let run = run.restart(config);
     run.schedule();
@@ -698,7 +706,7 @@ fn terminal_loopback(single: bool, end: End) {
     assert_eq!(last.state_at(now_ms()), ReceiptState::Running);
     assert!(!visible_reply(&handle, &router, TOTAL));
     if single {
-        assert!(pending.open_goals.is_empty());
+        assert_eq!(pending.open_goals, [] as [OpenGoal; 0]);
     } else {
         let goal = &pending.open_goals[0];
         assert_eq!(goal.phase, GoalPhase::Active);
@@ -746,7 +754,7 @@ fn terminal_loopback(single: bool, end: End) {
         );
     }
     if single && success {
-        assert!(record.open_goals.is_empty());
+        assert_eq!(record.open_goals, [] as [OpenGoal; 0]);
     } else {
         assert_eq!(record.open_goals.len(), 1);
         let goal = &record.open_goals[0];
@@ -942,6 +950,104 @@ fn registered_revision_invalidates_success_before_enqueue() {
     assert_eq!(pending.continued_through_work_id, None);
     assert_eq!(pending.continuations_used, 0);
     assert_eq!(run.queue.all().unwrap().len(), 1);
+}
+
+#[test]
+fn queued_same_worker_steps_keep_results_after_slot_replacement() {
+    let run = GoalRun::new();
+    let first = run.send("first", FIRST, None, false).unwrap();
+    let last = run.send("last", LAST, Some(&first.work_id), true).unwrap();
+    assert_ne!(first.receipt_id, last.receipt_id);
+    assert_eq!(first.work_id, last.work_id);
+    assert_eq!(run.goal().steps.len(), 2);
+    run.settle_receipt(&first);
+    assert_eq!(run.goal().phase, GoalPhase::Active);
+    run.complete(&last);
+    let record = run.engine.session(&run.router).unwrap();
+    assert_eq!(record.question_results.len(), 1);
+    assert_eq!(
+        record.question_results[0].receipt_id.as_ref(),
+        Some(&last.receipt_id)
+    );
+    let config = run.handle.current_config();
+    let run = run.restart(config);
+    run.schedule();
+    let settled = run.goal();
+    assert_eq!(settled.phase, GoalPhase::Done);
+    assert_eq!(settled.continuations_used, 1);
+    assert_eq!(
+        settled.steps[0].receipt_id.as_ref(),
+        Some(&first.receipt_id)
+    );
+    assert!(
+        settled
+            .steps
+            .iter()
+            .all(|s| s.failure_sig.as_deref() == Some(""))
+    );
+    assert_eq!(run.queue.all().unwrap().len(), 2);
+}
+
+#[test]
+fn displaced_result_still_requires_the_bound_attempt() {
+    let run = GoalRun::new();
+    let first = run.send("first", FIRST, None, false).unwrap();
+    let last = run.send("last", LAST, Some(&first.work_id), true).unwrap();
+    run.settle_receipt(&first);
+    let mut stale = run
+        .engine
+        .session(&run.router)
+        .unwrap()
+        .question_results
+        .remove(0);
+    stale.attempt_id = Some("previous-lease".into());
+    stale.body = "stale delivery".into();
+    assert!(
+        run.engine
+            .record_question_result(&run.router, stale)
+            .unwrap()
+    );
+    run.complete(&last);
+    let config = run.handle.current_config();
+    let run = run.restart(config);
+    run.schedule();
+    let goal = run.goal();
+    let displaced = goal.steps[0].displaced_result.as_deref().unwrap();
+    assert_eq!(displaced.body, "");
+    assert_eq!(displaced.attempt_id.as_deref(), Some("previous-lease"));
+    assert_eq!(goal.phase, GoalPhase::Active);
+    assert_eq!(goal.steps[0].failure_sig, None);
+    assert_eq!(goal.steps[1].failure_sig.as_deref(), Some(""));
+    assert_eq!(run.queue.all().unwrap().len(), 2);
+}
+
+#[test]
+fn correction_before_queued_final_replaces_its_own_step() {
+    let run = GoalRun::new();
+    let first = run.consumed_prerequisite();
+    let revised = run
+        .handle
+        .revise_work(&run.router, &first.work_id, NEXT, "revision")
+        .unwrap();
+    let last = run.send("last", LAST, Some(&first.work_id), true).unwrap();
+    run.schedule();
+    let goal = run.goal();
+    assert_eq!(goal.phase, GoalPhase::Active);
+    assert_eq!(goal.steps.len(), 2);
+    assert_eq!(
+        goal.steps[0].revision_receipt_id.as_ref(),
+        Some(&revised.receipt_id)
+    );
+    assert_eq!(goal.steps[0].task_version, Some(2));
+    assert_eq!(goal.steps[0].failure_sig, None);
+    assert_eq!(goal.steps[1].receipt_id.as_ref(), Some(&last.receipt_id));
+    assert_eq!(goal.steps[1].revision_receipt_id, None);
+    assert_eq!(goal.continued_through_receipt_id, None);
+    run.settle_receipt(&revised);
+    run.complete(&last);
+    run.schedule();
+    assert_eq!(run.goal().phase, GoalPhase::Done);
+    assert_eq!(run.queue.all().unwrap().len(), 3);
 }
 
 #[test]

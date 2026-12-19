@@ -394,6 +394,7 @@ fn register_dispatch(
         brief_hash: brief_fingerprint(&receipt.text),
         brief_preview: receipt.text.trim().chars().take(180).collect(),
         failure_sig: None,
+        displaced_result: None,
     };
     if let Some(goal) = goal {
         if goal.phase != GoalPhase::Active
@@ -475,6 +476,7 @@ fn bind_legacy_steps(
                 break;
             };
             step.receipt_id = Some(receipt.id.clone());
+            step.failure_sig = None;
             step.task_version = receipt.expected_task_version;
             if goal.continued_through_work_id.as_ref() == Some(&step.work_id) {
                 goal.continued_through_receipt_id = Some(receipt.id.clone());

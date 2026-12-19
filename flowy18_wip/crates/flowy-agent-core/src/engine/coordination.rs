@@ -217,6 +217,7 @@ impl Engine {
             }
         });
         let previous = record.question_results.clone();
+        let mut previous_goals = None;
         let prev_updated = record.updated_at;
         let updated_at = incoming.updated_at_ms;
         let incoming_origin = incoming.origin_message_id.clone();
@@ -235,6 +236,14 @@ impl Engine {
                 && incoming.artifact_ids == existing.artifact_ids
             {
                 return Ok(false);
+            }
+            if existing.receipt_id != incoming.receipt_id
+                && !record.open_goals.is_empty()
+            {
+                previous_goals = Some(record.open_goals.clone());
+                for goal in &mut record.open_goals {
+                    goal.retain_displaced_result(existing, &incoming);
+                }
             }
             *existing = incoming;
         } else {
@@ -266,6 +275,9 @@ impl Engine {
         if let Err(error) = self.persist_session_locked(&inner, router_id) {
             if let Some(record) = inner.index.get_mut(router_id) {
                 record.question_results = previous;
+                if let Some(goals) = previous_goals {
+                    record.open_goals = goals;
+                }
                 record.updated_at = prev_updated;
             }
             drop(inner);
