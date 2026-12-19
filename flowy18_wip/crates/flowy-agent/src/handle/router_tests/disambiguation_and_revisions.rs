@@ -2967,7 +2967,7 @@ fn del01_settled_worker(
         status
             .required_items
             .iter()
-            .map(|item| item.label())
+            .map(flowy_agent_core::RequiredDeliverable::label)
             .collect::<Vec<_>>(),
         ["a.pdf", "b.pdf"]
     );
