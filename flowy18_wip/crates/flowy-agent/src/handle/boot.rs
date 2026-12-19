@@ -115,7 +115,7 @@ impl AgentHandle {
                         "installed skill could not be loaded"
                     );
                 }
-                *lock(&self.inner.skills) = catalog.skills;
+                *lock(&self.inner.skills.catalog) = catalog.skills.into();
             }
             Err(error) => {
                 tracing::warn!(
@@ -123,7 +123,7 @@ impl AgentHandle {
                     error = %error,
                     "installed skill catalog load failed"
                 );
-                lock(&self.inner.skills).clear();
+                *lock(&self.inner.skills.catalog) = Arc::default();
             }
         }
     }

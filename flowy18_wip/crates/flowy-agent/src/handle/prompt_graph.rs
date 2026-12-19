@@ -353,7 +353,6 @@ mod tests {
     #[test]
     fn router_prompt_respects_byte_budget_and_language_last() {
         use std::path::PathBuf;
-        use std::sync::{Arc, Mutex};
 
         use flowy_agent_core::ToolProvider;
 
@@ -371,7 +370,7 @@ mod tests {
         );
 
         let builtin_skill_hint = crate::skill_tools::SkillToolProvider::new(
-            Arc::new(Mutex::new(Vec::new())),
+            crate::skill_tools::SkillCatalog::default(),
             PathBuf::new(),
         )
         .router_capability_hint()

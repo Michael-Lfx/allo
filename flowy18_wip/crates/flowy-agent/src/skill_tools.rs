@@ -21,24 +21,40 @@ use serde_json::json;
 const PROVIDER_ID: &str = "skills";
 const TOOL_NAME: &str = "skill_run_script";
 
+pub type SkillSnapshot = Arc<[InstalledSkill]>;
+pub type SkillCatalog = Arc<Mutex<SkillSnapshot>>;
+
 #[derive(Clone)]
 pub struct SkillToolProvider {
-    catalog: Arc<Mutex<Vec<InstalledSkill>>>,
+    pub(crate) catalog: SkillCatalog,
+    pinned: Option<SkillSnapshot>,
     data_root: PathBuf,
     managed: Option<Arc<std::sync::OnceLock<flowy_runtime::Environment>>>,
 }
 
 impl SkillToolProvider {
-    pub const fn new(
-        catalog: Arc<Mutex<Vec<InstalledSkill>>>,
-        data_root: PathBuf,
-    ) -> Self {
+    pub const fn new(catalog: SkillCatalog, data_root: PathBuf) -> Self {
         Self {
             catalog,
+            pinned: None,
             data_root,
             managed: None,
         }
     }
+
+    pub(crate) fn for_turn(&self, skills: &SkillSnapshot) -> Self {
+        Self {
+            pinned: Some(Arc::clone(skills)),
+            ..self.clone()
+        }
+    }
+
+    fn mounted(&self) -> SkillSnapshot {
+        self.pinned
+            .clone()
+            .unwrap_or_else(|| snapshot(&self.catalog))
+    }
+
     pub(crate) fn with_runtime(
         mut self,
         managed: Arc<std::sync::OnceLock<flowy_runtime::Environment>>,
@@ -81,6 +97,41 @@ fn script_in_scope(skill: &InstalledSkill, active: &[String]) -> bool {
         || active.contains(&skill_id_key(&skill.id))
 }
 
+pub fn same_script_authority(a: &InstalledSkill, b: &InstalledSkill) -> bool {
+    a.id == b.id
+        && a.origin == b.origin
+        && a.root == b.root
+        && a.skill_path == b.skill_path
+        && a.content == b.content
+        && a.user_invocable == b.user_invocable
+        && a.model_auto_invocable() == b.model_auto_invocable()
+        && a.scripts_enabled == b.scripts_enabled
+}
+
+fn enabled_scripts<'a>(
+    skills: &'a [InstalledSkill],
+    active: &'a [String],
+) -> impl Iterator<Item = &'a InstalledSkill> {
+    skills.iter().filter(move |skill| {
+        skill.scripts_enabled && script_in_scope(skill, active)
+    })
+}
+
+pub fn same_mounted_scripts(
+    prior: &SkillSnapshot,
+    current: &SkillSnapshot,
+    active: &[String],
+) -> bool {
+    if Arc::ptr_eq(prior, current) {
+        return true;
+    }
+    let mut now = enabled_scripts(current, active);
+    enabled_scripts(prior, active).all(|old| {
+        now.next()
+            .is_some_and(|new| same_script_authority(old, new))
+    }) && now.next().is_none()
+}
+
 impl ToolProvider for SkillToolProvider {
     fn id(&self) -> &str {
         PROVIDER_ID
@@ -98,22 +149,17 @@ impl ToolProvider for SkillToolProvider {
         if ctx.access_mode != flowy_agent_core::WorkAccessMode::ReadWrite {
             return;
         }
-        let active_skills: Vec<InstalledSkill> = {
-            let catalog = lock_catalog(&self.catalog);
-            catalog
-                .iter()
-                .filter(|skill| {
-                    skill.scripts_enabled
-                        && script_in_scope(skill, ctx.active_skill_ids)
-                })
-                .cloned()
-                .collect()
-        };
+        let skills = self.mounted();
+        let active_skills: Vec<String> =
+            enabled_scripts(&skills, ctx.active_skill_ids)
+                .map(|skill| skill_id_key(&skill.id))
+                .collect();
         if active_skills.is_empty() {
             return;
         }
 
         let active_skills = Arc::new(active_skills);
+        let catalog = Arc::clone(&self.catalog);
         let data_root = self.data_root.clone();
         let managed = self.managed.as_ref().and_then(|s| s.get()).cloned();
         registry.register(Arc::new(
@@ -125,7 +171,7 @@ impl ToolProvider for SkillToolProvider {
                     "properties": {
                         "skill_id": {
                             "type": "string",
-                            "enum":active_skills.iter().map(|s|skill_id_key(&s.id)).collect::<Vec<_>>(),
+                            "enum":active_skills.as_ref(),
                             "description": "Exact owner/slug@version Skill identifier."
                         },
                         "script": {
@@ -146,6 +192,8 @@ impl ToolProvider for SkillToolProvider {
                 }),
                 move |args: ToolCallArgs, run_ctx: ToolRunContext| {
                     let active_skills = Arc::clone(&active_skills);
+                    let skills = Arc::clone(&skills);
+                    let catalog = Arc::clone(&catalog);
                     let data_root = data_root.clone();
                     let managed = managed.clone();
                     Box::pin(async move {
@@ -153,6 +201,8 @@ impl ToolProvider for SkillToolProvider {
                             args,
                             run_ctx,
                             &active_skills,
+                            &skills,
+                            &catalog,
                             &data_root,
                             managed.as_ref(),
                         )
@@ -178,17 +228,14 @@ impl ToolProvider for SkillToolProvider {
         else {
             return Some(deny("skill_id is required"));
         };
-        let skill = {
-            let catalog = lock_catalog(&self.catalog);
-            catalog
-                .iter()
-                .find(|skill| skill_id_key(&skill.id) == skill_id)
-                .cloned()
-        };
-        let Some(skill) = skill else {
+        let catalog = snapshot(&self.catalog);
+        let Some(skill) = catalog
+            .iter()
+            .find(|skill| skill_id_key(&skill.id) == skill_id)
+        else {
             return Some(deny("the requested Skill is not installed"));
         };
-        if !script_in_scope(&skill, ctx.active_skill_ids) {
+        if !script_in_scope(skill, ctx.active_skill_ids) {
             return Some(deny(
                 "the requested Skill is not active in this turn",
             ));
@@ -197,7 +244,7 @@ impl ToolProvider for SkillToolProvider {
             return Some(deny("Skill script permission is disabled"));
         }
         let script = args.get("script").and_then(|v| v.as_str()).unwrap_or("");
-        if let Err(error) = resolve_script(&skill, script) {
+        if let Err(error) = resolve_script(skill, script) {
             return Some(deny(error));
         }
         if args["share_previews"] == true {
@@ -207,7 +254,7 @@ impl ToolProvider for SkillToolProvider {
             let request = serde_json::from_value(args.clone())
                 .map_err(|e| e.to_string())
                 .and_then(|parsed| {
-                    previews::Batch::check(&skill, &parsed, ctx.cwd)
+                    previews::Batch::check(skill, &parsed, ctx.cwd)
                 });
             let batch = match request {
                 Ok(batch) => batch,
@@ -246,11 +293,10 @@ impl ToolProvider for SkillToolProvider {
         ctx: &ToolProviderContext<'_>,
     ) -> Option<String> {
         let has_active_script = {
-            let catalog = lock_catalog(&self.catalog);
-            catalog.iter().any(|skill| {
-                skill.scripts_enabled
-                    && script_in_scope(skill, ctx.active_skill_ids)
-            })
+            let catalog = self.mounted();
+            enabled_scripts(&catalog, ctx.active_skill_ids)
+                .next()
+                .is_some()
         };
         has_active_script.then(|| "Use skill_run_script only for an activated Skill script under scripts/; script permission and approval are required.".into())
     }
@@ -259,7 +305,9 @@ impl ToolProvider for SkillToolProvider {
 async fn execute_script(
     args: ToolCallArgs,
     run_ctx: ToolRunContext,
-    active_skills: &[InstalledSkill],
+    active_skills: &[String],
+    skills: &SkillSnapshot,
+    catalog: &SkillCatalog,
     data_root: &Path,
     managed: Option<&flowy_runtime::Environment>,
 ) -> ToolExecutionResult {
@@ -272,9 +320,18 @@ async fn execute_script(
             );
         }
     };
-    let Some(skill) = active_skills
+    let current = snapshot(catalog);
+    let Some(skill) = skills
         .iter()
         .find(|skill| skill_id_key(&skill.id) == parsed.skill_id)
+        .filter(|skill| {
+            active_skills.contains(&parsed.skill_id)
+                && skill.scripts_enabled
+                && (Arc::ptr_eq(skills, &current)
+                    || current
+                        .iter()
+                        .any(|new| same_script_authority(skill, new)))
+        })
     else {
         return ToolExecutionResult::error(
             "SKILL_INACTIVE",
@@ -434,12 +491,11 @@ fn skill_id_key(id: &SkillId) -> String {
     format!("{}/{}@{}", id.owner_handle, id.slug, id.version)
 }
 
-fn lock_catalog(
-    catalog: &Mutex<Vec<InstalledSkill>>,
-) -> std::sync::MutexGuard<'_, Vec<InstalledSkill>> {
+fn snapshot(catalog: &SkillCatalog) -> SkillSnapshot {
     catalog
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 fn deny(reason: impl Into<String>) -> PreToolDecision {
@@ -568,7 +624,7 @@ mod tests {
             .join(format!("flowy-skill-provider-{}", std::process::id()));
         fs::create_dir_all(root.join("scripts")).unwrap();
         fs::write(root.join("scripts/run.py"), "print('ok')").unwrap();
-        let catalog = Arc::new(Mutex::new(vec![skill(&root, true)]));
+        let catalog = Arc::new(Mutex::new(vec![skill(&root, true)].into()));
         let provider = SkillToolProvider::new(catalog, root.clone());
         let registry = ToolRegistry::new_rejecting_duplicates();
         let origin = SessionOrigin::Home;
@@ -638,7 +694,7 @@ mod tests {
         fs::create_dir_all(root.join("scripts")).unwrap();
         fs::write(root.join("scripts/run.py"), "print('ok')").unwrap();
         fs::write(root.join("SKILL.md"), "body").unwrap();
-        let catalog = Arc::new(Mutex::new(vec![skill(&root, true)]));
+        let catalog = Arc::new(Mutex::new(vec![skill(&root, true)].into()));
         let provider = SkillToolProvider::new(catalog, root.clone());
         let origin = SessionOrigin::Home;
         let inactive = provider.evaluate_pre_tool(
@@ -667,6 +723,74 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    fn script_context(root: &Path, origin: SessionOrigin) -> ToolRunContext {
+        ToolRunContext {
+            project_session_id: None,
+            signal: CancelToken::new(),
+            agent_id: Some("s1".into()),
+            cwd: Some(root.display().to_string()),
+            todos: None,
+            submission_id: None,
+            session_origin: origin,
+            output_root: None,
+            artifact_delivery_available: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn pinned_skill_scripts_respect_turn_scope_and_live_revocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let skills: SkillSnapshot = vec![skill(root, true)].into();
+        let catalog = Arc::new(Mutex::new(Arc::clone(&skills)));
+        let provider =
+            SkillToolProvider::new(Arc::clone(&catalog), root.into())
+                .for_turn(&skills);
+        *catalog.lock().unwrap() = vec![skill(root, false)].into();
+        let origin = SessionOrigin::Home;
+        let mount = |ids: &[String]| {
+            let registry = ToolRegistry::new();
+            provider.register_tools(
+                &ToolProviderContext {
+                    session_id: "s1",
+                    cwd: root,
+                    origin: &origin,
+                    access_mode: WorkAccessMode::ReadWrite,
+                    active_skill_ids: ids,
+                },
+                &registry,
+            );
+            registry.get(TOOL_NAME)
+        };
+        let active = vec![skill_id_key(&skills[0].id)];
+        let tool = mount(&active).unwrap();
+        assert!(mount(&[]).is_none());
+        let arguments = json!({"skill_id": active[0], "script":"run.py"});
+        let decision = provider.evaluate_pre_tool(
+            TOOL_NAME,
+            &arguments,
+            &ToolPolicyContext {
+                session_id: "s1",
+                cwd: root,
+                origin: &origin,
+                active_skill_ids: &active,
+            },
+        );
+        assert!(matches!(decision, Some(PreToolDecision::Deny { .. })));
+        let result = (tool.execute)(
+            ToolCallArgs {
+                call_id: "call-1".into(),
+                name: TOOL_NAME.into(),
+                arguments,
+            },
+            script_context(root, origin),
+        )
+        .await;
+        assert!(
+            matches!(result, ToolExecutionResult::Error { code, .. } if code == "SKILL_INACTIVE")
+        );
+    }
+
     #[tokio::test]
     async fn provider_executes_an_active_skill_script_through_pi_shell() {
         let root = std::env::temp_dir()
@@ -679,7 +803,7 @@ mod tests {
         } else {
             fs::write(&script, "printf 'skill-ok\\n'").unwrap();
         }
-        let catalog = Arc::new(Mutex::new(vec![skill(&root, true)]));
+        let catalog = Arc::new(Mutex::new(vec![skill(&root, true)].into()));
         let provider = SkillToolProvider::new(catalog, root.clone());
         let registry = ToolRegistry::new_rejecting_duplicates();
         let origin = SessionOrigin::Home;
@@ -695,6 +819,9 @@ mod tests {
             &registry,
         );
         let definition = registry.get(TOOL_NAME).unwrap();
+        let mut updated = skill(&root, true);
+        updated.latest_version = Some("1.1.0".to_owned());
+        *provider.catalog.lock().unwrap() = vec![updated].into();
         let result = (definition.execute)(
             ToolCallArgs {
                 call_id: "call-1".into(),
@@ -704,17 +831,7 @@ mod tests {
                     "script": script_name
                 }),
             },
-            ToolRunContext {
-                project_session_id: None,
-                signal: CancelToken::new(),
-                agent_id: Some("s1".into()),
-                cwd: Some(root.display().to_string()),
-                todos: None,
-                submission_id: None,
-                session_origin: origin,
-                output_root: None,
-                artifact_delivery_available: false,
-            },
+            script_context(&root, origin),
         )
         .await;
         match result {

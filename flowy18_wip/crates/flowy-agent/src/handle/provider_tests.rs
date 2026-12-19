@@ -694,6 +694,56 @@ fn skill_scoped_approval_resumes_and_executes_exactly_once() {
     verify_deferred_approval(true);
 }
 
+fn demo_skill(root: &std::path::Path) -> flowy_skills::InstalledSkill {
+    flowy_skills::InstalledSkill {
+        id: flowy_skills::parse_skill_id("owner", "demo", "1.0.0").unwrap(),
+        name: "demo".into(),
+        description: "Test skill".into(),
+        argument_hint: None,
+        user_invocable: true,
+        disable_model_invocation: false,
+        root: root.to_path_buf(),
+        skill_path: root.join("SKILL.md"),
+        content: "Test workflow".into(),
+        auto_invoke: false,
+        scripts_enabled: true,
+        origin: flowy_skills::InstallOrigin::Community,
+        latest_version: None,
+    }
+}
+
+#[test]
+fn skill_removed_after_staging_never_reaches_the_model() {
+    let dir = scratch("skill-catalog-changed");
+    let server = MockLlmServer::start(Arc::new(|_| {
+        MockHttpReply::Text("unexpected".into())
+    }));
+    let handle = AgentHandle::with_config(dir.0.clone(), server.config());
+    let service = Arc::new(FakeAutomationService::default());
+    handle.register_tool_provider(Arc::new(MockAutomationProvider {
+        service: Arc::clone(&service),
+        tool_count: 2,
+    }));
+    let sid = handle.create_home_session().unwrap();
+    handle.replace_skill_catalog(vec![demo_skill(&dir.0)]);
+    let pre = handle.inner.pre_stage_worker_providers(Some(&sid)).unwrap();
+    handle.replace_skill_catalog(Vec::new());
+    let result = {
+        let _dispatch = super::lock(&handle.inner.state.dispatch);
+        handle.inner.submit_request_locked(
+            super::submit::TargetedSubmitRequest {
+                explicit_session_id: Some(&sid),
+                text: "/skill:demo run daily automation",
+                pre_staged: Some(pre),
+                ..Default::default()
+            },
+        )
+    };
+    assert_eq!(result, Err("notice.skill_not_found"));
+    assert!(server.recorded().is_empty());
+    assert_eq!(service.register_calls.load(Ordering::SeqCst), 1);
+}
+
 fn verify_deferred_approval(skill_scoped: bool) {
     let dir = scratch("deferred-ask-resume");
     let service = Arc::new(FakeAutomationService {
@@ -746,21 +796,7 @@ fn verify_deferred_approval(skill_scoped: bool) {
     handle.select_session(&sid).unwrap();
 
     let prompt = if skill_scoped {
-        handle.replace_skill_catalog(vec![flowy_skills::InstalledSkill {
-            id: flowy_skills::parse_skill_id("owner", "demo", "1.0.0").unwrap(),
-            name: "demo".into(),
-            description: "Test skill".into(),
-            argument_hint: None,
-            user_invocable: true,
-            disable_model_invocation: false,
-            root: dir.0.clone(),
-            skill_path: dir.0.join("SKILL.md"),
-            content: "Test workflow".into(),
-            auto_invoke: false,
-            scripts_enabled: true,
-            origin: flowy_skills::InstallOrigin::Community,
-            latest_version: None,
-        }]);
+        handle.replace_skill_catalog(vec![demo_skill(&dir.0)]);
         "/skill:demo run daily automation"
     } else {
         "run daily automation"
@@ -1628,6 +1664,15 @@ fn restarted_handle_invalidates_persisted_provider_approval_card() {
 
 #[test]
 fn slow_worker_provider_registration_does_not_block_concurrent_router_submit() {
+    verify_slow_worker_registration(false);
+}
+
+#[test]
+fn skill_revoked_during_registration_requeues_worker_exactly_once() {
+    verify_slow_worker_registration(true);
+}
+
+fn verify_slow_worker_registration(revoke: bool) {
     struct SlowProvider {
         entered: Arc<AtomicBool>,
         release: Arc<AtomicBool>,
@@ -1669,7 +1714,11 @@ fn slow_worker_provider_registration_does_not_block_concurrent_router_submit() {
         }
     }
 
-    let dir = scratch("slow-worker-lock");
+    let dir = scratch(if revoke {
+        "slow-worker-revoke"
+    } else {
+        "slow-worker-lock"
+    });
     let proj_a = dir.0.join("proj-a");
     let proj_b = dir.0.join("proj-b");
     std::fs::create_dir_all(&proj_a).unwrap();
@@ -1702,6 +1751,14 @@ fn slow_worker_provider_registration_does_not_block_concurrent_router_submit() {
     }));
 
     let handle = AgentHandle::with_config(dir.0.clone(), server.config());
+    if revoke {
+        let mut skill = demo_skill(&dir.0);
+        skill.id =
+            flowy_skills::parse_skill_id("flowy", "excel", "2.0.0").unwrap();
+        skill.auto_invoke = true;
+        skill.origin = flowy_skills::InstallOrigin::Official;
+        handle.replace_skill_catalog(vec![skill]);
+    }
     let _reset = GateReset(Arc::clone(&release));
     handle.register_tool_provider(Arc::new(SlowProvider {
         entered: Arc::clone(&entered),
@@ -1759,6 +1816,9 @@ fn slow_worker_provider_registration_does_not_block_concurrent_router_submit() {
         "router_capability_hint must be cached at registration, not re-invoked per submit"
     );
 
+    if revoke {
+        handle.replace_skill_catalog(Vec::new());
+    }
     release.store(true, Ordering::SeqCst);
     wait_until(
         Duration::from_secs(5),
@@ -1770,6 +1830,35 @@ fn slow_worker_provider_registration_does_not_block_concurrent_router_submit() {
         },
         "slow worker completes once released",
     );
+    if revoke {
+        let requests = server.recorded();
+        let workers: Vec<_> = requests
+            .iter()
+            .filter(|r| !r.tool_names.iter().any(|t| t == "query_work_status"))
+            .collect();
+        assert_eq!(workers.len(), 1);
+        assert!(!workers[0].system_prompt.contains("Test skill"));
+        let works = handle.child_works(&router_a);
+        assert_eq!(works.len(), 1);
+        let queue = flowy_agent_core::AcceptanceQueue::new(dir.0.clone());
+        let worker_id = works[0].work_id.as_str();
+        wait_until(
+            Duration::from_secs(5),
+            || {
+                queue.all().unwrap().iter().any(|r| {
+                    r.target_session_id.as_deref() == Some(worker_id)
+                        && r.completed_at_ms.is_some()
+                })
+            },
+            "requeued worker receipt settled",
+        );
+        let receipts = queue.all().unwrap();
+        let mut worker_receipts = receipts
+            .iter()
+            .filter(|r| r.target_session_id.as_deref() == Some(worker_id));
+        assert_eq!(worker_receipts.next().unwrap().attempts, 2);
+        assert!(worker_receipts.next().is_none());
+    }
 }
 
 #[test]

@@ -28,6 +28,7 @@ pub(super) struct BusyRouterFollowupInput<'a> {
 }
 
 pub(super) struct PromptAssemblyInput<'a> {
+    pub(super) skills: crate::skill_tools::SkillSnapshot,
     pub(super) id: &'a str,
     pub(super) core_session: &'a SessionRecord,
     pub(super) text: &'a str,
@@ -38,7 +39,7 @@ pub(super) struct PromptAssemblyInput<'a> {
 }
 
 pub(super) struct AssembledTurnPrompt {
-    pub(super) skills: Vec<flowy_skills::InstalledSkill>,
+    pub(super) skills: crate::skill_tools::SkillSnapshot,
     pub(super) prepared_attachments:
         Option<crate::session_attachments::PreparedAttachmentPromotion>,
     pub(super) effective_submission: Option<PromptSubmission>,
@@ -180,6 +181,7 @@ impl AgentRuntime {
         input: PromptAssemblyInput<'_>,
     ) -> Result<AssembledTurnPrompt, &'static str> {
         let PromptAssemblyInput {
+            skills,
             id,
             core_session,
             text,
@@ -190,7 +192,6 @@ impl AgentRuntime {
         } = input;
         let state = &self.state;
         let is_resumed = resumed.is_some();
-        let skills = self.skill_catalog();
         let compiled_skill =
             prepare_skill_prompt(text, effective_submission.as_ref(), &skills)?;
         let attachment_owner =

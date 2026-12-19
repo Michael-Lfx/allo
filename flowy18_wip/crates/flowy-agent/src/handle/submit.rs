@@ -217,6 +217,7 @@ impl AgentRuntime {
             user_display_text,
             title_prompt,
         } = self.assemble_turn_prompt(PromptAssemblyInput {
+            skills: self.admitted_skills(pre_staged.as_ref())?,
             id: &id,
             core_session: &core_session,
             text,

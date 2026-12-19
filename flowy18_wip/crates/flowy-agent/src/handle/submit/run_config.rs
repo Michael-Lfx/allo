@@ -80,7 +80,7 @@ pub(super) struct RunConfigBuildInput<'a> {
     pub(super) turn_dispatch_receipt_id: &'a Option<String>,
     pub(super) turn_attribution: &'a flowy_agent_core::SubmissionAttribution,
     pub(super) effective_submission: &'a Option<PromptSubmission>,
-    pub(super) skills: &'a [flowy_skills::InstalledSkill],
+    pub(super) skills: &'a crate::skill_tools::SkillSnapshot,
     pub(super) active_skills: Vec<flowy_skills::SkillId>,
     pub(super) active_skill_ids: Vec<String>,
     pub(super) inherited_skills: Vec<flowy_agent_core::SkillInvocationRef>,
@@ -146,6 +146,25 @@ impl AgentRuntime {
         )
     }
 
+    pub(in crate::handle) fn admitted_skills(
+        &self,
+        pre_staged: Option<&PreStagedWorkerProviders>,
+    ) -> Result<crate::skill_tools::SkillSnapshot, &'static str> {
+        let current = self.skill_catalog();
+        // A provider can block outside dispatch while the catalog changes.
+        // Retry rather than repeating external callbacks under dispatch.
+        if let Some(pre) = pre_staged
+            && !crate::skill_tools::same_mounted_scripts(
+                &pre.skills,
+                &current,
+                &pre.active_skill_ids,
+            )
+        {
+            return Err("notice.agent_busy");
+        }
+        Ok(current)
+    }
+
     pub(in crate::handle) fn pre_stage_worker_providers_with_skills(
         &self,
         explicit_session_id: Option<&str>,
@@ -166,7 +185,8 @@ impl AgentRuntime {
             .ok()?;
         let cwd = self.resolve_session_cwd(&target_id, &core_session);
         let cwd_key = normalize_cwd_key(&cwd);
-        let providers = self.tool_providers();
+        let skills = self.skill_catalog();
+        let providers = self.turn_providers(&skills);
         let provider_signatures: Vec<(String, u64)> = providers
             .iter()
             .map(|entry| {
@@ -182,6 +202,7 @@ impl AgentRuntime {
         };
         let staged = stage_tool_providers(&providers, &ctx);
         Some(PreStagedWorkerProviders {
+            skills,
             session_id: target_id,
             cwd_key,
             origin: core_session.origin,
@@ -475,6 +496,7 @@ impl AgentRuntime {
                     business_write,
                     &state.root,
                     skills,
+                    Arc::clone(&self.skills.catalog),
                     active_skills,
                     authorized_attachments,
                     guarded_write,
@@ -499,6 +521,7 @@ impl AgentRuntime {
                     &cap,
                     &state.root,
                     skills,
+                    Arc::clone(&self.skills.catalog),
                     active_skills,
                     authorized_attachments,
                     guarded_write,
@@ -607,7 +630,7 @@ impl AgentRuntime {
             let providers = if scoped_target_lock.is_some() {
                 Vec::new()
             } else {
-                self.tool_providers()
+                self.turn_providers(skills)
             };
             if scoped_target_lock.is_none()
                 && pre_staged.as_ref().is_some_and(|pre| {
@@ -630,6 +653,7 @@ impl AgentRuntime {
                 };
                 let staged = stage_tool_providers(&providers, &provider_ctx);
                 pre_staged = Some(PreStagedWorkerProviders {
+                    skills: Arc::clone(skills),
                     session_id: id.clone(),
                     cwd_key: cwd_key.clone(),
                     origin: core_session.origin.clone(),
