@@ -200,12 +200,27 @@ impl AgentRuntime {
         *lock(&self.state.initializing)
     }
 
-    pub(super) fn skill_catalog(&self) -> Vec<InstalledSkill> {
-        lock(&self.skills).clone()
+    pub(super) fn skill_catalog(&self) -> Arc<[InstalledSkill]> {
+        lock(&self.skills.catalog).clone()
     }
 
     pub(super) fn tool_providers(&self) -> Vec<RegisteredProvider> {
         lock(&self.providers).clone()
+    }
+
+    pub(super) fn turn_providers(
+        &self,
+        skills: &crate::skill_tools::SkillSnapshot,
+    ) -> Vec<RegisteredProvider> {
+        let mut providers = self.tool_providers();
+        let builtin: Arc<dyn ToolProvider> = self.skills.clone();
+        if let Some(entry) = providers
+            .iter_mut()
+            .find(|entry| Arc::ptr_eq(&entry.provider, &builtin))
+        {
+            entry.provider = Arc::new(self.skills.for_turn(skills));
+        }
+        providers
     }
 
     pub(super) fn can_run_turns(&self) -> bool {

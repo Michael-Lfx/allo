@@ -259,7 +259,8 @@ impl AgentHandle {
         if binding.tool_name != tool_name {
             return Err("approved tool name changed");
         }
-        let providers = self.inner.tool_providers();
+        let skills = self.inner.admitted_skills(pre_staged.as_ref())?;
+        let providers = self.inner.turn_providers(&skills);
         if !providers.iter().any(|entry| {
             entry.registration_id == binding.registration_id
                 && entry.provider.id().trim() == binding.provider_id
@@ -293,6 +294,7 @@ impl AgentHandle {
             };
             let fresh = stage_tool_providers(&providers, &ctx);
             *pre_staged = Some(PreStagedWorkerProviders {
+                skills,
                 session_id: session_id.to_owned(),
                 cwd_key: current_cwd_key,
                 origin: record.origin.clone(),

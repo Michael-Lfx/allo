@@ -157,6 +157,57 @@ fn installed_skill(scripts_enabled: bool) -> InstalledSkill {
 }
 
 #[test]
+fn skill_catalog_shares_bodies_until_replaced() {
+    let root = tempfile::tempdir().unwrap();
+    let handle = super::AgentHandle::uninitialized(
+        root.path().to_path_buf(),
+        super::LlmConfig::default(),
+    );
+    handle.replace_skill_catalog(vec![installed_skill(true)]);
+    let first = handle.inner.skill_catalog();
+    let second = handle.inner.skill_catalog();
+    assert_eq!(first[0].content.as_ptr(), second[0].content.as_ptr());
+
+    handle.replace_skill_catalog(vec![installed_skill(false)]);
+    let current = handle.inner.skill_catalog();
+    assert!(first[0].scripts_enabled);
+    assert!(!current[0].scripts_enabled);
+    assert_eq!(handle.skill_catalog()[0], current[0]);
+}
+
+#[test]
+fn skill_shell_rechecks_revoked_and_removed_roots() {
+    let initial: crate::skill_tools::SkillSnapshot =
+        vec![installed_skill(true)].into();
+    let catalog = Arc::new(Mutex::new(Arc::clone(&initial)));
+    let active = Arc::new(Mutex::new(skill_scope(&initial, Vec::new())));
+    let check = |command: &str| {
+        super::guards::shell_guard_for_turn(
+            Path::new("/work"),
+            &initial,
+            Some(&catalog),
+            &active,
+            &args(shell_name(), json!({"command": command})),
+        )
+    };
+    let script = "python /work/skills/demo/scripts/quick_validate.py ./draft";
+    assert_eq!(check(script), None);
+    let mut updated = installed_skill(true);
+    updated.latest_version = Some("1.1.0".to_owned());
+    *catalog.lock().unwrap() = vec![updated].into();
+    assert_eq!(check(script), None);
+    let mut changed = installed_skill(true);
+    changed.content.push_str("Changed instructions.");
+    *catalog.lock().unwrap() = vec![changed].into();
+    assert!(check(script).is_some());
+    *catalog.lock().unwrap() = vec![installed_skill(false)].into();
+    assert!(check(script).is_some());
+    *catalog.lock().unwrap() = Arc::default();
+    assert!(check(script).is_some());
+    assert_eq!(check("echo hi"), None);
+}
+
+#[test]
 fn disable_model_invocation_excludes_skill_from_auto_scope_but_allows_explicit_slash()
  {
     let mut locked = installed_skill(false);

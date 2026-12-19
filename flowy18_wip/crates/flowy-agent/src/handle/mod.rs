@@ -224,7 +224,7 @@ struct AgentRuntime {
     state: Arc<HostState>,
     engine: Arc<Mutex<Option<Arc<Engine>>>>,
     config: Mutex<LlmConfig>,
-    skills: Arc<Mutex<Vec<InstalledSkill>>>,
+    skills: Arc<crate::skill_tools::SkillToolProvider>,
     process_nonce: String,
     next_provider_registration_id: AtomicU64,
     providers: Mutex<Vec<RegisteredProvider>>,
@@ -323,7 +323,13 @@ impl AgentHandle {
             .expect("tokio runtime for agent harness");
         let rt_handle = runtime.handle().clone();
         let state = Arc::new(HostState::new(store_root.clone(), None));
-        let skills = Arc::new(Mutex::new(Vec::new()));
+        let skills = Arc::new(
+            crate::skill_tools::SkillToolProvider::new(
+                Arc::default(),
+                store_root,
+            )
+            .with_runtime(Arc::clone(&state.managed)),
+        );
         let engine = Arc::new(Mutex::new(None));
         let owner = Arc::new(RuntimeOwner {
             state: Arc::clone(&state),
@@ -356,10 +362,7 @@ impl AgentHandle {
             }),
             _runtime: owner,
         };
-        handle.register_tool_provider(Arc::new(
-            crate::skill_tools::SkillToolProvider::new(skills, store_root)
-                .with_runtime(Arc::clone(&handle.inner.state.managed)),
-        ));
+        handle.register_tool_provider(skills);
         handle
     }
 
@@ -369,7 +372,7 @@ impl AgentHandle {
     }
 
     pub fn replace_skill_catalog(&self, skills: Vec<InstalledSkill>) {
-        *lock(&self.inner.skills) = skills;
+        *lock(&self.inner.skills.catalog) = skills.into();
         self.inner.state.push_update(AgentUpdate::Skills);
     }
 
@@ -428,7 +431,7 @@ impl AgentHandle {
 
     #[must_use]
     pub fn skill_catalog(&self) -> Vec<InstalledSkill> {
-        self.inner.skill_catalog()
+        self.inner.skill_catalog().to_vec()
     }
 
     /// Trigger a best-effort, cooldown-throttled TLS prewarm for the active

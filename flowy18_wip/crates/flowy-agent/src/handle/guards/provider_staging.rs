@@ -146,6 +146,7 @@ pub(in crate::handle) struct MountedProviders {
 /// Snapshot of Worker `ToolProvider::register_tools()` collected outside the
 /// global `dispatch` lock and reused inside `dispatch` when metadata matches.
 pub(in crate::handle) struct PreStagedWorkerProviders {
+    pub(in crate::handle) skills: crate::skill_tools::SkillSnapshot,
     pub(in crate::handle) session_id: String,
     pub(in crate::handle) cwd_key: String,
     pub(in crate::handle) origin: SessionOrigin,

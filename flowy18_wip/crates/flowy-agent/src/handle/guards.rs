@@ -2,6 +2,7 @@
 
 use std::sync::Mutex;
 
+use crate::skill_tools::{SkillCatalog, SkillSnapshot, same_script_authority};
 use flowy_agent_core::tools::{
     GuardedWriteHook, evaluate_shell_command,
     register_builtin_tools_with_guarded_write,
@@ -110,19 +111,22 @@ pub fn tool_registry(
     skills: &[InstalledSkill],
     active_skills: Vec<SkillId>,
 ) -> ToolRegistry {
-    tool_registry_with_attachments(
+    tool_registry_with_attachments_and_hooks(
         cwd,
         data_root,
-        skills,
+        &Arc::from(skills),
+        None,
         active_skills,
         AuthorizedReadAttachments::default(),
+        None,
     )
 }
 
 pub(super) fn scoped_write_tool_registry(
     business_write: &flowy_agent_store::ScopedBusinessWrite,
     data_root: &Path,
-    skills: &[InstalledSkill],
+    skills: &SkillSnapshot,
+    live: SkillCatalog,
     active_skills: Vec<SkillId>,
     authorized_attachments: AuthorizedReadAttachments,
     guarded_write: Option<GuardedWriteHook>,
@@ -131,33 +135,18 @@ pub(super) fn scoped_write_tool_registry(
         business_write.workspace_root(),
         data_root,
         skills,
+        Some(live),
         active_skills,
         authorized_attachments,
         guarded_write,
     )
 }
 
-pub(super) fn tool_registry_with_attachments(
-    cwd: &Path,
-    data_root: &Path,
-    skills: &[InstalledSkill],
-    active_skills: Vec<SkillId>,
-    authorized_attachments: AuthorizedReadAttachments,
-) -> ToolRegistry {
-    tool_registry_with_attachments_and_hooks(
-        cwd,
-        data_root,
-        skills,
-        active_skills,
-        authorized_attachments,
-        None,
-    )
-}
-
 fn tool_registry_with_attachments_and_hooks(
     cwd: &Path,
     data_root: &Path,
-    skills: &[InstalledSkill],
+    skills: &SkillSnapshot,
+    live: Option<SkillCatalog>,
     active_skills: Vec<SkillId>,
     authorized_attachments: AuthorizedReadAttachments,
     guarded_write: Option<GuardedWriteHook>,
@@ -171,7 +160,7 @@ fn tool_registry_with_attachments_and_hooks(
     registry.unregister("todo_write");
     let root = cwd.to_path_buf();
     let active = Arc::new(Mutex::new(skill_scope(skills, active_skills)));
-    let skills_for_paths = skills.to_vec();
+    let skills_for_paths = Arc::clone(skills);
     let path_active = Arc::clone(&active);
     let file_guard: ToolGuard = Arc::new(move |args: &ToolCallArgs| {
         path_guard(
@@ -188,13 +177,48 @@ fn tool_registry_with_attachments_and_hooks(
         shell_policy_guard(&shell_root, args)
     });
     registry.add_guard(policy_guard);
-    let skills_for_shell = skills.to_vec();
+    let skills_for_shell = Arc::clone(skills);
     let skill_shell_root = cwd.to_path_buf();
     let skill_shell_guard: ToolGuard = Arc::new(move |args: &ToolCallArgs| {
-        shell_guard(&skill_shell_root, &skills_for_shell, &active, args)
+        shell_guard_for_turn(
+            &skill_shell_root,
+            &skills_for_shell,
+            live.as_ref(),
+            &active,
+            args,
+        )
     });
     registry.add_guard(skill_shell_guard);
     registry
+}
+
+pub(super) fn shell_guard_for_turn(
+    cwd: &Path,
+    skills: &SkillSnapshot,
+    live: Option<&SkillCatalog>,
+    active: &Arc<Mutex<std::collections::HashSet<SkillId>>>,
+    args: &ToolCallArgs,
+) -> Option<String> {
+    if matches!(args.name.as_str(), "powershell" | "bash")
+        && let Some(catalog) = live
+    {
+        let current = super::lock(catalog).clone();
+        if !Arc::ptr_eq(skills, &current) {
+            let mut ids = super::lock(active).clone();
+            ids.retain(|id| {
+                skills.iter().any(|skill| {
+                    &skill.id == id
+                        && current
+                            .iter()
+                            .any(|new| same_script_authority(skill, new))
+                })
+            });
+            let allowed = Arc::new(Mutex::new(ids));
+            return shell_guard(cwd, skills, &allowed, args)
+                .or_else(|| shell_guard(cwd, &current, &allowed, args));
+        }
+    }
+    shell_guard(cwd, skills, active, args)
 }
 
 /// File-inspection registry for `WorkAccessMode::ReadOnly` Workers.
@@ -209,7 +233,7 @@ pub fn read_only_tool_registry(
 ) -> ToolRegistry {
     read_only_tool_registry_with_attachments(
         cwd,
-        skills,
+        &Arc::from(skills),
         active_skills,
         AuthorizedReadAttachments::default(),
     )
@@ -217,7 +241,7 @@ pub fn read_only_tool_registry(
 
 pub(super) fn read_only_tool_registry_with_attachments(
     cwd: &Path,
-    skills: &[InstalledSkill],
+    skills: &SkillSnapshot,
     active_skills: Vec<SkillId>,
     authorized_attachments: AuthorizedReadAttachments,
 ) -> ToolRegistry {
@@ -229,7 +253,7 @@ pub(super) fn read_only_tool_registry_with_attachments(
     registry.unregister("todo_write");
     let root = cwd.to_path_buf();
     let active = Arc::new(Mutex::new(skill_scope(skills, active_skills)));
-    let skills_for_paths = skills.to_vec();
+    let skills_for_paths = Arc::clone(skills);
     let file_guard: ToolGuard = Arc::new(move |args: &ToolCallArgs| {
         path_guard(
             &root,
