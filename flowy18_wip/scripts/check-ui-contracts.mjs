@@ -2119,13 +2119,15 @@ function sourceEntryIssues({ crateName, relPath, source, prepared }, baseLocale)
 if (process.argv.includes("--self-test")) {
   selfTest();
 } else {
+  const dagIssues = inspectCrateLayerDag(join(root, "crates"));
+  if (!dagIssues.length) process.send?.("ui-dag-ok");
   const baseState = loadBaseLocale();
   const workspaceSources = loadWorkspaceProductionSources();
   const issues = [
     ...workspaceSources.flatMap(entry => sourceEntryIssues(entry, baseState.base)),
     ...inspectStaleArchitectureAllowlists(workspaceSources),
     ...inspectStaleUiAllowlists(workspaceSources),
-    ...inspectCrateLayerDag(join(root, "crates")),
+    ...dagIssues,
     ...inspectDesktopHotpatchDirectDeps(join(root, "crates")),
     ...localeIssues(baseState),
     ...iconIssues(workspaceSources),
