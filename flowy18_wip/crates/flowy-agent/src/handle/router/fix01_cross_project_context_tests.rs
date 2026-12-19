@@ -549,6 +549,7 @@ fn fix01_cross_project_same_name_full_channel_audit_and_tool_turn() {
     let dir = unique_fix01_dir("same-name-audit");
     let store_dir = dir.join("store");
     flowy_core::fs::create_dir_all(&store_dir).unwrap();
+    super::super::tests::prepare_installed_bundles(&store_dir);
     // Same visible matter/directory name (`清河报价`) under two distinct projects.
     let dir_a = dir.join("alpha").join("清河报价");
     let dir_b = dir.join("beta").join("清河报价");
@@ -921,6 +922,7 @@ fn fix01_compaction_isolates_before_checkpoint_and_never_leaks_a_summary_into_b(
     let dir = unique_fix01_dir("compaction");
     let store_dir = dir.join("store");
     flowy_core::fs::create_dir_all(&store_dir).unwrap();
+    super::super::tests::prepare_installed_bundles(&store_dir);
     let dir_a = dir.join("alpha").join("清河报价");
     let dir_b = dir.join("beta").join("清河报价");
     flowy_core::fs::create_dir_all(&dir_a).unwrap();
@@ -1151,6 +1153,7 @@ fn fix01_delayed_worker_announcement_stays_scoped_and_never_leaks_to_b() {
     let dir = unique_fix01_dir("delayed-announcement");
     let store_dir = dir.join("store");
     flowy_core::fs::create_dir_all(&store_dir).unwrap();
+    super::super::tests::prepare_installed_bundles(&store_dir);
     let dir_a = dir.join("alpha").join("清河报价");
     let dir_b = dir.join("beta").join("清河报价");
     flowy_core::fs::create_dir_all(&dir_a).unwrap();
@@ -1446,6 +1449,7 @@ fn fix01_explicit_authorized_references_and_unknown_legacy_scope_protection() {
     let dir = unique_fix01_dir("refs-and-legacy");
     let store_dir = dir.join("store");
     flowy_core::fs::create_dir_all(&store_dir).unwrap();
+    super::super::tests::prepare_installed_bundles(&store_dir);
     let dir_a = dir.join("alpha").join("清河报价");
     let dir_b = dir.join("beta").join("清河报价");
     flowy_core::fs::create_dir_all(&dir_a).unwrap();
