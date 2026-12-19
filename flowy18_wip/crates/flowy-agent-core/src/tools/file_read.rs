@@ -264,7 +264,7 @@ pub(super) fn read_file_tool() -> Arc<ToolDefinition> {
     let parameters = json!({
         "type": "object",
         "properties": {
-            "path": { "type": "string", "description": "Path of the file to read." },
+            "path": { "type": "string", "description": "Path to a regular file. Use glob for directory listings." },
             "offset_line": {
                 "type": "integer",
                 "minimum": 1,
@@ -281,7 +281,7 @@ pub(super) fn read_file_tool() -> Arc<ToolDefinition> {
     Arc::new(
         ToolDefinition::new(
             "read_file",
-            "Read a text file (up to 2000 lines / 2 MiB) or a 1-based line slice via offset_line and max_lines.",
+            "Read a text file (up to 2000 lines / 2 MiB) or a 1-based line slice via offset_line and max_lines. To list a directory, use glob with the directory as path and '*' as pattern.",
             parameters,
             |args: ToolCallArgs, run_ctx: ToolRunContext| {
                 Box::pin(async move { execute_read_file(args, run_ctx).await })
@@ -333,6 +333,12 @@ async fn execute_read_file(
     let open_path = path.clone();
     let std_file = match tokio::task::spawn_blocking(move || {
         match flowy_core::fs::symlink_metadata(&open_path) {
+            Ok(meta) if meta.is_dir() && !is_windows_reparse_point(&meta) => {
+                Err(format!(
+                    "path is a directory: {}. Use glob with this path and pattern '*' to list its contents.",
+                    open_path.display()
+                ))
+            }
             Ok(meta)
                 if !meta.is_file()
                     || meta.file_type().is_symlink()
