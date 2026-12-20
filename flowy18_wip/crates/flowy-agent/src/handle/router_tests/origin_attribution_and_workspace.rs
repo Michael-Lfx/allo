@@ -1989,7 +1989,7 @@ fn worker_plain_continuation_card_resume_and_revise_do_not_resurrect_prior_turn_
         .expect("approve plain turn 2 card");
     gate.wait_for_key(
         "w1-turn2-resumed-done",
-        super::common::shell_resume_timeout(Duration::from_secs(15)),
+        super::common::shell_turn_timeout(Duration::from_secs(15)),
     );
     wait_idle(&handle, &w1_id, "worker 1 plain card resume settled");
 

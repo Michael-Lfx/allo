@@ -59,9 +59,9 @@ pub fn effective_wait_timeout(timeout: Duration) -> Duration {
     flowy_core::test_wait_timeout(timeout)
 }
 
-/// A resumed shell approval includes real PowerShell startup and the next
+/// A shell turn includes real PowerShell startup and the next
 /// model turn. Shared Windows runners can take longer than a normal gate.
-pub fn shell_resume_timeout(base: Duration) -> Duration {
+pub fn shell_turn_timeout(base: Duration) -> Duration {
     if cfg!(windows) {
         base.max(Duration::from_secs(90))
     } else {

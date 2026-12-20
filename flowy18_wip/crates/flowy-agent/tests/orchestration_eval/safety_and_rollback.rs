@@ -165,7 +165,14 @@ fn eval_06_powershell_readonly_colon_allowed_and_ads_escape_denied() {
     handle
         .submit_router_message(&router_id, 601, "run-shell-guard-eval")
         .expect("submit eval 06");
-    wait_all_children_settled(&handle, &router_id, 1, "eval 06 worker settled");
+    // Both positive probes launch an independent shell before the worker settles.
+    crate::harness::wait_all_children_settled_with_timeout(
+        &handle,
+        &router_id,
+        1,
+        "eval 06 worker settled",
+        crate::common::shell_turn_timeout(std::time::Duration::from_secs(10)),
+    );
     wait_idle(&handle, &router_id, "eval 06 router idle");
 
     let child = handle.child_works(&router_id)[0].clone();

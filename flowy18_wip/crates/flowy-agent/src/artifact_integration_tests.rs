@@ -2358,7 +2358,7 @@ fn pre_tool_ask_persists_across_restart_blocks_hash_mismatch_unblocks_session_b_
     );
     let a_done = Instant::now()
         + crate::handle::router_tests::common::effective_wait_timeout(
-            crate::handle::router_tests::common::shell_resume_timeout(
+            crate::handle::router_tests::common::shell_turn_timeout(
                 Duration::from_secs(10),
             ),
         );

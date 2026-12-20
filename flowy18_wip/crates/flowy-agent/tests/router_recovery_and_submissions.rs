@@ -439,7 +439,7 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
                         shell_c.clone(),
                         json!({
                             "command": slow_cmd_c.clone(),
-                            "timeout": 15.0,
+                            "timeout": if cfg!(windows) { 60.0 } else { 15.0 },
                             "description": "Fetch controlled slow endpoint"
                         }),
                     )]),
@@ -508,7 +508,7 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
         .submit_router_message(&router_id, 9301, "查询受控慢接口行情")
         .unwrap();
     wait_until(
-        Duration::from_secs(20),
+        common::shell_turn_timeout(Duration::from_secs(20)),
         || {
             !handle.has_busy_session()
                 && handle.session_lines(&router_id).iter().any(|l| {
@@ -1951,7 +1951,10 @@ fn composer_structured_submission_propagates_skills_refs_and_readonly_attachment
     let works_1 = handle.child_works(&router_id);
     assert_eq!(works_1.len(), 1);
     let worker_1 = works_1[0].work_id.clone();
-    gate.wait_for_key("worker-1-done", Duration::from_secs(15));
+    gate.wait_for_key(
+        "worker-1-done",
+        common::shell_turn_timeout(Duration::from_secs(15)),
+    );
     wait_idle(&handle, &worker_1, "worker 1 finished all checks");
 
     // Verify staged paste was promoted into session_attachments/<router_id>/.

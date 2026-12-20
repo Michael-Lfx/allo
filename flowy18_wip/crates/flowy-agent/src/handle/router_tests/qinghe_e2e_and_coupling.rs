@@ -529,7 +529,7 @@ fn qinghe_e2e_approval_isolation_record_preservation_disambiguation_revision_gat
         .expect("approve quote tool card after restart");
     gate.wait_for_key(
         "quote-approved-resumed",
-        super::common::shell_resume_timeout(Duration::from_secs(5)),
+        super::common::shell_turn_timeout(Duration::from_secs(5)),
     );
     wait_until(
         Duration::from_secs(5),
