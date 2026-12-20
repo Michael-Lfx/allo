@@ -64,6 +64,7 @@ pub enum Section {
     // Computer,
     // Agent,
     Library,
+    AiHardware,
     Creation,
     Automation,
     More,
@@ -86,6 +87,7 @@ pub struct FlowyApp {
     auth: Entity<auth::AuthController>,
     pub studio: Entity<StudioPanel>,
     automation_view: Entity<flowy_studio::AutomationManagerView>,
+    ai_hardware: Entity<flowy_studio::AiHardwareView>,
     library: Entity<LibraryPanel>,
     creation: Entity<creation::CreationDesk>,
     artifact_library:

@@ -1,5 +1,8 @@
 //! Studio workspace Entity: home / chat / board.
 
+mod ai_hardware;
+pub use ai_hardware::AiHardwareView;
+
 mod automation;
 mod automation_manager;
 pub use automation_manager::{

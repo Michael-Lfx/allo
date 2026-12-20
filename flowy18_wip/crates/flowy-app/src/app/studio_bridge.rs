@@ -135,7 +135,7 @@ impl FlowyApp {
                     panel.set_notice(notice, cx);
                 });
             }
-            Section::Library | Section::Creation => {
+            Section::Library | Section::Creation | Section::AiHardware => {
                 self.studio.update(cx, |panel, cx| {
                     panel.close_all_popovers();
                     panel.close_board_drawer(cx);

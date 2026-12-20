@@ -165,6 +165,7 @@ impl FlowyApp {
             let i18n = i18n.clone();
             cx.new(|_| flowy_studio::AutomationManagerView::new(i18n))
         };
+        let ai_hardware = cx.new(|_| flowy_studio::AiHardwareView::new());
         let agent = studio.read(cx).agent.clone();
         // Cold boot MUST start fail-closed (`DestinationUnverified`) until the
         // host applies a verified cloud or local engine service route.
@@ -282,6 +283,7 @@ impl FlowyApp {
                 },
             ),
             cx.observe(&automation_view, |_, _, cx| cx.notify()),
+            cx.observe(&ai_hardware, |_, _, cx| cx.notify()),
             cx.subscribe(
                 &automation_view,
                 |app, _, action: &flowy_studio::AutomationUiAction, cx| {
@@ -509,6 +511,7 @@ impl FlowyApp {
             auth: auth_entity,
             studio,
             automation_view,
+            ai_hardware,
             library,
             creation,
             artifact_library,

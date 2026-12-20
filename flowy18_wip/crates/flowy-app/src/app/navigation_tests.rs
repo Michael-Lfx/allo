@@ -679,7 +679,7 @@ fn all_main_sections_converge_onto_44px_top_bar_and_reach_credit_pill(
             )
         });
 
-    let sections: [(&str, Section, Option<StudioSurface>, &'static str); 9] = [
+    let sections: [(&str, Section, Option<StudioSurface>, &'static str); 10] = [
         (
             "Home",
             Section::Studio,
@@ -703,6 +703,12 @@ fn all_main_sections_converge_onto_44px_top_bar_and_reach_credit_pill(
             Section::Automation,
             None,
             "automation-top-bar",
+        ),
+        (
+            "AI Hardware",
+            Section::AiHardware,
+            None,
+            "ai-hardware-top-bar",
         ),
         ("Library", Section::Library, None, "library-top-bar"),
         ("Creation", Section::Creation, None, "creation-top-bar"),

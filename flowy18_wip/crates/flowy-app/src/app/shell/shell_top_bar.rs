@@ -46,6 +46,7 @@ pub(in crate::app) enum PrimaryNavTab {
     Chat,
     Memory,
     Library,
+    AiHardware,
 }
 
 impl PrimaryNavTab {
@@ -57,6 +58,7 @@ impl PrimaryNavTab {
             Section::Studio => Some(Self::Chat),
             Section::More => Some(Self::Memory),
             Section::Library | Section::Creation => Some(Self::Library),
+            Section::AiHardware => Some(Self::AiHardware),
             Section::Updates
             | Section::Board
             | Section::Automation
@@ -92,6 +94,7 @@ pub(in crate::app) struct ShellTopBarLabels {
     pub(in crate::app) chat: SharedString,
     pub(in crate::app) memory: SharedString,
     pub(in crate::app) library: SharedString,
+    pub(in crate::app) ai_hardware: SharedString,
     pub(in crate::app) fold_section: SharedString,
     pub(in crate::app) return_to_router: SharedString,
     pub(in crate::app) deliverables: SharedString,
@@ -401,6 +404,7 @@ fn render_primary_nav(
     let on_chat = Rc::clone(&props.on_action);
     let on_memory = Rc::clone(&props.on_action);
     let on_library = Rc::clone(&props.on_action);
+    let on_ai_hardware = Rc::clone(&props.on_action);
     theme::SegmentedControl::new("a2-primary-nav", &props.theme)
         .option(
             theme::SegmentedOption::new(
@@ -442,6 +446,21 @@ fn render_primary_nav(
                 cx.stop_propagation();
                 on_library(
                     ShellTopBarAction::SelectTab(PrimaryNavTab::Library),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .option(
+            theme::SegmentedOption::new(
+                "a2-nav-ai-hardware",
+                props.labels.ai_hardware.clone(),
+            )
+            .selected(props.active_tab == Some(PrimaryNavTab::AiHardware))
+            .on_click(move |_event, window, cx| {
+                cx.stop_propagation();
+                on_ai_hardware(
+                    ShellTopBarAction::SelectTab(PrimaryNavTab::AiHardware),
                     window,
                     cx,
                 );
@@ -628,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn primary_nav_maps_only_top_three_destinations() {
+    fn primary_nav_maps_all_primary_destinations() {
         assert_eq!(
             PrimaryNavTab::from_section(Section::Studio),
             Some(PrimaryNavTab::Chat)
@@ -644,6 +663,10 @@ mod tests {
         assert_eq!(
             PrimaryNavTab::from_section(Section::Creation),
             Some(PrimaryNavTab::Library)
+        );
+        assert_eq!(
+            PrimaryNavTab::from_section(Section::AiHardware),
+            Some(PrimaryNavTab::AiHardware)
         );
         for secondary in [
             Section::Updates,

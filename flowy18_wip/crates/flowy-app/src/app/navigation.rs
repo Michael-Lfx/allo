@@ -305,6 +305,7 @@ impl FlowyApp {
                 chat: self.t("dock.chat").into(),
                 memory: self.t("dock.memory").into(),
                 library: self.t("dock.library").into(),
+                ai_hardware: self.t("dock.ai_hardware").into(),
                 fold_section: self.t("chat.fold_section").into(),
                 return_to_router: self.t("work_stage.back_to_router").into(),
                 deliverables: self.t("chat.deliverables").into(),
@@ -336,6 +337,9 @@ impl FlowyApp {
             }
             A::SelectTab(Tab::Library) => {
                 self.select_navigation("library", Section::Library, cx);
+            }
+            A::SelectTab(Tab::AiHardware) => {
+                self.select_navigation("ai-hardware", Section::AiHardware, cx);
             }
             A::FoldSection => {
                 self.close_dock_popovers();

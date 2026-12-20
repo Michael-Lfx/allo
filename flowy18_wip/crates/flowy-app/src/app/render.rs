@@ -120,6 +120,20 @@ impl FlowyApp {
                     view.render_surface(top_bar, banner, cx)
                 }))
             }
+            Section::AiHardware => {
+                let top_bar = self
+                    .section_top_bar(
+                        "ai-hardware-top-bar",
+                        self.t("dock.ai_hardware"),
+                        None,
+                        cx,
+                    )
+                    .into_any_element();
+                let i18n = self.i18n.clone();
+                canvas.child(self.ai_hardware.update(cx, |view, cx| {
+                    view.render_surface(top_bar, &i18n, cx)
+                }))
+            }
             Section::Creation => {
                 let entries = self.library.read(cx).opus_entries().to_vec();
                 let catalog =
