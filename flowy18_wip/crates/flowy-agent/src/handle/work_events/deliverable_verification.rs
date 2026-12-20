@@ -550,7 +550,13 @@ fn missing_list(line: &str) -> Option<&str> {
     ]
     .into_iter()
     .find_map(|tag| line.split_once(tag))?;
-    let list = list.split([';', '；', '。']).next()?;
+    let list = list.split([';', '；']).next()?;
+    // Keep a terminal full stop in the original evidence. Only cut off a
+    // following sentence, just as for a non-terminal English period.
+    let list = list
+        .split_once('。')
+        .filter(|(_, rest)| !rest.trim().is_empty())
+        .map_or(list, |(items, _)| items);
     // An English sentence boundary ends the list, a filename extension does not.
     let list = list.split_once(". ").map_or(list, |(items, _)| items);
     if prefix.is_empty()

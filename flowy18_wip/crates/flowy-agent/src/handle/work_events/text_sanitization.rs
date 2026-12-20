@@ -284,6 +284,7 @@ fn format_evidence_footer(
     data_timestamp: Option<&str>,
     missing_items: &[String],
     artifact_count: usize,
+    missing_label: &str,
 ) -> Vec<String> {
     let mut extras = Vec::new();
     let missing_sources: Vec<String> = sources
@@ -318,7 +319,10 @@ fn format_evidence_footer(
         }
     }
     if !unmentioned_missing.is_empty() {
-        extras.push(format!("缺项：{}", unmentioned_missing.join("、")));
+        extras.push(format!(
+            "{missing_label}：{}",
+            unmentioned_missing.join("、")
+        ));
     }
     if body_text.trim().is_empty() && artifact_count > 0 {
         extras.push(format!("已交付 {artifact_count} 份文件。"));
@@ -352,6 +356,7 @@ pub(in crate::handle) fn render_question_result_text(
         rec.data_timestamp.as_deref(),
         &rec.missing_items,
         rec.artifact_ids.len(),
+        "缺项",
     );
     if !extras.is_empty() {
         if !base.trim().is_empty() {
@@ -400,6 +405,13 @@ pub(in crate::handle) fn render_origin_group_text(
         latest_ts.as_deref(),
         &all_missing,
         total_artifacts,
+        // A later reply may address an earlier member's gap. Preserve the
+        // receipt without claiming that the group still needs the same input.
+        if records.iter().any(|r| r.missing_items.is_empty()) {
+            "成员提交时的缺项"
+        } else {
+            "缺项"
+        },
     );
     if !extras.is_empty() {
         if !base.trim().is_empty() {

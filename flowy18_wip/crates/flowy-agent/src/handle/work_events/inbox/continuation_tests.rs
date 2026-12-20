@@ -260,6 +260,22 @@ impl Training {
             router.consumed_card_resolutions,
             router.open_goals,
         );
+        let history = self.handle.chat_history();
+        let answers = history
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, line)| {
+                if let ChatLine::Assistant { text, .. } = line
+                    && history.role_at(index) == ChatLineRole::PublicReply
+                    && text.contains(ANSWER)
+                {
+                    return Some(text.as_str());
+                }
+                None
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(answers, [format!("{ANSWER}\n\n成员提交时的缺项：会场")]);
         let [goal] = router.open_goals.as_slice() else {
             panic!("expected one reviewed goal");
         };
@@ -402,11 +418,9 @@ fn sc03c_single_gap_asks_once_then_resumes_from_confirmed_choice() {
     assert!(task.record().question_results.iter().any(|result| {
         result.body == ANSWER && result.missing_items.is_empty()
     }));
-    task.assert_public(ANSWER);
     let task = task.reopen();
     task.wait_for_results(2);
     task.assert_choice_settled(card_id);
-    task.assert_public(ANSWER);
     let requests = task.server.recorded();
     let resumes: Vec<_> = requests
         .iter()
