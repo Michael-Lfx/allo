@@ -7,6 +7,7 @@
 - 当前实施范围见 [Router、交付契约与终态核验增量修复](router-delivery-contract.zh.md)，优先定位拒绝原因，按入口修复预检与后台查询。原全局方案仅供历史对照。
 - 编辑已有 Word、Excel 和 PPT 时，先看 [Office 公共编辑引擎实施计划](office-editing.zh.md)，了解副本交付、原件覆盖和编辑核验边界。
 - 完善 Excel 创建与副本编辑时，见 [Excel 工具完善方案](excel-tools.zh.md)，重点覆盖条件统计、操作预检、缓存核对与复杂工作簿兼容性。
+- 权限模式与统一工具判定见 [会话权限模式与统一工具判定](session-permission-mode.zh.md)，覆盖 ToC 两档模式（Auto / FullAccess）、三层守卫收口、桌面双安全底线、Guardian 意图验签与自动化隔离边界。
 
 - 维护已合入主分支的功能时，从[现行架构导航](../architecture/README.md)进入源码与测试。
 - 定时任务看[绑定对话方案](scheduled-task-conversation-binding.zh.md)开头的已落地状态、设计差异与 V6 非目标边界。
@@ -33,5 +34,6 @@
 | [creation-task-breakdown.zh.md](creation-task-breakdown.zh.md) | 历史拆解 | M0 至 M4。静音三镜路径不再开工 |
 | [agent-core-migration-handoff.md](agent-core-migration-handoff.md) | 已归档（迁移与主体收尾已完成） | 历史存档：agent 内核迁移后的收尾项记录（主体能力已并入主干） |
 | [agent-observability-plan.md](agent-observability-plan.md) | 待确认 | 为每次 agent turn 增加本地可查询轨迹的最小方案 |
+| [session-permission-mode.zh.md](session-permission-mode.zh.md) | 计划草案（2026-12-18 ToC 评审修订） | 会话级 Auto / FullAccess、统一 `evaluate_tool_policy` 与三层守卫收口、桌面双底线（外部目录 + 不可逆原件）、Guardian 意图验签与自动化独立授权边界 |
 | [document-preview-dependencies.zh.md](document-preview-dependencies.zh.md) | 调研结论（2026-11-20） | GPUI CE / GPUI Web 中 PPTX、PDF、JPG 预览的依赖选型与兼容性 |
 | [windows-build-rebase-pitfalls.md](windows-build-rebase-pitfalls.md) | 已验证（Windows，2026-11-26 增补热补丁） | Windows 上 rebase / 依赖 / MSVC 编译 / 跑测试 / `dx serve --hot-patch` 热补丁的踩坑与照抄命令 |

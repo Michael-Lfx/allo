@@ -23,6 +23,7 @@ mod scope_confirm_gate;
 mod skill_guard;
 mod skill_path_resolver;
 mod skill_shell_parser;
+pub(in crate::handle) mod tool_policy;
 
 #[cfg(test)]
 pub(super) use self::path_guard::check_target_files_write_scope;

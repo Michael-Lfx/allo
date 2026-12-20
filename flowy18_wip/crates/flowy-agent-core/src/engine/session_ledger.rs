@@ -563,6 +563,47 @@ impl Engine {
         Ok(())
     }
 
+    /// Persist the explicitly chosen root-session `permission_mode` without
+    /// altering `updated_at`, rolling back in-memory state if disk persistence
+    /// fails. Hidden `SessionRole::Worker` sessions are rejected.
+    pub fn set_session_permission_mode(
+        &self,
+        id: &str,
+        mode: crate::session::PermissionMode,
+    ) -> std::io::Result<()> {
+        let normalized = mode.normalized();
+        let mut inner = self.lock_inner();
+        let prev = {
+            let record = inner.index.get_mut(id).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("session {id} not found"),
+                )
+            })?;
+            if record.role == SessionRole::Worker {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "cannot set permission_mode on worker session",
+                ));
+            }
+            if record.permission_mode.normalized() == normalized {
+                return Ok(());
+            }
+            let prev = record.permission_mode;
+            record.permission_mode = normalized;
+            prev
+        };
+        let saved = self.persist_session_locked(&inner, id);
+        if let Err(error) = saved {
+            if let Some(record) = inner.index.get_mut(id) {
+                record.permission_mode = prev;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(())
+    }
+
     /// Persist the user-pinned flag for one session without altering its
     /// activity timestamp (`updated_at`), rolling back in-memory state if disk
     /// persistence fails.

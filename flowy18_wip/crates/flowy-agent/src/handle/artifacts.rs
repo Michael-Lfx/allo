@@ -166,6 +166,7 @@ impl AgentHandle {
         // before removing parent and child sessions so no announcement flush
         // can race with deletion.
         lock(&self.inner.state.router_inboxes).remove(session_id);
+        lock(&self.inner.state.session_permissions).remove(session_id);
         {
             let live = lock(&self.inner.state.live);
             if let Some(session) = live.get(session_id) {

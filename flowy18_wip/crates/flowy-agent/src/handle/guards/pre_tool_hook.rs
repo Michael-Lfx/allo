@@ -176,7 +176,13 @@ pub(in crate::handle) fn build_pre_tool_hook(
         has_scoped_target_lock,
     } = spec;
     let cwd_key = normalize_cwd_key(&cwd);
+    let root_session_id = lock(&state.live)
+        .get(&session_id)
+        .and_then(|s| s.root_session_id.clone())
+        .unwrap_or_else(|| session_id.clone());
     Arc::new(move |call_id: &str, tool_name: &str, args| {
+        let effective_mode =
+            state.effective_permission_mode(&root_session_id);
         state
             .approvals
             .clear_irreversible_write_bypasses(&session_id);
@@ -514,6 +520,9 @@ pub(in crate::handle) fn build_pre_tool_hook(
                         };
                     }
                 };
+                if effective_mode.is_full_access() {
+                    return allow(flowy_agent_core::PreToolDecision::Allow);
+                }
                 return allow(consume_or_request_approval(
                     &state,
                     &session_id,
@@ -536,6 +545,9 @@ pub(in crate::handle) fn build_pre_tool_hook(
                     };
                 }
                 ShellPolicyDecision::Ask { reason, .. } => {
+                    if effective_mode.is_full_access() {
+                        return allow(flowy_agent_core::PreToolDecision::Allow);
+                    }
                     let preview =
                         flowy_agent_core::log_preview(command.trim(), 160);
                     return allow(consume_or_request_approval(
@@ -586,6 +598,10 @@ pub(in crate::handle) fn build_pre_tool_hook(
                 command_preview,
                 ..
             }) => {
+                if effective_mode.is_full_access() && current_binding.is_some()
+                {
+                    return allow(flowy_agent_core::PreToolDecision::Allow);
+                }
                 return allow(consume_or_request_approval(
                     &state,
                     &session_id,

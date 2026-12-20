@@ -151,6 +151,30 @@ impl ApprovalGate {
         }
     }
 
+    /// Revoke only ephemeral one-shot grants and irreversible-write bypasses
+    /// for a root session and its child Workers when tightening back to `Auto`.
+    /// Preserves `denied_tool_turns` and `pending_provider_approvals`.
+    pub(super) fn revoke_ephemeral_grants(
+        &self,
+        root_id: &str,
+        child_ids: &[String],
+    ) {
+        {
+            let mut grants = lock(&self.approved_tool_calls);
+            grants.remove(root_id);
+            for cid in child_ids {
+                grants.remove(cid);
+            }
+        }
+        {
+            let mut bypasses = lock(&self.irreversible_write_bypasses);
+            bypasses.remove(root_id);
+            for cid in child_ids {
+                bypasses.remove(cid);
+            }
+        }
+    }
+
     /// Expire unconsumed one-shot grants at every turn boundary, and clear
     /// turn-scoped denials (plus pending provider bindings unless waiting for
     /// user input) according to `policy`.

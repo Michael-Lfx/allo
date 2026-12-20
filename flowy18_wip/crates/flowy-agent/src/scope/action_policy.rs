@@ -103,7 +103,12 @@ impl HostConfigGuard {
                 | "rollback_reserve_bytes"
                 | "approval_ttl_secs"
                 | "yolo"
-                | "yolo_mode" => Some(HostImmutableField::SecurityPolicy),
+                | "yolo_mode"
+                | "permission_mode"
+                | "permission_epoch"
+                | "authorized_external_roots" => {
+                    Some(HostImmutableField::SecurityPolicy)
+                }
                 "budget"
                 | "max_read_file_lines"
                 | "compaction_token_threshold"

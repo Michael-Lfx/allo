@@ -30,7 +30,7 @@ pub use legacy_migration::{
 };
 pub use state_types::{
     BranchHeartbeat, DeliveryCommit, DeliveryCommitter, DeliveryDependency,
-    DisambiguationOption, PendingCard, PendingCardResolution,
+    DisambiguationOption, PendingCard, PendingCardResolution, PermissionMode,
     ScopeConfirmTargetRecord, ScopedFileEditLock, SessionOrigin, SessionRecord,
     SessionWorkspace, StopHandoffManifest, SubmissionOutcome, TurnState,
     WorkspaceTargetCandidate,
