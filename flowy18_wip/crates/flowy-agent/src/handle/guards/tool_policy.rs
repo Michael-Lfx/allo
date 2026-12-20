@@ -34,6 +34,7 @@ pub(super) const CODE_WORKSPACE_SCOPE_EXPAND: &str =
     "WORKSPACE_SCOPE_EXPAND_REQUIRED";
 pub(super) const CODE_RECOVERABLE_TRASH_DELETE: &str =
     "RECOVERABLE_TRASH_DELETE_REVIEW";
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 pub(super) const CODE_MANAGED_DEPENDENCY_INSTALL: &str =
     "MANAGED_DEPENDENCY_INSTALL_REVIEW";
 pub(super) const CODE_DECLARED_EXTERNAL_SEND: &str =
@@ -95,6 +96,7 @@ pub(super) enum TargetRef {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum RiskKind {
     WorkspaceScopeExpand,
+    #[cfg(any(test, all(windows, target_arch = "x86_64")))]
     ManagedDependencyInstall,
     RecoverableTrashDelete,
     DeclaredExternalSend,

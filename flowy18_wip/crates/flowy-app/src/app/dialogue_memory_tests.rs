@@ -388,12 +388,16 @@ fn open_memory_picker(vcx: &mut VisualTestContext) {
     // Check the first frame too: settling first would hide a replayed entrance spring.
     vcx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(vcx.debug_bounds("composer-add-menu").is_some());
-    assert_eq!(
-        vcx.debug_bounds("composer-memory-trigger").unwrap().top(),
-        trigger.top(),
-        "the parent menu must stay still when the submenu opens"
-    );
+    // The taller, bottom-aligned submenu can round its parent's position
+    // by half a logical pixel. A replayed entrance spring moves it farther.
+    let assert_stationary = |vcx: &mut VisualTestContext| {
+        let top = vcx.debug_bounds("composer-memory-trigger").unwrap().top();
+        let drift = (top - trigger.top()).abs();
+        assert!(drift <= gpui::px(0.5), "parent menu moved by {drift:?}");
+    };
+    assert_stationary(vcx);
     settle_frames(vcx);
+    assert_stationary(vcx);
     let root = vcx
         .debug_bounds("composer-add-menu-root")
         .expect("root stays visible");
