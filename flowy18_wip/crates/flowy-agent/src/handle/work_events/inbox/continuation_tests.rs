@@ -205,6 +205,101 @@ impl Training {
         }), "missing {expected:?} from {:?}", history.rows);
     }
 
+    fn wait_for_choice_or_idle(&self) {
+        // Settlement releases the Worker before scheduling the Router flush. A
+        // missing wake is observable when the inbox stays idle across its backoff.
+        let mut quiet_since = std::time::Instant::now();
+        let mut observed = self.server.recorded().len();
+        wait_until(
+            LIMIT,
+            || {
+                let current = self.server.recorded().len();
+                let flushing = lock(&self.handle.inner.state.router_inboxes)
+                    .get(&self.router)
+                    .is_some_and(|inbox| {
+                        inbox.flush_scheduled
+                            || inbox.announcement_in_flight
+                            || !inbox.events.is_empty()
+                    });
+                if flushing
+                    || self.handle.has_busy_session()
+                    || self.handle.has_active_claim()
+                    || current != observed
+                {
+                    observed = current;
+                    quiet_since = std::time::Instant::now();
+                    return false;
+                }
+                !self.handle.root_pending_cards(&self.router).is_empty()
+                    || quiet_since.elapsed() >= super::BUSY_BACKOFF_MAX * 2
+            },
+            "Router parks a choice or the settled queue becomes idle",
+        );
+    }
+
+    fn assert_choice_settled(&self, chosen: &str) {
+        self.wait_for_choice_or_idle();
+        let disk = flowy_agent_core::SessionIndex::load(&self.root).unwrap();
+        let router = disk.get(&self.router).unwrap();
+        let visible = self.handle.root_pending_cards(&self.router);
+        let requests = self.server.recorded();
+        let reviews = requests
+            .iter()
+            .filter(|req| req.last_user.starts_with("[GoalContinuation]"))
+            .count();
+        assert_eq!(
+            (
+                reviews,
+                visible.len(),
+                router.pending_cards.len(),
+                router.consumed_card_resolutions.contains(chosen)
+            ),
+            (1, 0, 0, true),
+            "selected={chosen}, visible={visible:?}, disk={:?}, consumed={:?}, goals={:?}, requests={requests:?}",
+            router.pending_cards,
+            router.consumed_card_resolutions,
+            router.open_goals,
+        );
+        let [goal] = router.open_goals.as_slice() else {
+            panic!("expected one reviewed goal");
+        };
+        let receipts = self.receipts();
+        let handled = super::super::result_settlement::reviewed_text_gap;
+        assert!(handled(router, goal, &receipts));
+        let mut unconfirmed = router.clone();
+        unconfirmed.consumed_card_resolutions.remove(chosen);
+        assert!(!handled(&unconfirmed, goal, &receipts));
+        let mut more = router.clone();
+        more.question_results
+            .iter_mut()
+            .find(|r| r.body == MISSING)
+            .unwrap()
+            .missing_items
+            .push("日程".into());
+        assert!(!handled(&more, goal, &receipts));
+        let mut incomplete = goal.clone();
+        incomplete.steps[1].failure_sig = Some("failed".into());
+        assert!(!handled(router, &incomplete, &receipts));
+        let mut unrelated = goal.clone();
+        unrelated.steps[1].receipt_id = Some("other".into());
+        assert!(!handled(router, &unrelated, &receipts));
+        let mut wrong_attempt = receipts.clone();
+        let original = wrong_attempt
+            .iter_mut()
+            .find(|r| Some(&r.id) == goal.steps[0].receipt_id.as_ref())
+            .unwrap();
+        original.last_attempt_id = None;
+        assert!(!handled(router, goal, &wrong_attempt));
+        let mut formal = receipts;
+        formal
+            .iter_mut()
+            .find(|r| Some(&r.id) == goal.steps[0].receipt_id.as_ref())
+            .unwrap()
+            .expected_write_paths
+            .push("venue.csv".into());
+        assert!(!handled(router, goal, &formal));
+    }
+
     fn assert_no_review(&self) {
         let requests = self.server.recorded();
         assert!(
@@ -239,35 +334,7 @@ fn sc03c_single_gap_asks_once_then_resumes_from_confirmed_choice() {
     let task = Training::start(MISSING);
     task.gate.release("training");
     task.wait_for_results(1);
-    // Settlement releases the Worker before scheduling the Router flush. A
-    // missing wake is observable when the inbox stays idle across its backoff.
-    let mut quiet_since = std::time::Instant::now();
-    let mut observed = task.server.recorded().len();
-    wait_until(
-        LIMIT,
-        || {
-            let current = task.server.recorded().len();
-            let flushing = lock(&task.handle.inner.state.router_inboxes)
-                .get(&task.router)
-                .is_some_and(|inbox| {
-                    inbox.flush_scheduled
-                        || inbox.announcement_in_flight
-                        || !inbox.events.is_empty()
-                });
-            if flushing
-                || task.handle.has_busy_session()
-                || task.handle.has_active_claim()
-                || current != observed
-            {
-                observed = current;
-                quiet_since = std::time::Instant::now();
-                return false;
-            }
-            !task.handle.root_pending_cards(&task.router).is_empty()
-                || quiet_since.elapsed() >= super::BUSY_BACKOFF_MAX * 2
-        },
-        "Router parks a choice or the settled queue becomes idle",
-    );
+    task.wait_for_choice_or_idle();
     let disk = flowy_agent_core::SessionIndex::load(&task.root).unwrap();
     let router = disk.get(&task.router).unwrap();
     let result = &router.question_results[0];
@@ -331,13 +398,14 @@ fn sc03c_single_gap_asks_once_then_resumes_from_confirmed_choice() {
     resolve().unwrap();
     assert!(resolve().is_err());
     task.wait_for_results(2);
-    assert_eq!(task.handle.root_pending_cards(&task.router).len(), 0);
+    task.assert_choice_settled(card_id);
     assert!(task.record().question_results.iter().any(|result| {
         result.body == ANSWER && result.missing_items.is_empty()
     }));
     task.assert_public(ANSWER);
     let task = task.reopen();
     task.wait_for_results(2);
+    task.assert_choice_settled(card_id);
     task.assert_public(ANSWER);
     let requests = task.server.recorded();
     let resumes: Vec<_> = requests

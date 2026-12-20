@@ -193,6 +193,9 @@ fn sc03c_only_current_tagged_gaps_count() {
         "```text\nMissing: region\n```",
         "不存在缺项：区域汇总",
         "缺项：无",
+        "缺项：无。合计 17。",
+        "缺项：区域汇总（已补齐）。合计 17。",
+        "Missing: none. Already counted.",
         "缺项：区域汇总（已补齐）",
         "Missing: none",
         "无法访问区域数据，请提供读取权限。",
@@ -204,6 +207,8 @@ fn sc03c_only_current_tagged_gaps_count() {
         "缺项：区域汇总；来源：https://example.test",
         "示例：\n缺项：旧条目\n缺项：区域汇总",
         "Done. Missing: 区域汇总",
+        "已完成，缺项：区域汇总",
+        "缺项：区域汇总。合计 17。",
         "未获取到：区域汇总",
         "合计 17（来源：https://example.test 截至：19:15 缺项：区域汇总）",
         "Missing: 区域汇总",
@@ -211,6 +216,10 @@ fn sc03c_only_current_tagged_gaps_count() {
     ] {
         assert_eq!(missing(body), [GAP], "{body}");
     }
+    assert_eq!(
+        missing("Missing: invoice.v2.csv. Next step."),
+        ["invoice.v2.csv"]
+    );
 }
 
 #[test]

@@ -550,9 +550,11 @@ fn missing_list(line: &str) -> Option<&str> {
     ]
     .into_iter()
     .find_map(|tag| line.split_once(tag))?;
-    let list = list.split([';', '；']).next()?;
+    let list = list.split([';', '；', '。']).next()?;
+    // An English sentence boundary ends the list, a filename extension does not.
+    let list = list.split_once(". ").map_or(list, |(items, _)| items);
     if prefix.is_empty()
-        || prefix.trim_end().ends_with(['。', ';', '；'])
+        || prefix.trim_end().ends_with(['。', ';', '；', ',', '，'])
         || prefix.ends_with(". ")
     {
         return Some(list);

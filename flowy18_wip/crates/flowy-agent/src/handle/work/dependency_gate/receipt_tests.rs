@@ -24,12 +24,14 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_reply("Finished the local summary")
+    }
+
+    fn with_reply(reply: &'static str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let server = RouterMockServer::start(
             PromptGate::new(),
-            Arc::new(|_, _| {
-                MockReply::Text("Finished the local summary".into())
-            }),
+            Arc::new(move |_, _| MockReply::Text(reply.into())),
         );
         let handle =
             AgentHandle::with_config(root.path().into(), server.config());
@@ -624,6 +626,15 @@ fn valid_versions_keep_their_own_summary_and_artifacts() {
 #[test]
 fn sc03c_confirmed_worker_choice_delivers_only_the_resumed_submission() {
     assert_eq!(resume_card(None, false, false), Ok(None));
+    assert_eq!(
+        resume_card_reply(
+            None,
+            false,
+            false,
+            "Finished the local summary\n缺项：区域汇总"
+        ),
+        Ok(None)
+    );
 }
 
 #[test]
@@ -646,10 +657,19 @@ fn resume_card(
     append: bool,
     expire: bool,
 ) -> Result<Option<String>, &'static str> {
+    resume_card_reply(dependency, append, expire, "Finished the local summary")
+}
+
+fn resume_card_reply(
+    dependency: Option<WorkDependencySpec>,
+    append: bool,
+    expire: bool,
+    answer: &'static str,
+) -> Result<Option<String>, &'static str> {
     use crate::handle::{CardAction, CardActionOutcome, CardSelection};
     use flowy_agent_core::{PendingCard, RequiredDeliverable, WorkContract};
 
-    let f = Fixture::new();
+    let f = Fixture::with_reply(answer);
     let engine = f.engine();
     for id in ["source", "later"] {
         engine.insert_session(f.source(id)).unwrap();
@@ -800,8 +820,29 @@ fn resume_card(
             resumed.submission_outcomes[sub],
             SubmissionOutcome::Partial { .. }
         ));
-        assert_eq!(result.missing_items, ["sales.xlsx", "detail.xlsx"]);
-        assert_eq!(result.body, "Finished the local summary");
+        let reports_gap = answer.contains("区域汇总");
+        let mut missing = vec!["sales.xlsx", "detail.xlsx"];
+        if reports_gap {
+            missing.insert(0, "区域汇总");
+        }
+        assert_eq!(result.missing_items, missing);
+        assert_eq!(result.body, answer);
+        let check_gaps = |f: &Fixture, confirmed| {
+            let child = f
+                .handle
+                .child_works(&f.router)
+                .into_iter()
+                .find(|child| child.work_id == *worker)
+                .unwrap();
+            let mut actual = child.missing_items;
+            actual.sort();
+            let mut expected = vec!["detail.xlsx", "sales.xlsx"];
+            if confirmed && reports_gap {
+                expected.push("区域汇总");
+            }
+            assert_eq!(actual, expected);
+        };
+        check_gaps(&f, true);
         assert!(result.delivered_to_chat && !result.is_error);
         // Neither the old lease nor the card id alone can authenticate a reply.
         let replay = |attempt| {
@@ -825,10 +866,12 @@ fn resume_card(
         let mut unconfirmed = resumed.clone();
         unconfirmed.consumed_card_resolutions.remove(card_id);
         engine.insert_session(unconfirmed).unwrap();
+        check_gaps(&f, false);
         assert!(replay(None).is_none());
         engine.insert_session(resumed.clone()).unwrap();
         drop(engine);
         let f = f.reopen();
+        check_gaps(&f, true);
         assert_eq!(
             f.engine().session(&f.router).unwrap().question_results,
             results

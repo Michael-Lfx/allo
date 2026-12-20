@@ -588,6 +588,9 @@ fn drive_goal(
     for goal in &record.open_goals {
         if goal.phase != GoalPhase::Active
             || consumed(goal)
+            || super::result_settlement::reviewed_text_gap(
+                &record, goal, &receipts,
+            )
             || goal.steps.is_empty()
             || goal.steps.iter().any(|s| s.failure_sig.is_none())
             || workers.iter().any(|worker| {

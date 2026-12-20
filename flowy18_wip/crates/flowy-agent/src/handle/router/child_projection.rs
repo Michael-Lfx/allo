@@ -287,7 +287,13 @@ pub(in crate::handle) fn build_child_works_from_records<'a>(
             && let Some(sub) = latest_sub.as_deref()
             && let Some(attr) = rec.submission_attributions.get(sub)
             && let Some(receipt) = attr.receipt_id.as_deref()
-            && let Some(attempt) = attr.attempt_id.as_deref()
+            && (attr.attempt_id.is_some()
+                || owner_receipts.iter().any(|r| {
+                    r.id == receipt
+                        && crate::handle::work::confirmed_card_resume(
+                            rec, sub, r,
+                        )
+                }))
             && let Some(result) = results.iter().find(|r| {
                 !r.is_error
                     && !r.legacy_fallback
@@ -296,7 +302,7 @@ pub(in crate::handle) fn build_child_works_from_records<'a>(
                     && Some(r.contract_revision) == contract_revision
                     && r.submission_id.as_deref() == Some(sub)
                     && r.receipt_id.as_deref() == Some(receipt)
-                    && r.attempt_id.as_deref() == Some(attempt)
+                    && r.attempt_id == attr.attempt_id
                     && r.origin_message_id == attr.origin_message_id
             })
         {

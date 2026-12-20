@@ -85,50 +85,6 @@ fn messages_for_turn(slice: &[Message]) -> Cow<'_, [Message]> {
     }
 }
 
-// Preflight disambiguation completes the original claim before a Worker
-// runs. Confirmation starts a new submission, without a new queue attempt.
-// Only the exact consumed card can connect its answer to the parked question.
-fn confirmed_card_resume(
-    worker: &SessionRecord,
-    sub: &str,
-    receipt: &flowy_agent_core::AcceptedMessage,
-) -> bool {
-    let (Some(parked), Some(origin), Some(attr)) = (
-        receipt.submission_id.as_deref(),
-        receipt.origin_message_id.as_ref(),
-        worker.submission_attributions.get(sub),
-    ) else {
-        return false;
-    };
-    let Some(card) = attr
-        .dispatch_identity
-        .as_deref()
-        .and_then(|id| id.strip_prefix("resume:"))
-    else {
-        return false;
-    };
-    parked != sub
-        && card.strip_prefix("disambig-") == Some(parked)
-        && worker.consumed_card_resolutions.contains(card)
-        && worker.card_origins.get(card).is_none_or(|id| id == origin)
-        && receipt.completed_at_ms.is_some()
-        && !receipt.dead
-        && !receipt.quarantined
-        && !receipt.needs_verification
-        && receipt.target_session_id.as_ref() == Some(&worker.id)
-        && receipt.router_session_id == worker.root_session_id
-        && attr.router_session_id == receipt.router_session_id
-        && attr.origin_message_id.as_ref() == Some(origin)
-        && attr.receipt_id.as_ref() == Some(&receipt.id)
-        && attr.attempt_id.is_none()
-        && worker.submission_revisions.get(sub)
-            == Some(&worker.current_task_version())
-        && latest_session_submission_id(worker).as_deref() == Some(sub)
-        && !worker.submission_attributions.iter().any(|(other, a)| {
-            other != sub && a.dispatch_identity == attr.dispatch_identity
-        })
-}
-
 pub(in crate::handle) fn commit_worker_question_result(
     engine: &Engine,
     state: &HostState,
@@ -173,7 +129,7 @@ pub(in crate::handle) fn commit_worker_question_result(
     let attempt = bound.and_then(|r| r.last_attempt_id.as_deref());
     let resumed = bound.is_some_and(|r| {
         message_receipt == Some(r.id.as_str())
-            && confirmed_card_resume(&worker_rec, sub, r)
+            && crate::handle::work::confirmed_card_resume(&worker_rec, sub, r)
     });
     let invalid_receipt = receipt_id.is_some()
         && bound.is_none_or(|r| {
@@ -668,6 +624,90 @@ fn last_tool_name(messages: &[Message]) -> String {
             })
         })
         .unwrap_or_default()
+}
+
+// A confirmed choice already reviewed the original text gap. A successful
+// final dispatch from that exact confirmation must not ask the same question
+// again. This does not certify the prior answer or close the goal.
+pub(super) fn reviewed_text_gap(
+    router: &SessionRecord,
+    goal: &flowy_agent_core::OpenGoal,
+    receipts: &[flowy_agent_core::AcceptedMessage],
+) -> bool {
+    let [first, last] = goal.steps.as_slice() else {
+        return false;
+    };
+    let (Some(initial), Some(final_id)) =
+        (first.current_receipt(), last.current_receipt())
+    else {
+        return false;
+    };
+    let Some(original) = receipts.iter().find(|r| r.id == initial) else {
+        return false;
+    };
+    if !first.completes_request
+        || !last.completes_request
+        || goal.continued_through_receipt_id.as_deref() != Some(initial)
+        || last.failure_sig.as_deref() != Some("")
+        || !original.expected_deliverables.is_empty()
+        || !original.expected_write_paths.is_empty()
+        || original.last_attempt_id.is_none()
+        || original.submission_id.is_none()
+    {
+        return false;
+    }
+    let gap = router
+        .question_results
+        .iter()
+        .chain(first.displaced_result.as_deref())
+        .any(|r| {
+            r.receipt_id.as_deref() == Some(initial)
+                && r.attempt_id == original.last_attempt_id
+                && r.submission_id == original.submission_id
+                && r.origin_message_id.as_ref() == Some(&goal.origin_message_id)
+                && r.worker_id == first.work_id
+                && Some(r.contract_revision) == first.task_version
+                && !r.is_error
+                && r.artifact_ids.is_empty()
+                && r.missing_items.len() == 1
+        });
+    if !gap {
+        return false;
+    }
+    for (sub, attr) in &router.submission_attributions {
+        let Some(card) = attr
+            .dispatch_identity
+            .as_deref()
+            .and_then(|id| id.strip_prefix("resume:"))
+        else {
+            continue;
+        };
+        if attr.origin_message_id.as_ref() != Some(&goal.origin_message_id)
+            || !router.consumed_card_resolutions.contains(card)
+            || router.card_origins.get(card) != Some(&goal.origin_message_id)
+        {
+            continue;
+        }
+        let turn = submission_message_slice(&router.messages, Some(sub));
+        let Some(anchor) = turn.first().filter(|m| {
+            m.turn_id.is_some() && matches!(m.source, MessageSource::CardResume)
+        }) else {
+            continue;
+        };
+        for result in turn.iter().filter(|m| {
+            m.turn_id == anchor.turn_id && matches!(&m.source, MessageSource::Tool { tool } if tool == "dispatch_work")
+        }) {
+            if result.content.iter().any(|block| {
+                let ContentBlock::ToolResult { content, is_error, .. } = block else { return false; };
+                *is_error != Some(true) && content.iter().filter_map(ContentBlock::as_text)
+                    .filter_map(|text| serde_json::from_str::<crate::handle::router::DispatchWorkResult>(text).ok())
+                    .any(|sent| !sent.deduplicated && sent.work_id == last.work_id && sent.receipt_id == final_id)
+            }) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub(super) fn reconcile_successful_announcement(

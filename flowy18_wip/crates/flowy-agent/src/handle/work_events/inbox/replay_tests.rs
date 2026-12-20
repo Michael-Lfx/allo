@@ -11,6 +11,7 @@ const TIMEOUT: Duration = Duration::from_secs(25);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Case {
+    Forbidden,
     During,
     After,
     RetrySummary,
@@ -30,6 +31,13 @@ fn server(case: Case, barrier: Arc<PromptGate>) -> RouterMockServer {
                 let n = reports.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
                     gate.enter_and_wait("first");
+                    if case == Case::Forbidden {
+                        return MockReply::ToolCalls(vec![(
+                            "not-authorized".into(),
+                            "dispatch_work".into(),
+                            json!({"request_id":"third", "brief":"unexpected third","mode":"read_only"}),
+                        )]);
+                    }
                     if case == Case::RetrySummary {
                         return MockReply::HttpStatus(
                             503,
@@ -172,6 +180,39 @@ fn run(case: Case) {
         schedule_router_inbox_flush(&handle.inner, &router);
     };
     let expected = match case {
+        Case::Forbidden => {
+            gate.release("first");
+            wait_until(TIMEOUT, idle, "report finished after forbidden tool");
+            let requests = server.recorded();
+            let attempts: Vec<_> = requests
+                .iter()
+                .filter(|r| r.last_user.starts_with("[WorkEventBatch]"))
+                .collect();
+            assert_eq!(attempts.len(), 2, "{attempts:?}");
+            assert!(
+                attempts[1]
+                    .last_tool_result
+                    .as_deref()
+                    .is_some_and(|s| s.contains("ANNOUNCEMENT_TOOL_FORBIDDEN")),
+                "{attempts:?}"
+            );
+            assert_eq!(
+                flowy_agent_core::AcceptanceQueue::new(tmp.path())
+                    .all()
+                    .unwrap()
+                    .len(),
+                2
+            );
+            assert_eq!(handle.child_works(&router).len(), 2);
+            assert!(
+                !requests
+                    .iter()
+                    .any(|req| req.last_user == "unexpected third")
+            );
+            assert!(visible("HALL_A") && visible("FLOOR_B"));
+            assert!(persisted().iter().all(|r| r.summary_body.is_none()));
+            return;
+        }
         Case::During => {
             duplicate();
             gate.release("first");
@@ -308,6 +349,11 @@ fn assert_no_old_summary(results: &[QuestionResultRecord]) {
         results.iter().all(|r| r.summary_body.is_none()),
         "{results:?}"
     );
+}
+
+#[test]
+fn sc03c_report_turn_rejects_dispatch_without_any_new_receipt() {
+    run(Case::Forbidden);
 }
 
 #[test]
