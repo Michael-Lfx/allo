@@ -259,14 +259,6 @@ impl StudioPanel {
             credits_label: self.credits_label(),
             matter_selector_trigger,
             automations_trigger,
-            full_access_active: in_chat
-                && self.agent.active_session_id().as_deref().is_some_and(
-                    |sid| {
-                        self.agent
-                            .session_effective_permission_mode(sid)
-                            .is_full_access()
-                    },
-                ),
             ui: self.ui.clone(),
             i18n: self.i18n.clone(),
             on_action: Self::studio_top_bar_action_handler(cx),
