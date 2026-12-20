@@ -254,7 +254,10 @@ fn pr2b_two_workers_approval_isolation_child_card_projection_and_override() {
         })
         .expect("approve W1 tool card");
 
-    gate.wait_for_key("w1-verified-failed", Duration::from_secs(8));
+    gate.wait_for_key(
+        "w1-verified-failed",
+        common::shell_resume_timeout(Duration::from_secs(8)),
+    );
     wait_until(
         Duration::from_secs(8),
         || {

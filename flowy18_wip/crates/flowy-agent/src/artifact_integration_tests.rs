@@ -2356,12 +2356,11 @@ fn pre_tool_ask_persists_across_restart_blocks_hash_mismatch_unblocks_session_b_
             resumed: true,
         }
     );
-    // Only this resume launches a real shell. Cold PowerShell startup on
-    // shared Windows runners can outlast the normal session polling budget.
-    let resume_timeout = if cfg!(windows) { 60 } else { 10 };
     let a_done = Instant::now()
         + crate::handle::router_tests::common::effective_wait_timeout(
-            Duration::from_secs(resume_timeout),
+            crate::handle::router_tests::common::shell_resume_timeout(
+                Duration::from_secs(10),
+            ),
         );
     while Instant::now() < a_done
         && reopened.session_status(&session_a) != TurnStatus::Completed

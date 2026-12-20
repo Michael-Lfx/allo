@@ -1987,7 +1987,10 @@ fn worker_plain_continuation_card_resume_and_revise_do_not_resurrect_prior_turn_
             selection: CardSelection::ApproveTool { args_hash },
         })
         .expect("approve plain turn 2 card");
-    gate.wait_for_key("w1-turn2-resumed-done", Duration::from_secs(15));
+    gate.wait_for_key(
+        "w1-turn2-resumed-done",
+        super::common::shell_resume_timeout(Duration::from_secs(15)),
+    );
     wait_idle(&handle, &w1_id, "worker 1 plain card resume settled");
 
     let resume_prompt = turn2_resume_prompt.lock().unwrap().clone();
