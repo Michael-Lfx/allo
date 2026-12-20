@@ -19,7 +19,8 @@ use crate::handle::{
 
 const SHELL_RESUME: &str = "[ToolApproved] 主机将按已批准的原参数执行一次命令。请根据执行结果继续，不要重复执行。";
 
-fn approved_shell_call(
+fn approved_host_call(
+    cwd: &std::path::Path,
     messages: &[flowy_agent_core::Message],
     tool: &str,
     expected: &str,
@@ -64,9 +65,12 @@ fn approved_shell_call(
         _ => None,
     })?;
     let arguments = serde_json::from_str(raw).ok()?;
-    if crate::handle::guards::canonical_tool_args_hash(tool, &arguments)
-        != expected
-    {
+    let hash = if tool == crate::handle::guards::TRASH {
+        crate::handle::guards::trash_hash(cwd, &arguments)?
+    } else {
+        crate::handle::guards::canonical_tool_args_hash(tool, &arguments)
+    };
+    if hash != expected {
         return None;
     }
     // Consecutive approved calls share the initial staging directory. Older
@@ -253,10 +257,13 @@ impl AgentHandle {
                 if args_hash != expected_hash {
                     return Err("notice.approval_hash_mismatch");
                 }
-                let is_provider_card =
-                    !matches!(tool_name.as_str(), "bash" | "powershell");
+                let is_provider_card = !matches!(
+                    tool_name.as_str(),
+                    "bash" | "powershell" | crate::handle::guards::TRASH
+                );
                 if !is_provider_card {
-                    let approved_shell = approved_shell_call(
+                    let approved_shell = approved_host_call(
+                        &self.inner.resolve_session_cwd(session_id, &record),
                         &record.messages,
                         &tool_name,
                         &args_hash,

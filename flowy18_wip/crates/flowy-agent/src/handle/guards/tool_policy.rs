@@ -32,12 +32,10 @@ pub(super) const CODE_PERMANENT_DELETE_CONFIRM: &str =
     "PERMANENT_DELETE_CONFIRM_REQUIRED";
 pub(super) const CODE_WORKSPACE_SCOPE_EXPAND: &str =
     "WORKSPACE_SCOPE_EXPAND_REQUIRED";
-#[cfg(test)]
 pub(super) const CODE_RECOVERABLE_TRASH_DELETE: &str =
     "RECOVERABLE_TRASH_DELETE_REVIEW";
 pub(super) const CODE_MANAGED_DEPENDENCY_INSTALL: &str =
     "MANAGED_DEPENDENCY_INSTALL_REVIEW";
-#[cfg(test)]
 pub(super) const CODE_DECLARED_EXTERNAL_SEND: &str =
     "DECLARED_EXTERNAL_SEND_REVIEW";
 pub(super) const CODE_THIRD_PARTY_SCRIPT: &str =
@@ -84,7 +82,6 @@ pub(super) enum TargetRef {
         symlink_or_unsafe_reparse: bool,
         in_declared_write_targets: bool,
     },
-    #[cfg(test)]
     Network {
         destination: String,
         user_specified: bool,
@@ -99,9 +96,7 @@ pub(super) enum TargetRef {
 pub(super) enum RiskKind {
     WorkspaceScopeExpand,
     ManagedDependencyInstall,
-    #[cfg(test)]
     RecoverableTrashDelete,
-    #[cfg(test)]
     DeclaredExternalSend,
     ThirdPartyScript,
     UnverifiedCommandSideEffects,
@@ -440,7 +435,6 @@ fn evaluate_target(
                 }
             }
         }
-        #[cfg(test)]
         TargetRef::Network {
             destination,
             user_specified,

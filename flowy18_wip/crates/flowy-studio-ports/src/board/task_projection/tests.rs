@@ -73,6 +73,8 @@ fn inputs(child_works: Vec<ChildWorkSummary>) -> BoardSnapshotInputs {
                 workspace_root: None,
                 pinned: false,
                 archived: false,
+                permission_mode: flowy_agent::PermissionMode::Auto,
+                effective_permission_mode: flowy_agent::PermissionMode::Auto,
             },
             role: SessionRole::Router,
             lines: vec![ChatLine::User {

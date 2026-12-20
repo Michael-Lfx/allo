@@ -14,6 +14,10 @@ use super::{
     log_storage_io_error, pi_shell_definition_for_host, register_builtin_tools,
 };
 
+#[cfg(test)]
+mod file_action_tests;
+mod file_actions;
+pub(super) use file_actions::{TRASH, trash_hash};
 mod path_guard;
 mod powershell_expr_fence;
 mod pre_tool_hook;

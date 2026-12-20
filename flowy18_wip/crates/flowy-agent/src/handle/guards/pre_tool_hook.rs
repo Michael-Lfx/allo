@@ -9,6 +9,7 @@ use flowy_agent_core::{
     tools::{ShellPolicyDecision, evaluate_shell_command},
 };
 
+use super::file_actions::{Action, Gate, TRASH, is_send};
 use super::path_guard::{
     TargetFilesScopeCheck, classify_target_files_write_scope, confined_to,
     has_symlink_or_unsafe_reparse_under_root, resolve_deepest_ancestor,
@@ -209,6 +210,17 @@ pub(in crate::handle) fn build_reviewed_hook(
     let leases = Mutex::new(HashMap::new());
     let claimed = Mutex::new(BTreeSet::new());
     let can_review = reviewer.is_some();
+    let file_gate = Gate::default();
+    let trash_enabled = !automation
+        && !has_scoped_target_lock
+        && matches!(origin, SessionOrigin::Project { .. });
+    file_gate.mount(&registry, &cwd, &state, trash_enabled);
+    let send_names: BTreeSet<_> = registry
+        .definitions()
+        .iter()
+        .filter(|d| is_send(d))
+        .map(|d| d.name.clone())
+        .collect();
     let evaluate: flowy_agent_core::PreToolHook = Arc::new(
         move |call_id: &str, tool_name: &str, args| {
             *lock(&write_permit) = None;
@@ -1020,6 +1032,111 @@ pub(in crate::handle) fn build_reviewed_hook(
                     },
                 };
             }
+            let file_action = |send: bool,
+                               binding: Option<ProviderApprovalBinding>,
+                               manual: bool| {
+                if automation || has_scoped_target_lock || call_id.is_empty() {
+                    return invalid();
+                }
+                let action = match Action::parse(&cwd, args, send) {
+                    Ok(action) => action,
+                    Err(reason) => return PreToolDecision::Deny { reason },
+                };
+                if !send
+                    && let Some(allowed) = allowed_write_targets.as_ref()
+                    && !matches!(
+                        classify_target_files_write_scope(
+                            &cwd,
+                            allowed,
+                            "write_file",
+                            args
+                        ),
+                        TargetFilesScopeCheck::Allowed
+                    )
+                {
+                    return PreToolDecision::Deny {
+                        reason: "WRITE_SCOPE_RESTRICTED: undeclared deletion"
+                            .into(),
+                    };
+                }
+                let mut request =
+                    PolicyRequest::new(tool_name, TargetPlatform::current());
+                let (code, kind, declared) =
+                    if let Some(dest) = action.destination.as_ref() {
+                        let declared =
+                            reviewer.as_ref().is_some_and(|r| r.declares(dest));
+                        request.targets.push(TargetRef::Network {
+                            destination: dest.clone(),
+                            user_specified: declared,
+                        });
+                        (
+                            super::tool_policy::CODE_DECLARED_EXTERNAL_SEND,
+                            "send_file",
+                            declared,
+                        )
+                    } else {
+                        let code =
+                            super::tool_policy::CODE_RECOVERABLE_TRASH_DELETE;
+                        request.extra_risks.push(RiskFinding {
+                            kind: RiskKind::RecoverableTrashDelete,
+                            code,
+                            floor: ApprovalFloor::SessionMode,
+                            reviewable: true,
+                            target_index: None,
+                            reason: code.into(),
+                        });
+                        (code, TRASH, true)
+                    };
+                let approved = if manual || !declared {
+                    false
+                } else {
+                    match route(
+                        &request,
+                        Some((kind, &action.summary)),
+                        Some(&action.snapshot),
+                    ) {
+                        Ok(approved) => approved,
+                        Err(reason) => return PreToolDecision::Deny { reason },
+                    }
+                };
+                let outcome = if approved {
+                    PreToolDecision::Allow
+                } else {
+                    consume_or_request_approval(
+                        &state,
+                        &session_id,
+                        tool_name,
+                        &action.bound_args(args),
+                        &process_nonce,
+                        binding,
+                        action.summary.clone(),
+                        code.into(),
+                        action.summary.clone(),
+                    )
+                };
+                if outcome != PreToolDecision::Allow {
+                    return outcome;
+                }
+                let decision = allow(outcome);
+                if decision == PreToolDecision::Allow {
+                    file_gate.arm(
+                        call_id,
+                        tool_name,
+                        args,
+                        action,
+                        &root_session_id,
+                        &state,
+                    );
+                }
+                decision
+            };
+            if tool_name == TRASH {
+                return if trash_enabled {
+                    file_action(false, None, false)
+                } else {
+                    invalid()
+                };
+            }
             if let Some(def) = registry.get(tool_name)
                 && let ToolSource::Provider(owner_id) = def.source()
                 && let Some(entry) = providers
@@ -1068,6 +1185,27 @@ pub(in crate::handle) fn build_reviewed_hook(
                 );
                 if !still_mounted() {
                     return invalid();
+                }
+                if is_send(&def) {
+                    if let Some(
+                        block @ (PreToolDecision::Deny { .. }
+                        | PreToolDecision::SuspendWithCard { .. }),
+                    ) = decision
+                    {
+                        return block;
+                    }
+                    if current_binding.is_none()
+                        || matches!(decision, Some(PreToolDecision::Review(_)))
+                    {
+                        return invalid();
+                    }
+                    let manual = force_reconfirm_tools.contains(tool_name)
+                        || matches!(
+                            decision,
+                            Some(PreToolDecision::Ask { .. })
+                        );
+                    let outcome = file_action(true, current_binding, manual);
+                    return if still_mounted() { outcome } else { invalid() };
                 }
                 match decision {
             Some(PreToolDecision::Review(_)) => return invalid(),
@@ -1141,7 +1279,8 @@ pub(in crate::handle) fn build_reviewed_hook(
         return evaluate;
     }
     Arc::new(move |id, name, args| {
-        if !matches!(name, "powershell" | "bash")
+        if !matches!(name, "powershell" | "bash" | TRASH)
+            && !send_names.contains(name)
             && !crate::office_write::is_guarded_file_writer(name)
         {
             return evaluate(id, name, args);

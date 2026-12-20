@@ -274,7 +274,7 @@ impl ToolProvider for SkillToolProvider {
                 ),
             });
         }
-        if previews::bundled(&skill) {
+        if previews::bundled(skill) {
             tracing::info!(target:"flowy.approval", "authorized bundled skill script");
             return Some(PreToolDecision::Allow);
         }

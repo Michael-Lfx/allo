@@ -1,5 +1,6 @@
-//! Same-route review. No model-supplied history, credentials or tool registry
+//! Host-controlled review. No model-supplied history, credentials or tool registry
 //! are included in the prompt. Missing evidence always requires a human.
+mod endpoint;
 use super::{HostState, direct_user_provenance::UserIntentAttestation, lock};
 use flowy_agent_core::{
     CancelToken, Engine, ModelRoute, PromptSubmission, StructuredRequest,
@@ -12,6 +13,8 @@ use std::time::Duration;
 
 #[derive(Default)]
 struct Ledger {
+    consent: Option<(String, u64, Option<bool>)>,
+    prompt_pending: bool,
     intents: VecDeque<Arc<UserIntentAttestation>>,
     busy: HashSet<String>,
     spent: HashMap<String, usize>,
@@ -28,6 +31,8 @@ impl super::AgentHandle {
         ledger.disabled = !enabled;
         if !enabled {
             ledger.intents.clear();
+            ledger.consent = None;
+            ledger.prompt_pending = false;
         }
     }
 }
@@ -108,6 +113,7 @@ pub(super) struct Reviewer {
     engine: Weak<Engine>,
     route: ModelRoute,
     key: String,
+    independent: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -157,12 +163,44 @@ impl Reviewer {
                         == state.service_epoch.load(Ordering::Acquire)
             })?
             .clone();
+        let mut selected = route.clone();
+        let independent = [
+            "FLOWY_GUARDIAN_BASE_URL",
+            "FLOWY_GUARDIAN_MODEL",
+            "FLOWY_GUARDIAN_API_KEY",
+        ]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
+        let secret = if independent {
+            selected = ModelRoute {
+                provider: "guardian".into(),
+                base_url: endpoint::normalize(
+                    &std::env::var("FLOWY_GUARDIAN_BASE_URL").ok()?,
+                )?,
+                model: std::env::var("FLOWY_GUARDIAN_MODEL").ok()?,
+                ..ModelRoute::default()
+            };
+            std::env::var("FLOWY_GUARDIAN_API_KEY").ok()?
+        } else {
+            key?.to_owned()
+        };
+        if secret.trim().is_empty() || selected.model.trim().is_empty() {
+            return None;
+        }
         Some(Self {
             intent,
             engine: Arc::downgrade(engine),
-            route: route.clone(),
-            key: key?.to_owned(),
+            route: selected,
+            key: secret,
+            independent,
         })
+    }
+
+    pub(super) fn declares(&self, destination: &str) -> bool {
+        self.intent
+            .user_text
+            .split_whitespace()
+            .any(|word| word == destination)
     }
 
     pub(super) fn review(
@@ -185,6 +223,13 @@ impl Reviewer {
         };
         if !valid() {
             return Answer::Invalid;
+        }
+        if self.independent
+            && !state
+                .guardian
+                .confirmed(&self.route.base_url, self.intent.service_epoch)
+        {
+            return Answer::Escalate;
         }
         let Some(_permit) = state.guardian.reserve(&self.intent) else {
             return Answer::Escalate;
@@ -223,6 +268,12 @@ impl Reviewer {
         else {
             return Answer::Escalate;
         };
+        if self.independent {
+            let reply = runtime.block_on(endpoint::request(&req, &self.key));
+            return reply.map_or(Answer::Escalate, |v| {
+                parse(&v, &self.intent.message_id, target)
+            });
+        }
         let result = runtime.block_on(async {
             let request = complete_structured_with_telemetry(
                 req,
@@ -289,6 +340,15 @@ mod tests {
 
     #[test]
     fn tc12_same_route_mock_review_filters_attachments_and_references() {
+        mock_review(false);
+    }
+
+    #[test]
+    fn tc12_distinct_recipient_uses_only_its_own_key_and_json_schema() {
+        mock_review(true);
+    }
+
+    fn mock_review(independent: bool) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -299,6 +359,7 @@ mod tests {
             intent: Arc::new(intent),
             engine: Weak::new(),
             key: "mock".into(),
+            independent,
             route: ModelRoute {
                 provider: "flowy".into(),
                 model: "review".into(),
@@ -313,12 +374,16 @@ mod tests {
                 .unwrap();
             let mut reader = BufReader::new(&mut socket);
             let mut len = 0;
+            let mut auth = false;
             loop {
                 let mut line = String::new();
                 assert!(reader.read_line(&mut line).unwrap() > 0);
                 if line == "\r\n" {
                     break;
                 }
+                auth |= line
+                    .trim()
+                    .eq_ignore_ascii_case("authorization: bearer mock");
                 if let Some((key, val)) = line.split_once(':')
                     && key.eq_ignore_ascii_case("Content-Length")
                 {
@@ -332,6 +397,13 @@ mod tests {
             assert!(!input.contains("secret."));
             assert!(!input.contains("write_file"));
             let verdict = json!({"decision":"approve","matched_message_id":"m","targets":["demo==1.0"]});
+            if independent {
+                assert!(auth);
+                assert!(input.contains("json_schema"));
+                let body=json!({"choices":[{"message":{"content":verdict.to_string()},"finish_reason":"stop"}]}).to_string();
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+                return;
+            }
             let tool = json!({"index":0,"id":"call_1","type":"function","function":{"name":"submit_review","arguments":verdict.to_string()}});
             let chunk = |delta: Value, finish: Value| json!({"id":"test","object":"chat.completion.chunk","created":1_733_500_000,"model":"review","choices":[{"index":0,"delta":delta,"finish_reason":finish}]});
             let stream = format!(

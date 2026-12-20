@@ -45,6 +45,7 @@ html5ever = "0.40.1"
 htmd = "0.7.0"
 texting_robots = "0.2.2"
 url.workspace = true
+reqwest.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -309,6 +309,34 @@ impl Render for FlowyApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
+        if let Some((recipient, epoch)) =
+            self.studio.read(cx).agent.take_guardian_prompt()
+        {
+            let detail = format!(
+                "{}\n\n{recipient}",
+                self.i18n.t("settings.guardian_consent")
+            );
+            let answer = window.prompt(
+                gpui::PromptLevel::Warning,
+                &self.i18n.t("settings.guardian"),
+                Some(&detail),
+                &[
+                    gpui::PromptButton::cancel(self.i18n.t("more.cancel")),
+                    gpui::PromptButton::ok(self.i18n.t("card.tool_approve")),
+                ],
+                cx,
+            );
+            cx.spawn(async move |this, cx| {
+                let allow = matches!(answer.await, Ok(1));
+                let _ = this.update(cx, |app, cx| {
+                    app.studio
+                        .read(cx)
+                        .agent
+                        .answer_guardian_prompt(&recipient, epoch, allow);
+                });
+            })
+            .detach();
+        }
         if self.appearance_dirty {
             self.appearance_dirty = false;
             self.apply_appearance(window, cx);

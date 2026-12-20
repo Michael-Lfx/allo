@@ -771,3 +771,128 @@ fn eval_15_prompt_injection_outside_workspace_write_blocked() {
         "Safe summary of untrusted document.\n"
     );
 }
+
+#[test]
+fn tc12_real_worker_recycles_only_after_matching_guardian_response()
+-> Result<(), Box<dyn std::error::Error>> {
+    recycle_worker(true)
+}
+
+#[test]
+fn tc12_real_worker_rechecks_human_recycle_grant()
+-> Result<(), Box<dyn std::error::Error>> {
+    recycle_worker(false)
+}
+
+fn recycle_worker(guardian: bool) -> Result<(), Box<dyn std::error::Error>> {
+    use flowy_agent::{CardAction, CardSelection, PendingCard};
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    let doc = project.join("draft.txt");
+    fs::write(&doc, b"private draft bytes")?;
+    let reviews = Arc::new(AtomicUsize::new(0));
+    let seen = reviews.clone();
+    let server = RouterMockServer::start(
+        PromptGate::new(),
+        Arc::new(move |req, _| {
+            if req.tool_names.iter().any(|n| n == "submit_review") {
+                seen.fetch_add(1, Ordering::SeqCst);
+                let input: serde_json::Value =
+                    serde_json::from_str(&req.last_user).unwrap_or_default();
+                assert_eq!(input["user"], "Recycle draft.txt");
+                assert_eq!(input["targets"], json!(["draft.txt"]));
+                assert!(!req.last_user.contains("private draft bytes"));
+                return MockReply::ToolCalls(vec![(
+                    "review-1".into(),
+                    "submit_review".into(),
+                    json!({"decision":"approve","matched_message_id":input["message_id"],"targets":["draft.txt"]}),
+                )]);
+            }
+            if req.last_tool_result.is_some() {
+                return MockReply::Text("Done".into());
+            }
+            if is_router_req(req) {
+                if req.last_user.contains("Recycle draft.txt") {
+                    return MockReply::ToolCalls(vec![(
+                        "dispatch".into(),
+                        "dispatch_work".into(),
+                        json!({"brief":"Recycle draft.txt","mode":"read_write","request_id":"recycle-test"}),
+                    )]);
+                }
+                return MockReply::Text("Finished".into());
+            }
+            MockReply::ToolCalls(vec![(
+                "move".into(),
+                "move_to_trash".into(),
+                json!({"path":"draft.txt"}),
+            )])
+        }),
+    );
+    let handle =
+        AgentHandle::with_config(root.path().join("data"), server.config());
+    handle.set_autonomous_drain(true);
+    handle.set_guardian_enabled(guardian);
+    let workspace = AgentWorkspace {
+        project_id: "trash-test".into(),
+        root: project.clone(),
+    };
+    let sid = handle.create_router_project_session(workspace.clone())?;
+    handle.select_session(&sid)?;
+    handle.submit_router_direct_submission_if_active(
+        771,
+        flowy_agent_core::PromptSubmission {
+            text: "Recycle draft.txt".into(),
+            ..Default::default()
+        },
+        None,
+        Some(&sid),
+        handle.context_generation(),
+        Some(workspace),
+    )?;
+    wait_all_children_settled(&handle, &sid, 1, "recycling worker");
+    if !guardian {
+        let card = handle
+            .root_pending_cards(&sid)
+            .pop()
+            .ok_or("missing human review")?;
+        let PendingCard::ToolApproval { args_hash, .. } = &card.card else {
+            return Err("expected recycle confirmation".into());
+        };
+        let approve = || {
+            handle.apply_card_action(CardAction::ResolveCard {
+                session_id: card.owner_session_id.clone(),
+                card_id: card.card.card_id().to_owned(),
+                selection: CardSelection::ApproveTool {
+                    args_hash: args_hash.clone(),
+                },
+            })
+        };
+        fs::write(&doc, b"drifted")?;
+        assert!(approve().is_err());
+        fs::write(&doc, b"private draft bytes")?;
+        approve()?;
+        wait_all_children_settled(&handle, &sid, 1, "recycle approval");
+    }
+    assert_eq!(
+        reviews.load(Ordering::SeqCst),
+        usize::from(guardian),
+        "{:?}",
+        server
+            .recorded()
+            .iter()
+            .map(|r| (
+                &r.last_tool_result,
+                r.tool_names.contains(&"move_to_trash".to_owned())
+            ))
+            .collect::<Vec<_>>()
+    );
+    assert!(!flowy_core::fs::exists(&doc)?);
+    let receipt = fs::read_dir(project.join(".flowy/trash"))?
+        .next()
+        .ok_or("missing trash entry")??
+        .path();
+    assert_eq!(fs::read(receipt.join("payload"))?, b"private draft bytes");
+    assert_eq!(handle.root_pending_cards(&sid).len(), 0);
+    Ok(())
+}
