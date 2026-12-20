@@ -2540,6 +2540,7 @@ dependencies = [
  "htmd",
  "html5ever 0.40.1",
  "oxml-opc",
+ "reqwest",
  "roxmltree 0.21.2",
  "rpptx",
  "rust_xlsxwriter",

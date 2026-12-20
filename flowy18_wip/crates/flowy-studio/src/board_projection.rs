@@ -156,6 +156,19 @@ impl StudioReadSnapshot {
             .map_or(session_id, String::as_str)
     }
 
+    /// Root session ids whose effective permission mode is full access.
+    /// Missing runtime entries stay out of this set, so cold start is Auto.
+    #[must_use]
+    pub fn full_access_root_ids(&self) -> HashSet<String> {
+        self.sessions
+            .iter()
+            .filter(|session| {
+                session.summary.effective_permission_mode.is_full_access()
+            })
+            .map(|session| session.summary.id.clone())
+            .collect()
+    }
+
     /// Returns deduplicated, sorted busy session IDs folded with their owning
     /// root session IDs (used by Dock running indicators).
     #[must_use]
@@ -608,6 +621,9 @@ mod tests {
                         workspace_root: None,
                         pinned: false,
                         archived: true,
+                        permission_mode: flowy_agent::PermissionMode::Auto,
+                        effective_permission_mode:
+                            flowy_agent::PermissionMode::Auto,
                     },
                     role: SessionRole::Standard,
                     status: TurnStatus::Idle,
@@ -625,6 +641,9 @@ mod tests {
                         workspace_root: None,
                         pinned: true,
                         archived: false,
+                        permission_mode: flowy_agent::PermissionMode::Auto,
+                        effective_permission_mode:
+                            flowy_agent::PermissionMode::Auto,
                     },
                     role: SessionRole::Router,
                     status: TurnStatus::Idle,

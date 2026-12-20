@@ -26,6 +26,7 @@ use super::{
 
 impl AgentHandle {
     pub fn list_sessions(&self) -> Vec<SessionSummary> {
+        let (persisted_modes, effective_modes) = self.permission_indexes();
         let live = lock(&self.inner.state.live);
         let mut rows: Vec<SessionSummary> = live
             .iter()
@@ -38,6 +39,14 @@ impl AgentHandle {
                 workspace_root: session.bound_workspace_root(),
                 pinned: session.pinned,
                 archived: session.archived,
+                permission_mode: persisted_modes
+                    .get(id)
+                    .copied()
+                    .unwrap_or(flowy_agent_core::PermissionMode::Auto),
+                effective_permission_mode: effective_modes
+                    .get(id)
+                    .copied()
+                    .unwrap_or(flowy_agent_core::PermissionMode::Auto),
             })
             .collect();
         drop(live);
@@ -123,6 +132,174 @@ impl AgentHandle {
         });
         self.inner.state.push_update(AgentUpdate::Sessions);
         Ok(())
+    }
+
+    /// Returns persisted and process-local permission modes for one session.
+    ///
+    /// Missing records and unknown persisted values are `Auto`. The effective
+    /// mode is `Auto` until this process applies a successful mode change.
+    #[must_use]
+    pub fn session_permission_view(
+        &self,
+        session_id: &str,
+    ) -> (
+        flowy_agent_core::PermissionMode,
+        flowy_agent_core::PermissionMode,
+    ) {
+        let persisted = lock(&self.inner.engine)
+            .as_ref()
+            .and_then(|engine| {
+                engine.with_session(session_id, |record| {
+                    record.permission_mode.normalized()
+                })
+            })
+            .unwrap_or(flowy_agent_core::PermissionMode::Auto);
+        (
+            persisted,
+            self.inner.state.effective_permission_mode(session_id),
+        )
+    }
+
+    pub(super) fn permission_indexes(
+        &self,
+    ) -> (
+        HashMap<String, flowy_agent_core::PermissionMode>,
+        HashMap<String, flowy_agent_core::PermissionMode>,
+    ) {
+        let engine = lock(&self.inner.engine).clone();
+        self.permission_indexes_from(engine.as_deref())
+    }
+
+    pub(super) fn permission_indexes_from(
+        &self,
+        engine: Option<&flowy_agent_core::Engine>,
+    ) -> (
+        HashMap<String, flowy_agent_core::PermissionMode>,
+        HashMap<String, flowy_agent_core::PermissionMode>,
+    ) {
+        let persisted = engine.map_or_default(|engine| {
+            engine.with_sessions(|records| {
+                records
+                    .iter()
+                    .filter_map(|record| {
+                        let mode = record.permission_mode.normalized();
+                        mode.is_full_access().then(|| (record.id.clone(), mode))
+                    })
+                    .collect()
+            })
+        });
+        let effective = lock(&self.inner.state.session_permissions)
+            .iter()
+            .filter_map(|(id, runtime)| {
+                let mode = runtime.effective_mode.normalized();
+                mode.is_full_access().then(|| (id.clone(), mode))
+            })
+            .collect();
+        (persisted, effective)
+    }
+
+    /// Returns the live process-local effective permission mode for one root
+    /// session (`Auto` on cold start, reconnect, or sign-out).
+    #[must_use]
+    pub fn session_effective_permission_mode(
+        &self,
+        root_session_id: &str,
+    ) -> flowy_agent_core::PermissionMode {
+        self.inner.state.effective_permission_mode(root_session_id)
+    }
+
+    /// Returns the monotonic permission epoch for one root session.
+    #[must_use]
+    pub fn session_permission_epoch(&self, root_session_id: &str) -> u64 {
+        self.inner.state.permission_epoch(root_session_id)
+    }
+
+    /// Updates the permission mode on a root session (`Router` or `Standard`).
+    ///
+    /// Tightening to `Auto` takes effect immediately in memory, bumps
+    /// `permission_epoch`, revokes ephemeral grants and external folder grants
+    /// for the root and all child Workers while preserving `denied_tool_turns`
+    /// and pending cards. Escalating to `FullAccess` takes effect only after
+    /// durable metadata persistence succeeds.
+    pub fn set_session_permission_mode(
+        &self,
+        session_id: &str,
+        mode: flowy_agent_core::PermissionMode,
+    ) -> Result<flowy_agent_core::PermissionMode, &'static str> {
+        let normalized = mode.normalized();
+        let _dispatch = lock(&self.inner.state.dispatch);
+        let engine = lock(&self.inner.engine)
+            .clone()
+            .ok_or("notice.agent_failed")?;
+        let child_ids: Vec<String> = {
+            let live = lock(&self.inner.state.live);
+            let Some(session) = live.get(session_id) else {
+                return Err("notice.session_storage_failed");
+            };
+            if session.role == SessionRole::Worker {
+                return Err("notice.agent_failed");
+            }
+            live.iter()
+                .filter(|(_, child)| {
+                    child.root_session_id.as_deref() == Some(session_id)
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+
+        if !normalized.is_full_access() {
+            self.inner
+                .state
+                .set_runtime_permission_mode(session_id, normalized);
+            self.inner
+                .state
+                .approvals
+                .revoke_ephemeral_grants(session_id, &child_ids);
+            let persist_res = ensure_engine_session(&engine, session_id)
+                .and_then(|()| {
+                    engine.set_session_permission_mode(session_id, normalized)
+                });
+            self.inner.state.push_update(AgentUpdate::Session {
+                id: session_id.to_owned(),
+            });
+            self.inner.state.push_update(AgentUpdate::Sessions);
+            if let Err(error) = persist_res {
+                log_storage_io_error(
+                    "set session permission mode",
+                    &flowy_agent_core::SessionIndex::path(
+                        &self.inner.state.root,
+                    ),
+                    &error,
+                );
+                self.inner.state.report_storage_error();
+                return Err("notice.session_storage_failed");
+            }
+            return Ok(normalized);
+        }
+
+        ensure_engine_session(&engine, session_id)
+            .and_then(|()| {
+                engine.set_session_permission_mode(session_id, normalized)
+            })
+            .map_err(|error| {
+                log_storage_io_error(
+                    "set session permission mode",
+                    &flowy_agent_core::SessionIndex::path(
+                        &self.inner.state.root,
+                    ),
+                    &error,
+                );
+                self.inner.state.report_storage_error();
+                "notice.session_storage_failed"
+            })?;
+        self.inner
+            .state
+            .set_runtime_permission_mode(session_id, normalized);
+        self.inner.state.push_update(AgentUpdate::Session {
+            id: session_id.to_owned(),
+        });
+        self.inner.state.push_update(AgentUpdate::Sessions);
+        Ok(normalized)
     }
 
     /// Pin or unpin a session durably across both `history.json` and

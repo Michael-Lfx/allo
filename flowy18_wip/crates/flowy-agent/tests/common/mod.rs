@@ -59,6 +59,16 @@ pub fn effective_wait_timeout(timeout: Duration) -> Duration {
     flowy_core::test_wait_timeout(timeout)
 }
 
+/// A shell turn includes real PowerShell startup and the next
+/// model turn. Shared Windows runners can take longer than a normal gate.
+pub fn shell_turn_timeout(base: Duration) -> Duration {
+    if cfg!(windows) {
+        base.max(Duration::from_secs(90))
+    } else {
+        base
+    }
+}
+
 /// Hard upper bound for `PromptGate::enter_and_wait` so a stalled test thread
 /// on contended 4-vCPU `-O0` CI never silently releases parked mock workers
 /// mid-setup, while `RouterMockServer::drop` still wakes waiters immediately

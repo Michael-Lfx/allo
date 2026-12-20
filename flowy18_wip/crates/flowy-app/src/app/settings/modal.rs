@@ -488,6 +488,15 @@ fn data_body(
     i18n: &I18n,
     store_root: PathBuf,
 ) -> gpui::Div {
+    let guardian_row = toggle_row(
+        settings,
+        i18n,
+        "pref-guardian",
+        "settings.guardian",
+        !prefs.guardian_opt_out,
+        PrefToggle::Guardian,
+    )
+    .description(i18n.t("settings.guardian_help"));
     let telemetry_row = toggle_row(
         settings,
         i18n,
@@ -510,6 +519,7 @@ fn data_body(
             .description(i18n.t("settings.local_data_help"));
     v_flex().w_full().child(
         theme::SettingSection::new("")
+            .child(guardian_row)
             .child(telemetry_row)
             .child(folder_row),
     )

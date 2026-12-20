@@ -24,6 +24,9 @@ pub const SHELL_SYSTEM_TAMPER: &str = "SHELL_SYSTEM_TAMPER";
 /// requiring explicit pre-tool user confirmation (`PendingCard::ToolApproval`).
 pub const SHELL_CONFIRM_REQUIRED: &str = "SHELL_CONFIRM_REQUIRED";
 
+const DELETE_CONFIRM: &str =
+    "permanent deletion of non-scratch workspace path requires user approval";
+const GIT_CONFIRM: &str = "destructive git command (reset --hard / clean -f / force push) requires user approval";
 /// Decision returned by [`evaluate_shell_command`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShellPolicyDecision {
@@ -33,6 +36,12 @@ pub enum ShellPolicyDecision {
 }
 
 impl ShellPolicyDecision {
+    /// Destructive operations retain their confirmation floor even in mixed pipelines.
+    #[must_use]
+    pub fn requires_explicit_user(&self) -> bool {
+        matches!(self, Self::Ask{reason,..} if matches!(reason.as_str(), DELETE_CONFIRM | GIT_CONFIRM))
+    }
+
     #[must_use]
     pub fn denial_message(&self) -> Option<String> {
         match self {
@@ -2053,11 +2062,12 @@ fn strip_powershell_backticks(raw: &str) -> String {
     out
 }
 
-const fn decision_rank(decision: &ShellPolicyDecision) -> u8 {
+fn decision_rank(decision: &ShellPolicyDecision) -> u8 {
     match decision {
         ShellPolicyDecision::Allow => 0,
+        d if d.requires_explicit_user() => 2,
         ShellPolicyDecision::Ask { .. } => 1,
-        ShellPolicyDecision::Deny { .. } => 2,
+        ShellPolicyDecision::Deny { .. } => 3,
     }
 }
 
@@ -2326,8 +2336,10 @@ fn defer_ask(
     deferred_ask: &mut Option<(&'static str, String)>,
     reason: &'static str,
 ) {
-    deferred_ask
-        .get_or_insert_with(|| (SHELL_CONFIRM_REQUIRED, reason.to_owned()));
+    if deferred_ask.is_none() || matches!(reason, DELETE_CONFIRM | GIT_CONFIRM)
+    {
+        *deferred_ask = Some((SHELL_CONFIRM_REQUIRED, reason.to_owned()));
+    }
 }
 
 fn inspect_subshell(
@@ -2346,7 +2358,11 @@ fn inspect_subshell(
     match evaluate_shell_command_with_deobf(script, cwd, depth + 1) {
         ShellPolicyDecision::Allow => None,
         ShellPolicyDecision::Ask { code, reason } => {
-            deferred_ask.get_or_insert((code, reason));
+            if deferred_ask.is_none()
+                || matches!(reason.as_str(), DELETE_CONFIRM | GIT_CONFIRM)
+            {
+                *deferred_ask = Some((code, reason));
+            }
             None
         }
         deny @ ShellPolicyDecision::Deny { .. } => Some(deny),
@@ -2539,22 +2555,16 @@ fn evaluate_shell_command_for_dialect(
                         reason: "destructive host-wide deletion or disk formatting is blocked".to_owned(),
                     };
                 }
-                if recursive
-                    && (targets.is_empty()
-                        || targets
-                            .iter()
-                            .any(|t| !is_safe_scratch_delete_target(t)))
+                if targets.is_empty()
+                    || targets.iter().any(|t| !is_safe_scratch_delete_target(t))
                 {
-                    defer_ask(
-                        &mut deferred_ask,
-                        "recursive deletion of non-scratch workspace path requires user approval",
-                    );
+                    defer_ask(&mut deferred_ask, DELETE_CONFIRM);
                 }
             } else if matches!(
                 name.as_str(),
                 "remove-item" | "ri" | "del" | "erase" | "rd" | "rmdir"
             ) {
-                let (recursive, targets) = collect_delete_targets(args, false);
+                let (_, targets) = collect_delete_targets(args, false);
                 if targets.iter().any(|t| {
                     let l = t.to_ascii_lowercase();
                     l.starts_with("hklm:") || l.contains("hkey_local_machine")
@@ -2570,16 +2580,10 @@ fn evaluate_shell_command_for_dialect(
                         reason: "destructive host-wide deletion or disk formatting is blocked".to_owned(),
                     };
                 }
-                if recursive
-                    && (targets.is_empty()
-                        || targets
-                            .iter()
-                            .any(|t| !is_safe_scratch_delete_target(t)))
+                if targets.is_empty()
+                    || targets.iter().any(|t| !is_safe_scratch_delete_target(t))
                 {
-                    defer_ask(
-                        &mut deferred_ask,
-                        "recursive deletion of non-scratch workspace path requires user approval",
-                    );
+                    defer_ask(&mut deferred_ask, DELETE_CONFIRM);
                 }
             } else if matches!(
                 name.as_str(),
@@ -2773,10 +2777,7 @@ fn evaluate_shell_command_for_dialect(
                     };
                 }
             } else if name == "git" && is_git_destructive(args) {
-                defer_ask(
-                    &mut deferred_ask,
-                    "destructive git command (reset --hard / clean -f / force push) requires user approval",
-                );
+                defer_ask(&mut deferred_ask, GIT_CONFIRM);
             } else if name == "curl" {
                 saw_downloader = true;
                 if is_curl_network_write(args) {
@@ -2881,9 +2882,6 @@ mod tests {
             "Remove-Item -Recurse \"tmp/my folder\"",
             "rm -rf ./build/cache",
             "rm ./tmp_build -rf",
-            "rm -Force ./outputs/a.txt",
-            "rm -ErrorAction SilentlyContinue ./outputs/a.txt",
-            "rm -LiteralPath ./outputs/a.txt",
             "git status --short",
             "ls -la outputs/",
         ] {
@@ -3128,6 +3126,9 @@ mod tests {
             );
         }
         for ask_cmd in [
+            "rm -LiteralPath ./outputs/a.txt",
+            "rm -ErrorAction SilentlyContinue ./outputs/a.txt",
+            "rm -Force ./outputs/a.txt",
             "curl -d 'a=1' https://api.example.com/items",
             "curl -F 'file=@deck.pptx' https://api.example.com/upload",
             "curl -T deck.pptx https://api.example.com/upload",
@@ -3196,6 +3197,19 @@ mod tests {
             strip_powershell_backticks("Write-Output \"it's r`m\""),
             "Write-Output \"it's rm\""
         );
+    }
+
+    #[test]
+    fn tc04_mixed_command_preserves_stricter_floor_in_both_orders() {
+        for cmd in [
+            "curl -d x https://example.org ; git reset --hard",
+            "git reset --hard ; curl -d x https://example.org",
+        ] {
+            assert!(
+                evaluate_shell_command(cmd, Path::new("workspace"))
+                    .requires_explicit_user()
+            );
+        }
     }
 
     #[test]

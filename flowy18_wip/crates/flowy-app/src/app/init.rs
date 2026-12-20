@@ -141,6 +141,7 @@ impl FlowyApp {
                 panel.set_host_owns_global_popovers(true);
                 panel.set_host_owns_shell_top_bar(true, cx);
                 panel.agent.set_creation_enabled(creation_enabled);
+                panel.agent.set_guardian_enabled(!prefs.guardian_opt_out);
                 panel
             })
         };

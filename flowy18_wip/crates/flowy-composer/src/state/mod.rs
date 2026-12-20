@@ -85,14 +85,14 @@ pub enum ComposerEvent {
     /// User clicked the scope reconfirmation button on a paused queued Router
     /// follow-up to explicitly reconfirm its target workspace (or Home) scope.
     ReconfirmQueuedFollowup(String),
-    /// User toggled the local dialogue memory picker popover (`选择记忆`).
-    MemoryPicker,
     /// User removed one selected memory item from the local preview strip.
     RemoveMemoryPreview(String),
     /// User dismissed the inline local memory preview notice.
     DismissMemoryPreviewNotice,
     /// User clicked the explicit isolated one-shot Q&A action (`本次附带并发送`).
     SendWithMemory,
+    /// User opened the session permission-mode capsule.
+    PermissionMenu,
 }
 
 /// Compact read-only context utilization snapshot rendered as a 16px circular
@@ -178,8 +178,11 @@ pub struct ComposerViewState {
     pub add_menu_open: bool,
     pub show_memory_picker_button: bool,
     pub show_send_with_memory: bool,
-    pub memory_picker_open: bool,
     pub memory_preview_notice: Option<&'static str>,
+    pub permission_menu_open: bool,
+    pub effective_permission_mode: flowy_agent::PermissionMode,
+    /// Persisted history says full access, but this process is back on auto.
+    pub permission_fell_back: bool,
 }
 
 impl ComposerViewState {
@@ -217,8 +220,10 @@ impl ComposerViewState {
             add_menu_open: false,
             show_memory_picker_button: false,
             show_send_with_memory: false,
-            memory_picker_open: false,
             memory_preview_notice: None,
+            permission_menu_open: false,
+            effective_permission_mode: flowy_agent::PermissionMode::Auto,
+            permission_fell_back: false,
         }
     }
 }

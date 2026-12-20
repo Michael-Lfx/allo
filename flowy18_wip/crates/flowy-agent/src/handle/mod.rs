@@ -71,6 +71,7 @@ mod chat_projection;
 mod contracts;
 mod direct_user_provenance;
 mod gate_trace;
+mod guardian;
 mod guards;
 mod history_window;
 mod host_state;
@@ -134,7 +135,9 @@ pub use self::direct_user_provenance::{
 pub use self::guards::read_only_tool_registry;
 pub use self::guards::tool_registry;
 use self::guards::tool_target;
-pub use self::guards::{confined_to, has_reserved_device_component};
+pub use self::guards::{
+    confined_to, has_reserved_device_component, host_local_write_allowed,
+};
 pub use self::history_window::{
     ChatHistoryAnchor, ChatHistoryDirection, ChatHistoryRowKind,
     ChatHistoryWindow, ChatHistoryWindowOutcome, ChatHistoryWindowRequest,

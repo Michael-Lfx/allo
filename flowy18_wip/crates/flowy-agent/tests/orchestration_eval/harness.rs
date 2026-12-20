@@ -47,8 +47,24 @@ pub fn wait_all_children_settled(
     expected_count: usize,
     msg: &str,
 ) {
-    wait_until(
+    wait_all_children_settled_with_timeout(
+        handle,
+        router_id,
+        expected_count,
+        msg,
         Duration::from_secs(10),
+    );
+}
+
+pub fn wait_all_children_settled_with_timeout(
+    handle: &AgentHandle,
+    router_id: &str,
+    expected_count: usize,
+    msg: &str,
+    timeout: Duration,
+) {
+    wait_until(
+        timeout,
         || {
             let children = handle.child_works(router_id);
             children.len() == expected_count

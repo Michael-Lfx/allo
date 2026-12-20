@@ -34,7 +34,11 @@ pub(super) fn render_tool_approval_card(
 ) -> AnyElement {
     let card_hash = stable_card_hash(&[input.session_id, input.card_id]);
     let resolving = props.is_session_resolving(input.session_id);
-    let reason = crate::ports::redact_trace_text(input.risk_reason.trim());
+    let raw_reason = crate::ports::redact_trace_text(input.risk_reason.trim());
+    let reason = match approval_reason_key(&raw_reason) {
+        Some(key) => props.i18n.t(key),
+        None => raw_reason,
+    };
     let target = crate::ports::redact_trace_text(input.target_summary.trim());
     let preview = clamp_chars(
         &crate::ports::redact_trace_text(input.command_preview.trim()),
@@ -186,4 +190,51 @@ pub(super) fn render_tool_approval_card(
             ),
     )
     .into_any_element()
+}
+
+fn approval_reason_key(reason: &str) -> Option<&'static str> {
+    let upper = reason.to_ascii_uppercase();
+    if upper.contains("EXTERNAL_DIR") || upper.contains("WRITE_SCOPE") {
+        Some("card.reason_outside_project")
+    } else if upper.contains("IRREVERSIBLE")
+        || upper.contains("ROLLBACK")
+        || upper.contains("PERMANENT_DELETE")
+    {
+        Some("card.reason_irreversible_original")
+    } else if upper.contains("GUARDIAN")
+        || upper.contains("REVIEW")
+        || upper.contains("ESCALAT")
+    {
+        Some("card.reason_review_escalated")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::approval_reason_key;
+
+    #[test]
+    fn approval_reasons_map_to_three_plain_categories() {
+        assert_eq!(
+            approval_reason_key("EXTERNAL_DIR_CONFIRM: folder"),
+            Some("card.reason_outside_project")
+        );
+        assert_eq!(
+            approval_reason_key("EXCEEDS_ROLLBACK_RESERVE"),
+            Some("card.reason_irreversible_original")
+        );
+        assert_eq!(
+            approval_reason_key("GUARDIAN_ESCALATE"),
+            Some("card.reason_review_escalated")
+        );
+        assert_eq!(approval_reason_key("ordinary shell ask"), None);
+        assert_eq!(
+            approval_reason_key(
+                "It can read or modify files outside the workspace"
+            ),
+            None
+        );
+    }
 }

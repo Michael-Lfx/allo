@@ -1,7 +1,7 @@
 //! Individual queued-receipt and child-work row rendering for background
 //! popovers and inspector lists.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use flowy_agent::{
@@ -65,6 +65,9 @@ pub struct WorkRowContext<'a> {
     pub i18n: &'a I18n,
     pub theme: theme::ResolvedTheme,
     pub on_action: &'a RouterWorkActionHandler,
+    /// Root sessions whose effective mode is full access.
+    pub full_access_roots: &'a HashSet<String>,
+    pub full_access_label: &'a str,
 }
 
 pub(super) fn render_receipt_row(
@@ -112,10 +115,21 @@ pub(super) fn render_receipt_row(
     let cancel_receipt_id = receipt.id.clone();
     let open_id = SharedString::from(format!("{}-open-{}", id.0, id.1));
     let stop_id = SharedString::from(format!("{}-cancel-{}", id.0, id.1));
-    let interactive_label = if owner.trim().is_empty() {
-        heading.clone()
-    } else {
-        format!("{heading} \u{00b7} {owner}")
+    let full_access = receipt
+        .session_hint
+        .as_deref()
+        .is_some_and(|session_id| ctx.full_access_roots.contains(session_id));
+    let interactive_label = {
+        let base = if owner.trim().is_empty() {
+            heading.clone()
+        } else {
+            format!("{heading} \u{00b7} {owner}")
+        };
+        if full_access {
+            format!("{base} \u{00b7} {}", ctx.full_access_label)
+        } else {
+            base
+        }
     };
     let open_a11y = i18n.tf(
         "a11y.queue_attention_target_titled",
@@ -151,13 +165,36 @@ pub(super) fn render_receipt_row(
                         .gap(px(2.))
                         .child(
                             div()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.ink())
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(crate::selectable::label(heading)),
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.ink())
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .child(crate::selectable::label(
+                                            heading,
+                                        )),
+                                )
+                                .when(full_access, |title_row| {
+                                    title_row.child(
+                                        crate::permission_marker::full_access_chip(
+                                            SharedString::from(format!(
+                                                "{}-full-access-{}",
+                                                id.0, id.1
+                                            )),
+                                            ctx.full_access_label.to_owned(),
+                                            theme,
+                                        ),
+                                    )
+                                }),
                         )
                         .when(!owner.trim().is_empty(), |col| {
                             col.child(
@@ -352,10 +389,18 @@ pub fn render_child_work_row(
     let wid_stop = work.work_id.clone();
     let stop_btn_id = SharedString::from(format!("{}-stop-{}", id.0, id.1));
 
-    let open_a11y = i18n.tf(
-        "a11y.queue_attention_target_titled",
-        &[("title", title.as_str())],
-    );
+    let full_access = ctx.full_access_roots.contains(&work.root_session_id);
+    let open_a11y = {
+        let titled = i18n.tf(
+            "a11y.queue_attention_target_titled",
+            &[("title", title.as_str())],
+        );
+        if full_access {
+            format!("{titled} \u{00b7} {}", ctx.full_access_label)
+        } else {
+            titled
+        }
+    };
     let on_open = Arc::clone(ctx.on_action);
     div()
         .id((id.0, id.1))
@@ -390,13 +435,34 @@ pub fn render_child_work_row(
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.ink())
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(crate::selectable::label(title)),
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.ink())
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child(crate::selectable::label(title)),
+                            )
+                            .when(full_access, |title_row| {
+                                title_row.child(
+                                    crate::permission_marker::full_access_chip(
+                                        SharedString::from(format!(
+                                            "{}-full-access-{}",
+                                            id.0, id.1
+                                        )),
+                                        ctx.full_access_label.to_owned(),
+                                        theme,
+                                    ),
+                                )
+                            }),
                     )
                     .when_some(subtitle, |col, text| {
                         col.child(

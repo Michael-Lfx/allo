@@ -577,6 +577,18 @@ impl AgentRuntime {
                 })
                 .flatten()
         };
+        if is_user_prompt_source
+            && !skip_push_user_line
+            && turn_dispatch_receipt_absent
+            && core_session.role == SessionRole::Router
+            && let (Some(message), Some(input)) =
+                (&user_message_id, effective_submission.as_ref())
+        {
+            state.attach_user_files(&id, input, submit_service_epoch);
+            state
+                .guardian
+                .record(&id, message, input, submit_service_epoch);
+        }
         let persisted_user_submission = if !skip_push_user_line
             && !matches!(
                 prompt.source,

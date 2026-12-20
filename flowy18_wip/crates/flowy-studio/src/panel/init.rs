@@ -351,12 +351,21 @@ impl StudioPanel {
                         cx.notify();
                     }
                     ComposerEvent::AddMenu => {
-                        panel.toggle_popover(ActivePopover::AddMenu);
+                        if panel.is_add_menu_open() {
+                            panel.close_all_popovers();
+                        } else {
+                            panel.open_popover(ActivePopover::AddMenu);
+                        }
                         panel.sync_dialogue_memory_popovers(cx);
                         cx.notify();
                     }
                     ComposerEvent::WorkspaceMenu => {
                         panel.toggle_popover(ActivePopover::WorkspacePicker);
+                        panel.sync_dialogue_memory_popovers(cx);
+                        cx.notify();
+                    }
+                    ComposerEvent::PermissionMenu => {
+                        panel.toggle_popover(ActivePopover::PermissionMode);
                         panel.sync_dialogue_memory_popovers(cx);
                         cx.notify();
                     }
@@ -438,12 +447,6 @@ impl StudioPanel {
                     ComposerEvent::ReconfirmQueuedFollowup(submission_id) => {
                         let _ = panel
                             .reconfirm_queued_followup_scope(submission_id, cx);
-                    }
-                    ComposerEvent::MemoryPicker => {
-                        panel.sync_dialogue_memory_context(false, cx);
-                        panel.toggle_popover(ActivePopover::MemoryPicker);
-                        panel.sync_dialogue_memory_popovers(cx);
-                        cx.notify();
                     }
                     ComposerEvent::RemoveMemoryPreview(item_id) => {
                         panel.composer.update(cx, |c, cx| {

@@ -279,6 +279,42 @@ pub enum SubmissionOutcome {
     Aborted,
 }
 
+/// Session-scoped tool permission mode chosen explicitly by the user on a
+/// root session. Unknown deserialized values fail closed to [`Self::Auto`].
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    #[default]
+    Auto,
+    FullAccess,
+    #[serde(other, skip_serializing)]
+    Unknown,
+}
+
+impl PermissionMode {
+    /// Returns the effective mode after fail-closed normalization of unknown
+    /// persisted values.
+    #[must_use]
+    pub const fn normalized(self) -> Self {
+        match self {
+            Self::FullAccess => Self::FullAccess,
+            Self::Auto | Self::Unknown => Self::Auto,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        !matches!(self, Self::FullAccess)
+    }
+
+    #[must_use]
+    pub const fn is_full_access(self) -> bool {
+        matches!(self, Self::FullAccess)
+    }
+}
+
 /// One durable session: metadata plus the full structured message history.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRecord {
@@ -381,6 +417,10 @@ pub struct SessionRecord {
     /// filtering without mutating local history or guessing legacy scopes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub turn_context_scopes: BTreeMap<String, String>,
+    /// Last explicitly chosen session permission mode (persisted for history
+    /// indication & audit; runtime always falls back to `Auto` on cold start).
+    #[serde(default, skip_serializing_if = "PermissionMode::is_default")]
+    pub permission_mode: PermissionMode,
 }
 
 impl SessionRecord {
@@ -434,6 +474,7 @@ impl SessionRecord {
             last_route_key: self.last_route_key.clone(),
             matter_id: self.matter_id.clone(),
             turn_context_scopes: self.turn_context_scopes.clone(),
+            permission_mode: self.permission_mode.normalized(),
         }
     }
 }

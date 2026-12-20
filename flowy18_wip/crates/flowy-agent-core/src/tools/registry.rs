@@ -307,6 +307,13 @@ impl ToolRegistry {
         *lock(&self.inner.policy) = Some(policy);
     }
 
+    /// Check a shell call before prompting. Dispatch repeats these monotonic
+    /// checks so a stale preflight can never grant authority.
+    pub fn guard_denial(&self, args: &ToolCallArgs) -> Option<String> {
+        let guards = lock(&self.inner.guards).clone();
+        guards.iter().find_map(|guard| guard(args))
+    }
+
     /// Add a monotonic guard evaluated before every dispatch.
     pub fn add_guard(&self, guard: ToolGuard) {
         lock(&self.inner.guards).push(guard);
@@ -435,11 +442,8 @@ impl ToolRegistry {
             }
         }
 
-        let guards = lock(&self.inner.guards).clone();
-        for guard in &guards {
-            if let Some(reason) = guard(&args) {
-                return ToolExecutionResult::error("DENIED", reason);
-            }
+        if let Some(reason) = self.guard_denial(&args) {
+            return ToolExecutionResult::error("DENIED", reason);
         }
 
         if run_ctx.signal.is_cancelled() {

@@ -2218,6 +2218,10 @@ fn pre_tool_ask_persists_across_restart_blocks_hash_mismatch_unblocks_session_b_
         "bypassed.txt",
     );
     let handle = AgentHandle::with_config(scratch.0.clone(), provider.config());
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    handle.bind_managed_runtime(flowy_runtime::Environment::for_shell_test(
+        &scratch.0,
+    ));
     let session_a = handle.create_home_session().unwrap();
     let ws_a = flowy_agent_core::SessionIndex::load(&scratch.0)
         .unwrap()
@@ -2314,6 +2318,10 @@ fn pre_tool_ask_persists_across_restart_blocks_hash_mismatch_unblocks_session_b_
 
     let reopened =
         AgentHandle::with_config(scratch.0.clone(), provider.config());
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    reopened.bind_managed_runtime(flowy_runtime::Environment::for_shell_test(
+        &scratch.0,
+    ));
     assert_eq!(
         reopened.session_status(&session_a),
         TurnStatus::WaitingForUser
@@ -2350,7 +2358,9 @@ fn pre_tool_ask_persists_across_restart_blocks_hash_mismatch_unblocks_session_b_
     );
     let a_done = Instant::now()
         + crate::handle::router_tests::common::effective_wait_timeout(
-            Duration::from_secs(10),
+            crate::handle::router_tests::common::shell_turn_timeout(
+                Duration::from_secs(10),
+            ),
         );
     while Instant::now() < a_done
         && reopened.session_status(&session_a) != TurnStatus::Completed
@@ -2632,6 +2642,10 @@ fn queued_receipt_completes_when_turn_pauses_at_tool_approval_and_never_reruns_a
         "never_rerun.txt",
     );
     let handle = AgentHandle::with_config(scratch.0.clone(), provider.config());
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    handle.bind_managed_runtime(flowy_runtime::Environment::for_shell_test(
+        &scratch.0,
+    ));
     // Use a very short lease (80ms) so any uncompleted receipt would quickly
     // expire and get re-claimed by autonomous_drain!
     handle.set_accepted_lease_ms_for_test(80);

@@ -311,9 +311,6 @@ impl ComposerView {
         let workspace_el = self.state.show_workspace_picker.then(|| {
             self.workspace_picker_trigger(window, cx).into_any_element()
         });
-        let memory_el = (self.state.show_memory_picker_button
-            && !self.state.legacy_standard_session)
-            .then(|| self.memory_picker_trigger(cx).into_any_element());
         let popup_open = self.host.is_popup_open();
 
         let token_handlers = self.build_token_handlers(cx);
@@ -448,6 +445,20 @@ impl ComposerView {
                     }),
                 ))
             })
+            .when(self.state.permission_fell_back, |card| {
+                card.child(
+                    div()
+                        .w_full()
+                        .px(self.theme.space(10.))
+                        .py(self.theme.space(6.))
+                        .rounded(self.theme.radius_control())
+                        .bg(self.theme.soft())
+                        .text_xs()
+                        .text_color(self.theme.ink())
+                        .whitespace_normal()
+                        .child(self.t("permission.fell_back_to_auto")),
+                )
+            })
             .when_some(self.state.revision_target.as_ref(), |card, rev| {
                 card.child(revision_banner(
                     rev,
@@ -536,8 +547,8 @@ impl ComposerView {
                             .items_center()
                             .gap(px(6.))
                             .child(self.add_menu_trigger(cx))
-                            .children(workspace_el)
-                            .children(memory_el),
+                            .children(self.permission_selector(cx))
+                            .children(workspace_el),
                     )
                     .child(
                         div()

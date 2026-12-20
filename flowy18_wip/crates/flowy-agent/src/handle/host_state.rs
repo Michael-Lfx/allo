@@ -1,7 +1,7 @@
 //! In-memory host session state, deferred terminal status slots, and Router submission caches.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -218,7 +218,44 @@ pub(super) struct DeferredTerminalSlot {
     status: Option<TurnStatus>,
 }
 
+/// Process-local runtime permission state for one root session.
+///
+/// Cold start, reconnect, and sign-out always reset `effective_mode` to
+/// [`flowy_agent_core::PermissionMode::Auto`] and clear
+/// `authorized_external_roots`.
+#[derive(Clone, Debug, Default)]
+pub(super) struct SessionPermissionRuntime {
+    pub(super) effective_mode: flowy_agent_core::PermissionMode,
+    pub(super) permission_epoch: u64,
+    pub(super) authorized_external_roots: std::collections::BTreeSet<PathBuf>,
+    attached_files: std::collections::BTreeSet<String>,
+}
+
+/// Rejects overbroad external folder grants such as filesystem roots (`/` or
+/// `C:\`) or the user's home directory root (`~`).
+pub(super) fn is_overbroad_external_root(path: &Path) -> bool {
+    let clean = crate::local_path::strip_verbatim_prefix(path);
+    if clean.parent().is_none() {
+        return true;
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+    {
+        let clean_home = crate::local_path::strip_verbatim_prefix(&home);
+        if crate::handle::guards::normalize_cwd_key(&clean)
+            == crate::handle::guards::normalize_cwd_key(&clean_home)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) struct HostState {
+    pub(super) guardian: super::guardian::Guardian,
+    pub(super) external_tickets:
+        Mutex<HashMap<String, (String, String, String)>>,
     pub(super) managed:
         std::sync::Arc<std::sync::OnceLock<flowy_runtime::Environment>>,
     pub(super) root: PathBuf,
@@ -254,6 +291,10 @@ pub(super) struct HostState {
     /// (`approved_tool_calls`, `pending_provider_approvals`, `denied_tool_turns`,
     /// `irreversible_write_bypasses`).
     pub(super) approvals: ApprovalGate,
+    /// Per-root-session runtime permission mode (`Auto` on cold start / sign-out),
+    /// monotonic `permission_epoch`, and session-scoped authorized external folders.
+    pub(super) session_permissions:
+        Mutex<HashMap<String, SessionPermissionRuntime>>,
     pub(super) active: Mutex<Option<String>>,
     /// Active acceptance receipt claims keyed by `receipt_id`.
     pub(super) active_claims: Mutex<HashMap<String, AcceptedClaim>>,
@@ -483,6 +524,9 @@ impl HostState {
             search_workers_materialized: AtomicU64::new(0),
             search_lines_scanned: AtomicU64::new(0),
             approvals: ApprovalGate::new(),
+            session_permissions: Mutex::new(HashMap::new()),
+            guardian: super::guardian::Guardian::default(),
+            external_tickets: Mutex::default(),
             active: Mutex::new(None),
             active_claims: Mutex::new(HashMap::new()),
             workspace_locks: WorkspaceLockTable::new(),
@@ -758,5 +802,116 @@ impl HostState {
             .rev()
             .find(|(rid, sid, _)| rid == router_id && sid == submission_id)
             .map(|(_, _, ctx)| ctx.clone())
+    }
+
+    pub(super) fn effective_permission_mode(
+        &self,
+        root_session_id: &str,
+    ) -> flowy_agent_core::PermissionMode {
+        lock(&self.session_permissions)
+            .get(root_session_id)
+            .map_or(flowy_agent_core::PermissionMode::Auto, |rt| {
+                rt.effective_mode.normalized()
+            })
+    }
+
+    pub(super) fn permission_epoch(&self, root_session_id: &str) -> u64 {
+        lock(&self.session_permissions)
+            .get(root_session_id)
+            .map_or(0, |rt| rt.permission_epoch)
+    }
+
+    pub(super) fn set_runtime_permission_mode(
+        &self,
+        root_session_id: &str,
+        mode: flowy_agent_core::PermissionMode,
+    ) -> u64 {
+        let normalized = mode.normalized();
+        let mut map = lock(&self.session_permissions);
+        let entry = map.entry(root_session_id.to_owned()).or_default();
+        entry.effective_mode = normalized;
+        entry.permission_epoch = entry.permission_epoch.saturating_add(1);
+        if !normalized.is_full_access() {
+            entry.authorized_external_roots.clear();
+            entry.attached_files.clear();
+        }
+        let epoch = entry.permission_epoch;
+        drop(map);
+        epoch
+    }
+
+    pub(super) fn authorize_external_root(
+        &self,
+        root_session_id: &str,
+        dir: &Path,
+    ) -> Result<PathBuf, &'static str> {
+        let resolved = crate::handle::guards::resolve_deepest_ancestor(dir);
+        if is_overbroad_external_root(&resolved) {
+            return Err("notice.external_root_too_broad");
+        }
+        let mut map = lock(&self.session_permissions);
+        let entry = map.entry(root_session_id.to_owned()).or_default();
+        entry.authorized_external_roots.insert(resolved.clone());
+        drop(map);
+        Ok(resolved)
+    }
+
+    /// Only a direct, non-staged attachment can authorize the exact file.
+    /// A pasted snippet, a reference or a sibling never inherits access.
+    pub(super) fn attach_user_files(
+        &self,
+        root: &str,
+        input: &flowy_agent_core::PromptSubmission,
+        epoch: u64,
+    ) {
+        let files: Vec<_> = input
+            .attachments
+            .iter()
+            .filter(|a| !a.staged)
+            .filter_map(|a| {
+                crate::local_path::resolve_safe_local_file(a.path.to_str()?)
+            })
+            .map(|p| crate::handle::guards::normalize_cwd_key(&p))
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        let mut map = lock(&self.session_permissions);
+        if self
+            .service_epoch
+            .load(std::sync::atomic::Ordering::Acquire)
+            == epoch
+        {
+            map.entry(root.to_owned())
+                .or_default()
+                .attached_files
+                .extend(files);
+        }
+    }
+
+    pub(super) fn is_authorized_external_path(
+        &self,
+        root_session_id: &str,
+        raw_path: &str,
+    ) -> bool {
+        let map = lock(&self.session_permissions);
+        let Some(entry) = map.get(root_session_id) else {
+            return false;
+        };
+        let attached = entry.attached_files.contains(
+            &crate::handle::guards::normalize_cwd_key(Path::new(raw_path)),
+        );
+        let roots = entry.authorized_external_roots.clone();
+        drop(map);
+        attached
+            || roots
+                .iter()
+                .any(|root| crate::handle::guards::confined_to(root, raw_path))
+    }
+
+    pub(super) fn clear_all_session_permissions(&self) {
+        lock(&self.session_permissions).clear();
+        self.guardian.clear();
+        lock(&self.external_tickets).clear();
     }
 }

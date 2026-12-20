@@ -100,6 +100,7 @@ pub struct StudioTopBarView {
     pub credits_label: String,
     pub matter_selector_trigger: Option<AnyElement>,
     pub automations_trigger: Option<AnyElement>,
+    pub full_access_active: bool,
     pub ui: flowy_ui::UiContext,
     pub i18n: I18n,
     pub on_action: StudioTopBarActionHandler,
@@ -137,6 +138,13 @@ impl StudioTopBarView {
                 .gap(theme.space(8.))
                 .min_w_0()
                 .child(theme::top_bar_title(title, &theme))
+                .when(self.full_access_active, |row| {
+                    row.child(crate::permission_marker::full_access_chip(
+                        "session-full-access-badge",
+                        self.i18n.t("chat.full_access"),
+                        theme,
+                    ))
+                })
                 .when_some(
                     self.bound_workspace.clone(),
                     |row, (root, available)| {

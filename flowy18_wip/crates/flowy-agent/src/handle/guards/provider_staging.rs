@@ -15,6 +15,7 @@ use crate::handle::{ProviderApprovalBinding, RegisteredProvider};
 /// Canonical host / built-in / Router tool names that extension providers may
 /// never register or shadow.
 const RESERVED_HOST_TOOLS: &[&str] = &[
+    super::file_actions::TRASH,
     "read_file",
     "write_file",
     "edit_file",

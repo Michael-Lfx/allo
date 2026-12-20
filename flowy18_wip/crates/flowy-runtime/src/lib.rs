@@ -150,6 +150,19 @@ impl Environment {
         }
     }
 
+    /// A ready scratch environment for integration tests of host PowerShell
+    /// commands that need no downloaded Python, Node or Office binaries.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn for_shell_test(data: &Path) -> Self {
+        let env = Self::new(data);
+        env.state.send_replace(Status {
+            core: Some(data.to_owned()),
+            ..Status::default()
+        });
+        env
+    }
+
     #[must_use]
     pub fn subscribe(&self) -> watch::Receiver<Status> {
         self.state.subscribe()

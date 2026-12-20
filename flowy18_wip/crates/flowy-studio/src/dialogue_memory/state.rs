@@ -6,9 +6,8 @@ use flowy_memory::PreviewItemStatus;
 
 pub const MATTER_SWITCH_CONFIRM_SCOPE: &str = "matter-switch-confirm";
 pub const MATTER_SELECTOR_ANCHOR_ID: &str = "chat-matter-selector-trigger";
-pub const MATTER_SELECTOR_POPOVER_ID: &str = "chat-matter-selector-popover";
-pub const MEMORY_PICKER_ANCHOR_ID: &str = "composer-memory-trigger";
 pub const MEMORY_PICKER_POPOVER_ID: &str = "composer-memory-picker-popover";
+pub const MATTER_SELECTOR_POPOVER_ID: &str = "chat-matter-selector-popover";
 
 /// Monotonic context fence stamping every async memory read, verification, and
 /// matter-binding callback so stale replies drop cleanly.

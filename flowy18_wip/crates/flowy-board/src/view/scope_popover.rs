@@ -4,7 +4,7 @@ use flowy_studio_ports::SessionBoardGroup;
 use flowy_ui as theme;
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
 
-use super::{BoardEvent, BoardView};
+use super::{BoardEvent, BoardView, full_access_chip};
 use crate::state::BoardScope;
 
 /// Builds the accessible button label for a session entry inside the Board
@@ -102,8 +102,21 @@ impl BoardView {
                 )
             };
 
-            let accessible_label =
+            let mut accessible_label =
                 scope_option_accessible_label(&group.title, &meta);
+            if group.full_access {
+                accessible_label = format!(
+                    "{accessible_label} \u{00b7} {}",
+                    self.t("chat.full_access")
+                );
+            }
+            let access_chip = group.full_access.then(|| {
+                full_access_chip(
+                    ("board-scope-full-access", idx as u64),
+                    self.t("chat.full_access"),
+                    self.theme,
+                )
+            });
             list = list.child(
                 theme::interactive(
                     ("board-scope-opt", idx as u64),
@@ -152,6 +165,7 @@ impl BoardView {
                         .text_color(self.theme.ink())
                         .child(group.title.clone()),
                 )
+                .when_some(access_chip, gpui::ParentElement::child)
                 .child(
                     div()
                         .flex_none()

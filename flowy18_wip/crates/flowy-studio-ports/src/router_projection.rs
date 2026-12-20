@@ -52,6 +52,8 @@ where
             workspace_root: parent.workspace_root.clone(),
             pinned: false,
             archived: parent.archived,
+            permission_mode: flowy_agent::PermissionMode::Auto,
+            effective_permission_mode: flowy_agent::PermissionMode::Auto,
         };
         let lines = lines_for(&work.work_id);
         let child_receipts = receipts_for(&work.work_id);

@@ -284,69 +284,66 @@ impl ComposerView {
         .into_any_element()
     }
 
-    pub(crate) fn memory_picker_trigger(
+    pub(crate) fn permission_selector(
         &self,
         cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        let open = self.state.memory_picker_open;
-        let selected_count = self.host.memory_preview().len();
-        let base_label = self.t("memory.pick_button");
-        let label = if selected_count > 0 {
-            format!(
-                "{base_label} ({selected_count}/{})",
-                flowy_memory::MAX_DIALOGUE_PREVIEW_ITEMS
-            )
+    ) -> Option<impl IntoElement> {
+        if self.state.surface_mode != ComposerSurfaceMode::ActiveChat
+            || self.state.active_session_id.is_none()
+        {
+            return None;
+        }
+        let full_access = self.state.effective_permission_mode.is_full_access();
+        let label = if full_access {
+            self.t("chat.full_access")
         } else {
-            base_label
+            self.t("permission.smart_approval_recommended")
         };
-        let (border, bg, fg) = if open || selected_count > 0 {
+        let open = self.state.permission_menu_open;
+        let (bg, fg) = if full_access {
             (
-                self.theme.control_border_hover(),
-                self.theme.soft(),
-                self.theme.ink(),
+                self.theme.status_attention_bg(),
+                self.theme.status_attention(),
             )
+        } else if open {
+            (self.theme.soft(), self.theme.ink())
         } else {
-            (
-                self.theme.control_border(),
-                self.theme.card(),
-                self.theme.muted(),
-            )
+            (self.theme.card(), self.theme.muted())
         };
-        let hover_border = self.theme.control_border_hover();
-        theme::anchor_trigger(
+        let chevron = if open {
+            theme::icons::chevron_up().size(px(12.))
+        } else {
+            theme::icons::chevron_down().size(px(12.))
+        };
+        Some(theme::anchor_trigger(
             theme::interactive(
-                "composer-memory-trigger-btn",
+                "composer-permission",
                 label.clone(),
                 &self.theme,
             )
-            .debug_selector(|| "composer-memory-trigger".to_owned())
+            .debug_selector(|| "composer-permission-trigger".to_owned())
             .min_h(self.theme.control_height(theme::ControlSize::Small))
             .px(self.theme.space(8.))
-            .rounded(self.theme.radius_control())
-            .border_1()
-            .border_color(border)
+            .rounded(self.theme.radius_pill())
             .bg(bg)
             .text_xs()
             .text_color(fg)
             .flex()
             .items_center()
-            .gap(px(5.))
-            .whitespace_nowrap()
+            .gap(px(4.))
             .cursor_pointer()
-            .hover(move |style| {
-                style
-                    .bg(self.theme.soft())
-                    .border_color(hover_border)
-                    .text_color(self.theme.ink())
+            .hover(|style| {
+                style.bg(self.theme.soft()).text_color(self.theme.ink())
             })
-            .child(theme::icons::file_text().size(px(12.)))
+            .child(theme::icons::shield_check().size(px(12.)))
             .child(label)
+            .child(chevron)
             .on_click(cx.listener(|_, _, _, cx| {
-                cx.emit(ComposerEvent::MemoryPicker);
+                cx.emit(ComposerEvent::PermissionMenu);
             })),
-            "composer-memory-trigger",
+            "composer-permission-trigger",
             &self.ui,
-        )
+        ))
     }
 
     pub(crate) fn model_selector(

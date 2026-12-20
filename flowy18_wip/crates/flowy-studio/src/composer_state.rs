@@ -20,9 +20,9 @@ pub struct ComposerStateInputs<'a> {
     pub draft_workspace: Option<&'a PathBuf>,
     pub workspace_menu_open: bool,
     pub add_menu_open: bool,
+    pub permission_menu_open: bool,
     pub show_memory_picker_button: bool,
     pub show_send_with_memory: bool,
-    pub memory_picker_open: bool,
     pub memory_preview_notice: Option<&'static str>,
     pub installed_skills: &'a [crate::ports::SkillChip],
     pub deliverables: &'a [crate::composer::DeliverableMentionSeed],
@@ -97,6 +97,11 @@ pub fn build_composer_view_state(
             .map(crate::composer::ContextRingSnapshot::from_report)
     })
     .flatten();
+    let (persisted_permission, effective_permission) = active_sid
+        .as_deref()
+        .map_or_default(|sid| inputs.agent.session_permission_view(sid));
+    let permission_fell_back = persisted_permission.is_full_access()
+        && !effective_permission.is_full_access();
     crate::composer::ComposerViewState {
         surface_mode,
         active_session_id: active_sid,
@@ -132,8 +137,10 @@ pub fn build_composer_view_state(
         add_menu_open: inputs.add_menu_open,
         show_memory_picker_button: inputs.show_memory_picker_button,
         show_send_with_memory: inputs.show_send_with_memory,
-        memory_picker_open: inputs.memory_picker_open,
         memory_preview_notice: inputs.memory_preview_notice,
+        permission_menu_open: inputs.permission_menu_open,
+        effective_permission_mode: effective_permission,
+        permission_fell_back,
     }
 }
 

@@ -128,6 +128,85 @@ pub fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
     out
 }
 
+/// Verified user intent attestation for Guardian independent review.
+///
+/// Unlike [`is_plain_text_submission`] (which stays strict plain-text for
+/// "Save as memory"), this attestation covers real Composer submissions that
+/// carry explicit attachments, `@` references, or skill chips, binding the
+/// digest to the active `service_epoch` while excluding any model-generated text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserIntentAttestation {
+    pub session_id: String,
+    pub message_id: String,
+    pub user_text: String,
+    pub explicit_attachment_paths: Vec<String>,
+    pub explicit_reference_labels: Vec<String>,
+    pub explicit_skill_ids: Vec<String>,
+    pub digest: [u8; 32],
+    pub service_epoch: u64,
+}
+
+impl UserIntentAttestation {
+    /// Builds a deterministic host attestation from one real Composer
+    /// [`PromptSubmission`] on a root session.
+    #[must_use]
+    pub fn from_submission(
+        session_id: impl Into<String>,
+        message_id: impl Into<String>,
+        submission: &PromptSubmission,
+        service_epoch: u64,
+    ) -> Option<Self> {
+        let trimmed = submission.text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let explicit_attachment_paths: Vec<String> = submission
+            .attachments
+            .iter()
+            .map(|a| a.path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        let explicit_reference_labels: Vec<String> = submission
+            .references
+            .iter()
+            .map(|r| format!("{r:?}"))
+            .collect();
+        let explicit_skill_ids: Vec<String> = submission
+            .skills
+            .iter()
+            .map(|s| format!("{}/{}", s.skill_id, s.display_label))
+            .collect();
+        let mut hasher = Sha256::new();
+        hasher.update(service_epoch.to_le_bytes());
+        hasher.update(b"\0text\0");
+        hasher.update(submission.text.as_bytes());
+        for p in &explicit_attachment_paths {
+            hasher.update(b"\0att\0");
+            hasher.update(p.as_bytes());
+        }
+        for r in &explicit_reference_labels {
+            hasher.update(b"\0ref\0");
+            hasher.update(r.as_bytes());
+        }
+        for s in &explicit_skill_ids {
+            hasher.update(b"\0skill\0");
+            hasher.update(s.as_bytes());
+        }
+        let raw = hasher.finalize();
+        let mut digest = [0_u8; 32];
+        digest.copy_from_slice(&raw);
+        Some(Self {
+            session_id: session_id.into(),
+            message_id: message_id.into(),
+            user_text: submission.text.clone(),
+            explicit_attachment_paths,
+            explicit_reference_labels,
+            explicit_skill_ids,
+            digest,
+            service_epoch,
+        })
+    }
+}
+
 /// Returns `true` only when `submission` carries no skills, references, attachments,
 /// active quote, or rewritten `display_text`.
 #[must_use]

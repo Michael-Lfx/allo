@@ -11,6 +11,8 @@ use crate::popover_layout::{
     render_studio_workspace_frame, surface_supports_drawer,
 };
 use flowy_ui as theme;
+use flowy_ui::Clickable as _;
+use gpui::prelude::*;
 use gpui::{AnyElement, Context, IntoElement, Render, Window};
 use std::sync::Arc;
 
@@ -257,6 +259,14 @@ impl StudioPanel {
             credits_label: self.credits_label(),
             matter_selector_trigger,
             automations_trigger,
+            full_access_active: in_chat
+                && self.agent.active_session_id().as_deref().is_some_and(
+                    |sid| {
+                        self.agent
+                            .session_effective_permission_mode(sid)
+                            .is_full_access()
+                    },
+                ),
             ui: self.ui.clone(),
             i18n: self.i18n.clone(),
             on_action: Self::studio_top_bar_action_handler(cx),
@@ -499,6 +509,60 @@ impl StudioPanel {
         }
     }
 
+    fn close_memory_submenu(&mut self, cx: &mut Context<'_, Self>) {
+        if self.popover == ActivePopover::MemoryPicker {
+            self.open_popover(ActivePopover::AddMenu);
+            self.sync_dialogue_memory_popovers(cx);
+            cx.notify();
+        }
+    }
+
+    fn add_menu_with_memory(
+        &self,
+        height: f32,
+        rtl: bool,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let panel = cx.entity().downgrade();
+        // One hit area bridges the gap and keeps outside clicks scoped to both menus.
+        let mut menus = gpui::div()
+            .id("composer-add-menus")
+            // Typing into the picker must not synthesize a pointer leave.
+            .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
+            .flex()
+            .items_end()
+            .gap(gpui::px(4.))
+            .when(rtl, gpui::Styled::flex_row_reverse)
+            .on_hover(move |hovered, _, cx| {
+                if !*hovered {
+                    let _ = panel.update(cx, Self::close_memory_submenu);
+                }
+            })
+            .child(self.add_menu_popover(height, cx));
+        if self.popover == ActivePopover::MemoryPicker {
+            let selected_ids = self
+                .composer
+                .read(cx)
+                .memory_preview_entries()
+                .iter()
+                .map(|entry| entry.item_id.clone())
+                .collect();
+            let picker = crate::dialogue_memory::DialogueMemoryController::render_picker_popover(
+                &self.dialogue_memory, &selected_ids, height, &self.i18n, self.theme, cx,
+            );
+            menus = menus.child(
+                gpui::div()
+                    .id("memory-submenu-focus")
+                    .when_some(
+                        self.ui.overlays.read(cx).popup_focus(),
+                        |panel, focus| panel.track_focus(&focus).tab_stop(true),
+                    )
+                    .child(picker),
+            );
+        }
+        menus.into_any_element()
+    }
+
     fn add_menu_popover(
         &self,
         max_height_px: f32,
@@ -516,7 +580,20 @@ impl StudioPanel {
                     flowy_composer::AddMenuAction::OpenMentionContext => {
                         panel.open_composer_mention_trigger(window, cx);
                     }
+                    flowy_composer::AddMenuAction::OpenMemoryPicker => {
+                        if panel.popover != ActivePopover::AddMenu {
+                            return;
+                        }
+                        panel.sync_dialogue_memory_context(false, cx);
+                        panel.open_popover(ActivePopover::MemoryPicker);
+                        panel.sync_dialogue_memory_popovers(cx);
+                        cx.notify();
+                    }
+                    flowy_composer::AddMenuAction::CloseMemoryPicker => {
+                        panel.close_memory_submenu(cx);
+                    }
                     flowy_composer::AddMenuAction::OpenSkillsPage => {
+                        panel.close_memory_submenu(cx);
                         panel.add_menu_page = super::AddMenuPage::Skills;
                         cx.notify();
                     }
@@ -541,6 +618,10 @@ impl StudioPanel {
             mounted_skill_ids,
             self.agent.semantic_verify_enabled(),
             on_action,
+        )
+        .with_memory_picker(
+            self.composer.read(cx).memory_picker_count(),
+            self.popover == ActivePopover::MemoryPicker,
         )
     }
 
@@ -663,6 +744,137 @@ impl StudioPanel {
         )
     }
 
+    fn permission_mode_menu(
+        &self,
+        max_height_px: f32,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let auto_label = self.t("permission.smart_approval_recommended");
+        let full_label = self.t("chat.full_access");
+        let auto_hint = self.t("permission.smart_approval_hint");
+        let full_hint = self.t("permission.full_access_hint");
+        let effective = self
+            .agent
+            .active_session_id()
+            .as_deref()
+            .map_or(flowy_agent::PermissionMode::Auto, |sid| {
+                self.agent.session_effective_permission_mode(sid)
+            });
+        let choose_auto = cx.listener(|panel, _, _, cx| {
+            panel
+                .request_permission_mode(flowy_agent::PermissionMode::Auto, cx);
+        });
+        let choose_full = cx.listener(|panel, _, _, cx| {
+            panel.request_permission_mode(
+                flowy_agent::PermissionMode::FullAccess,
+                cx,
+            );
+        });
+        crate::menus::popover_card("permission-mode-card", 280., 6., 4., theme)
+            .max_h(gpui::px(max_height_px))
+            .child(self.permission_mode_row(
+                "permission-mode-auto",
+                auto_label,
+                auto_hint,
+                !effective.is_full_access(),
+                choose_auto,
+            ))
+            .child(self.permission_mode_row(
+                "permission-mode-full",
+                full_label,
+                full_hint,
+                effective.is_full_access(),
+                choose_full,
+            ))
+    }
+
+    fn permission_mode_row(
+        &self,
+        id: &'static str,
+        label: String,
+        hint: String,
+        selected: bool,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let bg = if selected { theme.soft() } else { theme.card() };
+        theme::interactive(id, label.clone(), &theme)
+            .w_full()
+            .px(theme.space(8.))
+            .py(theme.space(6.))
+            .rounded(theme.radius_control())
+            .bg(bg)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.soft()))
+            .on_click(on_click)
+            .flex()
+            .flex_col()
+            .gap(gpui::px(2.))
+            .child(gpui::div().text_xs().text_color(theme.ink()).child(label))
+            .child(
+                gpui::div()
+                    .text_xs()
+                    .text_color(theme.muted())
+                    .whitespace_normal()
+                    .child(hint),
+            )
+    }
+
+    fn full_access_confirm(&self, cx: &Context<'_, Self>) -> AnyElement {
+        let cancel = cx.listener(|panel, _, _, cx| {
+            panel.close_all_popovers();
+            cx.notify();
+        });
+        let confirm = cx.listener(|panel, _, _, cx| {
+            panel.confirm_full_access(cx);
+        });
+        theme::ModalShell::new(
+            "full-access-confirm-card",
+            self.t("permission.full_access_confirm_title"),
+        )
+        .layer_id("full-access-confirm-layer")
+        .size(theme::ModalSize::Compact)
+        .title(self.t("permission.full_access_confirm_title"))
+        .body(
+            gpui::div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(self.theme.space(8.))
+                .child(
+                    gpui::div()
+                        .text_xs()
+                        .text_color(self.theme.ink())
+                        .whitespace_normal()
+                        .child(self.t("permission.full_access_confirm_body")),
+                )
+                .child(
+                    gpui::div()
+                        .text_xs()
+                        .text_color(self.theme.muted())
+                        .whitespace_normal()
+                        .child(
+                            self.t("permission.full_access_confirm_protected"),
+                        ),
+                ),
+        )
+        .footer_leading(
+            theme::Button::new("full-access-cancel", self.t("more.cancel"))
+                .secondary()
+                .on_click(cancel),
+        )
+        .footer(
+            theme::Button::new(
+                "full-access-confirm",
+                self.t("permission.enable"),
+            )
+            .primary()
+            .on_click(confirm),
+        )
+        .render(&self.theme, &self.ui, cx)
+    }
+
     fn render_active_popover(
         &self,
         window: &mut Window,
@@ -672,6 +884,19 @@ impl StudioPanel {
         let drawer_active = surface_supports_drawer(self.surface)
             && self.drawer.read(cx).is_open();
         let (id, anchor, above, body) = match self.popover {
+            ActivePopover::PermissionMode => {
+                return Some(self.composer_popover_box(
+                    "permission-mode-menu",
+                    "composer-permission-trigger",
+                    false,
+                    280.0,
+                    cx,
+                    |h| self.permission_mode_menu(h, cx).into_any_element(),
+                ));
+            }
+            ActivePopover::FullAccessConfirm => {
+                return Some(self.full_access_confirm(cx));
+            }
             ActivePopover::ModelMenu => {
                 return Some(self.composer_popover_box(
                     "model-list",
@@ -682,14 +907,14 @@ impl StudioPanel {
                     |h| self.model_menu(h, cx).into_any_element(),
                 ));
             }
-            ActivePopover::AddMenu => {
+            ActivePopover::AddMenu | ActivePopover::MemoryPicker => {
                 return Some(self.composer_popover_box(
-                    "composer-add-menu",
+                    self.popover.scope()?,
                     "composer-add-trigger",
                     false,
                     320.0,
                     cx,
-                    |h| self.add_menu_popover(h, cx).into_any_element(),
+                    |h| self.add_menu_with_memory(h, rtl, cx),
                 ));
             }
             ActivePopover::WorkspacePicker => {
@@ -777,32 +1002,6 @@ impl StudioPanel {
                 )
             }
             ActivePopover::None | ActivePopover::MatterSelector => return None,
-            ActivePopover::MemoryPicker => {
-                let selected_ids: std::collections::HashSet<String> = self
-                    .composer
-                    .read(cx)
-                    .memory_preview_entries()
-                    .iter()
-                    .map(|e| e.item_id.clone())
-                    .collect();
-                return Some(self.composer_popover_box(
-                    crate::dialogue_memory::MEMORY_PICKER_POPOVER_ID,
-                    crate::dialogue_memory::MEMORY_PICKER_ANCHOR_ID,
-                    false,
-                    380.0,
-                    cx,
-                    |h| {
-                        crate::dialogue_memory::DialogueMemoryController::render_picker_popover(
-                            &self.dialogue_memory,
-                            &selected_ids,
-                            h,
-                            &self.i18n,
-                            self.theme,
-                            cx,
-                        )
-                    },
-                ));
-            }
         };
         let wrapped = if above {
             theme::popover_above(id, anchor, body, &self.ui, window, cx, rtl)
@@ -910,6 +1109,7 @@ impl Render for StudioPanel {
                 draft_workspace: self.draft_workspace.as_ref(),
                 workspace_menu_open: self.is_workspace_menu_open(),
                 add_menu_open: self.is_add_menu_open(),
+                permission_menu_open: self.is_permission_menu_open(),
                 show_memory_picker_button: !self.work_stage.is_active()
                     && self.dialogue_memory.read(cx).is_available_for_ui(),
                 show_send_with_memory: !self.work_stage.is_active()
@@ -917,8 +1117,6 @@ impl Render for StudioPanel {
                     && active_sid.is_some()
                     && self.dialogue_memory.read(cx).is_available_for_ui()
                     && self.agent.current_config().uses_live(),
-                memory_picker_open: !self.work_stage.is_active()
-                    && self.popover == ActivePopover::MemoryPicker,
                 memory_preview_notice: (!self.work_stage.is_active())
                     .then(|| self.dialogue_memory.read(cx).preview_notice())
                     .flatten(),

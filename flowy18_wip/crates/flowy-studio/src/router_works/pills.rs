@@ -1,7 +1,7 @@
 //! Compact background-task pill summary, two-section background popover,
 //! and composer Stop chooser.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use flowy_agent::{
@@ -187,6 +187,8 @@ pub struct BgTasksPopoverView {
     pub receipt_owners: HashMap<String, String>,
     pub show_anonymous_active: bool,
     pub i18n: I18n,
+    /// Root sessions whose effective mode is full access.
+    pub full_access_roots: HashSet<String>,
     pub on_action: RouterWorkActionHandler,
 }
 
@@ -196,11 +198,14 @@ impl RenderOnce for BgTasksPopoverView {
         let snap = &self.snapshot;
         let show_anonymous_active = self.show_anonymous_active;
         let total = snap.total_count_with_anonymous(show_anonymous_active);
+        let full_access_label = self.i18n.t("chat.full_access");
         let row_ctx = WorkRowContext {
             all_attentions_map: &self.all_attentions_map,
             i18n: &self.i18n,
             theme,
             on_action: &self.on_action,
+            full_access_roots: &self.full_access_roots,
+            full_access_label: full_access_label.as_str(),
         };
 
         let pad = theme.space(10.);

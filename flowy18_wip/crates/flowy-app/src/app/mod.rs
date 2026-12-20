@@ -475,6 +475,13 @@ impl FlowyApp {
             settings::PrefToggle::Notify => {
                 self.prefs.notify_browser = !self.prefs.notify_browser;
             }
+            settings::PrefToggle::Guardian => {
+                self.prefs.guardian_opt_out = !self.prefs.guardian_opt_out;
+                self.studio
+                    .read(cx)
+                    .agent
+                    .set_guardian_enabled(!self.prefs.guardian_opt_out);
+            }
             settings::PrefToggle::Telemetry => {
                 self.prefs.telemetry_opt_out = !self.prefs.telemetry_opt_out;
                 if let Some(telemetry) = crate::telemetry() {

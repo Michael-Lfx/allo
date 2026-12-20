@@ -429,6 +429,52 @@ pub(in crate::handle) fn build_guarded_write_hook(
     })
 }
 
+/// A separately confirmed external path must use a CAS owned by that
+/// directory. Never relax the original workspace CAS boundary.
+pub(in crate::handle) fn build_permitted_write_hook(
+    store: Arc<RuntimeStore>,
+    task_id: String,
+    workspace_root: PathBuf,
+    irreversible_bypass: Option<IrreversibleBypassCheck>,
+    permit: Arc<Mutex<Option<String>>>,
+) -> GuardedWriteHook {
+    let local = build_guarded_write_hook(
+        Arc::clone(&store),
+        task_id.clone(),
+        workspace_root,
+        irreversible_bypass.clone(),
+    );
+    Arc::new(move |target| {
+        let Some(raw) = target.to_str() else {
+            return local(target);
+        };
+        let external = {
+            let mut current = super::super::lock(&permit);
+            if current.as_deref() == Some(raw) {
+                current.take()
+            } else {
+                None
+            }
+        };
+        if external.is_none() {
+            return local(target);
+        }
+        let parent = target.parent().ok_or("missing external parent")?;
+        if !crate::handle::guards::host_local_write_allowed(raw)
+            || crate::handle::host_state::is_overbroad_external_root(parent)
+        {
+            return Err("unsafe external write target".into());
+        }
+        let hook = build_guarded_write_hook(
+            Arc::clone(&store),
+            task_id.clone(),
+            parent.to_path_buf(),
+            irreversible_bypass.clone(),
+        );
+        hook(target)
+    })
+}
+
 /// Test-only split-hook adapter preserving legacy `(PreWriteBackupHook,
 /// PostWriteCommitHook)` test callers on top of the v5 RAII
 /// [`PreparedMutationGuard`].
@@ -1228,6 +1274,39 @@ mod tests {
         assert_eq!(cas.quota_snapshot().expect("q0").used_rollback_bytes, 0);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn external_write_prepares_backup_only_for_the_permitted_file() {
+        let root = scratch_dir("external-guarded-write");
+        let store = Arc::new(
+            RuntimeStore::open(
+                root.join("runtime.sqlite"),
+                BootId::generate(),
+                HostImmutableConfig::default(),
+            )
+            .unwrap(),
+        );
+        let ws = root.join("workspace");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let path = outside.join("doc.txt");
+        std::fs::write(&path, b"before").unwrap();
+        let permit =
+            Arc::new(Mutex::new(Some(path.to_str().unwrap().to_owned())));
+        let hook = build_permitted_write_hook(
+            store,
+            "external-write".into(),
+            ws,
+            None,
+            permit,
+        );
+        assert!(hook(&outside.join("other.txt")).is_err());
+        let token = hook(&path).unwrap();
+        token.abort("dry run").unwrap();
+        assert!(hook(&path).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"before");
     }
 
     #[test]

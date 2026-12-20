@@ -5,7 +5,9 @@
 
 use std::path::PathBuf;
 
-use flowy_agent_core::{ReceiptState, RequiredDeliverable, SubmissionOutcome};
+use flowy_agent_core::{
+    PermissionMode, ReceiptState, RequiredDeliverable, SubmissionOutcome,
+};
 
 use super::{ChatHistoryAnchor, ChatHistoryRowKind, ChildWorkState};
 
@@ -20,6 +22,11 @@ pub struct SessionSummary {
     pub workspace_root: Option<PathBuf>,
     pub pinned: bool,
     pub archived: bool,
+    /// Last persisted user choice. Cold start keeps this for history while
+    /// [`Self::effective_permission_mode`] stays `Auto`.
+    pub permission_mode: PermissionMode,
+    /// Process-local mode that badges and tool checks actually read.
+    pub effective_permission_mode: PermissionMode,
 }
 
 /// One scored match returned by [`super::AgentHandle::search_sessions`].

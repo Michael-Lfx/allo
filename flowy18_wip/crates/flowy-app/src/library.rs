@@ -142,6 +142,8 @@ mod tests {
             workspace_root: None,
             pinned: false,
             archived: false,
+            permission_mode: flowy_agent::PermissionMode::Auto,
+            effective_permission_mode: flowy_agent::PermissionMode::Auto,
         };
         let current =
             items(vec![record()], &[session], &HashSet::new()).remove(0);

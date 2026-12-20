@@ -6,7 +6,7 @@
 //! index), and expanded "All tasks" mode mounts only the bounded slice returned
 //! by [`TaskDrawerProjection::window`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -41,6 +41,8 @@ pub struct TaskDrawerView {
     pub max_height_px: f32,
     pub labels: TaskDrawerLabels,
     pub i18n: I18n,
+    /// Root sessions whose effective mode is full access.
+    pub full_access_roots: HashSet<String>,
     pub on_action: TaskDrawerActionHandler,
 }
 
@@ -74,11 +76,14 @@ impl RenderOnce for TaskDrawerView {
             self.projection.window(self.show_all, self.page_limit);
         let list_pad = theme.space(6.);
         let list_gap = px(2.);
+        let full_access_label = self.i18n.t("chat.full_access");
         let list_body = render_list_body(
             window_slice,
             self.show_all,
             &self.labels,
             &self.i18n,
+            &self.full_access_roots,
+            full_access_label.as_str(),
             policy,
             theme,
             &self.on_action,
@@ -239,11 +244,17 @@ fn render_back_to_main(
         .into_any_element()
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "drawer list chrome is passed explicitly so the projection stays pure"
+)]
 fn render_list_body(
     window_slice: TaskDrawerWindow<'_>,
     show_all: bool,
     labels: &TaskDrawerLabels,
     i18n: &I18n,
+    full_access_roots: &HashSet<String>,
+    full_access_label: &str,
     policy: theme::MotionPolicy,
     theme: theme::ResolvedTheme,
     on_action: &TaskDrawerActionHandler,
@@ -302,8 +313,18 @@ fn render_list_body(
         for row in group_rows {
             let duplicate =
                 title_counts.get(row.title.as_str()).copied().unwrap_or(1) > 1;
+            let full_access =
+                full_access_roots.contains(row.root_session_id.as_str());
             col = col.child(render_row(
-                row, duplicate, labels, i18n, policy, theme, on_action,
+                row,
+                duplicate,
+                full_access,
+                full_access_label,
+                labels,
+                i18n,
+                policy,
+                theme,
+                on_action,
             ));
         }
     }
@@ -340,9 +361,15 @@ fn disambiguated_row_title(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "row chrome is passed explicitly so each task row stays a pure element"
+)]
 fn render_row(
     row: &TaskDrawerRow,
     duplicate_title: bool,
+    full_access: bool,
+    full_access_label: &str,
     labels: &TaskDrawerLabels,
     i18n: &I18n,
     policy: theme::MotionPolicy,
@@ -360,7 +387,13 @@ fn render_row(
     };
     let disambiguated_title =
         disambiguated_row_title(&row.title, &row.work_id, duplicate_title);
-    let a11y_label = format!("{disambiguated_title} · {state_text}");
+    let a11y_label = if full_access {
+        format!(
+            "{disambiguated_title} \u{00b7} {full_access_label} \u{00b7} {state_text}"
+        )
+    } else {
+        format!("{disambiguated_title} \u{00b7} {state_text}")
+    };
     let trailing = render_row_trailing(row.state, state_text, labels, theme);
     let selected = row.is_selected;
     let root_session_id = row.root_session_id.clone();
@@ -400,18 +433,39 @@ fn render_row(
                 .gap(px(1.))
                 .child(
                     div()
-                        .font(theme::ui_font())
-                        .text_size(theme.helper_size())
-                        .font_weight(if selected {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(theme.ink())
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(disambiguated_title),
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font(theme::ui_font())
+                                .text_size(theme.helper_size())
+                                .font_weight(if selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(theme.ink())
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(disambiguated_title),
+                        )
+                        .when(full_access, |title_row| {
+                            title_row.child(
+                                crate::permission_marker::full_access_chip(
+                                    SharedString::from(format!(
+                                        "task-drawer-full-access-{:016x}",
+                                        stable_work_id_hash(&row.work_id)
+                                    )),
+                                    full_access_label.to_owned(),
+                                    theme,
+                                ),
+                            )
+                        }),
                 )
                 .when_some(row.subtitle.clone(), |text_col, sub| {
                     text_col.child(

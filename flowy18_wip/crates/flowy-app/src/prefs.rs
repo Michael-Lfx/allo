@@ -46,6 +46,7 @@ pub struct Preferences {
     pub density: Density,
     pub activity: bool,
     pub telemetry_opt_out: bool,
+    pub guardian_opt_out: bool,
     pub launch_at_login: bool,
     pub creation_enabled: bool,
     pub flex_provider: Option<FlexProvider>,
@@ -92,6 +93,8 @@ struct PreferencesFile {
     activity: bool,
     #[serde(default)]
     telemetry_opt_out: bool,
+    #[serde(default)]
+    guardian_opt_out: bool,
     #[serde(default)]
     launch_at_login: bool,
     #[serde(default = "default_true")]
@@ -168,6 +171,7 @@ impl Default for Preferences {
             density: Density::Compact,
             activity: false,
             telemetry_opt_out: false,
+            guardian_opt_out: false,
             launch_at_login: false,
             creation_enabled: true,
             flex_provider: None,
@@ -208,6 +212,7 @@ impl Preferences {
                 density: Density::Compact,
                 activity: false,
                 telemetry_opt_out: false,
+                guardian_opt_out: false,
                 launch_at_login: false,
                 creation_enabled: true,
                 flex_provider: None,
@@ -257,6 +262,7 @@ impl Preferences {
             density: file.density,
             activity: file.activity,
             telemetry_opt_out: file.telemetry_opt_out,
+            guardian_opt_out: file.guardian_opt_out,
             launch_at_login: file.launch_at_login,
             creation_enabled: file.creation_enabled,
             flex_provider: file.flex_provider,
@@ -307,6 +313,7 @@ impl Preferences {
             density: self.density,
             activity: self.activity,
             telemetry_opt_out: self.telemetry_opt_out,
+            guardian_opt_out: self.guardian_opt_out,
             launch_at_login: self.launch_at_login,
             creation_enabled: self.creation_enabled,
             flex_provider: self.flex_provider,
@@ -395,6 +402,11 @@ mod tests {
         assert_eq!(prefs.font_size, 14);
         assert_eq!(prefs.density, super::Density::Compact);
         assert!(!prefs.activity);
+        assert!(!prefs.guardian_opt_out);
+        let mut changed = prefs;
+        changed.guardian_opt_out = true;
+        changed.save_checked(&dir).unwrap();
+        assert!(Preferences::load(&dir).guardian_opt_out);
         let _ = fs::remove_dir_all(dir);
     }
 

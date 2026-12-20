@@ -369,6 +369,8 @@ impl AgentHandle {
 
         // 1. Acquire `engine` Arc and `active` once and release immediately.
         let engine = lock(&self.inner.engine).clone();
+        let (persisted_modes, effective_modes) =
+            self.permission_indexes_from(engine.as_deref());
         let active_session_id = lock(&self.inner.state.active).clone();
 
         // 2. Acquire `live` once for all matching top-level + child sessions.
@@ -405,6 +407,18 @@ impl AgentHandle {
                             workspace_root: session.bound_workspace_root(),
                             pinned: session.pinned,
                             archived: session.archived,
+                            permission_mode: persisted_modes
+                                .get(id)
+                                .copied()
+                                .unwrap_or(
+                                    flowy_agent_core::PermissionMode::Auto,
+                                ),
+                            effective_permission_mode: effective_modes
+                                .get(id)
+                                .copied()
+                                .unwrap_or(
+                                    flowy_agent_core::PermissionMode::Auto,
+                                ),
                         }
                     });
                 live_entries.insert(
@@ -1238,8 +1252,8 @@ mod tests {
         let batched_locks = thread_lock_count();
 
         assert!(
-            batched_locks <= 5,
-            "batched board_snapshot_inputs must acquire <= 5 HostState locks (1 per mutex: engine, active, live, live_telemetry, external_effect_verifier), got {batched_locks}"
+            batched_locks <= 6,
+            "batched board_snapshot_inputs must acquire <= 6 HostState locks (1 per mutex: engine, active, live, live_telemetry, external_effect_verifier, session_permissions), got {batched_locks}"
         );
         assert!(
             batched_elapsed.as_secs() < 5,
@@ -1368,8 +1382,8 @@ mod tests {
         let single = handle.session_board_snapshot_inputs(target_router, &[]);
         let single_locks = thread_lock_count();
         assert!(
-            single_locks <= 5,
-            "single-session board inputs must acquire <= 5 locks, got {single_locks}"
+            single_locks <= 6,
+            "single-session board inputs must acquire <= 6 locks including session permissions, got {single_locks}"
         );
         assert_eq!(single.sessions.len(), 1);
         let full_router = batched

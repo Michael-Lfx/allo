@@ -698,7 +698,7 @@ fn slice3_add_menu_four_groups_model_quiet_and_home_sparkle_easter_egg(
         }
     });
 
-    // 1. Open `+` menu: verify fixed 5-row scrollbar-free Root page,
+    // 1. Open `+` menu: verify fixed scrollbar-free Root page,
     //    in-place Skills sub-page (multi-select stays open + back/close reset),
     //    non-interactive Connectors, semantic verify toggle, and programmatic `@`.
     vcx.update(|window, cx| {

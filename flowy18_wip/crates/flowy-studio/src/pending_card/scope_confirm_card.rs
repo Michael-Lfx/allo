@@ -270,13 +270,17 @@ impl RenderOnce for ScopeConfirmCard {
                 ),
         );
 
-        if self.projection.is_frozen_inventory {
-            card = card.child(div().text_xs().text_color(theme.muted()).child(
-                crate::selectable::label(
-                    self.i18n.t("card.scope_confirm_frozen_hint"),
-                ),
-            ));
-        }
+        let scope_hint = if self.projection.is_frozen_inventory {
+            self.i18n.t("card.scope_confirm_frozen_hint")
+        } else {
+            self.i18n.t("card.scope_confirm_folder_hint")
+        };
+        card = card.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted())
+                .child(crate::selectable::label(scope_hint)),
+        );
 
         if !visible_targets.is_empty() {
             let mut list = v_flex().w_full().gap(px(4.)).child(

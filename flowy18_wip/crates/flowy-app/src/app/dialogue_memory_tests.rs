@@ -87,10 +87,7 @@ fn dm06_sign_out_clears_preview_and_preserves_draft_and_memory_db(
     .unwrap();
 
     // Open memory picker and select the global item via real trigger bounds.
-    let trigger = vcx
-        .debug_bounds("composer-memory-trigger")
-        .expect("memory picker button rendered");
-    vcx.simulate_click(trigger.center(), Modifiers::none());
+    open_memory_picker(&mut vcx);
     let row_selector: &'static str =
         Box::leak(format!("memory-picker-row-{}", item.id).into_boxed_str());
     wait_until(&mut vcx, "picker row visible", |vcx| {
@@ -200,10 +197,7 @@ fn manage_memory_entry_safe_return_and_never_guesses_deleted_session_by_title(
     settle_frames(&mut vcx);
 
     // Select a preview item, then open 「管理记忆」 from Studio.
-    let trigger = vcx
-        .debug_bounds("composer-memory-trigger")
-        .expect("picker trigger");
-    vcx.simulate_click(trigger.center(), Modifiers::none());
+    open_memory_picker(&mut vcx);
     let row_sel: &'static str =
         Box::leak(format!("memory-picker-row-{}", item_g.id).into_boxed_str());
     wait_until(&mut vcx, "picker row", |vcx| {
@@ -338,12 +332,15 @@ fn manage_memory_entry_safe_return_and_never_guesses_deleted_session_by_title(
             cx.notify();
         });
         settle_frames(&mut vcx);
+        open_add_menu(&mut vcx);
         let expected_pick =
             app.read_with(&vcx, |a, _| a.i18n.t("memory.pick_button"));
         assert!(!expected_pick.contains("memory."));
         let found = vcx.update(|window, _| {
             !window.find_all_by_label(&expected_pick).is_empty()
         });
+        press_key(&mut vcx, "escape");
+        settle_frames(&mut vcx);
         assert!(
             found,
             "expected localized pick button `{expected_pick}` for {locale:?}"
@@ -372,11 +369,56 @@ fn press_key(vcx: &mut VisualTestContext, key: &str) {
     vcx.run_until_parked();
 }
 
-fn select_picker_item(vcx: &mut VisualTestContext, item_id: &str) {
+fn open_add_menu(vcx: &mut VisualTestContext) {
+    assert!(vcx.debug_bounds("composer-memory-trigger").is_none());
+    let add = vcx
+        .debug_bounds("composer-add-trigger")
+        .expect("add button");
+    vcx.simulate_click(add.center(), Modifiers::none());
+    settle_frames(vcx);
+    assert!(vcx.debug_bounds("composer-add-menu-root").is_some());
+}
+
+fn open_memory_picker(vcx: &mut VisualTestContext) {
+    open_add_menu(vcx);
     let trigger = vcx
         .debug_bounds("composer-memory-trigger")
-        .expect("memory picker trigger rendered");
-    vcx.simulate_click(trigger.center(), Modifiers::none());
+        .expect("memory menu entry");
+    vcx.simulate_mouse_move(trigger.center(), None, Modifiers::none());
+    // Check the first frame too: settling first would hide a replayed entrance spring.
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(vcx.debug_bounds("composer-add-menu").is_some());
+    // The taller, bottom-aligned submenu can round its parent's position
+    // by half a logical pixel. A replayed entrance spring moves it farther.
+    let assert_stationary = |vcx: &mut VisualTestContext| {
+        let top = vcx.debug_bounds("composer-memory-trigger").unwrap().top();
+        let drift = (top - trigger.top()).abs();
+        assert!(drift <= gpui::px(0.5), "parent menu moved by {drift:?}");
+    };
+    assert_stationary(vcx);
+    settle_frames(vcx);
+    assert_stationary(vcx);
+    let root = vcx
+        .debug_bounds("composer-add-menu-root")
+        .expect("root stays visible");
+    let picker = vcx
+        .debug_bounds("composer-memory-picker-panel")
+        .expect("hover opens memory");
+    assert!(picker.left() >= root.right());
+    vcx.simulate_mouse_move(
+        gpui::point(root.right() + gpui::px(1.), trigger.center().y),
+        None,
+        Modifiers::none(),
+    );
+    settle_frames(vcx);
+    assert!(vcx.debug_bounds("composer-memory-picker-panel").is_some());
+    vcx.simulate_mouse_move(picker.center(), None, Modifiers::none());
+    settle_frames(vcx);
+    assert!(vcx.debug_bounds("composer-memory-picker-panel").is_some());
+}
+
+fn select_picker_item(vcx: &mut VisualTestContext, item_id: &str) {
+    open_memory_picker(vcx);
     let row_sel: &'static str =
         Box::leak(format!("memory-picker-row-{item_id}").into_boxed_str());
     wait_until(vcx, "picker row visible", |v| {
@@ -621,10 +663,7 @@ fn nav04_memory_picker_initial_focus_on_search_and_manage_stays_tabbable(
 
     // 1. With 0 candidates (only search + manage tab stops), initial Enter
     //    must not activate 「管理记忆」, while one Tab reaches it cleanly.
-    let trigger = vcx
-        .debug_bounds("composer-memory-trigger")
-        .expect("picker trigger");
-    vcx.simulate_click(trigger.center(), Modifiers::none());
+    open_memory_picker(&mut vcx);
     wait_until(&mut vcx, "picker panel opened", |v| {
         v.debug_bounds("composer-memory-picker-panel").is_some()
     });
@@ -683,10 +722,7 @@ fn nav04_memory_picker_initial_focus_on_search_and_manage_stays_tabbable(
     let row_beta: &'static str =
         Box::leak(format!("memory-picker-row-{}", beta.id).into_boxed_str());
 
-    let trigger = vcx
-        .debug_bounds("composer-memory-trigger")
-        .expect("picker trigger");
-    vcx.simulate_click(trigger.center(), Modifiers::none());
+    open_memory_picker(&mut vcx);
     wait_until(&mut vcx, "both picker rows visible", |v| {
         v.debug_bounds(row_alpha).is_some()
             && v.debug_bounds(row_beta).is_some()

@@ -59,6 +59,7 @@ impl AgentRuntime {
     }
 
     pub(in crate::handle) fn bump_service_epoch(&self) -> u64 {
+        self.state.clear_all_session_permissions();
         let next = self
             .state
             .service_epoch

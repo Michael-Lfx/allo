@@ -94,9 +94,17 @@ fn read_file_allows_an_absolute_local_file_outside_the_workspace() {
     assert_eq!(path_guard(&cwd, &[], &active, &no_att, &read), None);
     let write =
         args("write_file", json!({ "path": file.display().to_string() }));
-    let refused = path_guard(&cwd, &[], &active, &no_att, &write)
-        .expect("writes stay inside the workspace");
-    assert!(refused.contains("escapes"), "{refused}");
+    assert!(path_guard(&cwd, &[], &active, &no_att, &write).is_some());
+    *no_att.write_permit.lock().unwrap() = Some(file.display().to_string());
+    assert_eq!(path_guard(&cwd, &[], &active, &no_att, &write), None);
+    let created = outside.join("new-report.xlsx");
+    let create = args(
+        "write_file",
+        json!({ "path": created.display().to_string() }),
+    );
+    assert!(path_guard(&cwd, &[], &active, &no_att, &create).is_some());
+    *no_att.write_permit.lock().unwrap() = Some(created.display().to_string());
+    assert_eq!(path_guard(&cwd, &[], &active, &no_att, &create), None);
     let grep = args(
         "grep",
         json!({

@@ -217,6 +217,10 @@ pub enum ActivePopover {
     MatterSelector,
     /// Composer searchable local dialogue memory picker popover (`选择记忆`).
     MemoryPicker,
+    /// Composer session permission-mode capsule menu.
+    PermissionMode,
+    /// Confirmation before escalating the active root session to full access.
+    FullAccessConfirm,
 }
 
 impl ActivePopover {
@@ -229,6 +233,9 @@ impl ActivePopover {
             Self::ModelMenu => Some("model-list"),
             Self::ModelInfo => Some("model-info"),
             Self::AddMenu => Some("composer-add-menu"),
+            Self::MemoryPicker => {
+                Some(crate::dialogue_memory::MEMORY_PICKER_POPOVER_ID)
+            }
             Self::WorkspacePicker => Some("composer-workspace-picker"),
             Self::EnvStatus => Some("env-status-popover"),
             Self::BgTasks => Some("bg-tasks-popover"),
@@ -240,9 +247,8 @@ impl ActivePopover {
             Self::MatterSelector => {
                 Some(crate::dialogue_memory::MATTER_SELECTOR_POPOVER_ID)
             }
-            Self::MemoryPicker => {
-                Some(crate::dialogue_memory::MEMORY_PICKER_POPOVER_ID)
-            }
+            Self::PermissionMode => Some("permission-mode-menu"),
+            Self::FullAccessConfirm => Some("full-access-confirm"),
         }
     }
 }

@@ -41,6 +41,18 @@ pub fn risk(command: &str) -> Result<&'static str, &'static str> {
     })
 }
 
+/// Pinned package installs still need one approval. Ordinary commands are not
+/// asked just because they can reach files outside the session workspace.
+pub fn install_approval_reason(
+    command: &str,
+) -> Result<Option<&'static str>, &'static str> {
+    if packages::parse(command)?.is_some() {
+        Ok(Some(risk(command)?))
+    } else {
+        Ok(None)
+    }
+}
+
 fn requires_office(args: &serde_json::Value) -> bool {
     if args["requires_office"].as_bool() == Some(true) {
         return true;

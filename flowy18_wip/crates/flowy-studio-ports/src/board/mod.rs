@@ -406,6 +406,9 @@ pub struct SessionBoardGroup {
     pub updated_at: u64,
     pub pinned: bool,
     pub archived: bool,
+    /// Effective full access for this session. Cold start and any tightened
+    /// session stay false even when the persisted history was full access.
+    pub full_access: bool,
     pub preview: Option<String>,
     pub assistant_summary: Option<String>,
     pub branches: Vec<WorkBranchSummary>,

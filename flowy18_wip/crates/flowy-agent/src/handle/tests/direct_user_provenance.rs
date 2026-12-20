@@ -37,6 +37,25 @@ fn wait_idle(handle: &AgentHandle, session_id: &str) {
 }
 
 #[test]
+fn tc08_permissions_are_audit_only_after_restart() {
+    use flowy_agent_core::PermissionMode::{Auto, FullAccess};
+    let dir = tempfile::tempdir().unwrap();
+    let handle =
+        AgentHandle::with_config(dir.path().to_owned(), LlmConfig::default());
+    let id = handle.create_router_session().unwrap();
+    assert_eq!(handle.session_permission_view(&id), (Auto, Auto));
+    handle.set_session_permission_mode(&id, FullAccess).unwrap();
+    assert_eq!(
+        handle.session_permission_view(&id),
+        (FullAccess, FullAccess)
+    );
+    drop(handle);
+    let reopened =
+        AgentHandle::with_config(dir.path().to_owned(), LlmConfig::default());
+    assert_eq!(reopened.session_permission_view(&id), (FullAccess, Auto));
+}
+
+#[test]
 fn dm22_direct_user_provenance_distinguishes_same_text_worker_and_invalidates_on_switch()
  {
     let root = prov_test_dir("dm22-prov");
