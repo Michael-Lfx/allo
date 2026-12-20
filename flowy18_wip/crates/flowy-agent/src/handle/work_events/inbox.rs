@@ -979,6 +979,18 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
             // Never dispatch Router announcement/summary turns for committed
             // non-legacy results that lack a resolvable visible user origin.
             drained.retain(|ev| {
+                if ev.submission_id.is_none() && ev.result_key.is_some() {
+                    if let Some(engine) = engine_opt.as_ref()
+                        && let Some(scope) = frozen_scopes.get(&EventKey::from_event(ev))
+                        && let Some(key) = stored_reply_for_display(router, ev, scope, engine)
+                        && engine.mark_question_results_delivered(
+                            &router_id, std::slice::from_ref(key), false, None,
+                        ).is_ok()
+                    {
+                        harness.state.stream_changed(&router_id);
+                    }
+                    return false;
+                }
                 if !event_has_visible_origin(router, ev) {
                     return false;
                 }
@@ -1231,6 +1243,55 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
             }
         }
     });
+}
+
+// Older saved replies can have no submission on either side. Restore only
+// their original visibility. They never qualify as evidence for synthesis.
+fn stored_reply_for_display<'a>(
+    router: &'a SessionRecord,
+    event: &WorkEvent,
+    scope: &FrozenScope,
+    engine: &Engine,
+) -> Option<&'a String> {
+    let key = event.result_key.as_ref()?;
+    let origin = event.origin_message_id.as_deref()?;
+    if event.kind != WorkEventKind::Completed
+        || event.submission_id.is_some()
+        || !key.starts_with("sub:")
+        || scope.turn_scope.is_none()
+        || matches!(scope.outbound, OutboundContextScope::UnknownFailClosed)
+        || !super::result_settlement::recorded_scope_matches(
+            router,
+            origin,
+            &scope.outbound,
+        )
+    {
+        return None;
+    }
+    let mut matches = router
+        .question_results
+        .iter()
+        .filter(|r| &r.result_key == key);
+    let saved = matches.next()?;
+    (matches.next().is_none()
+        && saved.worker_id == event.worker_id
+        && saved.origin_message_id == event.origin_message_id
+        && saved.contract_revision > 0
+        && Some(saved.contract_revision) == event.contract_revision
+        && saved.submission_id.is_none()
+        && saved.attempt_id.is_none()
+        && saved.receipt_id.is_none()
+        && !saved.legacy_fallback
+        && !saved.is_error
+        && !saved.delivered_to_chat
+        && !saved.delivered_via_router_message
+        && is_result_deliverable_to_chat(router, saved)
+        && engine.with_session(&event.worker_id, |worker| {
+            let version = worker.current_task_version();
+            worker.root_session_id.as_ref() == Some(&router.id)
+                && (version == 0 || version == saved.contract_revision)
+        }) == Some(true))
+    .then_some(&saved.result_key)
 }
 
 fn resolve_frozen_event_scope(

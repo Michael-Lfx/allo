@@ -498,6 +498,98 @@ fn sc03c_reclaimed_lease_rejects_old_attempt_and_old_submission() {
 }
 
 #[test]
+fn sc03c_unbound_saved_reply_is_display_only() {
+    use crate::handle::router_tests::common::wait_until;
+    use crate::handle::work_events::{
+        push_worker_work_event, schedule_router_inbox_flush,
+    };
+
+    let f = Fixture::new();
+    let engine = f.engine();
+    let reply = QuestionResultRecord {
+        worker_id: "west".into(),
+        origin_message_id: Some(QUESTION.into()),
+        contract_revision: 1,
+        result_key: "sub:west".into(),
+        body: FIRST.body.into(),
+        ..Default::default()
+    };
+    engine
+        .insert_session(SessionRecord {
+            id: reply.worker_id.clone(),
+            role: SessionRole::Worker,
+            root_session_id: Some(ROUTER.into()),
+            origin: SessionOrigin::Home,
+            active_task_version: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+    engine
+        .record_question_result(ROUTER, reply.clone())
+        .unwrap();
+    let replay = |ev: WorkEvent| {
+        let router = engine.session(ROUTER).unwrap();
+        assert!(result_for_event(&router, &ev).is_none());
+        push_worker_work_event(
+            &f.handle.inner.state,
+            ROUTER,
+            ev,
+            Some(&engine),
+        );
+        schedule_router_inbox_flush(&f.handle.inner, ROUTER);
+        wait_until(
+            std::time::Duration::from_secs(5),
+            || {
+                lock(&f.handle.inner.state.router_inboxes)
+                    .get(ROUTER)
+                    .is_some_and(|i| {
+                        i.events.is_empty()
+                            && i.in_flight.is_empty()
+                            && !i.announcement_in_flight
+                            && !i.flush_scheduled
+                    })
+            },
+            "inbox consumed the saved reply event",
+        );
+    };
+    f.handle.set_autonomous_drain(true);
+    for mismatch in [
+        WorkEvent {
+            origin_message_id: None,
+            ..event(&reply)
+        },
+        WorkEvent {
+            contract_revision: Some(2),
+            ..event(&reply)
+        },
+        WorkEvent {
+            result_key: Some("another".into()),
+            ..event(&reply)
+        },
+        WorkEvent {
+            submission_id: Some(SECOND.sub.into()),
+            ..event(&reply)
+        },
+    ] {
+        replay(mismatch);
+        assert_eq!(f.results().as_slice(), std::slice::from_ref(&reply));
+    }
+    replay(event(&reply));
+    replay(event(&reply));
+    let expected = QuestionResultRecord {
+        delivered_to_chat: true,
+        ..reply
+    };
+    assert_eq!(f.results().as_slice(), std::slice::from_ref(&expected));
+    assert_eq!(f.replies().matches(FIRST.body).count(), 1);
+    assert_eq!(f.queue.all().unwrap().len(), 0);
+    drop(engine);
+    let reopened = f.reopen();
+    assert_eq!(reopened.results(), [expected]);
+    assert_eq!(reopened.replies().matches(FIRST.body).count(), 1);
+}
+
+#[test]
 fn sc03c_event_key_alone_cannot_authorize_another_submission_or_origin() {
     let f = Fixture::new();
     let work = f.dispatch("Count west.");
