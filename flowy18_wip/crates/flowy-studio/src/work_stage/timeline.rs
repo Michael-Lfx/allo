@@ -208,7 +208,7 @@ impl WorkStageCanvasView {
                             )
                             .child(
                                 theme::StatusPill::new(state_label)
-                                    .colors(theme.soft(), state_fg),
+                                    .colors(theme.output_soft(), state_fg),
                             ),
                     ),
             )
@@ -226,7 +226,7 @@ impl WorkStageCanvasView {
                     .w_full()
                     .p(theme.space(12.))
                     .rounded(theme.radius_control())
-                    .bg(theme.soft().opacity(0.55))
+                    .bg(theme.output_soft().opacity(0.55))
                     .text_sm()
                     .text_color(theme.ink())
                     .whitespace_normal()
@@ -444,7 +444,7 @@ impl WorkStageCanvasView {
                         .px(theme.space(8.))
                         .py(px(6.))
                         .rounded(theme.radius_control())
-                        .bg(theme.soft())
+                        .bg(theme.output_soft())
                         .text_xs()
                         .text_color(theme.muted())
                         .whitespace_normal()
@@ -836,7 +836,7 @@ impl WorkStageCanvasView {
             (
                 ("work-msg-user", ix),
                 i18n.t("work_stage.router_role_label"),
-                theme.soft().opacity(0.65),
+                theme.output_soft().opacity(0.65),
             )
         } else {
             (

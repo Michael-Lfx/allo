@@ -162,7 +162,7 @@ impl ChatFeed {
                 .rounded(self.theme.radius_control())
                 .when(has_body, |row| {
                     row.cursor_pointer()
-                        .hover(|style| style.bg(self.theme.soft()))
+                        .hover(|style| style.bg(self.theme.output_soft()))
                 })
                 .when(has_body, |row| {
                     row.child(
@@ -274,7 +274,7 @@ impl ChatFeed {
             .rounded(self.theme.radius_control())
             .border_1()
             .border_color(self.theme.hairline())
-            .bg(self.theme.soft().opacity(0.45))
+            .bg(self.theme.output_soft().opacity(0.45))
             .flex()
             .flex_col()
             .child(
@@ -293,7 +293,7 @@ impl ChatFeed {
                 .gap(self.theme.space(8.))
                 .when(has_target, |el| {
                     el.cursor_pointer()
-                        .hover(|style| style.bg(self.theme.soft()))
+                        .hover(|style| style.bg(self.theme.output_soft()))
                 })
                 .child(status_mark)
                 .child(
@@ -521,7 +521,7 @@ impl ChatFeed {
             .rounded(self.theme.radius_control())
             .border_1()
             .border_color(self.theme.hairline())
-            .bg(self.theme.soft().opacity(0.3))
+            .bg(self.theme.output_soft().opacity(0.3))
             .flex()
             .flex_col()
             .child(
@@ -542,7 +542,7 @@ impl ChatFeed {
                 .gap(self.theme.space(8.))
                 .when(expandable, |row| {
                     row.cursor_pointer()
-                        .hover(|style| style.bg(self.theme.soft()))
+                        .hover(|style| style.bg(self.theme.output_soft()))
                 })
                 .child(
                     div()
@@ -676,13 +676,13 @@ impl ChatFeed {
         .bg(if is_live {
             self.theme.status_active_bg()
         } else {
-            self.theme.soft().opacity(0.55)
+            self.theme.output_soft().opacity(0.55)
         })
         .flex()
         .items_center()
         .gap(self.theme.space(6.))
         .cursor_pointer()
-        .hover(|style| style.bg(self.theme.soft()))
+        .hover(|style| style.bg(self.theme.output_soft()))
         .child(leading_indicator)
         .child(
             div()
@@ -735,7 +735,11 @@ impl ChatFeed {
         .py(px(4.))
         .rounded(self.theme.radius_control())
         .cursor_pointer()
-        .hover(|style| style.bg(self.theme.soft()).text_color(self.theme.ink()))
+        .hover(|style| {
+            style
+                .bg(self.theme.output_soft())
+                .text_color(self.theme.ink())
+        })
         .flex()
         .items_center()
         .gap(px(3.))

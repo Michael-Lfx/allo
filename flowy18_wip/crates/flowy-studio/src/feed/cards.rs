@@ -72,7 +72,7 @@ impl ChatFeed {
         .border_color(self.theme.hairline())
         .bg(self.theme.card())
         .cursor_pointer()
-        .hover(|style| style.bg(self.theme.soft()))
+        .hover(|style| style.bg(self.theme.output_soft()))
         .child(icon)
         .child(
             div()
@@ -99,7 +99,7 @@ impl ChatFeed {
                 .px(self.theme.space(6.))
                 .py(px(2.))
                 .rounded(self.theme.radius_control())
-                .bg(self.theme.soft())
+                .bg(self.theme.output_soft())
                 .text_xs()
                 .text_color(self.theme.muted())
                 .child(crate::selectable::label(kind_label)),
@@ -136,7 +136,7 @@ impl ChatFeed {
         .border_color(self.theme.hairline())
         .bg(self.theme.card())
         .cursor_pointer()
-        .hover(|style| style.bg(self.theme.soft()))
+        .hover(|style| style.bg(self.theme.output_soft()))
         .child(
             theme::icons::file_text()
                 .size(px(18.))
@@ -156,7 +156,7 @@ impl ChatFeed {
                 .px(self.theme.space(6.))
                 .py(px(2.))
                 .rounded(self.theme.radius_control())
-                .bg(self.theme.soft())
+                .bg(self.theme.output_soft())
                 .text_xs()
                 .text_color(self.theme.muted())
                 .child(crate::selectable::label(self.t("chat.deliverables"))),
@@ -444,7 +444,7 @@ impl ChatFeed {
             .items_center()
             .gap(self.theme.space(8.))
             .cursor_pointer()
-            .hover(|style| style.bg(self.theme.soft()))
+            .hover(|style| style.bg(self.theme.output_soft()))
             .child(status_pill)
             .child(
                 div()
@@ -563,7 +563,7 @@ impl ChatFeed {
                         .bg(if advisory {
                             self.theme.status_attention_bg()
                         } else {
-                            self.theme.soft()
+                            self.theme.output_soft()
                         })
                         .text_xs()
                         .text_color(if advisory {
@@ -610,7 +610,7 @@ impl ChatFeed {
                                         .px(self.theme.space(6.))
                                         .py(px(1.))
                                         .rounded(self.theme.radius_control())
-                                        .bg(self.theme.soft())
+                                        .bg(self.theme.output_soft())
                                         .text_xs()
                                         .text_color(self.theme.muted())
                                         .child(crate::selectable::label(
@@ -727,7 +727,9 @@ impl ChatFeed {
                 .py(px(2.))
                 .rounded(self.theme.radius_control())
                 .cursor_pointer()
-                .hover(|s| s.bg(self.theme.soft()).text_color(self.theme.ink()))
+                .hover(|s| {
+                    s.bg(self.theme.output_soft()).text_color(self.theme.ink())
+                })
                 .flex()
                 .items_center()
                 .gap(px(2.))
@@ -824,7 +826,7 @@ impl ChatFeed {
                     .px(self.theme.space(8.))
                     .py(self.theme.space(6.))
                     .rounded(self.theme.radius_control())
-                    .bg(self.theme.soft())
+                    .bg(self.theme.output_soft())
                     .text_xs()
                     .text_color(self.theme.muted())
                     .whitespace_normal()
@@ -913,7 +915,7 @@ impl ChatFeed {
             div()
                 .w_full()
                 .rounded_b(self.theme.radius_card())
-                .bg(self.theme.soft().opacity(0.45))
+                .bg(self.theme.output_soft().opacity(0.45))
                 .px(self.theme.space(12.))
                 .py(self.theme.space(8.))
                 .flex()

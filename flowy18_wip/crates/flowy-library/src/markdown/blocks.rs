@@ -172,12 +172,10 @@ impl Renderer<'_> {
                         font: face,
                         color: Hsla::from(color),
                         background_color: style.code.then(|| {
-                            if self.scope.is_none() {
-                                return Hsla::from(self.theme.soft());
+                            if self.scope.is_none() || !self.theme.dark {
+                                return Hsla::from(self.theme.output_soft());
                             }
-                            let opacity =
-                                if self.theme.dark { 0.08 } else { 0.045 };
-                            Hsla::from(self.theme.ink().opacity(opacity))
+                            Hsla::from(self.theme.ink().opacity(0.08))
                         }),
                         strikethrough: style.strikethrough.then(|| {
                             StrikethroughStyle {
@@ -377,7 +375,7 @@ impl Renderer<'_> {
                             cell.border_b_1()
                                 .border_color(self.theme.hairline())
                         })
-                        .when(header, |cell| cell.bg(self.theme.soft()));
+                        .when(header, |cell| cell.bg(self.theme.output_soft()));
                     Some(match alignment {
                         Alignment::Center => el.justify_center().text_center(),
                         Alignment::Right => el.justify_end().text_right(),
@@ -529,7 +527,7 @@ impl Renderer<'_> {
                     .rounded(self.theme.radius_control())
                     .border_1()
                     .border_color(self.theme.hairline())
-                    .bg(self.theme.soft())
+                    .bg(self.theme.output_soft())
                     .p(self.theme.space(8.))
                     .when(self.interactive || !language.is_empty(), |block| {
                         block.child(

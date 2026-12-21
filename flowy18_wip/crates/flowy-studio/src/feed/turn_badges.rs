@@ -207,7 +207,7 @@ impl ChatFeed {
                     .into_any_element(),
                 self.theme.muted(),
                 self.theme.hairline(),
-                self.theme.soft().opacity(0.55),
+                self.theme.output_soft().opacity(0.55),
             ),
             QuestionTurnPhase::Stopped => (
                 div()
@@ -218,7 +218,7 @@ impl ChatFeed {
                     .into_any_element(),
                 self.theme.muted(),
                 self.theme.hairline(),
-                self.theme.soft().opacity(0.55),
+                self.theme.output_soft().opacity(0.55),
             ),
         };
         Some(
