@@ -1,11 +1,7 @@
 {
-  "setup.title": "Boas-vindas ao {product}",
-  "setup.subtitle": "A primeira transferência das ferramentas básicas pode demorar alguns minutos.",
   "setup.workspace": "A criar o seu espaço",
   "setup.core": "Ferramentas básicas",
   "setup.office": "Ferramentas de documentos",
-  "setup.optional": "Pode começar enquanto as ferramentas de documentos são configuradas em segundo plano.",
-  "setup.background": "Começar",
   "setup.check": "A verificar o ambiente…",
   "setup.repair": "Reparar",
   "setup.space": "Liberte pelo menos 4 GB e tente novamente.",

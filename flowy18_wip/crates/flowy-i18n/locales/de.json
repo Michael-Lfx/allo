@@ -1,11 +1,7 @@
 {
-  "setup.title": "Willkommen bei {product}",
-  "setup.subtitle": "Das erste Herunterladen der wichtigsten Tools kann einige Minuten dauern.",
   "setup.workspace": "Arbeitsbereich wird erstellt",
   "setup.core": "Basistools",
   "setup.office": "Dokumenttools",
-  "setup.optional": "Du kannst schon loslegen. Die Dokumenttools werden im Hintergrund eingerichtet.",
-  "setup.background": "Loslegen",
   "setup.check": "Umgebung wird geprüft…",
   "setup.repair": "Reparieren",
   "setup.space": "Mindestens 4 GB freigeben und erneut versuchen.",

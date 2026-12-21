@@ -1,11 +1,7 @@
 {
-  "setup.title": "歡迎使用 {product}",
-  "setup.subtitle": "首次使用需下載基本工具，可能需要幾分鐘。",
   "setup.workspace": "正在建立工作空間",
   "setup.core": "基本工具",
   "setup.office": "文件工具",
-  "setup.optional": "你可以先開始使用，文件工具會在背景繼續準備。",
-  "setup.background": "開始使用",
   "setup.check": "正在檢查執行環境…",
   "setup.repair": "修復",
   "setup.space": "請騰出至少 4 GB 空間後重試。",

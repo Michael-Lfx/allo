@@ -87,7 +87,49 @@ fn failed_install_preserves_previous_project() {
 }
 
 #[tokio::test]
-async fn waiting_for_office_can_be_cancelled() {
+async fn missing_runtime_fails_without_execution_or_waiting() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let cold = Environment::new(root);
+    let core_only = Environment::for_shell_test(root);
+    let command = "Set-Content should-not-run.txt executed";
+    for (service, arguments, missing) in [
+        (&cold, json!({"command": command}), "Core"),
+        (
+            &core_only,
+            json!({"command": command, "requires_office": true}),
+            "LibreOffice",
+        ),
+        (
+            &core_only,
+            json!({"command": "soffice --headless"}),
+            "LibreOffice",
+        ),
+    ] {
+        let shell = definition(root, root, service);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            (shell.execute)(
+                ToolCallArgs {
+                    call_id: "test".into(),
+                    name: "powershell".into(),
+                    arguments,
+                },
+                context(),
+            ),
+        )
+        .await
+        .expect("must not wait for installation");
+        assert!(
+            matches!(&result, ToolExecutionResult::Error { code, message, .. } if code=="RUNTIME_UNAVAILABLE" && message.contains(missing)),
+            "{result:?}"
+        );
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn cancellation_precedes_missing_runtime() {
     let temp = tempfile::tempdir().unwrap();
     let service = Environment::new(temp.path());
     let shell = definition(temp.path(), temp.path(), &service);

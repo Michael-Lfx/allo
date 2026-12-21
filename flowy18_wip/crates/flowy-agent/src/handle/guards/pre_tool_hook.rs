@@ -947,6 +947,17 @@ pub(in crate::handle) fn build_reviewed_hook(
                 {
                     return PreToolDecision::Deny { reason };
                 }
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                if tool_name == "powershell"
+                    && let Some(service) = state.managed.get()
+                    && let Err(message) = service.programs(
+                        crate::managed_shell::required_component(args),
+                    )
+                {
+                    return PreToolDecision::Deny {
+                        reason: format!("RUNTIME_UNAVAILABLE: {message}"),
+                    };
+                }
                 let policy = evaluate_shell_command(command, &cwd);
                 let explicit = policy.requires_explicit_user();
                 let (kind,code,reason) = match policy {
@@ -1329,7 +1340,7 @@ fn managed_shell_approval_is_one_shot_and_denial_stops_retries() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().to_owned();
     let state = Arc::new(HostState::new(cwd.clone(), None));
-    let service = flowy_runtime::Environment::new(&cwd);
+    let service = flowy_runtime::Environment::for_shell_test(&cwd);
     state.managed.set(service.clone()).unwrap();
     let registry = ToolRegistry::new();
     registry.register(crate::managed_shell::definition(&cwd, &cwd, &service));
@@ -1360,6 +1371,9 @@ fn managed_shell_approval_is_one_shot_and_denial_stops_retries() {
             &serde_json::json!({"command":cmd}),
         )
     };
+    assert!(
+        matches!(invoke("soffice --headless"), PreToolDecision::Deny { reason } if reason.contains("LibreOffice"))
+    );
     let request = "uv pip install demo==1.0.0";
     let PreToolDecision::Ask { args_hash, .. } = invoke(request) else {
         panic!("missing install approval")

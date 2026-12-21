@@ -20,8 +20,8 @@ pub fn definition(
     service: &Environment,
 ) -> Arc<ToolDefinition> {
     let mut def = (*pi_shell_definition_for_host(cwd, root)).clone();
-    def.description.push_str(" Managed Python, Node.js and Pandoc are on PATH. Check packages on demand. For document conversion set requires_office. Install only with a separate pinned command: uv pip install name==1.2.3 or npm install name@1.2.3. Use the existing delivery tools to verify and publish files.");
-    def.parameters["properties"]["requires_office"] = json!({"type":"boolean","description":"Wait for the managed LibreOffice component before running this command."});
+    def.description.push_str(" Requires managed Core (Python, Node.js and Pandoc). If unavailable, do not retry until the user installs it in Settings > Data. Check packages on demand. For document conversion set requires_office. Install only with a separate pinned command: uv pip install name==1.2.3 or npm install name@1.2.3. Use the existing delivery tools to verify and publish files.");
+    def.parameters["properties"]["requires_office"] = json!({"type":"boolean","description":"Require managed LibreOffice for this command."});
     let (cwd, root, service) =
         (cwd.to_owned(), root.to_owned(), service.clone());
     def.execute = Arc::new(move |args, ctx| {
@@ -69,6 +69,14 @@ fn requires_office(args: &serde_json::Value) -> bool {
         })
 }
 
+pub(crate) fn required_component(args: &serde_json::Value) -> Component {
+    if requires_office(args) {
+        Component::Office
+    } else {
+        Component::Core
+    }
+}
+
 async fn execute(
     cwd: &Path,
     root: &Path,
@@ -83,15 +91,14 @@ async fn execute(
         Ok(r) => r,
         Err(e) => return ToolExecutionResult::error("INSTALL_DENIED", e),
     };
-    let component = if requires_office(&args.arguments) {
-        Component::Office
-    } else {
-        Component::Core
-    };
-    let programs = tokio::select! {
-        biased;
-        ()=ctx.signal.cancelled()=>return ToolExecutionResult::error("CANCELLED","cancelled while waiting for runtime"),
-        p=service.wait_for(component)=>p,
+    if ctx.signal.is_cancelled() {
+        return ToolExecutionResult::error("CANCELLED", "command cancelled");
+    }
+    let programs = match service.programs(required_component(&args.arguments)) {
+        Ok(programs) => programs,
+        Err(message) => {
+            return ToolExecutionResult::error("RUNTIME_UNAVAILABLE", message);
+        }
     };
     let timeout = args.arguments["timeout"]
         .as_f64()

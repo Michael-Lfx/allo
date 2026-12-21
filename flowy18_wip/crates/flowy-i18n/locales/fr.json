@@ -1,11 +1,7 @@
 {
-  "setup.title": "Bienvenue dans {product}",
-  "setup.subtitle": "Le premier téléchargement des outils essentiels peut prendre quelques minutes.",
   "setup.workspace": "Création de votre espace",
   "setup.core": "Outils essentiels",
   "setup.office": "Outils de documents",
-  "setup.optional": "Vous pouvez commencer pendant que les outils de documents s’installent en arrière-plan.",
-  "setup.background": "Commencer",
   "setup.check": "Vérification de l’environnement…",
   "setup.repair": "Réparer",
   "setup.space": "Libérez au moins 4 Go et réessayez.",

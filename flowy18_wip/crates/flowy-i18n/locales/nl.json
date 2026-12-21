@@ -1,11 +1,7 @@
 {
-  "setup.title": "Welkom bij {product}",
-  "setup.subtitle": "Het downloaden van de basishulpmiddelen kan de eerste keer enkele minuten duren.",
   "setup.workspace": "Werkruimte maken",
   "setup.core": "Basishulpmiddelen",
   "setup.office": "Documenthulpmiddelen",
-  "setup.optional": "Je kunt al beginnen terwijl de documenthulpmiddelen op de achtergrond worden ingesteld.",
-  "setup.background": "Aan de slag",
   "setup.check": "Omgeving controleren…",
   "setup.repair": "Herstellen",
   "setup.space": "Maak minstens 4 GB vrij en probeer opnieuw.",

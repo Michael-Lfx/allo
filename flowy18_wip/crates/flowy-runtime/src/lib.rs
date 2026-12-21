@@ -21,6 +21,13 @@ pub enum Component {
     Office,
 }
 impl Component {
+    const fn package(self, packages: &[Package; 2]) -> &Package {
+        match self {
+            Self::Core => &packages[0],
+            Self::Office => &packages[1],
+        }
+    }
+
     const fn id(self) -> &'static str {
         match self {
             Self::Core => "core",
@@ -168,27 +175,27 @@ impl Environment {
         self.state.subscribe()
     }
 
-    /// Tool callers may keep waiting through a failed attempt and a UI retry.
-    pub async fn wait_for(&self, component: Component) -> Programs {
-        let mut rx = self.subscribe();
-        loop {
-            {
-                let s = rx.borrow_and_update();
-                if let Some(p) = s.paths()
-                    && (component == Component::Core || p.soffice.is_some())
-                {
-                    return p;
-                }
-            }
-            // The sender is retained by self throughout the wait.
-            let _ = rx.changed().await;
+    /// Snapshot only. Tools must not initiate or wait for installation.
+    pub fn programs(
+        &self,
+        component: Component,
+    ) -> std::result::Result<Programs, &'static str> {
+        let programs = self.state.borrow().paths().ok_or(
+            "Managed Core is unavailable. Install or repair it in Settings > Data before running commands.",
+        )?;
+        if component == Component::Office && programs.soffice.is_none() {
+            return Err(
+                "Managed LibreOffice is unavailable. Install or repair it in Settings > Data before converting documents.",
+            );
         }
+        Ok(programs)
     }
 
-    /// Blocking. Call from the host worker, never from the renderer or async executor.
+    /// Blocking. Call from the host worker. None only initializes local storage
+    /// and discovers intact slots. Only an explicit selection may download.
     pub fn prepare(
         &self,
-        repair: Option<Component>,
+        requested: Option<Component>,
         mut notify: impl FnMut(Status),
     ) {
         let _permit = match self.lock.try_lock() {
@@ -196,12 +203,15 @@ impl Environment {
             Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return,
         };
-        let mut status = self.state.borrow().clone();
+        let mut status = Status {
+            component: requested.unwrap_or(Component::Core),
+            ..Status::default()
+        };
         let mut emit = |s: &Status| {
             self.state.send_replace(s.clone());
             notify(s.clone());
         };
-        if let Err(err) = self.run(repair, &mut status, &mut emit) {
+        if let Err(err) = self.run(requested, &mut status, &mut emit) {
             tracing::warn!(component=?status.component, error=%err,"environment preparation failed");
             status.phase = Phase::Failed(err.kind());
             emit(&status);
@@ -210,17 +220,16 @@ impl Environment {
 
     fn run(
         &self,
-        repair: Option<Component>,
+        requested: Option<Component>,
         s: &mut Status,
         emit: &mut impl FnMut(&Status),
     ) -> Result<()> {
-        let packages = catalog::packages()?;
         let work = self
             .root
             .parent()
             .ok_or(INVALID)?
             .join("sessions/workspaces");
-        for dir in [&work, &self.root, &self.root.join("downloads")] {
+        for dir in [&work, &self.root] {
             ensure_no_symlink_components(dir)?;
             fs::create_dir_all_private(dir)?;
         }
@@ -238,20 +247,23 @@ impl Environment {
         drop(fs::create_new(&probe)?);
         fs::remove_file(probe)?;
         s.workspace_ready = true;
-        for (index, part) in
-            [Component::Core, Component::Office].into_iter().enumerate()
-        {
-            let pkg = &packages[index];
+        let packages = catalog::packages()?;
+        for part in [Component::Core, Component::Office] {
+            let pkg = part.package(&packages);
             let marker = self.root.join(format!("{}.active", part.id()));
             let current = active(&self.root, &marker, part, pkg);
             match part {
-                Component::Core => s.core.clone_from(&current),
-                Component::Office => s.office.clone_from(&current),
+                Component::Core => s.core = current,
+                Component::Office => s.office = current,
             }
-            if current.is_some() && repair != Some(part) {
-                continue;
-            }
+        }
+        if let Some(part) = requested {
             s.component = part;
+            let pkg = part.package(&packages);
+            let marker = self.root.join(format!("{}.active", part.id()));
+            let downloads = self.root.join("downloads");
+            ensure_no_symlink_components(&downloads)?;
+            fs::create_dir_all_private(&downloads)?;
             let mut report = |phase| {
                 s.phase = phase;
                 emit(s);

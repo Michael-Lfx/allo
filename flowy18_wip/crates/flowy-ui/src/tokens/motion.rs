@@ -32,8 +32,6 @@ pub const FLIP: Duration = Duration::from_millis(280);
 pub const AUTO_HEIGHT: Duration = Duration::from_millis(220);
 /// Continuous GPU rotation period for spinning status/loading icons.
 pub const SPIN_ICON: Duration = Duration::from_millis(900);
-/// One complete inhale and exhale of the startup ribbon.
-pub const SETUP_BREATH: Duration = Duration::from_millis(4800);
 /// Rolling pill counter arrival duration.
 pub const COUNTER_ROLL: Duration = Duration::from_millis(180);
 /// Debounce interval for remote market and library search queries.

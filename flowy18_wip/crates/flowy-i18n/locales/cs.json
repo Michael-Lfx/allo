@@ -1,11 +1,7 @@
 {
-  "setup.title": "Vítejte v aplikaci {product}",
-  "setup.subtitle": "První stažení základních nástrojů může trvat několik minut.",
   "setup.workspace": "Vytváření pracovního prostoru",
   "setup.core": "Základní nástroje",
   "setup.office": "Nástroje pro dokumenty",
-  "setup.optional": "Můžete začít, zatímco se na pozadí připravují nástroje pro dokumenty.",
-  "setup.background": "Začít",
   "setup.check": "Kontrola prostředí…",
   "setup.repair": "Opravit",
   "setup.space": "Uvolněte alespoň 4 GB a zkuste to znovu.",
