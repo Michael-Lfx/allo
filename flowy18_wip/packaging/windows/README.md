@@ -13,9 +13,9 @@ Stable 沿用既有 FlowyStudio 资料。两个安装包都不会自动把旧版
 
 ## 运行环境和启动失败
 
-建议使用更新到最新补丁的 Windows 11 x64，具备可用的 Direct3D 11 图形设备、DXGI、系统 ICU 和 [Microsoft Visual C++ v14 x64 运行库](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist)。安装包不携带系统 DLL，不安装全局组件。首次使用可能需要联网准备 Flowy 的应用环境。托管机含开发工具和预装运行库，通过该机验证不证明未装运行库的电脑也能运行。
+建议使用更新到最新补丁的 Windows 11 x64，具备可用的 Direct3D 11 图形设备、DXGI、系统 ICU 和通用 C 运行库。安装包与 ZIP 只携带主程序和同目录的 x64 vcruntime140.dll。请完整解压 ZIP，保留两个文件在同一目录。无需管理员权限，不安装全局组件，不包含 Core 或 LibreOffice。托管机含开发工具和预装运行库，通过该机验证不证明未装运行库的电脑也能运行。
 
-- 若提示缺少 VCRUNTIME140.dll，请按所在组织的要求安装或修复[微软官方 x64 运行库](https://aka.ms/vc14/vc_redist.x64.exe)。若缺少系统 ICU、Direct3D 或 DXGI，请通过 Windows 系统更新和设备厂商检查系统与驱动。静默安装预检缺少这些文件时返回 1157。文件存在不保证版本、图形设备或权限可用。
+- 若提示缺少 VCRUNTIME140.dll，请核对压缩包和清单摘要，重新完整解压或重新安装，勿从第三方单独下载 DLL。静默安装预检缺少系统 UCRT、ICU、Direct3D、D3DCompiler 47 或 DXGI 时返回 1157。请通过 Windows 系统更新和设备厂商检查系统与驱动。文件存在不保证版本、图形设备或权限可用。
 - 若启动后黑框闪过且没有主窗口，请先检查系统错误框、事件查看器的“Windows 日志 → 应用程序”和本通道数据根下的 logs。启动早期失败可能没有应用日志。请仅反馈脱敏后的时间、应用版本、系统版本、退出码和错误模块名。不要发账户、凭据或整个数据目录。
 - 若提示无法打开资料目录，请确认安装来源与当前用户的 AppData 访问条件，请勿改用管理员启动、修改权限或删除实例锁。运行中请用 Ctrl+Q 完全退出后再升级。
 
@@ -39,10 +39,14 @@ $compiler = (Resolve-Path '.\NSIS-3.13\Bin\makensis.exe').Path
 & .\scripts\package-windows.ps1 -Channel Preview -InputExe $inputPath -PackageVersion $version -ExpectedSha256 $hash -Compiler $compiler -OutputDirectory .\out
 ~~~
 
-入口验证 AMD64、文件名资源、产品名称、内部标识与版本。输出 setup.exe、同名 JSON 清单与编译记录。请保留清单，勿上传明文内测包或日志到公开位置。
+入口验证 AMD64、Windows GUI 子系统、文件名资源、产品名称、内部标识与版本。输出 setup.exe、ZIP、与安装程序同名的 JSON 清单和编译记录。请保留清单，勿上传明文内测包或日志到公开位置。无通道参数的开发构建保留控制台。
+
+打包机须有获许可的 Visual Studio 2022 与 x64 MSVC。脚本使用 vswhere 和该实例默认工具集的 dumpbin，分别核对主程序与运行库的导入项。当前支持的非系统依赖只有 vcruntime140.dll，若依赖变化则停止打包并复核。原样取自 VC\Redist\MSVC 下的 x64\Microsoft.VC143.CRT，验证 AMD64、文件名、版本与 Microsoft 签名。清单记录相对来源、导入项、版本、签名者及各文件 SHA-256。禁止复制 System32、调试运行库或未核准的文件。分发前按[微软 VS 2022 再分发清单](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution)与[运行库授权要求](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170)核实分发方适用的许可。应用本地 DLL 随后续应用版本维护更新。
 
 ## 验证边界
 
 运行 packaging\windows\test-package.ps1，传入 -Compiler、-SevenZip、-PreviewExe、-StableExe 和新的 -OutputDirectory。仅编译、解包、对账并检查错误输入。该命令不执行安装程序。
+
+分别检查 ZIP 和安装目录下运行中进程实际加载的 vcruntime140.dll 路径、版本和哈希，须与本目录和清单一致。单独占用该 DLL 后尝试升级和卸载，预期均返回 32，旧 EXE、DLL 和版本号保持不变。关闭占用后重试。若文件归属已变，先核查来源，勿强制覆盖。升级时在安装目录暂存新文件和旧文件副本，写入失败尝试恢复，强制断电或进程终止不保证自动恢复。
 
 实际验收仅在一次性 Windows 普通权限环境。检查合成旧库、注册项、协议、启动项和快捷方式，逐通道验证安装后真实窗口、双开、运行中拒绝覆盖、正常退出后静默升级、再次启动、卸载和重装。原始 EXE 启动不得依赖隔离环境变量。使用本地回环单独检查文件、工作台和团队协作画布。不得使用真实用户资料或登录。

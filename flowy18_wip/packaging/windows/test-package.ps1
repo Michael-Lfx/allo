@@ -31,6 +31,9 @@ function Assert-Channel([string]$Name, [string]$Product, [string]$Exe, [string]$
         throw 'Unexpected system integration'
     }
     $instructions = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'installer.nsi') -Raw
+    if ($instructions -match 'Sysnative\\vcruntime' -or $instructions -notmatch 'RuntimeTime') {
+        throw 'Runtime must be app-local and ownership checked'
+    }
     if ($instructions -match '(?im)^\s*(RMDir\s+/r|DeleteRegKey\s+HKCU|Exec(?:Wait|Shell)?\s|Delete\s+.*\*)') {
         throw 'Installer has broad cleanup or starts an application'
     }
@@ -56,7 +59,8 @@ foreach ($i in 0,1) {
     $result = & $package -Channel $channel -Compiler $Compiler -InputExe $inputPath -PackageVersion $version -OutputDirectory $dir -ExpectedSha256 $hash
     $base = "$stem-$version-x64-setup.exe"
     $setup = Join-Path $dir $base
-    if ((Get-Content -LiteralPath "$setup.json" -Raw | ConvertFrom-Json).OutputSha256 -ne $result.OutputSha256 -or
+    $manifest = Get-Content -LiteralPath "$setup.json" -Raw | ConvertFrom-Json
+    if ($manifest.OutputSha256 -ne $result.OutputSha256 -or
         $result.OutputSha256 -ne (Get-FileHash -LiteralPath $setup).Hash -or $result.InputSha256 -ne $hash) {
         throw 'Manifest mismatch'
     }
@@ -67,6 +71,27 @@ foreach ($i in 0,1) {
     $app = @(Get-ChildItem -LiteralPath $extracted -Recurse -File -Filter "$stem.exe")
     if ($app.Count -ne 1 -or (Get-FileHash -LiteralPath $app[0].FullName).Hash -ne $hash) {
         throw 'Extracted file mismatch'
+    }
+    $zip = Join-Path $dir $manifest.ZipName
+    $portable = Join-Path $dir "portable-$i"
+    Expand-Archive -LiteralPath $zip -DestinationPath $portable
+    $dll = 'vcruntime140.dll'
+    $runtime = $manifest.Runtime[0]
+    if ($manifest.Subsystem -ne 'Windows GUI' -or $dll -notin $manifest.Imports -or
+        $manifest.Runtime.Count -ne 1 -or $runtime.Name -ne $dll -or 'kernel32.dll' -notin $runtime.Imports -or
+        $manifest.ZipSha256 -ne (Get-FileHash -LiteralPath $zip).Hash -or
+        (Get-FileHash -LiteralPath "$portable/$stem.exe").Hash -ne $hash -or
+        @(Get-ChildItem -LiteralPath $portable -Force -Recurse).Count -ne 2 -or
+        @(Get-ChildItem -LiteralPath $extracted -Force -Recurse -File | Where-Object Name -ne 'System.dll').Count -ne 2) {
+        throw 'Expected the GUI application and its VC runtime only'
+    }
+    foreach ($folder in $portable, $app[0].DirectoryName) {
+        $local = Join-Path $folder $dll
+        if ($runtime.Sha256 -ne (Get-FileHash -LiteralPath $local).Hash -or
+            $runtime.Version -ne [Diagnostics.FileVersionInfo]::GetVersionInfo($local).FileVersion -or
+            (Get-AuthenticodeSignature -LiteralPath $local).Status -ne 'Valid') {
+            throw 'Runtime mismatch'
+        }
     }
     Assert-UserImage $setup
     if ([Diagnostics.FileVersionInfo]::GetVersionInfo($setup).FileVersion -ne $version) {
@@ -105,4 +130,12 @@ $x86[68] = 0x4c
 $x86[69] = 1
 [IO.File]::WriteAllBytes($bad, $x86)
 Assert-PackagingRejection x86 $bad '1.8.9100.0' (Get-FileHash $bad).Hash $Compiler 'Invalid AMD64 image'
+$x86[68] = 0x64
+$x86[69] = 0x86
+$x86[86] = 2
+$x86[88] = 11
+$x86[89] = 2
+$x86[156] = 3
+[IO.File]::WriteAllBytes($bad, $x86)
+Assert-PackagingRejection console $bad '1.8.9100.0' (Get-FileHash $bad).Hash $Compiler 'Windows GUI'
 if ((Get-ChildItem -LiteralPath $dir -Filter '*-setup.exe').Count -ne 2) { throw 'Unexpected packages' }

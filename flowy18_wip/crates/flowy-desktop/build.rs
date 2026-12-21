@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(flowy_windows_package)");
     println!("cargo:rerun-if-env-changed=FLOWY_BRAND");
     println!("cargo:rerun-if-env-changed=DX_RUSTC");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
@@ -28,6 +29,7 @@ fn version_block() -> String {
     let Some(p) = windows_package::selected() else {
         return String::new();
     };
+    println!("cargo:rustc-cfg=flowy_windows_package");
     let build = std::env::var("FLOWY_WINDOWS_BUILD")
         .unwrap_or_else(|_| "0".to_owned())
         .parse::<u16>()

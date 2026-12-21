@@ -1,6 +1,6 @@
 Unicode true
 RequestExecutionLevel user
-SetCompressor zlib
+SetCompressor /SOLID lzma
 !include x64.nsh
 
 !ifdef PREVIEW
@@ -19,6 +19,7 @@ SetCompressor zlib
 !define ROOT "$LOCALAPPDATA\Programs\${ID}"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ID}"
 !define APP "${BASENAME}.exe"
+!define RUNTIME "vcruntime140.dll"
 !define UNINSTALL "Uninstall.exe"
 !define MENU "$SMPROGRAMS\${PRODUCT}.lnk"
 !define DESKTOP "$DESKTOP\${PRODUCT}.lnk"

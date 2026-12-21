@@ -1,3 +1,5 @@
+#![cfg_attr(flowy_windows_package, windows_subsystem = "windows")]
+
 use flowy_obs::{BootNoteLevel, Telemetry, TelemetryConfig};
 use std::sync::Arc;
 
@@ -318,10 +320,10 @@ fn main() {
                 if let Err(wake_error) =
                     flowy_shell::signal_wake(&data_root, &urls)
                 {
-                    eprintln!(
+                    report_startup_error(&format!(
                         "{} is already running, and wake signal failed ({wake_error}).",
                         flowy_app::brand_api::product()
-                    );
+                    ));
                 }
             } else {
                 report_startup_error(&format!(

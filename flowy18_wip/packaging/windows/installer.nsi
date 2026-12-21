@@ -14,6 +14,10 @@ UninstPage instfiles
 Var Updating
 Var Gate
 Var Created
+Var OldVersion
+Var BackupApp
+Var BackupRuntime
+Var Pending
 
 !macro CheckReservedValues CONFLICT
   StrCpy $1 0
@@ -31,6 +35,7 @@ checkValue:
   StrCmp $0 "NoModify" ${CONFLICT}
   StrCmp $0 "NoRepair" ${CONFLICT}
   StrCmp $0 "AppTime" ${CONFLICT}
+  StrCmp $0 "RuntimeTime" ${CONFLICT}
   StrCmp $0 "UninstallTime" ${CONFLICT}
   StrCmp $0 "MenuTime" ${CONFLICT}
   StrCmp $0 "DesktopTime" ${CONFLICT}
@@ -46,6 +51,7 @@ valuesFree:
   ClearErrors
   DeleteRegValue HKCU "${KEY}" "MenuTime"
   DeleteRegValue HKCU "${KEY}" "AppTime"
+  DeleteRegValue HKCU "${KEY}" "RuntimeTime"
   DeleteRegValue HKCU "${KEY}" "UninstallTime"
   DeleteRegValue HKCU "${KEY}" "NoRepair"
   DeleteRegValue HKCU "${KEY}" "NoModify"
@@ -106,6 +112,14 @@ valuesFree:
   Goto notOwned
 !macroend
 
+!macro CheckAvailable FILE
+  System::Call 'kernel32::CreateFileW(w "$INSTDIR\${FILE}", i 0xC0010000, i 0, p 0, i 3, i 0, p 0) p.r0'
+  ${If} $0 == -1
+    !insertmacro Stop 32 "请先退出程序，再重试。"
+  ${EndIf}
+  System::Call 'kernel32::CloseHandle(p r0)'
+!macroend
+
 !macro CheckOwner
   !insertmacro RejectLink "$LOCALAPPDATA\Programs"
   !insertmacro RejectLink "$INSTDIR"
@@ -117,12 +131,10 @@ valuesFree:
   Goto notOwned
   !insertmacro VerifyFile "$INSTDIR\${UNINSTALL}" UninstallTime
   !insertmacro VerifyFile "$INSTDIR\${APP}" AppTime
+  !insertmacro VerifyFile "$INSTDIR\${RUNTIME}" RuntimeTime
   ; A mapped image or a sharing violation must fail before any metadata changes.
-  System::Call 'kernel32::CreateFileW(w "$INSTDIR\${APP}", i 0xC0000000, i 0, p 0, i 3, i 0, p 0) p.r0'
-  ${If} $0 == -1
-    !insertmacro Stop 32 "请先退出程序，再重试。"
-  ${EndIf}
-  System::Call 'kernel32::CloseHandle(p r0)'
+  !insertmacro CheckAvailable "${APP}"
+  !insertmacro CheckAvailable "${RUNTIME}"
   ; Require KEY_SET_VALUE in the same 64-bit HKCU view before touching files.
   System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w "${KEY}", i 0, i 0x102, *p .r1) i.r0'
   ${If} $0 != 0
@@ -134,9 +146,12 @@ valuesFree:
 Function .onInit
   !insertmacro Initialize
   ; This installer is a 32-bit process. Inspect the native x64 system directory.
-  IfFileExists "$WINDIR\Sysnative\vcruntime140.dll" runtimePresent
-    !insertmacro Stop 1157 "缺少 Microsoft Visual C++ x64 运行库，程序无法启动。请按组织要求从微软官方下载并安装后重试。$\r$\nhttps://aka.ms/vc14/vc_redist.x64.exe"
-runtimePresent:
+  IfFileExists "$WINDIR\Sysnative\ucrtbase.dll" ucrtPresent
+    !insertmacro Stop 1157 "缺少 Windows 通用 C 运行库，请检查系统更新。"
+ucrtPresent:
+  IfFileExists "$WINDIR\Sysnative\d3dcompiler_47.dll" compilerPresent
+    !insertmacro Stop 1157 "缺少 Windows Direct3D 编译器，请检查系统更新。"
+compilerPresent:
   IfFileExists "$WINDIR\Sysnative\icuuc.dll" icuPresent
     !insertmacro Stop 1157 "缺少 Windows x64 的 icuuc.dll。请检查系统版本和系统更新，勿单独下载 DLL。"
 icuPresent:
@@ -158,36 +173,62 @@ Function un.onInit
   !insertmacro Initialize
 FunctionEnd
 
+; Allocate private same-volume paths. CopyFile preserves the ownership timestamps.
+!macro Stage FROM DEST
+  ClearErrors
+  GetTempFileName ${DEST} "$INSTDIR"
+  IfErrors upgradeError
+  System::Call 'kernel32::CopyFileW(w "${FROM}", w "${DEST}", i 0) i.r0'
+  StrCmp $0 0 upgradeError
+!macroend
+
+!macro Replace FILE
+  !insertmacro Stage "$PLUGINSDIR\${FILE}" $Pending
+  System::Call 'kernel32::MoveFileExW(w "$Pending", w "$INSTDIR\${FILE}", i 9) i.r0'
+  StrCmp $0 0 upgradeError
+  StrCpy $Pending ""
+!macroend
+
 Section "${PRODUCT}" Main
   SectionIn RO
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   ClearErrors
   File "${APP}"
+  File "${RUNTIME}"
   IfErrors installError
   ${If} $Updating == 1
     !insertmacro CheckOwner
-    ; Stage beside the target. Never delete or schedule replacement of a busy EXE.
-    System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\${APP}", w "$INSTDIR\app.pending", i 1) i.r0'
-    StrCmp $0 0 installError
-    System::Call 'kernel32::MoveFileExW(w "$INSTDIR\app.pending", w "$INSTDIR\${APP}", i 9) i.r0'
-    ${If} $0 == 0
-      Delete "$INSTDIR\app.pending"
-      !insertmacro Stop 32 "不能替换程序，请退出后重试。"
-    ${EndIf}
-    !insertmacro Remember "$INSTDIR\${APP}" AppTime
+    ClearErrors
+    ReadRegStr $OldVersion HKCU "${KEY}" "DisplayVersion"
+    IfErrors notOwned
+    !insertmacro Stage "$INSTDIR\${APP}" $BackupApp
+    !insertmacro Stage "$INSTDIR\${RUNTIME}" $BackupRuntime
+    !insertmacro Replace "${RUNTIME}"
+    StrCpy $Created 1
+    !insertmacro Replace "${APP}"
+    StrCpy $Created 2
+    ClearErrors
+    GetFileTime "$INSTDIR\${APP}" $0 $1
+    WriteRegStr HKCU "${KEY}" "AppTime" "$0:$1"
+    GetFileTime "$INSTDIR\${RUNTIME}" $0 $1
+    WriteRegStr HKCU "${KEY}" "RuntimeTime" "$0:$1"
     WriteRegStr HKCU "${KEY}" "DisplayVersion" "${PACKAGE_VERSION}"
-    IfErrors installError
+    IfErrors upgradeError
+    Delete "$BackupApp"
+    Delete "$BackupRuntime"
     Goto done
   ${EndIf}
 
   !insertmacro RejectLink "$LOCALAPPDATA\Programs"
   !insertmacro RejectLink "$INSTDIR"
   !insertmacro RejectLink "$INSTDIR\${APP}"
+  !insertmacro RejectLink "$INSTDIR\${RUNTIME}"
   !insertmacro RejectLink "$INSTDIR\${UNINSTALL}"
   !insertmacro RejectLink "${MENU}"
   IfFileExists "${MENU}" notOwned
   IfFileExists "$INSTDIR\${APP}" notOwned
+  IfFileExists "$INSTDIR\${RUNTIME}" notOwned
   IfFileExists "$INSTDIR\${UNINSTALL}" notOwned
   ; A reinstall may find unrelated values preserved during uninstall.
   !insertmacro CheckReservedValues notOwned
@@ -195,12 +236,15 @@ Section "${PRODUCT}" Main
   IfErrors installError
   CreateDirectory "$INSTDIR"
   IfErrors installError
-  System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\${APP}", w "$INSTDIR\${APP}", i 1) i.r0'
+  System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\${RUNTIME}", w "$INSTDIR\${RUNTIME}", i 1) i.r0'
   StrCmp $0 0 installError
   StrCpy $Created 1
-  System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\${UNINSTALL}", w "$INSTDIR\${UNINSTALL}", i 1) i.r0'
+  System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\${APP}", w "$INSTDIR\${APP}", i 1) i.r0'
   StrCmp $0 0 installError
   StrCpy $Created 2
+  System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\${UNINSTALL}", w "$INSTDIR\${UNINSTALL}", i 1) i.r0'
+  StrCmp $0 0 installError
+  StrCpy $Created 3
   WriteRegStr HKCU "${KEY}" "Owner" "${ID}"
   WriteRegStr HKCU "${KEY}" "DisplayName" "${PRODUCT}"
   WriteRegStr HKCU "${KEY}" "DisplayVersion" "${PACKAGE_VERSION}"
@@ -212,27 +256,63 @@ Section "${PRODUCT}" Main
   WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
   IfErrors installError
   !insertmacro Remember "$INSTDIR\${APP}" AppTime
+  !insertmacro Remember "$INSTDIR\${RUNTIME}" RuntimeTime
   !insertmacro Remember "$INSTDIR\${UNINSTALL}" UninstallTime
   SetOutPath "$INSTDIR"
   CreateShortcut "${MENU}" "$INSTDIR\${APP}" "" "$INSTDIR\${APP}"
   IfErrors installError
-  StrCpy $Created 3
+  StrCpy $Created 4
   !insertmacro Remember "${MENU}" MenuTime
   Goto done
+upgradeError:
+  ${If} $Pending != ""
+    Delete "$Pending"
+  ${EndIf}
+  ClearErrors
+  ${If} $Created >= 2
+    System::Call 'kernel32::MoveFileExW(w "$BackupApp", w "$INSTDIR\${APP}", i 9) i.r0'
+    StrCmp $0 0 restoreError
+  ${Else}
+    ${If} $BackupApp != ""
+      Delete "$BackupApp"
+    ${EndIf}
+  ${EndIf}
+  ${If} $Created >= 1
+    System::Call 'kernel32::MoveFileExW(w "$BackupRuntime", w "$INSTDIR\${RUNTIME}", i 9) i.r0'
+    StrCmp $0 0 restoreError
+  ${Else}
+    ${If} $BackupRuntime != ""
+      Delete "$BackupRuntime"
+    ${EndIf}
+  ${EndIf}
+  ${If} $Created >= 2
+    GetFileTime "$INSTDIR\${APP}" $0 $1
+    WriteRegStr HKCU "${KEY}" "AppTime" "$0:$1"
+    GetFileTime "$INSTDIR\${RUNTIME}" $0 $1
+    WriteRegStr HKCU "${KEY}" "RuntimeTime" "$0:$1"
+    WriteRegStr HKCU "${KEY}" "DisplayVersion" "$OldVersion"
+    IfErrors restoreError
+  ${EndIf}
+  !insertmacro Stop 1603 "升级失败，已保留旧版本。请检查权限和剩余空间。"
+restoreError:
+  !insertmacro Stop 1603 "无法完成版本恢复。请退出程序，保留安装目录并联系支持。"
 notOwned:
   !insertmacro Stop 80 "安装目录或系统入口已存在或已更改，未覆盖。"
 installError:
   ; Roll back only files acquired by this invocation, never an upgrade.
   SetOutPath "$PLUGINSDIR"
-  ${If} $Created >= 3
+  ${If} $Created >= 4
     Delete "${MENU}"
   ${EndIf}
-  ${If} $Created >= 2
+  ${If} $Created >= 3
     !insertmacro ForgetPackage
     Delete "$INSTDIR\${UNINSTALL}"
   ${EndIf}
-  ${If} $Created >= 1
+  ${If} $Created >= 2
     Delete "$INSTDIR\${APP}"
+  ${EndIf}
+  ${If} $Created >= 1
+    Delete "$INSTDIR\${RUNTIME}"
     RMDir "$INSTDIR"
   ${EndIf}
   !insertmacro Stop 1603 "无法完成安装，请检查权限和剩余空间。"
@@ -305,6 +385,8 @@ Section "Uninstall"
   Call un.RemoveStartup
   ClearErrors
   Delete "$INSTDIR\${APP}"
+  IfErrors fail
+  Delete "$INSTDIR\${RUNTIME}"
   IfErrors fail
   Delete "$INSTDIR\${UNINSTALL}"
   IfErrors fail
