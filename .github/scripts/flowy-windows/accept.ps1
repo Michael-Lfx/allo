@@ -20,8 +20,12 @@ $admin = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsI
 # Use the built-in Basic User level for the complete child process tree.
 if ($admin) {
     if ($script -match '\s') { throw 'Unexpected checkout path' }
-    & runas.exe /env /trustlevel:0x20000 "pwsh.exe -NoProfile -NonInteractive -STA -File $script $flag"
-    if ($LASTEXITCODE) { throw 'Basic User launch failed' }
+    # runas writes to a console, which an Actions step does not provide.
+    $argsLine = '/trustlevel:0x20000 "pwsh.exe -NoProfile -NonInteractive -STA -File {0} {1}"' -f $script,$flag
+    $launcher = Start-Process "$env:SystemRoot\System32\runas.exe" -ArgumentList $argsLine -WindowStyle Hidden -PassThru
+    if (!$launcher.WaitForExit(30000) -or $launcher.ExitCode -ne 0) {
+        throw "Basic User launch failed rc=$($launcher.ExitCode)"
+    }
 } else {
     Start-Process pwsh -ArgumentList "-NoProfile -NonInteractive -STA -File `"$script`" $flag" -NoNewWindow
 }
