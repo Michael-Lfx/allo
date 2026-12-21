@@ -102,8 +102,7 @@ function Open-Studio($c,[switch]$Shortcut,[switch]$Portable) {
     } 'GPUI window' 60
     $productWindow = $proc.MainWindowHandle
     # MainModule can be unavailable during process startup. Check the same
-    # process once its own window exists, before probing any controls.
-    $proc.Refresh()
+    # process once its own window exists. Keep the validated window cached for exit.
     if ($proc.HasExited) { throw "Exited $($proc.ExitCode)" }
     Require ($proc.Path -eq $binary) 'launch path'
     Until { (Test-Locked $c.Lock) -and (Test-Path "$($c.Data)\logs") -and
