@@ -12,7 +12,6 @@ use super::{
     ChatFeed, OpenTask, QuoteMessage, SaveMessageAsMemory, is_known_i18n_key,
     sanitize_user_facing_bubble,
 };
-use crate::markdown;
 use crate::quote::build_quote_from_assistant_line;
 
 impl ChatFeed {
@@ -280,16 +279,13 @@ impl ChatFeed {
                 .w_full()
                 .into_any_element();
         }
-        let markdown_body = div()
-            .w_full()
-            .min_w_0()
-            .text_sm()
-            .whitespace_normal()
-            .child(if is_streaming {
-                markdown::render_streaming(display_text, self.theme, &self.i18n)
-            } else {
-                markdown::render(display_text, self.theme, &self.i18n)
-            });
+        let markdown_body = super::assistant_body(
+            ("chat-body", row_id),
+            display_text,
+            is_streaming,
+            self.theme,
+            &self.i18n,
+        );
         if is_process {
             return div()
                 .id(("chat-assistant", row_id))

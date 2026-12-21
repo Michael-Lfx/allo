@@ -17,17 +17,13 @@ use inline::close_unclosed_fence;
 
 const MAX_STREAMING_BYTES: usize = 16 * 1024;
 
-pub fn render(source: &str, theme: ResolvedTheme, i18n: &I18n) -> Div {
-    let renderer = Renderer::new(&theme, i18n, true);
-    let body = if let Some(nodes) = parse_cached(source) {
-        renderer.blocks(&nodes)
-    } else {
-        div()
-            .w_full()
-            .min_w_0()
-            .whitespace_normal()
-            .child(source.to_owned())
-    };
+fn fallback(source: &str) -> Div {
+    div().w_full().min_w_0().whitespace_normal().child(
+        flowy_ui::selectable::text("markdown-fallback", source.to_owned()),
+    )
+}
+
+fn container(body: Div) -> Div {
     div()
         .flex()
         .flex_col()
@@ -37,42 +33,27 @@ pub fn render(source: &str, theme: ResolvedTheme, i18n: &I18n) -> Div {
         .child(body)
 }
 
-/// Lightweight streaming Markdown renderer.
-///
-/// Avoids raw `**` / backtick leakage during live tokens while keeping
-/// interactive/a11y nodes off until the turn settles, closing partial code
-/// fences, and falling back cleanly past 16 KiB.
+pub fn render(source: &str, theme: ResolvedTheme, i18n: &I18n) -> Div {
+    let body = parse_cached(source).map_or_else(
+        || fallback(source),
+        |nodes| Renderer::new(&theme, i18n, true).blocks(&nodes),
+    );
+    container(body)
+}
+
+/// Keep interactive controls off until the turn settles. Temporary fence
+/// completion must never leak into the selectable fallback.
 pub fn render_streaming(
     source: &str,
     theme: ResolvedTheme,
     i18n: &I18n,
 ) -> Div {
     if source.len() > MAX_STREAMING_BYTES {
-        return div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .min_w_0()
-            .text_sm()
-            .whitespace_normal()
-            .child(source.to_owned());
+        return container(fallback(source));
     }
-    let normalized = close_unclosed_fence(source);
-    let renderer = Renderer::new(&theme, i18n, false);
-    let body = if let Some(nodes) = parse(&normalized) {
-        renderer.blocks(&nodes)
-    } else {
-        div()
-            .w_full()
-            .min_w_0()
-            .whitespace_normal()
-            .child(source.to_owned())
-    };
-    div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .min_w_0()
-        .text_sm()
-        .child(body)
+    let body = parse(&close_unclosed_fence(source)).map_or_else(
+        || fallback(source),
+        |nodes| Renderer::new(&theme, i18n, false).blocks(&nodes),
+    );
+    container(body)
 }

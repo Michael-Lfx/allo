@@ -23,6 +23,7 @@ mod cards;
 mod deliverables_cache;
 mod events;
 mod indicator;
+mod message_body;
 mod navigation;
 mod process_blocks;
 mod projection_sync;
@@ -42,6 +43,7 @@ pub use events::{
     RetryAutomation, RevealFile, SaveMessageAsMemory,
 };
 pub use indicator::{WorkingIndicator, WorkingIndicatorEvent};
+pub use message_body::assistant_body;
 #[cfg(test)]
 pub use process_blocks::tool_result_display_label;
 #[cfg(test)]

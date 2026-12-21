@@ -261,7 +261,8 @@ impl gpui::Render for NarrowCodeHarness {
             .min_w_0()
             .flex()
             .flex_col()
-            .child(content)
+            .child(gpui_kit::base::TextSelectionLayer)
+            .child(content.debug_selector(|| "markdown-test-body".to_owned()))
     }
 }
 
@@ -472,4 +473,64 @@ fn table_url_break_opportunities_wrap_long_urls_without_mutating_link_targets()
         _ => None,
     });
     assert_eq!(link_url, Some(raw_url));
+}
+
+fn drag_from_start(
+    cx: &mut gpui::VisualTestContext,
+    end_y: gpui::Pixels,
+) -> String {
+    use gpui::{Modifiers, MouseButton, point, px};
+    use gpui_kit::base::TextSelection;
+
+    let end = point(px(200.), end_y);
+    cx.simulate_mouse_down(
+        point(px(1.), px(10.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        TextSelection::selected_text(window, cx)
+    })
+}
+
+#[gpui::test]
+fn markdown_fallback_keeps_original_text_selectable(
+    cx: &mut gpui::TestAppContext,
+) {
+    // A literal first line distinguishes fallback from parsed emphasis.
+    for (streaming, tail) in [
+        (true, "x".repeat(super::MAX_STREAMING_BYTES)),
+        (false, "x".repeat(MAX_BYTES)),
+        (true, format!("{}deep", "> ".repeat(33))),
+        (false, "x\n\n".repeat(1500)),
+    ] {
+        let source = format!("**raw**\n\n{tail}");
+        let (_, cx) = cx.add_window_view(|_, _| NarrowCodeHarness {
+            source,
+            streaming,
+            theme: ResolvedTheme::resolve(ThemeOptions::default(), false),
+            i18n: I18n::embedded("Flowy"),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(drag_from_start(cx, gpui::px(10.)).trim(), "**raw**");
+    }
+}
+
+#[gpui::test]
+fn markdown_drag_spans_paragraph_list_and_code(cx: &mut gpui::TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| NarrowCodeHarness {
+        source: "alpha\n\n- beta\n\n```\ngamma\n```\n\ndelta".into(),
+        streaming: false,
+        theme: ResolvedTheme::resolve(ThemeOptions::default(), false),
+        i18n: I18n::embedded("Flowy"),
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let bounds = cx.debug_bounds("markdown-test-body").expect("body");
+    let selected = drag_from_start(cx, bounds.bottom() - gpui::px(10.));
+    for word in ["alpha", "beta", "gamma", "delta"] {
+        assert!(selected.contains(word), "missing {word} in {selected:?}");
+    }
 }
