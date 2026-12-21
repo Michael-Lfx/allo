@@ -675,7 +675,7 @@ fn member_object(f: &DispatchFixture, id: &str, label: String) {
         filename: Some(label),
         extension: "md".into(),
         anchor_summary: String::new(),
-        overrides: Default::default(),
+        overrides: std::collections::BTreeMap::default(),
         verify_state: ObjectVerifyState::Unverified,
     }];
     engine
@@ -984,6 +984,6 @@ fn member_focus_safe_reuse_scope() {
             Some("OBJECT_OWNERSHIP_DENIED")
         ]
     );
-    assert!(f.handle.child_works(&other).is_empty());
+    assert_eq!(f.handle.child_works(&other).len(), 0);
     assert_eq!(f.handle.child_works(&f.router).len(), 2);
 }

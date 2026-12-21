@@ -510,7 +510,9 @@ impl TeamCanvasView {
                     "team-session-group-entry",
                     Animation::new(theme::motion::FAST)
                         .with_easing(theme::motion::entrance()),
-                    |card, progress| card.opacity(0.5 + 0.5 * progress),
+                    |card, progress| {
+                        card.opacity(0.5_f32.mul_add(progress, 0.5))
+                    },
                 )
                 .into_any_element();
         }
