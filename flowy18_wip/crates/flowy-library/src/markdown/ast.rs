@@ -10,7 +10,7 @@ use pulldown_cmark::{
 };
 
 pub(super) const MAX_BYTES: usize = 64 * 1024;
-const MAX_EVENTS: usize = 4096;
+pub(super) const MAX_EVENTS: usize = 4096;
 const MAX_DEPTH: usize = 32;
 pub(super) const MAX_CACHED_DOCS: usize = 64;
 
@@ -41,7 +41,7 @@ pub(super) enum OwnedTag {
 }
 
 impl OwnedTag {
-    fn from_tag(tag: Tag<'_>) -> Self {
+    pub(super) fn from_tag(tag: Tag<'_>) -> Self {
         match tag {
             Tag::Paragraph => Self::Paragraph,
             Tag::Heading { level, .. } => Self::Heading { level },
@@ -141,10 +141,13 @@ pub(super) fn parse(source: &str) -> Option<Vec<OwnedNode>> {
     if source.len() > MAX_BYTES {
         return None;
     }
-    let options = Options::ENABLE_TABLES
+    parse_events(Parser::new_ext(source, options()))
+}
+
+pub(super) fn options() -> Options {
+    Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS;
-    parse_events(Parser::new_ext(source, options))
+        | Options::ENABLE_TASKLISTS
 }
 
 pub(super) fn parse_events<'a>(

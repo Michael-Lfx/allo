@@ -604,3 +604,23 @@ fn markdown_pinned_rows_across_viewports(cx: &mut gpui::TestAppContext) {
         (0..=16).map(|i| format!("row{i:03}")).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn message_boundaries_preserve_structures_and_localize_overflow() {
+    let source = "# title\n\nTitle\n---\n\n- a\n  - b\n\n> note\n\n[link][ref]\n\n|one|two|\n|---|---|\n|甲|乙|\n\n[ref]: https://example.org\n";
+    let mut blocks = Vec::new();
+    super::document::parse_suffix(source, 0, &mut blocks);
+    assert_eq!(
+        blocks
+            .iter()
+            .flat_map(|b| b.nodes.iter().cloned())
+            .collect::<Vec<_>>(),
+        parse(source).unwrap()
+    );
+    let text = format!("**ok**\n\n{}bad\n\n# end", "> ".repeat(33));
+    blocks.clear();
+    super::document::parse_suffix(&text, 0, &mut blocks);
+    assert_eq!(blocks.len(), 3);
+    assert!(blocks[1].nodes.is_empty());
+    assert_eq!(&text[blocks[2].range.clone()], "# end");
+}
