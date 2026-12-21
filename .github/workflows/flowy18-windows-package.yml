@@ -31,7 +31,8 @@ concurrency:
 jobs:
   package:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
-    runs-on: windows-2025
+    # package-windows.ps1 requires VS 2022 and the matching VC143 x64 redist.
+    runs-on: windows-2022
     timeout-minutes: 300
     defaults:
       run:
@@ -64,6 +65,7 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
         with:
           arch: x64
+          vsversion: '2022'
       - name: 固定工具链与打包工具
         run: |
           node scripts/ci-use-crates-io.mjs

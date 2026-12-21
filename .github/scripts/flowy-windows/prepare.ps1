@@ -1,4 +1,19 @@
 $ErrorActionPreference = 'Stop'
+# Validate the actual build and redistribution toolchain before compiling Rust.
+$where = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+$vs = & $where -latest -version '[17,18)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if ($LASTEXITCODE -or !$vs -or $env:VisualStudioVersion -ne '17.0' -or
+    $env:VSINSTALLDIR.TrimEnd('\') -ne $vs.TrimEnd('\')) { throw 'Expected Visual Studio 2022 x64 MSVC' }
+$tools = (Get-Content "$vs/VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt" -Raw).Trim()
+$redist = (Get-Content "$vs/VC/Auxiliary/Build/Microsoft.VCRedistVersion.default.txt" -Raw).Trim()
+$dll = "$vs/VC/Redist/MSVC/$redist/x64/Microsoft.VC143.CRT/vcruntime140.dll"
+$sig = Get-AuthenticodeSignature -LiteralPath $dll
+if (!(Test-Path "$vs/VC/Tools/MSVC/$tools/bin/Hostx64/x64/dumpbin.exe" -PathType Leaf) -or
+    $sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)' -or
+    [version](Get-Item $dll).VersionInfo.FileVersion -lt [version]$redist) {
+    throw 'Expected matching signed VC143 runtime and x64 toolchain'
+}
+"MSVC $tools signed x64 VC143 $redist"
 $archive = "$env:RUNNER_TEMP/nsis.zip"
 $url = 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip'
 Invoke-WebRequest $url -OutFile $archive
