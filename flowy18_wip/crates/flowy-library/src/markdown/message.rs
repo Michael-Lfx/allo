@@ -1,8 +1,13 @@
 //! Chat-only entry. Library and attachment renderers retain their existing limits.
 use super::{blocks::Renderer, cache};
+use super::{document::Block, groups::Groups};
 use flowy_i18n::I18n;
 use flowy_ui::ResolvedTheme;
 use gpui::{App, IntoElement, RenderOnce, Window, div, prelude::*};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 #[derive(IntoElement)]
 struct Message {
@@ -10,6 +15,7 @@ struct Message {
     streaming: bool,
     theme: ResolvedTheme,
     i18n: I18n,
+    adjust: Rc<dyn Fn(gpui::Pixels)>,
 }
 
 pub fn render_message(
@@ -17,13 +23,22 @@ pub fn render_message(
     streaming: bool,
     theme: ResolvedTheme,
     i18n: &I18n,
+    adjust: impl Fn(gpui::Pixels) + 'static,
 ) -> impl IntoElement {
     Message {
         source: source.to_owned(),
         streaming,
         theme,
         i18n: i18n.clone(),
+        adjust: Rc::new(adjust),
     }
+}
+
+#[derive(Default)]
+struct Display {
+    selected: Rc<Cell<usize>>,
+    groups: Rc<Groups>,
+    last: RefCell<Option<(Block, Option<String>)>>,
 }
 
 impl RenderOnce for Message {
@@ -38,36 +53,81 @@ impl RenderOnce for Message {
             .w_full()
             .min_w_0()
             .gap(self.theme.space(10.));
+        let mut budget = 16 * 1024 * 1024;
         for block in blocks.iter() {
             let state = window.use_keyed_state(
                 ("message-selection", block.range.start),
                 cx,
-                |_, _| {
-                    (
-                        std::rc::Rc::new(std::cell::Cell::new(0usize)),
-                        std::rc::Rc::new(super::groups::Groups::default()),
-                    )
-                },
+                |_, _| Display::default(),
             );
+            let display = state.read(cx);
+            let frozen =
+                display.selected.get() > 0 || display.groups.selected();
+            let mut last = display.last.borrow_mut();
+            if !frozen {
+                *last = if self.streaming
+                    && block.bytes + block.range.len() <= budget
+                {
+                    budget -= block.bytes + block.range.len();
+                    Some((
+                        block.clone(),
+                        (block.nodes.is_empty() || !block.widths.is_empty())
+                            .then(|| {
+                                self.source[block.range.clone()].to_owned()
+                            }),
+                    ))
+                } else {
+                    None
+                };
+            }
+            let previous = last.as_ref().filter(|_| frozen);
+            // Previously rendered rows stay attached to their handles. New table
+            // rows can appear immediately using the frozen column widths.
+            let current = block;
+            let block = previous.map_or(current, |(saved, _)| saved);
+            let nodes = if !block.widths.is_empty()
+                && block.widths.len() == current.widths.len()
+                && previous.is_none_or(|(_, raw)| {
+                    raw.as_ref().is_some_and(|s| {
+                        s.ends_with('\n')
+                            && self.source.get(block.range.clone())
+                                == Some(s.as_str())
+                    })
+                })
+                && current.range.end >= block.range.end
+            {
+                &current.nodes
+            } else {
+                &block.nodes
+            };
             let scope = super::runs::Scope {
                 start: block.range.start,
                 theme: self.theme,
-                selected: state.read(cx).0.clone(),
-                groups: state.read(cx).1.clone(),
+                selected: display.selected.clone(),
+                groups: display.groups.clone(),
+                frozen,
+                adjust: self.adjust.clone(),
             };
             let content = if block.nodes.is_empty() {
                 div().w_full().min_w_0().child(super::runs::Run {
                     scope,
                     id: 0,
-                    text: self.source[block.range.clone()].to_owned(),
+                    text: previous
+                        .and_then(|(_, raw)| raw.clone())
+                        .unwrap_or_else(|| {
+                            self.source[block.range.clone()].to_owned()
+                        }),
                     styles: Vec::new(),
                 })
             } else {
-                let mut renderer =
-                    Renderer::new(&self.theme, &self.i18n, !self.streaming);
+                let mut renderer = Renderer::new(
+                    &self.theme,
+                    &self.i18n,
+                    !self.streaming && previous.is_none(),
+                );
                 renderer.scope = Some(scope);
                 renderer.widths = Some(&block.widths);
-                renderer.blocks(&block.nodes)
+                renderer.blocks(nodes)
             };
             body = body.child(
                 div()

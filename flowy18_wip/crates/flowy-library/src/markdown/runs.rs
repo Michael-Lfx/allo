@@ -68,6 +68,8 @@ pub(super) struct Scope {
     pub theme: ResolvedTheme,
     pub selected: Rc<Cell<usize>>,
     pub groups: Rc<super::groups::Groups>,
+    pub frozen: bool,
+    pub adjust: Rc<dyn Fn(Pixels)>,
 }
 #[derive(IntoElement)]
 pub(super) struct Run {

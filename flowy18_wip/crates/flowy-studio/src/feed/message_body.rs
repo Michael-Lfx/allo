@@ -12,6 +12,7 @@ pub fn assistant_body(
     streaming: bool,
     theme: ResolvedTheme,
     i18n: &I18n,
+    adjust: impl Fn(gpui::Pixels) + 'static,
 ) -> impl IntoElement {
     // Scope Markdown's local block and control IDs to this message.
     div()
@@ -25,5 +26,6 @@ pub fn assistant_body(
             streaming,
             theme,
             i18n,
+            adjust,
         ))
 }

@@ -734,6 +734,7 @@ impl WorkStageCanvasView {
                         ix,
                         line,
                         self.snapshot.as_ref().and_then(|s| s.streaming_row),
+                        &self.scroll,
                         &self.i18n,
                         theme,
                     ) else {
@@ -825,6 +826,7 @@ impl WorkStageCanvasView {
         ix: usize,
         line: &ChatLine,
         streaming_row: Option<usize>,
+        scroll: &ScrollHandle,
         i18n: &I18n,
         theme: theme::ResolvedTheme,
     ) -> Option<AnyElement> {
@@ -845,6 +847,7 @@ impl WorkStageCanvasView {
         };
         let body = match line {
             ChatLine::Assistant { .. } | ChatLine::ArtifactText { .. } => {
+                let scroll = scroll.clone();
                 crate::feed::assistant_body(
                     ("work-body", ix),
                     &display,
@@ -852,6 +855,11 @@ impl WorkStageCanvasView {
                         && matches!(line, ChatLine::Assistant { .. }),
                     theme,
                     i18n,
+                    move |delta| {
+                        let mut offset = scroll.offset();
+                        offset.y -= delta;
+                        scroll.set_offset(offset);
+                    },
                 )
                 .into_any_element()
             }

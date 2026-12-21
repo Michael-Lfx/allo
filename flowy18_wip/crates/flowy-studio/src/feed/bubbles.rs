@@ -279,6 +279,7 @@ impl ChatFeed {
                 .w_full()
                 .into_any_element();
         }
+        let list = self.list.clone();
         let markdown_body = super::assistant_body(
             gpui::ElementId::NamedInteger(
                 format!("chat-body-{}", self.session).into(),
@@ -288,6 +289,7 @@ impl ChatFeed {
             is_streaming,
             self.theme,
             &self.i18n,
+            move |delta| list.scroll_by(delta),
         );
         if is_process {
             return div()
