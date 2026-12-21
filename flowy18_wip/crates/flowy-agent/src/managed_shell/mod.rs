@@ -69,7 +69,7 @@ fn requires_office(args: &serde_json::Value) -> bool {
         })
 }
 
-pub(crate) fn required_component(args: &serde_json::Value) -> Component {
+pub fn required_component(args: &serde_json::Value) -> Component {
     if requires_office(args) {
         Component::Office
     } else {

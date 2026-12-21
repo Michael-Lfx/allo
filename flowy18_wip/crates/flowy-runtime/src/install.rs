@@ -271,7 +271,7 @@ fn check_office(run: &Path, cache: &Path) -> Result<()> {
 
 // Detect damage to an installed component independently of the archive cache.
 // Only the installer records a baseline, after the signed package passed self-checks.
-pub(super) const fn critical_paths(part: Component) -> &'static [&'static str] {
+pub const fn critical_paths(part: Component) -> &'static [&'static str] {
     match part {
         Component::Core => &[
             "python/python.exe",
