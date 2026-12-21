@@ -15,6 +15,31 @@ Var Updating
 Var Gate
 Var Created
 
+!macro CheckReservedValues CONFLICT
+  StrCpy $1 0
+checkValue:
+  ClearErrors
+  EnumRegValue $0 HKCU "${KEY}" $1
+  IfErrors valuesFree
+  StrCmp $0 "Owner" ${CONFLICT}
+  StrCmp $0 "InstallLocation" ${CONFLICT}
+  StrCmp $0 "DisplayName" ${CONFLICT}
+  StrCmp $0 "DisplayVersion" ${CONFLICT}
+  StrCmp $0 "DisplayIcon" ${CONFLICT}
+  StrCmp $0 "UninstallString" ${CONFLICT}
+  StrCmp $0 "QuietUninstallString" ${CONFLICT}
+  StrCmp $0 "NoModify" ${CONFLICT}
+  StrCmp $0 "NoRepair" ${CONFLICT}
+  StrCmp $0 "AppTime" ${CONFLICT}
+  StrCmp $0 "UninstallTime" ${CONFLICT}
+  StrCmp $0 "MenuTime" ${CONFLICT}
+  StrCmp $0 "DesktopTime" ${CONFLICT}
+  IntOp $1 $1 + 1
+  Goto checkValue
+valuesFree:
+  ClearErrors
+!macroend
+
 !macro ForgetPackage
   ; Preserve any values or subkeys not created by this package.
   DeleteRegValue HKCU "${KEY}" "DesktopTime"
@@ -98,6 +123,12 @@ Var Created
     !insertmacro Stop 32 "请先退出程序，再重试。"
   ${EndIf}
   System::Call 'kernel32::CloseHandle(p r0)'
+  ; Require KEY_SET_VALUE in the same 64-bit HKCU view before touching files.
+  System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w "${KEY}", i 0, i 0x102, *p .r1) i.r0'
+  ${If} $0 != 0
+    !insertmacro Stop 5 "无法更新当前用户的卸载项，请检查权限。"
+  ${EndIf}
+  System::Call 'advapi32::RegCloseKey(p r1)'
 !macroend
 
 Function .onInit
@@ -146,28 +177,7 @@ Section "${PRODUCT}" Main
   IfFileExists "$INSTDIR\${APP}" notOwned
   IfFileExists "$INSTDIR\${UNINSTALL}" notOwned
   ; A reinstall may find unrelated values preserved during uninstall.
-  StrCpy $1 0
-checkValue:
-  ClearErrors
-  EnumRegValue $0 HKCU "${KEY}" $1
-  IfErrors valuesFree
-  StrCmp $0 "Owner" notOwned
-  StrCmp $0 "InstallLocation" notOwned
-  StrCmp $0 "DisplayName" notOwned
-  StrCmp $0 "DisplayVersion" notOwned
-  StrCmp $0 "DisplayIcon" notOwned
-  StrCmp $0 "UninstallString" notOwned
-  StrCmp $0 "QuietUninstallString" notOwned
-  StrCmp $0 "NoModify" notOwned
-  StrCmp $0 "NoRepair" notOwned
-  StrCmp $0 "AppTime" notOwned
-  StrCmp $0 "UninstallTime" notOwned
-  StrCmp $0 "MenuTime" notOwned
-  StrCmp $0 "DesktopTime" notOwned
-  IntOp $1 $1 + 1
-  Goto checkValue
-valuesFree:
-  ClearErrors
+  !insertmacro CheckReservedValues notOwned
   WriteUninstaller "$PLUGINSDIR\${UNINSTALL}"
   IfErrors installError
   CreateDirectory "$INSTDIR"
@@ -286,6 +296,7 @@ Section "Uninstall"
   Delete "$INSTDIR\${UNINSTALL}"
   IfErrors fail
   !insertmacro ForgetPackage
+  !insertmacro CheckReservedValues fail
   RMDir "$INSTDIR"
   SetErrorLevel 0
   Goto done
