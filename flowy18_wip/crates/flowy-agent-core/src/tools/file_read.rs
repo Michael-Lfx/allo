@@ -44,6 +44,10 @@ const SENSITIVE_CREDENTIAL_MARKERS: &[(&str, &str)] = &[
     ("/flowy/flowy/data/auth", "Flowy account auth store"),
     ("/flowystudio/data/auth", "Flowy account auth store"),
     (
+        "/flowystudio.1.8.preview/data/auth",
+        "Flowy account auth store",
+    ),
+    (
         "/library/application support/com.flowy.flowy/auth",
         "macOS Flowy account auth store",
     ),
@@ -539,6 +543,8 @@ mod tests {
         );
 
         for bypass in [
+            "/roaming/FlowyStudio/data/auth/session.json",
+            "/local/FlowyStudio.1.8.Preview/data/auth/session.json",
             "/.kube/./config",
             "/etc//shadow",
             "/etc/ssl/../shadow",

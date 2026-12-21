@@ -271,12 +271,7 @@ impl FlowyApp {
                 canvas.child(page)
             }
             Section::Studio | Section::Board => {
-                let progress = self.setup.as_ref().and_then(|setup| {
-                    runtime::setup::background_progress(
-                        setup, self.theme, &self.i18n, cx,
-                    )
-                });
-                let canvas = canvas.flex_col().children(progress);
+                let canvas = canvas.flex_col();
                 let studio = self.studio.clone();
                 if self.section == Section::Studio
                     && self.active_dialog == state::ActiveDialog::QuickSearch
@@ -363,27 +358,6 @@ impl Render for FlowyApp {
         if self.custom_caption_bar != custom_caption_bar {
             self.custom_caption_bar = custom_caption_bar;
             self.sync_studio_shell_nav(cx);
-        }
-        if let Some(setup) = &self.setup
-            && setup.read(cx).blocking()
-        {
-            let mut root = div()
-                .id("flowy")
-                .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
-                .on_action(|_: &FocusPrevious, window, cx| {
-                    window.focus_prev(cx);
-                })
-                .size_full()
-                .flex()
-                .flex_col()
-                .bg(self.theme.canvas())
-                .font(flowy_ui::ui_font_for_locale(self.i18n.locale().code()));
-            if self.custom_caption_bar {
-                root = root.child(self.window_caption_bar(cx));
-            }
-            return root.child(runtime::setup::view(
-                setup, self.theme, &self.i18n, true, cx,
-            ));
         }
         self.apply_pending_input_text(window, cx);
         let board_modal_scope = (self.screen == Screen::Main
@@ -1043,9 +1017,7 @@ impl FlowyApp {
                 theme: self.theme,
                 about_body,
                 environment: self.setup.as_ref().map(|setup| {
-                    runtime::setup::view(
-                        setup, self.theme, &self.i18n, false, cx,
-                    )
+                    runtime::setup::view(setup, self.theme, &self.i18n, cx)
                 }),
             },
             cx,

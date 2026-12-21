@@ -1,11 +1,7 @@
 {
-  "setup.title": "Ti diamo il benvenuto in {product}",
-  "setup.subtitle": "Il primo download degli strumenti di base può richiedere alcuni minuti.",
   "setup.workspace": "Creazione dello spazio di lavoro",
   "setup.core": "Strumenti di base",
   "setup.office": "Strumenti per documenti",
-  "setup.optional": "Puoi iniziare mentre gli strumenti per i documenti vengono configurati in background.",
-  "setup.background": "Inizia",
   "setup.check": "Verifica dell’ambiente…",
   "setup.repair": "Ripara",
   "setup.space": "Libera almeno 4 GB e riprova.",

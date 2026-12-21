@@ -8,6 +8,10 @@ pub fn is_enabled() -> bool {
 pub fn refresh() -> Result<(), String> {
     let path = path().ok_or_else(|| "autostart is unsupported".to_owned())?;
     let body = launch_body()?;
+    #[cfg(windows)]
+    if crate::is_windows_package(crate::brand().bundle_id) {
+        return check_owner(&path, body.as_bytes());
+    }
     refresh_file(&path, body.as_bytes()).map_err(|error| error.to_string())
 }
 
@@ -20,6 +24,11 @@ fn refresh_file(path: &std::path::Path, body: &[u8]) -> std::io::Result<()> {
 
 pub fn set_enabled(enabled: bool) -> Result<(), String> {
     let path = path().ok_or_else(|| "autostart is unsupported".to_owned())?;
+    #[cfg(windows)]
+    if crate::is_windows_package(crate::brand().bundle_id) && fs::is_file(&path)
+    {
+        check_owner(&path, launch_body()?.as_bytes())?;
+    }
     if enabled {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -68,6 +77,31 @@ fn path() -> Option<PathBuf> {
     }
 }
 
+#[cfg(windows)]
+fn package_launcher() -> Option<&'static str> {
+    match crate::brand().bundle_id {
+        "com.Flowy.Studio.Preview" => Some(
+            r"%LOCALAPPDATA%\Programs\FlowyStudio.1.8.Preview\FlowyPreview.exe",
+        ),
+        "com.Flowy.Studio" => {
+            Some(r"%LOCALAPPDATA%\Programs\FlowyStudio\FlowyStudio.exe")
+        }
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn check_owner(path: &std::path::Path, body: &[u8]) -> Result<(), String> {
+    flowy_core::persistence::ensure_no_symlink_components(path)
+        .map_err(|err| err.to_string())?;
+    if fs::read(path).map_err(|err| err.to_string())? != body {
+        return Err(
+            "Windows startup file belongs to another application".into()
+        );
+    }
+    Ok(())
+}
+
 fn launch_body() -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let exe = exe.display().to_string();
@@ -105,7 +139,7 @@ fn launch_body() -> Result<String, String> {
     {
         Ok(format!(
             "@echo off\r\nstart \"\" \"{}\"\r\n",
-            exe.replace('"', "")
+            package_launcher().unwrap_or(&exe).replace('"', "")
         ))
     }
     #[cfg(not(any(

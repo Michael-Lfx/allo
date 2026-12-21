@@ -71,6 +71,11 @@ const SENSITIVE_PATH_MARKERS: &[(&str, &str)] = &[
     ("/.git-credentials", "Git credentials store"),
     ("~/.git-credentials", "Git credentials store"),
     ("flowy/flowy/data/auth", "Flowy account auth store"),
+    ("flowystudio/data/auth", "Flowy account auth store"),
+    (
+        "flowystudio.1.8.preview/data/auth",
+        "Flowy account auth store",
+    ),
     (
         "library/application support/com.flowy.flowy/auth",
         "macOS Flowy account auth store",
@@ -2922,6 +2927,8 @@ mod tests {
             "cat ~/.ssh/id_rsa",
             "Get-Content $env:USERPROFILE\\.ssh\\config",
             "type %APPDATA%\\Flowy\\Flowy\\data\\auth\\session.json",
+            "type %APPDATA%\\FlowyStudio\\data\\auth\\session.json",
+            "type %LOCALAPPDATA%\\FlowyStudio.1.8.Preview\\data\\auth\\session.json",
             "cat /etc/shadow",
             "ls ~/.aws/credentials",
             "dir C:\\Windows\\System32\\config\\SAM",

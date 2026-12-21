@@ -1,4 +1,4 @@
-//! The app owns this worker even when the startup view has been dismissed.
+//! Local discovery runs alongside login. Only Settings may request a component.
 use super::background_worker::{push_stream_note, spawn_stream};
 use crate::i18n::I18n;
 use flowy_runtime::{Component, Environment, Failure, Phase, Status};
@@ -10,7 +10,7 @@ pub(in crate::app) struct Setup {
     pub(in crate::app) service: Environment,
     status: Status,
     worker: Option<Task<()>>,
-    background: bool,
+    requested: Option<Component>,
 }
 
 impl Setup {
@@ -26,40 +26,32 @@ impl Setup {
             service: Environment::new(root),
             status: Status::default(),
             worker: None,
-            background: false,
+            requested: None,
         })
     }
-    pub(in crate::app) fn blocking(&self) -> bool {
-        self.status.core.is_none()
-            || (!self.background && self.status.phase != Phase::Ready)
-    }
-    fn update(&mut self, next: Status) {
-        // The first notice is already stage two when the core survived a restart.
-        if (self.status.phase == Phase::Workspace && next.core.is_some())
-            || next.phase == Phase::Ready
-        {
-            self.background = true;
-        }
-        self.status = next;
-    }
-}
 
-impl Setup {
     pub(in crate::app) fn start_environment(
         &mut self,
-        repair: Option<Component>,
+        requested: Option<Component>,
         cx: &mut Context<'_, Self>,
     ) {
         if self.worker.is_some() {
             return;
         }
+        self.requested = requested;
+        self.status.phase = if requested.is_some() {
+            Phase::Checking
+        } else {
+            Phase::Workspace
+        };
         let service = self.service.clone();
         let worker = spawn_stream(
             self,
             cx,
             "flowy-setup",
             move |queue| {
-                service.prepare(repair, |s| push_stream_note(&queue, Some(s)));
+                service
+                    .prepare(requested, |s| push_stream_note(&queue, Some(s)));
             },
             |error| {
                 tracing::warn!(%error, "runtime worker stopped");
@@ -68,7 +60,7 @@ impl Setup {
             |setup, batch, cx| {
                 for note in batch {
                     if let Some(s) = note {
-                        setup.update(s);
+                        setup.status = s;
                     } else {
                         setup.status.phase =
                             Phase::Failed(Failure::Installation);
@@ -93,142 +85,38 @@ pub(in crate::app) fn view(
     entity: &gpui::Entity<Setup>,
     t: flowy_ui::ResolvedTheme,
     i18n: &I18n,
-    full: bool,
     cx: &gpui::App,
 ) -> AnyElement {
     let setup = entity.read(cx);
     let s = &setup.status;
     let mut panel = v_flex()
         .w_full()
+        .mt_4()
         .gap_3()
         .text_color(t.ink())
-        .text_size(t.body_size());
-    if full {
-        let failed = matches!(s.phase, Phase::Failed(_));
-        let mut header = v_flex()
-            .w_full()
-            .items_center()
-            .text_center()
-            .gap_2()
-            .child(div().mb_3().child(flow_mark(
-                t,
-                s.phase,
-                cx.reduce_motion(),
-            )))
-            .child(
-                div()
-                    .text_size(t.body_size() * 1.7)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(i18n.t("setup.title")),
-            );
-        if !failed {
-            header = header.child(div().text_color(t.muted()).child(
-                if s.core.is_some() {
-                    i18n.t("setup.optional")
-                } else {
-                    i18n.t("setup.subtitle")
-                },
-            ));
-        }
-        panel = panel
-            .max_w(px(380.))
-            .gap_6()
-            .child(header)
-            .child(setup_status(s, t, i18n, cx.reduce_motion()));
-    } else {
-        panel = panel
-            .mt_4()
-            .child(
-                div()
-                    .text_size(t.section_title_size())
-                    .child(i18n.t("env.popover_title")),
-            )
-            .child(step_rows(entity, t, i18n, cx))
-            .child(environment_progress(t, i18n, s.phase));
+        .text_size(t.body_size())
+        .child(
+            div()
+                .text_size(t.section_title_size())
+                .child(i18n.t("env.popover_title")),
+        );
+    if s.workspace_ready {
+        panel = panel.child(step_rows(entity, t, i18n, cx));
     }
-    let mut buttons = h_flex().justify_center().gap_2();
-    if full && s.core.is_some() {
+    if s.phase != Phase::Ready {
+        panel = panel.child(environment_progress(t, i18n, s.phase));
+    }
+    if !s.workspace_ready && matches!(s.phase, Phase::Failed(_)) {
         let weak = entity.downgrade();
-        let enter = flowy_ui::Button::new(
-            "runtime-background",
-            i18n.t("setup.background"),
-        )
-        .on_click(move |_, _, cx| {
-            let _ = weak.update(cx, |app, cx| {
-                app.background = true;
-                cx.notify();
-            });
-        });
-        buttons = buttons.child(if matches!(s.phase, Phase::Failed(_)) {
-            enter
-        } else {
-            enter.primary()
-        });
+        panel = panel.child(
+            flowy_ui::Button::new("runtime-retry", i18n.t("library.retry"))
+                .on_click(move |_, _, cx| {
+                    let _ = weak
+                        .update(cx, |app, cx| app.start_environment(None, cx));
+                }),
+        );
     }
-    if matches!(s.phase, Phase::Failed(_)) {
-        buttons = buttons.child(retry_button(entity, s, i18n));
-    }
-    if (full && s.core.is_some()) || matches!(s.phase, Phase::Failed(_)) {
-        panel = panel.child(buttons);
-    }
-    if full {
-        v_flex()
-            .size_full()
-            .flex_1()
-            .justify_center()
-            .items_center()
-            .p_4()
-            .child(panel)
-            .into_any_element()
-    } else {
-        panel.into_any_element()
-    }
-}
-
-fn retry_button(
-    entity: &gpui::Entity<Setup>,
-    s: &Status,
-    i18n: &I18n,
-) -> AnyElement {
-    let weak = entity.downgrade();
-    let retry = s.workspace_ready.then_some(s.component);
-    flowy_ui::Button::new("runtime-retry", i18n.t("library.retry"))
-        .primary()
-        .on_click(move |_, _, cx| {
-            let _ = weak.update(cx, |app, cx| app.start_environment(retry, cx));
-        })
-        .into_any_element()
-}
-
-pub(in crate::app) fn background_progress(
-    entity: &gpui::Entity<Setup>,
-    t: flowy_ui::ResolvedTheme,
-    i18n: &I18n,
-    cx: &gpui::App,
-) -> Option<AnyElement> {
-    let setup = entity.read(cx);
-    let status = &setup.status;
-    if setup.blocking() || status.phase == Phase::Ready {
-        return None;
-    }
-    let mut row = h_flex()
-        .w_full()
-        .px_4()
-        .py_2()
-        .items_center()
-        .gap_3()
-        .text_size(t.caption_size())
-        .text_color(t.ink())
-        .child(i18n.t("setup.office"))
-        .child(div().flex_1().min_w_0().child(environment_progress(
-            t,
-            i18n,
-            status.phase,
-        )));
-    if matches!(status.phase, Phase::Failed(_)) {
-        row = row.child(retry_button(entity, status, i18n));
-    }
-    Some(row.into_any_element())
+    panel.into_any_element()
 }
 
 fn download_percent(received: u64, total: u64) -> u8 {
@@ -261,150 +149,11 @@ fn speed_label(bytes_per_second: u64) -> String {
     format!("{} MB/s", megabytes(bytes_per_second))
 }
 
-const fn animate_setup(phase: Phase, reduced: bool) -> bool {
-    !reduced && !matches!(phase, Phase::Ready | Phase::Failed(_))
-}
-
-// Keep both halves aligned on GPUI's shared clock without UIA redraws.
-fn flow_mark(
-    t: flowy_ui::ResolvedTheme,
-    phase: Phase,
-    reduced: bool,
-) -> AnyElement {
-    static RIBBON: std::sync::LazyLock<[String; 2]> =
-        std::sync::LazyLock::new(|| [ribbon_half(0), ribbon_half(20)]);
-    let mut mark = div().relative().size(px(164.));
-    for (svg, color) in RIBBON.iter().zip([t.viz_teal(), t.viz_blue_ink()]) {
-        let mut layer = gpui::svg()
-            .data(svg.as_bytes())
-            .absolute()
-            .inset_0()
-            .size_full()
-            .text_color(color);
-        if animate_setup(phase, reduced) {
-            layer = layer.with_timed_transformation(
-                gpui::TimedTransformation::new(flowy_ui::motion::SETUP_BREATH)
-                    .from(
-                        gpui::Transformation::scale(gpui::size(0.95, 0.95))
-                            .with_alpha(0.82),
-                    )
-                    .to(gpui::Transformation::default())
-                    .with_easing(gpui::Easing::EaseInOut)
-                    .alternate()
-                    .with_max_fps(30.),
-            );
-        }
-        mark = mark.child(layer);
+const fn installed(s: &Status, part: Component) -> bool {
+    match part {
+        Component::Core => s.core.is_some(),
+        Component::Office => s.office.is_some(),
     }
-    mark.into_any_element()
-}
-
-fn ribbon_half(start: u16) -> String {
-    use std::f32::consts::TAU;
-    use std::fmt::Write as _;
-    let mut svg = String::from(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-82 -82 164 164" fill="none" stroke="currentColor" stroke-width="0.95" stroke-opacity="0.68">"#,
-    );
-    for layer in start..start + 20 {
-        let f = f32::from(layer) / 39.;
-        let twist = f * 2.4;
-        let base_radius = f.mul_add(18., 41.);
-        svg.push_str(r#"<path d="M"#);
-        for sample in 0_u16..128 {
-            let angle = TAU * f32::from(sample) / 128.;
-            let (sin, cos) = angle.sin_cos();
-            let radius =
-                angle.mul_add(3., twist).sin().mul_add(9., base_radius);
-            let (offset_y, offset_x) = angle.mul_add(2., -twist).sin_cos();
-            let x = offset_x.mul_add(11., radius * cos);
-            let y = offset_y.mul_add(9., radius * sin);
-            let _ = write!(svg, "{x:.2},{y:.2} ");
-        }
-        svg.push_str(r#"Z"/>"#);
-    }
-    svg.push_str("</svg>");
-    svg
-}
-
-fn setup_status(
-    s: &Status,
-    t: flowy_ui::ResolvedTheme,
-    i18n: &I18n,
-    reduced: bool,
-) -> AnyElement {
-    let label = if !s.workspace_ready {
-        i18n.t("setup.workspace")
-    } else if s.component == Component::Core {
-        i18n.t("setup.core")
-    } else {
-        i18n.t("setup.office")
-    };
-    let status = v_flex().w_full().gap_2().min_h(px(68.));
-    if let Phase::Download {
-        received,
-        total,
-        bytes_per_second,
-    } = s.phase
-    {
-        let percent = download_percent(received, total);
-        let mut details = h_flex()
-            .w_full()
-            .justify_between()
-            .text_color(t.muted())
-            .text_size(t.caption_size())
-            .child(format!(
-                "{} / {} MB",
-                megabytes(received),
-                megabytes(total)
-            ));
-        if bytes_per_second > 0 {
-            details = details.child(speed_label(bytes_per_second));
-        }
-        return status
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!("{percent}%")),
-                    ),
-            )
-            .child(progress_track(t, percent).w_full())
-            .child(details)
-            .into_any_element();
-    }
-    let mut status = status.items_center().text_center();
-    if matches!(s.phase, Phase::Failed(_)) {
-        return status
-            .child(div().child(label))
-            .child(environment_progress(t, i18n, s.phase))
-            .into_any_element();
-    }
-    let message = match s.phase {
-        Phase::Workspace | Phase::Failed(_) | Phase::Download { .. } => label,
-        Phase::Checking => i18n.t("setup.check"),
-        Phase::Verifying => i18n.t("skills.verifying"),
-        Phase::Installing => i18n.t("ota.installing"),
-        Phase::Ready => i18n.t("env.state_ready"),
-    };
-    if reduced || s.phase == Phase::Ready {
-        status = status.child(div().text_color(t.muted()).child(message));
-    } else {
-        status = status.child(flowy_ui::loading_status(
-            "runtime-phase",
-            message,
-            &t,
-        ));
-    }
-    status.into_any_element()
 }
 
 fn step_rows(
@@ -416,26 +165,20 @@ fn step_rows(
     let setup = entity.read(cx);
     let s = &setup.status;
     let mut rows = v_flex().w_full().gap_3();
-    let active = if !s.workspace_ready {
-        0
-    } else if s.component == Component::Core {
-        1
-    } else {
-        2
-    };
-    for (i, label) in [(1, i18n.t("setup.core")), (2, i18n.t("setup.office"))] {
-        if i == 2 && s.core.is_none() {
-            continue;
-        }
-        let done = s.phase == Phase::Ready || i < active;
-        let failed = i == active && matches!(s.phase, Phase::Failed(_));
-        let current = i == active && !done && !failed;
-        let marker = if done {
-            "✓"
-        } else if failed {
+    for (part, label, id) in [
+        (Component::Core, i18n.t("setup.core"), "repair-core"),
+        (Component::Office, i18n.t("setup.office"), "repair-office"),
+    ] {
+        let selected = setup.requested == Some(part);
+        let done = installed(s, part);
+        let failed = selected && matches!(s.phase, Phase::Failed(_));
+        let current = selected && setup.worker.is_some();
+        let marker = if failed {
             "!"
         } else if current {
             "●"
+        } else if done {
+            "✓"
         } else {
             "○"
         };
@@ -461,15 +204,17 @@ fn step_rows(
                 )
                 .child(label);
         }
-        if done && setup.worker.is_none() && s.phase == Phase::Ready {
+        if setup.worker.is_none() {
             let weak = entity.downgrade();
-            let (id, part) = if i == 1 {
-                ("repair-core", Component::Core)
+            let action = if failed {
+                i18n.t("library.retry")
+            } else if done {
+                i18n.t("setup.repair")
             } else {
-                ("repair-office", Component::Office)
+                i18n.t("skills.install")
             };
             row = row.child(div().flex_1()).child(
-                flowy_ui::Button::new(id, i18n.t("setup.repair"))
+                flowy_ui::Button::new(id, action)
                     .size(flowy_ui::ControlSize::Small)
                     .on_click(move |_, _, cx| {
                         let _ = weak.update(cx, |app, cx| {
@@ -489,7 +234,7 @@ fn environment_progress(
     phase: Phase,
 ) -> AnyElement {
     let text = match phase {
-        Phase::Workspace => return div().into_any_element(),
+        Phase::Workspace => i18n.t("setup.workspace"),
         Phase::Ready => i18n.t("env.state_ready"),
         Phase::Checking => i18n.t("setup.check"),
         Phase::Verifying => i18n.t("skills.verifying"),
@@ -548,67 +293,18 @@ mod tests {
     }
 
     #[test]
-    fn ribbon_breathes_while_waiting_even_without_byte_updates() {
-        for phase in [
-            Phase::Workspace,
-            Phase::Download {
-                received: 0,
-                total: 10,
-                bytes_per_second: 0,
-            },
-            Phase::Verifying,
-            Phase::Installing,
-            Phase::Checking,
-        ] {
-            assert!(animate_setup(phase, false));
-            assert!(!animate_setup(phase, true));
-        }
-        assert!(!animate_setup(Phase::Ready, false));
-        assert!(!animate_setup(Phase::Failed(Failure::Download), false));
-    }
-
-    fn setup() -> Setup {
-        Setup {
-            service: Environment::new(Path::new("unused")),
-            status: Status::default(),
-            worker: None,
-            background: false,
-        }
-    }
-
-    #[test]
-    fn first_run_gates_core_then_allows_background() {
-        let mut state = setup();
-        assert!(state.blocking());
-        state.update(Status {
-            phase: Phase::Failed(Failure::Download),
+    fn local_scan_completion_is_not_component_readiness() {
+        let mut s = Status {
+            workspace_ready: true,
+            phase: Phase::Ready,
             ..Status::default()
-        });
-        assert!(state.blocking());
-        state.update(Status {
-            workspace_ready: true,
-            component: Component::Office,
-            core: Some("core".into()),
-            phase: Phase::Installing,
-            office: None,
-        });
-        assert!(state.blocking());
-        state.background = true;
-        assert!(!state.blocking());
-        state.status.phase = Phase::Failed(Failure::Download);
-        assert!(!state.blocking());
-    }
-
-    #[test]
-    fn existing_core_resumes_office_without_blocking() {
-        let mut state = setup();
-        state.update(Status {
-            workspace_ready: true,
-            component: Component::Office,
-            core: Some("core".into()),
-            phase: Phase::Verifying,
-            office: None,
-        });
-        assert!(!state.blocking());
+        };
+        assert!(!installed(&s, Component::Core));
+        assert!(!installed(&s, Component::Office));
+        s.office = Some("office".into());
+        assert!(!installed(&s, Component::Core));
+        assert!(installed(&s, Component::Office));
+        s.core = Some("core".into());
+        assert!(installed(&s, Component::Core));
     }
 }

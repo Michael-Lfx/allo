@@ -271,8 +271,8 @@ fn check_office(run: &Path, cache: &Path) -> Result<()> {
 
 // Detect damage to an installed component independently of the archive cache.
 // Only the installer records a baseline, after the signed package passed self-checks.
-fn fingerprint(base: &Path, part: Component) -> Result<[u8; 32]> {
-    let paths: &[&str] = match part {
+pub const fn critical_paths(part: Component) -> &'static [&'static str] {
+    match part {
         Component::Core => &[
             "python/python.exe",
             "python/python312.dll",
@@ -303,9 +303,12 @@ fn fingerprint(base: &Path, part: Component) -> Result<[u8; 32]> {
             "program/soffice.exe",
             "program/swlo.dll",
         ],
-    };
+    }
+}
+
+fn fingerprint(base: &Path, part: Component) -> Result<[u8; 32]> {
     let mut hash = Sha256::new();
-    for name in paths {
+    for name in critical_paths(part) {
         let path = base.join(name);
         ensure_no_symlink_components(&path)?;
         let mut file = fs::open_regular_reader(&path)?;

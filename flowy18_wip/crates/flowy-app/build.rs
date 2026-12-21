@@ -5,6 +5,7 @@
 
 #[path = "src/brand_manifest.rs"]
 mod brand_manifest;
+mod windows_package;
 
 use std::env;
 use std::path::PathBuf;
@@ -38,7 +39,11 @@ fn main() {
         .unwrap_or_else(|error| panic!("brand {brand_id}: {error}"));
     println!("cargo:rerun-if-changed={}", brand.logo.display());
     println!("cargo:rerun-if-changed={}", brand.icon.display());
-    let product = if brand_id == "flowy"
+    let package = windows_package::selected();
+    let product = if let Some(p) = package {
+        rustc_env("FLOWY_WINDOWS_EXE", p.filename);
+        p.product
+    } else if brand_id == "flowy"
         && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
     {
         "FlowyStudio"
@@ -46,11 +51,17 @@ fn main() {
         &brand.product
     };
     rustc_env("FLOWY_PRODUCT", product);
-    rustc_env("FLOWY_BUNDLE_ID", &brand.bundle_id);
+    rustc_env(
+        "FLOWY_BUNDLE_ID",
+        package.map_or(brand.bundle_id.as_str(), |p| p.bundle),
+    );
     rustc_env("FLOWY_QUALIFIER_TLD", &brand.qualifier_tld);
     rustc_env("FLOWY_QUALIFIER_ORG", &brand.qualifier_org);
     rustc_env("FLOWY_QUALIFIER_APP", &brand.qualifier_app);
-    rustc_env("FLOWY_URL_SCHEME", &brand.url_scheme);
+    rustc_env(
+        "FLOWY_URL_SCHEME",
+        package.map_or(brand.url_scheme.as_str(), |p| p.scheme),
+    );
     rustc_env("FLOWY_LOGO", &brand.logo.display().to_string());
     rustc_env("FLOWY_OTA_GITHUB_REPO", &brand.ota_github_repo);
     rustc_env("FLOWY_OTA_MS_CN_REPO", &brand.ota_modelscope_cn_repo);

@@ -1,11 +1,7 @@
 {
-  "setup.title": "Witamy w {product}",
-  "setup.subtitle": "Pierwsze pobranie podstawowych narzędzi może potrwać kilka minut.",
   "setup.workspace": "Tworzenie obszaru roboczego",
   "setup.core": "Podstawowe narzędzia",
   "setup.office": "Narzędzia do dokumentów",
-  "setup.optional": "Możesz już zacząć. Narzędzia do dokumentów będą konfigurowane w tle.",
-  "setup.background": "Zacznij",
   "setup.check": "Sprawdzanie środowiska…",
   "setup.repair": "Napraw",
   "setup.space": "Zwolnij co najmniej 4 GB i spróbuj ponownie.",

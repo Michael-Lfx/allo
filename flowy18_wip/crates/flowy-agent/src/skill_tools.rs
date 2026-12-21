@@ -180,7 +180,7 @@ impl ToolProvider for SkillToolProvider {
                         },
                         "share_previews":{"type":"boolean","description":"Request approval to send up to four built-in pages.py previews to the vision model."},
                         "source_sha256":{"type":"string","description":"PDF SHA-256 required for share_previews."},
-                        "requires_office": {"type":"boolean","description":"Wait for LibreOffice before executing this script."},
+                        "requires_office": {"type":"boolean","description":"Require managed LibreOffice for this script."},
                         "arguments": {
                             "type": "array",
                             "items": { "type": "string" },
@@ -244,8 +244,21 @@ impl ToolProvider for SkillToolProvider {
             return Some(deny("Skill script permission is disabled"));
         }
         let script = args.get("script").and_then(|v| v.as_str()).unwrap_or("");
-        if let Err(error) = resolve_script(skill, script) {
-            return Some(deny(error));
+        let path = match resolve_script(skill, script) {
+            Ok(path) => path,
+            Err(error) => return Some(deny(error)),
+        };
+        if let Some(service) = self.managed.as_ref().and_then(|s| s.get()) {
+            let part = if args["requires_office"] == true
+                || office_script(skill, &path)
+            {
+                flowy_runtime::Component::Office
+            } else {
+                flowy_runtime::Component::Core
+            };
+            if let Err(message) = service.programs(part) {
+                return Some(deny(format!("RUNTIME_UNAVAILABLE: {message}")));
+            }
         }
         if args["share_previews"] == true {
             if self.managed.as_ref().and_then(|s| s.get()).is_none() {
@@ -304,6 +317,19 @@ impl ToolProvider for SkillToolProvider {
         };
         has_active_script.then(|| "Use skill_run_script only for an activated Skill script under scripts/; script permission is required.".into())
     }
+}
+
+fn office_script(skill: &InstalledSkill, script: &Path) -> bool {
+    previews::bundled(skill)
+        && matches!(
+            script.file_name().and_then(|s| s.to_str()),
+            Some(
+                "convert.py"
+                    | "accept_changes.py"
+                    | "thumbnail.py"
+                    | "recalc.py"
+            )
+        )
 }
 
 async fn execute_script(
@@ -366,16 +392,6 @@ async fn execute_script(
     } else {
         None
     };
-    let office = previews::bundled(skill)
-        && matches!(
-            script.file_name().and_then(|s| s.to_str()),
-            Some(
-                "convert.py"
-                    | "accept_changes.py"
-                    | "thumbnail.py"
-                    | "recalc.py"
-            )
-        );
     let command = build_command(&script, &parsed.arguments);
     #[cfg(all(windows, target_arch = "x86_64"))]
     let shell = managed.map_or_else(
@@ -396,7 +412,9 @@ async fn execute_script(
             "description": format!("Run {} Skill script", skill.name)
         }),
     };
-    if managed.is_some() && (parsed.requires_office || office) {
+    if managed.is_some()
+        && (parsed.requires_office || office_script(skill, &script))
+    {
         shell_args.arguments["timeout"] = json!(480);
         shell_args.arguments["requires_office"] = json!(true);
     }
@@ -739,6 +757,63 @@ mod tests {
             output_root: None,
             artifact_delivery_available: false,
         }
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn windows_missing_runtime_denies_skill_before_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("scripts")).unwrap();
+        fs::write(
+            root.join("scripts/run.ps1"),
+            "Set-Content unexpected executed",
+        )
+        .unwrap();
+        let skills: SkillSnapshot = vec![skill(root, true)].into();
+        let catalog = Arc::new(Mutex::new(Arc::clone(&skills)));
+        let env = flowy_runtime::Environment::new(root);
+        let provider =
+            SkillToolProvider::new(Arc::clone(&catalog), root.into())
+                .with_runtime(Arc::new(std::sync::OnceLock::from(env.clone())));
+        let active = vec![skill_id_key(&skills[0].id)];
+        let arguments = json!({"skill_id": active[0], "script":"run.ps1"});
+        let origin = SessionOrigin::Home;
+        let decision = provider.evaluate_pre_tool(
+            TOOL_NAME,
+            &arguments,
+            &ToolPolicyContext {
+                session_id: "s1",
+                cwd: root,
+                origin: &origin,
+                active_skill_ids: &active,
+            },
+        );
+        assert!(
+            matches!(decision, Some(PreToolDecision::Deny { reason }) if reason.contains("Core"))
+        );
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            execute_script(
+                ToolCallArgs {
+                    call_id: "call".into(),
+                    name: TOOL_NAME.into(),
+                    arguments,
+                },
+                script_context(root, origin),
+                &active,
+                &skills,
+                &catalog,
+                root,
+                Some(&env),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(result, ToolExecutionResult::Error {code,..} if code=="RUNTIME_UNAVAILABLE")
+        );
+        assert!(!flowy_core::fs::exists(root.join("unexpected")).unwrap());
     }
 
     #[tokio::test]

@@ -1,11 +1,7 @@
 {
-  "setup.title": "{product} uygulamasına hoş geldiniz",
-  "setup.subtitle": "Temel araçların ilk kez indirilmesi birkaç dakika sürebilir.",
   "setup.workspace": "Çalışma alanı oluşturuluyor",
   "setup.core": "Temel araçlar",
   "setup.office": "Belge araçları",
-  "setup.optional": "Belge araçları arka planda hazırlanırken kullanmaya başlayabilirsiniz.",
-  "setup.background": "Başla",
   "setup.check": "Ortam denetleniyor…",
   "setup.repair": "Onar",
   "setup.space": "En az 4 GB yer açıp yeniden deneyin.",
