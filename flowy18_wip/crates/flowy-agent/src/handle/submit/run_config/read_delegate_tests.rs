@@ -54,7 +54,9 @@ fn dispatch(req: &RecordedRequest) -> MockReply {
 }
 
 fn reference(project: &Path, id: u32, n: usize) -> ContextReference {
-    let path = project.join(format!("source-{id}-{n}.txt"));
+    let physical = flowy_core::fs::canonicalize(project).unwrap();
+    let path = crate::local_path::strip_verbatim_prefix(&physical)
+        .join(format!("source-{id}-{n}.txt"));
     std::fs::write(
         &path,
         format!("red-{id}-{n}\nblue-{id}-{n}\nprivate-{id}-{n}\n"),

@@ -14,8 +14,16 @@ use super::{Check, Material};
 
 const SOURCE: &str = "OUTSIDE_TOP\n蓝天 海面\r\n \r\n轻舟\nOUTSIDE_BOTTOM\n";
 
+// On macOS the OS temporary directory can be an alias of /private/var.
+// Start underneath the physical directory, like a validated workspace.
+fn scratch() -> tempfile::TempDir {
+    let parent = fs::canonicalize(std::env::temp_dir()).unwrap();
+    tempfile::tempdir_in(crate::local_path::strip_verbatim_prefix(&parent))
+        .unwrap()
+}
+
 fn fixture() -> (tempfile::TempDir, Arc<Material>) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = scratch();
     let file = dir.path().join("hidden_name.md");
     fs::write(&file, SOURCE).unwrap();
     let material = Material::bind(dir.path(), &file).unwrap();
@@ -44,7 +52,7 @@ async fn read(
 
 #[test]
 fn material_inherits_parent_read_rules_for_the_project_and_its_ancestors() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = scratch();
     for (relative, blocked) in [
         ("FlowyStudio/data/authorship/project", false),
         ("FlowyStudio/data/auth/project", true),
@@ -72,7 +80,7 @@ fn material_inherits_parent_read_rules_for_the_project_and_its_ancestors() {
 
 #[test]
 fn material_confines_the_explicit_file_and_rejects_ambiguous_text() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = scratch();
     let root = dir.path().join("project");
     fs::create_dir(&root).unwrap();
     let outside = dir.path().join("sibling.md");
@@ -107,7 +115,7 @@ fn material_confines_the_explicit_file_and_rejects_ambiguous_text() {
 
 #[test]
 fn material_rejects_missing_lines_and_overlong_segments_without_clipping() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = scratch();
     let file = dir.path().join("table.csv");
     fs::write(&file, format!("{}{}\n", "a\n".repeat(32), "文".repeat(683)))
         .unwrap();
