@@ -157,6 +157,21 @@ pub struct SessionInspectorSnapshot {
     pub work_status: Option<WorkStatus>,
 }
 
+/// Work canvas only. The row index refers to the unfiltered visible lines.
+#[derive(Clone, Debug)]
+pub struct WorkStageSnapshot {
+    pub lines: Vec<ChatLine>,
+    pub streaming_row: Option<usize>,
+    pub turn_status: TurnStatus,
+    pub session_all_attentions: Vec<(AttentionItem, bool)>,
+}
+
+#[derive(Default)]
+struct WorkStageTail {
+    lines: Vec<ChatLine>,
+    streaming_row: Option<usize>,
+}
+
 struct LiveBoardEntry {
     summary: Option<SessionSummary>,
     raw_lines: Vec<ChatLine>,
@@ -780,6 +795,31 @@ impl AgentHandle {
         session_id: &str,
         include_siblings: bool,
     ) -> SessionInspectorSnapshot {
+        self.collect_inspector_snapshot(session_id, include_siblings, None)
+    }
+
+    /// Capture the pending rows under the same live lock as the settled prefix.
+    /// Keep them out of verification, attention and sibling projections.
+    #[must_use]
+    pub fn work_stage_snapshot(&self, work_id: &str) -> WorkStageSnapshot {
+        let mut tail = WorkStageTail::default();
+        let mut snapshot =
+            self.collect_inspector_snapshot(work_id, false, Some(&mut tail));
+        snapshot.lines.extend(tail.lines);
+        WorkStageSnapshot {
+            lines: snapshot.lines,
+            streaming_row: tail.streaming_row,
+            turn_status: snapshot.turn_status,
+            session_all_attentions: snapshot.session_all_attentions,
+        }
+    }
+
+    fn collect_inspector_snapshot(
+        &self,
+        session_id: &str,
+        include_siblings: bool,
+        work_tail: Option<&mut WorkStageTail>,
+    ) -> SessionInspectorSnapshot {
         let started = Instant::now();
         let engine = lock(&self.inner.engine).clone();
 
@@ -788,6 +828,12 @@ impl AgentHandle {
         let (live_root_id, live_role, is_running, turn_status) = {
             let live = lock(&self.inner.state.live);
             let target = live.get(session_id);
+            if let (Some(session), Some(tail)) = (target, work_tail)
+                && session.role == SessionRole::Worker
+            {
+                session.projection.append_pending_lines(&mut tail.lines);
+                tail.streaming_row = session.projection.streaming_row();
+            }
             let role = target.map_or(SessionRole::Standard, |s| s.role);
             let root_id = target
                 .and_then(|s| s.root_session_id.clone())
@@ -1972,6 +2018,48 @@ mod tests {
         assert_eq!(snap.lines, handle.session_lines(&worker_a));
         assert_eq!(snap.turn_status, handle.session_status(&worker_a));
         assert_eq!(snap.work_status, handle.session_work_status(&worker_a));
+
+        {
+            let mut live = lock(&handle.inner.state.live);
+            let projection =
+                &mut live.get_mut(&worker_a).expect("Worker A").projection;
+            projection.apply_reasoning("thinking");
+            projection.apply_text("**hel");
+            live.get_mut(&worker_b)
+                .expect("Worker B")
+                .projection
+                .apply_text("other");
+        }
+        reset_thread_lock_count();
+        let stage = handle.work_stage_snapshot(&worker_a);
+        assert!(thread_lock_count() <= 4);
+        assert_eq!(stage.streaming_row, Some(2));
+        assert!(
+            matches!(&stage.lines[2], ChatLine::Assistant { text, .. } if text == "**hel")
+        );
+        assert_eq!(
+            handle.session_inspector_snapshot(&worker_a, false).lines,
+            stage.lines[..2]
+        );
+        assert_eq!(
+            handle.work_stage_snapshot(&worker_b).streaming_row,
+            Some(1)
+        );
+        assert_eq!(handle.work_stage_snapshot(&router_id).streaming_row, None);
+        {
+            let mut live = lock(&handle.inner.state.live);
+            let projection =
+                &mut live.get_mut(&worker_a).expect("Worker A").projection;
+            projection.apply_text("lo**");
+            projection.flush();
+            drop(live);
+        }
+        let settled = handle.work_stage_snapshot(&worker_a);
+        assert_eq!(settled.streaming_row, None);
+        assert_eq!(settled.lines.len(), 3);
+        assert!(
+            matches!(&settled.lines[2], ChatLine::Assistant { text, .. } if text == "**hello**")
+        );
 
         // Unknown session returns safe defaults without panicking.
         let missing =

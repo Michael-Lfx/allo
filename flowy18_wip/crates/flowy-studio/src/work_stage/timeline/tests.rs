@@ -6,6 +6,7 @@ use gpui::{
 
 struct Cards {
     lines: Vec<ChatLine>,
+    streaming_row: Option<usize>,
     theme: ResolvedTheme,
     i18n: I18n,
 }
@@ -19,11 +20,52 @@ impl Render for Cards {
         div().w(px(320.)).flex().flex_col().children(
             self.lines.iter().enumerate().filter_map(|(ix, line)| {
                 WorkStageCanvasView::render_message_card(
-                    ix, line, &self.i18n, self.theme,
+                    ix,
+                    line,
+                    self.streaming_row,
+                    &self.i18n,
+                    self.theme,
                 )
             }),
         )
     }
+}
+
+#[gpui::test]
+fn work_stage_streaming_markdown_switches_to_settled(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, _| Cards {
+        theme: ResolvedTheme::resolve(ThemeOptions::default(), false),
+        i18n: I18n::embedded("Flowy"),
+        streaming_row: Some(1),
+        lines: vec![
+            ChatLine::ArtifactText {
+                text: "| A | B |\n| --- | --- |\n| x | y |".into(),
+            },
+            ChatLine::Assistant {
+                text: "```rust\nlet n = 1;".into(),
+                message_id: None,
+            },
+        ],
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("markdown-code-wrap").is_some());
+    // Crossing the streaming budget must affect only the pending row.
+    view.update(cx, |cards, cx| {
+        cards.lines[1] = ChatLine::Assistant {
+            text: format!("```rust\n{}\n```", "a".repeat(16 * 1024)),
+            message_id: None,
+        };
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("markdown-code-wrap").is_none());
+    assert!(cx.debug_bounds("markdown-table-scroll").is_some());
+    view.update(cx, |cards, cx| {
+        cards.streaming_row = None;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("markdown-code-wrap").is_some());
 }
 
 #[gpui::test]
@@ -45,6 +87,7 @@ fn work_stage_markdown_only_for_assistant_and_artifact(
             WorkStageCanvasView::render_message_card(
                 0,
                 &ChatLine::ArtifactText { text: "  ".into() },
+                None,
                 &i18n,
                 theme,
             )
@@ -53,6 +96,7 @@ fn work_stage_markdown_only_for_assistant_and_artifact(
         let (view, cx) = cx.add_window_view(|_, _| Cards {
             theme,
             i18n,
+            streaming_row: None,
             lines: vec![
                 ChatLine::User {
                     text: code.into(),

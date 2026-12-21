@@ -105,12 +105,13 @@ pub use handle::{
     SessionInspectorSnapshot, SessionInvocationRecord, SessionSearchHit,
     SessionSummary, SettledSessionResult, StopTarget, StopWorkResult,
     TaskTarget, VerifiedDirectUserMessage, VerifiedSummaryContext,
-    VerifiedUndoTarget, WindowReadStats, WorkSearchHit, WorkStatus,
-    check_isolated_qa_destination_budget, compose_isolated_qa_prompts,
-    count_isolated_qa_memory_chars, guard_dispatch_directory_hijack,
-    is_plain_text_submission, issue_router_managed_plan_write,
-    pending_card_summary_title, render_isolated_qa_memory_block,
-    sanitize_user_facing_text, sha256_bytes, write_managed_plan,
+    VerifiedUndoTarget, WindowReadStats, WorkSearchHit, WorkStageSnapshot,
+    WorkStatus, check_isolated_qa_destination_budget,
+    compose_isolated_qa_prompts, count_isolated_qa_memory_chars,
+    guard_dispatch_directory_hijack, is_plain_text_submission,
+    issue_router_managed_plan_write, pending_card_summary_title,
+    render_isolated_qa_memory_block, sanitize_user_facing_text, sha256_bytes,
+    write_managed_plan,
 };
 pub use index::{CURRENT_INDEX_SCHEMA_VERSION, validate_session_index};
 pub use local_path::{

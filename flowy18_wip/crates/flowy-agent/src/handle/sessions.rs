@@ -1400,6 +1400,16 @@ impl AgentHandle {
         self.inner.state.stream_changed(session_id);
     }
 
+    /// Feed an actual model text callback through the live projection and update queue.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_text_delta_for_test(&self, session_id: &str, delta: &str) {
+        use super::TurnObserver as _;
+        super::observer::UiObserver {
+            state: std::sync::Arc::clone(&self.inner.state),
+        }
+        .text(session_id, delta);
+    }
+
     /// Returns cumulative search invocation and workload counters.
     #[must_use]
     pub fn search_stats(&self) -> super::SearchStatsSnapshot {

@@ -535,6 +535,12 @@ impl ChatProjection {
     #[must_use]
     pub fn visible_lines(&self) -> Vec<ChatLine> {
         let mut lines = self.lines.clone();
+        self.append_pending_lines(&mut lines);
+        lines
+    }
+
+    /// Append the same live suffix to a separately projected settled history.
+    pub(crate) fn append_pending_lines(&self, lines: &mut Vec<ChatLine>) {
         if !self.pending_reasoning.is_empty() {
             let duration_secs = self
                 .reasoning_started
@@ -551,7 +557,6 @@ impl ChatProjection {
                 message_id: None,
             });
         }
-        lines
     }
 
     #[must_use]

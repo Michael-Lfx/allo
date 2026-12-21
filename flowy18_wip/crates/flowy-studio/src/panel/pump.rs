@@ -228,6 +228,15 @@ impl StudioPanel {
                         | flowy_agent::AgentUpdate::StorageError
                 )
             });
+        // The Router stays active while a Worker is open. Its status can
+        // remain unchanged for the entire stream, including the last delta.
+        if let Some(work_id) = self.work_stage.active_view.work_id()
+            && updates.iter().any(|update| matches!(
+                update, flowy_agent::AgentUpdate::Session { id } if id == work_id
+            ))
+        {
+            cx.notify();
+        }
         let prev_status = self.status.clone();
         let active_sid_for_skip = self.agent.active_session_id();
         let only_unrelated_sessions = !structural_update
