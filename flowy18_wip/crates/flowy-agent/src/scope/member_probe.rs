@@ -44,8 +44,7 @@ pub(super) fn inspect_member_at_root(
 
     let (sha256, byte_len) =
         stream_hash_bounded(&mut pinned.file, norm_rel, max_bytes)?;
-    let volume_file_id =
-        probe_handle_volume_file_id(&pinned.file, &handle_meta)?;
+    let (volume_file_id, _) = member_identity(&pinned.file, &handle_meta)?;
     let modified_ms = handle_meta
         .modified()
         .ok()
@@ -226,20 +225,23 @@ fn stream_hash_bounded(
         reason = "Windows handle identity probe is fallible and shares this cross-platform signature"
     )
 )]
-fn probe_handle_volume_file_id(
+pub(crate) fn member_identity(
     file: &File,
     meta: &Metadata,
-) -> io::Result<VolumeFileId> {
+) -> io::Result<(VolumeFileId, u64)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let _ = file;
-        Ok(VolumeFileId::new(meta.dev(), u128::from(meta.ino())))
+        Ok((
+            VolumeFileId::new(meta.dev(), u128::from(meta.ino())),
+            meta.nlink(),
+        ))
     }
     #[cfg(windows)]
     {
         let _ = meta;
-        query_windows_volume_file_id(file)
+        query_windows_identity(file)
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -256,7 +258,7 @@ fn probe_handle_volume_file_id(
     unsafe_code,
     reason = "Win32 GetFileInformationByHandle FFI is required for handle-pinned volume and file ID"
 )]
-fn query_windows_volume_file_id(file: &File) -> io::Result<VolumeFileId> {
+fn query_windows_identity(file: &File) -> io::Result<(VolumeFileId, u64)> {
     use std::os::windows::io::AsRawHandle;
 
     #[repr(C)]
@@ -299,8 +301,8 @@ fn query_windows_volume_file_id(file: &File) -> io::Result<VolumeFileId> {
     }
     let file_id = (u128::from(info.n_file_index_high) << 32)
         | u128::from(info.n_file_index_low);
-    Ok(VolumeFileId::new(
-        u64::from(info.dw_volume_serial_number),
-        file_id,
+    Ok((
+        VolumeFileId::new(u64::from(info.dw_volume_serial_number), file_id),
+        u64::from(info.n_number_of_links),
     ))
 }

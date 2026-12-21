@@ -388,6 +388,7 @@ impl AgentHandle {
         engine_update: Option<(Arc<Engine>, EngineConfig)>,
         route_update: RouteKeyUpdate,
     ) -> bool {
+        self.inner.state.revoke_work_reads();
         let switched = match route_update {
             RouteKeyUpdate::KeepCurrent => false,
             RouteKeyUpdate::Set(next_key) => {
@@ -541,6 +542,7 @@ impl AgentHandle {
                     &self.inner.state.root,
                 ));
             }
+            self.inner.state.revoke_work_reads();
             *lock(&self.inner.config) = disconnected;
             self.clear_session_runtime_state_locked();
             epoch

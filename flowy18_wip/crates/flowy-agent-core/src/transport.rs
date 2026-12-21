@@ -23,6 +23,7 @@ pub mod isolated_oneshot;
 pub mod openai_provider;
 mod provider_errors;
 mod provider_stream_bridge;
+pub mod read_delegate;
 mod stream_telemetry;
 
 #[doc(hidden)]
