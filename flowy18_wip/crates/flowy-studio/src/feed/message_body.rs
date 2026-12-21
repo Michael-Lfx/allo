@@ -20,9 +20,10 @@ pub fn assistant_body(
         .min_w_0()
         .text_sm()
         .whitespace_normal()
-        .child(if streaming {
-            markdown::render_streaming(display_text, theme, i18n)
-        } else {
-            markdown::render(display_text, theme, i18n)
-        })
+        .child(markdown::render_message(
+            display_text,
+            streaming,
+            theme,
+            i18n,
+        ))
 }

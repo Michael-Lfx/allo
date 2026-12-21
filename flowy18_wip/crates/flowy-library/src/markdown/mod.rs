@@ -3,6 +3,9 @@
 //! side effects.
 
 mod ast;
+mod document;
+mod message;
+pub use message::render_message;
 mod blocks;
 mod inline;
 #[cfg(test)]

@@ -49,7 +49,7 @@ fn work_stage_streaming_markdown_switches_to_settled(cx: &mut TestAppContext) {
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(cx.debug_bounds("markdown-code-wrap").is_some());
-    // Crossing the streaming budget must affect only the pending row.
+    // Crossing the legacy streaming limit retains both Markdown blocks.
     view.update(cx, |cards, cx| {
         cards.lines[1] = ChatLine::Assistant {
             text: format!("```rust\n{}\n```", "a".repeat(16 * 1024)),
@@ -58,7 +58,7 @@ fn work_stage_streaming_markdown_switches_to_settled(cx: &mut TestAppContext) {
         cx.notify();
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(cx.debug_bounds("markdown-code-wrap").is_none());
+    assert!(cx.debug_bounds("markdown-code-wrap").is_some());
     assert!(cx.debug_bounds("markdown-table-scroll").is_some());
     view.update(cx, |cards, cx| {
         cards.streaming_row = None;
