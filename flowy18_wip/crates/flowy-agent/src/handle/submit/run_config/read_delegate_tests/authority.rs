@@ -13,12 +13,11 @@ fn parent_reserves_across_batches_and_rejects_duplicate_or_fifth_item() {
     let step = AtomicUsize::new(0);
     let run = Fixture::start(3, 1024, move |req, g| {
         if is_child(req) {
-            if let Some(text) = req.last_tool_result.as_deref() {
-                if let Some(n) =
+            if let Some(text) = req.last_tool_result.as_deref()
+                && let Some(n) =
                     (1..=3).find(|n| text.contains(&format!("red-1-{n}")))
-                {
-                    g.enter_and_wait(&format!("result-{n}"));
-                }
+            {
+                g.enter_and_wait(&format!("result-{n}"));
             }
             return child_reply(req);
         }

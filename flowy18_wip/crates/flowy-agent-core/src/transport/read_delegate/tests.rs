@@ -145,18 +145,21 @@ async fn queued_revocation_and_stop_never_dispatch() -> TestResult {
 async fn permit_stays_until_inner_producer_exits_even_after_waiter_abort()
 -> TestResult {
     let permits = Arc::new(Semaphore::new(1));
-    let permit = permits.clone().acquire_owned().await?;
     let (entered, ready) = tokio::sync::oneshot::channel();
     let (release, exit) = std::sync::mpsc::channel::<()>();
     let meter = Arc::<Meter>::default();
-    let task = tokio::spawn(isolated(permit, meter.clone(), async move {
-        // Same unjoined-spawn shape as the provider. The request itself has
-        // returned, but teardown of the producing runtime must still wait.
-        drop(tokio::task::spawn_blocking(move || {
-            let _ = entered.send(());
-            let _ = exit.recv_timeout(Duration::from_secs(10));
-        }));
-    }));
+    let task = tokio::spawn(isolated(
+        permits.clone().acquire_owned().await?,
+        meter.clone(),
+        async move {
+            // Same unjoined-spawn shape as the provider. The request itself has
+            // returned, but teardown of the producing runtime must still wait.
+            drop(tokio::task::spawn_blocking(move || {
+                let _ = entered.send(());
+                let _ = exit.recv_timeout(Duration::from_secs(10));
+            }));
+        },
+    ));
     timeout(Duration::from_secs(5), ready).await??;
     assert!(!task.is_finished());
     task.abort();

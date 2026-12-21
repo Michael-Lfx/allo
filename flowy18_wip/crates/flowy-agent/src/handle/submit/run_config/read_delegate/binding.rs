@@ -44,9 +44,9 @@ impl HostState {
 pub(super) struct Authority {
     host: Weak<AgentRuntime>,
     engine: Weak<Engine>,
-    worker: String,
+    session_id: String,
     router: String,
-    submission: String,
+    submission_id: String,
     origin: String,
     attribution: SubmissionAttribution,
     cwd: PathBuf,
@@ -127,9 +127,11 @@ fn single(item: &AcceptedMessage) -> bool {
             .and_then(|s| s.strip_prefix("dispatch-v2:single:"))
             .and_then(|stamp| stamp.split_once(':'))
             .is_some_and(|(key, payload)| {
-                [key, payload].into_iter().all(|s| {
-                    s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit())
-                })
+                let valid = |part: &str| {
+                    part.len() == 64
+                        && part.bytes().all(|c| c.is_ascii_hexdigit())
+                };
+                valid(key) && valid(payload)
             })
 }
 
@@ -183,9 +185,9 @@ impl Authority {
         let authority = Self {
             host: Arc::downgrade(host),
             engine: Arc::downgrade(input.engine),
-            worker: input.id.clone(),
+            session_id: input.id.clone(),
             router: root.to_owned(),
-            submission,
+            submission_id: submission,
             origin: origin.to_owned(),
             attribution: attribution.clone(),
             cwd: input.cwd.clone(),
@@ -215,9 +217,9 @@ impl Authority {
     }
 
     pub(super) fn matches(&self, ctx: &ToolRunContext) -> bool {
-        ctx.agent_id.as_ref() == Some(&self.worker)
+        ctx.agent_id.as_ref() == Some(&self.session_id)
             && ctx.project_session_id.as_ref() == Some(&self.router)
-            && ctx.submission_id.as_ref() == Some(&self.submission)
+            && ctx.submission_id.as_ref() == Some(&self.submission_id)
             && ctx.session_origin == self.project
             && ctx.cwd.as_deref().map(Path::new) == Some(self.cwd.as_path())
             && !ctx.signal.is_cancelled()
@@ -247,7 +249,7 @@ impl Authority {
             || host.service_epoch() != self.grant.service_epoch
             || host.route_revision() != self.grant.route_revision
             || state.permission_epoch(&self.router) != self.permission
-            || !host.is_session_route_allowed(&self.worker)
+            || !host.is_session_route_allowed(&self.session_id)
             || state
                 .router_turn_submission(&self.router, &self.origin)
                 .is_none_or(|ctx| {
@@ -258,9 +260,10 @@ impl Authority {
         {
             return false;
         }
-        let (Some(router), Some(worker)) =
-            (engine.session(&self.router), engine.session(&self.worker))
-        else {
+        let (Some(router), Some(worker)) = (
+            engine.session(&self.router),
+            engine.session(&self.session_id),
+        ) else {
             return false;
         };
         if !ordinary(&worker)
@@ -278,19 +281,20 @@ impl Authority {
             return false;
         };
         if running
-            && (!engine.is_active(&self.worker)
-                || engine.is_cancelling(&self.worker)
+            && (!engine.is_active(&self.session_id)
+                || engine.is_cancelling(&self.session_id)
                 || worker.current_task_version() != self.version
-                || worker.submission_revisions.get(&self.submission)
+                || worker.submission_revisions.get(&self.submission_id)
                     != Some(&self.version)
-                || worker.submission_attributions.get(&self.submission)
+                || worker.submission_attributions.get(&self.submission_id)
                     != Some(&self.attribution)
-                || lock(&state.active_turn_service_epochs).get(&self.worker)
+                || lock(&state.active_turn_service_epochs)
+                    .get(&self.session_id)
                     != Some(&self.grant.service_epoch)
                 || !lock(&state.active_claims).get(receipt).is_some_and(|c| {
                     c.attribution == self.attribution
-                        && c.session_id == self.worker
-                        && c.submission_id == self.submission
+                        && c.session_id == self.session_id
+                        && c.submission_id == self.submission_id
                         && !c.heartbeat_cancel.is_cancelled()
                 }))
         {
@@ -302,7 +306,7 @@ impl Authority {
         let now = now_ms();
         if items.iter().any(|r| {
             r.id != *receipt
-                && (r.target_session_id.as_ref() == Some(&self.worker)
+                && (r.target_session_id.as_ref() == Some(&self.session_id)
                     || r.target_session_id.as_ref() == Some(&self.router))
                 && matches!(
                     r.state_at(now),
@@ -325,8 +329,8 @@ impl Authority {
                     == self.attribution.attempt_id.as_ref()
                 && r.dispatch_identity == self.attribution.dispatch_identity
                 && r.expected_task_version == Some(self.version)
-                && r.submission_id.as_ref() == Some(&self.submission)
-                && r.target_session_id.as_ref() == Some(&self.worker)
+                && r.submission_id.as_ref() == Some(&self.submission_id)
+                && r.target_session_id.as_ref() == Some(&self.session_id)
                 && r.router_session_id.as_ref() == Some(&self.router)
                 && r.origin_message_id.as_ref() == Some(&self.origin)
         })

@@ -63,7 +63,7 @@ fn check_foreground(run: &Fixture) {
     );
     let visible = start.elapsed();
     wait_idle(&run.handle, router, "foreground settled");
-    assert!(run.handle.child_works(router).is_empty());
+    assert_eq!(run.handle.child_works(router).len(), 0);
     eprintln!(
         "foreground accepted={accepted:?} first visible={visible:?} settled={:?}",
         start.elapsed()

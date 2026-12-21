@@ -296,7 +296,7 @@ fn only_selected_section_leaves_parent_and_only_evidence_returns() {
     assert!(read.contains("red-1-2") && read.contains("blue-1-2"));
     for post in &posts {
         assert_eq!(post.tool_names, ["read_section"]);
-        assert!(post.last_user_image_urls.is_empty());
+        assert_eq!(post.last_user_image_urls.len(), 0);
         assert!(post.dynamic_context_tail.is_none());
         for marker in [
             "red-1-1",

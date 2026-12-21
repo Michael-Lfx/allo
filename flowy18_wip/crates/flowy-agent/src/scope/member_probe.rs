@@ -225,7 +225,7 @@ fn stream_hash_bounded(
         reason = "Windows handle identity probe is fallible and shares this cross-platform signature"
     )
 )]
-pub(crate) fn member_identity(
+pub fn member_identity(
     file: &File,
     meta: &Metadata,
 ) -> io::Result<(VolumeFileId, u64)> {

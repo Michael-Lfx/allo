@@ -63,9 +63,9 @@ impl AgentHandle {
             *slot = Some(Arc::new(WorkReadDelegation {
                 permits: Arc::new(tokio::sync::Semaphore::new(limit)),
                 meter: Arc::default(),
-                reads: Default::default(),
+                reads: std::sync::atomic::AtomicU64::new(0),
                 #[cfg(test)]
-                before_read: Default::default(),
+                before_read: std::sync::OnceLock::new(),
                 service_epoch: self.inner.service_epoch(),
                 route_revision: self.inner.route_revision(),
                 leases: Mutex::default(),
@@ -226,15 +226,16 @@ impl Parent {
             return rejected();
         }
         let results = std::thread::scope(|scope| {
-            let jobs: Vec<_> = batch
-                .tasks
-                .iter()
-                .map(|task| {
-                    std::thread::Builder::new().spawn_scoped(scope, move || {
-                        self.inspect(task, &ctx.signal)
-                    })
-                })
-                .collect();
+            // Launch the entire batch before joining in input order.
+            let mut jobs = Vec::with_capacity(batch.tasks.len());
+            for task in &batch.tasks {
+                jobs.push(
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, move || {
+                            self.inspect(task, &ctx.signal)
+                        }),
+                );
+            }
             jobs.into_iter()
                 .zip(&batch.tasks)
                 .map(|(job, task)| {

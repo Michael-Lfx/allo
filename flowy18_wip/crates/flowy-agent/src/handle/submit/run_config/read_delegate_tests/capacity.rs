@@ -56,7 +56,7 @@ impl Capacity {
         state.foreground_waiting |= foreground;
         // Keep the response FIFO while service threads remain free to accept
         // and measure new requests, including the foreground one.
-        let mut state = self
+        state = self
             .ready
             .wait_while(state, |s| ticket != s.admitted || s.active == s.limit)
             .unwrap();
@@ -129,7 +129,7 @@ fn shared_service_capacity_queues_foreground_until_one_child_stream_closes() {
         );
         let visible_at = start.elapsed();
         wait_idle(&run.handle, &front, "foreground completed");
-        assert!(run.handle.child_works(&front).is_empty());
+        assert_eq!(run.handle.child_works(&front).len(), 0);
         eprintln!(
             "K={limit} accepted={accepted_at:?} queued={queued_at:?} visible={visible_at:?}"
         );
@@ -155,5 +155,6 @@ fn shared_service_capacity_queues_foreground_until_one_child_stream_closes() {
         assert_eq!(s.peak, limit);
         assert_eq!(s.child_posts, 2 * limit);
         assert!(s.worker_posts >= 2);
+        drop(s);
     }
 }

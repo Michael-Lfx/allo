@@ -1,5 +1,6 @@
-//! Transport for a two-request, isolated section check. The host supplies
-//! the live authority proof, a per-route semaphore and the read-only tool.
+//! Transport for a two-request, isolated section check.
+//!
+//! The host supplies a live authority proof, a route semaphore and a read tool.
 //! Never publish a child event, provider diagnostic or transcript to the host.
 
 use std::sync::Arc;
@@ -13,7 +14,7 @@ use rpi_ai::types::{
     AssistantMessage, AssistantMessageEvent as Event, Content, Context,
     DoneReason, ErrorReason, Message, StopReason, Usage, UserContent,
 };
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::loop_runner::{
@@ -311,7 +312,7 @@ impl Access {
         self.meter.unknown.fetch_add(1, Ordering::SeqCst);
         let mut inner = provider.stream_simple(model, context, &options).await;
         let mut args = String::new();
-        loop {
+        let (event, oversized, complete) = loop {
             let event = tokio::select! {
                 biased;
                 () = signal.cancelled() => return None,
@@ -324,23 +325,7 @@ impl Access {
             let complete =
                 matches!(event, Event::Done { .. } | Event::Error { .. });
             if oversized || complete {
-                let usage_ok = report.account(
-                    &self.meter,
-                    &event.partial().usage,
-                    model.max_tokens,
-                    complete,
-                );
-                return (!oversized
-                    && usage_ok
-                    && terminal(
-                        &event,
-                        report.requests,
-                        &args,
-                        model.max_tokens,
-                    )
-                    && (self.valid)()
-                    && !signal.is_cancelled())
-                .then_some(event);
+                break (event, oversized, complete);
             }
             if let Event::ToolCallDelta { delta, .. } = event {
                 if args.len() + delta.len() > 128 {
@@ -350,7 +335,20 @@ impl Access {
                 #[cfg(test)]
                 self.meter.received_delta.notify_one();
             }
-        }
+        };
+        drop(inner);
+        let usage_ok = report.account(
+            &self.meter,
+            &event.partial().usage,
+            model.max_tokens,
+            complete,
+        );
+        (!oversized
+            && usage_ok
+            && terminal(&event, report.requests, &args, model.max_tokens)
+            && (self.valid)()
+            && !signal.is_cancelled())
+        .then_some(event)
     }
 
     async fn dispatch(
@@ -359,7 +357,7 @@ impl Access {
         context: Context,
         signal: CancellationToken,
     ) -> Option<Event> {
-        let mut report = self.report.clone().lock_owned().await;
+        let report = self.report.clone().lock_owned().await;
         if signal.is_cancelled()
             || !valid_context(&context, report.requests, &model)
         {
@@ -375,13 +373,13 @@ impl Access {
         };
         // Move the report guard out with the reply. A cancelled turn waits
         // for this same guard before returning its usage snapshot.
-        let (_, event) = isolated(permit, self.meter.clone(), async move {
+        let meter = self.meter.clone();
+        let work = move |mut report: OwnedMutexGuard<ReadRun>| async move {
             let event =
                 self.stream(&model, &context, signal, &mut report).await;
             (report, event)
-        })
-        .await?;
-        event
+        };
+        isolated(permit, meter, work(report)).await?.1
     }
 }
 

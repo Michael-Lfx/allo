@@ -74,7 +74,7 @@ fn forward(
     server.write_all(headers.as_bytes())?;
     server.write_all(&payload)?;
     wire.lock().unwrap().push(payload);
-    if let Some(ack) = serial {
+    if let Some(ack) = serial.as_ref() {
         let section = body["messages"]
             .as_array()
             .unwrap()
@@ -87,6 +87,7 @@ fn forward(
         // Synchronize only the observation, never a gated model response.
         ack.recv_timeout(WAIT).unwrap();
     }
+    drop(serial);
     io::copy(&mut server, &mut client)?;
     drop(server);
     drop(client);
