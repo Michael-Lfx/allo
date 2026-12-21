@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 
 use flowy_manuscript::{ManuscriptEditor, ManuscriptLabels};
 use flowy_ui::prelude::*;
@@ -22,10 +23,10 @@ use gpui::{
 };
 use gpui_kit::base::input::InputState;
 
-use crate::decode::decode_image;
+use crate::decode::{decode_image, decode_preview};
 use crate::model::{
-    AssetCard, ImageCache, ModelChoice, SegmentCard, ShotBind, SnapshotCard,
-    StudioAction, StudioLabels, StudioPlace, StudioSnapshot, StudioStep,
+    AssetCard, ModelChoice, SegmentCard, ShotBind, SnapshotCard, StudioAction,
+    StudioLabels, StudioPlace, StudioSnapshot, StudioStep,
 };
 
 pub const STUDIO_MODEL_MENU: &str = "studio-model-menu";
@@ -52,15 +53,15 @@ pub struct StudioDesk {
     picture_asset: Option<String>,
     note_asset: Option<String>,
     editor_generation: u64,
-    images: Vec<ImageCache>,
+    images: HashMap<String, CachedImage>,
     selected_segment: Option<String>,
     selected_asset: Option<String>,
     preview_rel: Option<String>,
+    player: Option<PlayerState>,
     open_folds: HashSet<String>,
     closed_folds: HashSet<String>,
     upload_open: bool,
     batch_ready: bool,
-    tasks_open: bool,
     prefs_open: bool,
     open_model_menu: Option<OpenModelMenu>,
     asset_filter: SharedString,
@@ -128,15 +129,15 @@ impl StudioDesk {
             picture_asset: None,
             note_asset: None,
             editor_generation: 0,
-            images: Vec::new(),
+            images: HashMap::new(),
             selected_segment: None,
             selected_asset: None,
             preview_rel: None,
+            player: None,
             open_folds: HashSet::new(),
             closed_folds: HashSet::new(),
             upload_open: false,
             batch_ready: false,
-            tasks_open: true,
             prefs_open: false,
             open_model_menu: None,
             asset_filter: SharedString::from("all"),
@@ -168,7 +169,18 @@ impl StudioDesk {
     }
 
     pub fn set_labels(&mut self, labels: StudioLabels) {
-        self.labels = labels;
+        if self.labels != labels {
+            self.labels = labels;
+        }
+    }
+
+    #[must_use]
+    pub fn same_chrome(
+        &self,
+        labels: &StudioLabels,
+        theme: ResolvedTheme,
+    ) -> bool {
+        self.labels == *labels && self.theme == theme
     }
 
     pub const fn set_theme(&mut self, theme: ResolvedTheme) {
@@ -186,14 +198,6 @@ impl StudioDesk {
         let raw = snapshot.raw_script.clone();
         let root = snapshot.opus_root.clone();
         self.snapshot = snapshot;
-        if self
-            .snapshot
-            .tasks
-            .iter()
-            .any(|task| task.stage.as_ref() == "failed")
-        {
-            self.tasks_open = true;
-        }
         if self.snapshot.place != StudioPlace::Episode {
             self.prefs_open = false;
             self.open_model_menu = None;
@@ -229,7 +233,17 @@ impl StudioDesk {
                 )
             }));
         }
-        self.images = load_images(&root, &self.snapshot);
+        merge_images(&mut self.images, &root, &self.snapshot);
+        if let Some(asset) = self.current_asset().cloned()
+            && self.picture_asset.as_deref() == Some(asset.id.as_ref())
+            && self.picture_editor.as_ref().is_some_and(|editor| {
+                !editor.read(cx).is_dirty()
+                    && editor.read(cx).save_request().text
+                        != asset.picture_prompt.as_ref()
+            })
+        {
+            self.picture_asset = None;
+        }
         self.sync_asset_fields(window, cx);
         if let Some(segment) = self
             .selected_segment
@@ -243,9 +257,247 @@ impl StudioDesk {
             .or_else(|| self.snapshot.segments.first())
             .cloned()
         {
+            if self.prompt_shot.as_deref() == Some(segment.id.as_ref())
+                && self.prompt_editor.as_ref().is_some_and(|editor| {
+                    !editor.read(cx).is_dirty()
+                        && editor.read(cx).save_request().text
+                            != segment.prompt.as_ref()
+                })
+            {
+                self.prompt_shot = None;
+            }
             self.sync_shot_editor(&segment, window, cx);
         }
         cx.notify();
+    }
+
+    pub fn open_player(&mut self, rel: String, cx: &mut Context<'_, Self>) {
+        self.preview_rel = None;
+        self.player = Some(PlayerState {
+            rel,
+            clips: Vec::new(),
+            decoded: HashMap::new(),
+            index: 0,
+            playing: true,
+            loading: true,
+            failed: false,
+            decoding: false,
+            ticking: false,
+            generation: self.player_generation().saturating_add(1),
+        });
+        cx.notify();
+    }
+
+    pub fn set_player_clips(
+        &mut self,
+        rel: &str,
+        clips: Vec<Vec<u8>>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        if player.rel != rel {
+            return;
+        }
+        if clips.is_empty() {
+            player.loading = false;
+            player.failed = true;
+            player.playing = false;
+            cx.notify();
+            return;
+        }
+        player.clips = clips.into_iter().map(Arc::<[u8]>::from).collect();
+        player.decoded.clear();
+        player.index = 0;
+        player.loading = true;
+        player.failed = false;
+        player.playing = true;
+        player.decoding = false;
+        let generation = player.generation;
+        cx.notify();
+        self.prefetch_player(generation, cx);
+    }
+
+    pub fn fail_player(&mut self, rel: &str, cx: &mut Context<'_, Self>) {
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        if player.rel != rel {
+            return;
+        }
+        player.loading = false;
+        player.failed = true;
+        player.playing = false;
+        player.decoding = false;
+        cx.notify();
+    }
+
+    fn player_generation(&self) -> u64 {
+        self.player.as_ref().map_or(0, |player| player.generation)
+    }
+
+    fn prefetch_player(&mut self, generation: u64, cx: &mut Context<'_, Self>) {
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        if player.generation != generation
+            || player.decoding
+            || player.failed
+            || player.clips.is_empty()
+        {
+            return;
+        }
+        let jobs = player_decode_jobs(player);
+        Self::retain_player_window(player);
+        if jobs.is_empty() {
+            self.finish_player_ready(generation, cx);
+            return;
+        }
+        player.decoding = true;
+        cx.spawn(async move |this, cx| {
+            let decoded = cx
+                .background_executor()
+                .spawn(async move {
+                    jobs.into_iter()
+                        .filter_map(|(index, bytes)| {
+                            decode_preview(&bytes).map(|image| (index, image))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |desk, cx| {
+                desk.finish_prefetch(generation, decoded, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_prefetch(
+        &mut self,
+        generation: u64,
+        decoded: Vec<(usize, Arc<RenderImage>)>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        if player.generation != generation {
+            return;
+        }
+        player.decoding = false;
+        let decoded_any = !decoded.is_empty();
+        for (index, image) in decoded {
+            player.decoded.insert(index, image);
+        }
+        Self::retain_player_window(player);
+        if !decoded_any && player.decoded.is_empty() {
+            player.loading = false;
+            player.failed = true;
+            player.playing = false;
+            cx.notify();
+            return;
+        }
+        self.finish_player_ready(generation, cx);
+        self.prefetch_player(generation, cx);
+    }
+
+    fn finish_player_ready(
+        &mut self,
+        generation: u64,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        if player.generation != generation {
+            return;
+        }
+        if !player.decoded.contains_key(&player.index) {
+            let len = player.clips.len();
+            let mut found = None;
+            for offset in 0..len {
+                let index = (player.index + offset) % len;
+                if player.decoded.contains_key(&index) {
+                    found = Some(index);
+                    break;
+                }
+            }
+            let Some(index) = found else {
+                return;
+            };
+            player.index = index;
+        }
+        player.loading = false;
+        let start = !player.ticking && player.playing && !player.failed;
+        if start {
+            player.ticking = true;
+        }
+        cx.notify();
+        if start {
+            Self::arm_player(generation, cx);
+        }
+    }
+
+    fn retain_player_window(player: &mut PlayerState) {
+        let len = player.clips.len();
+        if len == 0 {
+            player.decoded.clear();
+            return;
+        }
+        let start = player.index;
+        player.decoded.retain(|index, _| {
+            let ahead = if *index >= start {
+                *index - start
+            } else {
+                len - (start - *index)
+            };
+            ahead < PLAYER_WINDOW
+        });
+    }
+
+    fn arm_player(generation: u64, cx: &Context<'_, Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(83))
+                    .await;
+                let keep = this
+                    .update(cx, |desk, cx| desk.advance_player(generation, cx))
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn advance_player(
+        &mut self,
+        generation: u64,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let Some(player) = self.player.as_mut() else {
+            return false;
+        };
+        if player.generation != generation {
+            return false;
+        }
+        if player.failed || player.clips.is_empty() {
+            return false;
+        }
+        if !player.playing {
+            return true;
+        }
+        let next = player.index.saturating_add(1) % player.clips.len();
+        if player.decoded.contains_key(&next) {
+            player.index = next;
+            Self::retain_player_window(player);
+            cx.notify();
+        }
+        self.prefetch_player(generation, cx);
+        true
     }
 
     pub fn title_text(&self, cx: &App) -> String {
@@ -389,11 +641,7 @@ impl StudioDesk {
         cx: &mut Context<'_, Self>,
     ) {
         if self.prompt_shot.as_deref() == Some(segment.id.as_ref())
-            && self.prompt_editor.as_ref().is_some_and(|editor| {
-                editor.read(cx).is_dirty()
-                    || editor.read(cx).save_request().text
-                        == segment.prompt.as_ref()
-            })
+            && self.prompt_editor.is_some()
         {
             return;
         }
@@ -464,11 +712,7 @@ impl StudioDesk {
             });
         }
         if self.picture_asset.as_deref() == Some(id.as_str())
-            && self.picture_editor.as_ref().is_some_and(|editor| {
-                editor.read(cx).is_dirty()
-                    || editor.read(cx).save_request().text
-                        == asset.picture_prompt.as_ref()
-            })
+            && self.picture_editor.is_some()
         {
             return;
         }
@@ -495,26 +739,6 @@ impl Render for StudioDesk {
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
-        if self.snapshot.place == StudioPlace::Episode
-            && self.snapshot.step == StudioStep::Video
-        {
-            let selected = self.selected_segment.clone().or_else(|| {
-                self.snapshot
-                    .segments
-                    .first()
-                    .map(|segment| segment.id.to_string())
-            });
-            if let Some(id) = selected
-                && let Some(segment) = self
-                    .snapshot
-                    .segments
-                    .iter()
-                    .find(|segment| segment.id.as_ref() == id)
-                    .cloned()
-            {
-                self.sync_shot_editor(&segment, window, cx);
-            }
-        }
         let body = match self.snapshot.place {
             StudioPlace::Shelf => self.shelf(cx),
             StudioPlace::Project => self.project(cx),
@@ -522,6 +746,7 @@ impl Render for StudioDesk {
         };
         let menu = self.model_popover(window, cx);
         let preview = self.preview_modal(cx);
+        let player = self.player_modal(cx);
         v_flex()
             .id("creation-studio")
             .track_focus(&self.focus)
@@ -532,6 +757,7 @@ impl Render for StudioDesk {
             .child(body)
             .children(menu)
             .children(preview)
+            .children(player)
     }
 }
 
@@ -769,7 +995,7 @@ impl StudioDesk {
     }
 
     fn episode(&self, cx: &Context<'_, Self>) -> gpui::AnyElement {
-        let mut page = v_flex()
+        v_flex()
             .size_full()
             .child(self.episode_header(cx))
             .child(h_divider().theme(self.theme))
@@ -778,11 +1004,8 @@ impl StudioDesk {
                     .flex_1()
                     .min_h(px(0.))
                     .child(self.episode_body(cx)),
-            );
-        if !self.snapshot.tasks.is_empty() {
-            page = page.child(self.task_dock(cx));
-        }
-        page.into_any_element()
+            )
+            .into_any_element()
     }
 
     fn episode_header(&self, cx: &Context<'_, Self>) -> Div {
@@ -2062,6 +2285,19 @@ impl StudioDesk {
                         &theme,
                     )),
             );
+        } else if asset.state.as_ref() == "failed" {
+            frame = frame.child(
+                h_flex()
+                    .absolute()
+                    .inset_0()
+                    .items_center()
+                    .justify_center()
+                    .bg(theme.scrim())
+                    .child(self.pill(
+                        self.labels.fail_picture.clone(),
+                        PillTone::Danger,
+                    )),
+            );
         }
         frame.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             if let Some(rel) = preview.clone() {
@@ -2256,6 +2492,9 @@ impl StudioDesk {
                 asset.error.clone(),
                 cx,
             ));
+        }
+        if let Some(task) = self.asset_task(&id) {
+            card = card.child(self.task_actions(task, cx));
         }
         let mut actions = v_flex().w_full().gap(px(12.));
         if self.upload_open {
@@ -2555,7 +2794,7 @@ impl StudioDesk {
                 cx,
             );
         }
-        let segments = self.snapshot.segments.clone();
+        let segments = &self.snapshot.segments;
         if segments.is_empty() {
             return v_flex()
                 .w_full()
@@ -2596,7 +2835,7 @@ impl StudioDesk {
         let column = v_flex()
             .w_full()
             .gap(px(20.))
-            .child(self.video_toolbar(&segments, cx));
+            .child(self.video_toolbar(segments, cx));
         column
             .child(
                 h_flex()
@@ -2604,11 +2843,7 @@ impl StudioDesk {
                     .gap(px(12.))
                     .items_stretch()
                     .flex_wrap()
-                    .child(self.shot_list(
-                        &segments,
-                        selected_id.as_deref(),
-                        cx,
-                    ))
+                    .child(self.shot_list(segments, selected_id.as_deref(), cx))
                     .child(self.shot_monitor(selected.as_ref(), cx))
                     .child(self.shot_script(selected.as_ref(), cx)),
             )
@@ -3100,9 +3335,10 @@ impl StudioDesk {
             .flex()
             .items_center()
             .justify_center();
-        if let Some(image) = segment.takes.iter().find_map(|take| {
-            take.poster_rel.as_deref().and_then(|rel| self.cached(rel))
-        }) {
+        if let Some(image) = primary_take(segment)
+            .and_then(|take| take.poster_rel.as_deref())
+            .and_then(|rel| self.cached(rel))
+        {
             frame = frame.child(
                 gpui::img(image)
                     .w_full()
@@ -3120,6 +3356,11 @@ impl StudioDesk {
             frame = frame.child(self.media_caption(
                 format!("shot-thumb-busy-{id}"),
                 self.labels.state_shooting.clone(),
+            ));
+        } else if segment.state.as_ref() == "failed" {
+            frame = frame.child(self.media_caption(
+                format!("shot-thumb-fail-{id}"),
+                self.labels.fail_video.clone(),
             ));
         }
         frame
@@ -3225,7 +3466,7 @@ impl StudioDesk {
             .flex_1()
             .min_w(px(420.))
             .gap(px(12.))
-            .child(self.monitor_poster(segment, &id))
+            .child(self.monitor_poster(segment, &id, cx))
             .child(
                 Text::new(
                     TextRole::Caption,
@@ -3244,6 +3485,9 @@ impl StudioDesk {
                 segment.error.clone(),
                 cx,
             ));
+        }
+        if let Some(task) = self.segment_task(&id) {
+            column = column.child(self.task_actions(task, cx));
         }
         if !segment.takes.is_empty() {
             let mut takes = h_flex().w_full().gap(px(8.)).flex_wrap();
@@ -3272,14 +3516,18 @@ impl StudioDesk {
         column.child(generate)
     }
 
-    fn monitor_poster(&self, segment: &SegmentCard, id: &str) -> Div {
+    fn monitor_poster(
+        &self,
+        segment: &SegmentCard,
+        id: &str,
+        cx: &Context<'_, Self>,
+    ) -> gpui::AnyElement {
         let busy = is_busy(&segment.state);
         let failed = segment.state.as_ref() == "failed";
-        let has_image = segment.takes.iter().any(|take| {
-            take.poster_rel
-                .as_deref()
-                .is_some_and(|rel| self.cached(rel).is_some())
-        });
+        let playable = primary_take(segment);
+        let has_image = playable
+            .and_then(|take| take.poster_rel.as_deref())
+            .is_some_and(|rel| self.cached(rel).is_some());
         let mut frame = div()
             .w_full()
             .h(px(460.))
@@ -3290,9 +3538,10 @@ impl StudioDesk {
             .flex()
             .items_center()
             .justify_center();
-        if let Some(image) = segment.takes.iter().find_map(|take| {
-            take.poster_rel.as_deref().and_then(|rel| self.cached(rel))
-        }) {
+        if let Some(image) = playable
+            .and_then(|take| take.poster_rel.as_deref())
+            .and_then(|rel| self.cached(rel))
+        {
             frame = frame.child(
                 gpui::img(image)
                     .w_full()
@@ -3359,8 +3608,48 @@ impl StudioDesk {
                         PillTone::Danger,
                     )),
             );
+        } else if playable.is_some() {
+            frame = frame.child(
+                h_flex()
+                    .absolute()
+                    .inset_0()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .px(px(14.))
+                            .py(px(8.))
+                            .rounded(self.theme.radius_control())
+                            .bg(self.theme.scrim())
+                            .child(
+                                Text::new(
+                                    TextRole::Body,
+                                    self.labels.play.clone(),
+                                )
+                                .id(SharedString::from(format!(
+                                    "shot-play-{id}"
+                                )))
+                                .theme(self.theme),
+                            ),
+                    ),
+            );
         }
-        frame
+        let Some(take) = playable.filter(|_| !busy) else {
+            return frame.into_any_element();
+        };
+        let media = take.media_rel.clone();
+        interactive(
+            SharedString::from(format!("shot-monitor-{id}")),
+            self.labels.play.to_string(),
+            &self.theme,
+        )
+        .w_full()
+        .cursor_pointer()
+        .child(frame)
+        .on_click(cx.listener(move |_this, _: &ClickEvent, _, cx| {
+            cx.emit(StudioAction::Play(media.clone()));
+        }))
+        .into_any_element()
     }
 
     fn take_row(
@@ -3371,7 +3660,33 @@ impl StudioDesk {
     ) -> Div {
         let take_id = take.id.to_string();
         let media = take.media_rel.clone();
+        let play_media = media.clone();
         let number = index.saturating_add(1);
+        let mut poster = div()
+            .w(px(120.))
+            .h(px(160.))
+            .rounded(self.theme.radius_card())
+            .overflow_hidden()
+            .bg(self.theme.canvas())
+            .flex()
+            .items_center()
+            .justify_center();
+        if let Some(image) =
+            take.poster_rel.as_deref().and_then(|rel| self.cached(rel))
+        {
+            poster = poster.child(
+                gpui::img(image)
+                    .w(px(120.))
+                    .h(px(160.))
+                    .object_fit(gpui::ObjectFit::Cover),
+            );
+        } else {
+            poster = poster.child(
+                Text::new(TextRole::Caption, self.labels.play.clone())
+                    .id(SharedString::from(format!("take-poster-{take_id}")))
+                    .theme(self.theme),
+            );
+        }
         let mut actions = h_flex().gap(px(6.)).flex_none();
         if !take.primary {
             let adopt_id = take_id.clone();
@@ -3427,15 +3742,33 @@ impl StudioDesk {
                 .theme(self.theme)
                 .into_any_element()
         };
-        h_flex()
-            .items_center()
+        v_flex()
+            .w(px(128.))
             .gap(px(8.))
-            .px(px(8.))
-            .py(px(6.))
-            .rounded(self.theme.radius_control())
+            .p(px(6.))
+            .rounded(self.theme.radius_card())
             .bg(self.theme.soft())
-            .child(mark)
-            .child(actions)
+            .child(
+                interactive(
+                    SharedString::from(format!("take-card-{take_id}")),
+                    self.labels.play.to_string(),
+                    &self.theme,
+                )
+                .cursor_pointer()
+                .child(poster)
+                .on_click(cx.listener(
+                    move |_this, _: &ClickEvent, _, cx| {
+                        cx.emit(StudioAction::Play(play_media.clone()));
+                    },
+                )),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(mark)
+                    .child(actions),
+            )
     }
 
     fn export_step(&self, cx: &Context<'_, Self>) -> gpui::AnyElement {
@@ -3599,100 +3932,47 @@ impl StudioDesk {
         card.into_any_element()
     }
 
-    fn task_dock(&self, cx: &Context<'_, Self>) -> Div {
-        let mut dock = v_flex()
-            .w_full()
-            .flex_none()
-            .bg(self.theme.canvas())
-            .child(h_divider().theme(self.theme));
-        if self.tasks_open {
-            let mut rows =
-                v_flex().w_full().px(flowy_ui::PAGE_INSET).py(px(4.));
-            for (index, task) in self.snapshot.tasks.iter().enumerate() {
-                if index > 0 {
-                    rows = rows.child(h_divider().theme(self.theme));
-                }
-                rows = rows.child(self.task_row(task, cx));
-            }
-            dock = dock.child(
-                scroll_area("studio-tasks", &self.theme)
-                    .max_h_viewport(px(240.))
-                    .contain_scroll()
-                    .child(rows),
-            );
-        }
-        dock.child(self.task_bar(cx))
-    }
-
-    fn task_bar(&self, cx: &Context<'_, Self>) -> InteractiveDiv {
-        let theme = self.theme;
-        let open = self.tasks_open;
-        let summary = self.task_bar_summary();
-        let progress = self
-            .snapshot
+    fn asset_task(&self, asset_id: &str) -> Option<&crate::model::TaskCard> {
+        self.snapshot
             .tasks
             .iter()
-            .find(|task| is_busy(&task.stage))
-            .map(|task| stage_progress(&task.stage));
-        let chevron = if open {
-            flowy_ui::icons::chevron_down()
-        } else {
-            flowy_ui::icons::chevron_up()
-        };
-        let mut bar =
-            interactive("studio-tasks-toggle", summary.clone(), &theme)
-                .w_full()
-                .h(px(44.))
-                .px(flowy_ui::PAGE_INSET)
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .cursor_pointer()
-                .hover(move |style| style.bg(theme.soft()));
-        if let Some(progress) = progress {
-            bar = bar.child(ProgressRing::new(
-                14.0,
-                2.0,
-                progress,
-                theme.control_border(),
-                theme.fill(),
-            ));
-        }
-        bar.child(
-            div().flex_1().min_w_0().overflow_hidden().child(
-                Text::new(TextRole::Caption, summary)
-                    .id("studio-tasks-summary")
-                    .theme(theme)
-                    .truncate(),
-            ),
-        )
-        .child(chevron.size(px(14.)).flex_none().text_color(theme.muted()))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.tasks_open = !this.tasks_open;
-            cx.notify();
-        }))
+            .rev()
+            .find(|task| task.asset_id.as_ref() == asset_id)
     }
 
-    fn task_bar_summary(&self) -> String {
-        if self.snapshot.tasks.len() == 1 {
-            let task = &self.snapshot.tasks[0];
-            format!("{} · {}", self.task_heading(task), self.task_status(task))
-        } else {
-            format!("{} · {}", self.labels.tasks, self.snapshot.tasks.len())
-        }
+    fn segment_task(
+        &self,
+        segment_id: &str,
+    ) -> Option<&crate::model::TaskCard> {
+        self.snapshot
+            .tasks
+            .iter()
+            .rev()
+            .find(|task| task.segment_id.as_ref() == segment_id)
     }
 
-    fn task_row(
+    fn task_actions(
         &self,
         task: &crate::model::TaskCard,
         cx: &Context<'_, Self>,
     ) -> Div {
+        let busy = is_busy(&task.stage);
+        if !busy && !task.can_recover && !task.can_force && !task.can_cancel {
+            return div();
+        }
         let id = task.id.to_string();
         let recover = id.clone();
         let force = id.clone();
-        let mut actions = h_flex().gap(px(4.)).flex_none().items_center();
+        let mut row = h_flex().w_full().gap(px(8.)).flex_wrap().items_center();
+        if is_busy(&task.stage) {
+            row = row.child(
+                Text::new(TextRole::Caption, self.stage_copy(&task.stage))
+                    .id(SharedString::from(format!("task-stage-{id}")))
+                    .theme(self.theme),
+            );
+        }
         if task.can_recover {
-            actions = actions.child(
+            row = row.child(
                 Button::new(
                     SharedString::from(format!("recover-{recover}")),
                     self.labels.recover.clone(),
@@ -3708,7 +3988,7 @@ impl StudioDesk {
             );
         }
         if task.can_force {
-            actions = actions.child(
+            row = row.child(
                 Button::new(
                     SharedString::from(format!("force-{force}")),
                     self.labels.force_new.clone(),
@@ -3724,8 +4004,8 @@ impl StudioDesk {
             );
         }
         if task.can_cancel {
-            let cancel_id = id.clone();
-            actions = actions.child(
+            let cancel_id = id;
+            row = row.child(
                 Button::new(
                     SharedString::from(format!("cancel-{cancel_id}")),
                     self.labels.cancel.clone(),
@@ -3740,67 +4020,7 @@ impl StudioDesk {
                 )),
             );
         }
-        let heading = self.task_heading(task);
-        let status = self.task_status(task);
-        let preview = task.prompt_preview.clone();
-        let task_id = id.clone();
-        let theme = self.theme;
-        h_flex()
-            .w_full()
-            .items_center()
-            .gap(px(12.))
-            .py(px(8.))
-            .child(
-                interactive(
-                    SharedString::from(format!("task-row-{id}")),
-                    heading.clone(),
-                    &theme,
-                )
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.focus_task(&task_id, cx);
-                }))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div().flex_1().min_w_0().overflow_hidden().child(
-                                Text::new(TextRole::Body, heading)
-                                    .id(SharedString::from(format!(
-                                        "task-label-{id}"
-                                    )))
-                                    .theme(self.theme)
-                                    .truncate(),
-                            ),
-                        )
-                        .child(
-                            Text::new(TextRole::Caption, status)
-                                .id(SharedString::from(format!(
-                                    "task-stage-{id}"
-                                )))
-                                .theme(self.theme)
-                                .whitespace_normal(),
-                        ),
-                )
-                .when(!preview.trim().is_empty(), |col| {
-                    col.child(
-                        Text::new(TextRole::Meta, preview)
-                            .id(SharedString::from(format!(
-                                "task-preview-{id}"
-                            )))
-                            .theme(self.theme)
-                            .truncate(),
-                    )
-                }),
-            )
-            .child(actions)
+        row
     }
 
     fn back_button(&self, cx: &Context<'_, Self>) -> Button {
@@ -4511,10 +4731,7 @@ impl StudioDesk {
     }
 
     fn cached(&self, rel: &str) -> Option<Arc<RenderImage>> {
-        self.images
-            .iter()
-            .find(|cached| cached.rel == rel)
-            .map(|cached| Arc::clone(&cached.image))
+        self.images.get(rel).map(|cached| Arc::clone(&cached.image))
     }
 
     fn style_label(&self, id: &str) -> String {
@@ -4594,28 +4811,6 @@ impl StudioDesk {
             "failed" => (self.labels.fail_video.to_string(), PillTone::Danger),
             "queued" => (self.labels.batch_done.to_string(), PillTone::Neutral),
             other => (other.to_string(), PillTone::Neutral),
-        }
-    }
-
-    fn task_status(&self, task: &crate::model::TaskCard) -> String {
-        if task.stage.as_ref() == "failed" {
-            self.human_card_error(&task.error, task.kind.as_ref() == "image")
-        } else {
-            self.stage_copy(&task.stage)
-        }
-    }
-
-    fn task_heading(&self, task: &crate::model::TaskCard) -> String {
-        let kind = match task.kind.as_ref() {
-            "image" => self.labels.picture_kind.to_string(),
-            "video" => self.labels.shot_kind.to_string(),
-            "speech" => self.labels.kind_speech.to_string(),
-            other => other.to_string(),
-        };
-        if task.title.trim().is_empty() {
-            kind
-        } else {
-            format!("{} · {kind}", task.title)
         }
     }
 
@@ -4749,31 +4944,6 @@ impl StudioDesk {
             ))
     }
 
-    fn focus_task(&mut self, task_id: &str, cx: &mut Context<'_, Self>) {
-        let Some(task) = self
-            .snapshot
-            .tasks
-            .iter()
-            .find(|task| task.id.as_ref() == task_id)
-            .cloned()
-        else {
-            return;
-        };
-        if !task.asset_id.is_empty() {
-            let id = task.asset_id.to_string();
-            self.selected_asset = Some(id.clone());
-            self.open_folds.insert(format!("asset-prompt-{id}"));
-            cx.emit(StudioAction::SelectStep(StudioStep::Assets));
-        } else if !task.segment_id.is_empty() {
-            let id = task.segment_id.to_string();
-            self.selected_segment = Some(id.clone());
-            self.open_folds.insert(format!("shot-prompt-{id}"));
-            cx.emit(StudioAction::SelectStep(StudioStep::Video));
-        }
-        self.tasks_open = true;
-        cx.notify();
-    }
-
     fn preview_modal(
         &self,
         cx: &Context<'_, Self>,
@@ -4801,6 +4971,75 @@ impl StudioDesk {
                     .object_fit(gpui::ObjectFit::Contain),
             )
             .render(&self.theme, &self.ui, cx),
+        )
+    }
+
+    fn player_modal(&self, cx: &Context<'_, Self>) -> Option<gpui::AnyElement> {
+        let player = self.player.as_ref()?;
+        let frame = player.decoded.get(&player.index).cloned().or_else(|| {
+            self.snapshot.segments.iter().find_map(|segment| {
+                primary_take(segment).and_then(|take| {
+                    (take.media_rel == player.rel)
+                        .then(|| {
+                            take.poster_rel
+                                .as_deref()
+                                .and_then(|rel| self.cached(rel))
+                        })
+                        .flatten()
+                })
+            })
+        });
+        let mut body = v_flex().w_full().gap(px(12.)).items_center();
+        if let Some(image) = frame {
+            body = body.child(
+                gpui::img(image)
+                    .w_full()
+                    .max_h(px(640.))
+                    .object_fit(gpui::ObjectFit::Contain),
+            );
+        }
+        if player.loading {
+            body = body.child(loading_status(
+                "studio-player-loading",
+                self.labels.player_loading.clone(),
+                &self.theme,
+            ));
+        } else if player.failed {
+            body = body.child(
+                Text::new(TextRole::Body, self.labels.player_failed.clone())
+                    .id("studio-player-failed")
+                    .theme(self.theme),
+            );
+        } else {
+            let label = if player.playing {
+                self.labels.pause.clone()
+            } else {
+                self.labels.play.clone()
+            };
+            body = body.child(
+                Button::new("studio-player-toggle", label)
+                    .theme(self.theme)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(player) = this.player.as_mut() {
+                            player.playing = !player.playing;
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        Some(
+            ModalShell::new("studio-player", self.labels.close_preview.clone())
+                .title(self.labels.preview_video.clone())
+                .size(ModalSize::Large)
+                .close_button(
+                    self.labels.close_preview.clone(),
+                    cx.listener(|this, _, _, cx| {
+                        this.player = None;
+                        cx.notify();
+                    }),
+                )
+                .body(body)
+                .render(&self.theme, &self.ui, cx),
         )
     }
 
@@ -5057,8 +5296,55 @@ fn readable_detail(detail: &str) -> Option<String> {
 
 const SAMPLE_STORY: &str = "暴雨夜的旧城区霓虹闪烁。私家侦探林深站在“白噪音”咖啡馆屋檐下，手里捏着一枚停在十一点零五分的怀表。一辆黑色轿车悄然停在积水路边，身穿米色风衣的苏晚撑着黑伞走下车，将一封印有暗金鸢尾花火漆的信封递到林深面前。“三年前那场美术馆失火案，监控里最后出现的人根本不是馆长。”苏晚声音很轻，却带着不容置疑的冷静。林深垂眸看着信封里露出的半张旧底片，瞳孔微缩——照片背影里的人，正戴着与他手中一模一样的怀表。";
 
-fn load_images(root: &str, snapshot: &StudioSnapshot) -> Vec<ImageCache> {
-    let mut images = Vec::new();
+struct CachedImage {
+    stamp: u64,
+    image: Arc<RenderImage>,
+}
+
+const PLAYER_WINDOW: usize = 12;
+
+struct PlayerState {
+    rel: String,
+    clips: Vec<Arc<[u8]>>,
+    decoded: HashMap<usize, Arc<RenderImage>>,
+    index: usize,
+    playing: bool,
+    loading: bool,
+    failed: bool,
+    decoding: bool,
+    ticking: bool,
+    generation: u64,
+}
+
+fn player_decode_jobs(player: &PlayerState) -> Vec<(usize, Arc<[u8]>)> {
+    let len = player.clips.len();
+    if len == 0 {
+        return Vec::new();
+    }
+    let mut jobs = Vec::new();
+    for offset in 0..PLAYER_WINDOW.min(len) {
+        let index = (player.index + offset) % len;
+        if !player.decoded.contains_key(&index) {
+            jobs.push((index, Arc::clone(&player.clips[index])));
+        }
+    }
+    jobs
+}
+
+fn primary_take(segment: &SegmentCard) -> Option<&crate::model::TakeCard> {
+    segment
+        .takes
+        .iter()
+        .find(|take| take.primary)
+        .or_else(|| segment.takes.first())
+}
+
+fn merge_images(
+    cache: &mut HashMap<String, CachedImage>,
+    root: &str,
+    snapshot: &StudioSnapshot,
+) {
+    let mut needed = HashSet::new();
     let mut rels = Vec::new();
     for asset in &snapshot.assets {
         if let Some(rel) = asset.image_rel.clone() {
@@ -5085,13 +5371,35 @@ fn load_images(root: &str, snapshot: &StudioSnapshot) -> Vec<ImageCache> {
         }
     }
     for rel in rels {
+        needed.insert(rel.clone());
         let path = PathBuf::from(root).join(&rel);
+        let stamp = file_stamp(&path);
+        if cache
+            .get(&rel)
+            .is_some_and(|cached| cached.stamp == stamp && stamp != 0)
+        {
+            continue;
+        }
         let Ok(bytes) = flowy_core::fs::read(&path) else {
+            cache.remove(&rel);
             continue;
         };
         if let Some(image) = decode_image(&bytes) {
-            images.push(ImageCache { rel, image });
+            cache.insert(rel, CachedImage { stamp, image });
         }
     }
-    images
+    cache.retain(|rel, _| needed.contains(rel));
+}
+
+fn file_stamp(path: &PathBuf) -> u64 {
+    let Ok(meta) = flowy_core::fs::metadata(path) else {
+        return 0;
+    };
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |duration| duration.as_millis());
+    let stamp = u64::try_from(modified).unwrap_or(u64::MAX);
+    stamp ^ meta.len()
 }

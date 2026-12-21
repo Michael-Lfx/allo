@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use flowy_media_compose::{
     ClipInput, ComposeFault, CueSpan, Timeline, ffmpeg_args, label_args,
@@ -99,12 +99,17 @@ pub fn run_export(
     args.extend(label_args(true).iter().map(|part| (*part).to_string()));
     let film_rel = format!("成片/{}.mp4", job.id);
     args.push(film_rel.clone());
-    let mut command = Command::new(ffmpeg);
+    let mut command = ffmpeg_command(ffmpeg);
     command.current_dir(store.opus_root());
     if args.len() > 1 {
         command.args(&args[1..]);
     }
-    let status = command.status().map_err(|_| ExportFault::Spawn)?;
+    let status = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|_| ExportFault::Spawn)?;
     if !status.success() {
         store.fail_export(&job.id).map_err(ExportFault::Store)?;
         return Err(ExportFault::Spawn);
@@ -125,19 +130,118 @@ pub fn poster_frame(
     if resolve_ffmpeg(ffmpeg).is_err() {
         return;
     }
-    let _ = Command::new(ffmpeg)
+    let _ = ffmpeg_command(ffmpeg)
         .current_dir(root)
         .args([
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
             "-y",
             "-ss",
             "0",
             "-i",
             input_rel,
+            "-an",
             "-frames:v",
+            "1",
+            "-update",
             "1",
             poster_rel,
         ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .status();
+}
+
+/// Decode a local clip into JPEG frames for the in-app preview.
+///
+/// The host paints these frames. This does not open a system player.
+pub fn preview_frames(
+    ffmpeg: &Path,
+    video: &Path,
+) -> Result<Vec<Vec<u8>>, ExportFault> {
+    if resolve_ffmpeg(ffmpeg).is_err() {
+        return Err(ExportFault::Compose(ComposeFault::MissingBinary));
+    }
+    let output = ffmpeg_command(ffmpeg)
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(video)
+        .args([
+            "-an",
+            "-vf",
+            "fps=12,scale=720:-2",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "mjpeg",
+            "-",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|_| ExportFault::Spawn)?;
+    if !output.status.success() || output.stdout.is_empty() {
+        return Err(ExportFault::Spawn);
+    }
+    if output.stdout.len() > 40_000_000 {
+        return Err(ExportFault::Spawn);
+    }
+    let frames = split_mjpeg(&output.stdout);
+    if frames.is_empty() {
+        Err(ExportFault::Spawn)
+    } else {
+        Ok(frames)
+    }
+}
+
+fn ffmpeg_command(ffmpeg: &Path) -> Command {
+    #[cfg(windows)]
+    {
+        let mut command = Command::new(ffmpeg);
+        hide_console(&mut command);
+        command
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new(ffmpeg)
+    }
+}
+
+#[cfg(windows)]
+fn hide_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+fn split_mjpeg(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut frames = Vec::new();
+    let mut index = 0;
+    while index + 1 < bytes.len() && frames.len() < 360 {
+        if bytes[index] == 0xFF && bytes[index + 1] == 0xD8 {
+            let start = index;
+            index += 2;
+            let mut closed = false;
+            while index + 1 < bytes.len() {
+                if bytes[index] == 0xFF && bytes[index + 1] == 0xD9 {
+                    frames.push(bytes[start..index + 2].to_vec());
+                    index += 2;
+                    closed = true;
+                    break;
+                }
+                index += 1;
+            }
+            if !closed {
+                break;
+            }
+        } else {
+            index += 1;
+        }
+    }
+    frames
 }
 
 fn parse_ids(json: &str) -> Result<Vec<String>, StoreError> {
@@ -173,4 +277,20 @@ fn stamp(ms: u64) -> String {
     let seconds = (ms / 1000) % 60;
     let millis = ms % 1000;
     format!("{hours:02}:{minutes:02}:{seconds:02},{millis:03}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_mjpeg;
+
+    #[test]
+    fn split_mjpeg_keeps_each_jpeg_frame() {
+        let bytes = [
+            0x00, 0xFF, 0xD8, 0x01, 0xFF, 0xD9, 0xFF, 0xD8, 0x02, 0xFF, 0xD9,
+        ];
+        let frames = split_mjpeg(&bytes);
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0], vec![0xFF, 0xD8, 0x01, 0xFF, 0xD9]);
+        assert_eq!(frames[1], vec![0xFF, 0xD8, 0x02, 0xFF, 0xD9]);
+    }
 }

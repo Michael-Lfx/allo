@@ -1505,6 +1505,40 @@ impl ProductionStore {
         Ok(takes)
     }
 
+    pub fn all_takes(&self) -> Result<Vec<TakeRow>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, segment_id, rel_path, poster_rel, credits_consumed, is_primary
+             FROM take ORDER BY rowid",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(TakeRow {
+                id: row.get(0)?,
+                segment_id: row.get(1)?,
+                rel_path: row.get(2)?,
+                poster_rel: row.get(3)?,
+                credits_consumed: row.get(4)?,
+                is_primary: row.get::<_, i64>(5)? == 1,
+            })
+        })?;
+        let mut takes = Vec::new();
+        for row in rows {
+            takes.push(row?);
+        }
+        Ok(takes)
+    }
+
+    pub fn set_take_poster(
+        &self,
+        take_id: &str,
+        poster_rel: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE take SET poster_rel = ?1 WHERE id = ?2",
+            params![poster_rel, take_id],
+        )?;
+        Ok(())
+    }
+
     pub fn primary_take(
         &self,
         segment_id: &str,

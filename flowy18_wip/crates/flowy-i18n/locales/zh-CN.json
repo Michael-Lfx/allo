@@ -2205,5 +2205,9 @@
   "studio.bind_keep": "场景保持",
   "studio.bind_clear_scene": "清除场景",
   "studio.bind_add": "加入",
-  "studio.bind_remove": "移出"
+  "studio.bind_remove": "移出",
+  "studio.pause": "暂停",
+  "studio.preview_video": "分镜预览",
+  "studio.player_loading": "正在打开预览",
+  "studio.player_failed": "这段视频暂时无法在应用内播放"
 }

@@ -30,9 +30,9 @@ use apply::{
     insert_voice, keep_snapshot, missing_ffmpeg, open_store, playable,
     project_cards, queue_film, read_script, recover_task, restore_snapshot,
     retry_failed_videos, save_asset_notes, save_picture_prompt, save_raw,
-    save_script, save_shot, save_styling_look, script_hash, segment_cards,
-    set_status, skip_rewrite, snapshot_cards, sync_mentions, task_cards,
-    toggle_bind, upload_image, upload_voice, write_sidecars,
+    save_script, save_shot, save_styling_look, segment_cards, set_status,
+    skip_rewrite, snapshot_cards, sync_mentions, task_cards, toggle_bind,
+    upload_image, upload_voice, write_sidecars,
 };
 use ask::{StudioJob, StudioRequest, run as run_read};
 use pump::{account_snapshot, pump_catalog};
@@ -91,6 +91,7 @@ pub(super) struct CreationDesk {
     pump_started: bool,
     view: Option<Entity<StudioDesk>>,
     subscription: Option<Subscription>,
+    labels: Option<StudioLabels>,
 }
 
 impl EventEmitter<CreationEvent> for CreationDesk {}
@@ -133,6 +134,7 @@ impl CreationDesk {
             pump_started: false,
             view: None,
             subscription: None,
+            labels: None,
         }
     }
 
@@ -144,6 +146,7 @@ impl CreationDesk {
 
     pub(super) fn install(&mut self, i18n: I18n) {
         self.i18n = Some(i18n);
+        self.labels = None;
         self.dirty = true;
     }
 
@@ -274,7 +277,7 @@ impl CreationDesk {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let labels = self.labels();
+        let labels = self.cached_labels();
         if self.view.is_none() {
             let view =
                 cx.new(|cx| StudioDesk::new(labels, theme, ui, window, cx));
@@ -286,7 +289,9 @@ impl CreationDesk {
             self.dirty = true;
             return;
         }
-        if let Some(view) = &self.view {
+        if let Some(view) = &self.view
+            && !view.read(cx).same_chrome(&labels, theme)
+        {
             view.update(cx, |desk, _cx| {
                 desk.set_labels(labels);
                 desk.set_theme(theme);
@@ -306,17 +311,17 @@ impl CreationDesk {
                 let Ok(catalog) = catalog else {
                     break;
                 };
-                cx.background_executor()
-                    .spawn(async move {
-                        pump_catalog(&catalog);
-                    })
+                let changed = cx
+                    .background_executor()
+                    .spawn(async move { pump_catalog(&catalog) })
                     .await;
-                if this
-                    .update(cx, |desk, cx| {
-                        desk.dirty = true;
-                        cx.notify();
-                    })
-                    .is_err()
+                if changed
+                    && this
+                        .update(cx, |desk, cx| {
+                            desk.dirty = true;
+                            cx.notify();
+                        })
+                        .is_err()
                 {
                     break;
                 }
@@ -334,15 +339,16 @@ impl CreationDesk {
         }
         let catalog = self.catalog.clone();
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .spawn(async move {
-                    pump_catalog(&catalog);
-                })
+            let changed = cx
+                .background_executor()
+                .spawn(async move { pump_catalog(&catalog) })
                 .await;
-            let _ = this.update(cx, |desk, cx| {
-                desk.dirty = true;
-                cx.notify();
-            });
+            if changed {
+                let _ = this.update(cx, |desk, cx| {
+                    desk.dirty = true;
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }
@@ -507,15 +513,19 @@ impl CreationDesk {
             }
             StudioAction::MarkComplete => self.mark_complete(),
             StudioAction::GenerateVideo(id) => {
-                self.generate_video(id, false, cx);
+                self.generate_video(id, cx);
             }
             StudioAction::BatchVideo => self.batch(cx),
             StudioAction::AdoptTake(id) => self.adopt(id),
             StudioAction::DeleteTake(id) => self.remove_take(id),
-            StudioAction::Recover(id) => self.recover(id),
-            StudioAction::ForceNew(id) => self.generate_video(id, true, cx),
+            StudioAction::Recover(id) => self.recover(id, cx),
+            StudioAction::ForceNew(id) => self.force_new(id, cx),
             StudioAction::Cancel(id) => self.cancel_task(id),
-            StudioAction::Play(rel) => self.play(rel),
+            StudioAction::Play(rel) => {
+                self.play(rel, desk, cx);
+                return;
+            }
+            StudioAction::ModelMenuChanged => return,
             StudioAction::Export => self.export_film(desk, cx),
             StudioAction::ToggleBurn => self.burn = !self.burn,
             StudioAction::SetStatus(status) => self.status(status),
@@ -551,13 +561,12 @@ impl CreationDesk {
                     self.pick_text_tier(model, cx);
                 }
             }
-            StudioAction::ModelMenuChanged => {}
         }
         self.dirty = true;
         cx.notify();
     }
 
-    fn open_episode(&mut self, episode_id: &str, _cx: &mut Context<'_, Self>) {
+    fn open_episode(&mut self, episode_id: &str, cx: &Context<'_, Self>) {
         let Some(open) = self
             .opus_id
             .as_deref()
@@ -583,6 +592,7 @@ impl CreationDesk {
                 self.script_generation =
                     self.script_generation.saturating_add(1);
                 self.notice.clear();
+                self.kick_pump(cx);
             }
             Err(message) => self.notice = self.speak(&message),
         }
@@ -1664,7 +1674,7 @@ impl CreationDesk {
         let selected = desk.read(cx).export_ids();
         match write_sidecars(&store, &open.episode_id, &selected, kind) {
             Ok(rel) => {
-                self.play(&rel);
+                self.open_external(&rel);
                 self.notice.clear();
             }
             Err(message) => self.notice = self.speak(&message),
@@ -1759,12 +1769,7 @@ impl CreationDesk {
         let _ = sync_mentions(&store, segment_id);
     }
 
-    fn generate_video(
-        &mut self,
-        id: &str,
-        force: bool,
-        cx: &Context<'_, Self>,
-    ) {
+    fn generate_video(&mut self, id: &str, cx: &Context<'_, Self>) {
         let Some(open) = self.current_script() else {
             self.notice = self.labels().no_script.to_string();
             return;
@@ -1790,22 +1795,6 @@ impl CreationDesk {
                 .flatten()
                 .map(|project| project.aspect_ratio),
         );
-        if force {
-            self.notice = match force_task(
-                &store,
-                id,
-                model,
-                &aspect,
-                &self.video_resolution,
-            ) {
-                Ok(()) => {
-                    self.kick_pump(cx);
-                    self.phrase("studio.queued_shot", "这一镜已排队。")
-                }
-                Err(message) => self.speak(&message),
-            };
-            return;
-        }
         self.notice = match enqueue_video(
             &store,
             &open.episode_id,
@@ -1884,7 +1873,7 @@ impl CreationDesk {
         let _ = store.adopt_take(take_id);
     }
 
-    fn recover(&mut self, task_id: &str) {
+    fn recover(&mut self, task_id: &str, cx: &Context<'_, Self>) {
         let Some(open) = self.current_opus() else {
             return;
         };
@@ -1898,6 +1887,9 @@ impl CreationDesk {
         self.notice = recover_task(&store, task_id)
             .err()
             .map_or_default(|message| self.speak(&message));
+        if self.notice.is_empty() {
+            self.kick_pump(cx);
+        }
     }
 
     fn cancel_task(&self, task_id: &str) {
@@ -1912,13 +1904,129 @@ impl CreationDesk {
         );
     }
 
-    fn play(&self, rel: &str) {
+    fn force_new(&mut self, task_id: &str, cx: &Context<'_, Self>) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            self.notice = self.labels().fault_store.to_string();
+            return;
+        };
+        let video = store.task(task_id).is_ok_and(|task| task.kind == "video");
+        if video && self.video_model.trim().is_empty() {
+            self.notice =
+                self.phrase("studio.no_video_model", "先选一个视频模型。");
+            return;
+        }
+        let aspect = self.chosen_aspect(
+            store
+                .project()
+                .ok()
+                .flatten()
+                .map(|project| project.aspect_ratio),
+        );
+        self.notice = match force_task(
+            &store,
+            task_id,
+            self.video_model.as_str(),
+            &aspect,
+            &self.video_resolution,
+        ) {
+            Ok(()) => {
+                self.kick_pump(cx);
+                if video {
+                    self.phrase("studio.queued_shot", "这一镜已排队。")
+                } else {
+                    self.labels().batch_done.to_string()
+                }
+            }
+            Err(message) => self.speak(&message),
+        };
+    }
+
+    fn play(
+        &self,
+        rel: &str,
+        desk: Entity<StudioDesk>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if is_video_rel(rel) {
+            self.play_video(rel, desk, cx);
+            return;
+        }
+        self.open_external(rel);
+    }
+
+    fn open_external(&self, rel: &str) {
         let Some(open) = self.current_opus() else {
             return;
         };
         if let Some(path) = playable(std::path::Path::new(&open.folder), rel) {
             let _ = open::that(path);
         }
+    }
+
+    fn play_video(
+        &self,
+        rel: &str,
+        desk: Entity<StudioDesk>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Some(path) = playable(std::path::Path::new(&open.folder), rel)
+        else {
+            desk.update(cx, |view, cx| {
+                view.open_player(rel.to_string(), cx);
+                view.fail_player(rel, cx);
+            });
+            return;
+        };
+        let rel = rel.to_string();
+        desk.update(cx, |view, cx| {
+            view.open_player(rel.clone(), cx);
+        });
+        let ffmpeg = pump::ffmpeg_binary(&self.catalog);
+        if ffmpeg.is_none() {
+            desk.update(cx, |view, cx| {
+                view.fail_player(&rel, cx);
+            });
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let clips = cx
+                .background_executor()
+                .spawn({
+                    let path = path.clone();
+                    async move {
+                        let Some(binary) = ffmpeg else {
+                            return Vec::new();
+                        };
+                        flowy_media_jobs::preview_frames(&binary, &path)
+                            .unwrap_or_default()
+                    }
+                })
+                .await;
+            let played = !clips.is_empty();
+            desk.update(cx, |view, cx| {
+                if clips.is_empty() {
+                    view.fail_player(&rel, cx);
+                } else {
+                    view.set_player_clips(&rel, clips, cx);
+                }
+            });
+            if played {
+                let _ = this.update(cx, |desk, cx| {
+                    desk.kick_pump(cx);
+                });
+            }
+        })
+        .detach();
     }
 
     fn export_film(
@@ -2064,7 +2172,6 @@ impl CreationDesk {
                 &open.opus_id,
                 std::path::Path::new(&open.folder),
             ) {
-                let _ = store.dismiss_resolved_tasks();
                 if let Some(project) = store.project().ok().flatten() {
                     snapshot.aspect = project.aspect_ratio.into();
                     snapshot.style = project.style_id.into();
@@ -2103,10 +2210,6 @@ impl CreationDesk {
                         &script.episode_id,
                         "storyboards",
                     );
-                    let _ = script_hash(
-                        std::path::Path::new(&open.folder),
-                        &script.script_rel,
-                    );
                 }
             }
         }
@@ -2144,6 +2247,15 @@ impl CreationDesk {
 
     fn counted(count: usize, label: &str) -> String {
         format!("{count} · {label}")
+    }
+
+    fn cached_labels(&mut self) -> StudioLabels {
+        if let Some(labels) = &self.labels {
+            return labels.clone();
+        }
+        let labels = self.labels();
+        self.labels = Some(labels.clone());
+        labels
     }
 
     fn labels(&self) -> StudioLabels {
@@ -2187,6 +2299,13 @@ impl CreationDesk {
             force_new: text("studio.force_new", "重新生成"),
             cancel: text("studio.cancel", "取消"),
             play: text("studio.play", "播放"),
+            pause: text("studio.pause", "暂停"),
+            preview_video: text("studio.preview_video", "分镜预览"),
+            player_loading: text("studio.player_loading", "正在打开预览"),
+            player_failed: text(
+                "studio.player_failed",
+                "这段视频暂时无法在应用内播放",
+            ),
             burn_subtitles: text("studio.burn_subtitles", "把字幕写进成片"),
             tasks: text("studio.tasks", "正在生成"),
             balance: text("studio.balance", "余额"),
@@ -2448,6 +2567,17 @@ fn parse_tier(id: &str) -> Option<flowy_agent::Model> {
         "max" => Some(flowy_agent::Model::Max),
         _ => None,
     }
+}
+
+fn is_video_rel(rel: &str) -> bool {
+    std::path::Path::new(rel)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("mp4")
+                || ext.eq_ignore_ascii_case("webm")
+                || ext.eq_ignore_ascii_case("mov")
+        })
 }
 
 struct ScriptRef {
