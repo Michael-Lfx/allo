@@ -370,10 +370,21 @@ impl Renderer<'_> {
                             );
                             div()
                                 .flex_none()
-                                .child(SelectableText::new(
-                                    ("markdown-marker", self.control()),
-                                    label,
-                                ))
+                                .child(if let Some(scope) = &self.scope {
+                                    super::runs::Run {
+                                        scope: scope.clone(),
+                                        id: self.control(),
+                                        text: label,
+                                        styles: Vec::new(),
+                                    }
+                                    .into_any_element()
+                                } else {
+                                    SelectableText::new(
+                                        ("markdown-marker", self.control()),
+                                        label,
+                                    )
+                                    .into_any_element()
+                                })
                                 .into_any_element()
                         };
                         Some(
@@ -505,8 +516,18 @@ impl Renderer<'_> {
                     |renderer: &Renderer<'_>,
                      base: usize,
                      items: &[(bool, &Vec<OwnedNode>)]| {
-                        div().flex().flex_col().children(
-                            items.iter().copied().enumerate().map(
+                        let scope = renderer.scope.clone();
+                        div()
+                            .on_children_prepainted(move |rows, window, _| {
+                                if let Some(scope) = scope.as_ref() {
+                                    scope
+                                        .groups
+                                        .track(base, &rows, scope, window);
+                                }
+                            })
+                            .flex()
+                            .flex_col()
+                            .children(items.iter().copied().enumerate().map(
                                 |(row_idx, (header, cells))| {
                                     let row_idx = base + row_idx;
                                     let face = if header {
@@ -515,30 +536,38 @@ impl Renderer<'_> {
                                         renderer.body_font()
                                     };
                                     let has_next = row_idx + 1 < row_count;
-                                    div().flex().children(
-                                        cells
-                                            .iter()
-                                            .filter_map(|node| {
-                                                let OwnedNode::Element(
-                                                    OwnedTag::TableCell,
-                                                    cell,
-                                                ) = node
-                                                else {
-                                                    return None;
-                                                };
-                                                Some(cell)
-                                            })
-                                            .enumerate()
-                                            .map(|(col_idx, cell)| {
-                                                let width = col_widths
-                                                    .get(col_idx)
-                                                    .copied()
-                                                    .unwrap_or(160.);
-                                                let alignment = alignments
-                                                    .get(col_idx)
-                                                    .copied()
-                                                    .unwrap_or(Alignment::None);
-                                                let el = renderer
+                                    div()
+                                        .debug_selector(move || {
+                                            format!("markdown-row-{row_idx}")
+                                        })
+                                        .flex_none()
+                                        .flex()
+                                        .children(
+                                            cells
+                                                .iter()
+                                                .filter_map(|node| {
+                                                    let OwnedNode::Element(
+                                                        OwnedTag::TableCell,
+                                                        cell,
+                                                    ) = node
+                                                    else {
+                                                        return None;
+                                                    };
+                                                    Some(cell)
+                                                })
+                                                .enumerate()
+                                                .map(|(col_idx, cell)| {
+                                                    let width = col_widths
+                                                        .get(col_idx)
+                                                        .copied()
+                                                        .unwrap_or(160.);
+                                                    let alignment = alignments
+                                                        .get(col_idx)
+                                                        .copied()
+                                                        .unwrap_or(
+                                                            Alignment::None,
+                                                        );
+                                                    let el = renderer
                                                     .table_cell_prose(
                                                         cell,
                                                         &face,
@@ -562,23 +591,22 @@ impl Renderer<'_> {
                                                             .theme
                                                             .soft())
                                                     });
-                                                match alignment {
-                                                    Alignment::Center => el
-                                                        .justify_center()
-                                                        .text_center(),
-                                                    Alignment::Right => el
-                                                        .justify_end()
-                                                        .text_right(),
-                                                    Alignment::Left
-                                                    | Alignment::None => el
-                                                        .justify_start()
-                                                        .text_left(),
-                                                }
-                                            }),
-                                    )
+                                                    match alignment {
+                                                        Alignment::Center => el
+                                                            .justify_center()
+                                                            .text_center(),
+                                                        Alignment::Right => el
+                                                            .justify_end()
+                                                            .text_right(),
+                                                        Alignment::Left
+                                                        | Alignment::None => el
+                                                            .justify_start()
+                                                            .text_left(),
+                                                    }
+                                                }),
+                                        )
                                 },
-                            ),
-                        )
+                            ))
                     };
                 let table_shell = div()
                     .debug_selector(|| "markdown-table-body".to_owned())
@@ -587,7 +615,6 @@ impl Renderer<'_> {
                     .min_w(px(total_width));
                 let table_body = if let Some(scope) = &self.scope
                     && self.widths.is_some_and(|w| !w.is_empty())
-                    && row_count > super::groups::ROWS * 3
                 {
                     table_shell.children(
                         rows.chunks(super::groups::ROWS).enumerate().map(

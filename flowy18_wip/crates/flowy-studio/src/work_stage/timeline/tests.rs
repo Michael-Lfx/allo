@@ -23,6 +23,7 @@ impl Render for Cards {
                     ix,
                     line,
                     self.streaming_row,
+                    &gpui::ScrollHandle::new(),
                     &self.i18n,
                     self.theme,
                 )
@@ -88,6 +89,7 @@ fn work_stage_markdown_only_for_assistant_and_artifact(
                 0,
                 &ChatLine::ArtifactText { text: "  ".into() },
                 None,
+                &gpui::ScrollHandle::new(),
                 &i18n,
                 theme,
             )

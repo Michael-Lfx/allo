@@ -8,13 +8,48 @@ use std::{
 
 pub(super) const ROWS: usize = 16;
 #[derive(Default)]
-pub(super) struct Groups(RefCell<Vec<Rc<Group>>>);
+pub(super) struct Groups(
+    RefCell<Vec<Rc<Group>>>,
+    Cell<Option<(usize, Pixels)>>,
+);
 struct Group {
     mounted: Cell<bool>,
     height: Cell<Pixels>,
     selected: Rc<Cell<usize>>,
 }
 impl Groups {
+    pub fn track(
+        &self,
+        base: usize,
+        rows: &[gpui::Bounds<Pixels>],
+        scope: &super::runs::Scope,
+        window: &gpui::Window,
+    ) {
+        let top = window.content_mask().bounds.top();
+        if scope.frozen {
+            if let Some((i, row)) = rows
+                .iter()
+                .enumerate()
+                .find(|(_, row)| row.top() <= top && row.bottom() > top)
+            {
+                self.1.set(Some((base + i, row.top())));
+            }
+        } else if let Some((ix, prior)) = self.1.get()
+            && let Some(i) = ix.checked_sub(base)
+            && let Some(row) = rows.get(i)
+        {
+            self.1.set(None);
+            let delta = row.top() - prior;
+            if delta.abs() > px(0.5) {
+                let adjust = scope.adjust.clone();
+                let view = window.current_view();
+                window.on_next_frame(move |_, cx| {
+                    adjust(delta);
+                    cx.notify(view);
+                });
+            }
+        }
+    }
     pub fn selected(&self) -> bool {
         self.0.borrow().iter().any(|g| g.selected.get() > 0)
     }

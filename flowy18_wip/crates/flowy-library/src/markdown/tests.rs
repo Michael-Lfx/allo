@@ -597,8 +597,7 @@ fn markdown_pinned_rows_across_viewports(cx: &mut gpui::TestAppContext) {
         cx.simulate_mouse_move(end, Some(button), mods);
     }
     cx.simulate_mouse_up(end, button, mods);
-    let selected =
-        cx.update(|w, c| gpui_kit::base::TextSelection::selected_text(w, c));
+    let selected = cx.update(gpui_kit::base::TextSelection::selected_text);
     assert_eq!(
         selected.lines().collect::<Vec<_>>(),
         (0..=16).map(|i| format!("row{i:03}")).collect::<Vec<_>>()
