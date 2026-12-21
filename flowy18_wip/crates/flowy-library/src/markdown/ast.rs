@@ -83,6 +83,8 @@ pub(super) enum OwnedNode {
 #[derive(Clone)]
 pub(super) struct CachedDoc {
     pub(super) hash: u64,
+    options: Options,
+    bytes: usize,
     pub(super) source: Arc<str>,
     ast: Option<Arc<[OwnedNode]>>,
 }
@@ -108,7 +110,9 @@ impl AstCache {
         }
         let hash = Self::hash_source(source);
         if let Some(pos) = self.entries.iter().position(|entry| {
-            entry.hash == hash && entry.source.as_ref() == source
+            entry.options == options()
+                && entry.hash == hash
+                && entry.source.as_ref() == source
         }) {
             if pos != 0 {
                 let entry = self.entries.remove(pos)?;
@@ -117,11 +121,24 @@ impl AstCache {
             return self.entries.front()?.ast.clone();
         }
         let ast: Option<Arc<[OwnedNode]>> = parse(source).map(Arc::from);
-        if self.entries.len() >= MAX_CACHED_DOCS {
-            self.entries.pop_back();
+        const CACHE_BYTES: usize = 16 * 1024 * 1024;
+        let bytes =
+            source.len() + ast.as_deref().map_or(0, super::cache::retained);
+        if bytes > CACHE_BYTES {
+            return ast;
+        }
+        let mut total =
+            bytes + self.entries.iter().map(|entry| entry.bytes).sum::<usize>();
+        while self.entries.len() >= MAX_CACHED_DOCS || total > CACHE_BYTES {
+            let Some(old) = self.entries.pop_back() else {
+                break;
+            };
+            total -= old.bytes;
         }
         self.entries.push_front(CachedDoc {
             hash,
+            options: options(),
+            bytes,
             source: Arc::from(source),
             ast: ast.clone(),
         });

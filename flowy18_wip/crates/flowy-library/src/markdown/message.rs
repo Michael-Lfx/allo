@@ -1,5 +1,5 @@
 //! Chat-only entry. Library and attachment renderers retain their existing limits.
-use super::{blocks::Renderer, document};
+use super::{blocks::Renderer, cache};
 use flowy_i18n::I18n;
 use flowy_ui::ResolvedTheme;
 use gpui::{App, IntoElement, RenderOnce, Window, div, prelude::*};
@@ -28,15 +28,17 @@ pub fn render_message(
 
 impl RenderOnce for Message {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let mut blocks = Vec::new();
-        document::parse_suffix(&self.source, 0, &mut blocks);
+        let lease = window.use_keyed_state("markdown-stream", cx, |_, _| {
+            cache::Lease::default()
+        });
+        let blocks = cache::load(lease.read(cx), &self.source, self.streaming);
         let mut body = div()
             .flex()
             .flex_col()
             .w_full()
             .min_w_0()
             .gap(self.theme.space(10.));
-        for block in blocks {
+        for block in blocks.iter() {
             let state = window.use_keyed_state(
                 ("message-selection", block.range.start),
                 cx,

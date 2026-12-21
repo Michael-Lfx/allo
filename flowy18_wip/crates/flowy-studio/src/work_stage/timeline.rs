@@ -740,7 +740,25 @@ impl WorkStageCanvasView {
                         continue;
                     };
                     visible_count += 1;
-                    push_item(Some(WorkStageAnchorTarget::LineIndex(ix)), card);
+                    let scoped = div()
+                        .id(gpui::ElementId::NamedInteger(
+                            format!(
+                                "work-message-{:?}",
+                                (
+                                    self.active_view.root_session_id(),
+                                    self.active_view.work_id()
+                                )
+                            )
+                            .into(),
+                            ix as u64,
+                        ))
+                        .w_full()
+                        .min_w_0()
+                        .child(card);
+                    push_item(
+                        Some(WorkStageAnchorTarget::LineIndex(ix)),
+                        scoped.into_any_element(),
+                    );
                     if !matches!(line, ChatLine::User { .. }) {
                         continue;
                     }
