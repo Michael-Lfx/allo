@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+async-channel = { workspace = true }
 flowy-core = { workspace = true }
 flowy-creation = { workspace = true }
 flowy-i18n = { workspace = true }
@@ -24,6 +25,7 @@ rpptx = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+two-face = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]

@@ -83,12 +83,12 @@ pub(super) struct Run {
     pub styles: Vec<(Range<usize>, HighlightStyle)>,
 }
 
-// Only cache plain segments. Highlight runs are consumed during layout.
+type Styles = Vec<(Range<usize>, HighlightStyle)>;
 // GPUI remeasures a StyledText when its wrap width changes. Always prepaint
 // even clipped pieces so offscreen text remains part of native drag selection.
-struct PlainPiece(Rc<RefCell<StyledText>>);
+struct CachedPiece(Rc<RefCell<StyledText>>);
 
-impl gpui::Element for PlainPiece {
+impl gpui::Element for CachedPiece {
     type RequestLayoutState = ();
     type PrepaintState = ();
 
@@ -145,7 +145,7 @@ impl gpui::Element for PlainPiece {
 #[derive(Default)]
 struct Pieces {
     style: Option<(gpui::TextStyle, Pixels, u32)>,
-    items: Vec<(SharedString, Rc<RefCell<StyledText>>)>,
+    items: Vec<(SharedString, Rc<RefCell<StyledText>>, Styles)>,
 }
 
 impl Pieces {
@@ -161,20 +161,40 @@ impl Pieces {
         }
         self.items.truncate(count);
     }
-    fn get(&mut self, index: usize, span: &str) -> (SharedString, PlainPiece) {
-        if let Some((text, styled)) = self.items.get(index)
+    fn get(
+        &mut self,
+        index: usize,
+        span: &str,
+        styles: Styles,
+    ) -> (SharedString, CachedPiece) {
+        if let Some((text, styled, previous)) = self.items.get(index)
             && text.as_ref() == span
+            && *previous == styles
         {
-            return (text.clone(), PlainPiece(styled.clone()));
+            // GPUI consumes highlights at request_layout. Re-arm the same
+            // TextLayout so a later width change still shapes colored runs.
+            if !styles.is_empty() {
+                let mut slot = styled.borrow_mut();
+                let old = std::mem::replace(
+                    &mut *slot,
+                    StyledText::new(text.clone()),
+                );
+                *slot = old.with_highlights(styles);
+            }
+            return (text.clone(), CachedPiece(styled.clone()));
         }
         let text = SharedString::from(span.to_owned());
-        let styled = Rc::new(RefCell::new(StyledText::new(text.clone())));
+        let mut element = StyledText::new(text.clone());
+        if !styles.is_empty() {
+            element = element.with_highlights(styles.iter().cloned());
+        }
+        let styled = Rc::new(RefCell::new(element));
         // Bound retained layouts to the first 64 chunks of each mounted run.
         if index < 64 {
             self.items.truncate(index);
-            self.items.push((text.clone(), styled.clone()));
+            self.items.push((text.clone(), styled.clone(), styles));
         }
-        (text, PlainPiece(styled))
+        (text, CachedPiece(styled))
     }
 }
 
@@ -238,14 +258,8 @@ impl RenderOnce for Run {
         let handle = state.read(cx).handle.clone();
         let spans = pieces(&self.text);
         let mut cache = state.read(cx).pieces.borrow_mut();
-        if spans.len() == 1 || !self.styles.is_empty() {
-            *cache = None;
-        } else {
-            cache
-                .get_or_insert_with(Box::default)
-                .prepare(window, spans.len());
-        }
         if spans.len() == 1 {
+            *cache = None;
             return SelectableText::with_handle(
                 ("message-text", self.id),
                 handle,
@@ -255,27 +269,36 @@ impl RenderOnce for Run {
             .highlights(self.styles)
             .into_any_element();
         }
+        let cache = cache.get_or_insert_with(Box::default);
+        cache.prepare(window, spans.len());
         let mut offset = 0;
         let mut runs = Vec::new();
-        let mut body = div().relative().flex().flex_col().w_full().min_w_0();
-        for (index, span) in spans.into_iter().enumerate() {
-            if let Some(cache) = cache.as_mut() {
-                let (text, piece) = cache.get(index, span);
-                runs.push((text, piece.0.borrow().layout().clone()));
-                body = body.child(piece);
-                continue;
-            }
-            let end = offset + span.len();
-            let text = SharedString::from(span.to_owned());
-            let styled = StyledText::new(text.clone()).with_highlights(
-                self.styles.iter().filter_map(|(range, style)| {
-                    let a = range.start.max(offset);
-                    let b = range.end.min(end);
-                    (a < b).then(|| (a - offset..b - offset, *style))
-                }),
+        let mut body =
+            div().relative().flex().flex_col().w_full().min_w_0().when(
+                !self.styles.is_empty(),
+                |body| {
+                    body.debug_selector(|| "markdown-styled-pieces".to_owned())
+                },
             );
-            runs.push((text, styled.layout().clone()));
-            body = body.child(styled);
+        let mut remaining = self.styles.as_slice();
+        for (index, span) in spans.into_iter().enumerate() {
+            let end = offset + span.len();
+            let styles = remaining
+                .iter()
+                .take_while(|(range, _)| range.start < end)
+                .map(|(range, style)| {
+                    (
+                        range.start.saturating_sub(offset)
+                            ..range.end.min(end) - offset,
+                        *style,
+                    )
+                })
+                .collect();
+            remaining = &remaining
+                [remaining.partition_point(|(range, _)| range.end <= end)..];
+            let (text, piece) = cache.get(index, span, styles);
+            runs.push((text, piece.0.borrow().layout().clone()));
+            body = body.child(piece);
             offset = end;
         }
         let paint = handle.clone();
@@ -349,19 +372,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn styled_layout_survives_append_but_not_recolor() {
+        let mut cache = Pieces::default();
+        let styles = vec![(0..2, HighlightStyle::default())];
+        let (_, first) = cache.get(0, "fn main", styles.clone());
+        cache.get(1, "tail", vec![]);
+        let (_, again) = cache.get(0, "fn main", styles);
+        assert!(Rc::ptr_eq(&first.0, &again.0));
+        let (_, changed) = cache.get(0, "fn main", vec![]);
+        assert!(!Rc::ptr_eq(&first.0, &changed.0));
+    }
+
+    #[test]
     fn stable_plain_pieces_reuse_layout_and_rewrites_invalidate_the_tail() {
         let mut cache = Pieces::default();
-        let (_, first) = cache.get(0, "stable");
-        let (_, old) = cache.get(1, "changing");
-        let (_, same) = cache.get(0, "stable");
-        let (_, new) = cache.get(1, "changing tail");
+        let (_, first) = cache.get(0, "stable", vec![]);
+        let (_, old) = cache.get(1, "changing", vec![]);
+        let (_, same) = cache.get(0, "stable", vec![]);
+        let (_, new) = cache.get(1, "changing tail", vec![]);
         assert!(Rc::ptr_eq(&first.0, &same.0));
         assert!(!Rc::ptr_eq(&old.0, &new.0));
         for i in 2..100 {
-            cache.get(i, "other");
+            cache.get(i, "other", vec![]);
         }
         assert_eq!(cache.items.len(), 64);
-        cache.get(0, "rewritten");
+        cache.get(0, "rewritten", vec![]);
         assert_eq!(cache.items.len(), 1);
     }
 }

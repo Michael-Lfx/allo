@@ -6,6 +6,7 @@ mod ast;
 mod document;
 mod message;
 mod runs;
+mod syntax;
 pub use message::render_message;
 mod blocks;
 mod cache;
