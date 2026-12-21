@@ -6,6 +6,8 @@ pub const DEFAULT_APP: &str = "flowymes";
 pub const EMAIL_OTP_LENGTH: usize = 6;
 pub const EMAIL_OTP_COOLDOWN_SECS: u64 = 60;
 pub const REQUEST_TIMEOUT_SECS: u64 = 30;
+/// Image and video submits can wait on the model before a task id returns.
+pub const MEDIA_REQUEST_TIMEOUT_SECS: u64 = 180;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {

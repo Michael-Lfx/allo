@@ -1,9 +1,9 @@
 use flowy_production::{
     MentionSlot, ProductionStore, ProjectRow, SegmentDraft, TaskFault,
-    TaskStage, apply_video_prompts, bind_mentions, character_names,
-    draft_segments, image_prompt, import_legacy_json,
+    TaskStage, apply_video_prompts, bible_field, bind_mentions,
+    character_names, draft_segments, image_prompt, import_legacy_json,
     is_placeholder_screenplay, json_object, parse_board, parse_cast,
-    reference_prompt, save_board, save_cast, screenplay_text,
+    reference_prompt, save_board, save_cast, save_cast_kind, screenplay_text,
     script_blocks_extract, stored_picture, visual_notes, write_picture,
 };
 
@@ -70,6 +70,61 @@ fn crash_during_submit_does_not_resubmit() {
         )
         .expect("explicit resubmit");
     assert_ne!(forced, task);
+}
+
+#[test]
+fn retry_and_cancel_clear_finished_task_rows() {
+    let store = memory();
+    let episode = store
+        .ensure_episode(1, "第一集", "剧本/ep01-rain.md")
+        .expect("episode");
+    let segment = store
+        .insert_segment(&SegmentDraft {
+            episode_id: &episode,
+            number: 1,
+            title: "雨巷",
+            shot_type: "中景",
+            angle: "平视",
+            movement: "固定",
+            description: "林晚走进雨巷。",
+            atmosphere: "夜",
+            video_prompt: "rain alley",
+            duration_secs: 8,
+            scene_bible_id: None,
+            join_mode: "independent",
+        })
+        .expect("segment");
+    let first = store
+        .enqueue_payload(
+            "video",
+            Some(&episode),
+            Some(&segment),
+            None,
+            r#"{"prompt":"rain alley"}"#,
+            false,
+        )
+        .expect("queue");
+    store
+        .fail_task(&first, TaskFault::GenerationFailed, "HTTP 500: busy")
+        .expect("fail");
+    assert_eq!(store.open_tasks().expect("open").len(), 1);
+    let second = store
+        .enqueue_payload(
+            "video",
+            Some(&episode),
+            Some(&segment),
+            None,
+            r#"{"prompt":"rain alley again"}"#,
+            true,
+        )
+        .expect("retry");
+    let open = store.open_tasks().expect("after retry");
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].id, second);
+    store
+        .fail_task(&second, TaskFault::Interrupted, "cancelled")
+        .expect("cancel");
+    assert_eq!(store.open_tasks().expect("after cancel").len(), 0);
 }
 
 #[test]
@@ -447,4 +502,152 @@ fn uuid_token() -> String {
         .chars()
         .filter(char::is_ascii_digit)
         .collect()
+}
+
+#[test]
+fn shot_bind_unbind_and_prompt_update() {
+    let store = memory();
+    let episode = store
+        .ensure_episode(1, "第一集", "剧本/ep01-rain.md")
+        .expect("episode");
+    let character = store
+        .upsert_bible("character", "林晚", "设定集/角色/林晚.md")
+        .expect("character");
+    let scene = store
+        .upsert_bible("scene", "雨巷", "设定集/地点/雨巷.md")
+        .expect("scene");
+    let segment = store
+        .insert_segment(&SegmentDraft {
+            episode_id: &episode,
+            number: 1,
+            title: "雨巷",
+            shot_type: "中景",
+            angle: "平视",
+            movement: "固定",
+            description: "林晚走进雨巷。",
+            atmosphere: "夜",
+            video_prompt: "rain alley",
+            duration_secs: 8,
+            scene_bible_id: None,
+            join_mode: "independent",
+        })
+        .expect("segment");
+    store
+        .bind_segment(&segment, &character, "character")
+        .expect("bind character");
+    store
+        .bind_segment(&segment, &scene, "scene")
+        .expect("bind scene");
+    store
+        .set_scene_bible_id(&segment, Some(&scene))
+        .expect("scene id");
+    let rows = store.bind_rows(&segment).expect("rows");
+    assert_eq!(rows.len(), 2);
+    store
+        .unbind_segment(&segment, &character)
+        .expect("unbind character");
+    store.unbind_kind(&segment, "scene").expect("unbind scene");
+    store
+        .set_scene_bible_id(&segment, None)
+        .expect("clear scene");
+    store
+        .update_video_prompt(&segment, "@林晚 走进雨巷")
+        .expect("prompt");
+    let shot = store.segment(&segment).expect("shot");
+    assert_eq!(shot.video_prompt, "@林晚 走进雨巷");
+    assert_eq!(shot.scene_bible_id, None);
+    assert_eq!(store.bind_rows(&segment).expect("cleared").len(), 0);
+}
+
+#[test]
+fn styling_voice_snapshot_and_source_round_trip() {
+    let store = memory();
+    let episode = store
+        .ensure_episode(1, "第一集", "剧本/ep01-rain.md")
+        .expect("episode");
+    store
+        .point_source(&episode, "剧本/ep01-raw.md")
+        .expect("source");
+    let character = store
+        .upsert_bible("character", "林晚", "设定集/角色/林晚.md")
+        .expect("character");
+    let styling = store
+        .upsert_styling(&character, "雨夜风衣", "米色风衣，湿发")
+        .expect("styling");
+    store
+        .record_voice(&character, "素材/voice/linwan.wav")
+        .expect("voice");
+    let voices = store.voices().expect("voices");
+    assert_eq!(voices.len(), 1);
+    assert_eq!(voices[0].bible_id, character);
+    let cards = store.stylings(&character).expect("stylings");
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].name, "雨夜风衣");
+    let segment = store
+        .insert_segment(&SegmentDraft {
+            episode_id: &episode,
+            number: 1,
+            title: "雨巷",
+            shot_type: "中景",
+            angle: "平视",
+            movement: "固定",
+            description: "林晚走进雨巷。",
+            atmosphere: "夜",
+            video_prompt: "rain alley",
+            duration_secs: 8,
+            scene_bible_id: None,
+            join_mode: "independent",
+        })
+        .expect("segment");
+    store
+        .set_shot_styling(&segment, &character, Some(&styling))
+        .expect("shot styling");
+    assert_eq!(
+        store.shot_stylings(&segment).expect("picks"),
+        vec![(character.clone(), styling.clone())]
+    );
+    store.update_duration(&segment, 12).expect("duration");
+    store
+        .update_shot_text(&segment, "林晚停步。", "雨", "@林晚")
+        .expect("shot text");
+    let shot = store.segment(&segment).expect("shot");
+    assert_eq!(shot.duration_secs, 12);
+    assert_eq!(shot.video_prompt, "@林晚");
+    store
+        .save_snapshot(&episode, "script", "原文")
+        .expect("snapshot");
+    let snaps = store.snapshots(&episode, "script").expect("list");
+    assert_eq!(snaps.len(), 1);
+    assert_eq!(store.snapshot(&snaps[0].id).expect("one").payload, "原文");
+    store.clear_voice(&character).expect("clear voice");
+    assert_eq!(store.voices().expect("empty voices").len(), 0);
+    store.delete_styling(&styling).expect("delete styling");
+    assert_eq!(store.stylings(&character).expect("gone").len(), 0);
+    let first = store
+        .add_take(&segment, "成片/a.mp4", None, None, 0, true)
+        .expect("primary take");
+    let second = store
+        .add_take(&segment, "成片/b.mp4", None, None, 0, false)
+        .expect("alt take");
+    store.delete_take(&second).expect("delete alt");
+    assert_eq!(store.takes(&segment).expect("takes").len(), 1);
+    assert!(store.delete_take(&first).is_err());
+}
+
+#[test]
+fn empty_prop_extract_keeps_existing_cast() {
+    let store = memory();
+    store
+        .upsert_bible("character", "林晚", "设定集/角色/林晚.md")
+        .expect("character");
+    let sheet = parse_cast(
+        &json_object(r#"{"characters":[],"scenes":[],"props":[]}"#)
+            .expect("json"),
+    );
+    assert_eq!(save_cast_kind(&store, &sheet, "props").expect("props"), 0);
+    assert_eq!(store.assets().expect("assets").len(), 1);
+    assert_eq!(
+        bible_field("# 林晚\n\n样貌：短发\n\n妆造：风衣\n", "妆造"),
+        "风衣"
+    );
 }

@@ -24,11 +24,15 @@ use gpui::{
 
 use super::runtime::background_worker::spawn_one_shot;
 use apply::{
-    asset_cards, cancel, create_project, enqueue_batch, enqueue_video,
-    ensure_episode, episode_cards, film_cards, find_opus, force_task,
-    insert_mention, missing_ffmpeg, open_store, playable, project_cards,
-    queue_film, read_script, recover_task, save_script, script_hash,
-    segment_cards, set_status, task_cards, upload_image,
+    add_asset, add_styling, asset_cards, batch_bind, board_payload, cancel,
+    create_project, enqueue_batch, enqueue_video, ensure_episode,
+    episode_cards, film_cards, find_opus, force_task, insert_mention,
+    insert_voice, keep_snapshot, missing_ffmpeg, open_store, playable,
+    project_cards, queue_film, read_script, recover_task, restore_snapshot,
+    retry_failed_videos, save_asset_notes, save_picture_prompt, save_raw,
+    save_script, save_shot, save_styling_look, script_hash, segment_cards,
+    set_status, skip_rewrite, snapshot_cards, sync_mentions, task_cards,
+    toggle_bind, upload_image, upload_voice, write_sidecars,
 };
 use ask::{StudioJob, StudioRequest, run as run_read};
 use pump::{account_snapshot, pump_catalog};
@@ -298,9 +302,6 @@ impl CreationDesk {
         self.pump_started = true;
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(5))
-                    .await;
                 let catalog = this.update(cx, |desk, _| desk.catalog.clone());
                 let Ok(catalog) = catalog else {
                     break;
@@ -319,7 +320,29 @@ impl CreationDesk {
                 {
                     break;
                 }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(5))
+                    .await;
             }
+        })
+        .detach();
+    }
+
+    fn kick_pump(&self, cx: &Context<'_, Self>) {
+        if self.catalog.as_os_str().is_empty() {
+            return;
+        }
+        let catalog = self.catalog.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .spawn(async move {
+                    pump_catalog(&catalog);
+                })
+                .await;
+            let _ = this.update(cx, |desk, cx| {
+                desk.dirty = true;
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -383,25 +406,117 @@ impl CreationDesk {
             StudioAction::SelectStep(step) => self.step = *step,
             StudioAction::ShowLibrary(library) => self.library = *library,
             StudioAction::SaveScript => self.save(desk, cx),
-            StudioAction::Rewrite => self.start_read(StudioJob::Rewrite, cx),
-            StudioAction::Extract => self.start_read(StudioJob::Extract, cx),
+            StudioAction::SaveRaw => self.save_raw_script(desk, cx),
+            StudioAction::Rewrite => {
+                self.persist_panes(&desk, cx);
+                self.start_read(StudioJob::Rewrite, cx);
+            }
+            StudioAction::SkipRewrite => self.skip_script_rewrite(desk, cx),
+            StudioAction::Extract => {
+                self.persist_panes(&desk, cx);
+                self.start_extract(String::new(), cx);
+            }
+            StudioAction::ExtractKind(kind) => {
+                self.persist_panes(&desk, cx);
+                self.start_extract(kind.clone(), cx);
+            }
             StudioAction::BreakStoryboard => {
+                self.persist_panes(&desk, cx);
                 self.start_read(StudioJob::Board, cx);
             }
-            StudioAction::GenerateImage(id) => self.generate_image(id, cx),
+            StudioAction::GenerateImage(id) => {
+                self.generate_image(id, "", cx);
+            }
+            StudioAction::GenerateStyling(payload) => {
+                if let Some((bible, styling)) = payload.split_once('|') {
+                    self.generate_image(bible, styling, cx);
+                }
+            }
+            StudioAction::BatchImages => {
+                self.generate_missing_images("", cx);
+            }
+            StudioAction::BatchImagesKind(kind) => {
+                self.generate_missing_images(kind, cx);
+            }
             StudioAction::UploadImage(id) => {
                 let path = desk.read(cx).path_text(cx);
                 self.upload(id, &path);
             }
+            StudioAction::UploadStyling(payload) => {
+                let path = desk.read(cx).path_text(cx);
+                self.upload_styling(payload, &path);
+            }
+            StudioAction::UploadVoice(id) => {
+                let path = desk.read(cx).path_text(cx);
+                self.upload_character_voice(id, &path);
+            }
+            StudioAction::RemoveVoice(id) => self.remove_voice(id),
+            StudioAction::AddStyling(id) => {
+                let name = desk.read(cx).styling_text(cx);
+                let look = desk.read(cx).look_text(cx);
+                self.add_character_styling(id, &name, &look);
+            }
+            StudioAction::SaveStyling(id) => {
+                let look = desk.read(cx).look_text(cx);
+                let styling = desk.read(cx).selected_styling_id();
+                self.write_styling_look(id, styling.as_deref(), &look);
+            }
+            StudioAction::DeleteStyling(payload) => {
+                if let Some((_, styling)) = payload.split_once('|') {
+                    self.delete_character_styling(styling);
+                }
+            }
+            StudioAction::PickShotStyling(payload) => {
+                self.pick_shot_styling(payload);
+            }
+            StudioAction::AddAsset(kind) => {
+                let name = desk.read(cx).name_text(cx);
+                self.create_asset(kind, &name);
+            }
+            StudioAction::DeleteAsset(id) => self.remove_asset(id),
+            StudioAction::SaveAssetNotes(id) => {
+                let notes = desk.read(cx).note_text(cx);
+                let look = desk.read(cx).look_text(cx);
+                let styling = desk.read(cx).selected_styling_id();
+                self.write_asset_notes(id, &notes, &look, styling.as_deref());
+            }
+            StudioAction::SavePicturePrompt(id) => {
+                let prompt = desk.read(cx).picture_text(cx);
+                self.write_picture_prompt(id, &prompt);
+            }
+            StudioAction::GenerateAssetPrompt(id) => {
+                self.generate_asset_prompt(id, cx);
+            }
             StudioAction::InsertMention(payload) => self.mention(payload),
-            StudioAction::GenerateVideo(id) => self.generate_video(id, false),
-            StudioAction::BatchVideo => self.batch(),
+            StudioAction::InsertVoice(payload) => self.voice_mention(payload),
+            StudioAction::ToggleBind(payload) => self.toggle_shot_bind(payload),
+            StudioAction::SyncMentions(id) => self.sync_shot_mentions(id),
+            StudioAction::SaveShot(id) => self.persist_shot(desk, id, cx),
+            StudioAction::GeneratePrompt(id) => {
+                self.start_prompt(id, cx);
+            }
+            StudioAction::BatchPrompts => self.start_batch_prompts(&desk, cx),
+            StudioAction::BatchBind => self.apply_batch_bind(&desk, cx),
+            StudioAction::RetryFailed => self.retry_failed(cx),
+            StudioAction::SaveSnapshot(kind) => self.store_snapshot(kind),
+            StudioAction::RestoreSnapshot(id) => {
+                self.restore_episode_snapshot(id);
+            }
+            StudioAction::ExportSidecar(kind) => {
+                self.export_sidecar(desk, kind, cx);
+            }
+            StudioAction::MarkComplete => self.mark_complete(),
+            StudioAction::GenerateVideo(id) => {
+                self.generate_video(id, false, cx);
+            }
+            StudioAction::BatchVideo => self.batch(cx),
             StudioAction::AdoptTake(id) => self.adopt(id),
+            StudioAction::DeleteTake(id) => self.remove_take(id),
             StudioAction::Recover(id) => self.recover(id),
-            StudioAction::ForceNew(id) => self.generate_video(id, true),
+            StudioAction::ForceNew(id) => self.generate_video(id, true, cx),
             StudioAction::Cancel(id) => self.cancel_task(id),
             StudioAction::Play(rel) => self.play(rel),
-            StudioAction::Export => self.export_film(),
+            StudioAction::Export => self.export_film(desk, cx),
             StudioAction::ToggleBurn => self.burn = !self.burn,
             StudioAction::SetStatus(status) => self.status(status),
             StudioAction::RefreshAccount => self.refresh_account(cx),
@@ -473,6 +588,24 @@ impl CreationDesk {
         }
     }
 
+    fn persist_panes(&self, desk: &Entity<StudioDesk>, cx: &Context<'_, Self>) {
+        if let Some(raw) = desk.read(cx).raw_request(cx)
+            && let Some(open) = self.current_script()
+        {
+            let _ = self.write_raw(&open, &raw.text);
+        }
+        if let Some(request) = desk.read(cx).script_request(cx)
+            && let Some(open) = self.current_script()
+        {
+            let _ = save_script(
+                std::path::Path::new(&open.folder),
+                &open.script_rel,
+                &request.text,
+                &request.base_hash,
+            );
+        }
+    }
+
     fn save(&mut self, desk: Entity<StudioDesk>, cx: &mut Context<'_, Self>) {
         let Some(request) = desk.read(cx).script_request(cx) else {
             return;
@@ -487,7 +620,88 @@ impl CreationDesk {
             &request.base_hash,
         ) {
             Ok(()) => {
+                if let Some(raw) = desk.read(cx).raw_request(cx) {
+                    let _ = self.write_raw(&open, &raw.text);
+                }
                 desk.update(cx, StudioDesk::confirm_script);
+                self.notice.clear();
+            }
+            Err(message) => self.notice = self.speak(&message),
+        }
+    }
+
+    fn save_raw_script(
+        &mut self,
+        desk: Entity<StudioDesk>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(request) = desk.read(cx).raw_request(cx) else {
+            return;
+        };
+        let Some(open) = self.current_script() else {
+            return;
+        };
+        match self.write_raw(&open, &request.text) {
+            Ok(()) => {
+                desk.update(cx, StudioDesk::confirm_script);
+                self.notice.clear();
+            }
+            Err(message) => self.notice = self.speak(&message),
+        }
+    }
+
+    fn write_raw(&self, open: &ScriptRef, text: &str) -> Result<(), String> {
+        let store = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        )
+        .map_err(|_| "store".to_string())?;
+        save_raw(
+            &store,
+            std::path::Path::new(&open.folder),
+            &open.episode_id,
+            &open.script_rel,
+            open.source_rel.as_deref(),
+            text,
+        )
+        .map(|_| ())
+    }
+
+    fn skip_script_rewrite(
+        &mut self,
+        desk: Entity<StudioDesk>,
+        cx: &Context<'_, Self>,
+    ) {
+        let Some(raw) = desk.read(cx).raw_request(cx) else {
+            return;
+        };
+        let Some(open) = self.current_script() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            self.notice = self.labels().fault_store.to_string();
+            return;
+        };
+        if let Err(message) = self.write_raw(&open, &raw.text) {
+            self.notice = self.speak(&message);
+            return;
+        }
+        match skip_rewrite(
+            &store,
+            std::path::Path::new(&open.folder),
+            &open.episode_id,
+            &open.script_rel,
+            &raw.text,
+        ) {
+            Ok(()) => {
+                self.script_generation =
+                    self.script_generation.saturating_add(1);
+                self.step = StudioStep::Assets;
                 self.notice.clear();
             }
             Err(message) => self.notice = self.speak(&message),
@@ -508,14 +722,18 @@ impl CreationDesk {
                 "studio.extracting",
                 "正在用文本模型提取角色、场景和道具。",
             ),
-            StudioJob::Board => {
+            StudioJob::Board | StudioJob::Prompt | StudioJob::Prompts => {
                 self.phrase("studio.splitting", "正在用文本模型拆分镜。")
             }
             StudioJob::Rewrite => {
                 self.phrase("studio.rewriting", "正在用文本模型改写剧本。")
             }
-            StudioJob::Picture => self
+            StudioJob::Picture | StudioJob::AssetPrompt => self
                 .phrase("studio.picturing", "正在用文本模型写参考图提示词。"),
+            StudioJob::Pictures => self.phrase(
+                "studio.filling_assets",
+                "正在补齐还没有参考图的人物和场景。",
+            ),
         };
         let request = StudioRequest {
             catalog: self.catalog.clone(),
@@ -523,10 +741,179 @@ impl CreationDesk {
             opus_id: open.opus_id.clone(),
             episode_id: open.episode_id.clone(),
             script_rel: open.script_rel,
+            source_rel: open.source_rel.unwrap_or_default(),
             kind,
             text_model: self.text_model.clone(),
             text_endpoint: self.text_endpoint.clone(),
             bible_id: String::new(),
+            styling_id: String::new(),
+            extract_kind: String::new(),
+            picture_kind: String::new(),
+            segment_id: String::new(),
+            image_model: String::new(),
+            image_size: self.image_size.clone(),
+            style_id: self.style.clone(),
+        };
+        self.spawn_read(request, cx);
+    }
+
+    fn start_extract(&mut self, kind: String, cx: &mut Context<'_, Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(open) = self.current_script() else {
+            self.notice = self.labels().no_script.to_string();
+            return;
+        };
+        self.busy = true;
+        self.notice = self.phrase(
+            "studio.extracting",
+            "正在用文本模型提取角色、场景和道具。",
+        );
+        let request = StudioRequest {
+            catalog: self.catalog.clone(),
+            folder: std::path::PathBuf::from(&open.folder),
+            opus_id: open.opus_id.clone(),
+            episode_id: open.episode_id.clone(),
+            script_rel: open.script_rel,
+            source_rel: open.source_rel.unwrap_or_default(),
+            kind: StudioJob::Extract,
+            text_model: self.text_model.clone(),
+            text_endpoint: self.text_endpoint.clone(),
+            bible_id: String::new(),
+            styling_id: String::new(),
+            extract_kind: kind,
+            picture_kind: String::new(),
+            segment_id: String::new(),
+            image_model: String::new(),
+            image_size: self.image_size.clone(),
+            style_id: self.style.clone(),
+        };
+        self.spawn_read(request, cx);
+    }
+
+    fn generate_asset_prompt(
+        &mut self,
+        bible_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        self.busy = true;
+        self.notice =
+            self.phrase("studio.picturing", "正在用文本模型写参考图提示词。");
+        let request = StudioRequest {
+            catalog: self.catalog.clone(),
+            folder: std::path::PathBuf::from(&open.folder),
+            opus_id: open.opus_id,
+            episode_id: self.episode_id.clone().unwrap_or_default(),
+            script_rel: String::new(),
+            source_rel: String::new(),
+            kind: StudioJob::AssetPrompt,
+            text_model: self.text_model.clone(),
+            text_endpoint: self.text_endpoint.clone(),
+            bible_id: bible_id.to_string(),
+            styling_id: String::new(),
+            extract_kind: String::new(),
+            picture_kind: String::new(),
+            segment_id: String::new(),
+            image_model: String::new(),
+            image_size: self.image_size.clone(),
+            style_id: self.style.clone(),
+        };
+        self.spawn_read(request, cx);
+    }
+
+    fn start_batch_prompts(
+        &mut self,
+        desk: &Entity<StudioDesk>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let Some(open) = self.current_script() else {
+            return;
+        };
+        self.busy = true;
+        self.notice = self.phrase("studio.splitting", "正在用文本模型拆分镜。");
+        let request = StudioRequest {
+            catalog: self.catalog.clone(),
+            folder: std::path::PathBuf::from(&open.folder),
+            opus_id: open.opus_id,
+            episode_id: open.episode_id,
+            script_rel: open.script_rel,
+            source_rel: open.source_rel.unwrap_or_default(),
+            kind: StudioJob::Prompts,
+            text_model: self.text_model.clone(),
+            text_endpoint: self.text_endpoint.clone(),
+            bible_id: String::new(),
+            styling_id: String::new(),
+            extract_kind: String::new(),
+            picture_kind: String::new(),
+            segment_id: desk.read(cx).batch_ids().join(","),
+            image_model: String::new(),
+            image_size: self.image_size.clone(),
+            style_id: self.style.clone(),
+        };
+        self.spawn_read(request, cx);
+    }
+
+    fn apply_batch_bind(
+        &mut self,
+        desk: &Entity<StudioDesk>,
+        cx: &Context<'_, Self>,
+    ) {
+        let Some(open) = self.current_script() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let selected = desk.read(cx).batch_ids();
+        let (scene, ops) = desk.read(cx).batch_bind_plan();
+        self.notice =
+            match batch_bind(&store, &open.episode_id, &selected, &scene, &ops)
+            {
+                Ok(count) => {
+                    Self::counted(count, self.labels().batch_bind.as_ref())
+                }
+                Err(message) => self.speak(&message),
+            };
+    }
+
+    fn start_prompt(&mut self, segment_id: &str, cx: &mut Context<'_, Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(open) = self.current_script() else {
+            return;
+        };
+        self.busy = true;
+        self.notice = self.phrase("studio.splitting", "正在用文本模型拆分镜。");
+        let request = StudioRequest {
+            catalog: self.catalog.clone(),
+            folder: std::path::PathBuf::from(&open.folder),
+            opus_id: open.opus_id.clone(),
+            episode_id: open.episode_id.clone(),
+            script_rel: open.script_rel,
+            source_rel: open.source_rel.unwrap_or_default(),
+            kind: StudioJob::Prompt,
+            text_model: self.text_model.clone(),
+            text_endpoint: self.text_endpoint.clone(),
+            bible_id: String::new(),
+            styling_id: String::new(),
+            extract_kind: String::new(),
+            picture_kind: String::new(),
+            segment_id: segment_id.to_string(),
             image_model: String::new(),
             image_size: self.image_size.clone(),
             style_id: self.style.clone(),
@@ -569,11 +956,22 @@ impl CreationDesk {
                                 done.count,
                                 labels.generate_image.as_ref(),
                             ),
+                            StudioJob::Pictures => Self::counted(
+                                done.count,
+                                labels.fill_assets.as_ref(),
+                            ),
+                            StudioJob::Prompt | StudioJob::Prompts => {
+                                labels.regen_prompt.to_string()
+                            }
+                            StudioJob::AssetPrompt => {
+                                labels.picture_regen.to_string()
+                            }
                         }
                     }
                     Err(message) => desk.speak(&message),
                 };
                 desk.dirty = true;
+                desk.kick_pump(cx);
                 cx.notify();
             },
         );
@@ -639,9 +1037,16 @@ impl CreationDesk {
             }
             "upload" => labels.fault_upload.to_string(),
             "export" => labels.fault_export.to_string(),
-            "unknown" | "unknown_submit" | "submission_unknown" => {
+            "need_ref" => labels.need_ref.to_string(),
+            "voice" => labels.voice_hint.to_string(),
+            "unknown"
+            | "unknown_submit"
+            | "submission_unknown"
+            | "the submit response was not stored" => {
                 labels.unknown_submit.to_string()
             }
+            "auth" => labels.fault_auth.to_string(),
+            "cancelled" => labels.fault_cancelled.to_string(),
             other => other.to_string(),
         }
     }
@@ -734,7 +1139,55 @@ impl CreationDesk {
             .collect()
     }
 
-    fn generate_image(&mut self, bible_id: &str, cx: &mut Context<'_, Self>) {
+    fn generate_missing_images(
+        &mut self,
+        kind: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        self.busy = true;
+        self.notice = self.phrase(
+            "studio.filling_assets",
+            "正在补齐还没有参考图的人物和场景。",
+        );
+        let image_model = if self.image_model.is_empty() {
+            "image".to_string()
+        } else {
+            self.image_model.clone()
+        };
+        let request = StudioRequest {
+            catalog: self.catalog.clone(),
+            folder: std::path::PathBuf::from(&open.folder),
+            opus_id: open.opus_id,
+            episode_id: self.episode_id.clone().unwrap_or_default(),
+            script_rel: String::new(),
+            source_rel: String::new(),
+            kind: StudioJob::Pictures,
+            text_model: self.text_model.clone(),
+            text_endpoint: self.text_endpoint.clone(),
+            bible_id: String::new(),
+            styling_id: String::new(),
+            extract_kind: String::new(),
+            picture_kind: kind.to_string(),
+            segment_id: String::new(),
+            image_model,
+            image_size: self.image_size.clone(),
+            style_id: self.style.clone(),
+        };
+        self.spawn_read(request, cx);
+    }
+
+    fn generate_image(
+        &mut self,
+        bible_id: &str,
+        styling_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.busy {
             return;
         }
@@ -755,10 +1208,15 @@ impl CreationDesk {
             opus_id: open.opus_id,
             episode_id: self.episode_id.clone().unwrap_or_default(),
             script_rel: String::new(),
+            source_rel: String::new(),
             kind: StudioJob::Picture,
             text_model: self.text_model.clone(),
             text_endpoint: self.text_endpoint.clone(),
             bible_id: bible_id.to_string(),
+            styling_id: styling_id.to_string(),
+            extract_kind: String::new(),
+            picture_kind: String::new(),
+            segment_id: String::new(),
             image_model,
             image_size: self.image_size.clone(),
             style_id: self.style.clone(),
@@ -783,6 +1241,476 @@ impl CreationDesk {
                 .map_or_default(|message| self.speak(&message));
     }
 
+    fn upload_styling(&mut self, payload: &str, path: &str) {
+        let Some((_, styling_id)) = payload.split_once('|') else {
+            return;
+        };
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let source = std::path::Path::new(path.trim());
+        self.notice = match flowy_core::fs::read(source) {
+            Ok(bytes) => {
+                let extension = source
+                    .extension()
+                    .and_then(|text| text.to_str())
+                    .unwrap_or("png");
+                store
+                    .record_styling_bytes(styling_id, &bytes, extension)
+                    .map(|_| ())
+                    .map_err(|_| "store".to_string())
+                    .err()
+                    .map_or_default(|message| self.speak(&message))
+            }
+            Err(_) => self.speak("upload"),
+        };
+    }
+
+    fn upload_character_voice(&mut self, bible_id: &str, path: &str) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        self.notice =
+            upload_voice(&store, bible_id, std::path::Path::new(path.trim()))
+                .err()
+                .map_or_default(|message| self.speak(&message));
+    }
+
+    fn remove_voice(&self, bible_id: &str) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let _ = store.clear_voice(bible_id);
+    }
+
+    fn add_character_styling(
+        &mut self,
+        bible_id: &str,
+        name: &str,
+        notes: &str,
+    ) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        self.notice = add_styling(&store, bible_id, name, notes)
+            .err()
+            .map_or_default(|message| self.speak(&message));
+    }
+
+    fn delete_character_styling(&self, styling_id: &str) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let _ = store.delete_styling(styling_id);
+    }
+
+    fn pick_shot_styling(&self, payload: &str) {
+        let mut parts = payload.splitn(3, '|');
+        let (Some(segment_id), Some(bible_id), Some(styling_id)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            return;
+        };
+        let Some(open) = self.current_script() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let pick = if styling_id.is_empty() {
+            None
+        } else {
+            Some(styling_id)
+        };
+        let _ = store.set_shot_styling(segment_id, bible_id, pick);
+    }
+
+    fn create_asset(&mut self, kind: &str, name: &str) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        self.notice = add_asset(&store, kind, name)
+            .err()
+            .map_or_default(|message| self.speak(&message));
+    }
+
+    fn remove_asset(&self, bible_id: &str) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let _ = store.delete_bible(bible_id);
+    }
+
+    fn write_asset_notes(
+        &mut self,
+        bible_id: &str,
+        notes: &str,
+        look: &str,
+        styling_id: Option<&str>,
+    ) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let look = if styling_id.is_some() {
+            store
+                .assets()
+                .ok()
+                .and_then(|assets| {
+                    assets.into_iter().find(|asset| asset.bible_id == bible_id)
+                })
+                .and_then(|asset| {
+                    store.read_rel(&asset.file_rel).ok().map(|bytes| {
+                        flowy_production::bible_field(
+                            &String::from_utf8_lossy(&bytes),
+                            "妆造",
+                        )
+                    })
+                })
+                .unwrap_or_default()
+        } else {
+            look.to_string()
+        };
+        self.notice = save_asset_notes(&store, bible_id, notes, &look)
+            .err()
+            .map_or_default(|message| self.speak(&message));
+    }
+
+    fn write_picture_prompt(&mut self, bible_id: &str, prompt: &str) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        self.notice = save_picture_prompt(&store, bible_id, prompt)
+            .err()
+            .map_or_default(|message| self.speak(&message));
+    }
+
+    fn write_styling_look(
+        &mut self,
+        bible_id: &str,
+        styling_id: Option<&str>,
+        look: &str,
+    ) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        self.notice = if let Some(styling_id) = styling_id {
+            save_styling_look(&store, bible_id, styling_id, look)
+        } else {
+            let notes = store
+                .assets()
+                .ok()
+                .and_then(|assets| {
+                    assets.into_iter().find(|asset| asset.bible_id == bible_id)
+                })
+                .and_then(|asset| {
+                    store.read_rel(&asset.file_rel).ok().map(|bytes| {
+                        let markdown = String::from_utf8_lossy(&bytes);
+                        let appearance =
+                            flowy_production::bible_field(&markdown, "样貌");
+                        if appearance.is_empty() {
+                            flowy_production::visual_notes(&markdown)
+                        } else {
+                            appearance
+                        }
+                    })
+                })
+                .unwrap_or_default();
+            save_asset_notes(&store, bible_id, &notes, look)
+        }
+        .err()
+        .map_or_default(|message| self.speak(&message));
+    }
+
+    fn voice_mention(&self, payload: &str) {
+        let Some((segment_id, name)) = payload.split_once('|') else {
+            return;
+        };
+        let Some(open) = self.current_script() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let _ = insert_voice(&store, segment_id, name);
+    }
+
+    fn persist_shot(
+        &mut self,
+        desk: Entity<StudioDesk>,
+        segment_id: &str,
+        cx: &Context<'_, Self>,
+    ) {
+        let Some(open) = self.current_script() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let Ok(segment) = store.segment(segment_id) else {
+            return;
+        };
+        let prompt = desk.read(cx).prompt_text(cx);
+        let duration = desk.read(cx).duration_text(cx);
+        let story = desk.read(cx).story_text(cx);
+        let mood = desk.read(cx).mood_text(cx);
+        let description = if story.trim().is_empty() {
+            segment.description.as_str()
+        } else {
+            story.as_str()
+        };
+        let atmosphere = if mood.trim().is_empty() {
+            segment.atmosphere.as_str()
+        } else {
+            mood.as_str()
+        };
+        self.notice = save_shot(
+            &store,
+            segment_id,
+            description,
+            atmosphere,
+            &prompt,
+            &duration,
+        )
+        .err()
+        .map_or_default(|message| self.speak(&message));
+    }
+
+    fn retry_failed(&mut self, cx: &Context<'_, Self>) {
+        let Some(open) = self.current_script() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        if self.video_model.trim().is_empty() {
+            self.notice =
+                self.phrase("studio.no_video_model", "先选一个视频模型。");
+            return;
+        }
+        let aspect = self.chosen_aspect(
+            store
+                .project()
+                .ok()
+                .flatten()
+                .map(|project| project.aspect_ratio),
+        );
+        self.notice = match retry_failed_videos(
+            &store,
+            &open.episode_id,
+            &self.video_model,
+            &aspect,
+            &self.video_resolution,
+        ) {
+            Ok(count) => {
+                self.kick_pump(cx);
+                Self::counted(count, &self.labels().batch_done)
+            }
+            Err(message) => self.speak(&message),
+        };
+    }
+
+    fn store_snapshot(&mut self, kind: &str) {
+        let Some(open) = self.current_script() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let payload = if kind == "storyboards" {
+            board_payload(&store, &open.episode_id)
+        } else {
+            read_script(std::path::Path::new(&open.folder), &open.script_rel)
+        };
+        self.notice = keep_snapshot(&store, &open.episode_id, kind, &payload)
+            .err()
+            .map_or_default(|message| self.speak(&message));
+    }
+
+    fn restore_episode_snapshot(&mut self, snapshot_id: &str) {
+        let Some(open) = self.current_script() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        match restore_snapshot(
+            &store,
+            std::path::Path::new(&open.folder),
+            &open.episode_id,
+            &open.script_rel,
+            snapshot_id,
+        ) {
+            Ok(reload) => {
+                if reload {
+                    self.script_generation =
+                        self.script_generation.saturating_add(1);
+                }
+                self.notice.clear();
+            }
+            Err(message) => self.notice = self.speak(&message),
+        }
+    }
+
+    fn export_sidecar(
+        &mut self,
+        desk: Entity<StudioDesk>,
+        kind: &str,
+        cx: &Context<'_, Self>,
+    ) {
+        let Some(open) = self.current_script() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let selected = desk.read(cx).export_ids();
+        match write_sidecars(&store, &open.episode_id, &selected, kind) {
+            Ok(rel) => {
+                self.play(&rel);
+                self.notice.clear();
+            }
+            Err(message) => self.notice = self.speak(&message),
+        }
+    }
+
+    fn mark_complete(&mut self) {
+        let Some(open) = self.current_script() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let done = store
+            .project()
+            .ok()
+            .flatten()
+            .is_some_and(|project| project.status == "completed");
+        let next = if done { "active" } else { "completed" };
+        let _ = store.set_episode_status(&open.episode_id, next);
+        let _ = set_status(&store, next);
+        self.notice = if done {
+            self.labels().status_active.to_string()
+        } else {
+            self.labels().status_completed.to_string()
+        };
+    }
+
+    fn remove_take(&self, take_id: &str) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let _ = store.delete_take(take_id);
+    }
+
     fn mention(&self, payload: &str) {
         let Some((segment_id, name)) = payload.split_once('|') else {
             return;
@@ -797,10 +1725,13 @@ impl CreationDesk {
         ) else {
             return;
         };
-        let _ = insert_mention(&store, &open.episode_id, segment_id, name);
+        let _ = insert_mention(&store, segment_id, name);
     }
 
-    fn generate_video(&mut self, id: &str, force: bool) {
+    fn toggle_shot_bind(&self, payload: &str) {
+        let Some((segment_id, bible_id)) = payload.split_once('|') else {
+            return;
+        };
         let Some(open) = self.current_script() else {
             return;
         };
@@ -811,11 +1742,47 @@ impl CreationDesk {
         ) else {
             return;
         };
-        let model = if self.video_model.is_empty() {
-            "video"
-        } else {
-            self.video_model.as_str()
+        let _ = toggle_bind(&store, segment_id, bible_id);
+    }
+
+    fn sync_shot_mentions(&self, segment_id: &str) {
+        let Some(open) = self.current_script() else {
+            return;
         };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let _ = sync_mentions(&store, segment_id);
+    }
+
+    fn generate_video(
+        &mut self,
+        id: &str,
+        force: bool,
+        cx: &Context<'_, Self>,
+    ) {
+        let Some(open) = self.current_script() else {
+            self.notice = self.labels().no_script.to_string();
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            self.notice = self.labels().fault_store.to_string();
+            return;
+        };
+        if self.video_model.trim().is_empty() {
+            self.notice =
+                self.phrase("studio.no_video_model", "先选一个视频模型。");
+            return;
+        }
+        let model = self.video_model.as_str();
         let aspect = self.chosen_aspect(
             store
                 .project()
@@ -824,13 +1791,22 @@ impl CreationDesk {
                 .map(|project| project.aspect_ratio),
         );
         if force {
-            self.notice =
-                force_task(&store, id, model, &aspect, &self.video_resolution)
-                    .err()
-                    .map_or_default(|message| self.speak(&message));
+            self.notice = match force_task(
+                &store,
+                id,
+                model,
+                &aspect,
+                &self.video_resolution,
+            ) {
+                Ok(()) => {
+                    self.kick_pump(cx);
+                    self.phrase("studio.queued_shot", "这一镜已排队。")
+                }
+                Err(message) => self.speak(&message),
+            };
             return;
         }
-        self.notice = enqueue_video(
+        self.notice = match enqueue_video(
             &store,
             &open.episode_id,
             id,
@@ -838,13 +1814,18 @@ impl CreationDesk {
             &aspect,
             &self.video_resolution,
             false,
-        )
-        .err()
-        .map_or_default(|message| self.speak(&message));
+        ) {
+            Ok(()) => {
+                self.kick_pump(cx);
+                self.phrase("studio.queued_shot", "这一镜已排队。")
+            }
+            Err(message) => self.speak(&message),
+        };
     }
 
-    fn batch(&mut self) {
+    fn batch(&mut self, cx: &Context<'_, Self>) {
         let Some(open) = self.current_script() else {
+            self.notice = self.labels().no_script.to_string();
             return;
         };
         let Ok(store) = open_store(
@@ -852,13 +1833,15 @@ impl CreationDesk {
             &open.opus_id,
             std::path::Path::new(&open.folder),
         ) else {
+            self.notice = self.labels().fault_store.to_string();
             return;
         };
-        let model = if self.video_model.is_empty() {
-            "video"
-        } else {
-            self.video_model.as_str()
-        };
+        if self.video_model.trim().is_empty() {
+            self.notice =
+                self.phrase("studio.no_video_model", "先选一个视频模型。");
+            return;
+        }
+        let model = self.video_model.as_str();
         let aspect = self.chosen_aspect(
             store
                 .project()
@@ -867,14 +1850,22 @@ impl CreationDesk {
                 .map(|project| project.aspect_ratio),
         );
         let queued = self.labels().batch_done.to_string();
+        let selected = self
+            .view
+            .as_ref()
+            .map_or_default(|desk| desk.read(cx).batch_ids());
         self.notice = match enqueue_batch(
             &store,
             &open.episode_id,
             model,
             &aspect,
             &self.video_resolution,
+            &selected,
         ) {
-            Ok(count) => Self::counted(count, &queued),
+            Ok(count) => {
+                self.kick_pump(cx);
+                Self::counted(count, &queued)
+            }
             Err(message) => self.speak(&message),
         };
     }
@@ -930,7 +1921,11 @@ impl CreationDesk {
         }
     }
 
-    fn export_film(&mut self) {
+    fn export_film(
+        &mut self,
+        desk: Entity<StudioDesk>,
+        cx: &Context<'_, Self>,
+    ) {
         let Some(open) = self.current_script() else {
             return;
         };
@@ -944,12 +1939,14 @@ impl CreationDesk {
         if missing_ffmpeg(&self.catalog) {
             self.notice = self.labels().missing_ffmpeg.to_string();
         }
-        self.notice = queue_film(&store, &open.episode_id, self.burn)
-            .err()
-            .map_or_else(
-                || self.notice.clone(),
-                |message| self.speak(&message),
-            );
+        let selected = desk.read(cx).export_ids();
+        self.notice =
+            queue_film(&store, &open.episode_id, self.burn, &selected)
+                .err()
+                .map_or_else(
+                    || self.notice.clone(),
+                    |message| self.speak(&message),
+                );
     }
 
     fn status(&self, status: &str) {
@@ -1036,7 +2033,10 @@ impl CreationDesk {
             status: "draft".into(),
             notice: self.notice.clone().into(),
             script: String::new(),
+            raw_script: String::new(),
             script_generation: self.script_generation,
+            script_snapshots: Vec::new(),
+            board_snapshots: Vec::new(),
             projects: project_cards(entries, &self.catalog),
             episodes: Vec::new(),
             assets: Vec::new(),
@@ -1054,6 +2054,8 @@ impl CreationDesk {
                 signed_in: self.signed_in,
             },
             opus_root: String::new(),
+            ref_limit: flowy_media_gateway::video_caps(&self.video_model)
+                .max_images,
         };
         if let Some(open) = self.current_opus() {
             snapshot.opus_root.clone_from(&open.folder);
@@ -1062,6 +2064,7 @@ impl CreationDesk {
                 &open.opus_id,
                 std::path::Path::new(&open.folder),
             ) {
+                let _ = store.dismiss_resolved_tasks();
                 if let Some(project) = store.project().ok().flatten() {
                     snapshot.aspect = project.aspect_ratio.into();
                     snapshot.style = project.style_id.into();
@@ -1078,8 +2081,28 @@ impl CreationDesk {
                         std::path::Path::new(&open.folder),
                         &script.script_rel,
                     );
+                    snapshot.raw_script = script
+                        .source_rel
+                        .as_deref()
+                        .filter(|rel| !rel.is_empty())
+                        .map_or_else(
+                            || snapshot.script.clone(),
+                            |rel| {
+                                read_script(
+                                    std::path::Path::new(&open.folder),
+                                    rel,
+                                )
+                            },
+                        );
                     snapshot.segments =
                         segment_cards(&store, &script.episode_id);
+                    snapshot.script_snapshots =
+                        snapshot_cards(&store, &script.episode_id, "script");
+                    snapshot.board_snapshots = snapshot_cards(
+                        &store,
+                        &script.episode_id,
+                        "storyboards",
+                    );
                     let _ = script_hash(
                         std::path::Path::new(&open.folder),
                         &script.script_rel,
@@ -1115,6 +2138,7 @@ impl CreationDesk {
             folder: open.folder,
             episode_id,
             script_rel: episode.script_rel,
+            source_rel: episode.source_rel,
         })
     }
 
@@ -1152,6 +2176,11 @@ impl CreationDesk {
             rewrite: text("studio.rewrite", "改写"),
             extract: text("studio.extract", "整理人物和场景"),
             generate_image: text("studio.generate_image", "生成参考图"),
+            generate_all_assets: text(
+                "studio.generate_all_assets",
+                "生成全部参考图",
+            ),
+            fill_assets: text("studio.fill_assets", "补齐参考图"),
             generate_video: text("studio.generate_video", "生成这一镜"),
             batch: text("studio.batch", "批量生成"),
             recover: text("studio.recover", "恢复下载"),
@@ -1286,9 +2315,110 @@ impl CreationDesk {
                 "studio.fault_sensitive",
                 "内容被拦截了，换一句再试。",
             ),
+            fault_auth: text(
+                "studio.fault_auth",
+                "登录已失效，请重新登录后再生成。",
+            ),
+            fault_cancelled: text("studio.fault_cancelled", "已取消。"),
             picture_kind: text("studio.picture_kind", "参考图"),
             shot_kind: text("studio.shot_kind", "这一镜"),
             shots_unit: text("studio.shots_unit", "镜"),
+            next_assets: text("studio.next_assets", "下一步：角色与场景"),
+            next_video: text("studio.next_video", "下一步：分镜"),
+            next_export: text("studio.next_export", "下一步：成片"),
+            goto_script: text("studio.goto_script", "前往剧本"),
+            goto_video: text("studio.goto_video", "前往分镜"),
+            script_first: text("studio.script_first", "请先完成剧本。"),
+            board_first: text("studio.board_first", "请先拆分分镜。"),
+            not_ready: text("studio.not_ready", "尚未准备就绪"),
+            assets_ready: text("studio.assets_ready", "已就绪"),
+            filter_all: text("studio.filter_all", "全部"),
+            ref_title: text("studio.ref_title", "参考素材"),
+            ref_pending: text("studio.ref_pending", "待图"),
+            ref_goto: text("studio.ref_goto", "去生成"),
+            ref_remove: text("studio.ref_remove", "移出"),
+            ref_add: text("studio.ref_add", "选择素材"),
+            ref_sync: text("studio.ref_sync", "同步提及"),
+            ref_unbound: text("studio.ref_unbound", "提及未绑"),
+            ref_empty: text(
+                "studio.ref_empty",
+                "这一镜还没有绑定参考。点选角色、场景或道具。",
+            ),
+            need_ref: text(
+                "studio.need_ref",
+                "需要至少一个参考素材或视频提示词。",
+            ),
+            export_pick: text("studio.export_pick", "选用镜头"),
+            select_ready: text("studio.select_ready", "全选已生成"),
+            clear_pick: text("studio.clear_pick", "清空选择"),
+            raw_script: text("studio.raw_script", "故事原文"),
+            rewrite_script: text("studio.rewrite_script", "改写剧本"),
+            save_raw: text("studio.save_raw", "保存原文"),
+            skip_rewrite: text("studio.skip_rewrite", "直接使用原文"),
+            extract_characters: text("studio.extract_characters", "提取角色"),
+            extract_scenes: text("studio.extract_scenes", "提取场景"),
+            extract_props: text("studio.extract_props", "提取道具"),
+            extract_all: text("studio.extract_all", "提取全部"),
+            batch_characters: text("studio.batch_characters", "批量角色图"),
+            batch_scenes: text("studio.batch_scenes", "批量场景图"),
+            batch_props: text("studio.batch_props", "批量道具图"),
+            add_asset: text("studio.add_asset", "添加"),
+            delete_asset: text("studio.delete_asset", "删除"),
+            save_notes: text("studio.save_notes", "保存设定"),
+            notes_hint: text("studio.notes_hint", "样貌、妆造或场景说明"),
+            styling_default: text("studio.styling_default", "默认造型"),
+            styling_add: text("studio.styling_add", "新增造型卡"),
+            styling_name: text("studio.styling_name", "造型卡名称"),
+            voice_title: text("studio.voice_title", "角色音色"),
+            voice_upload: text("studio.voice_upload", "上传音色"),
+            voice_remove: text("studio.voice_remove", "移除音色"),
+            voice_play: text("studio.voice_play", "试听"),
+            voice_hint: text(
+                "studio.voice_hint",
+                "上传 mp3、wav、m4a 或 aac。分镜里用 #角色名 引用。",
+            ),
+            voice_insert: text("studio.voice_insert", "写入音色"),
+            save_shot: text("studio.save_shot", "保存这一镜"),
+            regen_prompt: text("studio.regen_prompt", "重写提示词"),
+            retry_failed: text("studio.retry_failed", "重试失败镜头"),
+            snapshots: text("studio.snapshots", "历史快照"),
+            snapshot_save: text("studio.snapshot_save", "保存当前快照"),
+            snapshot_restore: text("studio.snapshot_restore", "回滚到此版"),
+            snapshot_empty: text("studio.snapshot_empty", "还没有历史快照"),
+            export_srt: text("studio.export_srt", "SRT 字幕"),
+            export_ass: text("studio.export_ass", "ASS 字幕"),
+            export_jianying: text("studio.export_jianying", "导出剪映草稿"),
+            mark_complete: text("studio.mark_complete", "标为完成"),
+            shot_filter_ready: text("studio.shot_filter_ready", "已生成"),
+            name_hint: text("studio.name_hint", "名称"),
+            fill_sample: text("studio.fill_sample", "填入示例"),
+            styling_look: text("studio.styling_look", "造型说明"),
+            save_styling: text("studio.save_styling", "保存造型"),
+            look_hint: text("studio.look_hint", "妆造或光影"),
+            picture_save: text("studio.picture_save", "保存提示词"),
+            picture_regen: text("studio.picture_regen", "重写提示词"),
+            shot_story: text("studio.shot_story", "画面描述"),
+            shot_mood: text("studio.shot_mood", "氛围"),
+            batch_bind: text("studio.batch_bind", "批量绑定"),
+            batch_bind_apply: text("studio.batch_bind_apply", "应用到所选分镜"),
+            batch_prompts: text("studio.batch_prompts", "补齐提示词"),
+            select_all_shots: text("studio.select_all_shots", "全选分镜"),
+            select_missing: text("studio.select_missing", "未生成"),
+            clear_shots: text("studio.clear_shots", "清空勾选"),
+            styling_anchor_ready: text(
+                "studio.styling_anchor_ready",
+                "已用默认形象锁定五官，只替换妆造。",
+            ),
+            styling_anchor_pending: text(
+                "studio.styling_anchor_pending",
+                "先生成默认形象，造型卡会按同一张脸来画。",
+            ),
+            delete_take: text("studio.delete_take", "删除版本"),
+            mark_active: text("studio.mark_active", "取消完成"),
+            bind_keep: text("studio.bind_keep", "场景保持"),
+            bind_clear_scene: text("studio.bind_clear_scene", "清除场景"),
+            bind_add: text("studio.bind_add", "加入"),
+            bind_remove: text("studio.bind_remove", "移出"),
         }
     }
 }
@@ -1325,4 +2455,5 @@ struct ScriptRef {
     folder: String,
     episode_id: String,
     script_rel: String,
+    source_rel: Option<String>,
 }

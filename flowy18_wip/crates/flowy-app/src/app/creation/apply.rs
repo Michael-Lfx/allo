@@ -1,5 +1,6 @@
 //! Studio actions write the creation store. They do not call the gateway.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use flowy_core::fs;
@@ -8,13 +9,16 @@ use flowy_creation::{
     CatalogGuard, IdPrefix, OpusLibraryEntry, content_hash, load_catalog,
     new_id, save_text,
 };
+use flowy_media_compose::time_dialogue;
 use flowy_media_gateway::{fit_duration, fit_resolution, video_caps};
 use flowy_media_jobs::cancel_task;
+use flowy_media_jobs::export_jianying;
 use flowy_production::{
-    EpisodeRow, MentionSlot, ProductionStore, ProjectRow, SegmentDraft,
-    StoreError, TaskFault, TaskRow, TaskStage, bind_mentions, image_prompt,
-    import_legacy_json, manuscript_is_usable, prose_preview, stored_picture,
-    studios_dir, style_presets, visual_notes,
+    AssetRow, EpisodeRow, MentionSlot, ProductionStore, ProjectRow, StoreError,
+    StylingRow, TaskFault, TaskRow, TaskStage, bible_field, bible_rel,
+    bind_mentions, cue_lines, image_prompt, import_legacy_json,
+    manuscript_is_usable, prose_preview, stored_picture, studios_dir,
+    style_presets, visual_notes, write_picture,
 };
 use serde_json::{Value, json};
 
@@ -214,6 +218,67 @@ pub(super) fn enqueue_image(
     Ok(())
 }
 
+pub(super) fn enqueue_styling_image(
+    store: &ProductionStore,
+    bible_id: &str,
+    styling_id: &str,
+    model: &str,
+    style_id: &str,
+    size: &str,
+) -> Result<(), String> {
+    let assets = store.assets().map_err(|_| "store".to_string())?;
+    let asset = assets
+        .iter()
+        .find(|asset| asset.bible_id == bible_id)
+        .ok_or_else(|| "asset".to_string())?;
+    let styling = store
+        .stylings(bible_id)
+        .map_err(|_| "store".to_string())?
+        .into_iter()
+        .find(|row| row.id == styling_id)
+        .ok_or_else(|| "asset".to_string())?;
+    let style = style_presets()
+        .iter()
+        .find(|preset| preset.id == style_id)
+        .map_or("", |preset| preset.prompt);
+    let markdown = store
+        .read_rel(&asset.file_rel)
+        .map_or(String::new(), |bytes| {
+            String::from_utf8_lossy(&bytes).into_owned()
+        });
+    let look = visual_notes(&markdown);
+    let mut prompt = format!(
+        "{style} 角色「{}」造型卡「{}」。五官、年龄感和体态保持默认样貌：{look}。发型、服装、妆面与配饰采用：{}。同一张设定图里放正面特写，以及正面、侧面、背面的全身。不要换脸，不要多个人。",
+        asset.name, styling.name, styling.styling
+    );
+    if asset.image_rel.is_some() {
+        prompt = format!(
+            "严格保持参考设定图中的五官、骨相、年龄感和体态，只替换发型、服装、妆面与配饰。{prompt}"
+        );
+    }
+    let mut images = Vec::new();
+    if let Some(rel) = asset.image_rel.clone() {
+        images.push(json!({
+            "kind": "character",
+            "role": "reference_image",
+            "rel": rel,
+            "name": asset.name
+        }));
+    }
+    let payload = json!({
+        "model": model,
+        "prompt": prompt,
+        "size": size,
+        "styling_id": styling_id,
+        "images": images
+    })
+    .to_string();
+    store
+        .enqueue_payload("image", None, None, Some(bible_id), &payload, false)
+        .map_err(store_message)?;
+    Ok(())
+}
+
 pub(super) fn upload_image(
     store: &ProductionStore,
     bible_id: &str,
@@ -243,7 +308,6 @@ pub(super) fn enqueue_video(
         .segment(segment_id)
         .map_err(|_| "segment".to_string())?;
     let assets = store.assets().map_err(|_| "store".to_string())?;
-    let bound = store.bindings(segment_id).unwrap_or_default();
     let caps = video_caps(model);
     let mut images = Vec::new();
     if segment.join_mode == "continue"
@@ -258,19 +322,10 @@ pub(super) fn enqueue_video(
         }));
     }
     if images.is_empty() || !caps.first_last_excludes_reference {
-        for asset in assets {
-            let Some(rel) = asset.image_rel else {
+        for asset in shot_reference_assets(store, &segment, &assets) {
+            let Some(rel) = asset.image_rel.clone() else {
                 continue;
             };
-            let mentioned =
-                segment.video_prompt.contains(&format!("@{}", asset.name))
-                    || segment.description.contains(&asset.name);
-            let linked = bound.iter().any(|(name, _)| name == &asset.name);
-            let scene = segment.scene_bible_id.as_deref()
-                == Some(asset.bible_id.as_str());
-            if !(mentioned || linked || scene) {
-                continue;
-            }
             images.push(json!({
                 "kind": asset.kind,
                 "role": "reference_image",
@@ -283,6 +338,9 @@ pub(super) fn enqueue_video(
         kind_rank(image.get("kind").and_then(Value::as_str))
     });
     images.truncate(caps.max_images);
+    if segment.video_prompt.trim().is_empty() && images.is_empty() {
+        return Err("need_ref".to_string());
+    }
     let slots: Vec<MentionSlot> = images
         .iter()
         .enumerate()
@@ -297,6 +355,18 @@ pub(super) fn enqueue_video(
         })
         .collect();
     let mut prompt = bind_mentions(&segment.video_prompt, &slots);
+    let voices = store.voices().map_err(|_| "store".to_string())?;
+    let bound = store
+        .bind_rows(segment_id)
+        .map_err(|_| "store".to_string())?;
+    let (voiced, audios) = resolve_voice_mentions(
+        &prompt,
+        &assets,
+        &voices,
+        &bound,
+        caps.max_audios,
+    )?;
+    prompt = voiced;
     if segment.join_mode == "continue" {
         prompt.push_str(
             "\nContinue the previous shot: same faces, wardrobe, and light.",
@@ -314,7 +384,8 @@ pub(super) fn enqueue_video(
         "resolution": fit_resolution(model, resolution),
         "generate_audio": true,
         "return_last_frame": segment.join_mode == "continue",
-        "images": images
+        "images": images,
+        "audios": audios
     })
     .to_string();
     store
@@ -336,12 +407,17 @@ pub(super) fn enqueue_batch(
     model: &str,
     aspect: &str,
     resolution: &str,
+    selected: &[String],
 ) -> Result<usize, String> {
     let segments = store
         .segments(episode_id)
         .map_err(|_| "store".to_string())?;
     let mut count = 0_usize;
     for segment in segments {
+        if !selected.is_empty() && !selected.iter().any(|id| id == &segment.id)
+        {
+            continue;
+        }
         if store
             .primary_take(&segment.id)
             .map_err(|_| "store".to_string())?
@@ -445,12 +521,16 @@ pub(super) fn queue_film(
     store: &ProductionStore,
     episode_id: &str,
     burn: bool,
+    selected: &[String],
 ) -> Result<(), String> {
     let segments = store
         .segments(episode_id)
         .map_err(|_| "store".to_string())?;
     let mut ids = Vec::new();
     for segment in segments {
+        if !selected.iter().any(|id| id == &segment.id) {
+            continue;
+        }
         if store.primary_take(&segment.id).ok().flatten().is_some() {
             ids.push(segment.id);
         }
@@ -589,6 +669,19 @@ pub(super) fn asset_cards(
                 .filter(|task| task.stage == TaskStage::Failed)
                 .and_then(|task| task.error_text.clone())
                 .unwrap_or_default();
+            let stylings = store
+                .stylings(&asset.bible_id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|row| styling_card(&tasks, row))
+                .collect();
+            let voice_rel = store.voices().ok().and_then(|voices| {
+                voices
+                    .into_iter()
+                    .find(|voice| voice.bible_id == asset.bible_id)
+                    .map(|voice| voice.rel_path)
+            });
+            let (notes, look) = asset_note_parts(&asset.kind, &markdown);
             flowy_create::AssetCard {
                 id: asset.bible_id.into(),
                 kind: asset.kind.into(),
@@ -598,8 +691,12 @@ pub(super) fn asset_cards(
                 picture_prompt: stored_picture(&markdown)
                     .unwrap_or_default()
                     .into(),
-                appearance: clip_text(&visual_notes(&markdown), 48).into(),
+                appearance: clip_text(&notes, 48).into(),
+                notes: notes.into(),
+                look: look.into(),
                 error: error.into(),
+                stylings,
+                voice_rel,
             }
         })
         .collect()
@@ -618,12 +715,8 @@ pub(super) fn segment_cards(
             let takes = store.takes(&segment.id).unwrap_or_default();
             let state = segment_state(store, &segment.id);
             let error = segment_error(store, &segment.id);
-            let mentions = store
-                .bindings(&segment.id)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(name, _)| name.into())
-                .collect();
+            let binds = shot_binds(store, &segment);
+            let mentions = binds.iter().map(|bind| bind.name.clone()).collect();
             flowy_create::SegmentCard {
                 id: segment.id.into(),
                 title: segment.title.into(),
@@ -635,6 +728,7 @@ pub(super) fn segment_cards(
                 join: segment.join_mode.into(),
                 error: error.into(),
                 mentions,
+                binds,
                 takes: takes
                     .into_iter()
                     .map(|take| flowy_create::TakeCard {
@@ -785,35 +879,205 @@ fn clip_text(text: &str, limit: usize) -> String {
 
 pub(super) fn insert_mention(
     store: &ProductionStore,
-    episode_id: &str,
     segment_id: &str,
     name: &str,
 ) -> Result<(), String> {
     let segment = store
         .segment(segment_id)
         .map_err(|_| "segment".to_string())?;
-    let prompt = if segment.video_prompt.contains(&format!("@{name}")) {
-        segment.video_prompt.clone()
-    } else {
-        format!("{} @{name}", segment.video_prompt.trim())
-    };
-    store
-        .insert_segment(&SegmentDraft {
-            episode_id,
-            number: u32::try_from(segment.segment_number).unwrap_or(1),
-            title: &segment.title,
-            shot_type: "中景",
-            angle: "平视",
-            movement: "固定",
-            description: &segment.description,
-            atmosphere: &segment.atmosphere,
-            video_prompt: &prompt,
-            duration_secs: u32::try_from(segment.duration_secs).unwrap_or(8),
-            scene_bible_id: segment.scene_bible_id.as_deref(),
-            join_mode: &segment.join_mode,
-        })
-        .map_err(|_| "store".to_string())?;
+    if !segment.video_prompt.contains(&format!("@{name}")) {
+        let prompt = format!("{} @{name}", segment.video_prompt.trim());
+        store
+            .update_video_prompt(segment_id, &prompt)
+            .map_err(|_| "store".to_string())?;
+    }
+    if let Some(asset) = store
+        .assets()
+        .map_err(|_| "store".to_string())?
+        .into_iter()
+        .find(|asset| asset.name == name)
+    {
+        bind_asset(store, segment_id, &asset)?;
+    }
     Ok(())
+}
+
+pub(super) fn toggle_bind(
+    store: &ProductionStore,
+    segment_id: &str,
+    bible_id: &str,
+) -> Result<(), String> {
+    let assets = store.assets().map_err(|_| "store".to_string())?;
+    let asset = assets
+        .iter()
+        .find(|asset| asset.bible_id == bible_id)
+        .ok_or_else(|| "store".to_string())?;
+    let bound = store
+        .bind_rows(segment_id)
+        .map_err(|_| "store".to_string())?
+        .iter()
+        .any(|row| row.bible_id == bible_id);
+    let segment = store
+        .segment(segment_id)
+        .map_err(|_| "segment".to_string())?;
+    let scene_bound = asset.kind == "scene"
+        && segment.scene_bible_id.as_deref() == Some(bible_id);
+    if bound || scene_bound {
+        store
+            .unbind_segment(segment_id, bible_id)
+            .map_err(|_| "store".to_string())?;
+        if asset.kind == "scene" {
+            store
+                .set_scene_bible_id(segment_id, None)
+                .map_err(|_| "store".to_string())?;
+        }
+        return Ok(());
+    }
+    bind_asset(store, segment_id, asset)
+}
+
+pub(super) fn sync_mentions(
+    store: &ProductionStore,
+    segment_id: &str,
+) -> Result<(), String> {
+    let segment = store
+        .segment(segment_id)
+        .map_err(|_| "segment".to_string())?;
+    let assets = store.assets().map_err(|_| "store".to_string())?;
+    let bound = store
+        .bind_rows(segment_id)
+        .map_err(|_| "store".to_string())?;
+    for asset in assets {
+        if bound.iter().any(|row| row.bible_id == asset.bible_id) {
+            continue;
+        }
+        if asset_mentioned(&segment.video_prompt, &segment.description, &asset)
+        {
+            bind_asset(store, segment_id, &asset)?;
+        }
+    }
+    Ok(())
+}
+
+fn bind_asset(
+    store: &ProductionStore,
+    segment_id: &str,
+    asset: &AssetRow,
+) -> Result<(), String> {
+    if asset.kind == "scene" {
+        store
+            .unbind_kind(segment_id, "scene")
+            .map_err(|_| "store".to_string())?;
+        store
+            .set_scene_bible_id(segment_id, Some(&asset.bible_id))
+            .map_err(|_| "store".to_string())?;
+    }
+    store
+        .bind_segment(segment_id, &asset.bible_id, &asset.kind)
+        .map_err(|_| "store".to_string())
+}
+
+fn shot_binds(
+    store: &ProductionStore,
+    segment: &flowy_production::SegmentRow,
+) -> Vec<flowy_create::ShotBind> {
+    let assets = store.assets().unwrap_or_default();
+    let mut rows = store.bind_rows(&segment.id).unwrap_or_default();
+    if let Some(scene_id) = segment.scene_bible_id.as_deref()
+        && !rows.iter().any(|row| row.bible_id == scene_id)
+        && let Some(asset) =
+            assets.iter().find(|asset| asset.bible_id == scene_id)
+    {
+        rows.push(flowy_production::BindRow {
+            bible_id: asset.bible_id.clone(),
+            name: asset.name.clone(),
+            kind: asset.kind.clone(),
+        });
+    }
+    let mut binds: Vec<flowy_create::ShotBind> = rows
+        .into_iter()
+        .filter_map(|row| {
+            let asset =
+                assets.iter().find(|asset| asset.bible_id == row.bible_id)?;
+            let picks = store.shot_stylings(&segment.id).unwrap_or_default();
+            let styling_id = picks
+                .iter()
+                .find(|(bible_id, _)| bible_id == &asset.bible_id)
+                .map(|(_, styling_id)| styling_id.clone());
+            let stylings = store
+                .stylings(&asset.bible_id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|row| flowy_create::StylingCard {
+                    id: row.id.clone().into(),
+                    name: row.name.into(),
+                    styling: row.styling.into(),
+                    image_rel: row.image_rel.clone(),
+                    state: if row.image_rel.is_some() {
+                        "ready".into()
+                    } else {
+                        "waiting".into()
+                    },
+                })
+                .collect::<Vec<_>>();
+            let image_rel = styling_id
+                .as_deref()
+                .and_then(|id| {
+                    stylings
+                        .iter()
+                        .find(|card| card.id.as_ref() == id)
+                        .and_then(|card| card.image_rel.clone())
+                })
+                .or_else(|| asset.image_rel.clone());
+            Some(flowy_create::ShotBind {
+                id: asset.bible_id.clone().into(),
+                kind: asset.kind.clone().into(),
+                name: asset.name.clone().into(),
+                image_rel,
+                styling_id: styling_id.map(Into::into),
+                stylings,
+            })
+        })
+        .collect();
+    binds.sort_by_key(|bind| kind_rank(Some(bind.kind.as_ref())));
+    binds
+}
+
+fn shot_reference_assets(
+    store: &ProductionStore,
+    segment: &flowy_production::SegmentRow,
+    assets: &[AssetRow],
+) -> Vec<AssetRow> {
+    let binds = store.bind_rows(&segment.id).unwrap_or_default();
+    let picks = store.shot_stylings(&segment.id).unwrap_or_default();
+    let mut chosen: Vec<AssetRow> = assets
+        .iter()
+        .filter(|asset| {
+            binds.iter().any(|row| row.bible_id == asset.bible_id)
+                || segment.scene_bible_id.as_deref()
+                    == Some(asset.bible_id.as_str())
+        })
+        .cloned()
+        .map(|mut asset| {
+            if let Some((_, styling_id)) = picks
+                .iter()
+                .find(|(bible_id, _)| bible_id == &asset.bible_id)
+                && let Ok(stylings) = store.stylings(&asset.bible_id)
+                && let Some(styling) =
+                    stylings.into_iter().find(|row| row.id == *styling_id)
+            {
+                asset.image_rel = styling.image_rel;
+            }
+            asset
+        })
+        .collect();
+    chosen.sort_by_key(|asset| kind_rank(Some(asset.kind.as_str())));
+    chosen
+}
+
+fn asset_mentioned(prompt: &str, story: &str, asset: &AssetRow) -> bool {
+    prompt.contains(&format!("@{}", asset.name))
+        || (asset.name.chars().count() >= 2 && story.contains(&asset.name))
 }
 
 pub(super) fn set_status(
@@ -873,4 +1137,763 @@ pub(super) fn playable(folder: &Path, rel: &str) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+fn styling_card(
+    tasks: &[TaskRow],
+    row: StylingRow,
+) -> flowy_create::StylingCard {
+    let busy = tasks.iter().rev().any(|task| {
+        task.kind == "image"
+            && task.bible_id.as_deref() == Some(row.bible_id.as_str())
+            && task.stage != TaskStage::Failed
+            && task.stage != TaskStage::Completed
+            && task.stage != TaskStage::Dismissed
+            && payload_styling(&task.payload_json).as_deref()
+                == Some(row.id.as_str())
+    });
+    let failed = tasks.iter().rev().any(|task| {
+        task.stage == TaskStage::Failed
+            && payload_styling(&task.payload_json).as_deref()
+                == Some(row.id.as_str())
+    });
+    let state = if busy {
+        "running"
+    } else if row.image_rel.is_some() {
+        "ready"
+    } else if failed {
+        "failed"
+    } else {
+        "waiting"
+    };
+    flowy_create::StylingCard {
+        id: row.id.into(),
+        name: row.name.into(),
+        styling: row.styling.into(),
+        image_rel: row.image_rel,
+        state: state.into(),
+    }
+}
+
+fn payload_styling(json: &str) -> Option<String> {
+    serde_json::from_str::<Value>(json).ok().and_then(|value| {
+        value
+            .get("styling_id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    })
+}
+
+fn resolve_voice_mentions(
+    prompt: &str,
+    assets: &[AssetRow],
+    voices: &[flowy_production::VoiceRow],
+    bound: &[flowy_production::BindRow],
+    limit: usize,
+) -> Result<(String, Vec<Value>), String> {
+    if !prompt.contains('#') || limit == 0 {
+        return Ok((prompt.to_string(), Vec::new()));
+    }
+    let mut names: Vec<&str> = assets
+        .iter()
+        .filter(|asset| asset.kind == "character")
+        .map(|asset| asset.name.as_str())
+        .collect();
+    names.sort_by_key(|name| std::cmp::Reverse(name.chars().count()));
+    let mut result = String::new();
+    let mut audios = Vec::new();
+    let chars: Vec<char> = prompt.chars().collect();
+    let mut index = 0_usize;
+    while index < chars.len() {
+        if chars[index] != '#' {
+            result.push(chars[index]);
+            index = index.saturating_add(1);
+            continue;
+        }
+        let tail: String = chars.iter().skip(index).collect();
+        let Some(name) = names
+            .iter()
+            .copied()
+            .find(|name| tail.starts_with(&format!("#{name}")))
+        else {
+            result.push('#');
+            index = index.saturating_add(1);
+            continue;
+        };
+        let asset = assets
+            .iter()
+            .find(|asset| asset.kind == "character" && asset.name == name)
+            .ok_or_else(|| "voice".to_string())?;
+        if !bound.iter().any(|row| row.bible_id == asset.bible_id) {
+            return Err("voice".to_string());
+        }
+        let rel = voices
+            .iter()
+            .find(|voice| voice.bible_id == asset.bible_id)
+            .map(|voice| voice.rel_path.clone())
+            .ok_or_else(|| "voice".to_string())?;
+        let slot = if let Some(found) =
+            audios.iter().position(|item: &Value| {
+                item.get("rel").and_then(Value::as_str) == Some(rel.as_str())
+            }) {
+            found
+        } else {
+            if audios.len() >= limit {
+                return Err("voice".to_string());
+            }
+            audios.push(json!({
+                "rel": rel,
+                "name": name
+            }));
+            audios.len().saturating_sub(1)
+        };
+        let _ =
+            write!(result, "{name}（音色参考音频{}）", slot.saturating_add(1));
+        index = index.saturating_add(name.chars().count().saturating_add(1));
+        let rest: String = chars.iter().skip(index).collect();
+        if rest.starts_with("音色") {
+            index = index.saturating_add(2);
+        }
+    }
+    Ok((result, audios))
+}
+
+pub(super) fn raw_rel(script_rel: &str) -> String {
+    let stem = Path::new(script_rel)
+        .file_stem()
+        .and_then(|text| text.to_str())
+        .unwrap_or("episode");
+    let stem = stem.trim_end_matches("-screen").trim_end_matches("-draft");
+    format!("剧本/{stem}-raw.md")
+}
+
+pub(super) fn save_raw(
+    store: &ProductionStore,
+    folder: &Path,
+    episode_id: &str,
+    script_rel: &str,
+    source_rel: Option<&str>,
+    text: &str,
+) -> Result<String, String> {
+    let rel = source_rel
+        .filter(|rel| !rel.is_empty())
+        .map_or_else(|| raw_rel(script_rel), str::to_string);
+    atomic_write(&folder.join(&rel), text.as_bytes())
+        .map_err(|_| "save".to_string())?;
+    store
+        .point_source(episode_id, &rel)
+        .map_err(|_| "store".to_string())?;
+    Ok(rel)
+}
+
+pub(super) fn skip_rewrite(
+    store: &ProductionStore,
+    folder: &Path,
+    episode_id: &str,
+    script_rel: &str,
+    raw: &str,
+) -> Result<(), String> {
+    if raw.trim().is_empty() {
+        return Err("script".to_string());
+    }
+    save_script(folder, script_rel, raw, &script_hash(folder, script_rel))?;
+    store
+        .save_snapshot(episode_id, "script", raw)
+        .map_err(|_| "store".to_string())?;
+    let _ = store.prune_snapshots(episode_id, "script", 10);
+    Ok(())
+}
+
+pub(super) fn upload_voice(
+    store: &ProductionStore,
+    bible_id: &str,
+    source: &Path,
+) -> Result<(), String> {
+    let bytes = fs::read(source).map_err(|_| "upload".to_string())?;
+    if bytes.is_empty() || bytes.len() > 20 * 1024 * 1024 {
+        return Err("upload".to_string());
+    }
+    let extension = source
+        .extension()
+        .and_then(|text| text.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(extension.as_str(), "mp3" | "wav" | "m4a" | "aac") {
+        return Err("upload".to_string());
+    }
+    store
+        .record_voice_bytes(bible_id, &bytes, &extension)
+        .map_err(|_| "store".to_string())?;
+    Ok(())
+}
+
+pub(super) fn add_asset(
+    store: &ProductionStore,
+    kind: &str,
+    name: &str,
+) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("asset".to_string());
+    }
+    let kind = match kind {
+        "scene" | "prop" | "character" => kind,
+        _ => "character",
+    };
+    let rel = bible_rel(kind, name);
+    let id = store
+        .upsert_bible(kind, name, &rel)
+        .map_err(|_| "store".to_string())?;
+    let body = match kind {
+        "scene" => format!("# {name}\n\n空间：\n\n光影：\n"),
+        "prop" => format!("# {name}\n\n类型：\n\n外观：\n"),
+        _ => format!("# {name}\n\n定位：\n\n样貌：\n\n妆造：\n"),
+    };
+    store
+        .write_rel(&rel, body.as_bytes())
+        .map_err(|_| "store".to_string())?;
+    Ok(id)
+}
+
+fn asset_note_parts(kind: &str, markdown: &str) -> (String, String) {
+    match kind {
+        "scene" => {
+            let space = bible_field(markdown, "空间");
+            let light = bible_field(markdown, "光影");
+            let notes = if space.is_empty() {
+                visual_notes(markdown)
+            } else {
+                space
+            };
+            (notes, light)
+        }
+        "prop" => {
+            let look = bible_field(markdown, "外观");
+            let notes = if look.is_empty() {
+                visual_notes(markdown)
+            } else {
+                look
+            };
+            (notes, String::new())
+        }
+        _ => {
+            let appearance = bible_field(markdown, "样貌");
+            let styling = bible_field(markdown, "妆造");
+            let notes = if appearance.is_empty() {
+                visual_notes(markdown)
+            } else {
+                appearance
+            };
+            (notes, styling)
+        }
+    }
+}
+
+pub(super) fn save_asset_notes(
+    store: &ProductionStore,
+    bible_id: &str,
+    notes: &str,
+    look: &str,
+) -> Result<(), String> {
+    let asset = store
+        .assets()
+        .map_err(|_| "store".to_string())?
+        .into_iter()
+        .find(|asset| asset.bible_id == bible_id)
+        .ok_or_else(|| "asset".to_string())?;
+    let previous = manuscript_text(store, &asset.file_rel).unwrap_or_default();
+    let picture = stored_picture(&previous);
+    let mut body = match asset.kind.as_str() {
+        "scene" => format!(
+            "# {}\n\n空间：{}\n\n光影：{}\n",
+            asset.name,
+            notes.trim(),
+            look.trim()
+        ),
+        "prop" => format!("# {}\n\n外观：{}\n", asset.name, notes.trim()),
+        _ => format!(
+            "# {}\n\n样貌：{}\n\n妆造：{}\n",
+            asset.name,
+            notes.trim(),
+            look.trim()
+        ),
+    };
+    if let Some(prompt) = picture {
+        body = write_picture(&body, &prompt);
+    }
+    store
+        .write_rel(&asset.file_rel, body.as_bytes())
+        .map_err(|_| "store".to_string())?;
+    Ok(())
+}
+
+pub(super) fn save_picture_prompt(
+    store: &ProductionStore,
+    bible_id: &str,
+    prompt: &str,
+) -> Result<(), String> {
+    let asset = store
+        .assets()
+        .map_err(|_| "store".to_string())?
+        .into_iter()
+        .find(|asset| asset.bible_id == bible_id)
+        .ok_or_else(|| "asset".to_string())?;
+    let previous = manuscript_text(store, &asset.file_rel).unwrap_or_default();
+    let next = write_picture(&previous, prompt.trim());
+    store
+        .write_rel(&asset.file_rel, next.as_bytes())
+        .map_err(|_| "store".to_string())?;
+    Ok(())
+}
+
+pub(super) fn save_styling_look(
+    store: &ProductionStore,
+    bible_id: &str,
+    styling_id: &str,
+    look: &str,
+) -> Result<(), String> {
+    let styling = store
+        .stylings(bible_id)
+        .map_err(|_| "store".to_string())?
+        .into_iter()
+        .find(|row| row.id == styling_id)
+        .ok_or_else(|| "asset".to_string())?;
+    store
+        .upsert_styling(bible_id, &styling.name, look.trim())
+        .map_err(|_| "store".to_string())?;
+    Ok(())
+}
+
+pub(super) fn add_styling(
+    store: &ProductionStore,
+    bible_id: &str,
+    name: &str,
+    styling: &str,
+) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("asset".to_string());
+    }
+    store
+        .upsert_styling(bible_id, name, styling.trim())
+        .map_err(|_| "store".to_string())
+}
+
+pub(super) fn insert_voice(
+    store: &ProductionStore,
+    segment_id: &str,
+    name: &str,
+) -> Result<(), String> {
+    let segment = store
+        .segment(segment_id)
+        .map_err(|_| "segment".to_string())?;
+    if !segment.video_prompt.contains(&format!("#{name}")) {
+        let prompt = format!("{} #{name}", segment.video_prompt.trim());
+        store
+            .update_video_prompt(segment_id, &prompt)
+            .map_err(|_| "store".to_string())?;
+    }
+    if let Some(asset) = store
+        .assets()
+        .map_err(|_| "store".to_string())?
+        .into_iter()
+        .find(|asset| asset.name == name)
+    {
+        bind_asset(store, segment_id, &asset)?;
+    }
+    Ok(())
+}
+
+pub(super) fn save_shot(
+    store: &ProductionStore,
+    segment_id: &str,
+    description: &str,
+    atmosphere: &str,
+    prompt: &str,
+    duration: &str,
+) -> Result<(), String> {
+    store
+        .update_shot_text(segment_id, description, atmosphere, prompt)
+        .map_err(|_| "store".to_string())?;
+    if let Ok(seconds) = duration.trim().parse::<u32>() {
+        store
+            .update_duration(segment_id, seconds.max(1))
+            .map_err(|_| "store".to_string())?;
+    }
+    Ok(())
+}
+
+pub(super) fn snapshot_cards(
+    store: &ProductionStore,
+    episode_id: &str,
+    kind: &str,
+) -> Vec<flowy_create::SnapshotCard> {
+    store
+        .snapshots(episode_id, kind)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| {
+            let count = row.payload.chars().count();
+            flowy_create::SnapshotCard {
+                id: row.id.into(),
+                kind: row.kind.into(),
+                summary: clip_text(&row.payload, 48).into(),
+                count: count.to_string().into(),
+            }
+        })
+        .collect()
+}
+
+pub(super) fn keep_snapshot(
+    store: &ProductionStore,
+    episode_id: &str,
+    kind: &str,
+    payload: &str,
+) -> Result<(), String> {
+    store
+        .save_snapshot(episode_id, kind, payload)
+        .map_err(|_| "store".to_string())?;
+    store
+        .prune_snapshots(episode_id, kind, 10)
+        .map_err(|_| "store".to_string())
+}
+
+pub(super) fn restore_snapshot(
+    store: &ProductionStore,
+    folder: &Path,
+    episode_id: &str,
+    script_rel: &str,
+    snapshot_id: &str,
+) -> Result<bool, String> {
+    let row = store
+        .snapshot(snapshot_id)
+        .map_err(|_| "store".to_string())?;
+    if row.kind == "script" {
+        keep_snapshot(
+            store,
+            episode_id,
+            "script",
+            &read_script(folder, script_rel),
+        )?;
+        atomic_write(&folder.join(script_rel), row.payload.as_bytes())
+            .map_err(|_| "save".to_string())?;
+        return Ok(true);
+    }
+    if row.kind == "storyboards" {
+        keep_snapshot(
+            store,
+            episode_id,
+            "storyboards",
+            &board_payload(store, episode_id),
+        )?;
+        restore_board(store, episode_id, &row.payload)?;
+        return Ok(false);
+    }
+    Err("store".to_string())
+}
+
+pub(super) fn board_payload(
+    store: &ProductionStore,
+    episode_id: &str,
+) -> String {
+    let segments = store.segments(episode_id).unwrap_or_default();
+    let rows: Vec<Value> = segments
+        .into_iter()
+        .map(|segment| {
+            let binds = store.bind_rows(&segment.id).unwrap_or_default();
+            json!({
+                "title": segment.title,
+                "description": segment.description,
+                "atmosphere": segment.atmosphere,
+                "video_prompt": segment.video_prompt,
+                "duration_secs": segment.duration_secs,
+                "shot_type": "",
+                "angle": "",
+                "movement": "",
+                "scene_bible_id": segment.scene_bible_id,
+                "join_mode": segment.join_mode,
+                "binds": binds.iter().map(|row| json!({
+                    "bible_id": row.bible_id,
+                    "kind": row.kind
+                })).collect::<Vec<_>>(),
+                "stylings": store.shot_stylings(&segment.id).unwrap_or_default()
+                    .into_iter()
+                    .map(|(bible_id, styling_id)| json!({
+                        "bible_id": bible_id,
+                        "styling_id": styling_id
+                    }))
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    json!(rows).to_string()
+}
+
+fn restore_board(
+    store: &ProductionStore,
+    episode_id: &str,
+    payload: &str,
+) -> Result<(), String> {
+    let value: Value =
+        serde_json::from_str(payload).map_err(|_| "json".to_string())?;
+    let Some(items) = value.as_array() else {
+        return Err("json".to_string());
+    };
+    store
+        .clear_board(episode_id)
+        .map_err(|_| "store".to_string())?;
+    for (index, item) in items.iter().enumerate() {
+        let number = u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX);
+        let duration = item
+            .get("duration_secs")
+            .and_then(Value::as_i64)
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or(8);
+        let id = store
+            .insert_segment(&flowy_production::SegmentDraft {
+                episode_id,
+                number,
+                title: item.get("title").and_then(Value::as_str).unwrap_or(""),
+                shot_type: item
+                    .get("shot_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                angle: item.get("angle").and_then(Value::as_str).unwrap_or(""),
+                movement: item
+                    .get("movement")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                description: item
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                atmosphere: item
+                    .get("atmosphere")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                video_prompt: item
+                    .get("video_prompt")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                duration_secs: duration,
+                scene_bible_id: item
+                    .get("scene_bible_id")
+                    .and_then(Value::as_str),
+                join_mode: item
+                    .get("join_mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("independent"),
+            })
+            .map_err(|_| "store".to_string())?;
+        if let Some(binds) = item.get("binds").and_then(Value::as_array) {
+            for bind in binds {
+                let Some(bible_id) =
+                    bind.get("bible_id").and_then(Value::as_str)
+                else {
+                    continue;
+                };
+                let kind =
+                    bind.get("kind").and_then(Value::as_str).unwrap_or("");
+                store
+                    .bind_segment(&id, bible_id, kind)
+                    .map_err(|_| "store".to_string())?;
+            }
+        }
+        if let Some(stylings) = item.get("stylings").and_then(Value::as_array) {
+            for pick in stylings {
+                let Some(bible_id) =
+                    pick.get("bible_id").and_then(Value::as_str)
+                else {
+                    continue;
+                };
+                let Some(styling_id) =
+                    pick.get("styling_id").and_then(Value::as_str)
+                else {
+                    continue;
+                };
+                store
+                    .set_shot_styling(&id, bible_id, Some(styling_id))
+                    .map_err(|_| "store".to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn batch_bind(
+    store: &ProductionStore,
+    episode_id: &str,
+    selected: &[String],
+    scene: &str,
+    ops: &[(String, bool)],
+) -> Result<usize, String> {
+    let assets = store.assets().map_err(|_| "store".to_string())?;
+    let segments = store
+        .segments(episode_id)
+        .map_err(|_| "store".to_string())?;
+    let mut count = 0_usize;
+    for segment in segments {
+        if !selected.is_empty() && !selected.iter().any(|id| id == &segment.id)
+        {
+            continue;
+        }
+        if scene == "clear" {
+            store
+                .unbind_kind(&segment.id, "scene")
+                .map_err(|_| "store".to_string())?;
+            store
+                .set_scene_bible_id(&segment.id, None)
+                .map_err(|_| "store".to_string())?;
+        } else if let Some(scene_id) = scene.strip_prefix("set:")
+            && let Some(asset) =
+                assets.iter().find(|asset| asset.bible_id == scene_id)
+        {
+            bind_asset(store, &segment.id, asset)?;
+        }
+        for (bible_id, add) in ops {
+            let Some(asset) =
+                assets.iter().find(|asset| asset.bible_id == *bible_id)
+            else {
+                continue;
+            };
+            if *add {
+                bind_asset(store, &segment.id, asset)?;
+            } else {
+                store
+                    .unbind_segment(&segment.id, bible_id)
+                    .map_err(|_| "store".to_string())?;
+                if asset.kind == "scene" {
+                    store
+                        .set_scene_bible_id(&segment.id, None)
+                        .map_err(|_| "store".to_string())?;
+                }
+            }
+        }
+        count = count.saturating_add(1);
+    }
+    Ok(count)
+}
+
+pub(super) fn retry_failed_videos(
+    store: &ProductionStore,
+    episode_id: &str,
+    model: &str,
+    aspect: &str,
+    resolution: &str,
+) -> Result<usize, String> {
+    let tasks = store.open_tasks().map_err(|_| "store".to_string())?;
+    let mut count = 0_usize;
+    for task in tasks {
+        if task.kind != "video" || task.stage != TaskStage::Failed {
+            continue;
+        }
+        let Some(segment_id) = task.segment_id else {
+            continue;
+        };
+        enqueue_video(
+            store,
+            episode_id,
+            &segment_id,
+            model,
+            aspect,
+            resolution,
+            true,
+        )?;
+        count = count.saturating_add(1);
+    }
+    Ok(count)
+}
+
+pub(super) fn write_sidecars(
+    store: &ProductionStore,
+    episode_id: &str,
+    selected: &[String],
+    kind: &str,
+) -> Result<String, String> {
+    if kind == "jianying" {
+        return export_jianying(store, episode_id, selected);
+    }
+    let mut spoken = Vec::new();
+    let mut duration_ms = 0_u64;
+    for segment in store
+        .segments(episode_id)
+        .map_err(|_| "store".to_string())?
+    {
+        if !selected.is_empty() && !selected.iter().any(|id| id == &segment.id)
+        {
+            continue;
+        }
+        if store.primary_take(&segment.id).ok().flatten().is_none() {
+            continue;
+        }
+        let seconds =
+            u64::from(u32::try_from(segment.duration_secs).unwrap_or(8));
+        duration_ms = duration_ms.saturating_add(seconds.saturating_mul(1000));
+        spoken.extend(cue_lines(&segment.description));
+    }
+    let spans = time_dialogue(
+        &spoken.iter().map(String::as_str).collect::<Vec<_>>(),
+        duration_ms.max(1),
+    )
+    .map_err(|_| "export".to_string())?;
+    let (rel, body) = if kind == "ass" {
+        (format!("成片/{episode_id}-subs.ass"), ass_text(&spans))
+    } else {
+        (format!("成片/{episode_id}-subs.srt"), srt_text(&spans))
+    };
+    store
+        .write_rel(&rel, body.as_bytes())
+        .map_err(|_| "store".to_string())?;
+    Ok(rel)
+}
+
+fn srt_text(spans: &[flowy_media_compose::CueSpan]) -> String {
+    let mut text = String::new();
+    for (index, span) in spans.iter().enumerate() {
+        let _ = std::fmt::Write::write_fmt(
+            &mut text,
+            format_args!(
+                "{}\n{} --> {}\n{}\n\n",
+                index + 1,
+                stamp_srt(span.start_ms),
+                stamp_srt(span.end_ms),
+                span.text
+            ),
+        );
+    }
+    text
+}
+
+fn ass_text(spans: &[flowy_media_compose::CueSpan]) -> String {
+    let mut text = String::from(
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 720\nPlayResY: 1280\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, Bold, Alignment, MarginV\nStyle: Default,Microsoft YaHei,48,&H00FFFFFF,&H00000000,0,2,48\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+    );
+    for span in spans {
+        let _ = std::fmt::Write::write_fmt(
+            &mut text,
+            format_args!(
+                "Dialogue: 0,{},{},Default,,0,0,0,,{}\n",
+                stamp_ass(span.start_ms),
+                stamp_ass(span.end_ms),
+                span.text.replace('\n', "\\N")
+            ),
+        );
+    }
+    text
+}
+
+fn stamp_srt(ms: u64) -> String {
+    let hours = ms / 3_600_000;
+    let minutes = (ms / 60_000) % 60;
+    let seconds = (ms / 1000) % 60;
+    let millis = ms % 1000;
+    format!("{hours:02}:{minutes:02}:{seconds:02},{millis:03}")
+}
+
+fn stamp_ass(ms: u64) -> String {
+    let hours = ms / 3_600_000;
+    let minutes = (ms / 60_000) % 60;
+    let seconds = (ms / 1000) % 60;
+    let centis = (ms % 1000) / 10;
+    format!("{hours}:{minutes:02}:{seconds:02}.{centis:02}")
 }

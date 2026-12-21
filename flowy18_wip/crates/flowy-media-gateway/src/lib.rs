@@ -16,7 +16,7 @@ mod video_body;
 pub use image_body::{ImageRequest, build_image_body, image_size_token};
 pub use oss::{
     OSS_PRESIGN_PATH, PresignGrant, PresignRequest, build_presign_body,
-    parse_presign,
+    parse_presign, put_headers,
 };
 pub use records::{
     VideoTaskView, created_task_id, envelope_data, first_https_url, video_task,

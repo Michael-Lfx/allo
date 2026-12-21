@@ -255,6 +255,9 @@ pub fn save_cast(
             .map(|asset| asset.file_rel.clone())
             .unwrap_or(rel);
         store.write_rel(&path, body.as_bytes())?;
+        for variant in &person.variants {
+            store.upsert_styling(&id, &variant.name, &variant.styling)?;
+        }
         count = count.saturating_add(1);
     }
     for place in &sheet.places {
@@ -294,6 +297,74 @@ pub fn save_cast(
         .map(|person| person.name.clone())
         .collect();
     discard_stale_characters(store, &keep)?;
+    Ok(count)
+}
+
+pub fn save_cast_kind(
+    store: &ProductionStore,
+    sheet: &CastSheet,
+    kind: &str,
+) -> Result<usize, StoreError> {
+    match kind {
+        "characters" | "character" => {
+            let mut only = sheet.clone();
+            only.places.clear();
+            only.props.clear();
+            save_cast(store, &only)
+        }
+        "scenes" | "scene" => {
+            let mut only = sheet.clone();
+            only.people.clear();
+            only.props.clear();
+            save_places_and_props(store, &only)
+        }
+        "props" | "prop" => {
+            let mut only = sheet.clone();
+            only.people.clear();
+            only.places.clear();
+            save_places_and_props(store, &only)
+        }
+        _ => save_cast(store, sheet),
+    }
+}
+
+fn save_places_and_props(
+    store: &ProductionStore,
+    sheet: &CastSheet,
+) -> Result<usize, StoreError> {
+    let mut count = 0_usize;
+    let assets = store.assets()?;
+    for place in &sheet.places {
+        let name = place_label(&place.location, &place.time);
+        let rel = bible_rel("scene", &name);
+        let body = format!(
+            "# {name}\n\n空间：{}\n\n光影：{}\n",
+            place.space, place.light
+        );
+        let id = store.upsert_bible("scene", &name, &rel)?;
+        let path = assets
+            .iter()
+            .find(|asset| asset.bible_id == id)
+            .map(|asset| asset.file_rel.clone())
+            .unwrap_or(rel);
+        store.write_rel(&path, body.as_bytes())?;
+        count = count.saturating_add(1);
+    }
+    for prop in &sheet.props {
+        let rel = bible_rel("prop", &prop.name);
+        let body = format!(
+            "# {}\n\n类型：{}\n\n外观：{}\n",
+            prop.name, prop.kind, prop.look
+        );
+        let id = store.upsert_bible("prop", &prop.name, &rel)?;
+        let path = assets
+            .iter()
+            .find(|asset| asset.bible_id == id)
+            .map(|asset| asset.file_rel.clone())
+            .unwrap_or(rel);
+        store.write_rel(&path, body.as_bytes())?;
+        count = count.saturating_add(1);
+    }
     Ok(count)
 }
 
@@ -355,6 +426,11 @@ pub fn bible_rel(kind: &str, name: &str) -> String {
         "prop" => format!("设定集/道具/{name}.md"),
         _ => format!("设定集/角色/{name}.md"),
     }
+}
+
+#[must_use]
+pub fn bible_field(markdown: &str, label: &str) -> String {
+    section(markdown, label).unwrap_or_default()
 }
 
 #[must_use]

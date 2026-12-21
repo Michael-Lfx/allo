@@ -1,6 +1,8 @@
 //! Signed-in JSON call. The body is not written to the log.
 
-use flowy_auth::{AuthClient, AuthError};
+use flowy_auth::{
+    AuthClient, AuthError, MEDIA_REQUEST_TIMEOUT_SECS, REQUEST_TIMEOUT_SECS,
+};
 use serde_json::Value;
 
 #[derive(Debug)]
@@ -12,6 +14,7 @@ pub struct GatewayResponse {
 #[derive(Debug)]
 pub enum GatewayError {
     Auth(AuthError),
+    Transport,
     Body,
 }
 
@@ -21,7 +24,14 @@ pub fn post_json(
     path: &str,
     body: &Value,
 ) -> Result<GatewayResponse, GatewayError> {
-    send(client, "POST", access_token, path, Some(body))
+    send(
+        client,
+        "POST",
+        access_token,
+        path,
+        Some(body),
+        MEDIA_REQUEST_TIMEOUT_SECS,
+    )
 }
 
 pub fn get_path(
@@ -29,7 +39,14 @@ pub fn get_path(
     access_token: &str,
     path: &str,
 ) -> Result<GatewayResponse, GatewayError> {
-    send(client, "GET", access_token, path, None)
+    send(
+        client,
+        "GET",
+        access_token,
+        path,
+        None,
+        REQUEST_TIMEOUT_SECS,
+    )
 }
 
 pub fn delete_path(
@@ -37,7 +54,14 @@ pub fn delete_path(
     access_token: &str,
     path: &str,
 ) -> Result<GatewayResponse, GatewayError> {
-    send(client, "DELETE", access_token, path, None)
+    send(
+        client,
+        "DELETE",
+        access_token,
+        path,
+        None,
+        REQUEST_TIMEOUT_SECS,
+    )
 }
 
 fn send(
@@ -46,6 +70,7 @@ fn send(
     access_token: &str,
     path: &str,
     body: Option<&Value>,
+    timeout_secs: u64,
 ) -> Result<GatewayResponse, GatewayError> {
     let bytes = match body {
         Some(body) => {
@@ -54,8 +79,17 @@ fn send(
         None => None,
     };
     let response = client
-        .authorized_send(method, path, access_token, bytes.as_deref())
-        .map_err(GatewayError::Auth)?;
+        .authorized_send_with_timeout(
+            method,
+            path,
+            access_token,
+            bytes.as_deref(),
+            timeout_secs,
+        )
+        .map_err(|error| match error {
+            AuthError::Transport => GatewayError::Transport,
+            other => GatewayError::Auth(other),
+        })?;
     Ok(GatewayResponse {
         status: response.status,
         bytes: response.bytes,

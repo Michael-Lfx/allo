@@ -40,6 +40,31 @@ const flowyRoot = resolve(scriptDir, "..");
 const repoRoot = resolve(flowyRoot, "..");
 const manifestPath = resolve(flowyRoot, "Cargo.toml");
 
+/** Channel pinned by `flowy18_wip/rust-toolchain.toml`. Empty when the file is missing. */
+export function readPinnedToolchain(root = flowyRoot) {
+  try {
+    const text = readFileSync(resolve(root, "rust-toolchain.toml"), "utf8");
+    const match = text.match(/^\s*channel\s*=\s*"([^"]+)"/m);
+    return match?.[1]?.trim() ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Cargo is spawned from the parent repo root, so rustup does not see
+ * `flowy18_wip/rust-toolchain.toml` and would otherwise use the machine
+ * default. Keep an explicit `RUSTUP_TOOLCHAIN` when the caller already set one.
+ */
+export function cargoEnv(env = process.env, root = flowyRoot) {
+  const next = { ...env };
+  if (!String(next.RUSTUP_TOOLCHAIN ?? "").trim()) {
+    const channel = readPinnedToolchain(root);
+    if (channel) next.RUSTUP_TOOLCHAIN = channel;
+  }
+  return next;
+}
+
 export function parseCliArgs(argv) {
   let crates = null;
   let baseRef = "origin/main";
@@ -344,6 +369,7 @@ async function runStep(step, stdout = process.stdout, stderr = process.stderr) {
   stdout.write(prefix + "...\n");
   const child = spawn(step.cmd, step.args, {
     cwd: step.cwd,
+    env: cargoEnv(),
     windowsHide: true,
     stdio: step.assertTests ? ["inherit", "pipe", "pipe"] : "inherit",
   });
@@ -397,8 +423,12 @@ export async function selfTest() {
   check(() => assert.equal(dirname(a), shared));
   check(() => assert.equal(buildDirectory("", repoRoot), undefined));
   check(() => assert.throws(() => buildDirectory("../other", repoRoot), /absolute/));
+  check(() => assert.equal(readPinnedToolchain(), "1.100"));
+  check(() => assert.equal(cargoEnv({}).RUSTUP_TOOLCHAIN, "1.100"));
+  check(() => assert.equal(cargoEnv({ RUSTUP_TOOLCHAIN: "1.99" }).RUSTUP_TOOLCHAIN, "1.99"));
 
   const temp = mkdtempSync(resolve(tmpdir(), "flowy-verify-"));
+  check(() => assert.equal(cargoEnv({}, temp).RUSTUP_TOOLCHAIN, undefined));
   const file = resolve(temp, "test.lock");
   const previousBuild = process.env.CARGO_BUILD_BUILD_DIR;
   try {

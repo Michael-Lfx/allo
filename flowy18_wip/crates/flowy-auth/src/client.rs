@@ -403,6 +403,27 @@ impl AuthClient {
         access_token: &str,
         body: Option<&[u8]>,
     ) -> Result<AuthorizedBody, AuthError> {
+        self.authorized_send_with_timeout(
+            method,
+            path,
+            access_token,
+            body,
+            REQUEST_TIMEOUT_SECS,
+        )
+    }
+
+    /// Same as [`Self::authorized_send`], with a caller-chosen timeout.
+    ///
+    /// Media submits use [`MEDIA_REQUEST_TIMEOUT_SECS`] because the model may
+    /// not return a task id inside the ordinary 30-second budget.
+    pub fn authorized_send_with_timeout(
+        &self,
+        method: &str,
+        path: &str,
+        access_token: &str,
+        body: Option<&[u8]>,
+        timeout_secs: u64,
+    ) -> Result<AuthorizedBody, AuthError> {
         let token = access_token.trim();
         if token.is_empty() {
             return Err(AuthError::AuthRequired);
@@ -427,7 +448,7 @@ impl AuthClient {
             }
         };
         request = request
-            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+            .timeout(Duration::from_secs(timeout_secs))
             .header("User-Agent", user_agent())
             .header("Authorization", format!("Bearer {token}"))
             .header("token", token);

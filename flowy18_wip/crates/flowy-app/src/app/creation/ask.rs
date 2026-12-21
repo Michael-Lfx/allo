@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use flowy_production::{
     ProductionStore, apply_video_prompts, json_object, parse_board, parse_cast,
-    save_board, save_cast, screen_rel, screenplay_text, stored_picture,
+    save_board, save_cast_kind, screen_rel, screenplay_text, stored_picture,
     studios_dir, write_picture,
 };
 use serde_json::{Value, json};
@@ -32,6 +32,7 @@ const BOARD_SYSTEM: &str = r#"你是分镜师。只输出一个 JSON 对象，�
 每段字段：title、description、atmosphere、video_prompt、duration、shot_type、angle、movement、scene、characters、props。
 video_prompt 第一行写出场人物和场景，后面每 3 秒一行。人物、场景、道具用 @名字，名字必须和已有资产完全一致。台词只从对应【镜头N】里取，不要新写台词。
 scene、characters、props 只能从已有资产里选。道具只在被看见、被使用或给特写时列入。
+画面动作用 @名字。有台词且该角色已上传音色时，在说话位置写 #名字，紧接语气和台词。不要给未绑定、未上传音色或不说话的角色加 #。
 形如 {"segments":[]}。
 "#;
 
@@ -39,6 +40,7 @@ const VIDEO_SYSTEM: &str = r#"你是视频提示词作者。只输出一个 JSON
 按给定分镜的顺序，为每一段重写 video_prompt。不要增减段落，不要改情节。
 第一行写这一段出场的人物和场景。之后每 3 秒一行，行数要盖住该段时长。
 人物、场景、道具用 @名字，名字必须和已有资产完全一致。台词只使用该段 description 里已经有的对白。
+有台词且该角色已上传音色时，在说话位置写 #名字，紧接语气和台词。@名字引用形象，#名字引用音色。不要给未上传音色或不说话的角色加 #，也不要另写音色说明头。
 形如 {"prompts":[{"number":1,"video_prompt":""}]}。
 "#;
 
@@ -62,6 +64,10 @@ pub(super) enum StudioJob {
     Board,
     Rewrite,
     Picture,
+    Pictures,
+    Prompt,
+    Prompts,
+    AssetPrompt,
 }
 
 pub(super) struct StudioRequest {
@@ -70,10 +76,15 @@ pub(super) struct StudioRequest {
     pub opus_id: String,
     pub episode_id: String,
     pub script_rel: String,
+    pub source_rel: String,
     pub kind: StudioJob,
     pub text_model: String,
     pub text_endpoint: String,
     pub bible_id: String,
+    pub styling_id: String,
+    pub extract_kind: String,
+    pub picture_kind: String,
+    pub segment_id: String,
     pub image_model: String,
     pub image_size: String,
     pub style_id: String,
@@ -105,9 +116,16 @@ pub(super) fn run(request: StudioRequest) -> Result<StudioRead, String> {
     .map_err(|_| "store".to_string())?;
     let (count, reload) = match request.kind {
         StudioJob::Picture => (picture(&route, &store, &request)?, false),
-        StudioJob::Extract => {
-            (extract(&route, &store, &script_text(&request)?)?, false)
-        }
+        StudioJob::Pictures => (pictures(&route, &store, &request)?, false),
+        StudioJob::Extract => (
+            extract(
+                &route,
+                &store,
+                &script_text(&request)?,
+                &request.extract_kind,
+            )?,
+            false,
+        ),
         StudioJob::Board => (
             board(
                 &route,
@@ -118,9 +136,18 @@ pub(super) fn run(request: StudioRequest) -> Result<StudioRead, String> {
             false,
         ),
         StudioJob::Rewrite => (
-            rewrite(&route, &store, &request, &script_text(&request)?)?,
+            rewrite(&route, &store, &request, &rewrite_source(&request)?)?,
             true,
         ),
+        StudioJob::Prompt => {
+            (rewrite_prompt(&route, &store, &request.segment_id)?, false)
+        }
+        StudioJob::Prompts => {
+            (rewrite_prompts(&route, &store, &request)?, false)
+        }
+        StudioJob::AssetPrompt => {
+            (write_asset_prompt(&route, &store, &request)?, false)
+        }
     };
     Ok(StudioRead {
         count,
@@ -138,17 +165,47 @@ fn script_text(request: &StudioRequest) -> Result<String, String> {
     }
 }
 
+fn rewrite_source(request: &StudioRequest) -> Result<String, String> {
+    if !request.source_rel.trim().is_empty() {
+        let raw = read_script(&request.folder, &request.source_rel);
+        if !raw.trim().is_empty() {
+            return Ok(raw);
+        }
+    }
+    script_text(request)
+}
+
 fn extract(
     route: &TextRoute,
     store: &ProductionStore,
     script: &str,
+    kind: &str,
 ) -> Result<usize, String> {
-    let reply = complete(route, CAST_SYSTEM, &context(store, script))?;
+    let mut user = context(store, script);
+    match kind {
+        "characters" | "character" => {
+            user.push_str("\n本次只提取角色，scenes 和 props 给空数组。");
+        }
+        "scenes" | "scene" => {
+            user.push_str("\n本次只提取场景，characters 和 props 给空数组。");
+        }
+        "props" | "prop" => {
+            user.push_str("\n本次只提取道具，characters 和 scenes 给空数组。");
+        }
+        _ => {}
+    }
+    let reply = complete(route, CAST_SYSTEM, &user)?;
     let sheet = parse_cast(&json_object(&reply)?);
-    if sheet.people.is_empty() && sheet.places.is_empty() {
+    let empty = match kind {
+        "characters" | "character" => sheet.people.is_empty(),
+        "scenes" | "scene" => sheet.places.is_empty(),
+        "props" | "prop" => false,
+        _ => sheet.people.is_empty() && sheet.places.is_empty(),
+    };
+    if empty {
         return Err("json".to_string());
     }
-    save_cast(store, &sheet).map_err(|_| "store".to_string())
+    save_cast_kind(store, &sheet, kind).map_err(|_| "store".to_string())
 }
 
 fn board(
@@ -163,6 +220,11 @@ fn board(
         return Err("json".to_string());
     }
     polish_prompts(route, store, &mut shots);
+    let previous = super::apply::board_payload(store, episode_id);
+    if previous != "[]" {
+        let _ = store.save_snapshot(episode_id, "storyboards", &previous);
+        let _ = store.prune_snapshots(episode_id, "storyboards", 10);
+    }
     save_board(store, episode_id, &shots).map_err(|_| "store".to_string())
 }
 
@@ -197,6 +259,17 @@ fn picture(
     store: &ProductionStore,
     request: &StudioRequest,
 ) -> Result<usize, String> {
+    if !request.styling_id.trim().is_empty() {
+        super::apply::enqueue_styling_image(
+            store,
+            &request.bible_id,
+            &request.styling_id,
+            &request.image_model,
+            &request.style_id,
+            &request.image_size,
+        )?;
+        return Ok(1);
+    }
     let assets = store.assets().map_err(|_| "store".to_string())?;
     let asset = assets
         .iter()
@@ -229,6 +302,187 @@ fn picture(
     Ok(1)
 }
 
+fn pictures(
+    route: &TextRoute,
+    store: &ProductionStore,
+    request: &StudioRequest,
+) -> Result<usize, String> {
+    let assets = store.assets().map_err(|_| "store".to_string())?;
+    let open = store.open_tasks().map_err(|_| "store".to_string())?;
+    let mut count = 0_usize;
+    let mut last_error = None;
+    for asset in assets {
+        if !request.picture_kind.is_empty()
+            && asset.kind != request.picture_kind
+        {
+            continue;
+        }
+        if asset.image_rel.is_some() {
+            continue;
+        }
+        let busy = open.iter().any(|task| {
+            task.bible_id.as_deref() == Some(asset.bible_id.as_str())
+                && task.stage != flowy_production::TaskStage::Failed
+                && task.stage != flowy_production::TaskStage::Completed
+                && task.stage != flowy_production::TaskStage::Dismissed
+        });
+        if busy {
+            continue;
+        }
+        let one = StudioRequest {
+            catalog: request.catalog.clone(),
+            folder: request.folder.clone(),
+            opus_id: request.opus_id.clone(),
+            episode_id: request.episode_id.clone(),
+            script_rel: request.script_rel.clone(),
+            source_rel: request.source_rel.clone(),
+            kind: StudioJob::Picture,
+            text_model: request.text_model.clone(),
+            text_endpoint: request.text_endpoint.clone(),
+            bible_id: asset.bible_id,
+            styling_id: String::new(),
+            extract_kind: String::new(),
+            picture_kind: String::new(),
+            segment_id: String::new(),
+            image_model: request.image_model.clone(),
+            image_size: request.image_size.clone(),
+            style_id: request.style_id.clone(),
+        };
+        match picture(route, store, &one) {
+            Ok(_) => count = count.saturating_add(1),
+            Err(message) => last_error = Some(message),
+        }
+    }
+    if request.picture_kind.is_empty() || request.picture_kind == "character" {
+        count = count.saturating_add(enqueue_missing_stylings(store, request)?);
+    }
+    if count == 0 {
+        return Err(last_error.unwrap_or_else(|| "asset".to_string()));
+    }
+    Ok(count)
+}
+
+fn enqueue_missing_stylings(
+    store: &ProductionStore,
+    request: &StudioRequest,
+) -> Result<usize, String> {
+    let mut count = 0_usize;
+    for styling in store.all_stylings().map_err(|_| "store".to_string())? {
+        if styling.image_rel.is_some() {
+            continue;
+        }
+        super::apply::enqueue_styling_image(
+            store,
+            &styling.bible_id,
+            &styling.id,
+            &request.image_model,
+            &request.style_id,
+            &request.image_size,
+        )?;
+        count = count.saturating_add(1);
+    }
+    Ok(count)
+}
+
+fn write_asset_prompt(
+    route: &TextRoute,
+    store: &ProductionStore,
+    request: &StudioRequest,
+) -> Result<usize, String> {
+    let assets = store.assets().map_err(|_| "store".to_string())?;
+    let asset = assets
+        .iter()
+        .find(|asset| asset.bible_id == request.bible_id)
+        .ok_or_else(|| "asset".to_string())?;
+    let markdown = store
+        .read_rel(&asset.file_rel)
+        .map_or(String::new(), |bytes| {
+            String::from_utf8_lossy(&bytes).into_owned()
+        });
+    let user =
+        format!("类型：{}\n名字：{}\n\n{markdown}", asset.kind, asset.name);
+    let reply = complete(route, PICTURE_SYSTEM, &user)?;
+    let prompt = fence_text(&reply);
+    if prompt.chars().count() < 12 || prompt.starts_with('{') {
+        return Err("json".to_string());
+    }
+    let next = write_picture(&markdown, &prompt);
+    store
+        .write_rel(&asset.file_rel, next.as_bytes())
+        .map_err(|_| "store".to_string())?;
+    Ok(1)
+}
+
+fn rewrite_prompts(
+    route: &TextRoute,
+    store: &ProductionStore,
+    request: &StudioRequest,
+) -> Result<usize, String> {
+    let selected: Vec<&str> = request
+        .segment_id
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .collect();
+    let segments = store
+        .segments(&request.episode_id)
+        .map_err(|_| "store".to_string())?;
+    let mut count = 0_usize;
+    for segment in segments {
+        if !selected.is_empty() && !selected.iter().any(|id| *id == segment.id)
+        {
+            continue;
+        }
+        if selected.is_empty() && !segment.video_prompt.trim().is_empty() {
+            continue;
+        }
+        rewrite_prompt(route, store, &segment.id)?;
+        count = count.saturating_add(1);
+    }
+    if count == 0 {
+        return Err("segment".to_string());
+    }
+    Ok(count)
+}
+
+fn rewrite_prompt(
+    route: &TextRoute,
+    store: &ProductionStore,
+    segment_id: &str,
+) -> Result<usize, String> {
+    let segment = store
+        .segment(segment_id)
+        .map_err(|_| "segment".to_string())?;
+    let mut body = String::from("已有资产：\n");
+    append_assets(store, &mut body);
+    let _ = writeln!(
+        body,
+        "\n分镜：\n段落 1，{} 秒\n{}\n{}",
+        segment.duration_secs, segment.description, segment.atmosphere
+    );
+    let reply = complete(route, VIDEO_SYSTEM, &body)?;
+    let value = json_object(&reply)?;
+    let mut shots = vec![flowy_production::BoardShot {
+        title: segment.title,
+        description: segment.description,
+        atmosphere: segment.atmosphere,
+        video_prompt: segment.video_prompt,
+        duration_secs: u32::try_from(segment.duration_secs).unwrap_or(8),
+        shot_type: String::new(),
+        angle: String::new(),
+        movement: String::new(),
+        scene: None,
+        characters: Vec::new(),
+        props: Vec::new(),
+    }];
+    apply_video_prompts(&mut shots, &value);
+    let prompt = shots.first().map_or("", |shot| shot.video_prompt.as_str());
+    store
+        .update_video_prompt(segment_id, prompt)
+        .map_err(|_| "store".to_string())?;
+    Ok(1)
+}
+
 fn fence_text(reply: &str) -> String {
     reply
         .trim()
@@ -248,6 +502,11 @@ fn rewrite(
     let reply = complete(route, REWRITE_SYSTEM, &clip(script))?;
     let text = screenplay_text(&reply).ok_or_else(|| "json".to_string())?;
     let rel = screen_rel(&request.script_rel);
+    let current = read_script(&request.folder, &request.script_rel);
+    if !current.trim().is_empty() {
+        let _ = store.save_snapshot(&request.episode_id, "script", &current);
+        let _ = store.prune_snapshots(&request.episode_id, "script", 10);
+    }
     store
         .write_rel(&rel, text.as_bytes())
         .map_err(|_| "store".to_string())?;
@@ -266,9 +525,25 @@ fn context(store: &ProductionStore, script: &str) -> String {
 }
 
 fn append_assets(store: &ProductionStore, body: &mut String) {
+    let voices = store.voices().unwrap_or_default();
     if let Ok(assets) = store.assets() {
         for asset in assets {
             let _ = writeln!(body, "- {} {}", asset.kind, asset.name);
+            if asset.kind != "character" {
+                continue;
+            }
+            if voices.iter().any(|voice| voice.bible_id == asset.bible_id) {
+                let _ = writeln!(body, "  音色 #{}", asset.name);
+            }
+            if let Ok(stylings) = store.stylings(&asset.bible_id) {
+                for styling in stylings {
+                    let _ = writeln!(
+                        body,
+                        "  造型卡 {}：{}",
+                        styling.name, styling.styling
+                    );
+                }
+            }
         }
     }
 }

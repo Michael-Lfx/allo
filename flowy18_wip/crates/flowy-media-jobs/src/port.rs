@@ -34,7 +34,7 @@ pub trait MediaPort {
     fn put_bytes(
         &self,
         url: &str,
-        content_type: &str,
+        headers: &[(String, String)],
         bytes: &[u8],
     ) -> Result<(), PortFault>;
 
@@ -74,6 +74,7 @@ impl MediaPort for HttpPort {
                 bytes: response.bytes,
             }),
             Err(GatewayError::Auth(_)) => Err(PortFault::Auth),
+            Err(GatewayError::Transport) => Err(PortFault::Transport),
             Err(GatewayError::Body) => Err(PortFault::Body),
         }
     }
@@ -85,6 +86,7 @@ impl MediaPort for HttpPort {
                 bytes: response.bytes,
             }),
             Err(GatewayError::Auth(_)) => Err(PortFault::Auth),
+            Err(GatewayError::Transport) => Err(PortFault::Transport),
             Err(GatewayError::Body) => Err(PortFault::Body),
         }
     }
@@ -96,6 +98,7 @@ impl MediaPort for HttpPort {
                 bytes: response.bytes,
             }),
             Err(GatewayError::Auth(_)) => Err(PortFault::Auth),
+            Err(GatewayError::Transport) => Err(PortFault::Transport),
             Err(GatewayError::Body) => Err(PortFault::Body),
         }
     }
@@ -103,17 +106,16 @@ impl MediaPort for HttpPort {
     fn put_bytes(
         &self,
         url: &str,
-        content_type: &str,
+        headers: &[(String, String)],
         bytes: &[u8],
     ) -> Result<(), PortFault> {
         let client =
             flowy_net::blocking_client().map_err(|_| PortFault::Transport)?;
-        let response = client
-            .put(require_https(url)?)
-            .header("Content-Type", content_type)
-            .body(bytes.to_vec())
-            .send()
-            .map_err(|_| PortFault::Transport)?;
+        let mut request = client.put(require_https(url)?).body(bytes.to_vec());
+        for (name, value) in headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        let response = request.send().map_err(|_| PortFault::Transport)?;
         if response.status().is_success() {
             Ok(())
         } else {

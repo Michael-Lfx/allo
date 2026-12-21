@@ -59,7 +59,7 @@ impl MediaPort for Script {
     fn put_bytes(
         &self,
         _url: &str,
-        _content_type: &str,
+        _headers: &[(String, String)],
         _bytes: &[u8],
     ) -> Result<(), PortFault> {
         Ok(())
@@ -237,6 +237,186 @@ fn a_failed_download_can_resume() {
     assert_eq!(store.task(&task).expect("task").stage, TaskStage::Completed);
     assert_eq!(*port.posts.lock().expect("posts"), 0);
     assert_eq!(*port.downloads.lock().expect("downloads"), 1);
+}
+
+struct OssPort {
+    posts: Mutex<Vec<(String, Value)>>,
+    puts: Mutex<u32>,
+    fail_presign: bool,
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "the scripted port records counts for the test"
+)]
+impl MediaPort for OssPort {
+    fn post_json(
+        &self,
+        path: &str,
+        body: &Value,
+    ) -> Result<PortResponse, PortFault> {
+        self.posts
+            .lock()
+            .expect("posts")
+            .push((path.to_string(), body.clone()));
+        if path.contains("presignPut") {
+            if self.fail_presign {
+                return Ok(PortResponse {
+                    status: 500,
+                    bytes: br#"{"code":500,"msg":"presign failed"}"#.to_vec(),
+                });
+            }
+            return Ok(PortResponse {
+                status: 200,
+                bytes: br#"{"code":200,"data":{"method":"PUT","url":"https://oss.example/put/ref.png","requiredHeaders":{"Content-Type":"image/png","x-oss-meta-kind":"frame"},"publicUrl":"https://cdn.example/ref.png"}}"#.to_vec(),
+            });
+        }
+        Ok(PortResponse {
+            status: 200,
+            bytes: br#"{"code":200,"data":{"id":9}}"#.to_vec(),
+        })
+    }
+
+    fn get(&self, _path: &str) -> Result<PortResponse, PortFault> {
+        Ok(PortResponse {
+            status: 200,
+            bytes: br#"{"code":200,"data":{"id":9,"status":4,"credits_consumed":2,"result":{"content":{"video_url":"https://cdn.example/a.mp4"}}}}"#.to_vec(),
+        })
+    }
+
+    fn delete(&self, _path: &str) -> Result<PortResponse, PortFault> {
+        Ok(PortResponse {
+            status: 200,
+            bytes: Vec::new(),
+        })
+    }
+
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        bytes: &[u8],
+    ) -> Result<(), PortFault> {
+        assert_eq!(url, "https://oss.example/put/ref.png");
+        assert!(headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("content-type") && value == "image/png"
+        }));
+        assert!(headers.iter().any(|(name, value)| {
+            name == "x-oss-meta-kind" && value == "frame"
+        }));
+        assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+        *self.puts.lock().expect("puts") += 1;
+        Ok(())
+    }
+
+    fn download(&self, _url: &str) -> Result<Vec<u8>, PortFault> {
+        Ok(b"mp4".to_vec())
+    }
+}
+
+#[expect(clippy::expect_used, reason = "test helper opens a temp studio")]
+fn oss_store() -> (ProductionStore, std::path::PathBuf) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-oss-ref-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_nanos()
+    ));
+    let store = ProductionStore::open_memory(&root).expect("store");
+    store
+        .write_rel("素材/images/ref.png", b"\x89PNG\r\n\x1a\nref")
+        .expect("ref");
+    (store, root)
+}
+
+#[test]
+fn video_submit_uploads_reference_images_and_posts_the_public_url() {
+    let (store, root) = oss_store();
+    store
+        .enqueue_payload(
+            "video",
+            None,
+            None,
+            None,
+            &json!({
+                "model": "flowy/doubao-seedance-1-0-pro",
+                "prompt": "rain",
+                "duration": 8,
+                "aspect_ratio": "9:16",
+                "images": [{
+                    "kind": "character",
+                    "role": "reference_image",
+                    "rel": "素材/images/ref.png"
+                }]
+            })
+            .to_string(),
+            false,
+        )
+        .expect("queue");
+    let port = OssPort {
+        posts: Mutex::new(Vec::new()),
+        puts: Mutex::new(0),
+        fail_presign: false,
+    };
+    pump_all(&store, &port, None).expect("submit");
+    let posts = port.posts.lock().expect("posts").clone();
+    let video = posts
+        .iter()
+        .find(|(path, _)| path.contains("/video/"))
+        .map(|(_, body)| body)
+        .expect("video body");
+    let encoded = video.to_string();
+    assert_eq!(
+        video["content"][1]["image_url"]["url"],
+        "https://cdn.example/ref.png"
+    );
+    assert!(!encoded.contains("data:image"));
+    assert!(!encoded.contains("base64"));
+    assert_eq!(*port.puts.lock().expect("puts"), 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_failed_oss_upload_does_not_post_a_base64_reference() {
+    let (store, root) = oss_store();
+    store
+        .enqueue_payload(
+            "video",
+            None,
+            None,
+            None,
+            &json!({
+                "model": "flowy/doubao-seedance-1-0-pro",
+                "prompt": "rain",
+                "images": [{
+                    "kind": "character",
+                    "role": "reference_image",
+                    "rel": "素材/images/ref.png"
+                }]
+            })
+            .to_string(),
+            false,
+        )
+        .expect("queue");
+    let port = OssPort {
+        posts: Mutex::new(Vec::new()),
+        puts: Mutex::new(0),
+        fail_presign: true,
+    };
+    pump_all(&store, &port, None).expect("submit");
+    let posts = port.posts.lock().expect("posts").clone();
+    assert!(posts.iter().all(|(path, body)| {
+        !path.contains("/video/") && !body.to_string().contains("base64")
+    }));
+    let task = &store.open_tasks().expect("tasks")[0];
+    assert_eq!(task.stage, TaskStage::Failed);
+    assert_eq!(
+        task.error_text.as_deref(),
+        Some("OSS upload failed; sign in and try again")
+    );
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]

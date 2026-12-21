@@ -1,6 +1,6 @@
 //! The studio view. Buttons emit [`StudioAction`]; the host performs them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -24,8 +24,8 @@ use gpui_kit::base::input::InputState;
 
 use crate::decode::decode_image;
 use crate::model::{
-    AssetCard, ImageCache, ModelChoice, SegmentCard, StudioAction,
-    StudioLabels, StudioPlace, StudioSnapshot, StudioStep,
+    AssetCard, ImageCache, ModelChoice, SegmentCard, ShotBind, SnapshotCard,
+    StudioAction, StudioLabels, StudioPlace, StudioSnapshot, StudioStep,
 };
 
 pub const STUDIO_MODEL_MENU: &str = "studio-model-menu";
@@ -37,7 +37,20 @@ pub struct StudioDesk {
     focus: FocusHandle,
     title: Entity<InputState>,
     path_field: Entity<InputState>,
+    duration_field: Entity<InputState>,
+    note_field: Entity<InputState>,
+    look_field: Entity<InputState>,
+    story_field: Entity<InputState>,
+    mood_field: Entity<InputState>,
+    name_field: Entity<InputState>,
+    styling_field: Entity<InputState>,
     editor: Option<Entity<ManuscriptEditor>>,
+    raw_editor: Option<Entity<ManuscriptEditor>>,
+    prompt_editor: Option<Entity<ManuscriptEditor>>,
+    picture_editor: Option<Entity<ManuscriptEditor>>,
+    prompt_shot: Option<String>,
+    picture_asset: Option<String>,
+    note_asset: Option<String>,
     editor_generation: u64,
     images: Vec<ImageCache>,
     selected_segment: Option<String>,
@@ -50,6 +63,16 @@ pub struct StudioDesk {
     tasks_open: bool,
     prefs_open: bool,
     open_model_menu: Option<OpenModelMenu>,
+    asset_filter: SharedString,
+    ref_picker_open: bool,
+    export_picks: Option<HashSet<String>>,
+    shot_filter: SharedString,
+    shot_picks: HashSet<String>,
+    snapshot_kind: Option<SharedString>,
+    selected_styling: Option<String>,
+    batch_bind_open: bool,
+    batch_scene: SharedString,
+    batch_ops: HashMap<String, bool>,
     ui: UiContext,
 }
 
@@ -76,6 +99,13 @@ impl StudioDesk {
         let focus = cx.focus_handle();
         let title = cx.new(|cx| InputState::new(window, cx));
         let path_field = cx.new(|cx| InputState::new(window, cx));
+        let duration_field = cx.new(|cx| InputState::new(window, cx));
+        let note_field = cx.new(|cx| InputState::new(window, cx));
+        let look_field = cx.new(|cx| InputState::new(window, cx));
+        let story_field = cx.new(|cx| InputState::new(window, cx));
+        let mood_field = cx.new(|cx| InputState::new(window, cx));
+        let name_field = cx.new(|cx| InputState::new(window, cx));
+        let styling_field = cx.new(|cx| InputState::new(window, cx));
         Self {
             snapshot: StudioSnapshot::default(),
             labels,
@@ -83,7 +113,20 @@ impl StudioDesk {
             focus,
             title,
             path_field,
+            duration_field,
+            note_field,
+            look_field,
+            story_field,
+            mood_field,
+            name_field,
+            styling_field,
             editor: None,
+            raw_editor: None,
+            prompt_editor: None,
+            picture_editor: None,
+            prompt_shot: None,
+            picture_asset: None,
+            note_asset: None,
             editor_generation: 0,
             images: Vec::new(),
             selected_segment: None,
@@ -96,6 +139,16 @@ impl StudioDesk {
             tasks_open: true,
             prefs_open: false,
             open_model_menu: None,
+            asset_filter: SharedString::from("all"),
+            ref_picker_open: false,
+            export_picks: None,
+            shot_filter: SharedString::from("all"),
+            shot_picks: HashSet::new(),
+            snapshot_kind: None,
+            selected_styling: None,
+            batch_bind_open: false,
+            batch_scene: SharedString::from("keep"),
+            batch_ops: HashMap::new(),
             ui,
         }
     }
@@ -130,8 +183,17 @@ impl StudioDesk {
     ) {
         let generation = snapshot.script_generation;
         let script = snapshot.script.clone();
+        let raw = snapshot.raw_script.clone();
         let root = snapshot.opus_root.clone();
         self.snapshot = snapshot;
+        if self
+            .snapshot
+            .tasks
+            .iter()
+            .any(|task| task.stage.as_ref() == "failed")
+        {
+            self.tasks_open = true;
+        }
         if self.snapshot.place != StudioPlace::Episode {
             self.prefs_open = false;
             self.open_model_menu = None;
@@ -150,6 +212,16 @@ impl StudioDesk {
                 ManuscriptEditor::new(
                     script,
                     Vec::new(),
+                    labels.clone(),
+                    self.theme,
+                    window,
+                    cx,
+                )
+            }));
+            self.raw_editor = Some(cx.new(|cx| {
+                ManuscriptEditor::new(
+                    raw,
+                    Vec::new(),
                     labels,
                     self.theme,
                     window,
@@ -158,6 +230,21 @@ impl StudioDesk {
             }));
         }
         self.images = load_images(&root, &self.snapshot);
+        self.sync_asset_fields(window, cx);
+        if let Some(segment) = self
+            .selected_segment
+            .as_deref()
+            .and_then(|id| {
+                self.snapshot
+                    .segments
+                    .iter()
+                    .find(|segment| segment.id.as_ref() == id)
+            })
+            .or_else(|| self.snapshot.segments.first())
+            .cloned()
+        {
+            self.sync_shot_editor(&segment, window, cx);
+        }
         cx.notify();
     }
 
@@ -169,6 +256,57 @@ impl StudioDesk {
         self.path_field.read(cx).value().to_string()
     }
 
+    pub fn name_text(&self, cx: &App) -> String {
+        self.name_field.read(cx).value().to_string()
+    }
+
+    pub fn note_text(&self, cx: &App) -> String {
+        self.note_field.read(cx).value().to_string()
+    }
+
+    pub fn look_text(&self, cx: &App) -> String {
+        self.look_field.read(cx).value().to_string()
+    }
+
+    pub fn story_text(&self, cx: &App) -> String {
+        self.story_field.read(cx).value().to_string()
+    }
+
+    pub fn mood_text(&self, cx: &App) -> String {
+        self.mood_field.read(cx).value().to_string()
+    }
+
+    pub fn picture_text(&self, cx: &App) -> String {
+        self.picture_editor
+            .as_ref()
+            .map_or_else(String::new, |editor| {
+                editor.read(cx).save_request().text
+            })
+    }
+
+    pub fn styling_text(&self, cx: &App) -> String {
+        self.styling_field.read(cx).value().to_string()
+    }
+
+    #[must_use]
+    pub fn selected_styling_id(&self) -> Option<String> {
+        self.selected_styling.clone()
+    }
+
+    #[must_use]
+    pub fn batch_bind_plan(&self) -> (String, Vec<(String, bool)>) {
+        let ops = self
+            .batch_ops
+            .iter()
+            .map(|(id, add)| (id.clone(), *add))
+            .collect();
+        (self.batch_scene.to_string(), ops)
+    }
+
+    pub fn duration_text(&self, cx: &App) -> String {
+        self.duration_field.read(cx).value().to_string()
+    }
+
     pub fn script_request(
         &self,
         cx: &App,
@@ -178,10 +316,175 @@ impl StudioDesk {
             .map(|editor| editor.read(cx).save_request())
     }
 
+    pub fn raw_request(
+        &self,
+        cx: &App,
+    ) -> Option<flowy_manuscript::SaveRequest> {
+        self.raw_editor
+            .as_ref()
+            .map(|editor| editor.read(cx).save_request())
+    }
+
+    pub fn prompt_text(&self, cx: &App) -> String {
+        self.prompt_editor
+            .as_ref()
+            .map_or_else(String::new, |editor| {
+                editor.read(cx).save_request().text
+            })
+    }
+
     pub fn confirm_script(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(editor) = &self.editor {
             editor.update(cx, ManuscriptEditor::confirm_saved);
         }
+        if let Some(editor) = &self.raw_editor {
+            editor.update(cx, ManuscriptEditor::confirm_saved);
+        }
+    }
+
+    #[must_use]
+    pub fn batch_ids(&self) -> Vec<String> {
+        if self.shot_picks.is_empty() {
+            Vec::new()
+        } else {
+            self.shot_picks.iter().cloned().collect()
+        }
+    }
+
+    #[must_use]
+    pub fn export_ids(&self) -> Vec<String> {
+        let ready = self.ready_shot_ids();
+        match &self.export_picks {
+            Some(picks) => {
+                ready.into_iter().filter(|id| picks.contains(id)).collect()
+            }
+            None => ready,
+        }
+    }
+
+    fn ready_shot_ids(&self) -> Vec<String> {
+        self.snapshot
+            .segments
+            .iter()
+            .filter(|segment| !segment.takes.is_empty())
+            .map(|segment| segment.id.to_string())
+            .collect()
+    }
+
+    fn manuscript_labels(&self) -> ManuscriptLabels {
+        ManuscriptLabels {
+            reading: self.labels.script.to_string(),
+            editing: self.labels.script.to_string(),
+            outline: self.labels.episodes.to_string(),
+            conflict: self.labels.credits_low.to_string(),
+            adopt: self.labels.save.to_string(),
+            keep: self.labels.cancel.to_string(),
+        }
+    }
+
+    fn sync_shot_editor(
+        &mut self,
+        segment: &SegmentCard,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.prompt_shot.as_deref() == Some(segment.id.as_ref())
+            && self.prompt_editor.as_ref().is_some_and(|editor| {
+                editor.read(cx).is_dirty()
+                    || editor.read(cx).save_request().text
+                        == segment.prompt.as_ref()
+            })
+        {
+            return;
+        }
+        self.prompt_shot = Some(segment.id.to_string());
+        let labels = self.manuscript_labels();
+        let prompt = segment.prompt.to_string();
+        self.prompt_editor = Some(cx.new(|cx| {
+            ManuscriptEditor::new(
+                prompt,
+                Vec::new(),
+                labels,
+                self.theme,
+                window,
+                cx,
+            )
+        }));
+        self.duration_field.update(cx, |field, cx| {
+            field.set_value(segment.duration.to_string(), window, cx);
+        });
+        self.story_field.update(cx, |field, cx| {
+            field.set_value(segment.story.to_string(), window, cx);
+        });
+        self.mood_field.update(cx, |field, cx| {
+            field.set_value(segment.mood.to_string(), window, cx);
+        });
+    }
+
+    fn current_asset(&self) -> Option<&AssetCard> {
+        self.selected_asset
+            .as_deref()
+            .and_then(|id| {
+                self.snapshot
+                    .assets
+                    .iter()
+                    .find(|asset| asset.id.as_ref() == id)
+            })
+            .or_else(|| self.snapshot.assets.first())
+    }
+
+    fn sync_asset_fields(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(asset) = self.current_asset().cloned() else {
+            return;
+        };
+        let id = asset.id.to_string();
+        if self.note_asset.as_deref() != Some(id.as_str()) {
+            self.note_asset = Some(id.clone());
+            self.note_field.update(cx, |field, cx| {
+                field.set_value(asset.notes.to_string(), window, cx);
+            });
+            let look = if let Some(styling) = self.selected_styling.as_deref() {
+                asset
+                    .stylings
+                    .iter()
+                    .find(|card| card.id.as_ref() == styling)
+                    .map_or_else(
+                        || asset.look.to_string(),
+                        |card| card.styling.to_string(),
+                    )
+            } else {
+                asset.look.to_string()
+            };
+            self.look_field.update(cx, |field, cx| {
+                field.set_value(look, window, cx);
+            });
+        }
+        if self.picture_asset.as_deref() == Some(id.as_str())
+            && self.picture_editor.as_ref().is_some_and(|editor| {
+                editor.read(cx).is_dirty()
+                    || editor.read(cx).save_request().text
+                        == asset.picture_prompt.as_ref()
+            })
+        {
+            return;
+        }
+        self.picture_asset = Some(id);
+        let labels = self.manuscript_labels();
+        let prompt = asset.picture_prompt.to_string();
+        self.picture_editor = Some(cx.new(|cx| {
+            ManuscriptEditor::new(
+                prompt,
+                Vec::new(),
+                labels,
+                self.theme,
+                window,
+                cx,
+            )
+        }));
     }
 }
 
@@ -192,6 +495,26 @@ impl Render for StudioDesk {
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
+        if self.snapshot.place == StudioPlace::Episode
+            && self.snapshot.step == StudioStep::Video
+        {
+            let selected = self.selected_segment.clone().or_else(|| {
+                self.snapshot
+                    .segments
+                    .first()
+                    .map(|segment| segment.id.to_string())
+            });
+            if let Some(id) = selected
+                && let Some(segment) = self
+                    .snapshot
+                    .segments
+                    .iter()
+                    .find(|segment| segment.id.as_ref() == id)
+                    .cloned()
+            {
+                self.sync_shot_editor(&segment, window, cx);
+            }
+        }
         let body = match self.snapshot.place {
             StudioPlace::Shelf => self.shelf(cx),
             StudioPlace::Project => self.project(cx),
@@ -440,6 +763,7 @@ impl StudioDesk {
                 self.labels.guide_assets.clone(),
                 "studio-guide-library",
             ))
+            .child(self.asset_fill_button(cx))
             .child(self.asset_board(cx))
             .into_any_element()
     }
@@ -1172,6 +1496,13 @@ impl StudioDesk {
                         .gap(px(8.))
                         .flex_wrap()
                         .child(self.action_button(
+                            "studio-save-raw",
+                            self.labels.save_raw.clone(),
+                            false,
+                            cx,
+                            StudioAction::SaveRaw,
+                        ))
+                        .child(self.action_button(
                             "studio-save",
                             self.labels.save.clone(),
                             true,
@@ -1184,50 +1515,280 @@ impl StudioDesk {
                             false,
                             cx,
                             StudioAction::Rewrite,
+                        ))
+                        .child(self.action_button(
+                            "studio-skip-rewrite",
+                            self.labels.skip_rewrite.clone(),
+                            false,
+                            cx,
+                            StudioAction::SkipRewrite,
+                        ))
+                        .child(
+                            Button::new(
+                                "studio-fill-sample",
+                                self.labels.fill_sample.clone(),
+                            )
+                            .ghost()
+                            .theme(self.theme)
+                            .on_click(cx.listener(
+                                |this, _: &ClickEvent, window, cx| {
+                                    if let Some(editor) = &this.raw_editor {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.restore_unsent(
+                                                SAMPLE_STORY,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(self.snapshot_toggle("script", cx))
+                        .child(self.action_button(
+                            "studio-next-assets",
+                            self.labels.next_assets.clone(),
+                            false,
+                            cx,
+                            StudioAction::SelectStep(StudioStep::Assets),
                         )),
                 );
-        if self.snapshot.script.trim().is_empty() {
+        if self.snapshot.script.trim().is_empty()
+            && self.snapshot.raw_script.trim().is_empty()
+        {
             column = column.child(
                 Notice::new("studio-no-script", self.labels.no_script.clone())
                     .bordered()
                     .theme(self.theme),
             );
         }
-        if let Some(editor) = &self.editor {
-            column = column.child(editor.clone());
+        if self.snapshot_kind.as_deref() == Some("script") {
+            column = column.child(self.snapshot_list(
+                &self.snapshot.script_snapshots,
+                "script",
+                cx,
+            ));
         }
-        column.into_any_element()
+        let mut panes =
+            h_flex().w_full().gap(px(16.)).items_start().flex_wrap();
+        panes = panes.child(self.script_pane(
+            self.labels.raw_script.clone(),
+            "studio-raw-pane",
+            self.raw_editor.as_ref(),
+        ));
+        panes = panes.child(self.script_pane(
+            self.labels.rewrite_script.clone(),
+            "studio-script-pane",
+            self.editor.as_ref(),
+        ));
+        column.child(panes).into_any_element()
+    }
+
+    fn script_pane(
+        &self,
+        title: SharedString,
+        id: &'static str,
+        editor: Option<&Entity<ManuscriptEditor>>,
+    ) -> Div {
+        let mut pane = v_flex().flex_1().min_w(px(320.)).gap(px(8.)).child(
+            Text::new(TextRole::Caption, title)
+                .id(SharedString::from(id))
+                .theme(self.theme),
+        );
+        if let Some(editor) = editor {
+            pane = pane.child(editor.clone());
+        }
+        pane
+    }
+
+    fn snapshot_toggle(
+        &self,
+        kind: &'static str,
+        cx: &Context<'_, Self>,
+    ) -> Button {
+        Button::new(
+            SharedString::from(format!("studio-snapshots-{kind}")),
+            self.labels.snapshots.clone(),
+        )
+        .ghost()
+        .theme(self.theme)
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            if this.snapshot_kind.as_deref() == Some(kind) {
+                this.snapshot_kind = None;
+            } else {
+                this.snapshot_kind = Some(kind.into());
+            }
+            cx.notify();
+        }))
+    }
+
+    fn snapshot_list(
+        &self,
+        items: &[SnapshotCard],
+        kind: &'static str,
+        cx: &Context<'_, Self>,
+    ) -> Div {
+        let mut column =
+            v_flex().w_full().gap(px(8.)).child(self.action_button(
+                "studio-snapshot-save",
+                self.labels.snapshot_save.clone(),
+                false,
+                cx,
+                StudioAction::SaveSnapshot(kind.to_string()),
+            ));
+        if items.is_empty() {
+            return column.child(
+                Text::new(TextRole::Meta, self.labels.snapshot_empty.clone())
+                    .id("studio-snapshot-empty")
+                    .theme(self.theme),
+            );
+        }
+        for item in items {
+            let id = item.id.to_string();
+            column = column.child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        Text::new(
+                            TextRole::Body,
+                            format!("{} · {}", item.count, item.summary),
+                        )
+                        .id(SharedString::from(format!("snap-{id}")))
+                        .theme(self.theme)
+                        .truncate(),
+                    )
+                    .child(self.action_button(
+                        "studio-snapshot-restore",
+                        self.labels.snapshot_restore.clone(),
+                        false,
+                        cx,
+                        StudioAction::RestoreSnapshot(id),
+                    )),
+            );
+        }
+        column
     }
 
     fn asset_step(&self, cx: &Context<'_, Self>) -> gpui::AnyElement {
-        let empty = self.snapshot.assets.is_empty();
-        let mut column =
-            v_flex().w_full().gap(px(16.)).child(
-                v_flex()
-                    .w_full()
-                    .gap(px(8.))
-                    .child(self.action_button(
-                        "studio-extract",
-                        self.labels.extract.clone(),
-                        empty,
-                        cx,
-                        StudioAction::Extract,
-                    ))
-                    .child(self.guide(
-                        self.labels.next_cast.clone(),
-                        "studio-next-cast",
-                    )),
-            );
         if self.snapshot.script.trim().is_empty() {
-            column = column.child(
-                Notice::new(
-                    "studio-assets-script",
-                    self.labels.no_script.clone(),
-                )
-                .bordered()
-                .theme(self.theme),
+            return self.step_block(
+                "studio-assets-block",
+                self.labels.script_first.clone(),
+                self.labels.goto_script.clone(),
+                StudioStep::Script,
+                cx,
             );
         }
+        let empty = self.snapshot.assets.is_empty();
+        let ready = self
+            .snapshot
+            .assets
+            .iter()
+            .filter(|asset| asset.image_rel.is_some())
+            .count();
+        let total = self.snapshot.assets.len();
+        let mut column = v_flex().w_full().gap(px(16.)).child(
+            v_flex()
+                .w_full()
+                .gap(px(8.))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .flex_wrap()
+                        .child(
+                            h_flex()
+                                .gap(px(8.))
+                                .flex_wrap()
+                                .child(self.action_button(
+                                    "studio-extract-characters",
+                                    self.labels.extract_characters.clone(),
+                                    empty,
+                                    cx,
+                                    StudioAction::ExtractKind(
+                                        "characters".into(),
+                                    ),
+                                ))
+                                .child(self.action_button(
+                                    "studio-extract-scenes",
+                                    self.labels.extract_scenes.clone(),
+                                    false,
+                                    cx,
+                                    StudioAction::ExtractKind("scenes".into()),
+                                ))
+                                .child(self.action_button(
+                                    "studio-extract-props",
+                                    self.labels.extract_props.clone(),
+                                    false,
+                                    cx,
+                                    StudioAction::ExtractKind("props".into()),
+                                ))
+                                .child(self.action_button(
+                                    "studio-extract",
+                                    self.labels.extract_all.clone(),
+                                    false,
+                                    cx,
+                                    StudioAction::Extract,
+                                ))
+                                .child(self.action_button(
+                                    "studio-batch-characters",
+                                    self.labels.batch_characters.clone(),
+                                    false,
+                                    cx,
+                                    StudioAction::BatchImagesKind(
+                                        "character".into(),
+                                    ),
+                                ))
+                                .child(self.action_button(
+                                    "studio-batch-scenes",
+                                    self.labels.batch_scenes.clone(),
+                                    false,
+                                    cx,
+                                    StudioAction::BatchImagesKind(
+                                        "scene".into(),
+                                    ),
+                                ))
+                                .child(self.action_button(
+                                    "studio-batch-props",
+                                    self.labels.batch_props.clone(),
+                                    false,
+                                    cx,
+                                    StudioAction::BatchImagesKind(
+                                        "prop".into(),
+                                    ),
+                                ))
+                                .child(self.asset_fill_button(cx)),
+                        )
+                        .child(self.action_button(
+                            "studio-next-video",
+                            self.labels.next_video.clone(),
+                            true,
+                            cx,
+                            StudioAction::SelectStep(StudioStep::Video),
+                        )),
+                )
+                .child(
+                    Text::new(
+                        TextRole::Caption,
+                        format!("{ready}/{total} {}", self.labels.assets_ready),
+                    )
+                    .id("studio-assets-ready")
+                    .theme(self.theme),
+                )
+                .child(self.asset_filters(cx))
+                .child(self.asset_add_row(cx))
+                .child(
+                    self.guide(
+                        self.labels.next_cast.clone(),
+                        "studio-next-cast",
+                    ),
+                ),
+        );
         if empty {
             column = column.child(
                 v_flex().w_full().items_center().py(px(12.)).child(
@@ -1242,6 +1803,97 @@ impl StudioDesk {
             column = column.child(self.asset_board(cx));
         }
         column.into_any_element()
+    }
+
+    fn asset_filters(&self, cx: &Context<'_, Self>) -> Div {
+        let filters = [
+            ("all", self.labels.filter_all.clone()),
+            ("character", self.labels.kind_character.clone()),
+            ("scene", self.labels.kind_scene.clone()),
+            ("prop", self.labels.kind_prop.clone()),
+        ];
+        let mut row = h_flex().gap(px(8.)).flex_wrap();
+        for (id, label) in filters {
+            let selected = self.asset_filter.as_ref() == id;
+            let pick = id.to_string();
+            row = row.child(
+                filter_chip(
+                    SharedString::from(format!("studio-asset-filter-{id}")),
+                    label,
+                    selected,
+                    &self.theme,
+                )
+                .on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        this.asset_filter = pick.clone().into();
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        row
+    }
+
+    fn asset_add_row(&self, cx: &Context<'_, Self>) -> Div {
+        let kind = if self.asset_filter.as_ref() == "all" {
+            "character"
+        } else {
+            self.asset_filter.as_ref()
+        };
+        h_flex()
+            .w_full()
+            .gap(px(8.))
+            .items_end()
+            .flex_wrap()
+            .child(self.field_block(
+                self.labels.name_hint.clone(),
+                "studio-asset-name",
+                self.name_field.clone(),
+            ))
+            .child(self.action_button(
+                "studio-add-asset",
+                self.labels.add_asset.clone(),
+                false,
+                cx,
+                StudioAction::AddAsset(kind.to_string()),
+            ))
+    }
+
+    fn asset_fill_button(&self, cx: &Context<'_, Self>) -> gpui::AnyElement {
+        let missing = self.missing_asset_count();
+        if missing == 0 {
+            return div().into_any_element();
+        }
+        let ready = self
+            .snapshot
+            .assets
+            .iter()
+            .any(|asset| asset.image_rel.is_some());
+        let label = if ready {
+            self.labels.fill_assets.clone()
+        } else {
+            self.labels.generate_all_assets.clone()
+        };
+        self.action_button(
+            "studio-fill-assets",
+            label,
+            true,
+            cx,
+            StudioAction::BatchImages,
+        )
+        .into_any_element()
+    }
+
+    fn missing_asset_count(&self) -> usize {
+        self.snapshot
+            .assets
+            .iter()
+            .filter(|asset| {
+                asset.image_rel.is_none()
+                    && !is_busy(&asset.state)
+                    && asset.state.as_ref() != "queued"
+            })
+            .count()
     }
 
     fn asset_board(&self, cx: &Context<'_, Self>) -> gpui::AnyElement {
@@ -1262,6 +1914,11 @@ impl StudioDesk {
             .gap(px(20.))
             .items_start();
         for asset in &self.snapshot.assets {
+            if self.asset_filter.as_ref() != "all"
+                && asset.kind.as_ref() != self.asset_filter.as_ref()
+            {
+                continue;
+            }
             grid = grid.child(self.asset_tile(asset, cx));
         }
         let mut board = h_flex()
@@ -1291,7 +1948,14 @@ impl StudioDesk {
         let kind = self.kind_label(&asset.kind);
         let theme = self.theme;
         let pick = id.clone();
-        let line = format!("{kind} · {label}");
+        let mut line = format!("{kind} · {label}");
+        if !asset.stylings.is_empty() {
+            line =
+                format!("{line} · {}", asset.stylings.len().saturating_add(1));
+        }
+        if asset.voice_rel.is_some() {
+            line = format!("{line} · {}", self.labels.voice_title);
+        }
         interactive(
             SharedString::from(format!("asset-card-{id}")),
             asset.name.clone(),
@@ -1316,10 +1980,16 @@ impl StudioDesk {
                 .theme(self.theme)
                 .truncate(),
         )
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.selected_asset = Some(pick.clone());
-            cx.notify();
-        }))
+        .on_click(cx.listener(
+            move |this, _: &ClickEvent, window, cx| {
+                this.selected_asset = Some(pick.clone());
+                this.selected_styling = None;
+                this.note_asset = None;
+                this.picture_asset = None;
+                this.sync_asset_fields(window, cx);
+                cx.notify();
+            },
+        ))
     }
 
     fn asset_media(
@@ -1467,6 +2137,7 @@ impl StudioDesk {
     ) -> Div {
         let id = asset.id.to_string();
         let upload_id = id.clone();
+        let delete_id = id.clone();
         let (label, _) = self.asset_state_view(asset);
         let kind = self.kind_label(&asset.kind);
         let mut card = v_flex()
@@ -1511,18 +2182,73 @@ impl StudioDesk {
                     .whitespace_normal(),
             );
         }
-        let prompt = if asset.picture_prompt.trim().is_empty() {
-            asset.appearance.clone()
-        } else {
-            asset.picture_prompt.clone()
-        };
-        card = card.child(self.fold_section(
-            format!("asset-prompt-{id}"),
-            self.labels.picture_note.clone(),
-            prompt,
+        card = card.child(self.field_block(
+            self.labels.notes_hint.clone(),
+            "studio-asset-notes",
+            self.note_field.clone(),
+        ));
+        if asset.kind.as_ref() != "prop" && self.selected_styling.is_none() {
+            card = card.child(self.field_block(
+                self.labels.look_hint.clone(),
+                "studio-asset-look",
+                self.look_field.clone(),
+            ));
+        }
+        card = card.child(self.action_button(
+            "studio-save-notes",
+            self.labels.save_notes.clone(),
             false,
             cx,
+            StudioAction::SaveAssetNotes(id.clone()),
         ));
+        card = card.child(
+            Text::new(TextRole::Caption, self.labels.picture_note.clone())
+                .id(SharedString::from(format!("asset-prompt-label-{id}")))
+                .theme(self.theme),
+        );
+        if let Some(editor) = &self.picture_editor {
+            card = card.child(editor.clone());
+        }
+        let prompt_id = id.clone();
+        let regen_id = id.clone();
+        card = card.child(
+            h_flex()
+                .gap(px(8.))
+                .flex_wrap()
+                .child(
+                    Button::new(
+                        SharedString::from(format!("asset-prompt-save-{id}")),
+                        self.labels.picture_save.clone(),
+                    )
+                    .theme(self.theme)
+                    .on_click(cx.listener(
+                        move |_this, _: &ClickEvent, _, cx| {
+                            cx.emit(StudioAction::SavePicturePrompt(
+                                prompt_id.clone(),
+                            ));
+                        },
+                    )),
+                )
+                .child(
+                    Button::new(
+                        SharedString::from(format!("asset-prompt-regen-{id}")),
+                        self.labels.picture_regen.clone(),
+                    )
+                    .ghost()
+                    .theme(self.theme)
+                    .on_click(cx.listener(
+                        move |_this, _: &ClickEvent, _, cx| {
+                            cx.emit(StudioAction::GenerateAssetPrompt(
+                                regen_id.clone(),
+                            ));
+                        },
+                    )),
+                ),
+        );
+        if asset.kind.as_ref() == "character" {
+            card = card.child(self.styling_strip(asset, cx));
+            card = card.child(self.voice_block(asset, cx));
+        }
         if !asset.error.is_empty() {
             card = card.child(self.fail_block(
                 format!("asset-error-{id}"),
@@ -1546,9 +2272,14 @@ impl StudioDesk {
                 .child(
                     Button::new(
                         SharedString::from(format!("gen-{id}")),
-                        self.labels.generate_image.clone(),
+                        if is_busy(&asset.state) {
+                            self.labels.state_drawing.clone()
+                        } else {
+                            self.labels.generate_image.clone()
+                        },
                     )
                     .primary()
+                    .disabled(is_busy(&asset.state))
                     .theme(self.theme)
                     .on_click(cx.listener(
                         move |_this, _: &ClickEvent, _, cx| {
@@ -1569,6 +2300,12 @@ impl StudioDesk {
                                 let path = this.path_text(cx);
                                 if path.trim().is_empty() {
                                     this.upload_open = false;
+                                } else if let Some(styling) =
+                                    this.selected_styling.clone()
+                                {
+                                    cx.emit(StudioAction::UploadStyling(
+                                        format!("{upload_id}|{styling}"),
+                                    ));
                                 } else {
                                     cx.emit(StudioAction::UploadImage(
                                         upload_id.clone(),
@@ -1580,12 +2317,244 @@ impl StudioDesk {
                             cx.notify();
                         },
                     )),
-                ),
+                )
+                .child(self.action_button(
+                    "studio-delete-asset",
+                    self.labels.delete_asset.clone(),
+                    false,
+                    cx,
+                    StudioAction::DeleteAsset(delete_id),
+                )),
         );
         card.child(actions)
     }
 
+    fn styling_strip(&self, asset: &AssetCard, cx: &Context<'_, Self>) -> Div {
+        let bible = asset.id.to_string();
+        let mut row = h_flex().w_full().gap(px(6.)).flex_wrap();
+        let default_on = self.selected_styling.is_none();
+        row = row.child(
+            filter_chip(
+                SharedString::from(format!("styling-default-{bible}")),
+                self.labels.styling_default.clone(),
+                default_on,
+                &self.theme,
+            )
+            .on_click(cx.listener(
+                |this, _: &ClickEvent, window, cx| {
+                    this.selected_styling = None;
+                    this.note_asset = None;
+                    this.sync_asset_fields(window, cx);
+                    cx.notify();
+                },
+            )),
+        );
+        for styling in &asset.stylings {
+            let id = styling.id.to_string();
+            let selected =
+                self.selected_styling.as_deref() == Some(id.as_str());
+            let pick = id.clone();
+            row = row.child(
+                filter_chip(
+                    SharedString::from(format!("styling-{id}")),
+                    styling.name.clone(),
+                    selected,
+                    &self.theme,
+                )
+                .on_click(cx.listener(
+                    move |this, _: &ClickEvent, window, cx| {
+                        this.selected_styling = Some(pick.clone());
+                        this.note_asset = None;
+                        this.sync_asset_fields(window, cx);
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        let mut column = v_flex().w_full().gap(px(8.)).child(row);
+        column = column.child(self.field_block(
+            self.labels.styling_name.clone(),
+            "studio-styling-name",
+            self.styling_field.clone(),
+        ));
+        column = column.child(self.field_block(
+            self.labels.styling_look.clone(),
+            "studio-styling-look",
+            self.look_field.clone(),
+        ));
+        column = column.child(
+            h_flex()
+                .gap(px(8.))
+                .flex_wrap()
+                .child(self.action_button(
+                    "studio-add-styling",
+                    self.labels.styling_add.clone(),
+                    false,
+                    cx,
+                    StudioAction::AddStyling(bible.clone()),
+                ))
+                .child(self.action_button(
+                    "studio-save-styling",
+                    self.labels.save_styling.clone(),
+                    false,
+                    cx,
+                    StudioAction::SaveStyling(bible.clone()),
+                ))
+                .children(self.selected_styling.as_ref().map(|styling| {
+                    let payload = format!("{bible}|{styling}");
+                    let generate = payload.clone();
+                    h_flex()
+                        .gap(px(8.))
+                        .child(
+                            Button::new(
+                                "studio-gen-styling",
+                                self.labels.generate_image.clone(),
+                            )
+                            .primary()
+                            .theme(self.theme)
+                            .on_click(cx.listener(
+                                move |_this, _: &ClickEvent, _, cx| {
+                                    cx.emit(StudioAction::GenerateStyling(
+                                        generate.clone(),
+                                    ));
+                                },
+                            )),
+                        )
+                        .child(
+                            Button::new(
+                                "studio-del-styling",
+                                self.labels.delete_asset.clone(),
+                            )
+                            .ghost()
+                            .theme(self.theme)
+                            .on_click(cx.listener(
+                                move |_this, _: &ClickEvent, _, cx| {
+                                    cx.emit(StudioAction::DeleteStyling(
+                                        payload.clone(),
+                                    ));
+                                },
+                            )),
+                        )
+                })),
+        );
+        if let Some(styling) = self.selected_styling.as_deref()
+            && let Some(card) = asset
+                .stylings
+                .iter()
+                .find(|card| card.id.as_ref() == styling)
+        {
+            column = column.child(
+                Text::new(
+                    TextRole::Meta,
+                    if asset.image_rel.is_some() {
+                        self.labels.styling_anchor_ready.clone()
+                    } else {
+                        self.labels.styling_anchor_pending.clone()
+                    },
+                )
+                .id(SharedString::from(format!("styling-anchor-{styling}")))
+                .theme(self.theme)
+                .whitespace_normal(),
+            );
+            if let Some(rel) = card.image_rel.as_deref()
+                && let Some(image) = self.cached(rel)
+            {
+                column = column.child(
+                    gpui::img(image)
+                        .w_full()
+                        .h(px(160.))
+                        .object_fit(gpui::ObjectFit::Cover),
+                );
+            }
+        }
+        column
+    }
+
+    fn voice_block(&self, asset: &AssetCard, cx: &Context<'_, Self>) -> Div {
+        let id = asset.id.to_string();
+        let upload_id = id.clone();
+        let mut column = v_flex().w_full().gap(px(8.)).child(
+            Text::new(TextRole::Caption, self.labels.voice_title.clone())
+                .id(SharedString::from(format!("voice-title-{id}")))
+                .theme(self.theme),
+        );
+        if let Some(rel) = asset.voice_rel.clone() {
+            let play = rel;
+            column = column.child(
+                h_flex()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .child(
+                        Button::new(
+                            SharedString::from(format!("voice-play-{id}")),
+                            self.labels.voice_play.clone(),
+                        )
+                        .theme(self.theme)
+                        .on_click(cx.listener(
+                            move |_this, _: &ClickEvent, _, cx| {
+                                cx.emit(StudioAction::Play(play.clone()));
+                            },
+                        )),
+                    )
+                    .child(
+                        Button::new(
+                            SharedString::from(format!("voice-remove-{id}")),
+                            self.labels.voice_remove.clone(),
+                        )
+                        .ghost()
+                        .theme(self.theme)
+                        .on_click(cx.listener(
+                            move |_this, _: &ClickEvent, _, cx| {
+                                cx.emit(StudioAction::RemoveVoice(id.clone()));
+                            },
+                        )),
+                    ),
+            );
+        } else {
+            column = column.child(
+                Text::new(TextRole::Meta, self.labels.voice_hint.clone())
+                    .id(SharedString::from(format!("voice-hint-{upload_id}")))
+                    .theme(self.theme)
+                    .whitespace_normal(),
+            );
+        }
+        column.child(
+            Button::new(
+                SharedString::from(format!("voice-upload-{upload_id}")),
+                self.labels.voice_upload.clone(),
+            )
+            .ghost()
+            .theme(self.theme)
+            .on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    if this.upload_open {
+                        let path = this.path_text(cx);
+                        if path.trim().is_empty() {
+                            this.upload_open = false;
+                        } else {
+                            cx.emit(StudioAction::UploadVoice(
+                                upload_id.clone(),
+                            ));
+                        }
+                    } else {
+                        this.upload_open = true;
+                    }
+                    cx.notify();
+                },
+            )),
+        )
+    }
+
     fn video_step(&self, cx: &Context<'_, Self>) -> gpui::AnyElement {
+        if self.snapshot.script.trim().is_empty() {
+            return self.step_block(
+                "studio-video-block",
+                self.labels.script_first.clone(),
+                self.labels.goto_script.clone(),
+                StudioStep::Script,
+                cx,
+            );
+        }
         let segments = self.snapshot.segments.clone();
         if segments.is_empty() {
             return v_flex()
@@ -1624,20 +2593,10 @@ impl StudioDesk {
             .iter()
             .find(|segment| Some(segment.id.as_ref()) == selected_id.as_deref())
             .cloned();
-        let mut column = v_flex()
+        let column = v_flex()
             .w_full()
             .gap(px(20.))
             .child(self.video_toolbar(&segments, cx));
-        if self.snapshot.script.trim().is_empty() {
-            column = column.child(
-                Notice::new(
-                    "studio-video-script",
-                    self.labels.no_script.clone(),
-                )
-                .bordered()
-                .theme(self.theme),
-            );
-        }
         column
             .child(
                 h_flex()
@@ -1661,14 +2620,45 @@ impl StudioDesk {
         segments: &[SegmentCard],
         cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
-        let mut actions =
-            h_flex().gap(px(8.)).flex_wrap().child(self.action_button(
+        let mut actions = h_flex()
+            .gap(px(8.))
+            .flex_wrap()
+            .child(self.action_button(
                 "studio-break",
                 self.labels.split.clone(),
                 false,
                 cx,
                 StudioAction::BreakStoryboard,
-            ));
+            ))
+            .child(self.snapshot_toggle("storyboards", cx))
+            .child(self.action_button(
+                "studio-retry-failed",
+                self.labels.retry_failed.clone(),
+                false,
+                cx,
+                StudioAction::RetryFailed,
+            ))
+            .child(self.action_button(
+                "studio-batch-prompts",
+                self.labels.batch_prompts.clone(),
+                false,
+                cx,
+                StudioAction::BatchPrompts,
+            ))
+            .child(
+                Button::new(
+                    "studio-batch-bind",
+                    self.labels.batch_bind.clone(),
+                )
+                .ghost()
+                .theme(self.theme)
+                .on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.batch_bind_open = !this.batch_bind_open;
+                        cx.notify();
+                    },
+                )),
+            );
         if !self.batch_ready {
             actions = actions.child(
                 Button::new("studio-batch", self.labels.batch.clone())
@@ -1680,6 +2670,13 @@ impl StudioDesk {
                     })),
             );
         }
+        actions = actions.child(self.action_button(
+            "studio-next-export",
+            self.labels.next_export.clone(),
+            true,
+            cx,
+            StudioAction::SelectStep(StudioStep::Export),
+        ));
         let row = h_flex()
             .w_full()
             .items_center()
@@ -1690,10 +2687,241 @@ impl StudioDesk {
                 self.guide(self.labels.next_board.clone(), "studio-next-board"),
             );
         let mut bar = v_flex().w_full().gap(px(12.)).child(row);
+        bar = bar.child(self.shot_filters(cx));
+        bar = bar.child(self.shot_pick_actions(segments, cx));
+        if self.batch_bind_open {
+            bar = bar.child(self.batch_bind_panel(cx));
+        }
+        if self.snapshot_kind.as_deref() == Some("storyboards") {
+            bar = bar.child(self.snapshot_list(
+                &self.snapshot.board_snapshots,
+                "storyboards",
+                cx,
+            ));
+        }
         if self.batch_ready {
             bar = bar.child(self.batch_notice(segments, cx));
         }
         bar.into_any_element()
+    }
+
+    fn shot_filters(&self, cx: &Context<'_, Self>) -> Div {
+        let filters = [
+            ("all", self.labels.filter_all.clone()),
+            ("waiting", self.labels.state_waiting.clone()),
+            ("ready", self.labels.shot_filter_ready.clone()),
+            ("failed", self.labels.state_failed.clone()),
+        ];
+        let mut row = h_flex().gap(px(8.)).flex_wrap();
+        for (id, label) in filters {
+            let selected = self.shot_filter.as_ref() == id;
+            let pick = id.to_string();
+            row = row.child(
+                filter_chip(
+                    SharedString::from(format!("studio-shot-filter-{id}")),
+                    label,
+                    selected,
+                    &self.theme,
+                )
+                .on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        this.shot_filter = pick.clone().into();
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        row
+    }
+
+    fn shot_pick_actions(
+        &self,
+        segments: &[SegmentCard],
+        cx: &Context<'_, Self>,
+    ) -> Div {
+        h_flex()
+            .gap(px(8.))
+            .flex_wrap()
+            .child(
+                Button::new(
+                    "studio-select-all-shots",
+                    self.labels.select_all_shots.clone(),
+                )
+                .ghost()
+                .size(ControlSize::Small)
+                .theme(self.theme)
+                .on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.shot_picks = this
+                            .snapshot
+                            .segments
+                            .iter()
+                            .map(|segment| segment.id.to_string())
+                            .collect();
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                Button::new(
+                    "studio-select-missing",
+                    self.labels.select_missing.clone(),
+                )
+                .ghost()
+                .size(ControlSize::Small)
+                .theme(self.theme)
+                .on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.shot_picks = this
+                            .snapshot
+                            .segments
+                            .iter()
+                            .filter(|segment| segment.takes.is_empty())
+                            .map(|segment| segment.id.to_string())
+                            .collect();
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                Button::new(
+                    "studio-clear-shots",
+                    self.labels.clear_shots.clone(),
+                )
+                .ghost()
+                .size(ControlSize::Small)
+                .theme(self.theme)
+                .on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.shot_picks.clear();
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                Text::new(
+                    TextRole::Caption,
+                    format!("{} / {}", self.shot_picks.len(), segments.len()),
+                )
+                .id("studio-shot-pick-count")
+                .theme(self.theme),
+            )
+    }
+
+    fn batch_bind_panel(&self, cx: &Context<'_, Self>) -> Div {
+        let mut column = v_flex().w_full().gap(px(8.));
+        let mut scenes = h_flex().gap(px(8.)).flex_wrap();
+        scenes = scenes.child(
+            filter_chip(
+                "studio-bind-keep",
+                self.labels.bind_keep.clone(),
+                self.batch_scene.as_ref() == "keep",
+                &self.theme,
+            )
+            .on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    this.batch_scene = SharedString::from("keep");
+                    cx.notify();
+                },
+            )),
+        );
+        scenes = scenes.child(
+            filter_chip(
+                "studio-bind-clear-scene",
+                self.labels.bind_clear_scene.clone(),
+                self.batch_scene.as_ref() == "clear",
+                &self.theme,
+            )
+            .on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    this.batch_scene = SharedString::from("clear");
+                    cx.notify();
+                },
+            )),
+        );
+        for asset in &self.snapshot.assets {
+            if asset.kind.as_ref() != "scene" {
+                continue;
+            }
+            let token = format!("set:{}", asset.id);
+            let selected = self.batch_scene.as_ref() == token;
+            scenes = scenes.child(
+                filter_chip(
+                    SharedString::from(format!(
+                        "studio-bind-scene-{}",
+                        asset.id
+                    )),
+                    asset.name.clone(),
+                    selected,
+                    &self.theme,
+                )
+                .on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        this.batch_scene = token.clone().into();
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        column = column.child(scenes);
+        column = column.child(self.batch_bind_ops("character", cx));
+        column = column.child(self.batch_bind_ops("prop", cx));
+        column.child(self.action_button(
+            "studio-batch-bind-apply",
+            self.labels.batch_bind_apply.clone(),
+            true,
+            cx,
+            StudioAction::BatchBind,
+        ))
+    }
+
+    fn batch_bind_ops(
+        &self,
+        kind: &'static str,
+        cx: &Context<'_, Self>,
+    ) -> Div {
+        let mut row = h_flex().gap(px(8.)).flex_wrap();
+        for asset in &self.snapshot.assets {
+            if asset.kind.as_ref() != kind {
+                continue;
+            }
+            let id = asset.id.to_string();
+            let op = self.batch_ops.get(&id).copied();
+            let label = match op {
+                Some(true) => {
+                    format!("{} · {}", asset.name, self.labels.bind_add)
+                }
+                Some(false) => {
+                    format!("{} · {}", asset.name, self.labels.bind_remove)
+                }
+                None => asset.name.to_string(),
+            };
+            row = row.child(
+                filter_chip(
+                    SharedString::from(format!("studio-bind-{kind}-{id}")),
+                    label,
+                    op.is_some(),
+                    &self.theme,
+                )
+                .on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        match this.batch_ops.get(&id).copied() {
+                            None => {
+                                this.batch_ops.insert(id.clone(), true);
+                            }
+                            Some(true) => {
+                                this.batch_ops.insert(id.clone(), false);
+                            }
+                            Some(false) => {
+                                this.batch_ops.remove(&id);
+                            }
+                        }
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        row
     }
 
     fn batch_notice(
@@ -1763,8 +2991,16 @@ impl StudioDesk {
         selected_id: Option<&str>,
         cx: &Context<'_, Self>,
     ) -> Div {
-        let mut list = v_flex().w(px(96.)).flex_none().gap(px(12.));
+        let mut list = v_flex().w(px(112.)).flex_none().gap(px(12.));
         for segment in segments {
+            if self.shot_filter.as_ref() != "all"
+                && segment.state.as_ref() != self.shot_filter.as_ref()
+                && !(self.shot_filter.as_ref() == "waiting"
+                    && segment.state.as_ref() != "ready"
+                    && segment.state.as_ref() != "failed")
+            {
+                continue;
+            }
             let id = segment.id.to_string();
             let shot = id.clone();
             let mut title = short_title(&segment.title);
@@ -1772,6 +3008,13 @@ impl StudioDesk {
                 title = format!("{} {title}", self.labels.continue_shot);
             }
             let selected = selected_id == Some(segment.id.as_ref());
+            let (state, _) = self.shot_state_view(segment);
+            let pending =
+                segment.binds.iter().any(|bind| bind.image_rel.is_none());
+            let mut meta = state;
+            if pending {
+                meta = format!("{meta} · {}", self.labels.ref_pending);
+            }
             list = list.child(
                 interactive(
                     SharedString::from(format!("shot-{id}")),
@@ -1790,9 +3033,43 @@ impl StudioDesk {
                         .theme(self.theme)
                         .truncate(),
                 )
+                .child(
+                    Text::new(TextRole::Caption, meta)
+                        .id(SharedString::from(format!("shot-state-{id}")))
+                        .theme(self.theme)
+                        .truncate(),
+                )
+                .on_click(cx.listener(
+                    move |this, _: &ClickEvent, window, cx| {
+                        this.selected_segment = Some(shot.clone());
+                        this.ref_picker_open = false;
+                        if let Some(segment) = this
+                            .snapshot
+                            .segments
+                            .iter()
+                            .find(|segment| segment.id.as_ref() == shot)
+                            .cloned()
+                        {
+                            this.sync_shot_editor(&segment, window, cx);
+                        }
+                        cx.notify();
+                    },
+                )),
+            );
+            let pick = id.clone();
+            let on = self.shot_picks.contains(&id);
+            list = list.child(
+                filter_chip(
+                    SharedString::from(format!("shot-pick-{id}")),
+                    self.labels.export_pick.clone(),
+                    on,
+                    &self.theme,
+                )
                 .on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| {
-                        this.selected_segment = Some(shot.clone());
+                        if !this.shot_picks.insert(pick.clone()) {
+                            this.shot_picks.remove(&pick);
+                        }
                         cx.notify();
                     },
                 )),
@@ -1854,40 +3131,11 @@ impl StudioDesk {
         cx: &Context<'_, Self>,
     ) -> Div {
         let Some(segment) = segment else {
-            return v_flex().w(px(300.)).flex_none();
+            return v_flex().w(px(340.)).flex_none();
         };
         let id = segment.id.to_string();
-        let mut mentions = h_flex().flex_wrap().gap(px(6.));
-        for name in &segment.mentions {
-            let segment_id = id.clone();
-            let mention = name.to_string();
-            mentions = mentions.child(
-                filter_chip(
-                    SharedString::from(format!(
-                        "mention-{segment_id}-{mention}"
-                    )),
-                    name.clone(),
-                    false,
-                    &self.theme,
-                )
-                .on_click(cx.listener(
-                    move |_this, _: &ClickEvent, _, cx| {
-                        cx.emit(StudioAction::InsertMention(format!(
-                            "{segment_id}|{mention}"
-                        )));
-                    },
-                )),
-            );
-        }
-        let story = if segment.story.trim().is_empty() {
-            segment.mood.clone()
-        } else if segment.mood.trim().is_empty() {
-            segment.story.clone()
-        } else {
-            SharedString::from(format!("{} · {}", segment.story, segment.mood))
-        };
         let mut column = v_flex()
-            .w(px(300.))
+            .w(px(340.))
             .flex_none()
             .gap(px(16.))
             .child(
@@ -1895,20 +3143,63 @@ impl StudioDesk {
                     .id(SharedString::from(format!("shot-title-{id}")))
                     .theme(self.theme),
             )
-            .child(self.fold_section(
-                format!("shot-story-{id}"),
-                self.labels.shot_note.clone(),
-                story,
-                true,
-                cx,
+            .child(self.field_block(
+                self.labels.shot_story.clone(),
+                "studio-shot-story",
+                self.story_field.clone(),
             ))
-            .child(self.fold_section(
-                format!("shot-prompt-{id}"),
-                self.labels.sent_prompt.clone(),
-                segment.prompt.clone(),
-                false,
-                cx,
-            ));
+            .child(self.field_block(
+                self.labels.shot_mood.clone(),
+                "studio-shot-mood",
+                self.mood_field.clone(),
+            ))
+            .child(
+                Text::new(TextRole::Caption, self.labels.sent_prompt.clone())
+                    .id(SharedString::from(format!("shot-prompt-label-{id}")))
+                    .theme(self.theme),
+            );
+        if let Some(editor) = &self.prompt_editor {
+            column = column.child(editor.clone());
+        }
+        column = column.child(self.field_block(
+            self.labels.duration.clone(),
+            "studio-shot-duration",
+            self.duration_field.clone(),
+        ));
+        let save_id = id.clone();
+        let prompt_id = id.clone();
+        column = column.child(
+            h_flex()
+                .gap(px(8.))
+                .flex_wrap()
+                .child(
+                    Button::new(
+                        SharedString::from(format!("shot-save-{save_id}")),
+                        self.labels.save_shot.clone(),
+                    )
+                    .theme(self.theme)
+                    .on_click(cx.listener(
+                        move |_this, _: &ClickEvent, _, cx| {
+                            cx.emit(StudioAction::SaveShot(save_id.clone()));
+                        },
+                    )),
+                )
+                .child(
+                    Button::new(
+                        SharedString::from(format!("shot-prompt-{prompt_id}")),
+                        self.labels.regen_prompt.clone(),
+                    )
+                    .ghost()
+                    .theme(self.theme)
+                    .on_click(cx.listener(
+                        move |_this, _: &ClickEvent, _, cx| {
+                            cx.emit(StudioAction::GeneratePrompt(
+                                prompt_id.clone(),
+                            ));
+                        },
+                    )),
+                ),
+        );
         if !segment.error.is_empty() {
             column = column.child(self.fail_block(
                 format!("shot-error-{id}"),
@@ -1917,18 +3208,7 @@ impl StudioDesk {
                 cx,
             ));
         }
-        if !segment.mentions.is_empty() {
-            column = column
-                .child(
-                    Text::new(TextRole::Caption, self.labels.mention.clone())
-                        .id(SharedString::from(format!(
-                            "shot-mention-label-{id}"
-                        )))
-                        .theme(self.theme),
-                )
-                .child(mentions);
-        }
-        column
+        column.child(self.shot_refs(segment, cx))
     }
 
     fn shot_monitor(
@@ -1958,15 +3238,12 @@ impl StudioDesk {
                 .theme(self.theme),
             );
         if !segment.error.is_empty() {
-            column = column.child(
-                Text::new(
-                    TextRole::Caption,
-                    self.human_card_error(&segment.error, false),
-                )
-                .id(SharedString::from(format!("shot-fail-{id}")))
-                .theme(self.theme)
-                .whitespace_normal(),
-            );
+            column = column.child(self.fail_block(
+                format!("shot-error-{id}"),
+                self.human_card_error(&segment.error, false),
+                segment.error.clone(),
+                cx,
+            ));
         }
         if !segment.takes.is_empty() {
             let mut takes = h_flex().w_full().gap(px(8.)).flex_wrap();
@@ -1975,15 +3252,21 @@ impl StudioDesk {
             }
             column = column.child(takes);
         }
+        let busy = is_busy(&segment.state);
         let mut generate = Button::new(
             SharedString::from(format!("video-{id}")),
-            self.labels.generate_video.clone(),
+            if busy {
+                self.labels.state_shooting.clone()
+            } else {
+                self.labels.generate_video.clone()
+            },
         )
+        .disabled(busy)
         .theme(self.theme)
         .on_click(cx.listener(move |_this, _: &ClickEvent, _, cx| {
             cx.emit(StudioAction::GenerateVideo(id.clone()));
         }));
-        if !self.batch_ready {
+        if !self.batch_ready && !busy {
             generate = generate.primary();
         }
         column.child(generate)
@@ -2092,6 +3375,7 @@ impl StudioDesk {
         let mut actions = h_flex().gap(px(6.)).flex_none();
         if !take.primary {
             let adopt_id = take_id.clone();
+            let delete_id = take_id.clone();
             actions = actions.child(
                 Button::new(
                     SharedString::from(format!("take-{take_id}")),
@@ -2102,6 +3386,20 @@ impl StudioDesk {
                 .on_click(cx.listener(
                     move |_this, _: &ClickEvent, _, cx| {
                         cx.emit(StudioAction::AdoptTake(adopt_id.clone()));
+                    },
+                )),
+            );
+            actions = actions.child(
+                Button::new(
+                    SharedString::from(format!("take-del-{take_id}")),
+                    self.labels.delete_take.clone(),
+                )
+                .ghost()
+                .size(ControlSize::Small)
+                .theme(self.theme)
+                .on_click(cx.listener(
+                    move |_this, _: &ClickEvent, _, cx| {
+                        cx.emit(StudioAction::DeleteTake(delete_id.clone()));
                     },
                 )),
             );
@@ -2141,6 +3439,15 @@ impl StudioDesk {
     }
 
     fn export_step(&self, cx: &Context<'_, Self>) -> gpui::AnyElement {
+        if self.snapshot.segments.is_empty() {
+            return self.step_block(
+                "studio-export-block",
+                self.labels.board_first.clone(),
+                self.labels.goto_video.clone(),
+                StudioStep::Video,
+                cx,
+            );
+        }
         let mut column = v_flex()
             .w_full()
             .gap(px(16.))
@@ -2167,14 +3474,53 @@ impl StudioDesk {
                             },
                         )),
                     )
-                    .child(self.action_button(
-                        "studio-export",
-                        self.labels.export_run.clone(),
-                        true,
-                        cx,
-                        StudioAction::Export,
-                    )),
-            );
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .flex_wrap()
+                            .child(self.action_button(
+                                "studio-export-srt",
+                                self.labels.export_srt.clone(),
+                                false,
+                                cx,
+                                StudioAction::ExportSidecar("srt".into()),
+                            ))
+                            .child(self.action_button(
+                                "studio-export-ass",
+                                self.labels.export_ass.clone(),
+                                false,
+                                cx,
+                                StudioAction::ExportSidecar("ass".into()),
+                            ))
+                            .child(self.action_button(
+                                "studio-export-jianying",
+                                self.labels.export_jianying.clone(),
+                                false,
+                                cx,
+                                StudioAction::ExportSidecar("jianying".into()),
+                            ))
+                            .child(self.action_button(
+                                "studio-mark-complete",
+                                if self.snapshot.status.as_ref() == "completed"
+                                {
+                                    self.labels.mark_active.clone()
+                                } else {
+                                    self.labels.mark_complete.clone()
+                                },
+                                false,
+                                cx,
+                                StudioAction::MarkComplete,
+                            ))
+                            .child(self.action_button(
+                                "studio-export",
+                                self.labels.export_run.clone(),
+                                true,
+                                cx,
+                                StudioAction::Export,
+                            )),
+                    ),
+            )
+            .child(self.export_picks(cx));
         if self.snapshot.films.is_empty() {
             column = column.child(
                 v_flex().w_full().items_center().py(px(12.)).child(
@@ -2328,7 +3674,7 @@ impl StudioDesk {
     }
 
     fn task_bar_summary(&self) -> String {
-        if !self.tasks_open && self.snapshot.tasks.len() == 1 {
+        if self.snapshot.tasks.len() == 1 {
             let task = &self.snapshot.tasks[0];
             format!("{} · {}", self.task_heading(task), self.task_status(task))
         } else {
@@ -2440,7 +3786,7 @@ impl StudioDesk {
                                     "task-stage-{id}"
                                 )))
                                 .theme(self.theme)
-                                .truncate(),
+                                .whitespace_normal(),
                         ),
                 )
                 .when(!preview.trim().is_empty(), |col| {
@@ -2467,6 +3813,465 @@ impl StudioDesk {
         )
         .ghost()
         .size(ControlSize::Small)
+    }
+
+    fn step_block(
+        &self,
+        id: &'static str,
+        body: SharedString,
+        action: SharedString,
+        step: StudioStep,
+        cx: &Context<'_, Self>,
+    ) -> gpui::AnyElement {
+        v_flex()
+            .w_full()
+            .gap(px(16.))
+            .child(
+                EmptyState::new(self.labels.not_ready.clone(), body)
+                    .theme(self.theme),
+            )
+            .child(self.action_button(
+                id,
+                action,
+                true,
+                cx,
+                StudioAction::SelectStep(step),
+            ))
+            .into_any_element()
+    }
+
+    fn export_picks(&self, cx: &Context<'_, Self>) -> Div {
+        let ready = self.ready_shot_ids();
+        let selected = self.export_ids();
+        let mut column = v_flex().w_full().gap(px(8.)).child(
+            Text::new(TextRole::Caption, self.labels.export_pick.clone())
+                .id("studio-export-pick")
+                .theme(self.theme),
+        );
+        let mut actions = h_flex().gap(px(8.)).flex_wrap();
+        actions = actions.child(
+            Button::new("studio-export-all", self.labels.select_ready.clone())
+                .ghost()
+                .size(ControlSize::Small)
+                .theme(self.theme)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.export_picks = None;
+                    cx.notify();
+                })),
+        );
+        actions = actions.child(
+            Button::new("studio-export-clear", self.labels.clear_pick.clone())
+                .ghost()
+                .size(ControlSize::Small)
+                .theme(self.theme)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.export_picks = Some(HashSet::new());
+                    cx.notify();
+                })),
+        );
+        column = column.child(actions);
+        let mut chips = h_flex().gap(px(8.)).flex_wrap();
+        for segment in &self.snapshot.segments {
+            if !ready.iter().any(|id| id == segment.id.as_ref()) {
+                continue;
+            }
+            let id = segment.id.to_string();
+            let on = selected.iter().any(|pick| pick == &id);
+            chips = chips.child(
+                filter_chip(
+                    SharedString::from(format!("studio-export-{id}")),
+                    short_title(&segment.title),
+                    on,
+                    &self.theme,
+                )
+                .on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        let mut picks =
+                            this.export_picks.clone().unwrap_or_else(|| {
+                                this.ready_shot_ids().into_iter().collect()
+                            });
+                        if !picks.insert(id.clone()) {
+                            picks.remove(&id);
+                        }
+                        this.export_picks = Some(picks);
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        column.child(chips)
+    }
+
+    fn shot_refs(&self, segment: &SegmentCard, cx: &Context<'_, Self>) -> Div {
+        let id = segment.id.to_string();
+        let suggested = self.suggested_assets(segment);
+        let mut column = v_flex().w_full().gap(px(8.));
+        let mut head = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                Text::new(
+                    TextRole::Caption,
+                    format!(
+                        "{} {}/{}",
+                        self.labels.ref_title,
+                        segment.binds.len(),
+                        self.snapshot.ref_limit
+                    ),
+                )
+                .id(SharedString::from(format!("shot-ref-title-{id}")))
+                .theme(self.theme),
+            );
+        let mut tools = h_flex().gap(px(6.));
+        if !suggested.is_empty() {
+            let sync_id = id.clone();
+            tools = tools.child(
+                Button::new(
+                    SharedString::from(format!("shot-sync-{id}")),
+                    format!("{} ({})", self.labels.ref_sync, suggested.len()),
+                )
+                .ghost()
+                .size(ControlSize::Small)
+                .theme(self.theme)
+                .on_click(cx.listener(
+                    move |_this, _: &ClickEvent, _, cx| {
+                        cx.emit(StudioAction::SyncMentions(sync_id.clone()));
+                    },
+                )),
+            );
+        }
+        tools = tools.child(
+            Button::new(
+                SharedString::from(format!("shot-pick-{id}")),
+                self.labels.ref_add.clone(),
+            )
+            .ghost()
+            .size(ControlSize::Small)
+            .theme(self.theme)
+            .on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    this.ref_picker_open = !this.ref_picker_open;
+                    cx.notify();
+                },
+            )),
+        );
+        head = head.child(tools);
+        column = column.child(head);
+        if segment.binds.is_empty() && suggested.is_empty() {
+            column = column.child(
+                Text::new(TextRole::Meta, self.labels.ref_empty.clone())
+                    .id(SharedString::from(format!("shot-ref-empty-{id}")))
+                    .theme(self.theme)
+                    .whitespace_normal(),
+            );
+        }
+        let mut strip = h_flex().w_full().gap(px(8.)).flex_wrap();
+        let mut ready_index = 0_usize;
+        for bind in &segment.binds {
+            let ready = bind.image_rel.is_some();
+            if ready {
+                ready_index = ready_index.saturating_add(1);
+            }
+            strip = strip.child(self.ref_card(
+                segment,
+                bind,
+                ready.then_some(ready_index),
+                false,
+                cx,
+            ));
+        }
+        for asset in suggested {
+            let bind = ShotBind {
+                id: asset.id.clone(),
+                kind: asset.kind.clone(),
+                name: asset.name.clone(),
+                image_rel: asset.image_rel.clone(),
+                styling_id: None,
+                stylings: asset.stylings.clone(),
+            };
+            strip = strip.child(self.ref_card(segment, &bind, None, true, cx));
+        }
+        column = column.child(strip);
+        if self.ref_picker_open {
+            column = column.child(self.ref_picker(segment, cx));
+        }
+        column
+    }
+
+    fn ref_card(
+        &self,
+        segment: &SegmentCard,
+        bind: &ShotBind,
+        order: Option<usize>,
+        suggestion: bool,
+        cx: &Context<'_, Self>,
+    ) -> Div {
+        let segment_id = segment.id.to_string();
+        let bible_id = bind.id.to_string();
+        let name = bind.name.to_string();
+        let ready = bind.image_rel.is_some();
+        let badge = if suggestion {
+            self.labels.ref_unbound.to_string()
+        } else if let Some(index) = order {
+            format!("图{index}")
+        } else {
+            self.labels.ref_pending.to_string()
+        };
+        let mut card = v_flex()
+            .w(px(96.))
+            .gap(px(6.))
+            .child(self.ref_thumb(bind, &segment_id));
+        card = card.child(
+            Text::new(TextRole::Caption, badge)
+                .id(SharedString::from(format!(
+                    "shot-ref-badge-{segment_id}-{bible_id}"
+                )))
+                .theme(self.theme),
+        );
+        card = card.child(
+            Text::new(TextRole::Meta, bind.name.clone())
+                .id(SharedString::from(format!(
+                    "shot-ref-name-{segment_id}-{bible_id}"
+                )))
+                .theme(self.theme)
+                .truncate(),
+        );
+        let mut actions = h_flex().gap(px(4.)).flex_wrap();
+        let mention_segment = segment_id.clone();
+        actions = actions.child(
+            filter_chip(
+                SharedString::from(format!(
+                    "shot-ref-at-{segment_id}-{bible_id}"
+                )),
+                "@",
+                false,
+                &self.theme,
+            )
+            .on_click(cx.listener(
+                move |_this, _: &ClickEvent, _, cx| {
+                    cx.emit(StudioAction::InsertMention(format!(
+                        "{mention_segment}|{name}"
+                    )));
+                },
+            )),
+        );
+        if bind.kind.as_ref() == "character" {
+            let voice_segment = segment_id.clone();
+            let voice_name = bind.name.to_string();
+            actions = actions.child(
+                filter_chip(
+                    SharedString::from(format!(
+                        "shot-ref-voice-{segment_id}-{bible_id}"
+                    )),
+                    "#",
+                    false,
+                    &self.theme,
+                )
+                .on_click(cx.listener(
+                    move |_this, _: &ClickEvent, _, cx| {
+                        cx.emit(StudioAction::InsertVoice(format!(
+                            "{voice_segment}|{voice_name}"
+                        )));
+                    },
+                )),
+            );
+        }
+        if !suggestion && !bind.stylings.is_empty() {
+            let default_segment = segment_id.clone();
+            let default_bible = bible_id.clone();
+            actions = actions.child(
+                filter_chip(
+                    SharedString::from(format!(
+                        "shot-styling-default-{segment_id}-{bible_id}"
+                    )),
+                    self.labels.styling_default.clone(),
+                    bind.styling_id.is_none(),
+                    &self.theme,
+                )
+                .on_click(cx.listener(
+                    move |_this, _: &ClickEvent, _, cx| {
+                        cx.emit(StudioAction::PickShotStyling(format!(
+                            "{default_segment}|{default_bible}|"
+                        )));
+                    },
+                )),
+            );
+            for styling in &bind.stylings {
+                let styling_id = styling.id.to_string();
+                let pick_segment = segment_id.clone();
+                let pick_bible = bible_id.clone();
+                let on =
+                    bind.styling_id.as_deref() == Some(styling.id.as_ref());
+                actions = actions.child(
+                    filter_chip(
+                        SharedString::from(format!(
+                            "shot-styling-{segment_id}-{styling_id}"
+                        )),
+                        styling.name.clone(),
+                        on,
+                        &self.theme,
+                    )
+                    .on_click(cx.listener(
+                        move |_this, _: &ClickEvent, _, cx| {
+                            cx.emit(StudioAction::PickShotStyling(format!(
+                                "{pick_segment}|{pick_bible}|{styling_id}"
+                            )));
+                        },
+                    )),
+                );
+            }
+        }
+        if suggestion {
+            let bind_segment = segment_id.clone();
+            let bind_bible = bible_id.clone();
+            actions = actions.child(
+                filter_chip(
+                    SharedString::from(format!(
+                        "shot-ref-bind-{segment_id}-{bible_id}"
+                    )),
+                    self.labels.ref_add.clone(),
+                    false,
+                    &self.theme,
+                )
+                .on_click(cx.listener(
+                    move |_this, _: &ClickEvent, _, cx| {
+                        cx.emit(StudioAction::ToggleBind(format!(
+                            "{bind_segment}|{bind_bible}"
+                        )));
+                    },
+                )),
+            );
+        } else {
+            let remove_segment = segment_id.clone();
+            let remove_bible = bible_id.clone();
+            actions = actions.child(
+                filter_chip(
+                    SharedString::from(format!(
+                        "shot-ref-remove-{segment_id}-{bible_id}"
+                    )),
+                    self.labels.ref_remove.clone(),
+                    false,
+                    &self.theme,
+                )
+                .on_click(cx.listener(
+                    move |_this, _: &ClickEvent, _, cx| {
+                        cx.emit(StudioAction::ToggleBind(format!(
+                            "{remove_segment}|{remove_bible}"
+                        )));
+                    },
+                )),
+            );
+        }
+        if !ready {
+            let goto = bible_id.clone();
+            actions = actions.child(
+                filter_chip(
+                    SharedString::from(format!(
+                        "shot-ref-goto-{segment_id}-{bible_id}"
+                    )),
+                    self.labels.ref_goto.clone(),
+                    false,
+                    &self.theme,
+                )
+                .on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        this.selected_asset = Some(goto.clone());
+                        cx.emit(StudioAction::SelectStep(StudioStep::Assets));
+                    },
+                )),
+            );
+        }
+        card.child(actions)
+    }
+
+    fn ref_thumb(&self, bind: &ShotBind, segment_id: &str) -> Div {
+        let mut frame = div()
+            .w_full()
+            .h(px(72.))
+            .rounded(self.theme.radius_card())
+            .overflow_hidden()
+            .bg(self.theme.soft())
+            .flex()
+            .items_center()
+            .justify_center();
+        if let Some(rel) = bind.image_rel.as_deref()
+            && let Some(image) = self.cached(rel)
+        {
+            frame = frame.child(
+                gpui::img(image)
+                    .w_full()
+                    .h(px(72.))
+                    .object_fit(gpui::ObjectFit::Cover),
+            );
+        } else {
+            frame = frame.child(
+                Text::new(TextRole::Caption, self.kind_label(&bind.kind))
+                    .id(SharedString::from(format!(
+                        "shot-ref-kind-{segment_id}-{}",
+                        bind.id
+                    )))
+                    .theme(self.theme),
+            );
+        }
+        frame
+    }
+
+    fn ref_picker(&self, segment: &SegmentCard, cx: &Context<'_, Self>) -> Div {
+        let mut row = h_flex().w_full().gap(px(6.)).flex_wrap();
+        for asset in &self.snapshot.assets {
+            if segment
+                .binds
+                .iter()
+                .any(|bind| bind.id.as_ref() == asset.id.as_ref())
+            {
+                continue;
+            }
+            let segment_id = segment.id.to_string();
+            let bible_id = asset.id.to_string();
+            row = row.child(
+                filter_chip(
+                    SharedString::from(format!(
+                        "shot-pick-{segment_id}-{bible_id}"
+                    )),
+                    asset.name.clone(),
+                    false,
+                    &self.theme,
+                )
+                .on_click(cx.listener(
+                    move |_this, _: &ClickEvent, _, cx| {
+                        cx.emit(StudioAction::ToggleBind(format!(
+                            "{segment_id}|{bible_id}"
+                        )));
+                    },
+                )),
+            );
+        }
+        v_flex().w_full().gap(px(6.)).child(row)
+    }
+
+    fn suggested_assets<'a>(
+        &'a self,
+        segment: &SegmentCard,
+    ) -> Vec<&'a AssetCard> {
+        self.snapshot
+            .assets
+            .iter()
+            .filter(|asset| {
+                if segment
+                    .binds
+                    .iter()
+                    .any(|bind| bind.id.as_ref() == asset.id.as_ref())
+                {
+                    return false;
+                }
+                let token = format!("@{}", asset.name);
+                segment.prompt.contains(&token)
+                    || (asset.name.chars().count() >= 2
+                        && segment.story.contains(asset.name.as_ref()))
+            })
+            .collect()
     }
 
     fn action_button(
@@ -2837,11 +4642,24 @@ impl StudioDesk {
             "json" => self.labels.fault_json.to_string(),
             "upload" => self.labels.fault_upload.to_string(),
             "export" => self.labels.fault_export.to_string(),
-            "unknown" | "unknown_submit" | "submission_unknown" => {
+            "unknown"
+            | "unknown_submit"
+            | "submission_unknown"
+            | "the submit response was not stored" => {
                 self.labels.unknown_submit.to_string()
             }
-            _ if picture => self.labels.fail_picture.to_string(),
-            _ => self.labels.fail_video.to_string(),
+            "auth" => self.labels.fault_auth.to_string(),
+            "cancelled" => self.labels.fault_cancelled.to_string(),
+            _ if trimmed.is_empty() && picture => {
+                self.labels.fail_picture.to_string()
+            }
+            _ if trimmed.is_empty() => self.labels.fail_video.to_string(),
+            _ if trimmed.chars().count() > 96 => {
+                let mut chars = trimmed.chars();
+                let head: String = chars.by_ref().take(96).collect();
+                format!("{head}…")
+            }
+            _ => trimmed.to_string(),
         }
     }
 
@@ -3198,12 +5016,18 @@ impl OpenModelMenu {
 fn is_busy(state: &str) -> bool {
     matches!(
         state,
-        "submitting" | "polling" | "running" | "downloading" | "saving"
+        "queued"
+            | "submitting"
+            | "polling"
+            | "running"
+            | "downloading"
+            | "saving"
     )
 }
 
 fn stage_progress(state: &str) -> f32 {
     match state {
+        "queued" => 0.08,
         "submitting" => 0.2,
         "polling" | "running" => 0.5,
         "downloading" => 0.75,
@@ -3231,12 +5055,26 @@ fn readable_detail(detail: &str) -> Option<String> {
     }
 }
 
+const SAMPLE_STORY: &str = "暴雨夜的旧城区霓虹闪烁。私家侦探林深站在“白噪音”咖啡馆屋檐下，手里捏着一枚停在十一点零五分的怀表。一辆黑色轿车悄然停在积水路边，身穿米色风衣的苏晚撑着黑伞走下车，将一封印有暗金鸢尾花火漆的信封递到林深面前。“三年前那场美术馆失火案，监控里最后出现的人根本不是馆长。”苏晚声音很轻，却带着不容置疑的冷静。林深垂眸看着信封里露出的半张旧底片，瞳孔微缩——照片背影里的人，正戴着与他手中一模一样的怀表。";
+
 fn load_images(root: &str, snapshot: &StudioSnapshot) -> Vec<ImageCache> {
     let mut images = Vec::new();
     let mut rels = Vec::new();
     for asset in &snapshot.assets {
         if let Some(rel) = asset.image_rel.clone() {
             rels.push(rel);
+        }
+        for styling in &asset.stylings {
+            if let Some(rel) = styling.image_rel.clone() {
+                rels.push(rel);
+            }
+        }
+    }
+    for segment in &snapshot.segments {
+        for bind in &segment.binds {
+            if let Some(rel) = bind.image_rel.clone() {
+                rels.push(rel);
+            }
         }
     }
     for segment in &snapshot.segments {

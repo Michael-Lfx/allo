@@ -2966,7 +2966,6 @@ dependencies = [
 name = "flowy-media-jobs"
 version = "1.8.0"
 dependencies = [
- "base64 0.22.1",
  "flowy-auth",
  "flowy-core",
  "flowy-media-compose",

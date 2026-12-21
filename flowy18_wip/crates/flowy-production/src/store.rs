@@ -54,6 +54,20 @@ CREATE TABLE IF NOT EXISTS voice_ref (
     rel_path TEXT NOT NULL,
     source TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS character_styling (
+    id TEXT PRIMARY KEY,
+    bible_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    styling TEXT NOT NULL,
+    image_rel TEXT,
+    UNIQUE(bible_id, name)
+);
+CREATE TABLE IF NOT EXISTS segment_styling (
+    segment_id TEXT NOT NULL,
+    bible_id TEXT NOT NULL,
+    styling_id TEXT NOT NULL,
+    PRIMARY KEY(segment_id, bible_id)
+);
 CREATE TABLE IF NOT EXISTS segment (
     id TEXT PRIMARY KEY,
     episode_id TEXT NOT NULL,
@@ -152,6 +166,35 @@ pub struct AssetRow {
     pub name: String,
     pub file_rel: String,
     pub image_rel: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindRow {
+    pub bible_id: String,
+    pub name: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StylingRow {
+    pub id: String,
+    pub bible_id: String,
+    pub name: String,
+    pub styling: String,
+    pub image_rel: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceRow {
+    pub bible_id: String,
+    pub rel_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotRow {
+    pub id: String,
+    pub kind: String,
+    pub payload: String,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -472,6 +515,26 @@ impl ProductionStore {
 
     pub fn delete_bible(&self, bible_id: &str) -> Result<(), StoreError> {
         self.conn.execute(
+            "DELETE FROM segment_styling WHERE bible_id = ?1",
+            params![bible_id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM character_styling WHERE bible_id = ?1",
+            params![bible_id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM voice_ref WHERE bible_id = ?1",
+            params![bible_id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM asset_image WHERE bible_id = ?1",
+            params![bible_id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM segment_bind WHERE bible_id = ?1",
+            params![bible_id],
+        )?;
+        self.conn.execute(
             "DELETE FROM bible_link WHERE id = ?1",
             params![bible_id],
         )?;
@@ -486,6 +549,10 @@ impl ProductionStore {
             .linked("SELECT 1 FROM voice_ref WHERE bible_id = ?1", bible_id)?
             || self.linked(
                 "SELECT 1 FROM segment_bind WHERE bible_id = ?1",
+                bible_id,
+            )?
+            || self.linked(
+                "SELECT 1 FROM character_styling WHERE bible_id = ?1",
                 bible_id,
             )?)
     }
@@ -535,6 +602,296 @@ impl ProductionStore {
             params![fresh_id("voi"), bible_id, rel_path],
         )?;
         Ok(())
+    }
+
+    pub fn voices(&self) -> Result<Vec<VoiceRow>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT bible_id, rel_path FROM voice_ref ORDER BY bible_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(VoiceRow {
+                bible_id: row.get(0)?,
+                rel_path: row.get(1)?,
+            })
+        })?;
+        let mut voices = Vec::new();
+        for row in rows {
+            voices.push(row?);
+        }
+        Ok(voices)
+    }
+
+    pub fn clear_voice(&self, bible_id: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM voice_ref WHERE bible_id = ?1",
+            params![bible_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_voice_bytes(
+        &self,
+        bible_id: &str,
+        bytes: &[u8],
+        extension: &str,
+    ) -> Result<String, StoreError> {
+        let hash = hex_hash(bytes);
+        let rel = format!("素材/voice/{hash}.{extension}");
+        self.write_rel(&rel, bytes)?;
+        self.record_voice(bible_id, &rel)?;
+        Ok(rel)
+    }
+
+    pub fn stylings(
+        &self,
+        bible_id: &str,
+    ) -> Result<Vec<StylingRow>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, bible_id, name, styling, image_rel
+             FROM character_styling WHERE bible_id = ?1 ORDER BY name",
+        )?;
+        let rows = statement.query_map(params![bible_id], |row| {
+            Ok(StylingRow {
+                id: row.get(0)?,
+                bible_id: row.get(1)?,
+                name: row.get(2)?,
+                styling: row.get(3)?,
+                image_rel: row.get(4)?,
+            })
+        })?;
+        let mut stylings = Vec::new();
+        for row in rows {
+            stylings.push(row?);
+        }
+        Ok(stylings)
+    }
+
+    pub fn all_stylings(&self) -> Result<Vec<StylingRow>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, bible_id, name, styling, image_rel
+             FROM character_styling ORDER BY bible_id, name",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(StylingRow {
+                id: row.get(0)?,
+                bible_id: row.get(1)?,
+                name: row.get(2)?,
+                styling: row.get(3)?,
+                image_rel: row.get(4)?,
+            })
+        })?;
+        let mut stylings = Vec::new();
+        for row in rows {
+            stylings.push(row?);
+        }
+        Ok(stylings)
+    }
+
+    pub fn upsert_styling(
+        &self,
+        bible_id: &str,
+        name: &str,
+        styling: &str,
+    ) -> Result<String, StoreError> {
+        if let Some(id) = self
+            .conn
+            .query_row(
+                "SELECT id FROM character_styling WHERE bible_id = ?1 AND name = ?2",
+                params![bible_id, name],
+                |row| row.get(0),
+            )
+            .optional()?
+        {
+            self.conn.execute(
+                "UPDATE character_styling SET styling = ?1 WHERE id = ?2",
+                params![styling, id],
+            )?;
+            return Ok(id);
+        }
+        let id = fresh_id("sty");
+        self.conn.execute(
+            "INSERT INTO character_styling (id, bible_id, name, styling, image_rel)
+             VALUES (?1, ?2, ?3, ?4, NULL)",
+            params![id, bible_id, name, styling],
+        )?;
+        Ok(id)
+    }
+
+    pub fn delete_styling(&self, styling_id: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM segment_styling WHERE styling_id = ?1",
+            params![styling_id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM character_styling WHERE id = ?1",
+            params![styling_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_styling_bytes(
+        &self,
+        styling_id: &str,
+        bytes: &[u8],
+        extension: &str,
+    ) -> Result<String, StoreError> {
+        let hash = hex_hash(bytes);
+        let rel = format!("素材/images/{hash}.{extension}");
+        self.write_rel(&rel, bytes)?;
+        let changed = self.conn.execute(
+            "UPDATE character_styling SET image_rel = ?1 WHERE id = ?2",
+            params![rel, styling_id],
+        )?;
+        if changed == 0 {
+            Err(StoreError::Missing)
+        } else {
+            Ok(rel)
+        }
+    }
+
+    pub fn shot_stylings(
+        &self,
+        segment_id: &str,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT bible_id, styling_id FROM segment_styling WHERE segment_id = ?1",
+        )?;
+        let rows = statement.query_map(params![segment_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        let mut picks = Vec::new();
+        for row in rows {
+            picks.push(row?);
+        }
+        Ok(picks)
+    }
+
+    pub fn set_shot_styling(
+        &self,
+        segment_id: &str,
+        bible_id: &str,
+        styling_id: Option<&str>,
+    ) -> Result<(), StoreError> {
+        if let Some(styling_id) = styling_id {
+            self.conn.execute(
+                "INSERT INTO segment_styling (segment_id, bible_id, styling_id)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(segment_id, bible_id) DO UPDATE SET styling_id = excluded.styling_id",
+                params![segment_id, bible_id, styling_id],
+            )?;
+        } else {
+            self.conn.execute(
+                "DELETE FROM segment_styling WHERE segment_id = ?1 AND bible_id = ?2",
+                params![segment_id, bible_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn update_duration(
+        &self,
+        segment_id: &str,
+        duration_secs: u32,
+    ) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE segment SET duration_secs = ?1 WHERE id = ?2",
+            params![i64::from(duration_secs), segment_id],
+        )?;
+        if changed == 0 {
+            Err(StoreError::Missing)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn update_shot_text(
+        &self,
+        segment_id: &str,
+        description: &str,
+        atmosphere: &str,
+        video_prompt: &str,
+    ) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE segment SET description = ?1, atmosphere = ?2, video_prompt = ?3 WHERE id = ?4",
+            params![description, atmosphere, video_prompt, segment_id],
+        )?;
+        if changed == 0 {
+            Err(StoreError::Missing)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn set_episode_status(
+        &self,
+        episode_id: &str,
+        status: &str,
+    ) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE episode SET status = ?1 WHERE id = ?2",
+            params![status, episode_id],
+        )?;
+        if changed == 0 {
+            Err(StoreError::Missing)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn snapshot(&self, id: &str) -> Result<SnapshotRow, StoreError> {
+        self.conn
+            .query_row(
+                "SELECT id, kind, payload FROM snapshot WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok(SnapshotRow {
+                        id: row.get(0)?,
+                        kind: row.get(1)?,
+                        payload: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or(StoreError::Missing)
+    }
+
+    pub fn prune_snapshots(
+        &self,
+        episode_id: &str,
+        kind: &str,
+        keep: usize,
+    ) -> Result<(), StoreError> {
+        let rows = self.snapshots(episode_id, kind)?;
+        for row in rows.into_iter().skip(keep) {
+            self.conn.execute(
+                "DELETE FROM snapshot WHERE id = ?1",
+                params![row.id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn snapshots(
+        &self,
+        episode_id: &str,
+        kind: &str,
+    ) -> Result<Vec<SnapshotRow>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, kind, payload FROM snapshot
+             WHERE episode_id = ?1 AND kind = ?2 ORDER BY rowid DESC",
+        )?;
+        let rows = statement.query_map(params![episode_id, kind], |row| {
+            Ok(SnapshotRow {
+                id: row.get(0)?,
+                kind: row.get(1)?,
+                payload: row.get(2)?,
+            })
+        })?;
+        let mut snapshots = Vec::new();
+        for row in rows {
+            snapshots.push(row?);
+        }
+        Ok(snapshots)
     }
 
     pub fn record_asset_bytes(
@@ -657,6 +1014,12 @@ impl ProductionStore {
             params![episode_id],
         )?;
         self.conn.execute(
+            "DELETE FROM segment_styling WHERE segment_id IN (
+                SELECT id FROM segment WHERE episode_id = ?1
+             )",
+            params![episode_id],
+        )?;
+        self.conn.execute(
             "DELETE FROM segment_bind WHERE segment_id IN (
                 SELECT id FROM segment WHERE episode_id = ?1
              )",
@@ -667,6 +1030,22 @@ impl ProductionStore {
             params![episode_id],
         )?;
         Ok(())
+    }
+
+    pub fn point_source(
+        &self,
+        episode_id: &str,
+        source_rel: &str,
+    ) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE episode SET source_rel = ?1 WHERE id = ?2",
+            params![source_rel, episode_id],
+        )?;
+        if changed == 0 {
+            Err(StoreError::Missing)
+        } else {
+            Ok(())
+        }
     }
 
     pub fn point_script(
@@ -722,6 +1101,87 @@ impl ProductionStore {
         Ok(bindings)
     }
 
+    pub fn bind_rows(
+        &self,
+        segment_id: &str,
+    ) -> Result<Vec<BindRow>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT bible_link.id, bible_link.name, segment_bind.kind
+             FROM segment_bind
+             JOIN bible_link ON bible_link.id = segment_bind.bible_id
+             WHERE segment_bind.segment_id = ?1
+             ORDER BY segment_bind.kind, bible_link.name",
+        )?;
+        let rows = statement.query_map(params![segment_id], |row| {
+            Ok(BindRow {
+                bible_id: row.get(0)?,
+                name: row.get(1)?,
+                kind: row.get(2)?,
+            })
+        })?;
+        let mut bindings = Vec::new();
+        for row in rows {
+            bindings.push(row?);
+        }
+        Ok(bindings)
+    }
+
+    pub fn unbind_segment(
+        &self,
+        segment_id: &str,
+        bible_id: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM segment_bind WHERE segment_id = ?1 AND bible_id = ?2",
+            params![segment_id, bible_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn unbind_kind(
+        &self,
+        segment_id: &str,
+        kind: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM segment_bind WHERE segment_id = ?1 AND kind = ?2",
+            params![segment_id, kind],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_scene_bible_id(
+        &self,
+        segment_id: &str,
+        scene_bible_id: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE segment SET scene_bible_id = ?1 WHERE id = ?2",
+            params![scene_bible_id, segment_id],
+        )?;
+        if changed == 0 {
+            Err(StoreError::Missing)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn update_video_prompt(
+        &self,
+        segment_id: &str,
+        video_prompt: &str,
+    ) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE segment SET video_prompt = ?1 WHERE id = ?2",
+            params![video_prompt, segment_id],
+        )?;
+        if changed == 0 {
+            Err(StoreError::Missing)
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn enqueue_payload(
         &self,
         kind: &str,
@@ -751,7 +1211,38 @@ impl ProductionStore {
              ) VALUES (?1, ?2, 'queued', NULL, ?3, ?4, ?5, ?6, ?7, NULL, NULL, NULL, 0, NULL, 0)",
             params![id, kind, episode_id, segment_id, bible_id, payload_json, payload_hash],
         )?;
+        self.dismiss_resolved_tasks()?;
         Ok(id)
+    }
+
+    /// Hides finished failures that no longer need a dock row.
+    ///
+    /// Cancelled work leaves at once. A later retry for the same reference
+    /// image or shot also retires the older failure. The latest unresolved
+    /// failure stays so the reason remains visible.
+    pub fn dismiss_resolved_tasks(&self) -> Result<(), StoreError> {
+        self.conn.execute_batch(
+            "UPDATE media_task SET stage = 'dismissed'
+             WHERE stage = 'failed' AND (
+                fault = 'interrupted' OR error_text = 'cancelled'
+                OR EXISTS (
+                    SELECT 1 FROM media_task AS newer
+                    WHERE newer.rowid > media_task.rowid
+                      AND newer.stage != 'dismissed'
+                      AND (
+                        (
+                            media_task.bible_id IS NOT NULL
+                            AND newer.bible_id = media_task.bible_id
+                        )
+                        OR (
+                            media_task.segment_id IS NOT NULL
+                            AND newer.segment_id = media_task.segment_id
+                        )
+                      )
+                )
+             );",
+        )?;
+        Ok(())
     }
 
     pub fn mark_submitting(&self, task_id: &str) -> Result<(), StoreError> {
@@ -825,6 +1316,7 @@ impl ProductionStore {
              WHERE id = ?1",
             params![task_id, rel_path],
         )?;
+        self.dismiss_resolved_tasks()?;
         Ok(())
     }
 
@@ -838,6 +1330,7 @@ impl ProductionStore {
             "UPDATE media_task SET stage = 'failed', fault = ?2, error_text = ?3 WHERE id = ?1",
             params![task_id, fault.as_str(), message],
         )?;
+        self.dismiss_resolved_tasks()?;
         Ok(())
     }
 
@@ -885,7 +1378,7 @@ impl ProductionStore {
                     payload_hash, upstream_id, result_url, rel_path, credits_consumed,
                     error_text, attempts
              FROM media_task
-             WHERE stage NOT IN ('completed')
+             WHERE stage NOT IN ('completed', 'dismissed')
              ORDER BY rowid",
         )?;
         let rows = statement.query_map([], task_from_row)?;
@@ -969,6 +1462,24 @@ impl ProductionStore {
             "UPDATE take SET is_primary = 1 WHERE id = ?1",
             params![take_id],
         )?;
+        Ok(())
+    }
+
+    pub fn delete_take(&self, take_id: &str) -> Result<(), StoreError> {
+        let primary: i64 = self
+            .conn
+            .query_row(
+                "SELECT is_primary FROM take WHERE id = ?1",
+                params![take_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(StoreError::Missing)?;
+        if primary != 0 {
+            return Err(StoreError::Missing);
+        }
+        self.conn
+            .execute("DELETE FROM take WHERE id = ?1", params![take_id])?;
         Ok(())
     }
 

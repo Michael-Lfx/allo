@@ -9,7 +9,6 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-base64 = { workspace = true }
 flowy-auth = { workspace = true }
 flowy-core = { workspace = true }
 flowy-media-compose = { workspace = true }
