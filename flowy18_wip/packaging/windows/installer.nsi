@@ -133,6 +133,19 @@ valuesFree:
 
 Function .onInit
   !insertmacro Initialize
+  ; This installer is a 32-bit process. Inspect the native x64 system directory.
+  IfFileExists "$WINDIR\Sysnative\vcruntime140.dll" runtimePresent
+    !insertmacro Stop 1157 "缺少 Microsoft Visual C++ x64 运行库，程序无法启动。请按组织要求从微软官方下载并安装后重试。$\r$\nhttps://aka.ms/vc14/vc_redist.x64.exe"
+runtimePresent:
+  IfFileExists "$WINDIR\Sysnative\icuuc.dll" icuPresent
+    !insertmacro Stop 1157 "缺少 Windows x64 的 icuuc.dll。请检查系统版本和系统更新，勿单独下载 DLL。"
+icuPresent:
+  IfFileExists "$WINDIR\Sysnative\d3d11.dll" d3dPresent
+    !insertmacro Stop 1157 "缺少 Windows Direct3D 11。请检查系统和图形驱动。"
+d3dPresent:
+  IfFileExists "$WINDIR\Sysnative\dxgi.dll" dxgiPresent
+    !insertmacro Stop 1157 "缺少 Windows DXGI。请检查系统和图形驱动。"
+dxgiPresent:
   StrCpy $Updating 0
   StrCpy $Created 0
   ReadRegStr $0 HKCU "${KEY}" "Owner"

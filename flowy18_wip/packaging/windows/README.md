@@ -11,6 +11,14 @@
 
 Stable 沿用既有 FlowyStudio 资料。两个安装包都不会自动把旧版 %APPDATA%\Flowy\Flowy\data 迁入当前目录。旧版切换未完成时拒绝打开对应库。如需迁移，请先备份并退出相关实例，再按原有未设置 FLOWY_WINDOWS_CHANNEL 的 Windows 主机迁移流程单独处理，完成后再运行 Stable。不要手动删除迁移标记。
 
+## 运行环境和启动失败
+
+建议使用更新到最新补丁的 Windows 11 x64，具备可用的 Direct3D 11 图形设备、DXGI、系统 ICU 和 [Microsoft Visual C++ v14 x64 运行库](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist)。安装包不携带系统 DLL，不安装全局组件。首次使用可能需要联网准备 Flowy 的应用环境。托管机含开发工具和预装运行库，通过该机验证不证明未装运行库的电脑也能运行。
+
+- 若提示缺少 VCRUNTIME140.dll，请按所在组织的要求安装或修复[微软官方 x64 运行库](https://aka.ms/vc14/vc_redist.x64.exe)。若缺少系统 ICU、Direct3D 或 DXGI，请通过 Windows 系统更新和设备厂商检查系统与驱动。静默安装预检缺少这些文件时返回 1157。文件存在不保证版本、图形设备或权限可用。
+- 若启动后黑框闪过且没有主窗口，请先检查系统错误框、事件查看器的“Windows 日志 → 应用程序”和本通道数据根下的 logs。启动早期失败可能没有应用日志。请仅反馈脱敏后的时间、应用版本、系统版本、退出码和错误模块名。不要发账户、凭据或整个数据目录。
+- 若提示无法打开资料目录，请确认安装来源与当前用户的 AppData 访问条件，请勿改用管理员启动、修改权限或删除实例锁。运行中请用 Ctrl+Q 完全退出后再升级。
+
 ## 构建与复打包
 
 先在 Windows x64 MSVC 环境按仓库编译互斥规则构建。PowerShell 7 下从 flowy18_wip 目录执行，示例使用 Preview。改为 stable 可构建正式通道。版本前三段来自工作区，末段是显式的 0 至 65535 构建号。升级演练使用同一源码的不同构建号，仅验证文件更替。
