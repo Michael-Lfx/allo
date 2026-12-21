@@ -80,6 +80,12 @@ macro_rules! define_string_id {
 }
 
 define_string_id!(
+    AssignmentId,
+    "AssignmentId",
+    "assignment",
+    "One delegated responsibility on a Router goal."
+);
+define_string_id!(
     BoardTaskId,
     "BoardTaskId",
     "board",

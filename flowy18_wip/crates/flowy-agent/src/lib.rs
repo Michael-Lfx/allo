@@ -76,8 +76,9 @@ pub use flowy_agent_core::{
     },
 };
 pub use flowy_agent_store::{
-    ActionReversibility, BoardTaskId, CheckOutcome, NamedCheckOutcome,
-    PreservedConflictCopy, ReportStaleReason, RollbackReport, RouterTask,
+    ActionReversibility, AssignmentId, AssignmentOutcome, AssignmentPhase,
+    BoardTaskId, CheckOutcome, NamedCheckOutcome, PreservedConflictCopy,
+    ReportStaleReason, RollbackReport, RouterAssignment, RouterTask,
     RouterTaskChange, RouterTaskCursor, RouterTaskDraft, RouterTaskPage,
     VerifyReportRecord,
 };
@@ -101,17 +102,17 @@ pub use handle::{
     MAX_ISOLATED_QA_MEMORY_CHARS, ManagedPlanWriteReceipt, MessageSearchHit,
     PendingFoldIntent, PendingFoldResolution, PreciseSearchResults,
     PrimaryRouterStatus, ReportedContextUsage, RoutedPendingCard,
-    ScopedRouterTaskPage, SearchStatsSnapshot, SessionDeliverablesSummary,
-    SessionInspectorSnapshot, SessionInvocationRecord, SessionSearchHit,
-    SessionSummary, SettledSessionResult, StopTarget, StopWorkResult,
-    TaskTarget, VerifiedDirectUserMessage, VerifiedSummaryContext,
-    VerifiedUndoTarget, WindowReadStats, WorkSearchHit, WorkStageSnapshot,
-    WorkStatus, check_isolated_qa_destination_budget,
-    compose_isolated_qa_prompts, count_isolated_qa_memory_chars,
-    guard_dispatch_directory_hijack, is_plain_text_submission,
-    issue_router_managed_plan_write, pending_card_summary_title,
-    render_isolated_qa_memory_block, sanitize_user_facing_text, sha256_bytes,
-    write_managed_plan,
+    RouterAssignmentAttempt, RouterTaskRole, ScopedRouterTaskPage,
+    SearchStatsSnapshot, SessionDeliverablesSummary, SessionInspectorSnapshot,
+    SessionInvocationRecord, SessionSearchHit, SessionSummary,
+    SettledSessionResult, StopTarget, StopWorkResult, TaskTarget,
+    VerifiedDirectUserMessage, VerifiedSummaryContext, VerifiedUndoTarget,
+    WindowReadStats, WorkSearchHit, WorkStageSnapshot, WorkStatus,
+    check_isolated_qa_destination_budget, compose_isolated_qa_prompts,
+    count_isolated_qa_memory_chars, guard_dispatch_directory_hijack,
+    is_plain_text_submission, issue_router_managed_plan_write,
+    pending_card_summary_title, render_isolated_qa_memory_block,
+    sanitize_user_facing_text, sha256_bytes, write_managed_plan,
 };
 pub use index::{CURRENT_INDEX_SCHEMA_VERSION, validate_session_index};
 pub use local_path::{

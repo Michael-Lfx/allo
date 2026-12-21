@@ -72,12 +72,12 @@ pub struct RouterTaskPage {
     pub revision: u64,
 }
 
-const SELECT_TASKS: &str =
+pub(super) const SELECT_TASKS: &str =
     "SELECT task_id, plan_key, item_key, title, acceptance, depends_on,
             position, row_rev, goal_rev, state, create_digest
      FROM router_tasks WHERE root_session_id = ?1 AND scope_key = ?2";
 
-fn read_task(row: &Row<'_>) -> StoreResult<RouterTask> {
+pub(super) fn read_task(row: &Row<'_>) -> StoreResult<RouterTask> {
     Ok(RouterTask {
         task_id: BoardTaskId::new(row.get::<_, String>(0)?)?,
         plan_key: row.get(1)?,
@@ -92,7 +92,7 @@ fn read_task(row: &Row<'_>) -> StoreResult<RouterTask> {
     })
 }
 
-fn validate_key(key: &str) -> StoreResult<()> {
+pub(super) fn validate_key(key: &str) -> StoreResult<()> {
     if key.is_empty() || key.trim() != key || key.chars().any(char::is_control)
     {
         return Err(StoreError::InvalidRouterTask("invalid key"));
@@ -115,7 +115,7 @@ fn validate_goal(title: &str, acceptance: &str) -> StoreResult<()> {
 impl RouterTaskScope {
     // Every write stamps all affected rows with the next scope revision.
     // Tombstones participate in MAX so a deletion cannot rewind the cursor.
-    fn revision(&self, conn: &Connection) -> StoreResult<u64> {
+    pub(super) fn revision(&self, conn: &Connection) -> StoreResult<u64> {
         validate_key(&self.root_session_id)?;
         validate_key(&self.scope_key)?;
         let (retired, revision): (bool, u64) = conn.query_row(
@@ -226,6 +226,11 @@ impl RuntimeStore {
                     return Err(StoreError::RouterTaskConflict);
                 }
             } else if pending != 0 {
+                tx.tx.execute("UPDATE work_queue SET status='cancelled' WHERE status IN ('queued','running') AND task_id IN
+                    (SELECT a.receipt_id FROM task_assignments a JOIN router_tasks t USING(task_id)
+                     WHERE t.root_session_id=?1)",[root_session_id])?;
+                tx.tx.execute("DELETE FROM task_assignments WHERE task_id IN
+                    (SELECT task_id FROM router_tasks WHERE root_session_id=?1)",[root_session_id])?;
                 // Empty scope keys are never admitted. This avoids transient
                 // uniqueness collisions with arbitrary local item keys.
                 let changed = tx.tx.execute(

@@ -21,6 +21,7 @@ use super::ownership_guard::{
     verify_child_ownership,
 };
 use super::{DispatchWorkRequest, DispatchWorkResult};
+use crate::handle::router_tasks::PlannedDispatch;
 use crate::handle::{
     AgentRuntime, AgentUpdate, ChatLine, ChatProjection, LiveSessionState,
     Ordering, RouterTurnSubmissionContext, TurnStatus, lock,
@@ -88,8 +89,33 @@ impl AgentRuntime {
     pub(super) fn dispatch_with_intent(
         self: &Arc<Self>,
         router_id: &str,
+        req: DispatchWorkRequest,
+        intent: DispatchIntent,
+    ) -> Result<DispatchWorkResult, &'static str> {
+        self.dispatch_checked(router_id, req, intent, None)
+    }
+
+    pub(in crate::handle) fn dispatch_plan_role(
+        self: &Arc<Self>,
+        router_id: &str,
+        req: DispatchWorkRequest,
+        scope: flowy_agent_store::RouterTaskScope,
+        row: flowy_agent_store::RouterAssignment,
+    ) -> Result<DispatchWorkResult, &'static str> {
+        self.dispatch_checked(
+            router_id,
+            req,
+            DispatchIntent::Standard,
+            Some(PlannedDispatch { scope, row }),
+        )
+    }
+
+    fn dispatch_checked(
+        self: &Arc<Self>,
+        router_id: &str,
         mut req: DispatchWorkRequest,
         intent: DispatchIntent,
+        mut plan: Option<PlannedDispatch>,
     ) -> Result<DispatchWorkResult, &'static str> {
         if self.state.shutdown_requested.load(Ordering::Acquire) {
             return Err("HOST_SHUTTING_DOWN");
@@ -327,6 +353,35 @@ impl AgentRuntime {
                 req.completes_request,
                 tracks_goal,
             );
+            if let Some(planned) = &mut plan {
+                planned.validate(self, &parent)?;
+                if origin_message_id.as_ref() != Some(&planned.row.origin_id)
+                    || explicit_request_id
+                        != Some(planned.row.assignment_id.as_str())
+                    || super::space_state::canonical_context_scope_key(
+                        &effective_scope.origin,
+                        effective_scope
+                            .workspace
+                            .as_ref()
+                            .map(|ws| ws.root.as_path()),
+                    )
+                    .as_ref()
+                        != Some(&planned.scope.scope_key)
+                {
+                    return Err("WORK_SCOPE_DENIED");
+                }
+                if planned.row.phase
+                    != flowy_agent_store::AssignmentPhase::Prepared
+                {
+                    return planned.recover(
+                        self,
+                        &engine,
+                        &queue,
+                        &fingerprint,
+                        tracks_goal,
+                    );
+                }
+            }
             let previous = if let Some(old) = explicit_request_id
                 .and_then(|key| parent.dispatch_requests.get(key))
             {
@@ -347,6 +402,9 @@ impl AgentRuntime {
                     .transpose()?
             };
             if let Some(old) = previous {
+                if plan.is_some() {
+                    return Err("IDEMPOTENCY_CONFLICT");
+                }
                 // Replaying the same call can observe a different open-goal
                 // set. Only the original stamp controls step registration.
                 let matches_request = old == payload
@@ -457,6 +515,23 @@ impl AgentRuntime {
                             "READ_ONLY_WORKER_CANNOT_DELIVER_FILES: create a new read_write task instead of escalating this read_only worker",
                         );
                     }
+                    if let Some(planned) = &mut plan {
+                        if worker.access_mode
+                            != req.requested_mode.ok_or("WORK_SCOPE_DENIED")?
+                            || !PlannedDispatch::worker_in_scope(
+                                &planned.scope,
+                                &worker,
+                            )
+                            || self.is_session_busy_or_active(&target_id)
+                        {
+                            return Err("WORK_SCOPE_DENIED");
+                        }
+                        let revision = worker
+                            .current_task_version()
+                            .checked_add(1)
+                            .ok_or("ASSIGNMENT_CONFLICT")?;
+                        planned.reserve(self, &target_id, revision)?;
+                    }
                     (target_id, worker.access_mode, false, None)
                 } else {
                     let mode =
@@ -469,6 +544,9 @@ impl AgentRuntime {
                         );
                     }
                     let worker_id = format!("w-{}", next_stamp());
+                    if let Some(planned) = &mut plan {
+                        planned.reserve(self, &worker_id, 1)?;
+                    }
                     let (
                         origin,
                         session_workspace,
@@ -669,7 +747,16 @@ impl AgentRuntime {
                 }
             }
 
-            let initial_task_version = created_new.then_some(1);
+            let initial_task_version = match &plan {
+                None => created_new.then_some(1),
+                Some(planned) => Some(
+                    planned
+                        .row
+                        .contract_rev
+                        .and_then(|r| u32::try_from(r).ok())
+                        .ok_or("ASSIGNMENT_CONFLICT")?,
+                ),
+            };
             if created_new {
                 let _ = engine.initialize_worker_task_version(&worker_id, 1);
                 lock(&self.state.worker_task_versions)
@@ -732,24 +819,43 @@ impl AgentRuntime {
                     attachments: propagated_context.authorized_attachments,
                     quote: None,
                 });
-            let receipt_result = match worker_submission {
-                Some(structured) => queue.accept_strict_with_submission(
+            let receipt_result = if let Some(planned) = &plan {
+                planned.accept(
+                    &queue,
                     &worker_id,
-                    structured,
-                    explicit_request_id,
+                    worker_submission.unwrap_or_else(|| PromptSubmission {
+                        text: brief.into(),
+                        display_text: None,
+                        skills: vec![],
+                        references: vec![],
+                        attachments: vec![],
+                        quote: None,
+                    }),
                     dispatch_origin,
                     now,
-                ),
-                None => queue.accept_strict_with_origin(
-                    &worker_id,
-                    brief,
-                    explicit_request_id,
-                    dispatch_origin,
-                    now,
-                ),
+                )
+            } else {
+                match worker_submission {
+                    Some(structured) => queue.accept_strict_with_submission(
+                        &worker_id,
+                        structured,
+                        explicit_request_id,
+                        dispatch_origin,
+                        now,
+                    ),
+                    None => queue.accept_strict_with_origin(
+                        &worker_id,
+                        brief,
+                        explicit_request_id,
+                        dispatch_origin,
+                        now,
+                    ),
+                }
             };
             let Ok(receipt) = receipt_result else {
-                rollback_new_worker();
+                if plan.is_none() {
+                    rollback_new_worker();
+                }
                 self.state.report_storage_error();
                 return Err("STORAGE_ERROR");
             };
@@ -769,7 +875,14 @@ impl AgentRuntime {
                 "access_mode": access_mode,
             })
             .to_string();
-            if let Err(err) = self.state.work_pool.enqueue_task(
+            if let Some(planned) = &mut plan {
+                planned.bind(
+                    self,
+                    &receipt,
+                    worker_ws_root.as_deref(),
+                    payload_json,
+                )?;
+            } else if let Err(err) = self.state.work_pool.enqueue_task(
                 &receipt.id,
                 &worker_id,
                 worker_ws_root.as_deref(),
@@ -815,6 +928,9 @@ impl AgentRuntime {
                     )
                     .is_err()
             {
+                if plan.is_some() {
+                    return Err("STORAGE_ERROR");
+                }
                 let _ = queue.cancel(&receipt.id, now_ms());
                 self.state.work_pool.settle_task_status(
                     &receipt.id,
@@ -841,7 +957,7 @@ impl AgentRuntime {
                     &engine, router_id, &queue, true,
                 )?;
             }
-            let _ = engine.record_worker_receipt_attribution(
+            let recorded = engine.record_worker_receipt_attribution(
                 &worker_id,
                 &receipt.id,
                 SubmissionAttribution {
@@ -852,6 +968,10 @@ impl AgentRuntime {
                     attempt_id: None,
                 },
             );
+            if let Some(planned) = &plan {
+                recorded.map_err(|_| "STORAGE_ERROR")?;
+                planned.publish(self)?;
+            }
             self.state.push_update(AgentUpdate::Receipt {
                 id: receipt.id.clone(),
                 state: ReceiptState::Queued,

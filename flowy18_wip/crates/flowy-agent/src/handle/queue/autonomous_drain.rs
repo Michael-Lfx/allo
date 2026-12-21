@@ -156,6 +156,7 @@ impl AgentRuntime {
                     || r.quarantined
                     || r.completed_at_ms.is_some()
                     || active_claim_ids.contains(&r.id)
+                    || !self.receipt_ready_for_assignment(r)
                 {
                     return false;
                 }
@@ -396,6 +397,14 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
         }
     };
     for receipt in receipts {
+        if receipt.is_assignment()
+            && crate::handle::router_tasks::settlement::settle(
+                state, engine, &receipt,
+            )
+            .is_err()
+        {
+            awaiting_result.insert(receipt.id.clone());
+        }
         if receipt.completed_at_ms.is_some() {
             state.work_pool.reconcile_non_terminal_task_status(
                 &receipt.id,
@@ -424,28 +433,67 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
         if receipt.lease.is_none() && !receipt.quarantined {
             continue;
         }
-        let committed_on_disk =
-            (|| {
-                let attempt_id = receipt.last_attempt_id.as_deref()?;
-                if live_attempts
-                    .iter()
-                    .any(|(id, att)| id == &receipt.id && att == attempt_id)
+        let committed_on_disk = (|| {
+            let attempt_id = receipt.last_attempt_id.as_deref()?;
+            if live_attempts
+                .iter()
+                .any(|(id, att)| id == &receipt.id && att == attempt_id)
+            {
+                return None;
+            }
+            let session_id = receipt.target_session_id.as_deref()?;
+            let submission_id = receipt.submission_id.as_deref()?;
+            let record = engine.session(session_id)?;
+            if receipt.is_assignment() {
+                if receipt.needs_verification
+                    || !receipt.pending_effects.is_empty()
+                    || state.work_pool.is_boot_recovery_deferred()
                 {
                     return None;
                 }
-                let session_id = receipt.target_session_id.as_deref()?;
-                let submission_id = receipt.submission_id.as_deref()?;
-                let record = engine.session(session_id)?;
-                submission_committed_in_session(&record, submission_id)
-                    .then_some((attempt_id, session_id, submission_id, record))
-            })();
+                let disk = durable_history.get_or_init(|| {
+                    flowy_agent_core::SessionIndex::load(&state.root)
+                });
+                let saved = disk.as_ref().ok()?.get(session_id)?;
+                if saved.root_session_id != record.root_session_id
+                    || !saved.submission_outcomes.contains_key(submission_id)
+                    || saved.submission_outcomes.get(submission_id)
+                        != record.submission_outcomes.get(submission_id)
+                {
+                    return None;
+                }
+            }
+            (submission_committed_in_session(&record, submission_id)
+                || (receipt.is_assignment()
+                    && matches!(
+                        record.submission_outcomes.get(submission_id),
+                        Some(
+                            flowy_agent_core::SubmissionOutcome::Failed { .. }
+                                | flowy_agent_core::SubmissionOutcome::Aborted
+                        )
+                    )))
+            .then_some((
+                attempt_id,
+                session_id,
+                submission_id,
+                record,
+            ))
+        })();
         if let Some((attempt_id, session_id, submission_id, record)) =
             committed_on_disk
         {
             if record.role == SessionRole::Worker
                 && let Some(router_id) = record.root_session_id.as_deref()
             {
-                let saved = crate::handle::work_events::commit_worker_question_result(
+                let failed = receipt.is_assignment()
+                    && matches!(
+                        record.submission_outcomes.get(submission_id),
+                        Some(
+                            flowy_agent_core::SubmissionOutcome::Failed { .. }
+                                | flowy_agent_core::SubmissionOutcome::Aborted
+                        )
+                    );
+                let saved = crate::handle::work_events::commit_result(
                     engine,
                     state,
                     crate::handle::work_events::CommitResultInput {
@@ -454,9 +502,10 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
                         receipt_id: Some(&receipt.id),
                         attempt_id: Some(attempt_id),
                         submission_id: Some(submission_id),
-                        is_error: false,
+                        is_error: failed,
                         error_body: None,
                     },
+                    receipt.is_assignment(),
                 )
                 .and_then(|result| {
                     // A mismatched callback cannot publish an answer. Before
@@ -469,7 +518,7 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
                         if !disk.as_ref().is_ok_and(|index| {
                             index.get(session_id).is_some_and(|worker| {
                                 worker.root_session_id.as_deref() == Some(router_id)
-                                    && submission_committed_in_session(worker, submission_id)
+                                    && (failed || submission_committed_in_session(worker, submission_id))
                             })
                         }) {
                             return Err(std::io::Error::other(
@@ -505,6 +554,15 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
             }
             match queue.complete_reconciled(&receipt.id, attempt_id, now) {
                 Ok(true) => {
+                    if receipt.is_assignment()
+                        && let Ok(Some(done)) = queue.get(&receipt.id)
+                        && crate::handle::router_tasks::settlement::settle(
+                            state, engine, &done,
+                        )
+                        .is_err()
+                    {
+                        awaiting_result.insert(receipt.id.clone());
+                    }
                     state.work_pool.reconcile_non_terminal_task_status(
                         &receipt.id,
                         pool_status_for_completed(&receipt),

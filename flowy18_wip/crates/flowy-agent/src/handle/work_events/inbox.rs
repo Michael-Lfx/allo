@@ -418,6 +418,15 @@ pub(in crate::handle) fn settle_announcement(
             let engine = lock(&harness.engine).clone();
             if !batch.is_empty()
                 && let Some(engine) = engine
+                && batch.iter().all(|ev| {
+                    crate::handle::router_tasks::settlement::current_update(
+                        &harness.state,
+                        &engine,
+                        &ev.worker_id,
+                        ev.submission_id.as_deref(),
+                        ev.result_key.as_deref(),
+                    )
+                })
             {
                 reconcile_successful_announcement(
                     harness,
@@ -678,6 +687,15 @@ impl AgentRuntime {
         let works = self.child_works(router_id);
         let mut keys_to_mark = Vec::new();
         for event in batch {
+            if !crate::handle::router_tasks::settlement::current_update(
+                &self.state,
+                &engine,
+                &event.worker_id,
+                event.submission_id.as_deref(),
+                event.result_key.as_deref(),
+            ) {
+                continue;
+            }
             if !matches!(
                 event.kind,
                 WorkEventKind::Completed | WorkEventKind::Failed
@@ -979,6 +997,10 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
             // Never dispatch Router announcement/summary turns for committed
             // non-legacy results that lack a resolvable visible user origin.
             drained.retain(|ev| {
+                if let Some(engine)=engine_opt.as_ref()
+                   && !crate::handle::router_tasks::settlement::current_update(&harness.state,engine,&ev.worker_id,ev.submission_id.as_deref(),ev.result_key.as_deref()){
+                    return false
+                }
                 if ev.submission_id.is_none() && ev.result_key.is_some() {
                     if let Some(engine) = engine_opt.as_ref()
                         && let Some(scope) = frozen_scopes.get(&EventKey::from_event(ev))

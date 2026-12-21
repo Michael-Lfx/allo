@@ -30,6 +30,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use flowy_core::fs;
 
+mod assignment;
+use assignment::AssignmentAcceptance;
+
 const BOUNDARY_SLICE_BYTES: usize = 4096;
 const MAX_CACHE_ENTRIES: usize = 64;
 const COMPACT_MIN_LINES: usize = 512;
@@ -97,6 +100,13 @@ struct AcceptReceiptRequest<'a> {
 pub struct AcceptedMessage {
     /// Stable receipt id handed back to the caller. Never reused.
     pub id: String,
+    /// Present only on a host-authorized assignment receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment_id: Option<String>,
+    /// The host durably accounted for this terminal assignment. Only journal
+    /// replay can establish this, never a deserialized receipt snapshot.
+    #[serde(skip)]
+    pub assignment_acknowledged: bool,
     /// The session the user was looking at when they submitted this.
     ///
     /// Deliberately **optional and non-binding**: at accept time we do not know
@@ -232,8 +242,111 @@ pub struct Lease {
     pub expires_at_ms: u64,
 }
 
+impl AcceptReceiptRequest<'_> {
+    fn into_message(
+        self,
+        id: String,
+        assignment_id: Option<String>,
+    ) -> AcceptedMessage {
+        let AcceptReceiptRequest {
+            session_hint,
+            text,
+            strict_target,
+            dispatch_request_id,
+            target,
+            origin,
+            submission,
+            now_ms,
+        } = self;
+        let hint = session_hint.map(str::to_owned);
+        let request_id = dispatch_request_id.map(str::to_owned);
+        let draft_target = target.map(Box::new);
+        AcceptedMessage {
+            id,
+            assignment_id,
+            assignment_acknowledged: false,
+            session_hint: hint.clone(),
+            text: text.to_owned(),
+            created_at_ms: now_ms,
+            taken_at_ms: None,
+            lease: None,
+            completed_at_ms: None,
+            available_at_ms: None,
+            attempts: 0,
+            dead: false,
+            cancelled: false,
+            quarantined: false,
+            last_attempt_id: None,
+            target_session_id: if strict_target { hint } else { None },
+            submission_id: None,
+            strict_target,
+            dispatch_request_id: request_id,
+            router_session_id: origin.router_session_id,
+            origin_message_id: origin.origin_message_id,
+            dispatch_identity: origin.dispatch_identity,
+            dispatch_fingerprint: origin.dispatch_fingerprint,
+            draft_target,
+            failure_class: None,
+            needs_verification: false,
+            last_error: None,
+            pending_effects: Vec::new(),
+            expected_task_version: origin.expected_task_version,
+            dependency: origin.dependency,
+            expected_deliverables: origin.expected_deliverables,
+            expected_write_paths: origin.expected_write_paths,
+            submission,
+        }
+    }
+}
+
 impl AcceptedMessage {
+    fn acceptance_entry(&self) -> io::Result<JournalEntry> {
+        if self.is_assignment() {
+            return Ok(JournalEntry::AssignmentAccepted(Box::new(
+                self.assignment_acceptance()?,
+            )));
+        }
+        Ok(JournalEntry::Accepted {
+            id: self.id.clone(),
+            session_hint: self.session_hint.clone(),
+            text: self.text.clone(),
+            at_ms: self.created_at_ms,
+            strict_target: self.strict_target,
+            dispatch_request_id: self.dispatch_request_id.clone(),
+            router_session_id: self.router_session_id.clone(),
+            origin_message_id: self.origin_message_id.clone(),
+            dispatch_identity: self.dispatch_identity.clone(),
+            dispatch_fingerprint: self.dispatch_fingerprint.clone(),
+            draft_target: self.draft_target.clone(),
+            expected_task_version: self.expected_task_version,
+            dependency: self.dependency.clone(),
+            expected_deliverables: self.expected_deliverables.clone(),
+            expected_write_paths: self.expected_write_paths.clone(),
+            submission: self.submission.clone().map(Box::new),
+        })
+    }
+
+    fn retry_blocked_entry(
+        &self,
+        attempt_id: String,
+        at_ms: u64,
+    ) -> JournalEntry {
+        JournalEntry::RetryBlocked {
+            id: self.id.clone(),
+            attempt_id,
+            failure_class: self
+                .failure_class
+                .unwrap_or(FailureClass::Transient),
+            needs_verification: self.needs_verification,
+            error: self.last_error.clone().unwrap_or_default(),
+            at_ms,
+        }
+    }
+
     fn is_claimable(&self, now_ms: u64) -> bool {
+        if self.is_assignment() && self.needs_verification {
+            return false;
+        }
         !self.dead
             && !self.cancelled
             && !self.quarantined
@@ -306,6 +419,11 @@ enum JournalEntry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         submission: Option<Box<PromptSubmission>>,
     },
+    AssignmentAccepted(Box<AssignmentAcceptance>),
+    AssignmentAcknowledged {
+        id: String,
+        assignment_id: String,
+    },
     Taken {
         id: String,
         /// Empty on journal lines written before leases existed.
@@ -335,7 +453,10 @@ enum JournalEntry {
         at_ms: u64,
     },
     /// Explicit cancellation by host/user; terminal unless a new receipt is queued.
-    Cancelled { id: String, at_ms: u64 },
+    Cancelled {
+        id: String,
+        at_ms: u64,
+    },
     Completed {
         id: String,
         attempt_id: String,
@@ -344,6 +465,9 @@ enum JournalEntry {
     Released {
         id: String,
         attempt_id: String,
+        /// Only set for an assignment returned before execution.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unstarted: bool,
         /// Backoff written by the releasing host; 0 on old lines.
         #[serde(default)]
         retry_after_ms: u64,
@@ -387,7 +511,10 @@ enum JournalEntry {
         at_ms: u64,
     },
     /// Dead/unverified receipt verified settled externally or via delivery retry.
-    EffectVerifiedComplete { id: String, at_ms: u64 },
+    EffectVerifiedComplete {
+        id: String,
+        at_ms: u64,
+    },
 }
 
 /// File-backed acceptance journal rooted at one storage directory.
@@ -670,6 +797,7 @@ impl AcceptanceQueue {
         }
         Ok(self.replay()?.into_iter().rev().find(|receipt| {
             !receipt.cancelled
+                && !receipt.is_assignment()
                 && receipt.router_session_id.as_deref()
                     == Some(router_session_id)
                 && ((dispatch_identity.is_some()
@@ -823,74 +951,12 @@ impl AcceptanceQueue {
         &self,
         params: AcceptReceiptRequest<'_>,
     ) -> io::Result<AcceptedMessage> {
-        let AcceptReceiptRequest {
-            session_hint,
-            text,
-            strict_target,
-            dispatch_request_id,
-            target,
-            origin,
-            submission,
-            now_ms,
-        } = params;
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let id = new_receipt_id(now_ms);
-        let hint = session_hint.map(str::to_owned);
-        let request_id = dispatch_request_id.map(str::to_owned);
-        let draft_target = target.map(Box::new);
-        let entry = JournalEntry::Accepted {
-            id: id.clone(),
-            session_hint: hint.clone(),
-            text: text.to_owned(),
-            at_ms: now_ms,
-            strict_target,
-            dispatch_request_id: request_id.clone(),
-            router_session_id: origin.router_session_id.clone(),
-            origin_message_id: origin.origin_message_id.clone(),
-            dispatch_identity: origin.dispatch_identity.clone(),
-            dispatch_fingerprint: origin.dispatch_fingerprint.clone(),
-            draft_target: draft_target.clone(),
-            expected_task_version: origin.expected_task_version,
-            dependency: origin.dependency.clone(),
-            expected_deliverables: origin.expected_deliverables.clone(),
-            expected_write_paths: origin.expected_write_paths.clone(),
-            submission: submission.clone().map(Box::new),
-        };
-        self.append_locked(&entry)?;
-        Ok(AcceptedMessage {
-            id,
-            session_hint: hint.clone(),
-            text: text.to_owned(),
-            created_at_ms: now_ms,
-            taken_at_ms: None,
-            lease: None,
-            completed_at_ms: None,
-            available_at_ms: None,
-            attempts: 0,
-            dead: false,
-            cancelled: false,
-            quarantined: false,
-            last_attempt_id: None,
-            target_session_id: if strict_target { hint } else { None },
-            submission_id: None,
-            strict_target,
-            dispatch_request_id: request_id,
-            router_session_id: origin.router_session_id,
-            origin_message_id: origin.origin_message_id,
-            dispatch_identity: origin.dispatch_identity,
-            dispatch_fingerprint: origin.dispatch_fingerprint,
-            draft_target,
-            failure_class: None,
-            needs_verification: false,
-            last_error: None,
-            pending_effects: Vec::new(),
-            expected_task_version: origin.expected_task_version,
-            dependency: origin.dependency,
-            expected_deliverables: origin.expected_deliverables,
-            expected_write_paths: origin.expected_write_paths,
-            submission,
-        })
+        let id = new_receipt_id(params.now_ms);
+        let receipt = params.into_message(id, None);
+        self.append_locked(&receipt.acceptance_entry()?)?;
+        Ok(receipt)
     }
 
     /// Receipts accepted but not completed and not under a live lease, oldest
@@ -952,6 +1018,7 @@ impl AcceptanceQueue {
         let receipts = self.replay_detailed_locked()?.0;
         let Some(dead) = receipts.iter().find(|receipt| {
             receipt.id == id
+                && !receipt.is_assignment()
                 && receipt.dead
                 && !receipt.cancelled
                 && receipt.completed_at_ms.is_none()
@@ -992,6 +1059,8 @@ impl AcceptanceQueue {
         self.append_batch_locked(&entries)?;
         Ok(Some(AcceptedMessage {
             id: new_id,
+            assignment_id: None,
+            assignment_acknowledged: false,
             session_hint: dead.session_hint.clone(),
             text: dead.text.clone(),
             created_at_ms: now_ms,
@@ -1044,13 +1113,29 @@ impl AcceptanceQueue {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
         let mut receipts = self.replay_detailed_locked()?.0;
-        let Some(receipt) = receipts
-            .iter_mut()
-            .find(|receipt| receipt.id == id && receipt.is_claimable(now_ms))
-        else {
+        let Some(receipt) = receipts.iter_mut().find(|receipt| {
+            receipt.id == id
+                && !receipt.is_assignment()
+                && receipt.is_claimable(now_ms)
+        }) else {
             return Ok(None);
         };
+        self.take_locked(receipt, attempt_id, now_ms, lease_ms)?;
+        Ok(Some(receipt.clone()))
+    }
+
+    fn take_locked(
+        &self,
+        receipt: &mut AcceptedMessage,
+        attempt_id: &str,
+        now_ms: u64,
+        lease_ms: u64,
+    ) -> io::Result<()> {
         let lease_until_ms = now_ms.saturating_add(lease_ms);
+        if receipt.is_assignment() {
+            receipt.submission_id = None;
+            receipt.pending_effects.clear();
+        }
         receipt.taken_at_ms.get_or_insert(now_ms);
         receipt.available_at_ms = None;
         receipt.attempts = receipt.attempts.saturating_add(1);
@@ -1059,14 +1144,13 @@ impl AcceptanceQueue {
             attempt_id: attempt_id.to_owned(),
             expires_at_ms: lease_until_ms,
         }));
-        let claimed = receipt.clone();
         self.append_locked(&JournalEntry::Taken {
-            id: id.to_owned(),
+            id: receipt.id.clone(),
             attempt_id: attempt_id.to_owned(),
             lease_until_ms,
             at_ms: now_ms,
         })?;
-        Ok(Some(claimed))
+        Ok(())
     }
 
     /// Persist the target engine session and submission id for an active claim
@@ -1081,7 +1165,7 @@ impl AcceptanceQueue {
     ) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let receipts = self.replay_detailed_locked()?.0;
+        let receipts = self.receipts_for_update_locked(id)?;
         let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
         else {
             return Ok(false);
@@ -1094,6 +1178,20 @@ impl AcceptanceQueue {
                 != Some(attempt_id)
         {
             return Ok(false);
+        }
+        if receipt.is_assignment() {
+            if receipt.session_hint.as_deref() != Some(session_id)
+                || submission_id.trim().is_empty()
+                || receipt
+                    .lease
+                    .as_ref()
+                    .is_none_or(|l| l.expires_at_ms <= now_ms)
+            {
+                return Ok(false);
+            }
+            if let Some(bound) = receipt.submission_id.as_deref() {
+                return Ok(bound == submission_id);
+            }
         }
         self.append_locked(&JournalEntry::Bound {
             id: id.to_owned(),
@@ -1116,7 +1214,7 @@ impl AcceptanceQueue {
     ) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let receipts = self.replay_detailed_locked()?.0;
+        let receipts = self.receipts_for_update_locked(id)?;
         let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
         else {
             return Ok(false);
@@ -1144,7 +1242,7 @@ impl AcceptanceQueue {
     pub fn cancel(&self, id: &str, now_ms: u64) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let receipts = self.replay_detailed_locked()?.0;
+        let receipts = self.receipts_for_update_locked(id)?;
         let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
         else {
             return Ok(false);
@@ -1173,7 +1271,7 @@ impl AcceptanceQueue {
     ) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let receipts = self.replay_detailed_locked()?.0;
+        let receipts = self.receipts_for_update_locked(id)?;
         let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
         else {
             return Ok(false);
@@ -1182,6 +1280,7 @@ impl AcceptanceQueue {
             || receipt.dead
             || receipt.cancelled
             || receipt.last_attempt_id.as_deref() != Some(attempt_id)
+            || (receipt.is_assignment() && receipt.submission_id.is_none())
         {
             return Ok(false);
         }
@@ -1214,7 +1313,9 @@ impl AcceptanceQueue {
                 .as_deref()
                 .or(receipt.session_hint.as_deref())
                 .is_some_and(|sid| protected_sessions.contains(sid));
-            if protected {
+            // Assignment recovery must first prove whether the SQL-bound
+            // attempt reached execution or has an unresolved effect.
+            if protected || receipt.is_assignment() {
                 continue;
             }
             if receipt.completed_at_ms.is_none()
@@ -1226,6 +1327,7 @@ impl AcceptanceQueue {
             {
                 released_ids.push(receipt.id.clone());
                 entries.push(JournalEntry::Released {
+                    unstarted: false,
                     id: receipt.id,
                     attempt_id: lease.attempt_id.clone(),
                     retry_after_ms: 0,
@@ -1282,7 +1384,7 @@ impl AcceptanceQueue {
     ) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let receipts = self.replay_detailed_locked()?.0;
+        let receipts = self.receipts_for_update_locked(id)?;
         let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
         else {
             return Ok(false);
@@ -1329,7 +1431,7 @@ impl AcceptanceQueue {
     ) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let receipts = self.replay_detailed_locked()?.0;
+        let receipts = self.receipts_for_update_locked(id)?;
         let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
         else {
             return Ok(false);
@@ -1343,6 +1445,7 @@ impl AcceptanceQueue {
                 .map(|lease| lease.attempt_id.as_str())
                 != Some(attempt_id)
             || effect.call_id.is_empty()
+            || (receipt.is_assignment() && effect.attempt_id != attempt_id)
             || receipt
                 .pending_effects
                 .iter()
@@ -1371,7 +1474,7 @@ impl AcceptanceQueue {
     ) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let receipts = self.replay_detailed_locked()?.0;
+        let receipts = self.receipts_for_update_locked(id)?;
         let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
         else {
             return Ok(false);
@@ -1410,7 +1513,7 @@ impl AcceptanceQueue {
     ) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let receipts = self.replay_detailed_locked()?.0;
+        let receipts = self.receipts_for_update_locked(id)?;
         let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
         else {
             return Ok(false);
@@ -1450,7 +1553,7 @@ impl AcceptanceQueue {
     ) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let receipts = self.replay_detailed_locked()?.0;
+        let receipts = self.receipts_for_update_locked(id)?;
         let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
         else {
             return Ok(false);
@@ -1480,7 +1583,7 @@ impl AcceptanceQueue {
     ) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let receipts = self.replay_detailed_locked()?.0;
+        let receipts = self.receipts_for_update_locked(id)?;
         let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
         else {
             return Ok(false);
@@ -1519,7 +1622,7 @@ impl AcceptanceQueue {
     ) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let receipts = self.replay_detailed_locked()?.0;
+        let receipts = self.receipts_for_update_locked(id)?;
         let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
         else {
             return Ok(false);
@@ -1553,6 +1656,8 @@ impl AcceptanceQueue {
             }
         } else {
             JournalEntry::Released {
+                unstarted: receipt.is_assignment()
+                    && receipt.submission_id.is_none(),
                 id: id.to_owned(),
                 attempt_id: attempt_id.to_owned(),
                 retry_after_ms,
@@ -1689,7 +1794,11 @@ impl AcceptanceQueue {
         if file_len < min_bytes && file_len < min_lines as u64 {
             return Ok(false);
         }
-        let text = String::from_utf8_lossy(&bytes);
+        // Replacing invalid bytes during compaction would turn a rejected
+        // assignment into a different, readable request.
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return Ok(false);
+        };
         let lines: Vec<&str> = text
             .lines()
             .map(str::trim)
@@ -1719,7 +1828,19 @@ impl AcceptanceQueue {
                 return Ok(false);
             };
             let entry_id = entry.id().to_owned();
-            let entry_at = entry.at_ms();
+            if matches!(
+                &entry,
+                JournalEntry::Accepted { .. }
+                    | JournalEntry::AssignmentAccepted(_)
+            ) && index_by_id.contains_key(&entry_id)
+            {
+                return Ok(false);
+            }
+            let Some(entry_at) = entry.at_ms() else {
+                // Settlement bookkeeping must not refresh terminal recency.
+                apply_journal_entry(&mut receipts, &mut index_by_id, entry);
+                continue;
+            };
             let superseded_info = match &entry {
                 JournalEntry::Superseded {
                     id,
@@ -1789,8 +1910,18 @@ impl AcceptanceQueue {
 
         let mut keep_indices: Vec<usize> = Vec::new();
         let mut terminal_indices: Vec<usize> = Vec::new();
+        let mut assignments = BTreeSet::new();
         for (pos, receipt) in receipts.iter().enumerate() {
+            if receipt.is_assignment() && receipt.quarantined {
+                return Ok(false);
+            }
+            if let Some(id) = receipt.assignment_id.as_deref()
+                && !assignments.insert(id)
+            {
+                return Ok(false);
+            }
             if receipt.dead
+                || (receipt.is_assignment() && !receipt.assignment_acknowledged)
                 || (receipt.completed_at_ms.is_none() && !receipt.cancelled)
             {
                 keep_indices.push(pos);
@@ -1812,24 +1943,7 @@ impl AcceptanceQueue {
         for pos in keep_indices {
             let r = &receipts[pos];
             let fallback_at = last_event_at_ms[pos];
-            compacted_entries.push(JournalEntry::Accepted {
-                id: r.id.clone(),
-                session_hint: r.session_hint.clone(),
-                text: r.text.clone(),
-                at_ms: r.created_at_ms,
-                strict_target: r.strict_target,
-                dispatch_request_id: r.dispatch_request_id.clone(),
-                router_session_id: r.router_session_id.clone(),
-                origin_message_id: r.origin_message_id.clone(),
-                dispatch_identity: r.dispatch_identity.clone(),
-                dispatch_fingerprint: r.dispatch_fingerprint.clone(),
-                draft_target: r.draft_target.clone(),
-                expected_task_version: r.expected_task_version,
-                dependency: r.dependency.clone(),
-                expected_deliverables: r.expected_deliverables.clone(),
-                expected_write_paths: r.expected_write_paths.clone(),
-                submission: r.submission.clone().map(Box::new),
-            });
+            compacted_entries.push(r.acceptance_entry()?);
             if r.attempts > 0 {
                 let taken_at = r.taken_at_ms.unwrap_or(r.created_at_ms);
                 let final_attempt = r
@@ -1884,6 +1998,7 @@ impl AcceptanceQueue {
                         })
                         .unwrap_or((avail, 0));
                     compacted_entries.push(JournalEntry::Released {
+                        unstarted: false,
                         id: r.id.clone(),
                         attempt_id: final_attempt.clone(),
                         retry_after_ms: rel_retry,
@@ -1910,16 +2025,9 @@ impl AcceptanceQueue {
                         || r.needs_verification
                         || r.last_error.is_some()
                     {
-                        compacted_entries.push(JournalEntry::RetryBlocked {
-                            id: r.id.clone(),
-                            attempt_id: final_attempt,
-                            failure_class: r
-                                .failure_class
-                                .unwrap_or(FailureClass::Transient),
-                            needs_verification: r.needs_verification,
-                            error: r.last_error.clone().unwrap_or_default(),
-                            at_ms: dead_at,
-                        });
+                        compacted_entries.push(
+                            r.retry_blocked_entry(final_attempt, dead_at),
+                        );
                     }
                     if r.cancelled {
                         let (replaced_by, sup_at) =
@@ -1955,6 +2063,18 @@ impl AcceptanceQueue {
                         .copied()
                         .unwrap_or(fallback_at),
                 });
+            }
+            // A verification hold can precede the first claim or follow a
+            // release. With no lease the Dead event is ignored on replay,
+            // but the hold must still prevent another attempt.
+            if r.is_assignment() && !r.dead && r.needs_verification {
+                compacted_entries.push(r.retry_blocked_entry(
+                    r.last_attempt_id.clone().unwrap_or_default(),
+                    fallback_at,
+                ));
+            }
+            if r.assignment_acknowledged {
+                compacted_entries.push(r.acknowledgement_entry()?);
             }
         }
 
@@ -2008,7 +2128,9 @@ impl AcceptanceQueue {
 impl JournalEntry {
     const fn id(&self) -> &str {
         match self {
-            Self::Accepted { id, .. }
+            Self::AssignmentAccepted(event) => event.id.as_str(),
+            Self::AssignmentAcknowledged { id, .. }
+            | Self::Accepted { id, .. }
             | Self::Taken { id, .. }
             | Self::Bound { id, .. }
             | Self::Renewed { id, .. }
@@ -2024,8 +2146,10 @@ impl JournalEntry {
         }
     }
 
-    const fn at_ms(&self) -> u64 {
+    const fn at_ms(&self) -> Option<u64> {
         match self {
+            Self::AssignmentAcknowledged { .. } => None,
+            Self::AssignmentAccepted(event) => Some(event.at_ms),
             Self::Accepted { at_ms, .. }
             | Self::Taken { at_ms, .. }
             | Self::Bound { at_ms, .. }
@@ -2038,7 +2162,7 @@ impl JournalEntry {
             | Self::EffectDispatched { at_ms, .. }
             | Self::EffectSettled { at_ms, .. }
             | Self::RetryBlocked { at_ms, .. }
-            | Self::EffectVerifiedComplete { at_ms, .. } => *at_ms,
+            | Self::EffectVerifiedComplete { at_ms, .. } => Some(*at_ms),
         }
     }
 }
@@ -2315,6 +2439,12 @@ fn apply_journal_entry(
     entry: JournalEntry,
 ) {
     match entry {
+        JournalEntry::AssignmentAccepted(event) => {
+            index_by_id
+                .entry(event.id.clone())
+                .or_insert(receipts.len());
+            receipts.push(event.into_receipt());
+        }
         JournalEntry::Accepted {
             id,
             session_hint,
@@ -2337,8 +2467,11 @@ fn apply_journal_entry(
             index_by_id.entry(id.clone()).or_insert(pos);
             let target_session_id =
                 strict_target.then(|| session_hint.clone()).flatten();
+            let reserved = id.starts_with(assignment::PREFIX);
             receipts.push(AcceptedMessage {
                 id,
+                assignment_id: None,
+                assignment_acknowledged: false,
                 session_hint,
                 text,
                 created_at_ms: at_ms,
@@ -2349,7 +2482,7 @@ fn apply_journal_entry(
                 attempts: 0,
                 dead: false,
                 cancelled: false,
-                quarantined: false,
+                quarantined: reserved,
                 last_attempt_id: None,
                 target_session_id,
                 submission_id: None,
@@ -2379,6 +2512,9 @@ fn apply_journal_entry(
         } => {
             if let Some(&pos) = index_by_id.get(&id) {
                 let receipt = &mut receipts[pos];
+                if receipt.is_assignment() {
+                    receipt.submission_id = None;
+                }
                 receipt.taken_at_ms.get_or_insert(at_ms);
                 receipt.available_at_ms = None;
                 receipt.attempts = receipt.attempts.saturating_add(1);
@@ -2402,6 +2538,17 @@ fn apply_journal_entry(
                 if receipt.last_attempt_id.as_deref()
                     == Some(attempt_id.as_str())
                 {
+                    if receipt.is_assignment()
+                        && (receipt.session_hint.as_ref() != Some(&session_id)
+                            || submission_id.trim().is_empty()
+                            || receipt
+                                .submission_id
+                                .as_ref()
+                                .is_some_and(|id| id != &submission_id))
+                    {
+                        receipt.quarantined = true;
+                        return;
+                    }
                     receipt.target_session_id = Some(session_id);
                     receipt.submission_id = Some(submission_id);
                 }
@@ -2444,12 +2591,32 @@ fn apply_journal_entry(
         }
         JournalEntry::Released {
             id,
+            attempt_id,
             retry_after_ms,
             at_ms,
-            ..
+            unstarted,
         } => {
             if let Some(&pos) = index_by_id.get(&id) {
                 let receipt = &mut receipts[pos];
+                if receipt.is_assignment() {
+                    if receipt
+                        .lease
+                        .as_ref()
+                        .is_none_or(|l| l.attempt_id != attempt_id)
+                    {
+                        return;
+                    }
+                    if unstarted {
+                        receipt.attempts = receipt.attempts.saturating_sub(1);
+                        receipt.submission_id = None;
+                        if receipt.attempts == 0 {
+                            receipt.lease = None;
+                            receipt.taken_at_ms = None;
+                            receipt.last_attempt_id = None;
+                            return;
+                        }
+                    }
+                }
                 receipt.lease = None;
                 receipt.available_at_ms =
                     Some(at_ms.saturating_add(retry_after_ms));
@@ -2491,6 +2658,10 @@ fn apply_journal_entry(
         } => {
             if let Some(&pos) = index_by_id.get(&id) {
                 let receipt = &mut receipts[pos];
+                if receipt.is_assignment() && effect.attempt_id != attempt_id {
+                    receipt.quarantined = true;
+                    return;
+                }
                 if receipt.last_attempt_id.as_deref()
                     == Some(attempt_id.as_str())
                 {
@@ -2536,6 +2707,16 @@ fn apply_journal_entry(
                 receipt.failure_class = Some(failure_class);
                 receipt.needs_verification = needs_verification;
                 receipt.last_error = (!error.is_empty()).then_some(error);
+            }
+        }
+        JournalEntry::AssignmentAcknowledged { id, assignment_id } => {
+            if let Some(&pos) = index_by_id.get(&id) {
+                let receipt = &mut receipts[pos];
+                if receipt.assignment_id.as_ref() == Some(&assignment_id)
+                    && (receipt.completed_at_ms.is_some() || receipt.cancelled)
+                {
+                    receipt.assignment_acknowledged = true;
+                }
             }
         }
         JournalEntry::EffectVerifiedComplete { id, at_ms } => {
@@ -2694,3 +2875,6 @@ fn take_replay_stats() -> ReplayStats {
 #[cfg(test)]
 #[path = "acceptance_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod assignment_tests;

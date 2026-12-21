@@ -41,7 +41,14 @@ impl RuntimeStore {
             if task.row_rev != expected_row_rev || task.deleted != restore {
                 return Err(StoreError::RouterTaskConflict);
             }
+            let prior_goal=task.goal_rev;
             let graph_changed = task.apply(change)?;
+            if task.deleted || task.goal_rev != prior_goal {
+                conn.execute("UPDATE work_queue SET status='cancelled' WHERE status='queued' AND task_id IN
+                    (SELECT receipt_id FROM task_assignments WHERE task_id=?1 AND goal_rev=?2)",params![id.as_str(),prior_goal])?;
+                conn.execute("UPDATE task_assignments SET phase='cancelled',ready=0,row_rev=row_rev+1
+                    WHERE task_id=?1 AND goal_rev=?2 AND phase IN ('prepared','reserved','bound')",params![id.as_str(),prior_goal])?;
+            }
             let affected = conn
                 .execute(
                     "UPDATE router_tasks SET title = ?4, acceptance = ?5,

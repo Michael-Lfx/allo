@@ -273,3 +273,26 @@ fn unassigned_tasks_survive_three_process_restarts() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn delayed_page_cannot_be_relabelled_with_a_different_home_root() -> TestResult
+{
+    let page = ScopedRouterTaskPage {
+        root_session_id: "original".to_owned(),
+        turn_scope: flowy_agent::TurnScope::home(),
+        page: flowy_agent::RouterTaskPage {
+            revision: 9,
+            tasks: vec![],
+            next: None,
+        },
+    };
+    let other = ScopedRouterTaskPage {
+        root_session_id: "other".to_owned(),
+        ..page.clone()
+    };
+    let original = board_scope("original", &page)?;
+    let current = board_scope("other", &other)?;
+    assert_ne!(original, current);
+    assert!(board_scope("other", &page).is_err());
+    Ok(())
+}

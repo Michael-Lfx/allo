@@ -434,6 +434,20 @@ impl AgentRuntime {
         let queue = AcceptanceQueue::new(self.state.root.clone());
         match queue.cancel(receipt_id, now_ms()) {
             Ok(true) => {
+                if receipt_id.starts_with("assignment-accepted-")
+                    && let Some(receipt) = queue
+                        .get(receipt_id)
+                        .map_err(|_| "notice.session_storage_failed")?
+                {
+                    let engine = lock(&self.engine)
+                        .clone()
+                        .ok_or("notice.session_storage_failed")?;
+                    crate::handle::router_tasks::settlement::settle(
+                        &self.state,
+                        &engine,
+                        &receipt,
+                    )?;
+                }
                 self.state.work_pool.settle_task_status(
                     receipt_id,
                     flowy_agent_store::WorkQueueStatus::Cancelled,

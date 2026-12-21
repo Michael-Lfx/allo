@@ -179,7 +179,9 @@ pub use self::router::{
     guard_dispatch_directory_hijack, issue_router_managed_plan_write,
     write_managed_plan,
 };
-pub use self::router_tasks::ScopedRouterTaskPage;
+pub use self::router_tasks::{
+    RouterAssignmentAttempt, RouterTaskRole, ScopedRouterTaskPage,
+};
 use self::session_queries::reported_context_from_record;
 use self::sessions::validate_bound_workspace_dir;
 pub use self::settled_results::SettledSessionResult;

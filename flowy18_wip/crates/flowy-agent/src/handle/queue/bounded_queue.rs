@@ -211,6 +211,7 @@ impl AgentRuntime {
         for receipt in pending {
             if active_claim_ids.contains(&receipt.id)
                 || awaiting_result.contains(&receipt.id)
+                || !self.receipt_ready_for_assignment(&receipt)
             {
                 continue;
             }
@@ -288,11 +289,43 @@ impl AgentRuntime {
         let submission_id = format!("submission-{submission:032x}");
         let lease_ms = state.accepted_lease_ms.load(Ordering::Acquire).max(50);
         let now = now_ms();
-        let Some(claimed) = queue
-            .take(&next.id, &attempt_id, now, lease_ms)
-            .map_err(|_| "notice.session_storage_failed")?
+        let take = match next.assignment_id.as_deref() {
+            Some(key) => {
+                queue.take_assignment(key, &next.id, &attempt_id, now, lease_ms)
+            }
+            None => queue.take(&next.id, &attempt_id, now, lease_ms),
+        };
+        let Some(claimed) =
+            take.map_err(|_| "notice.session_storage_failed")?
         else {
             return Ok(None);
+        };
+        // Assignment activation owns the SQLite transition under dispatch.
+        // A lost admission race must not overwrite a concurrent revocation.
+        let release_unstarted = || -> Result<(), &'static str> {
+            let released = if claimed.is_assignment() {
+                queue.release_unstarted_assignment(
+                    &claimed.id,
+                    &attempt_id,
+                    now_ms(),
+                )
+            } else {
+                queue.release(&claimed.id, &attempt_id, now_ms(), 0)
+            }
+            .map_err(|_| "notice.session_storage_failed")?;
+            if released {
+                if !claimed.is_assignment() {
+                    state.work_pool.settle_task_status(
+                        &claimed.id,
+                        flowy_agent_store::WorkQueueStatus::Queued,
+                    );
+                }
+                state.push_update(AgentUpdate::Receipt {
+                    id: claimed.id.clone(),
+                    state: ReceiptState::Queued,
+                });
+            }
+            Ok(())
         };
         if self.strict_target_missing(&claimed)
             || self.receipt_version_stale(&claimed)
@@ -323,19 +356,7 @@ impl AgentRuntime {
                     claimed_dependency_context = Some(ctx);
                 }
                 crate::handle::work::PredecessorReadiness::Waiting => {
-                    if queue
-                        .release(&claimed.id, &attempt_id, now_ms(), 0)
-                        .unwrap_or(false)
-                    {
-                        state.work_pool.settle_task_status(
-                            &claimed.id,
-                            flowy_agent_store::WorkQueueStatus::Queued,
-                        );
-                        state.push_update(AgentUpdate::Receipt {
-                            id: claimed.id,
-                            state: ReceiptState::Queued,
-                        });
-                    }
+                    release_unstarted()?;
                     return Ok(None);
                 }
                 crate::handle::work::PredecessorReadiness::Invalid(reason) => {
@@ -462,24 +483,16 @@ impl AgentRuntime {
                     // Lost the race after selection (or route became gated):
                     // wait with 0 ms backoff without burning attempts or writing
                     // an unnecessary bind.
-                    if queue
-                        .release(&claimed.id, &attempt_id, now_ms(), 0)
-                        .unwrap_or(false)
-                    {
-                        state.work_pool.settle_task_status(
-                            &claimed.id,
-                            flowy_agent_store::WorkQueueStatus::Queued,
-                        );
-                        state.push_update(AgentUpdate::Receipt {
-                            id: claimed.id,
-                            state: ReceiptState::Queued,
-                        });
-                    }
+                    release_unstarted()?;
                     return Ok(None);
                 }
                 if let Err(error) =
                     self.validate_session_bound_workspace(target)
                 {
+                    if claimed.is_assignment() {
+                        release_unstarted()?;
+                        return Err(error);
+                    }
                     settle_and_notify_failed_attempt_with_error(
                         state,
                         &queue,
@@ -743,10 +756,17 @@ impl AgentRuntime {
             Ok(true) => {}
             Ok(false) => {
                 rollback_prepared_primary(&mut prepared_primary);
+                if claimed.is_assignment() {
+                    release_unstarted()?;
+                }
                 return Ok(None);
             }
             Err(_) => {
                 rollback_prepared_primary(&mut prepared_primary);
+                if claimed.is_assignment() {
+                    release_unstarted()?;
+                    return Err("notice.session_storage_failed");
+                }
                 settle_and_notify_failed_attempt(
                     state,
                     &queue,
@@ -814,7 +834,25 @@ impl AgentRuntime {
                 ..Default::default()
             },
         ) {
+            // submit cancels the heartbeat itself on errors after engine start.
+            let started = heartbeat_cancel.is_cancelled();
             heartbeat_cancel.cancel();
+            if claimed.is_assignment() && !started {
+                state
+                    .work_pool
+                    .runtime_store()?
+                    .rollback_unstarted_assignment(&claimed.id, &attempt_id)
+                    .map_err(|_| "notice.session_storage_failed")?;
+                release_unstarted()?;
+                return match error {
+                    RECEIPT_SUPERSEDED_ERR
+                    | "notice.agent_busy"
+                    | "notice.card_pending"
+                    | "notice.route_confirmation_required"
+                    | "notice.route_identity_unverified" => Ok(None),
+                    _ => Err(error),
+                };
+            }
             if error == RECEIPT_SUPERSEDED_ERR {
                 rollback_prepared_primary(&mut prepared_primary);
                 return Ok(None);

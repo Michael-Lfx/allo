@@ -5,6 +5,8 @@
     reason = "integration test helpers outside #[test]"
 )]
 
+#[path = "engine/assignment_history.rs"]
+mod assignment_history;
 mod common;
 
 use common::{Recorder, Scratch, config, text_stream};
