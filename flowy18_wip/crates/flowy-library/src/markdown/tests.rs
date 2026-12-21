@@ -534,3 +534,73 @@ fn markdown_drag_spans_paragraph_list_and_code(cx: &mut gpui::TestAppContext) {
         assert!(selected.contains(word), "missing {word} in {selected:?}");
     }
 }
+
+struct SelectionProbe {
+    scroll: gpui::ScrollHandle,
+    rows: usize,
+}
+
+impl gpui::Render for SelectionProbe {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<'_, Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::px;
+        let theme = ResolvedTheme::resolve(ThemeOptions::default(), false);
+        div()
+            .w(px(320.))
+            .h(px(160.))
+            .child(gpui_kit::base::TextSelectionLayer)
+            .child(
+                flowy_ui::scroll_area("probe", &theme)
+                    .track_scroll(&self.scroll)
+                    .a11y_label(
+                        I18n::embedded("Flowy").t("a11y.scroll_table_preview"),
+                    )
+                    .h(px(160.))
+                    .child(div().flex().flex_col().children(
+                        (0..self.rows).map(|i| {
+                            div().flex_none().h(px(24.)).w(px(130.)).child(
+                                gpui_kit::base::SelectableText::new(
+                                    ("row", i),
+                                    format!("row{i:03}"),
+                                )
+                                .document_order(i as u64),
+                            )
+                        }),
+                    )),
+            )
+    }
+}
+
+#[gpui::test]
+fn markdown_pinned_rows_across_viewports(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let scroll = gpui::ScrollHandle::new();
+    let (view, cx) = cx.add_window_view(|_, _| SelectionProbe {
+        scroll: scroll.clone(),
+        rows: 100,
+    });
+    cx.update(|w, c| w.draw(c).clear(c));
+    let mods = Modifiers::default();
+    let button = MouseButton::Left;
+    cx.simulate_mouse_down(point(px(1.), px(10.)), button, mods);
+    let end = point(px(100.), px(106.));
+    for offset in [0., 144., 288.] {
+        scroll.set_offset(point(px(0.), px(-offset)));
+        view.update(cx, |v, c| {
+            v.rows += 1;
+            c.notify();
+        });
+        cx.update(|w, c| w.draw(c).clear(c));
+        cx.simulate_mouse_move(end, Some(button), mods);
+    }
+    cx.simulate_mouse_up(end, button, mods);
+    let selected =
+        cx.update(|w, c| gpui_kit::base::TextSelection::selected_text(w, c));
+    assert_eq!(
+        selected.lines().collect::<Vec<_>>(),
+        (0..=16).map(|i| format!("row{i:03}")).collect::<Vec<_>>()
+    );
+}
