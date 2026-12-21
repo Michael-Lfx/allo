@@ -198,22 +198,23 @@ pub fn preview_frames(
 }
 
 fn ffmpeg_command(ffmpeg: &Path) -> Command {
-    let mut command = Command::new(ffmpeg);
-    hide_console(&mut command);
-    command
-}
-
-fn hide_console(command: &mut Command) {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
+        let mut command = Command::new(ffmpeg);
+        hide_console(&mut command);
+        command
     }
     #[cfg(not(windows))]
     {
-        let _ = command;
+        Command::new(ffmpeg)
     }
+}
+
+#[cfg(windows)]
+fn hide_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
 }
 
 fn split_mjpeg(bytes: &[u8]) -> Vec<Vec<u8>> {
