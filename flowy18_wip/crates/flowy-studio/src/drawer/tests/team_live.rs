@@ -371,7 +371,7 @@ fn team_live_history_folds_after_scope_and_conflict_filtering(
         ["收起", "Collapse"]
             .into_iter()
             .flat_map(|label| window.find_all_by_label(label))
-            .find(|node| node.visible())
+            .find(gpui_kit::test::ElementSnapshot::visible)
             .expect("expanded history has a collapse button")
             .bounds()
     });
