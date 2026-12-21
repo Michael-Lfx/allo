@@ -1,7 +1,7 @@
 use flowy_production::{
     MentionSlot, ProductionStore, ProjectRow, SegmentDraft, TaskFault,
-    TaskStage, apply_video_prompts, bind_mentions, character_names,
-    bible_field, draft_segments, image_prompt, import_legacy_json,
+    TaskStage, apply_video_prompts, bible_field, bind_mentions,
+    character_names, draft_segments, image_prompt, import_legacy_json,
     is_placeholder_screenplay, json_object, parse_board, parse_cast,
     reference_prompt, save_board, save_cast, save_cast_kind, screenplay_text,
     script_blocks_extract, stored_picture, visual_notes, write_picture,
@@ -606,9 +606,7 @@ fn styling_voice_snapshot_and_source_round_trip() {
         store.shot_stylings(&segment).expect("picks"),
         vec![(character.clone(), styling.clone())]
     );
-    store
-        .update_duration(&segment, 12)
-        .expect("duration");
+    store.update_duration(&segment, 12).expect("duration");
     store
         .update_shot_text(&segment, "林晚停步。", "雨", "@林晚")
         .expect("shot text");
@@ -642,13 +640,11 @@ fn empty_prop_extract_keeps_existing_cast() {
     store
         .upsert_bible("character", "林晚", "设定集/角色/林晚.md")
         .expect("character");
-    let sheet = parse_cast(&json_object(
-        r#"{"characters":[],"scenes":[],"props":[]}"#,
-    ).expect("json"));
-    assert_eq!(
-        save_cast_kind(&store, &sheet, "props").expect("props"),
-        0
+    let sheet = parse_cast(
+        &json_object(r#"{"characters":[],"scenes":[],"props":[]}"#)
+            .expect("json"),
     );
+    assert_eq!(save_cast_kind(&store, &sheet, "props").expect("props"), 0);
     assert_eq!(store.assets().expect("assets").len(), 1);
     assert_eq!(
         bible_field("# 林晚\n\n样貌：短发\n\n妆造：风衣\n", "妆造"),

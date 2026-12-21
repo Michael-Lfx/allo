@@ -9,14 +9,14 @@ use flowy_creation::{
     CatalogGuard, IdPrefix, OpusLibraryEntry, content_hash, load_catalog,
     new_id, save_text,
 };
+use flowy_media_compose::time_dialogue;
 use flowy_media_gateway::{fit_duration, fit_resolution, video_caps};
 use flowy_media_jobs::cancel_task;
-use flowy_media_compose::time_dialogue;
 use flowy_media_jobs::export_jianying;
 use flowy_production::{
     AssetRow, EpisodeRow, MentionSlot, ProductionStore, ProjectRow, StoreError,
-    StylingRow, TaskFault, TaskRow, TaskStage, bind_mentions, bible_rel,
-    bible_field, cue_lines, image_prompt, import_legacy_json,
+    StylingRow, TaskFault, TaskRow, TaskStage, bible_field, bible_rel,
+    bind_mentions, cue_lines, image_prompt, import_legacy_json,
     manuscript_is_usable, prose_preview, stored_picture, studios_dir,
     style_presets, visual_notes, write_picture,
 };
@@ -414,8 +414,7 @@ pub(super) fn enqueue_batch(
         .map_err(|_| "store".to_string())?;
     let mut count = 0_usize;
     for segment in segments {
-        if !selected.is_empty()
-            && !selected.iter().any(|id| id == &segment.id)
+        if !selected.is_empty() && !selected.iter().any(|id| id == &segment.id)
         {
             continue;
         }
@@ -1212,9 +1211,11 @@ fn resolve_voice_mentions(
             continue;
         }
         let tail: String = chars.iter().skip(index).collect();
-        let Some(name) = names.iter().copied().find(|name| {
-            tail.starts_with(&format!("#{name}"))
-        }) else {
+        let Some(name) = names
+            .iter()
+            .copied()
+            .find(|name| tail.starts_with(&format!("#{name}")))
+        else {
             result.push('#');
             index = index.saturating_add(1);
             continue;
@@ -1231,9 +1232,10 @@ fn resolve_voice_mentions(
             .find(|voice| voice.bible_id == asset.bible_id)
             .map(|voice| voice.rel_path.clone())
             .ok_or_else(|| "voice".to_string())?;
-        let slot = if let Some(found) = audios.iter().position(|item: &Value| {
-            item.get("rel").and_then(Value::as_str) == Some(rel.as_str())
-        }) {
+        let slot = if let Some(found) =
+            audios.iter().position(|item: &Value| {
+                item.get("rel").and_then(Value::as_str) == Some(rel.as_str())
+            }) {
             found
         } else {
             if audios.len() >= limit {
@@ -1245,11 +1247,8 @@ fn resolve_voice_mentions(
             }));
             audios.len().saturating_sub(1)
         };
-        let _ = write!(
-            result,
-            "{name}（音色参考音频{}）",
-            slot.saturating_add(1)
-        );
+        let _ =
+            write!(result, "{name}（音色参考音频{}）", slot.saturating_add(1));
         index = index.saturating_add(name.chars().count().saturating_add(1));
         let rest: String = chars.iter().skip(index).collect();
         if rest.starts_with("音色") {
@@ -1734,8 +1733,7 @@ pub(super) fn batch_bind(
         .map_err(|_| "store".to_string())?;
     let mut count = 0_usize;
     for segment in segments {
-        if !selected.is_empty()
-            && !selected.iter().any(|id| id == &segment.id)
+        if !selected.is_empty() && !selected.iter().any(|id| id == &segment.id)
         {
             continue;
         }
@@ -1821,8 +1819,7 @@ pub(super) fn write_sidecars(
         .segments(episode_id)
         .map_err(|_| "store".to_string())?
     {
-        if !selected.is_empty()
-            && !selected.iter().any(|id| id == &segment.id)
+        if !selected.is_empty() && !selected.iter().any(|id| id == &segment.id)
         {
             continue;
         }
@@ -1840,10 +1837,7 @@ pub(super) fn write_sidecars(
     )
     .map_err(|_| "export".to_string())?;
     let (rel, body) = if kind == "ass" {
-        (
-            format!("成片/{episode_id}-subs.ass"),
-            ass_text(&spans),
-        )
+        (format!("成片/{episode_id}-subs.ass"), ass_text(&spans))
     } else {
         (format!("成片/{episode_id}-subs.srt"), srt_text(&spans))
     };

@@ -277,9 +277,11 @@ impl StudioDesk {
     }
 
     pub fn picture_text(&self, cx: &App) -> String {
-        self.picture_editor.as_ref().map_or_else(String::new, |editor| {
-            editor.read(cx).save_request().text
-        })
+        self.picture_editor
+            .as_ref()
+            .map_or_else(String::new, |editor| {
+                editor.read(cx).save_request().text
+            })
     }
 
     pub fn styling_text(&self, cx: &App) -> String {
@@ -324,9 +326,11 @@ impl StudioDesk {
     }
 
     pub fn prompt_text(&self, cx: &App) -> String {
-        self.prompt_editor.as_ref().map_or_else(String::new, |editor| {
-            editor.read(cx).save_request().text
-        })
+        self.prompt_editor
+            .as_ref()
+            .map_or_else(String::new, |editor| {
+                editor.read(cx).save_request().text
+            })
     }
 
     pub fn confirm_script(&mut self, cx: &mut Context<'_, Self>) {
@@ -443,8 +447,7 @@ impl StudioDesk {
             self.note_field.update(cx, |field, cx| {
                 field.set_value(asset.notes.to_string(), window, cx);
             });
-            let look = if let Some(styling) = self.selected_styling.as_deref()
-            {
+            let look = if let Some(styling) = self.selected_styling.as_deref() {
                 asset
                     .stylings
                     .iter()
@@ -1480,76 +1483,77 @@ impl StudioDesk {
     }
 
     fn script_step(&self, cx: &Context<'_, Self>) -> gpui::AnyElement {
-        let mut column = v_flex()
-            .w_full()
-            .gap(px(16.))
-            .child(self.guide(
-                self.labels.guide_script.clone(),
-                "studio-guide-script",
-            ))
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .flex_wrap()
-                    .child(self.action_button(
-                        "studio-save-raw",
-                        self.labels.save_raw.clone(),
-                        false,
-                        cx,
-                        StudioAction::SaveRaw,
-                    ))
-                    .child(self.action_button(
-                        "studio-save",
-                        self.labels.save.clone(),
-                        true,
-                        cx,
-                        StudioAction::SaveScript,
-                    ))
-                    .child(self.action_button(
-                        "studio-rewrite",
-                        self.labels.rewrite.clone(),
-                        false,
-                        cx,
-                        StudioAction::Rewrite,
-                    ))
-                    .child(self.action_button(
-                        "studio-skip-rewrite",
-                        self.labels.skip_rewrite.clone(),
-                        false,
-                        cx,
-                        StudioAction::SkipRewrite,
-                    ))
-                    .child(
-                        Button::new(
-                            "studio-fill-sample",
-                            self.labels.fill_sample.clone(),
+        let mut column =
+            v_flex()
+                .w_full()
+                .gap(px(16.))
+                .child(self.guide(
+                    self.labels.guide_script.clone(),
+                    "studio-guide-script",
+                ))
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        .flex_wrap()
+                        .child(self.action_button(
+                            "studio-save-raw",
+                            self.labels.save_raw.clone(),
+                            false,
+                            cx,
+                            StudioAction::SaveRaw,
+                        ))
+                        .child(self.action_button(
+                            "studio-save",
+                            self.labels.save.clone(),
+                            true,
+                            cx,
+                            StudioAction::SaveScript,
+                        ))
+                        .child(self.action_button(
+                            "studio-rewrite",
+                            self.labels.rewrite.clone(),
+                            false,
+                            cx,
+                            StudioAction::Rewrite,
+                        ))
+                        .child(self.action_button(
+                            "studio-skip-rewrite",
+                            self.labels.skip_rewrite.clone(),
+                            false,
+                            cx,
+                            StudioAction::SkipRewrite,
+                        ))
+                        .child(
+                            Button::new(
+                                "studio-fill-sample",
+                                self.labels.fill_sample.clone(),
+                            )
+                            .ghost()
+                            .theme(self.theme)
+                            .on_click(cx.listener(
+                                |this, _: &ClickEvent, window, cx| {
+                                    if let Some(editor) = &this.raw_editor {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.restore_unsent(
+                                                SAMPLE_STORY,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                    cx.notify();
+                                },
+                            )),
                         )
-                        .ghost()
-                        .theme(self.theme)
-                        .on_click(cx.listener(
-                            |this, _: &ClickEvent, window, cx| {
-                                if let Some(editor) = &this.raw_editor {
-                                    editor.update(cx, |editor, cx| {
-                                        editor.restore_unsent(
-                                            SAMPLE_STORY,
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                }
-                                cx.notify();
-                            },
+                        .child(self.snapshot_toggle("script", cx))
+                        .child(self.action_button(
+                            "studio-next-assets",
+                            self.labels.next_assets.clone(),
+                            false,
+                            cx,
+                            StudioAction::SelectStep(StudioStep::Assets),
                         )),
-                    )
-                    .child(self.snapshot_toggle("script", cx))
-                    .child(self.action_button(
-                        "studio-next-assets",
-                        self.labels.next_assets.clone(),
-                        false,
-                        cx,
-                        StudioAction::SelectStep(StudioStep::Assets),
-                    )),
-            );
+                );
         if self.snapshot.script.trim().is_empty()
             && self.snapshot.raw_script.trim().is_empty()
         {
@@ -1566,7 +1570,8 @@ impl StudioDesk {
                 cx,
             ));
         }
-        let mut panes = h_flex().w_full().gap(px(16.)).items_start().flex_wrap();
+        let mut panes =
+            h_flex().w_full().gap(px(16.)).items_start().flex_wrap();
         panes = panes.child(self.script_pane(
             self.labels.raw_script.clone(),
             "studio-raw-pane",
@@ -1586,15 +1591,11 @@ impl StudioDesk {
         id: &'static str,
         editor: Option<&Entity<ManuscriptEditor>>,
     ) -> Div {
-        let mut pane = v_flex()
-            .flex_1()
-            .min_w(px(320.))
-            .gap(px(8.))
-            .child(
-                Text::new(TextRole::Caption, title)
-                    .id(SharedString::from(id))
-                    .theme(self.theme),
-            );
+        let mut pane = v_flex().flex_1().min_w(px(320.)).gap(px(8.)).child(
+            Text::new(TextRole::Caption, title)
+                .id(SharedString::from(id))
+                .theme(self.theme),
+        );
         if let Some(editor) = editor {
             pane = pane.child(editor.clone());
         }
@@ -1628,23 +1629,19 @@ impl StudioDesk {
         kind: &'static str,
         cx: &Context<'_, Self>,
     ) -> Div {
-        let mut column = v_flex().w_full().gap(px(8.)).child(
-            self.action_button(
+        let mut column =
+            v_flex().w_full().gap(px(8.)).child(self.action_button(
                 "studio-snapshot-save",
                 self.labels.snapshot_save.clone(),
                 false,
                 cx,
                 StudioAction::SaveSnapshot(kind.to_string()),
-            ),
-        );
+            ));
         if items.is_empty() {
             return column.child(
-                Text::new(
-                    TextRole::Meta,
-                    self.labels.snapshot_empty.clone(),
-                )
-                .id("studio-snapshot-empty")
-                .theme(self.theme),
+                Text::new(TextRole::Meta, self.labels.snapshot_empty.clone())
+                    .id("studio-snapshot-empty")
+                    .theme(self.theme),
             );
         }
         for item in items {
@@ -1953,7 +1950,8 @@ impl StudioDesk {
         let pick = id.clone();
         let mut line = format!("{kind} · {label}");
         if !asset.stylings.is_empty() {
-            line = format!("{line} · {}", asset.stylings.len().saturating_add(1));
+            line =
+                format!("{line} · {}", asset.stylings.len().saturating_add(1));
         }
         if asset.voice_rel.is_some() {
             line = format!("{line} · {}", self.labels.voice_title);
@@ -1982,14 +1980,16 @@ impl StudioDesk {
                 .theme(self.theme)
                 .truncate(),
         )
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.selected_asset = Some(pick.clone());
-            this.selected_styling = None;
-            this.note_asset = None;
-            this.picture_asset = None;
-            this.sync_asset_fields(window, cx);
-            cx.notify();
-        }))
+        .on_click(cx.listener(
+            move |this, _: &ClickEvent, window, cx| {
+                this.selected_asset = Some(pick.clone());
+                this.selected_styling = None;
+                this.note_asset = None;
+                this.picture_asset = None;
+                this.sync_asset_fields(window, cx);
+                cx.notify();
+            },
+        ))
     }
 
     fn asset_media(
@@ -2329,11 +2329,7 @@ impl StudioDesk {
         card.child(actions)
     }
 
-    fn styling_strip(
-        &self,
-        asset: &AssetCard,
-        cx: &Context<'_, Self>,
-    ) -> Div {
+    fn styling_strip(&self, asset: &AssetCard, cx: &Context<'_, Self>) -> Div {
         let bible = asset.id.to_string();
         let mut row = h_flex().w_full().gap(px(6.)).flex_wrap();
         let default_on = self.selected_styling.is_none();
@@ -2344,16 +2340,19 @@ impl StudioDesk {
                 default_on,
                 &self.theme,
             )
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.selected_styling = None;
-                this.note_asset = None;
-                this.sync_asset_fields(window, cx);
-                cx.notify();
-            })),
+            .on_click(cx.listener(
+                |this, _: &ClickEvent, window, cx| {
+                    this.selected_styling = None;
+                    this.note_asset = None;
+                    this.sync_asset_fields(window, cx);
+                    cx.notify();
+                },
+            )),
         );
         for styling in &asset.stylings {
             let id = styling.id.to_string();
-            let selected = self.selected_styling.as_deref() == Some(id.as_str());
+            let selected =
+                self.selected_styling.as_deref() == Some(id.as_str());
             let pick = id.clone();
             row = row.child(
                 filter_chip(
@@ -2439,8 +2438,10 @@ impl StudioDesk {
                 })),
         );
         if let Some(styling) = self.selected_styling.as_deref()
-            && let Some(card) =
-                asset.stylings.iter().find(|card| card.id.as_ref() == styling)
+            && let Some(card) = asset
+                .stylings
+                .iter()
+                .find(|card| card.id.as_ref() == styling)
         {
             column = column.child(
                 Text::new(
@@ -2469,11 +2470,7 @@ impl StudioDesk {
         column
     }
 
-    fn voice_block(
-        &self,
-        asset: &AssetCard,
-        cx: &Context<'_, Self>,
-    ) -> Div {
+    fn voice_block(&self, asset: &AssetCard, cx: &Context<'_, Self>) -> Div {
         let id = asset.id.to_string();
         let upload_id = id.clone();
         let mut column = v_flex().w_full().gap(px(8.)).child(
@@ -2508,9 +2505,7 @@ impl StudioDesk {
                         .theme(self.theme)
                         .on_click(cx.listener(
                             move |_this, _: &ClickEvent, _, cx| {
-                                cx.emit(StudioAction::RemoveVoice(
-                                    id.clone(),
-                                ));
+                                cx.emit(StudioAction::RemoveVoice(id.clone()));
                             },
                         )),
                     ),
@@ -2530,19 +2525,23 @@ impl StudioDesk {
             )
             .ghost()
             .theme(self.theme)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if this.upload_open {
-                    let path = this.path_text(cx);
-                    if path.trim().is_empty() {
-                        this.upload_open = false;
+            .on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    if this.upload_open {
+                        let path = this.path_text(cx);
+                        if path.trim().is_empty() {
+                            this.upload_open = false;
+                        } else {
+                            cx.emit(StudioAction::UploadVoice(
+                                upload_id.clone(),
+                            ));
+                        }
                     } else {
-                        cx.emit(StudioAction::UploadVoice(upload_id.clone()));
+                        this.upload_open = true;
                     }
-                } else {
-                    this.upload_open = true;
-                }
-                cx.notify();
-            })),
+                    cx.notify();
+                },
+            )),
         )
     }
 
@@ -2653,10 +2652,12 @@ impl StudioDesk {
                 )
                 .ghost()
                 .theme(self.theme)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.batch_bind_open = !this.batch_bind_open;
-                    cx.notify();
-                })),
+                .on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.batch_bind_open = !this.batch_bind_open;
+                        cx.notify();
+                    },
+                )),
             );
         if !self.batch_ready {
             actions = actions.child(
@@ -2749,15 +2750,17 @@ impl StudioDesk {
                 .ghost()
                 .size(ControlSize::Small)
                 .theme(self.theme)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.shot_picks = this
-                        .snapshot
-                        .segments
-                        .iter()
-                        .map(|segment| segment.id.to_string())
-                        .collect();
-                    cx.notify();
-                })),
+                .on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.shot_picks = this
+                            .snapshot
+                            .segments
+                            .iter()
+                            .map(|segment| segment.id.to_string())
+                            .collect();
+                        cx.notify();
+                    },
+                )),
             )
             .child(
                 Button::new(
@@ -2767,16 +2770,18 @@ impl StudioDesk {
                 .ghost()
                 .size(ControlSize::Small)
                 .theme(self.theme)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.shot_picks = this
-                        .snapshot
-                        .segments
-                        .iter()
-                        .filter(|segment| segment.takes.is_empty())
-                        .map(|segment| segment.id.to_string())
-                        .collect();
-                    cx.notify();
-                })),
+                .on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.shot_picks = this
+                            .snapshot
+                            .segments
+                            .iter()
+                            .filter(|segment| segment.takes.is_empty())
+                            .map(|segment| segment.id.to_string())
+                            .collect();
+                        cx.notify();
+                    },
+                )),
             )
             .child(
                 Button::new(
@@ -2786,19 +2791,17 @@ impl StudioDesk {
                 .ghost()
                 .size(ControlSize::Small)
                 .theme(self.theme)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.shot_picks.clear();
-                    cx.notify();
-                })),
+                .on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.shot_picks.clear();
+                        cx.notify();
+                    },
+                )),
             )
             .child(
                 Text::new(
                     TextRole::Caption,
-                    format!(
-                        "{} / {}",
-                        self.shot_picks.len(),
-                        segments.len()
-                    ),
+                    format!("{} / {}", self.shot_picks.len(), segments.len()),
                 )
                 .id("studio-shot-pick-count")
                 .theme(self.theme),
@@ -2815,10 +2818,12 @@ impl StudioDesk {
                 self.batch_scene.as_ref() == "keep",
                 &self.theme,
             )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.batch_scene = SharedString::from("keep");
-                cx.notify();
-            })),
+            .on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    this.batch_scene = SharedString::from("keep");
+                    cx.notify();
+                },
+            )),
         );
         scenes = scenes.child(
             filter_chip(
@@ -2827,10 +2832,12 @@ impl StudioDesk {
                 self.batch_scene.as_ref() == "clear",
                 &self.theme,
             )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.batch_scene = SharedString::from("clear");
-                cx.notify();
-            })),
+            .on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    this.batch_scene = SharedString::from("clear");
+                    cx.notify();
+                },
+            )),
         );
         for asset in &self.snapshot.assets {
             if asset.kind.as_ref() != "scene" {
@@ -2840,7 +2847,10 @@ impl StudioDesk {
             let selected = self.batch_scene.as_ref() == token;
             scenes = scenes.child(
                 filter_chip(
-                    SharedString::from(format!("studio-bind-scene-{}", asset.id)),
+                    SharedString::from(format!(
+                        "studio-bind-scene-{}",
+                        asset.id
+                    )),
                     asset.name.clone(),
                     selected,
                     &self.theme,
@@ -2878,14 +2888,12 @@ impl StudioDesk {
             let id = asset.id.to_string();
             let op = self.batch_ops.get(&id).copied();
             let label = match op {
-                Some(true) => format!(
-                    "{} · {}",
-                    asset.name, self.labels.bind_add
-                ),
-                Some(false) => format!(
-                    "{} · {}",
-                    asset.name, self.labels.bind_remove
-                ),
+                Some(true) => {
+                    format!("{} · {}", asset.name, self.labels.bind_add)
+                }
+                Some(false) => {
+                    format!("{} · {}", asset.name, self.labels.bind_remove)
+                }
                 None => asset.name.to_string(),
             };
             row = row.child(
@@ -4094,7 +4102,8 @@ impl StudioDesk {
                 let styling_id = styling.id.to_string();
                 let pick_segment = segment_id.clone();
                 let pick_bible = bible_id.clone();
-                let on = bind.styling_id.as_deref() == Some(styling.id.as_ref());
+                let on =
+                    bind.styling_id.as_deref() == Some(styling.id.as_ref());
                 actions = actions.child(
                     filter_chip(
                         SharedString::from(format!(

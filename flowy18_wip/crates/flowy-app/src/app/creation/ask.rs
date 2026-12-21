@@ -139,18 +139,15 @@ pub(super) fn run(request: StudioRequest) -> Result<StudioRead, String> {
             rewrite(&route, &store, &request, &rewrite_source(&request)?)?,
             true,
         ),
-        StudioJob::Prompt => (
-            rewrite_prompt(&route, &store, &request.segment_id)?,
-            false,
-        ),
-        StudioJob::Prompts => (
-            rewrite_prompts(&route, &store, &request)?,
-            false,
-        ),
-        StudioJob::AssetPrompt => (
-            write_asset_prompt(&route, &store, &request)?,
-            false,
-        ),
+        StudioJob::Prompt => {
+            (rewrite_prompt(&route, &store, &request.segment_id)?, false)
+        }
+        StudioJob::Prompts => {
+            (rewrite_prompts(&route, &store, &request)?, false)
+        }
+        StudioJob::AssetPrompt => {
+            (write_asset_prompt(&route, &store, &request)?, false)
+        }
     };
     Ok(StudioRead {
         count,
@@ -397,13 +394,13 @@ fn write_asset_prompt(
         .iter()
         .find(|asset| asset.bible_id == request.bible_id)
         .ok_or_else(|| "asset".to_string())?;
-    let markdown = store.read_rel(&asset.file_rel).map_or(String::new(), |bytes| {
-        String::from_utf8_lossy(&bytes).into_owned()
-    });
-    let user = format!(
-        "类型：{}\n名字：{}\n\n{markdown}",
-        asset.kind, asset.name
-    );
+    let markdown = store
+        .read_rel(&asset.file_rel)
+        .map_or(String::new(), |bytes| {
+            String::from_utf8_lossy(&bytes).into_owned()
+        });
+    let user =
+        format!("类型：{}\n名字：{}\n\n{markdown}", asset.kind, asset.name);
     let reply = complete(route, PICTURE_SYSTEM, &user)?;
     let prompt = fence_text(&reply);
     if prompt.chars().count() < 12 || prompt.starts_with('{') {
@@ -432,8 +429,7 @@ fn rewrite_prompts(
         .map_err(|_| "store".to_string())?;
     let mut count = 0_usize;
     for segment in segments {
-        if !selected.is_empty()
-            && !selected.iter().any(|id| *id == segment.id)
+        if !selected.is_empty() && !selected.iter().any(|id| *id == segment.id)
         {
             continue;
         }
@@ -480,9 +476,7 @@ fn rewrite_prompt(
         props: Vec::new(),
     }];
     apply_video_prompts(&mut shots, &value);
-    let prompt = shots
-        .first()
-        .map_or("", |shot| shot.video_prompt.as_str());
+    let prompt = shots.first().map_or("", |shot| shot.video_prompt.as_str());
     store
         .update_video_prompt(segment_id, prompt)
         .map_err(|_| "store".to_string())?;

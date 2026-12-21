@@ -39,8 +39,7 @@ pub fn export_jianying(
         .segments(episode_id)
         .map_err(|_| "store".to_string())?
     {
-        if !selected.is_empty()
-            && !selected.iter().any(|id| id == &segment.id)
+        if !selected.is_empty() && !selected.iter().any(|id| id == &segment.id)
         {
             continue;
         }
@@ -50,7 +49,8 @@ pub fn export_jianying(
         else {
             continue;
         };
-        let seconds = u64::from(u32::try_from(segment.duration_secs).unwrap_or(8));
+        let seconds =
+            u64::from(u32::try_from(segment.duration_secs).unwrap_or(8));
         clips.push(Clip {
             number: segment.segment_number,
             title: segment.title,
@@ -226,13 +226,10 @@ fn pretty(value: &Value) -> String {
 
 fn draft_token(seed: &str) -> String {
     let digest = Sha256::digest(seed.as_bytes());
-    let hex = digest
-        .iter()
-        .take(16)
-        .fold(String::new(), |mut out, byte| {
-            let _ = write!(out, "{byte:02X}");
-            out
-        });
+    let hex = digest.iter().take(16).fold(String::new(), |mut out, byte| {
+        let _ = write!(out, "{byte:02X}");
+        out
+    });
     format!(
         "{}-{}-{}-{}-{}",
         hex.get(0..8).unwrap_or("00000000"),

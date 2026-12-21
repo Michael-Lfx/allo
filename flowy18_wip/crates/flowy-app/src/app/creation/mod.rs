@@ -24,15 +24,15 @@ use gpui::{
 
 use super::runtime::background_worker::spawn_one_shot;
 use apply::{
-    add_asset, add_styling, asset_cards, board_payload, cancel, create_project,
-    enqueue_batch, enqueue_video, ensure_episode, episode_cards, film_cards,
-    find_opus, force_task, insert_mention, insert_voice, keep_snapshot,
-    missing_ffmpeg, open_store, playable, project_cards, queue_film,
-    read_script, recover_task, restore_snapshot, retry_failed_videos,
-    batch_bind, save_asset_notes, save_picture_prompt, save_raw, save_script,
-    save_shot, save_styling_look, script_hash, segment_cards, set_status,
-    skip_rewrite, snapshot_cards, sync_mentions, task_cards, toggle_bind,
-    upload_image, upload_voice, write_sidecars,
+    add_asset, add_styling, asset_cards, batch_bind, board_payload, cancel,
+    create_project, enqueue_batch, enqueue_video, ensure_episode,
+    episode_cards, film_cards, find_opus, force_task, insert_mention,
+    insert_voice, keep_snapshot, missing_ffmpeg, open_store, playable,
+    project_cards, queue_film, read_script, recover_task, restore_snapshot,
+    retry_failed_videos, save_asset_notes, save_picture_prompt, save_raw,
+    save_script, save_shot, save_styling_look, script_hash, segment_cards,
+    set_status, skip_rewrite, snapshot_cards, sync_mentions, task_cards,
+    toggle_bind, upload_image, upload_voice, write_sidecars,
 };
 use ask::{StudioJob, StudioRequest, run as run_read};
 use pump::{account_snapshot, pump_catalog};
@@ -588,11 +588,7 @@ impl CreationDesk {
         }
     }
 
-    fn persist_panes(
-        &self,
-        desk: &Entity<StudioDesk>,
-        cx: &Context<'_, Self>,
-    ) {
+    fn persist_panes(&self, desk: &Entity<StudioDesk>, cx: &Context<'_, Self>) {
         if let Some(raw) = desk.read(cx).raw_request(cx)
             && let Some(open) = self.current_script()
         {
@@ -654,11 +650,7 @@ impl CreationDesk {
         }
     }
 
-    fn write_raw(
-        &self,
-        open: &ScriptRef,
-        text: &str,
-    ) -> Result<(), String> {
+    fn write_raw(&self, open: &ScriptRef, text: &str) -> Result<(), String> {
         let store = open_store(
             &self.catalog,
             &open.opus_id,
@@ -848,8 +840,7 @@ impl CreationDesk {
             return;
         };
         self.busy = true;
-        self.notice =
-            self.phrase("studio.splitting", "正在用文本模型拆分镜。");
+        self.notice = self.phrase("studio.splitting", "正在用文本模型拆分镜。");
         let request = StudioRequest {
             catalog: self.catalog.clone(),
             folder: std::path::PathBuf::from(&open.folder),
@@ -889,16 +880,14 @@ impl CreationDesk {
         };
         let selected = desk.read(cx).batch_ids();
         let (scene, ops) = desk.read(cx).batch_bind_plan();
-        self.notice = match batch_bind(
-            &store,
-            &open.episode_id,
-            &selected,
-            &scene,
-            &ops,
-        ) {
-            Ok(count) => Self::counted(count, self.labels().batch_bind.as_ref()),
-            Err(message) => self.speak(&message),
-        };
+        self.notice =
+            match batch_bind(&store, &open.episode_id, &selected, &scene, &ops)
+            {
+                Ok(count) => {
+                    Self::counted(count, self.labels().batch_bind.as_ref())
+                }
+                Err(message) => self.speak(&message),
+            };
     }
 
     fn start_prompt(&mut self, segment_id: &str, cx: &mut Context<'_, Self>) {
@@ -909,8 +898,7 @@ impl CreationDesk {
             return;
         };
         self.busy = true;
-        self.notice =
-            self.phrase("studio.splitting", "正在用文本模型拆分镜。");
+        self.notice = self.phrase("studio.splitting", "正在用文本模型拆分镜。");
         let request = StudioRequest {
             catalog: self.catalog.clone(),
             folder: std::path::PathBuf::from(&open.folder),
@@ -1296,13 +1284,10 @@ impl CreationDesk {
         ) else {
             return;
         };
-        self.notice = upload_voice(
-            &store,
-            bible_id,
-            std::path::Path::new(path.trim()),
-        )
-        .err()
-        .map_or_default(|message| self.speak(&message));
+        self.notice =
+            upload_voice(&store, bible_id, std::path::Path::new(path.trim()))
+                .err()
+                .map_or_default(|message| self.speak(&message));
     }
 
     fn remove_voice(&self, bible_id: &str) {
@@ -1431,9 +1416,7 @@ impl CreationDesk {
                 .assets()
                 .ok()
                 .and_then(|assets| {
-                    assets
-                        .into_iter()
-                        .find(|asset| asset.bible_id == bible_id)
+                    assets.into_iter().find(|asset| asset.bible_id == bible_id)
                 })
                 .and_then(|asset| {
                     store.read_rel(&asset.file_rel).ok().map(|bytes| {
@@ -1491,9 +1474,7 @@ impl CreationDesk {
                 .assets()
                 .ok()
                 .and_then(|assets| {
-                    assets
-                        .into_iter()
-                        .find(|asset| asset.bible_id == bible_id)
+                    assets.into_iter().find(|asset| asset.bible_id == bible_id)
                 })
                 .and_then(|asset| {
                     store.read_rel(&asset.file_rel).ok().map(|bytes| {
@@ -1628,10 +1609,7 @@ impl CreationDesk {
         let payload = if kind == "storyboards" {
             board_payload(&store, &open.episode_id)
         } else {
-            read_script(
-                std::path::Path::new(&open.folder),
-                &open.script_rel,
-            )
+            read_script(std::path::Path::new(&open.folder), &open.script_rel)
         };
         self.notice = keep_snapshot(&store, &open.episode_id, kind, &payload)
             .err()
@@ -2118,11 +2096,8 @@ impl CreationDesk {
                         );
                     snapshot.segments =
                         segment_cards(&store, &script.episode_id);
-                    snapshot.script_snapshots = snapshot_cards(
-                        &store,
-                        &script.episode_id,
-                        "script",
-                    );
+                    snapshot.script_snapshots =
+                        snapshot_cards(&store, &script.episode_id, "script");
                     snapshot.board_snapshots = snapshot_cards(
                         &store,
                         &script.episode_id,
