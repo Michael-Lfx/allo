@@ -213,6 +213,9 @@ impl ResolvedTheme {
     pub fn card(self) -> Rgba {
         rgb(if self.dark { 0x002c_2c2a } else { 0x00fc_fcfb })
     }
+    pub fn user_bubble(self) -> Rgba {
+        rgb(if self.dark { 0x0024_394e } else { 0x00e8_f3fe })
+    }
     pub fn ink(self) -> Rgba {
         rgb(if self.dark { 0x00f4_f3ef } else { 0x001c_1c1c })
     }

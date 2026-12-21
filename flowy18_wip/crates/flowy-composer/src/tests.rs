@@ -80,7 +80,6 @@ fn test_state(mode: ComposerSurfaceMode, legacy: bool) -> ComposerViewState {
         memory_preview_notice: None,
         permission_menu_open: false,
         effective_permission_mode: flowy_agent::PermissionMode::Auto,
-        permission_fell_back: false,
     }
 }
 

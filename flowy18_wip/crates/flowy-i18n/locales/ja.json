@@ -50,7 +50,6 @@
   "permission.full_access_confirm_body": "オンにすると、このチャットとそのバックグラウンド作業は、このプロジェクトと許可済みフォルダの中で依存関係の導入、スクリプトの実行、ファイル整理、必要なネットワーク利用を毎回確認せずに行います。",
   "permission.full_access_confirm_protected": "未許可の別の個人フォルダを初めて変更するとき、または既存の原本を完全に削除・上書きするときは、引き続き確認します。再起動後はこのチャットがスマート承認に戻ります。",
   "permission.enable": "オンにする",
-  "permission.fell_back_to_auto": "以前はフルアクセスでした。再起動後はスマート承認に戻っています。必要なら再度オンにしてください。",
   "card.reason_outside_project": "この変更はプロジェクトフォルダの外です。",
   "card.reason_irreversible_original": "既存の原本を完全に変更または削除します。",
   "card.reason_review_escalated": "独立した確認が、この操作の承認を求めています。",

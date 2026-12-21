@@ -181,8 +181,6 @@ pub struct ComposerViewState {
     pub memory_preview_notice: Option<&'static str>,
     pub permission_menu_open: bool,
     pub effective_permission_mode: flowy_agent::PermissionMode,
-    /// Persisted history says full access, but this process is back on auto.
-    pub permission_fell_back: bool,
 }
 
 impl ComposerViewState {
@@ -223,7 +221,6 @@ impl ComposerViewState {
             memory_preview_notice: None,
             permission_menu_open: false,
             effective_permission_mode: flowy_agent::PermissionMode::Auto,
-            permission_fell_back: false,
         }
     }
 }

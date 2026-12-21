@@ -220,33 +220,28 @@ impl ChatFeed {
         }
     }
 
-    fn assistant_card_bubble(
+    fn assistant_bubble(
         &self,
         row_id: u64,
         content: impl IntoElement,
         max_width: f32,
-        pad_y: f32,
+        (pad_top, pad_bottom): (f32, f32),
         selector: &'static str,
         cx: &Context<'_, Self>,
     ) -> gpui::Div {
-        let card = div()
+        let body = div()
             .debug_selector(move || selector.to_owned())
             .flex_shrink(1.)
             .min_w_0()
             .max_w(px(max_width))
-            .px(self.theme.space(16.))
-            .py(self.theme.space(pad_y))
-            .rounded(self.theme.modal_radius())
-            .border_1()
-            .border_color(self.theme.hairline())
-            .bg(self.theme.card())
-            .shadow_xs()
+            .pt(self.theme.space(pad_top))
+            .pb(self.theme.space(pad_bottom))
             .child(content);
         div()
             .max_w_full()
             .min_w_0()
             .flex()
-            .child(self.wrap_quote_highlight(row_id, card, cx))
+            .child(self.wrap_quote_highlight(row_id, body, cx))
     }
 
     fn assistant_row(
@@ -309,11 +304,11 @@ impl ChatFeed {
                 .flex()
                 .flex_col()
                 .items_start()
-                .child(self.assistant_card_bubble(
+                .child(self.assistant_bubble(
                     row_id,
                     markdown_body,
                     580.,
-                    10.,
+                    (10., 10.),
                     "chat-ack-bubble",
                     cx,
                 ))
@@ -329,16 +324,17 @@ impl ChatFeed {
             .id(("chat-assistant", row_id))
             .when(show_actions, |row| row.group(hover_group.clone()))
             .w_full()
-            .py(self.theme.space(6.))
+            .pt(self.theme.space(2.))
+            .pb(self.theme.space(6.))
             .flex()
             .flex_col()
             .items_start()
             .gap(self.theme.space(4.))
-            .child(self.assistant_card_bubble(
+            .child(self.assistant_bubble(
                 row_id,
                 markdown_body,
                 640.,
-                12.,
+                (8., 12.),
                 "chat-final-bubble",
                 cx,
             ))

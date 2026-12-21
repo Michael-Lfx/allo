@@ -50,7 +50,6 @@
   "permission.full_access_confirm_body": "開啟之後，呢個對話同佢嘅背景工作會喺目前項目同已授權資料夾入面自動安裝依賴、執行指令碼、整理檔案同使用所需網絡，唔再逐次詢問。",
   "permission.full_access_confirm_protected": "第一次修改未授權嘅其他個人資料夾，或者永久刪除、無法還原咁覆蓋現有原件時，仍然會問你。應用程式重新開啟後會自動恢復為智能審批。",
   "permission.enable": "開啟",
-  "permission.fell_back_to_auto": "呢個對話之前開過完全存取。今次已恢復為智能審批，需要時可以再開。",
   "card.reason_outside_project": "呢個改動超出咗目前項目資料夾。",
   "card.reason_irreversible_original": "呢個會永久修改或者刪除現有原件。",
   "card.reason_review_escalated": "獨立審核請你確認呢一步。",
