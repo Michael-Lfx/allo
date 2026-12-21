@@ -216,6 +216,13 @@ public static class WindowProbe {
     Require ([Environment]::GetFolderPath('ApplicationData','Create') -eq $env:APPDATA -and
         [Environment]::GetFolderPath('LocalApplicationData','Create') -eq $env:LOCALAPPDATA) 'own user profile'
     $env:TEMP = $env:TMP = [IO.Directory]::CreateDirectory("$env:LOCALAPPDATA\Temp").FullName
+    $programs = [Environment]::GetFolderPath('Programs','Create')
+    $desktop = [Environment]::GetFolderPath('DesktopDirectory','Create')
+    $startup = [Environment]::GetFolderPath('Startup','Create')
+    foreach ($folder in $programs,$desktop,$startup) {
+        Require ($folder -and $folder.StartsWith("$profileRoot\") -and
+            (Test-Path $folder -PathType Container)) 'private shell directory'
+    }
     Record "Standard user, private profile, interactive session $((Get-Process -Id $PID).SessionId)"
     if ($Probe) {
         "PASS $env:GITHUB_SHA" | Set-Content "$dir/result.txt"
@@ -250,9 +257,6 @@ public static class WindowProbe {
     Until { $proxy.State -eq 'Running' } 'proxy started'
     $env:HTTP_PROXY = $env:HTTPS_PROXY = $env:ALL_PROXY = "http://127.0.0.1:$($listener.LocalEndpoint.Port)"
     $env:NO_PROXY = 'localhost,127.0.0.1'
-    $programs = [Environment]::GetFolderPath('Programs')
-    $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-    $startup = [Environment]::GetFolderPath('Startup')
     $shell = New-Object -ComObject WScript.Shell
     $files = @{}
     $uninstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
