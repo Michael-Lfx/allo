@@ -391,6 +391,17 @@ fn ui0a_work_chat_opens_in_main_stage_with_member_bar_only_in_work_view(
         vcx.debug_bounds("markdown-table-scroll").is_some(),
         "the persisted Worker reply should render a native Markdown table"
     );
+    assert!(vcx.debug_bounds("markdown-code-wrap").is_none());
+    panel.update(vcx, |panel, cx| {
+        panel
+            .agent
+            .simulate_text_delta_for_test("w-a-1", "```rust\nlet count = 2;");
+        let updates = panel.agent.drain_updates();
+        panel.process_agent_updates(updates, cx);
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(vcx.debug_bounds("markdown-code-wrap").is_some());
+    assert!(vcx.debug_bounds("markdown-table-scroll").is_some());
     vcx.read_entity(&panel, |panel, _| {
         assert_eq!(
             panel.agent.active_session_id().as_deref(),

@@ -112,6 +112,7 @@ pub use self::attention::{
 };
 pub use self::board_snapshot::{
     BoardSessionInput, BoardSnapshotInputs, SessionInspectorSnapshot,
+    WorkStageSnapshot,
 };
 use self::chat_projection::{
     ArtifactLookup, append_pending_router_followups_for_record,

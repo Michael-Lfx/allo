@@ -302,7 +302,7 @@ pub struct WorkStageMessageFocus {
 /// Concrete rendered timeline item matched by a [`ChatHistoryAnchor`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkStageAnchorTarget {
-    /// Index into `SessionInspectorSnapshot::lines` rendered as a message card.
+    /// Index into `WorkStageSnapshot::lines` rendered as a message card.
     LineIndex(usize),
     /// Index into `collect_step_turns` rendered as a folded substep group.
     SubstepGroup(usize),
@@ -611,7 +611,7 @@ pub fn build_stage_canvas_element(
     {
         ActiveWorkView::Router => return None,
         ActiveWorkView::WorkSession { work_id, .. } => {
-            let snap = agent.session_inspector_snapshot(work_id, false);
+            let snap = agent.work_stage_snapshot(work_id);
             let progress = work_progress_index.by_session.get(work_id).cloned();
             (Some(snap), None, String::new(), progress)
         }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use flowy_agent::{
     AcceptedMessage, AttentionItem, AttentionKind, ChatLine, ReceiptState,
-    SessionInspectorSnapshot,
+    WorkStageSnapshot,
 };
 use flowy_i18n::I18n;
 use flowy_ui as theme;
@@ -30,7 +30,7 @@ use crate::ports::execution_steps::{StepTurnGroup, collect_step_turns};
 #[derive(IntoElement)]
 pub struct WorkStageCanvasView {
     pub active_view: ActiveWorkView,
-    pub snapshot: Option<SessionInspectorSnapshot>,
+    pub snapshot: Option<WorkStageSnapshot>,
     pub capabilities: WorkCapabilities,
     pub revision_phase: Option<WorkRevisionPhase>,
     pub revision_retry_target: Option<(String, u64)>,
@@ -730,9 +730,13 @@ impl WorkStageCanvasView {
                 | ChatLine::Assistant { .. }
                 | ChatLine::ArtifactText { .. }
                 | ChatLine::AutomationResult { .. } => {
-                    let Some(card) =
-                        Self::render_message_card(ix, line, &self.i18n, theme)
-                    else {
+                    let Some(card) = Self::render_message_card(
+                        ix,
+                        line,
+                        self.snapshot.as_ref().and_then(|s| s.streaming_row),
+                        &self.i18n,
+                        theme,
+                    ) else {
                         continue;
                     };
                     visible_count += 1;
@@ -802,6 +806,7 @@ impl WorkStageCanvasView {
     fn render_message_card(
         ix: usize,
         line: &ChatLine,
+        streaming_row: Option<usize>,
         i18n: &I18n,
         theme: theme::ResolvedTheme,
     ) -> Option<AnyElement> {
@@ -825,7 +830,8 @@ impl WorkStageCanvasView {
                 crate::feed::assistant_body(
                     ("work-body", ix),
                     &display,
-                    false,
+                    streaming_row == Some(ix)
+                        && matches!(line, ChatLine::Assistant { .. }),
                     theme,
                     i18n,
                 )
