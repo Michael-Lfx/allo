@@ -201,7 +201,14 @@ public static class WindowProbe {
     $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     Require (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'administrator'
     Require ([Environment]::UserInteractive -and (Get-Process -Id $PID).SessionId -gt 0) 'interactive desktop'
-    Record "Basic User, interactive session $((Get-Process -Id $PID).SessionId)"
+    $profile = [Environment]::GetFolderPath('UserProfile')
+    $env:USERPROFILE = $profile
+    $env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
+    $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
+    Require ($profile -and (Split-Path $profile -Leaf) -eq [Environment]::UserName -and
+        $env:LOCALAPPDATA.StartsWith("$profile\") -and $env:APPDATA.StartsWith("$profile\")) 'own user profile'
+    $env:TEMP = $env:TMP = [IO.Directory]::CreateDirectory("$env:LOCALAPPDATA\Temp").FullName
+    Record "Standard user, private profile, interactive session $((Get-Process -Id $PID).SessionId)"
     if ($Probe) {
         "PASS $env:GITHUB_SHA" | Set-Content "$dir/result.txt"
         return
