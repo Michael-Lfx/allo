@@ -508,8 +508,11 @@ impl Renderer<'_> {
             OwnedTag::CodeBlock(kind) => {
                 let mut code = String::new();
                 plain_text(children, &mut code);
-                let display =
-                    code.strip_suffix('\n').unwrap_or(&code).to_owned();
+                let copy = self.interactive.then(|| code.clone());
+                if code.ends_with('\n') {
+                    code.pop();
+                }
+                let label = self.interactive.then(|| code.clone());
                 let language = match kind {
                     OwnedCodeBlockKind::Fenced(info) => {
                         info.split_whitespace().next().unwrap_or_default()
@@ -545,8 +548,8 @@ impl Renderer<'_> {
                                             language.to_owned(),
                                         )),
                                 )
-                                .when(self.interactive, |row| {
-                                    row.child(self.copy(code.clone()))
+                                .when_some(copy, |row, original| {
+                                    row.child(self.copy(original))
                                 }),
                         )
                     })
@@ -558,14 +561,14 @@ impl Renderer<'_> {
                                 .child(super::runs::Run {
                                     scope: scope.clone(),
                                     id: code_id,
-                                    text: display.clone(),
+                                    text: code,
                                     styles: Vec::new(),
                                 })
                                 .into_any_element()
                         } else {
                             SelectableText::new(
                                 ("markdown-code-body", code_id),
-                                display.clone(),
+                                code,
                             )
                             .text_style(gpui::TextStyleRefinement {
                                 font_family: Some(theme::mono_font().family),
@@ -580,11 +583,11 @@ impl Renderer<'_> {
                             .overflow_hidden()
                             .whitespace_normal()
                             .child(code_body);
-                        if self.interactive {
+                        if let Some(label) = label {
                             code_el
                                 .id(("markdown-code", code_id))
                                 .role(gpui::Role::Code)
-                                .aria_label(display)
+                                .aria_label(label)
                                 .into_any_element()
                         } else {
                             code_el.into_any_element()
