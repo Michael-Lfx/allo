@@ -117,7 +117,6 @@ impl ChatFeed {
             clean.clone()
         };
         let origin_pills = self.origin_attention_pills(index, row_id, cx);
-        let (ba, bga) = if t.dark { (0.36, 0.22) } else { (0.24, 0.11) };
 
         let card = div()
             .debug_selector(|| "chat-user-bubble".to_owned())
@@ -126,11 +125,8 @@ impl ChatFeed {
             .max_w(px(560.))
             .px(t.space(16.))
             .py(t.space(10.))
-            .rounded(t.modal_radius())
-            .border_1()
-            .border_color(t.accent().opacity(ba))
-            .bg(t.accent().opacity(bga))
-            .shadow_xs()
+            .rounded(t.radius_composer())
+            .bg(t.user_bubble())
             .flex()
             .flex_col()
             .gap(px(6.))
@@ -156,6 +152,7 @@ impl ChatFeed {
                         .debug_selector(|| "chat-user-body".to_owned())
                         .min_w_0()
                         .text_sm()
+                        .font_weight(FontWeight(450.))
                         .text_color(t.ink())
                         .whitespace_normal()
                         .child(crate::selectable::label(clean)),

@@ -445,20 +445,6 @@ impl ComposerView {
                     }),
                 ))
             })
-            .when(self.state.permission_fell_back, |card| {
-                card.child(
-                    div()
-                        .w_full()
-                        .px(self.theme.space(10.))
-                        .py(self.theme.space(6.))
-                        .rounded(self.theme.radius_control())
-                        .bg(self.theme.soft())
-                        .text_xs()
-                        .text_color(self.theme.ink())
-                        .whitespace_normal()
-                        .child(self.t("permission.fell_back_to_auto")),
-                )
-            })
             .when_some(self.state.revision_target.as_ref(), |card, rev| {
                 card.child(revision_banner(
                     rev,

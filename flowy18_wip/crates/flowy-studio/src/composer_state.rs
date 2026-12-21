@@ -97,11 +97,9 @@ pub fn build_composer_view_state(
             .map(crate::composer::ContextRingSnapshot::from_report)
     })
     .flatten();
-    let (persisted_permission, effective_permission) = active_sid
+    let (_, effective_permission) = active_sid
         .as_deref()
         .map_or_default(|sid| inputs.agent.session_permission_view(sid));
-    let permission_fell_back = persisted_permission.is_full_access()
-        && !effective_permission.is_full_access();
     crate::composer::ComposerViewState {
         surface_mode,
         active_session_id: active_sid,
@@ -140,7 +138,6 @@ pub fn build_composer_view_state(
         memory_preview_notice: inputs.memory_preview_notice,
         permission_menu_open: inputs.permission_menu_open,
         effective_permission_mode: effective_permission,
-        permission_fell_back,
     }
 }
 

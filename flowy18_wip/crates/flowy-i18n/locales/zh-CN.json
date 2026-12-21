@@ -50,7 +50,6 @@
   "permission.full_access_confirm_body": "开启后，本对话及其后台任务会在当前项目和已授权文件夹内自动安装依赖、运行脚本、整理文件并访问所需网络，不再逐次询问。",
   "permission.full_access_confirm_protected": "首次修改未授权的其他个人文件夹，或永久删除、不可撤销地覆盖已有原件时，仍会向你确认。应用重启后会自动恢复为智能审批。",
   "permission.enable": "开启",
-  "permission.fell_back_to_auto": "此对话之前开过完全访问。本次已恢复为智能审批，需要时可以再次开启。",
   "card.reason_outside_project": "这个改动超出了当前项目文件夹。",
   "card.reason_irreversible_original": "这会永久修改或删除已有原件。",
   "card.reason_review_escalated": "独立审核请你确认这一步。",
