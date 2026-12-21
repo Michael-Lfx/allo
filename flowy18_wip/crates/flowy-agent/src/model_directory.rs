@@ -26,28 +26,29 @@ pub struct TierSpec {
     pub default_supports_vision: bool,
 }
 
+const CLOUD_BASELINE_MODEL_ID: &str = "AIPC-deepseek-v4.1-flash";
+
 /// Cloud tiers in menu order (strongest first, matching the product menu).
 pub const CLOUD_TIERS: [TierSpec; 3] = [
     TierSpec {
         tier: Model::Max,
         pro_badge: true,
         required_level: 1,
-        cloud_model_id: Some("AIPC-deepseek-v4.1-flash"),
+        cloud_model_id: Some(CLOUD_BASELINE_MODEL_ID),
         default_supports_vision: true,
     },
     TierSpec {
         tier: Model::Standard,
         pro_badge: true,
         required_level: 1,
-        // Temporary mapping: GLM 5.3 Flash is not in the v1 cloud catalog yet.
-        cloud_model_id: Some("AIPC-deepseek-v4.1-flash"),
+        cloud_model_id: Some(CLOUD_BASELINE_MODEL_ID),
         default_supports_vision: true,
     },
     TierSpec {
         tier: Model::Lite,
         pro_badge: false,
         required_level: 0,
-        cloud_model_id: Some("AIPC-qwen3.8-flash"),
+        cloud_model_id: Some(CLOUD_BASELINE_MODEL_ID),
         default_supports_vision: true,
     },
 ];
@@ -132,8 +133,8 @@ mod tests {
 
     fn catalog() -> Vec<CatalogModel> {
         vec![
-            model("AIPC-deepseek-v4.1-flash", 0),
             model("AIPC-qwen3.8-flash", 0),
+            model("AIPC-deepseek-v4.1-flash", 0),
         ]
     }
 
@@ -146,22 +147,22 @@ mod tests {
         assert!(CLOUD_TIERS[0].pro_badge);
         assert!(CLOUD_TIERS[1].pro_badge);
         assert!(!CLOUD_TIERS[2].pro_badge);
-        assert_eq!(CLOUD_TIERS[2].cloud_model_id, Some("AIPC-qwen3.8-flash"));
     }
 
     #[test]
     fn resolve_is_exact_and_missing_models_are_unavailable() {
         let models = catalog();
-        let TierResolution::Available(found) =
-            resolve_tier(Model::Lite, &models)
-        else {
-            panic!("lite should resolve");
-        };
-        assert_eq!(found.id, "AIPC-qwen3.8-flash");
-        assert!(matches!(
-            resolve_tier(Model::Max, &[model("AIPC-other", 0)]),
-            TierResolution::Unavailable
-        ));
+        for tier in [Model::Lite, Model::Standard, Model::Max] {
+            let TierResolution::Available(found) = resolve_tier(tier, &models)
+            else {
+                panic!("{tier:?} should resolve");
+            };
+            assert_eq!(found.id, "AIPC-deepseek-v4.1-flash");
+            assert!(matches!(
+                resolve_tier(tier, &[model("AIPC-qwen3.8-flash", 0)]),
+                TierResolution::Unavailable
+            ));
+        }
         assert!(matches!(
             resolve_tier(Model::Flex, &models),
             TierResolution::Unavailable
@@ -170,9 +171,11 @@ mod tests {
 
     #[test]
     fn lock_combines_local_requirement_and_catalog_gate() {
-        let open = model("AIPC-qwen3.8-flash", 0);
+        let open = model("AIPC-deepseek-v4.1-flash", 0);
         let gated = model("AIPC-deepseek-v4.1-flash", 2);
         assert!(!is_locked(Model::Lite, 0, Some(&open)));
+        assert!(is_locked(Model::Lite, 0, Some(&gated)));
+        assert!(is_locked(Model::Standard, 0, Some(&open)));
         assert!(is_locked(Model::Max, 0, Some(&open)));
         assert!(!is_locked(Model::Max, 1, Some(&open)));
         assert_eq!(required_level(Model::Max, Some(&gated)), 2);
@@ -184,9 +187,9 @@ mod tests {
     fn vision_prefers_explicit_catalog_value_and_falls_back_to_tier_default() {
         let mut explicit_false = model("AIPC-deepseek-v4.1-flash", 0);
         explicit_false.supports_vision = Some(false);
-        let mut explicit_true = model("AIPC-qwen3.8-flash", 0);
+        let mut explicit_true = model("AIPC-deepseek-v4.1-flash", 0);
         explicit_true.supports_vision = Some(true);
-        let unspecified = model("AIPC-qwen3.8-flash", 0);
+        let unspecified = model("AIPC-deepseek-v4.1-flash", 0);
 
         assert!(!super::supports_vision(Model::Max, Some(&explicit_false)));
         assert!(super::supports_vision(Model::Lite, Some(&explicit_true)));
