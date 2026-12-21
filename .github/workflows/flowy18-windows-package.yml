@@ -1,0 +1,95 @@
+name: Flowy Studio Windows x64
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/flowy18-windows-package.yml'
+      - '.github/scripts/flowy-windows/**'
+      - 'flowy18_wip/packaging/windows/**'
+      - 'flowy18_wip/scripts/package-windows.ps1'
+      - 'flowy18_wip/crates/flowy-app/windows_package.rs'
+      - 'flowy18_wip/crates/flowy-desktop/build.rs'
+      - 'flowy18_wip/crates/flowy-desktop/src/main.rs'
+      - 'flowy18_wip/crates/flowy-app/src/app/runtime/setup.rs'
+      - 'flowy18_wip/crates/flowy-runtime/src/lib.rs'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 交付通道（Stable 仅验证，不发布）
+        type: choice
+        default: Preview
+        required: true
+        options: [Preview, Stable]
+      recipient:
+        description: Preview 收件证书（RSA X.509 DER 的 Base64，仅公钥）
+        type: string
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: flowy-windows-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  package:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    # package-windows.ps1 requires VS 2022 and the matching VC143 x64 redist.
+    runs-on: windows-2022
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RUSTUP_TOOLCHAIN: '1.100'
+      CARGO_INCREMENTAL: '0'
+      CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+      CHANNEL: ${{ inputs.channel || 'Preview' }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: 核对来源与收件证书
+        env:
+          RECIPIENT: ${{ inputs.recipient }}
+        run: |
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Source mismatch' }
+          "Source $env:GITHUB_SHA tree $(git rev-parse 'HEAD^{tree}') channel $env:CHANNEL"
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            if ($env:CHANNEL -cnotin 'Preview','Stable' -or $env:GITHUB_REF -cne 'refs/heads/main') { throw 'Invalid dispatch' }
+            if ($env:CHANNEL -ceq 'Preview') {
+              & ./.github/scripts/flowy-windows/recipient.ps1
+            }
+          }
+      - name: 预检桌面与有效权限
+        env:
+          HOST_KIND: ${{ runner.environment }}
+        run: ./.github/scripts/flowy-windows/accept.ps1 -Probe
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x64
+          vsversion: '2022'
+      - name: 固定工具链与打包工具
+        run: |
+          node scripts/ci-use-crates-io.mjs
+          if ($LASTEXITCODE) { throw 'Cargo source configuration failed' }
+          rustup toolchain install 1.100 --profile minimal
+          if ($LASTEXITCODE) { throw 'Toolchain installation failed' }
+          & ./.github/scripts/flowy-windows/prepare.ps1
+      - name: Release 构建和双通道打包
+        run: ./.github/scripts/flowy-windows/build.ps1
+      - name: 普通用户安装、登录窗口、升级、卸载及重装
+        env:
+          HOST_KIND: ${{ runner.environment }}
+        run: ./.github/scripts/flowy-windows/accept.ps1
+      - name: 仅加密当前已验 Preview
+        if: github.event_name == 'workflow_dispatch' && inputs.channel == 'Preview'
+        run: ./.github/scripts/flowy-windows/recipient.ps1 -Encrypt
+      - name: 保存一天密文
+        if: github.event_name == 'workflow_dispatch' && inputs.channel == 'Preview'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: FlowyPreview-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/FlowyPreview.cms
+            ${{ runner.temp }}/FlowyPreview.zip.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
