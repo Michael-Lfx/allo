@@ -389,3 +389,103 @@ fn parent_ticket_outlives_a_cancelled_blocking_read_and_permit_is_free() {
     assert_eq!(run.handle.work_read_delegation_stats(), (0, 0, 3, 3));
     assert_eq!(run.handle.work_read_delegation_usage(), (3, 2, 0, 0));
 }
+
+#[test]
+fn temporary_check_cannot_satisfy_the_parent_tool_goal() {
+    use super::{has_tool, is_router_req, tool};
+    use flowy_agent_core::{ContentBlock, MessageSource, SubmissionOutcome};
+    for goal in ["delegate_read", "glob"] {
+        let step = AtomicUsize::new(0);
+        let run = Fixture::with_replies(1, 1024, move |req, _| {
+            if is_router_req(req) {
+                if req.last_user.contains("project-request-1")
+                    && req.last_tool_result.is_none()
+                {
+                    return tool(
+                        "dispatch_work",
+                        json!({"request_id":"goal", "brief":"worker-check-1","mode":"read_write","goal_capability":goal}),
+                    );
+                }
+                return MockReply::Text("已受理。".into());
+            }
+            if !has_tool(req, "glob") {
+                return MockReply::Text("收到。".into());
+            }
+            match step.fetch_add(1, Ordering::SeqCst) {
+                0 if goal == "glob" => {
+                    tool("glob", json!({"pattern":"source-*.txt"}))
+                }
+                // The selected file only has three lines. A diagnostic reply
+                // still counts as a tool reply but cannot prove delivery.
+                0 if has_tool(req, "delegate_read") => tool(
+                    "delegate_read",
+                    json!({"tasks":[{"source":1,"start":4,"end":4,"check":"nonempty_lines"}]}),
+                ),
+                n if n
+                    == usize::from(
+                        goal == "glob" || has_tool(req, "delegate_read"),
+                    ) =>
+                {
+                    MockReply::ToolCalls(vec![(
+                        "inspect".into(),
+                        "grep".into(),
+                        json!({"pattern":"["}),
+                    )])
+                }
+                _ if goal == "delegate_read" => {
+                    MockReply::HttpStatus(400, "parent failed".into())
+                }
+                _ => MockReply::Text("处理结束。".into()),
+            }
+        });
+        run.handle.set_autonomous_drain(false);
+        let router = run.submit(1, 1, 1);
+        wait_idle(&run.handle, &router, "capability dispatched");
+        let worker = run.worker(&router);
+        let turn = run.handle.run_accepted_once().unwrap().unwrap();
+        assert_eq!(turn.session_id, worker);
+        wait_idle(&run.handle, &worker, "Worker settled after grep error");
+        let engine = lock(&run.handle.inner.engine).clone().unwrap();
+        let rec = engine.session(&worker).unwrap();
+        let sub = format!("submission-{:032x}", turn.submission);
+        let results = rec
+            .messages
+            .iter()
+            .filter_map(|m| match (&m.source, m.content.as_slice()) {
+                (
+                    MessageSource::Tool { tool },
+                    [ContentBlock::ToolResult { is_error, .. }],
+                ) => Some((tool.as_str(), *is_error)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(results.last(), Some(&("grep", Some(true))));
+        let outcome = &rec.submission_outcomes[&sub];
+        assert_eq!(
+            crate::handle::work_events::capability_goal_met(
+                &engine,
+                &worker,
+                Some(&sub)
+            ),
+            goal == "glob",
+            "{goal} {outcome:?} {results:?}"
+        );
+        let offered = run
+            .server
+            .recorded()
+            .iter()
+            .any(|req| has_tool(req, "delegate_read"));
+        if goal == "glob" {
+            assert_eq!(results, [("glob", Some(false)), ("grep", Some(true))]);
+            assert_eq!(outcome, &SubmissionOutcome::Completed);
+            assert!(offered);
+        } else {
+            assert!(
+                matches!(outcome, SubmissionOutcome::Failed { .. }),
+                "{outcome:?}, {results:?}"
+            );
+            assert!(!offered);
+        }
+        assert!(run.server.recorded().iter().all(|req| !is_child(req)));
+    }
+}

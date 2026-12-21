@@ -24,6 +24,7 @@ use crate::handle::{
 use binding::Authority;
 use material::{Check, Material};
 
+const TOOL_NAME: &str = "delegate_read";
 const MAX_BATCH: usize = 3;
 const MAX_ITEMS: usize = 4;
 const MAX_ITEM_MS: u64 = 30_000;
@@ -168,7 +169,7 @@ pub(super) fn prepare(
         budget: Mutex::default(),
         deadline: Instant::now() + Duration::from_secs(120),
     });
-    let tool = ToolDefinition::new("delegate_read",
+    let tool = ToolDefinition::new(TOOL_NAME,
         format!("可选的临时只读查证。source 为本次用户明确引用的项目文件序号（1 到 {count}）。按 1 基闭区间核对最多 32 行、2048 字节的非空行数或空白分词数。每批最多 3 项，本轮累计 4 项。仅 verified 可作证据。"),
         json!({"type":"object","required":["tasks"],"additionalProperties":false,"properties":{
             "tasks":{"type":"array","minItems":1,"maxItems":MAX_BATCH,"items":{

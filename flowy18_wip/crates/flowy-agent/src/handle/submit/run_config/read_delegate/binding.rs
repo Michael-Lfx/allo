@@ -319,6 +319,9 @@ impl Authority {
         }
         items.iter().find(|r| &r.id == receipt).is_some_and(|r| {
             single(r)
+                // A diagnostic reply (including unavailable) is a successful
+                // tool exchange, never proof of the parent's delivery goal.
+                && !crate::handle::router::receipt_has_tool_goal(&worker, r, super::TOOL_NAME)
                 && r.strict_target
                 && r.attempts == 1
                 && r.dependency.is_none()

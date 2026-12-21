@@ -86,17 +86,26 @@ impl Fixture {
         + Sync
         + 'static,
     ) -> Self {
+        Self::with_replies(limit, max_tokens, move |req, g| {
+            if is_router_req(req) {
+                return dispatch(req);
+            }
+            reply(req, g)
+        })
+    }
+
+    fn with_replies(
+        limit: usize,
+        max_tokens: u64,
+        reply: impl Fn(&RecordedRequest, &PromptGate) -> MockReply
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
         let root = temp_dir("project-read-delegate");
         let gate = PromptGate::new();
-        let (server, wire) = wire::Wire::start(
-            Arc::clone(&gate),
-            Arc::new(move |req, g| {
-                if is_router_req(req) {
-                    return dispatch(req);
-                }
-                reply(req, g)
-            }),
-        );
+        let (server, wire) =
+            wire::Wire::start(Arc::clone(&gate), Arc::new(reply));
         let mut config = server.config();
         config.base_url = wire.base_url();
         config.context_window = 32_768;
