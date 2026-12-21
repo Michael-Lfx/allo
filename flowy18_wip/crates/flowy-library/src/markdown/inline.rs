@@ -305,6 +305,7 @@ pub(super) fn append_text(
     runs: &mut Vec<TextRun>,
     id: usize,
     interactive: bool,
+    scope: Option<&super::runs::Scope>,
 ) -> Div {
     if text.is_empty() {
         return parent;
@@ -312,8 +313,19 @@ pub(super) fn append_text(
     let text = std::mem::take(text);
     let runs = std::mem::take(runs);
     let highlights = text_runs_to_highlights(runs);
-    let selectable = SelectableText::new(("markdown-text", id), text.clone())
-        .highlights(highlights);
+    let selectable = if let Some(scope) = scope {
+        super::runs::Run {
+            scope: scope.clone(),
+            id,
+            text: text.clone(),
+            styles: highlights,
+        }
+        .into_any_element()
+    } else {
+        SelectableText::new(("markdown-text", id), text.clone())
+            .highlights(highlights)
+            .into_any_element()
+    };
     if interactive {
         let aria_label = if text.contains('\u{200B}') {
             text.replace('\u{200B}', "")

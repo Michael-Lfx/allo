@@ -624,3 +624,31 @@ fn message_boundaries_preserve_structures_and_localize_overflow() {
     assert!(blocks[1].nodes.is_empty());
     assert_eq!(&text[blocks[2].range.clone()], "# end");
 }
+
+#[test]
+fn markdown_long_lines_are_lossless() {
+    for raw in [
+        "j".repeat(50 * 1024),
+        "中👩‍💻a\u{301}".repeat(5000),
+        "line\n".repeat(17000),
+    ] {
+        let parts = super::runs::pieces(&raw);
+        assert!(parts.iter().all(|s| s.chars().count() <= 4096));
+        assert_eq!(parts.concat(), raw);
+    }
+    let code = format!("~~~json\n{}\n~~~\n\n", "a".repeat(80 * 1024));
+    let table = format!("| A | B |\n|---|---|\n{}", "| a | b |\n".repeat(1000));
+    let mut blocks = Vec::new();
+    super::document::parse_suffix(
+        &format!("{code}{table}\n# End"),
+        0,
+        &mut blocks,
+    );
+    assert_eq!(blocks.len(), 3);
+    assert!(
+        matches!(&blocks[1].nodes[0],OwnedNode::Element(OwnedTag::Table(_),rows) if rows.len()==1001)
+    );
+    let mut raw = String::new();
+    plain_text(&blocks[0].nodes, &mut raw);
+    assert_eq!(raw, format!("{}\n", "a".repeat(80 * 1024)));
+}

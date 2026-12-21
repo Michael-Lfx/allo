@@ -27,7 +27,7 @@ pub fn render_message(
 }
 
 impl RenderOnce for Message {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut blocks = Vec::new();
         document::parse_suffix(&self.source, 0, &mut blocks);
         let mut body = div()
@@ -37,11 +37,35 @@ impl RenderOnce for Message {
             .min_w_0()
             .gap(self.theme.space(10.));
         for block in blocks {
+            let state = window.use_keyed_state(
+                ("message-selection", block.range.start),
+                cx,
+                |_, _| {
+                    (
+                        std::rc::Rc::new(std::cell::Cell::new(0usize)),
+                        std::rc::Rc::new(super::groups::Groups::default()),
+                    )
+                },
+            );
+            let scope = super::runs::Scope {
+                start: block.range.start,
+                theme: self.theme,
+                selected: state.read(cx).0.clone(),
+                groups: state.read(cx).1.clone(),
+            };
             let content = if block.nodes.is_empty() {
-                super::fallback(&self.source[block.range.clone()])
+                div().w_full().min_w_0().child(super::runs::Run {
+                    scope,
+                    id: 0,
+                    text: self.source[block.range.clone()].to_owned(),
+                    styles: Vec::new(),
+                })
             } else {
-                Renderer::new(&self.theme, &self.i18n, !self.streaming)
-                    .blocks(&block.nodes)
+                let mut renderer =
+                    Renderer::new(&self.theme, &self.i18n, !self.streaming);
+                renderer.scope = Some(scope);
+                renderer.widths = Some(&block.widths);
+                renderer.blocks(&block.nodes)
             };
             body = body.child(
                 div()
