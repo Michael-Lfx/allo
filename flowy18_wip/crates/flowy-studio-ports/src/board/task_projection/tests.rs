@@ -115,6 +115,7 @@ fn binding(answer: &QuestionResultRecord) -> BoardAssignmentInput<'_> {
         assignment_id: "weather-lookup",
         work_id: "w",
         receipt_id: "r",
+        receipt_state: ChildWorkState::Completed,
         attempt: Some(BoardAttempt {
             attempt_id: "current",
             submission_id: "turn",
@@ -248,6 +249,7 @@ fn current_public_answer_needs_no_artifact_and_does_not_settle_the_task() {
         work_id: "reviewer",
         assignment_id: "review",
         receipt_id: "second",
+        receipt_state: ChildWorkState::Running,
         attempt: None,
         ..binding(&answer)
     };
@@ -470,6 +472,7 @@ fn reused_worker_keeps_distinct_on_and_off_page_assignments() {
             key: second.key,
             assignment_id: "next-lookup",
             receipt_id: "next-receipt",
+            receipt_state: ChildWorkState::Queued,
             attempt: None,
             ..binding(&answer)
         };
@@ -514,6 +517,7 @@ fn off_page_worker_ownership_does_not_hide_an_unrelated_assignment() {
     let pending = BoardAssignmentInput {
         assignment_id: "queued",
         receipt_id: "new-receipt",
+        receipt_state: ChildWorkState::Queued,
         attempt: None,
         ..binding(&answer)
     };
@@ -524,4 +528,37 @@ fn off_page_worker_ownership_does_not_hide_an_unrelated_assignment() {
     assert_eq!(queued.assignment_id, "queued");
     assert_eq!(queued.member.state, ChildWorkState::Queued);
     assert_eq!(queued.conclusion, None);
+}
+
+#[test]
+fn latest_member_activity_cannot_overwrite_an_earlier_receipt() {
+    let answer = result();
+    for state in [
+        ChildWorkState::Queued,
+        ChildWorkState::Running,
+        ChildWorkState::Failed,
+    ] {
+        let mut snapshot = inputs(vec![worker("w", &TurnScope::home())]);
+        let work = &mut snapshot.sessions[0].child_works[0];
+        work.state = state;
+        work.contract_revision = Some(6);
+        let mut next = binding(&answer);
+        next.key.task_id = "outside";
+        next.assignment_id = "another";
+        next.receipt_id = "later";
+        next.receipt_state = state;
+        let attempt = next.attempt.as_mut().unwrap();
+        attempt.attempt_id = "new";
+        attempt.submission_id = "other-turn";
+        attempt.contract_revision = 6;
+        attempt.result = None;
+        let mut rows = [binding(&answer), next];
+        for _ in 0..2 {
+            let board = project(&snapshot, &rows);
+            let earlier = &board.tasks[0].assignments[0];
+            assert_eq!(earlier.member.state, ChildWorkState::Completed);
+            assert_eq!(earlier.conclusion, None);
+            rows.reverse();
+        }
+    }
 }

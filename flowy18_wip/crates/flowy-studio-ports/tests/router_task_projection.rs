@@ -30,8 +30,7 @@ fn board_scope(
     root: &str,
     page: &ScopedRouterTaskPage,
 ) -> Result<TaskBoardScope, &'static str> {
-    TaskBoardScope::new(root, page.turn_scope.clone(), page.page.revision)
-        .ok_or("invalid request scope")
+    TaskBoardScope::from_page(root, page).ok_or("invalid request scope")
 }
 
 fn collect(
