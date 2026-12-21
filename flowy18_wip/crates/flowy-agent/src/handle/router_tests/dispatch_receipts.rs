@@ -649,3 +649,341 @@ fn unbound_failure_requires_unambiguous_attempt_attribution() {
         f.assert_exhausted(request(4, false));
     }
 }
+
+fn member_request(n: u32) -> DispatchWorkRequest {
+    DispatchWorkRequest {
+        brief: format!("Review section {n}"),
+        title: Some(format!("Section {n}")),
+        goal_capability: None,
+        ..request(n, true)
+    }
+}
+
+fn member_object(f: &DispatchFixture, id: &str, label: String) {
+    use flowy_agent_core::{
+        ObjectVerifyState, TrackedObject, TrackedObjectKind,
+    };
+    let engine = f.engine();
+    let mut contract = engine
+        .session(id)
+        .unwrap()
+        .work_contract
+        .unwrap_or_default();
+    contract.objects = vec![TrackedObject {
+        object_id: "obj-focus".into(),
+        kind: TrackedObjectKind::Deliverable,
+        filename: Some(label),
+        extension: "md".into(),
+        anchor_summary: String::new(),
+        overrides: Default::default(),
+        verify_state: ObjectVerifyState::Unverified,
+    }];
+    engine
+        .set_session_work_contract(id, contract, None)
+        .unwrap();
+}
+
+#[test]
+fn member_focus_candidate_window() {
+    use flowy_agent_core::OutboundContextScope;
+    let f = DispatchFixture::new();
+    let tail = |scope| {
+        super::router::build_router_dynamic_context_tail(
+            &f.handle.inner,
+            &f.router,
+            false,
+            &RouterTurnSubmissionContext::default(),
+            Some(&scope),
+        )
+        .unwrap_or_default()
+    };
+    let home = || tail(OutboundContextScope::Scoped("home".into()));
+    let target = f.send(member_request(1)).unwrap();
+    assert!(f.queue.cancel(&target.receipt_id, now_ms()).unwrap());
+    let mut observations = Vec::new();
+    // Live and durable timestamps are merged with max(). Fix the live
+    // order explicitly even when several dispatches share a millisecond.
+    let stamp = |id: &str, n: u32| {
+        lock(&f.handle.inner.state.live)
+            .get_mut(id)
+            .unwrap()
+            .updated_at = u64::MAX - 10 + u64::from(n);
+    };
+    stamp(&target.work_id, 1);
+    for rank in 1..=9 {
+        if rank > 1 {
+            let next = f.send(member_request(rank)).unwrap();
+            assert!(f.queue.cancel(&next.receipt_id, now_ms()).unwrap());
+            stamp(&next.work_id, rank);
+        }
+        if matches!(rank, 1 | 8 | 9) {
+            let ranked = f.handle.child_works(&f.router);
+            assert_eq!(ranked.len(), rank as usize);
+            assert_eq!(ranked.last().unwrap().work_id, target.work_id);
+            let snapshot = home();
+            let visible = snapshot.contains(&target.work_id);
+            let overflow = snapshot.contains("query_work_status");
+            eprintln!(
+                "member_focus rank={rank} visible={visible} overflow_hint={overflow} chars={}",
+                snapshot.chars().count()
+            );
+            observations.push((visible, overflow));
+            assert!(snapshot.chars().count() <= 900);
+        }
+    }
+    assert!(
+        !tail(OutboundContextScope::UnknownFailClosed)
+            .contains(&target.work_id)
+    );
+    let newest = f.handle.child_works(&f.router)[0].work_id.clone();
+    member_object(&f, &newest, format!("{}.md", "长".repeat(950)));
+    let long = home();
+    eprintln!(
+        "member_focus long_label visible={} object={} chars={}",
+        long.contains(&newest),
+        long.contains("obj-focus"),
+        long.chars().count()
+    );
+    assert_eq!(observations, [(true, false), (true, false), (false, true)]);
+    assert!(long.contains("Section 9"));
+    assert!(long.contains(&newest) && long.contains("obj-focus"));
+    assert!(long.chars().count() <= 900);
+    member_object(&f, &newest, "token=hidden\n|[fake],".into());
+    let quoted = home();
+    assert!(!quoted.contains("hidden") && !quoted.contains("[fake]"));
+    assert_eq!(quoted.lines().count(), long.lines().count());
+    // The omitted ninth worker must be discoverable through the same scoped
+    // summary tool the Router sees. Dispatch only with the recovered ID.
+    let registry = router::router_tool_registry(
+        Arc::downgrade(&f.handle.inner),
+        f.router.clone(),
+        false,
+    );
+    let tool = registry.get("query_work_status").unwrap();
+    let status = f.handle.inner.runtime.block_on((tool.execute)(
+        ToolCallArgs {
+            call_id: "status".into(),
+            name: "query_work_status".into(),
+            arguments: serde_json::json!({}),
+        },
+        flowy_agent_core::ToolRunContext {
+            project_session_id: None,
+            signal: CancelToken::new(),
+            agent_id: Some(f.router.clone()),
+            cwd: None,
+            todos: None,
+            submission_id: Some(ORIGIN.into()),
+            session_origin: SessionOrigin::Home,
+            output_root: None,
+            artifact_delivery_available: false,
+        },
+    ));
+    let flowy_agent_core::ToolExecutionResult::Success { value, .. } = status
+    else {
+        panic!("expected status summaries")
+    };
+    let found = value["works"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["title"] == "Section 1")
+        .unwrap();
+    let mut export = member_request(10);
+    export.brief = "Export the review of section 1".into();
+    export.target_work_id = Some(found["work_id"].as_str().unwrap().to_owned());
+    let continued = f.send(export).unwrap();
+    assert_eq!(continued.work_id, target.work_id);
+    assert_ne!(continued.receipt_id, target.receipt_id);
+    assert_eq!(f.handle.child_works(&f.router).len(), 9);
+}
+
+#[test]
+fn member_focus_candidate_window_partial() {
+    let f = DispatchFixture::new();
+    let home = || {
+        router::build_router_dynamic_context_tail(
+            &f.handle.inner,
+            &f.router,
+            false,
+            &RouterTurnSubmissionContext::default(),
+            Some(&flowy_agent_core::OutboundContextScope::Scoped(
+                "home".into(),
+            )),
+        )
+        .unwrap()
+    };
+    for n in 1..=8 {
+        let work = f.send(member_request(n)).unwrap();
+        assert!(f.queue.cancel(&work.receipt_id, now_ms()).unwrap());
+        let id = &work.work_id;
+        lock(&f.handle.inner.state.live).get_mut(id).unwrap().title =
+            "题".repeat(950);
+        member_object(&f, id, "长".repeat(950));
+        let engine = f.engine();
+        let mut contract = engine.session(id).unwrap().work_contract.unwrap();
+        let template = contract.objects.pop().unwrap();
+        let count = if n == 1 { 4 } else { 3 };
+        contract.objects = (1..=count)
+            .map(|index| flowy_agent_core::TrackedObject {
+                object_id: format!("obj-{n}-{index}"),
+                ..template.clone()
+            })
+            .collect();
+        engine
+            .set_session_work_contract(id, contract, None)
+            .unwrap();
+        if n == 1 {
+            let one = home();
+            assert!(one.contains("obj-1-3") && !one.contains("obj-1-4"));
+            assert!(one.contains("query_work_status"));
+            assert!(
+                one.contains(&"题".repeat(24))
+                    && !one.contains(&"题".repeat(25))
+            );
+            // Remove the fourth object to isolate the character limit.
+            let mut contract =
+                engine.session(id).unwrap().work_contract.unwrap();
+            contract.objects.truncate(3);
+            engine
+                .set_session_work_contract(id, contract, None)
+                .unwrap();
+            assert!(!home().contains("query_work_status"));
+        }
+    }
+    let snapshot = home();
+    let count = snapshot
+        .lines()
+        .filter(|line| line.starts_with("- "))
+        .count();
+    assert!((1..8).contains(&count));
+    assert!(
+        snapshot.contains("query_work_status")
+            && snapshot.chars().count() <= 900
+    );
+    eprintln!(
+        "member_focus budget visible={count} chars={}",
+        snapshot.chars().count()
+    );
+}
+
+#[test]
+fn member_focus_safe_reuse() {
+    let f = DispatchFixture::new();
+    let seed = f.send(member_request(1)).unwrap();
+    assert!(f.queue.cancel(&seed.receipt_id, now_ms()).unwrap());
+    member_object(&f, &seed.work_id, "notes.md".into());
+    let mut ids = Vec::new();
+    for n in 2..=5 {
+        let mut req = member_request(n);
+        req.brief = "Export the previous review".into();
+        match n {
+            3 => req.target_work_id = Some(seed.work_id.clone()),
+            4 => req.target_object_ids = vec!["obj-focus".into()],
+            5 => req.brief = "Independently review a new section".into(),
+            _ => {}
+        }
+        let result = f.send(req).unwrap();
+        let reused = result.work_id == seed.work_id;
+        eprintln!(
+            "member_focus route={n} reused={reused} fresh_receipt={}",
+            result.receipt_id != seed.receipt_id
+        );
+        assert_eq!(reused, matches!(n, 3 | 4));
+        assert!(!result.deduplicated && result.receipt_id != seed.receipt_id);
+        assert!(!ids.contains(&result.receipt_id));
+        assert!(f.queue.cancel(&result.receipt_id, now_ms()).unwrap());
+        ids.push(result.receipt_id);
+    }
+}
+
+#[test]
+fn member_focus_safe_reuse_scope() {
+    use flowy_agent_core::TurnScope;
+    let f = DispatchFixture::new();
+    let seed = f.send(member_request(1)).unwrap();
+    assert!(f.queue.cancel(&seed.receipt_id, now_ms()).unwrap());
+    member_object(&f, &seed.work_id, "notes.md".into());
+    let ws = f.root.path().join("project");
+    for dir in ["a", "b"] {
+        std::fs::create_dir_all(ws.join(dir)).unwrap();
+        std::fs::write(ws.join(dir).join("notes.md"), "test").unwrap();
+    }
+    let scoped = |n| DispatchWorkRequest {
+        explicit_dispatch_turn_scope: Some(TurnScope::project(
+            Some("project".into()),
+            ws.clone(),
+        )),
+        ..member_request(n)
+    };
+    let mut ambiguous = scoped(2);
+    ambiguous.brief = "Edit notes.md".into();
+    assert_eq!(
+        f.send(ambiguous).err(),
+        Some("AMBIGUOUS_TARGET_REQUIRES_CHOICE")
+    );
+    let candidate =
+        super::target_scope::verify_workspace_regular_file_in_project(
+            &ws,
+            Some("project"),
+            "a/notes.md",
+            Some(ORIGIN),
+        )
+        .unwrap();
+    let file = candidate.candidate_id.clone();
+    f.engine()
+        .record_target_candidates(&f.router, vec![candidate])
+        .unwrap();
+    let mut edit = scoped(3);
+    edit.target_object_ids = vec![file.clone()];
+    let result = f.send(edit).unwrap();
+    eprintln!(
+        "member_focus file_only reused={} ambiguous=denied",
+        result.work_id == seed.work_id
+    );
+    assert_ne!(result.work_id, seed.work_id);
+    assert!(f.queue.cancel(&result.receipt_id, now_ms()).unwrap());
+    let mut mixed = scoped(4);
+    mixed.target_object_ids = vec![file, "obj-focus".into()];
+    assert_eq!(f.send(mixed).err(), Some("MIXED_TARGET_OBJECTS"));
+    let scope = super::router::space_state::outbound_scope_for_origin(
+        &TurnScope::project(Some("project".into()), ws.clone()).origin,
+        Some(&ws),
+    );
+    let snapshot = super::router::build_router_dynamic_context_tail(
+        &f.handle.inner,
+        &f.router,
+        false,
+        &RouterTurnSubmissionContext::default(),
+        Some(&scope),
+    )
+    .unwrap();
+    assert!(snapshot.contains(&result.work_id));
+    assert!(
+        !snapshot.contains(&seed.work_id) && !snapshot.contains("obj-focus")
+    );
+    let mut conflict = scoped(5);
+    conflict.target_work_id = Some(result.work_id);
+    conflict.target_object_ids = vec!["obj-focus".into()];
+    assert_eq!(f.send(conflict).err(), Some("TARGET_WORK_OBJECT_MISMATCH"));
+    let other = f.handle.create_router_session().unwrap();
+    let send_other =
+        |req| f.handle.inner.dispatch_work_from_router(&other, req);
+    let mut foreign = member_request(6);
+    foreign.target_work_id = Some(seed.work_id);
+    let mut inferred = member_request(7);
+    inferred.target_object_ids = vec!["obj-focus".into()];
+    let errors = [send_other(foreign).err(), send_other(inferred).err()];
+    eprintln!(
+        "member_focus cross_scope hidden=true cross_root explicit={:?} inferred={:?}",
+        errors[0], errors[1]
+    );
+    assert_eq!(
+        errors,
+        [
+            Some("WORK_OWNERSHIP_DENIED"),
+            Some("OBJECT_OWNERSHIP_DENIED")
+        ]
+    );
+    assert!(f.handle.child_works(&other).is_empty());
+    assert_eq!(f.handle.child_works(&f.router).len(), 2);
+}

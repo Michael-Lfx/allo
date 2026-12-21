@@ -5,8 +5,8 @@ use flowy_agent::ChildWorkState;
 use flowy_ui as theme;
 use flowy_ui::Clickable as _;
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, SharedString, div, prelude::*,
-    px,
+    Animation, AnimationExt, AnyElement, ClickEvent, Context, FontWeight,
+    SharedString, div, prelude::*, px,
 };
 
 use super::canvas_view::{TeamCanvasView, ZOOM_STEP_FACTOR};
@@ -15,6 +15,23 @@ use super::layout::CanvasRect;
 use super::scene::{
     ProjectedMember, ProjectedScene, TeamCanvasScene, TeamWorkLane,
 };
+
+fn group_summary(folded: &[ProjectedMember]) -> String {
+    use ChildWorkState::{Completed, Delivered, Idle, Stopped};
+    [Idle, Completed, Delivered, Stopped]
+        .into_iter()
+        .filter_map(|state| {
+            let mut matching = folded.iter().filter(|m| m.node.state == state);
+            let first = matching.next()?;
+            Some(format!(
+                "{} {}",
+                first.node.short_status,
+                1 + matching.count()
+            ))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
 
 impl TeamCanvasView {
     pub(in crate::team) fn render_toolbar(
@@ -95,13 +112,15 @@ impl TeamCanvasView {
             );
 
         if projected.should_draw_tree {
-            if self.idle_expanded
-                && scene.members.iter().any(|m| m.lane() == TeamWorkLane::Idle)
-            {
+            if self.can_collapse(projected) {
                 right = right.child(
                     theme::Button::new(
                         "team-canvas-fold-idle",
-                        self.labels.idle_group_collapse_label.clone(),
+                        if self.session_members {
+                            self.labels.collapse_members_label.clone()
+                        } else {
+                            self.labels.idle_group_collapse_label.clone()
+                        },
                     )
                     .variant(theme::ControlVariant::Secondary)
                     .size(theme::ControlSize::Small)
@@ -396,15 +415,28 @@ impl TeamCanvasView {
 
     pub(in crate::team) fn render_idle_cluster_node(
         &self,
-        folded_count: usize,
+        folded: &[ProjectedMember],
         rect: CanvasRect,
         selected: bool,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let t = self.theme;
-        let title =
-            format!("{} ({folded_count})", self.labels.idle_group_title);
-        let a11y = format!("{title} · {}", self.labels.idle_group_expand_hint);
+        let has_history =
+            folded.iter().any(|m| m.lane == TeamWorkLane::History);
+        let name = if has_history {
+            &self.labels.other_members_title
+        } else {
+            &self.labels.idle_group_title
+        };
+        let title = format!("{name} ({})", folded.len());
+        let hint = &self.labels.idle_group_expand_hint;
+        let (summary, a11y) = if has_history {
+            let summary = group_summary(folded);
+            let a11y = format!("{title} · {summary} · {hint}");
+            (summary, a11y)
+        } else {
+            (hint.clone(), format!("{title} · {hint}"))
+        };
         let card = theme::interactive("team-node-idle-cluster", a11y, &t)
             .debug_selector(|| "team-node-idle-cluster".to_owned())
             .absolute()
@@ -463,12 +495,25 @@ impl TeamCanvasView {
                     .truncate()
                     .text_size(t.helper_size())
                     .text_color(t.muted())
-                    .child(self.labels.idle_group_expand_hint.clone()),
+                    .child(summary),
             )
             .on_click(cx.listener(|view, event: &ClickEvent, _, cx| {
                 view.activate_idle_cluster(event, cx);
             }));
 
+        if self.session_members
+            && crate::view::effective_motion_policy(t.motion_policy(), cx)
+                == theme::MotionPolicy::Full
+        {
+            return card
+                .with_animation(
+                    "team-session-group-entry",
+                    Animation::new(theme::motion::FAST)
+                        .with_easing(theme::motion::entrance()),
+                    |card, progress| card.opacity(0.5 + 0.5 * progress),
+                )
+                .into_any_element();
+        }
         card.into_any_element()
     }
 }

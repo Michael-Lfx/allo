@@ -1503,3 +1503,196 @@ fn team_canvas_v06_50_node_culling_keeps_crossing_edges_and_renders_cleanly(
         );
     });
 }
+
+#[gpui::test]
+fn team_focus_threshold(cx: &mut TestAppContext) {
+    let (_h, canvas, _, vcx) =
+        open_canvas_window(cx, 720., 520., false, TeamCanvasLabels::zh_cn());
+    for (generation, count) in [0, 1, 2, 3, 20, 2, 3].into_iter().enumerate() {
+        let mut scene = build_many_members_scene(count, generation as u64 + 1);
+        for node in &mut scene.members {
+            node.state = ChildWorkState::Idle;
+            node.has_unresolved_blocker = false;
+        }
+        canvas.update(vcx, |view, cx| {
+            view.session_members = true;
+            view.sync_scene(scene, cx);
+            let nodes = view.current_layout().unwrap().children;
+            if count >= 3 {
+                assert_eq!(nodes.len(), 1);
+                assert_eq!(nodes[0].id, TeamNodeId::IdleCluster);
+            } else {
+                assert_eq!(nodes.len(), count);
+                assert!(
+                    nodes.iter().all(|n| matches!(n.id, TeamNodeId::Member(_)))
+                );
+            }
+        });
+    }
+    assert!(settle_frames(vcx, 16));
+    assert_eq!(vcx.update(Window::simulate_next_frame), 0);
+}
+
+#[gpui::test]
+fn team_focus_new_group_and_reactivated_selection(cx: &mut TestAppContext) {
+    use ChildWorkState::{Completed, Idle, Running};
+    let (_h, canvas, _, vcx) =
+        open_canvas_window(cx, 720., 520., false, TeamCanvasLabels::zh_cn());
+    let mut scene = build_many_members_scene(0, 1);
+    scene.members = vec![
+        member("a", "a", Completed),
+        member("b", "b", Idle),
+        member("c", "c", Idle),
+        member("d", "d", Idle),
+    ];
+    let selected = TeamNodeId::Member(scene.members[0].key.clone());
+    canvas.update(vcx, |view, cx| {
+        view.session_members = true;
+        view.sync_scene(scene.clone(), cx);
+        view.toggle_idle_group(cx);
+        view.selected = Some(selected.clone());
+        scene.members[0].state = Running;
+        scene.generation += 1;
+        view.sync_scene(scene.clone(), cx);
+        assert!(view.idle_expanded());
+        view.toggle_idle_group(cx);
+        assert_eq!(view.selected(), Some(&selected));
+        assert_eq!(view.current_layout().unwrap().children.len(), 2);
+        view.toggle_idle_group(cx);
+        scene.members[1].state = Running;
+        scene.generation += 1;
+        view.sync_scene(scene.clone(), cx);
+        assert!(!view.idle_expanded());
+        assert_eq!(view.current_layout().unwrap().children.len(), 4);
+        scene.members[1].state = Idle;
+        scene.generation += 1;
+        view.sync_scene(scene, cx);
+        assert_eq!(view.selected(), Some(&selected));
+        assert_eq!(view.current_layout().unwrap().children.len(), 2);
+    });
+}
+
+#[gpui::test]
+fn team_focus_group_motion_stops_and_respects_reduced_motion(
+    cx: &mut TestAppContext,
+) {
+    for reduced in [false, true] {
+        let (_h, canvas, _, vcx) = open_canvas_window(
+            cx,
+            720.,
+            520.,
+            false,
+            TeamCanvasLabels::zh_cn(),
+        );
+        vcx.update(|_, cx| cx.set_reduce_motion(reduced));
+        let mut scene = build_many_members_scene(0, 1);
+        scene.members = ["a", "b", "c"]
+            .map(|id| member(id, id, ChildWorkState::Idle))
+            .to_vec();
+        canvas.update(vcx, |view, cx| {
+            view.session_members = true;
+            view.sync_scene(scene.clone(), cx);
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(vcx.debug_bounds("team-node-idle-cluster").is_some());
+        assert_eq!(vcx.update(Window::simulate_next_frame) > 0, !reduced);
+        vcx.executor().advance_clock(
+            flowy_ui::motion::FAST + std::time::Duration::from_millis(1),
+        );
+        scene.generation += 1;
+        canvas.update(vcx, |view, cx| {
+            view.sync_scene(scene, cx);
+        });
+        assert!(settle_frames(vcx, 3));
+        assert_eq!(vcx.update(Window::simulate_next_frame), 0);
+    }
+}
+
+#[gpui::test]
+fn team_focus_history_cluster(cx: &mut TestAppContext) {
+    use ChildWorkState::*;
+    let (_h, canvas, _, vcx) =
+        open_canvas_window(cx, 720., 520., true, TeamCanvasLabels::en_us());
+    let mut scene = build_many_members_scene(0, 1);
+    scene.members = vec![
+        member("a", "same", Completed),
+        member("b", "same", Stopped),
+        member("c", "same", Delivered),
+    ];
+    let selected = TeamNodeId::Member(scene.members[0].key.clone());
+    canvas.update(vcx, |view, cx| {
+        view.session_members = true;
+        view.sync_scene(scene.clone(), cx);
+        assert_eq!(view.current_layout().unwrap().children.len(), 1);
+        view.toggle_idle_group(cx);
+        view.selected = Some(selected.clone());
+        scene.generation += 1;
+        view.sync_scene(scene.clone(), cx);
+        assert!(view.idle_expanded());
+        assert_eq!(view.current_layout().unwrap().children.len(), 3);
+        view.toggle_idle_group(cx);
+        assert_eq!(view.selected(), Some(&TeamNodeId::IdleCluster));
+        view.toggle_idle_group(cx);
+        assert_eq!(view.selected(), Some(&selected));
+        view.toggle_idle_group(cx);
+        scene.members[0].state = Running;
+        scene.generation += 1;
+        view.sync_scene(scene.clone(), cx);
+        assert_eq!(view.selected(), Some(&selected));
+        assert_eq!(view.current_layout().unwrap().children.len(), 3);
+        scene.members[0].state = Completed;
+        scene.generation += 1;
+        view.sync_scene(scene, cx);
+        assert_eq!(view.selected(), Some(&TeamNodeId::IdleCluster));
+        view.revoke_scope(cx);
+        assert!(view.selected().is_none());
+    });
+}
+
+#[gpui::test]
+fn team_focus_preserve_active(cx: &mut TestAppContext) {
+    use ChildWorkState::*;
+    let (_h, canvas, _, vcx) =
+        open_canvas_window(cx, 720., 520., false, TeamCanvasLabels::zh_cn());
+    let mut scene = build_many_members_scene(0, 1);
+    for (i, state) in [
+        Running,
+        Verifying,
+        Stopping,
+        Retrying,
+        Queued,
+        Failed,
+        Partial,
+        AwaitingApproval,
+        NeedsVerification,
+        Idle,
+        Completed,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut node = member(&format!("w{i}"), "same", state);
+        node.has_unresolved_blocker = matches!(state, Idle | Completed);
+        scene.members.push(node);
+    }
+    let expected = scene.members.clone();
+    scene.members.extend([
+        member("x", "same", Idle),
+        member("y", "same", Delivered),
+        member("z", "same", Stopped),
+    ]);
+    canvas.update(vcx, |view, cx| {
+        view.session_members = true;
+        view.sync_scene(scene, cx);
+        let nodes = view.current_layout().unwrap().children;
+        assert_eq!(nodes.len(), expected.len() + 1);
+        assert!(nodes.iter().any(|n| n.id == TeamNodeId::IdleCluster));
+        for node in expected {
+            assert!(
+                nodes
+                    .iter()
+                    .any(|n| n.id == TeamNodeId::Member(node.key.clone()))
+            );
+        }
+    });
+}

@@ -515,6 +515,8 @@ pub fn project_scene(
 pub struct TeamCanvasLabels {
     pub root_role_badge: String,
     pub idle_group_title: String,
+    pub other_members_title: String,
+    pub collapse_members_label: String,
     pub idle_group_expand_hint: String,
     pub idle_group_collapse_label: String,
     pub zoom_in_label: String,
@@ -560,6 +562,8 @@ impl TeamCanvasLabels {
         Self {
             root_role_badge: "主助理".to_owned(),
             idle_group_title: "待命成员".to_owned(),
+            other_members_title: "其余成员".to_owned(),
+            collapse_members_label: "收起".to_owned(),
             idle_group_expand_hint: "点击展开".to_owned(),
             idle_group_collapse_label: "收起待命".to_owned(),
             zoom_in_label: "放大画布".to_owned(),
@@ -605,6 +609,8 @@ impl TeamCanvasLabels {
         Self {
             root_role_badge: "Lead".to_owned(),
             idle_group_title: "Standby".to_owned(),
+            other_members_title: "Other members".to_owned(),
+            collapse_members_label: "Collapse".to_owned(),
             idle_group_expand_hint: "Click to expand".to_owned(),
             idle_group_collapse_label: "Fold standby".to_owned(),
             zoom_in_label: "Zoom in".to_owned(),

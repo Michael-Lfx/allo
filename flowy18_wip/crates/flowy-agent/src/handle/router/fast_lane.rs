@@ -322,6 +322,15 @@ pub(in crate::handle) fn build_router_system_prompt(
     )
 }
 
+// Labels are untrusted hints. Keep them on one line and never shorten IDs.
+fn snapshot_label(raw: &str) -> String {
+    let clean = crate::title::clamp_manual_title(
+        &crate::title::redact_search_text(raw),
+        25,
+    );
+    flowy_agent_core::log_preview(&clean.replace(['|', '[', ']', ','], " "), 24)
+}
+
 /// Builds the volatile per-turn Router dynamic context tail (`[ChildWorksReadOnlySnapshot]`
 /// and `[ActiveTurnSubmissionContext]`) placed strictly after Breakpoint #2 via
 /// `TurnRequest::dynamic_context_tail` so the L0 `system_prompt` stays byte-identical.
@@ -338,8 +347,10 @@ pub(in crate::handle) fn build_router_dynamic_context_tail(
         works.retain(|w| space_state::child_work_matches_scope(w, scope));
     }
     if !works.is_empty() {
+        const MORE: &str = "...[partial: query_work_status]\n";
         let mut header = String::from("[ChildWorksReadOnlySnapshot]\n");
-        for work in works.iter().take(MAX_HEADER_WORKS) {
+        let mut partial = works.len() > MAX_HEADER_WORKS;
+        for (i, work) in works.iter().take(MAX_HEADER_WORKS).enumerate() {
             let mode = match work.access_mode {
                 WorkAccessMode::ReadOnly => "ro",
                 WorkAccessMode::ReadWrite => "rw",
@@ -358,26 +369,40 @@ pub(in crate::handle) fn build_router_dynamic_context_tail(
                         TrackedObjectKind::Deliverable => "D",
                         TrackedObjectKind::Record => "R",
                     };
-                    format!("{}:{k}:{}", o.object_id, o.display_label())
+                    format!(
+                        "{}:{k}:{}",
+                        o.object_id,
+                        snapshot_label(&o.display_label())
+                    )
                 })
                 .collect();
             let line = format!(
-                "- {}|{}|{}|{}|deliv={}|cards={}|objs=[{}]\n",
+                "- {}|{}|{}|{}|deliv={}|cards={}|objs=[{}]|title={}\n",
                 work.work_id,
                 mode,
                 work.state.as_str(),
                 rev,
                 delivered,
                 cards,
-                obj_tags.join(",")
+                obj_tags.join(","),
+                snapshot_label(&work.title),
             );
-            if header.chars().count() + line.chars().count()
+            partial |= work.objects.len() > obj_tags.len();
+            let reserve = if partial || i + 1 < works.len() {
+                MORE.len()
+            } else {
+                0
+            };
+            if header.chars().count() + line.chars().count() + reserve
                 > MAX_STATUS_HEADER_CHARS
             {
-                header.push_str("...[truncated]\n");
+                partial = true;
                 break;
             }
             header.push_str(&line);
+        }
+        if partial {
+            header.push_str(MORE);
         }
         out.push_str(header.trim_end());
     }

@@ -27,6 +27,7 @@ use super::viewport::CanvasDragState;
 const DEFAULT_VIEWPORT_WIDTH_PX: f32 = 520.0;
 const DEFAULT_VIEWPORT_HEIGHT_PX: f32 = 420.0;
 pub(in crate::team) const ZOOM_STEP_FACTOR: f32 = 1.2;
+const SESSION_GROUP_MIN: usize = 3;
 
 /// Diagnostic snapshot of the latest viewport culling pass for deterministic
 /// regression assertions.
@@ -87,22 +88,45 @@ impl TeamCanvasView {
         view
     }
 
-    // A session has no authoritative task or result strip. Keep finished
-    // members visible after active and idle members without claiming acceptance.
+    // Use the deduplicated lanes, including blocker promotions. Only session
+    // views combine standby and finished members into a single group.
     fn project(
         &self,
         scene: &TeamCanvasScene,
         expanded: bool,
         order: &[WorkKey],
     ) -> ProjectedScene {
-        let mut projected = project_scene(scene, expanded, order);
-        if self.session_members && !scene.hidden {
-            projected
-                .visible_members
-                .append(&mut projected.history_members);
-            projected.should_draw_tree |= !projected.visible_members.is_empty();
+        if !self.session_members {
+            return project_scene(scene, expanded, order);
+        }
+        let mut projected = project_scene(scene, false, order);
+        projected.folded_idle.append(&mut projected.history_members);
+        projected.should_draw_tree |= !projected.folded_idle.is_empty();
+        if expanded || projected.folded_idle.len() < SESSION_GROUP_MIN {
+            projected.visible_members.append(&mut projected.folded_idle);
         }
         projected
+    }
+
+    pub(super) fn can_collapse(&self, projected: &ProjectedScene) -> bool {
+        if !self.idle_expanded {
+            return false;
+        }
+        let minimum = if self.session_members {
+            SESSION_GROUP_MIN
+        } else {
+            1
+        };
+        projected
+            .visible_members
+            .iter()
+            .filter(|m| {
+                m.lane == TeamWorkLane::Idle
+                    || (self.session_members && m.lane == TeamWorkLane::History)
+            })
+            .take(minimum)
+            .count()
+            == minimum
     }
 
     pub fn new(
@@ -226,6 +250,13 @@ impl TeamCanvasView {
         let prev_layout = self.current_layout();
         let next_projected =
             self.project(&scene, self.idle_expanded, &self.prev_member_order);
+        // Once the group disappears, a later group starts collapsed again.
+        if self.session_members
+            && self.idle_expanded
+            && !self.can_collapse(&next_projected)
+        {
+            self.idle_expanded = false;
+        }
         let next_layout =
             compute_tree_layout(&next_projected, self.container_width_px);
 
@@ -264,23 +295,20 @@ impl TeamCanvasView {
     pub fn toggle_idle_group(&mut self, cx: &mut Context<'_, Self>) {
         let prev_layout = self.current_layout();
         self.idle_expanded = !self.idle_expanded;
-        if self.idle_expanded {
-            if let Some(folded_key) = self.selected_folded_member.take() {
-                self.selected = Some(TeamNodeId::Member(folded_key));
-            }
-        } else if let Some(TeamNodeId::Member(key)) = self.selected.clone()
-            && self.is_member_idle(&key)
+        if let (Some(prev), Some(scene)) =
+            (prev_layout.as_ref(), self.scene.as_ref())
         {
-            self.selected_folded_member = Some(key);
-            self.selected = Some(TeamNodeId::IdleCluster);
-        }
-        if let (Some(prev), Some(next)) =
-            (prev_layout.as_ref(), self.current_layout().as_ref())
-        {
+            let projected = self.project(
+                scene,
+                self.idle_expanded,
+                &self.prev_member_order,
+            );
+            let next = compute_tree_layout(&projected, self.container_width_px);
+            self.reconcile_folded_selection(&projected);
             preserve_manual_camera(
                 &mut self.camera,
                 prev,
-                next,
+                &next,
                 self.selected.as_ref(),
             );
         }
@@ -448,23 +476,11 @@ impl TeamCanvasView {
         self.last_cull_stats = CanvasCullStats::default();
     }
 
-    fn is_member_idle(&self, key: &WorkKey) -> bool {
-        self.scene.as_ref().is_some_and(|scene| {
-            scene
-                .members
-                .iter()
-                .any(|m| &m.key == key && m.lane() == TeamWorkLane::Idle)
-        })
-    }
-
     fn reconcile_selection_after_update(
         &mut self,
         scene: &TeamCanvasScene,
         projected: &ProjectedScene,
     ) {
-        let member_exists = |key: &WorkKey| {
-            scene.members.iter().any(|member| &member.key == key)
-        };
         if let Some(detail_key) = self.detail_open.clone()
             && !scene.members.iter().any(|member| {
                 member.key == detail_key && member.detail_available
@@ -472,6 +488,12 @@ impl TeamCanvasView {
         {
             self.detail_open = None;
         }
+        self.reconcile_folded_selection(projected);
+    }
+
+    fn reconcile_folded_selection(&mut self, projected: &ProjectedScene) {
+        let member_exists =
+            |key: &WorkKey| projected.member_order.contains(key);
         if let Some(folded_key) = self.selected_folded_member.clone() {
             if !member_exists(&folded_key) {
                 self.selected_folded_member = None;
