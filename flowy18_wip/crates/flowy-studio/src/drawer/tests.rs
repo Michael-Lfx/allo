@@ -1,5 +1,7 @@
 //! Consolidated unit and GPUI visual tests for the right-hand workbench drawer.
 
+mod team_live;
+
 use std::path::PathBuf;
 
 use flowy_agent::{

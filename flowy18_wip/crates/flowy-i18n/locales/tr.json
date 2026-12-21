@@ -1320,6 +1320,8 @@
   "composer.pasted_copy": "Copy",
   "composer.pasted_remove": "Remove",
   "composer.drop_files_hint": "Drop files or images to attach",
+  "drawer.team": "Ekip çalışması",
+  "drawer.team_empty": "Bu konuşmada görünen ekip üyesi yok.",
   "drawer.tab_hub": "Çalışma masası",
   "drawer.search_placeholder": "Çıktı, dosya veya görev ara...",
   "drawer.quick_open_file": "Çalışma alanı dosya önizlemesini aç",

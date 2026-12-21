@@ -1320,6 +1320,8 @@
   "composer.pasted_copy": "Copy",
   "composer.pasted_remove": "Remove",
   "composer.drop_files_hint": "Drop files or images to attach",
+  "drawer.team": "टीम सहयोग",
+  "drawer.team_empty": "इस बातचीत में टीम का कोई सदस्य दिखाई नहीं दे रहा है।",
   "drawer.tab_hub": "वर्कबेंच",
   "drawer.search_placeholder": "आउटपुट, फ़ाइलें या कार्य खोजें...",
   "drawer.quick_open_file": "वर्कस्पेस फ़ाइल प्रीव्यू खोलें",

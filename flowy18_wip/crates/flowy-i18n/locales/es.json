@@ -1320,6 +1320,8 @@
   "composer.pasted_copy": "Copy",
   "composer.pasted_remove": "Remove",
   "composer.drop_files_hint": "Drop files or images to attach",
+  "drawer.team": "Colaboración en equipo",
+  "drawer.team_empty": "No hay miembros del equipo visibles en esta conversación.",
   "drawer.tab_hub": "Mesa de trabajo",
   "drawer.search_placeholder": "Buscar entregables, archivos o tareas…",
   "drawer.quick_open_file": "Abrir vista previa de archivo del espacio",

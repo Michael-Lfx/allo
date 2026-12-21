@@ -1320,6 +1320,8 @@
   "composer.pasted_copy": "Copy",
   "composer.pasted_remove": "Remove",
   "composer.drop_files_hint": "Drop files or images to attach",
+  "drawer.team": "Kolaborasi tim",
+  "drawer.team_empty": "Tidak ada anggota tim yang terlihat dalam percakapan ini.",
   "drawer.tab_hub": "Ruang kerja",
   "drawer.search_placeholder": "Cari hasil, berkas, atau tugas...",
   "drawer.quick_open_file": "Buka pratinjau berkas ruang kerja",

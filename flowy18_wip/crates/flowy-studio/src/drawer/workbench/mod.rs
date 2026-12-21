@@ -8,6 +8,7 @@
 mod diagnostics;
 mod preview;
 mod steps;
+mod team_live;
 mod workspace_sync;
 
 pub use diagnostics::DiagnosticsDrawerState;
@@ -209,6 +210,7 @@ pub struct WorkbenchDrawer {
     pub diagnostics_drawer: DiagnosticsDrawerState,
     pub active_scope: DrawerScope,
     pub(super) pending_keep_preview: Option<PreviewKeepTarget>,
+    pub(in crate::drawer) team: team_live::LiveTeam,
     pub(in crate::drawer) synced_read_context: Option<SyncedReadContext>,
     pub(super) scope_rev: u64,
     read_context_rev: u64,
@@ -315,6 +317,7 @@ impl WorkbenchDrawer {
             diagnostics_drawer: DiagnosticsDrawerState::default(),
             active_scope: DrawerScope::Router,
             pending_keep_preview: None,
+            team: team_live::LiveTeam::default(),
             synced_read_context: None,
             scope_rev: 0,
             read_context_rev: 0,
@@ -333,6 +336,9 @@ impl WorkbenchDrawer {
     pub fn sync_i18n(&mut self, i18n: I18n, cx: &mut Context<'_, Self>) {
         self.hub_labels = DrawerHubLabels::from_i18n(&i18n);
         self.i18n = i18n;
+        if self.team.open {
+            self.refresh_team(cx);
+        }
         cx.notify();
     }
 
@@ -369,6 +375,7 @@ impl WorkbenchDrawer {
     /// when `StudioPanel` drives the reset and updates caches/popovers itself).
     pub fn reset_local(&mut self) -> bool {
         self.generation = self.generation.wrapping_add(1);
+        self.team.close();
         self.drawer_open = false;
         self.drawer_expanded = false;
         self.drawer_resize = None;
@@ -416,6 +423,11 @@ impl WorkbenchDrawer {
         prev_ix: usize,
         prev_tab: &DrawerTabId,
     ) {
+        if self.team.open
+            && self.drawer_deck.active() != &DrawerTabId::Deliverables
+        {
+            self.team.close();
+        }
         if !was_open || !self.drawer_open {
             return;
         }

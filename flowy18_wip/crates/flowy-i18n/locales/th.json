@@ -1320,6 +1320,8 @@
   "composer.pasted_copy": "Copy",
   "composer.pasted_remove": "Remove",
   "composer.drop_files_hint": "Drop files or images to attach",
+  "drawer.team": "การทำงานร่วมกัน",
+  "drawer.team_empty": "ไม่มีสมาชิกทีมที่มองเห็นได้ในการสนทนานี้",
   "drawer.tab_hub": "แผงงาน",
   "drawer.search_placeholder": "ค้นหาผลงาน ไฟล์ หรือภารกิจ...",
   "drawer.quick_open_file": "เปิดดูตัวอย่างไฟล์ในพื้นที่ทำงาน",

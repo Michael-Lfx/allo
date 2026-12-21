@@ -709,7 +709,15 @@ impl StudioPanel {
                     self.set_prompt_text("", cx);
                 }
                 self.session_opened_by_user = true;
-                self.draft_workspace = None;
+                // First activation of a shared Home Router advances the host
+                // selection. Carry only the folder still selected in the UI
+                // across this active commit, never a background return.
+                let folder = self.draft_workspace.take();
+                if self.host_owns_shell_top_bar {
+                    self.drawer.update(cx, |drawer, cx| {
+                        drawer.bind_team_folder(folder, cx);
+                    });
+                }
                 self.surface = StudioSurface::Chat;
                 let stale_tokens = self.dialogue_memory.update(cx, |dm, cx| {
                     dm.discard_pending_selections_up_to(
@@ -752,7 +760,7 @@ impl StudioPanel {
     }
 
     #[cfg(test)]
-    pub(super) fn test_commit_active_submission(
+    pub(crate) fn test_commit_active_submission(
         &mut self,
         submitted_selection_seq: u64,
         clear_prompt_text: bool,

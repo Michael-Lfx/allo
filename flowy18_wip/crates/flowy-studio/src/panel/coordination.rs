@@ -1701,6 +1701,10 @@ impl StudioPanel {
     ) {
         if self.last_synced_drawer_snapshot_rev.get() == self.read_snapshot_rev
         {
+            self.drawer.update(
+                cx,
+                crate::drawer::WorkbenchDrawer::reconcile_team_context,
+            );
             return;
         }
         self.last_synced_drawer_snapshot_rev
@@ -1708,8 +1712,9 @@ impl StudioPanel {
         if self.read_snapshot.sessions.is_empty()
             && self.read_snapshot.active_session_id.is_none()
         {
-            self.drawer.update(cx, |drawer, _| {
+            self.drawer.update(cx, |drawer, cx| {
                 drawer.sync_read_context_quiet(None, None, Arc::from([]));
+                drawer.sync_team_root(None, cx);
             });
             return;
         }
@@ -1732,12 +1737,21 @@ impl StudioPanel {
                 || Arc::from([]),
                 |session| Arc::from(session.child_works.as_slice()),
             );
-        self.drawer.update(cx, |drawer, _| {
+        let team_root = active_entry
+            .filter(|session| {
+                self.read_snapshot.engine_ready
+                    && session.role == flowy_agent::SessionRole::Router
+                    && !session.summary.archived
+                    && Some(&session.summary.id) == active_session_id.as_ref()
+            })
+            .map(|session| session.summary.id.clone());
+        self.drawer.update(cx, |drawer, cx| {
             drawer.sync_read_context_quiet(
                 active_session_id,
                 workspace_root,
                 child_works,
             );
+            drawer.sync_team_root(team_root, cx);
         });
     }
 
