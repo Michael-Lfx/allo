@@ -1748,6 +1748,12 @@ fn stage4_crash_boundaries_compaction_index_rebuild_and_offline_router_recovery(
         "Boundary 1: saved conclusion must reconcile uncommitted lease to Completed"
     );
 
+    assert_eq!(
+        reopened.receipt_state(&new_receipt.id),
+        Some(ReceiptState::Completed),
+        "the blocked lease must also reconcile after history recovers"
+    );
+
     // Completing duplicate leases only guards against replay. Neither
     // synthetic receipt owns the original answer after recovery.
     let restored = flowy_agent_core::SessionIndex::load(&root).unwrap();
