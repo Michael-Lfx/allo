@@ -87,13 +87,15 @@ function Install($c,$p,[int]$Expected=0) {
     Check-Installed $c ($Expected -eq 0 ? $p : $c.Old)
     Record "$($c.Name) setup actual=$($proc.ExitCode), verified executable, runtime, shortcut and registry"
 }
-function Open-Studio($c,[switch]$Shortcut) {
-    $entry = $Shortcut ? $c.Menu : $c.Exe
-    Record "$($c.Name) shortcut=$Shortcut launching"
+function Open-Studio($c,[switch]$Shortcut,[switch]$Portable) {
+    $folder = $Portable ? (Join-Path $dir "$($c.Stem)-portable") : $c.Root
+    $binary = Join-Path $folder "$($c.Stem).exe"
+    $entry = $Shortcut ? $c.Menu : $binary
+    Record "$($c.Name) shortcut=$Shortcut portable=$Portable launching"
     Require (!(Test-Locked $c.Lock)) 'free before launch'
-    $proc = Start-Process $entry -PassThru -WorkingDirectory $c.Root
+    $proc = Start-Process $entry -PassThru -WorkingDirectory $folder
     Standard $proc
-    Require ($proc.Path -eq $c.Exe) 'installed path'
+    Require ($proc.Path -eq $binary) 'launch path'
     Until {
         $proc.Refresh()
         if ($proc.HasExited) { throw "Exited $($proc.ExitCode)" }
@@ -102,11 +104,11 @@ function Open-Studio($c,[switch]$Shortcut) {
     Until { (Test-Locked $c.Lock) -and (Test-Path "$($c.Data)\logs") -and
         (Test-Path "$($c.Data)\sessions\workspaces" -PathType Container) -and
         (Test-Path "$($c.Data)\runtime\prepare.lock" -PathType Leaf) } 'default workspace and runtime initialization'
-    Record "$($c.Name) pid=$($proc.Id) installed path and title matched HWND=$($proc.MainWindowHandle) client=$([WindowProbe]::Size) instance lock held"
-    $manifest = if ((Hash $c.Exe) -eq $c.New.InputSha256) { $c.New } else { $c.Old }
+    Record "$($c.Name) pid=$($proc.Id) path and title matched HWND=$($proc.MainWindowHandle) client=$([WindowProbe]::Size) instance lock held"
+    $manifest = if ((Hash $binary) -eq $c.New.InputSha256) { $c.New } else { $c.Old }
     foreach ($dll in $manifest.Runtime) {
         $loaded = @($proc.Modules | Where-Object ModuleName -eq $dll.Name)
-        Require ($loaded.Count -eq 1 -and $loaded[0].FileName -eq "$($c.Root)\$($dll.Name)" -and
+        Require ($loaded.Count -eq 1 -and $loaded[0].FileName -eq "$folder\$($dll.Name)" -and
             $loaded[0].FileVersionInfo.FileVersion -eq $dll.Version -and
             (Hash $loaded[0].FileName) -eq $dll.Sha256) 'app-local DLL'
         Record "$($c.Name) loaded $($loaded[0].FileName) version=$($loaded[0].FileVersionInfo.FileVersion) sha256=$($dll.Sha256)"
@@ -122,6 +124,18 @@ function Close-Studio($c,$Proc) {
     Require ($Proc.CloseMainWindow() -and $Proc.WaitForExit(30000) -and $Proc.ExitCode -eq 0) 'normal exit'
     Require (!(Test-Locked $c.Lock)) 'released lock'
     Record "$($c.Name) normal exit and lock released"
+}
+function Check-BusyUninstall($c,$manifest,[int]$Expected) {
+    # Suppress NSIS self-copy to observe the inner uninstaller exit code.
+    $un = Join-Path $c.Root 'Uninstall.exe'
+    $check = Join-Path $dir "$($c.Name)-$Expected-uninstall.exe"
+    Copy-Item $un $check
+    Require ((Hash $un) -eq (Hash $check)) 'uninstaller bytes'
+    $attempt = Start-Process $check -ArgumentList "/S _?=$($c.Root)" -Wait -PassThru
+    Require ($attempt.ExitCode -eq $Expected) "busy uninstall expected $Expected"
+    Check-Installed $c $manifest
+    Require (Test-Path $un) 'still removable'
+    Record "$($c.Name) busy uninstall returned $Expected with installation intact"
 }
 function Uninstall($c) {
     $un = Join-Path $c.Root 'Uninstall.exe'
@@ -233,10 +247,10 @@ public static class WindowProbe {
     $stable = Channel Stable
     foreach ($root in $legacy,$preview.Data,$stable.Data) {
         Require (!(Test-Path $root)) 'clean profile'
-        [void](New-Item $root -ItemType Directory -Force)
-        Set-Content "$root\sentinel.txt" ([guid]::NewGuid().ToString())
-        Protect-File "$root\sentinel.txt"
     }
+    [void](New-Item $legacy -ItemType Directory -Force)
+    Set-Content "$legacy\sentinel.txt" ([guid]::NewGuid().ToString())
+    Protect-File "$legacy\sentinel.txt"
     $legacyLock = [IO.File]::Open("$legacy\instance.lock",'CreateNew','ReadWrite','None')
     foreach ($name in 'flowy','flowystudio','flowystudio-preview') {
         $key = "HKCU:\Software\Classes\$name\shell\open\command"
@@ -256,14 +270,16 @@ public static class WindowProbe {
         Protect-File $path
     }
     Check-Sentinels
-    foreach ($c in $preview,$stable) {
-        [void][IO.Directory]::CreateDirectory("$($c.Data)\wake")
-    }
     $running = @{}
     foreach ($c in $preview,$stable) {
         Require (!(Test-Path $c.Root) -and !(Test-Path $c.Key)) 'clean installation'
         Install $c $c.Old
+        Require (!(Test-Path $c.Data)) 'no data before first launch'
         $running[$c.Name] = Open-Studio $c
+        Record "$($c.Name) created its own data directory"
+        Set-Content "$($c.Data)\sentinel.txt" ([guid]::NewGuid().ToString())
+        Protect-File "$($c.Data)\sentinel.txt"
+        [void][IO.Directory]::CreateDirectory("$($c.Data)\wake")
         Install $c $c.New 32
         Require (!$running[$c.Name].HasExited) 'original still running'
     }
@@ -290,7 +306,10 @@ public static class WindowProbe {
         $otherHash = Hash $other.Exe
         Close-Studio $c $running[$c.Name]
         $busy = [IO.File]::Open("$($c.Root)\$($c.Old.Runtime[0].Name)",'Open','Read','Read')
-        try { Install $c $c.New 32 } finally { $busy.Dispose() }
+        try {
+            Install $c $c.New 32
+            Check-BusyUninstall $c $c.Old 32
+        } finally { $busy.Dispose() }
         Install $c $c.New
         $p = Open-Studio $c -Shortcut
         Close-Studio $c $p
@@ -299,19 +318,10 @@ public static class WindowProbe {
         [void](New-ItemProperty $c.Key -Name Unrelated -Value keep)
         Set-Content "$($c.Root)\unrelated.txt" 'keep'
         $busy = [IO.File]::Open($c.Menu,'Open','Read','Read')
-        try {
-            $un = Join-Path $c.Root 'Uninstall.exe'
-            # Run the installed uninstaller's exact bytes from a temporary
-            # path with no self-copy, so its real failure code is observable.
-            $check = Join-Path $dir "$($c.Name)-uninstall.exe"
-            Copy-Item $un $check
-            Require ((Hash $un) -eq (Hash $check)) 'uninstaller bytes'
-            $attempt = Start-Process $check -ArgumentList "/S _?=$($c.Root)" -Wait -PassThru
-            Require ($attempt.ExitCode -eq 1603) 'busy link exit'
-            Check-Installed $c $c.New
-            Require (Test-Path $un) 'still removable'
-        } finally { $busy.Dispose() }
+        try { Check-BusyUninstall $c $c.New 1603 } finally { $busy.Dispose() }
         Uninstall $c
+        $p = Open-Studio $c -Portable
+        Close-Studio $c $p
         Install $c $c.New
         $p = Open-Studio $c
         Close-Studio $c $p
