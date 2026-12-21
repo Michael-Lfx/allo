@@ -171,16 +171,20 @@ pub(in crate::handle) fn settle(
     if receipt.is_assignment()
         && receipt.cancelled
         && !receipt.assignment_acknowledged
-        && receipt.submission_id.is_none()
     {
+        // The journal binds a submission before the SQL start gate opens.
         let plan = PlannedDispatch::from_receipt(state, engine, receipt)?;
-        let db = state.work_pool.runtime_store()?;
-        db.cancel_assignment(&plan.scope, &plan.row)
-            .map_err(|_| STORAGE_FAILED)?;
-        AcceptanceQueue::new(state.root.clone())
-            .acknowledge_assignment(receipt)
-            .map_err(|_| STORAGE_FAILED)?;
-        return Ok(());
+        if plan.row.attempt_id.is_none() {
+            state
+                .work_pool
+                .runtime_store()?
+                .cancel_assignment(&plan.scope, &plan.row)
+                .map_err(|_| STORAGE_FAILED)?;
+            AcceptanceQueue::new(state.root.clone())
+                .acknowledge_assignment(receipt)
+                .map_err(|_| STORAGE_FAILED)?;
+            return Ok(());
+        }
     }
     if !receipt.is_assignment()
         || receipt.assignment_acknowledged

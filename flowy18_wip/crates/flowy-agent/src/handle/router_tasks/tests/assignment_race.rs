@@ -373,12 +373,30 @@ fn edits_and_revocation_before_or_after_lease_binding_prevent_start() {
 #[test]
 fn cancelling_queued_receipt_revokes_assignment_across_restart() {
     let p = Plan::new();
-    let row = p.dispatch().unwrap();
-    p.host
-        .cancel_task(crate::handle::TaskTarget::Receipt(
-            row.receipt_id.unwrap(),
-        ))
-        .unwrap();
+    cancel_unstarted(p, false);
+}
+
+#[test]
+fn cancel_after_bind_before_activation_revokes_the_exact_assignment() {
+    cancel_unstarted(Plan::new(), true);
+}
+
+fn cancel_unstarted(p: Plan, bound: bool) {
+    let id = p.dispatch().unwrap().receipt_id.unwrap();
+    let host = p.host.clone();
+    let cancel = move |_: &str| {
+        host.cancel_task(crate::handle::TaskTarget::Receipt(id.clone()))
+            .unwrap();
+    };
+    if bound {
+        p.host
+            .set_before_accepted_submit_hook(Some(Arc::new(cancel)));
+        assert!(!matches!(p.host.run_accepted_once(), Ok(Some(_))));
+        p.host.set_before_accepted_submit_hook(None);
+        assert!(p.receipt().submission_id.is_some());
+    } else {
+        cancel("");
+    }
     assert_eq!(p.read().phase, AssignmentPhase::Cancelled);
     assert!(p.receipt().assignment_acknowledged);
     let p = p.restart();
