@@ -5,6 +5,7 @@ use flowy_agent::{
     WorkAccessMode,
 };
 use gpui::{Focusable as _, Modifiers, VisualTestContext};
+use gpui_kit::test::TestQueryExt as _;
 
 fn member(id: &str, root: &str, state: ChildWorkState) -> ChildWorkSummary {
     ChildWorkSummary {
@@ -126,12 +127,19 @@ fn team_live_empty_run_done_failed_idle_detail_and_draft(
     ] {
         push_members(&panel, cx, vec![member("worker", &root, state)]);
         assert!(cx.debug_bounds("team-node-root").is_some(), "{state:?}");
-        let idle = state == ChildWorkState::Idle;
-        assert_eq!(cx.debug_bounds("team-node-member-worker").is_none(), idle);
-        assert_eq!(cx.debug_bounds("team-node-idle-cluster").is_some(), idle);
+
+        assert!(cx.debug_bounds("team-node-member-worker").is_some());
+        assert!(cx.debug_bounds("team-node-idle-cluster").is_none());
         assert!(cx.debug_bounds("team-canvas-results-strip").is_none());
         check(cx);
     }
+    push_members(
+        &panel,
+        cx,
+        ["worker", "other", "third"]
+            .map(|id| member(id, &root, ChildWorkState::Idle))
+            .to_vec(),
+    );
     click(cx, "team-node-idle-cluster");
     click(cx, "team-node-member-worker");
     assert!(cx.debug_bounds("team-canvas-detail-panel").is_some());
@@ -334,5 +342,41 @@ fn team_live_new_primary_router_retains_explicit_folder_on_commit(
     draw_settled(cx);
     push_members(&panel, cx, vec![home, first]);
     assert!(cx.debug_bounds("team-node-member-home").is_some());
+    assert!(cx.debug_bounds("team-node-member-first").is_none());
+}
+
+#[gpui::test]
+fn team_live_history_folds_after_scope_and_conflict_filtering(
+    cx: &mut gpui::TestAppContext,
+) {
+    use ChildWorkState::*;
+    let (panel, root, _dir, cx) = open(cx, "team-history");
+    click(cx, "drawer-team-open");
+    let mut works = vec![
+        member("first", &root, Completed),
+        member("second", &root, Stopped),
+        member("dup", &root, Idle),
+        member("dup", "foreign", Delivered),
+    ];
+    push_members(&panel, cx, works.clone());
+    assert!(cx.debug_bounds("team-node-idle-cluster").is_none());
+    assert!(cx.debug_bounds("team-node-member-first").is_some());
+    assert!(cx.debug_bounds("team-node-member-dup").is_none());
+    works.push(member("third", &root, Delivered));
+    push_members(&panel, cx, works.clone());
+    click(cx, "team-node-idle-cluster");
+    assert!(cx.debug_bounds("team-node-member-first").is_some());
+    push_members(&panel, cx, works);
+    let fold = cx.update(|window, _| {
+        ["收起", "Collapse"]
+            .into_iter()
+            .flat_map(|label| window.find_all_by_label(label))
+            .find(gpui_kit::test::ElementSnapshot::visible)
+            .expect("expanded history has a collapse button")
+            .bounds()
+    });
+    cx.simulate_click(fold.center(), Modifiers::none());
+    draw_settled(cx);
+    assert!(cx.debug_bounds("team-node-idle-cluster").is_some());
     assert!(cx.debug_bounds("team-node-member-first").is_none());
 }

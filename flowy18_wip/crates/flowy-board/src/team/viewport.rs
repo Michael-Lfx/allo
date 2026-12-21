@@ -212,7 +212,7 @@ impl TeamCanvasView {
                 TeamNodeId::IdleCluster => {
                     world_layer =
                         world_layer.child(self.render_idle_cluster_node(
-                            projected.folded_idle.len(),
+                            &projected.folded_idle,
                             sr,
                             is_sel,
                             cx,

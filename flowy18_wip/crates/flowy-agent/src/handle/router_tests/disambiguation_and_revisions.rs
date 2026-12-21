@@ -1336,9 +1336,10 @@ fn round2_t02_router_prompt_exposes_classification_and_revise_targets() {
             && prompt.contains("missing_items")
     );
     assert!(
-        prompt.contains(
-            "(0c) Request classification against `[BackgroundWorks]`"
-        ) && prompt.contains("control_work(action=\"revise\"")
+        prompt.contains("(0c) `ChildWorksReadOnlySnapshot`") && prompt
+            .contains("Prefer `dispatch_work` with the unique in-scope `target_work_id`")
+            && prompt.contains("if target missing or snapshot partial, check `query_work_status` once first")
+            && prompt.contains("control_work(action=\"revise\"")
             && prompt.contains("ask_user_choice"),
         "Router system prompt must instruct distinguishing revise / add / independent / ambiguous targets: {prompt}"
     );
