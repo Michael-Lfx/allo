@@ -95,13 +95,17 @@ function Open-Studio($c,[switch]$Shortcut,[switch]$Portable) {
     Require (!(Test-Locked $c.Lock)) 'free before launch'
     $proc = Start-Process $entry -PassThru -WorkingDirectory $folder
     Standard $proc
-    Require ($proc.Path -eq $binary) 'launch path'
     Until {
         $proc.Refresh()
         if ($proc.HasExited) { throw "Exited $($proc.ExitCode)" }
         $proc.MainWindowTitle -eq $c.Title -and [WindowProbe]::Visible($proc.MainWindowHandle,$proc.Id)
     } 'GPUI window' 60
     $productWindow = $proc.MainWindowHandle
+    # MainModule can be unavailable during process startup. Check the same
+    # process once its own window exists, before probing any controls.
+    $proc.Refresh()
+    if ($proc.HasExited) { throw "Exited $($proc.ExitCode)" }
+    Require ($proc.Path -eq $binary) 'launch path'
     Until { (Test-Locked $c.Lock) -and (Test-Path "$($c.Data)\logs") -and
         (Test-Path "$($c.Data)\sessions\workspaces" -PathType Container) -and
         (Test-Path "$($c.Data)\runtime\prepare.lock" -PathType Leaf) } 'default workspace and runtime initialization'
