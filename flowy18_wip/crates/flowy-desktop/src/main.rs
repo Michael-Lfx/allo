@@ -274,7 +274,9 @@ fn main() {
     };
     #[cfg(windows)]
     let startup_gate = {
-        let startup = if let Some(legacy) = legacy_root.as_deref() {
+        let startup = if flowy_app::brand_api::is_windows_package() {
+            migration::prepare_packaged(&data_root)
+        } else if let Some(legacy) = legacy_root.as_deref() {
             migration::prepare(&data_root, legacy)
         } else if let Ok(Some((canonical, legacy))) =
             flowy_app::session::windows_product_roots()
@@ -335,8 +337,8 @@ fn main() {
     drop(startup_gate);
     // Explicit overrides may be temporary or test executables. Only the default
     // Windows product should repair its existing Start Menu launcher on boot.
-    let repair_startup =
-        cfg!(windows)
+    let repair_startup = flowy_app::brand_api::is_windows_package()
+        || cfg!(windows)
             && legacy_root.is_some()
             && std::env::current_exe().is_ok_and(|exe| {
                 exe.file_name().and_then(|name| name.to_str()).is_some_and(
@@ -377,10 +379,14 @@ fn main() {
             env!("CARGO_PKG_VERSION")
         ),
     );
-    let log_dir = std::env::var_os("FLOWY_LOG_DIR").map_or_else(
-        || flowy_obs::logs_dir_for_data(&data_root),
-        std::path::PathBuf::from,
-    );
+    let log_dir = if flowy_app::brand_api::is_windows_package() {
+        flowy_obs::logs_dir_for_data(&data_root)
+    } else {
+        std::env::var_os("FLOWY_LOG_DIR").map_or_else(
+            || flowy_obs::logs_dir_for_data(&data_root),
+            std::path::PathBuf::from,
+        )
+    };
     let level = std::env::var("FLOWY_LOG_LEVEL").ok();
     // Held as a local after `_instance` so tracing and Sentry flush on clean
     // `main` exit (Windows/Linux) before `instance.lock` is released.

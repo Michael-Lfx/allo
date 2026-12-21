@@ -9,6 +9,9 @@
     reason = "build script fails fast on invalid brand icon or cargo env"
 )]
 
+#[path = "../flowy-app/windows_package.rs"]
+mod windows_package;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -18,6 +21,49 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_windows_icon();
     }
+}
+
+fn version_block() -> String {
+    println!("cargo:rerun-if-env-changed=FLOWY_WINDOWS_BUILD");
+    let Some(p) = windows_package::selected() else {
+        return String::new();
+    };
+    let build = std::env::var("FLOWY_WINDOWS_BUILD")
+        .unwrap_or_else(|_| "0".to_owned())
+        .parse::<u16>()
+        .expect("numeric Windows build revision");
+    let version = format!("{}.{build}", env!("CARGO_PKG_VERSION"));
+    let numeric = version.replace('.', ",");
+    let (product, file, bundle, scheme) =
+        (p.product, p.filename, p.bundle, p.scheme);
+    format!(
+        r#"
+1 VERSIONINFO
+FILEVERSION {numeric}
+PRODUCTVERSION {numeric}
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "ProductName", "{product}\0"
+      VALUE "FileDescription", "{product}\0"
+      VALUE "OriginalFilename", "{file}\0"
+      VALUE "InternalName", "{bundle}\0"
+      VALUE "Comments", "{scheme}\0"
+      VALUE "FileVersion", "{version}\0"
+      VALUE "ProductVersion", "{version}\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"#
+    )
 }
 
 fn embed_windows_icon() {
@@ -101,8 +147,9 @@ fn embed_windows_icon() {
     std::fs::write(
         &script,
         format!(
-            "1 ICON \"{}\"\n",
-            ico.display().to_string().replace('\\', "\\\\")
+            "1 ICON \"{}\"\n{}",
+            ico.display().to_string().replace('\\', "\\\\"),
+            version_block()
         ),
     )
     .expect("write resource script");

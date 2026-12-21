@@ -159,6 +159,9 @@ impl OtaController {
         locale: &str,
         cx: &mut Context<'_, Self>,
     ) {
+        if crate::brand::is_windows_package() {
+            return;
+        }
         if matches!(
             self.status,
             UpdateStatus::Checking
@@ -179,6 +182,9 @@ impl OtaController {
         locale: &str,
         cx: &mut Context<'_, Self>,
     ) {
+        if crate::brand::is_windows_package() {
+            return;
+        }
         let UpdateStatus::Available { version, .. } = &self.status else {
             return;
         };
@@ -241,6 +247,9 @@ impl OtaController {
         locale: &str,
         cx: &mut Context<'_, Self>,
     ) {
+        if crate::brand::is_windows_package() {
+            return;
+        }
         let UpdateStatus::Ready { version } = &self.status else {
             self.status = UpdateStatus::Failed {
                 key: "ota.err_not_ready",

@@ -37,6 +37,26 @@ impl Fixture {
     }
 }
 
+#[test]
+fn packages_leave_old_locks_and_existing_studio_files_alone() {
+    let f = Fixture::new();
+    fs::create_dir_all(&f.new).unwrap();
+    fs::write(f.old.join("legacy.txt"), b"keep").unwrap();
+    fs::write(f.new.join("existing.txt"), b"mine").unwrap();
+    let _legacy = InstanceLock::acquire(&f.old).unwrap();
+    let preview = f.temp.0.join("FlowyStudio.1.8.Preview/data");
+    for root in [&preview, &f.new] {
+        let _gate = super::prepare_packaged(root).unwrap();
+        let _lock = InstanceLock::acquire(root).unwrap();
+        assert!(!flowy_core::fs::exists(root.join("legacy.txt")).unwrap());
+    }
+    assert_eq!(fs::read(f.new.join("existing.txt")).unwrap(), b"mine");
+    assert_eq!(fs::read(f.old.join("legacy.txt")).unwrap(), b"keep");
+    begin_cutover(f.new.parent().unwrap()).unwrap();
+    assert!(super::prepare_packaged(&f.new).is_err());
+    assert!(super::prepare_packaged(&preview).is_ok());
+}
+
 impl Drop for Fixture {
     #[expect(
         clippy::permissions_set_readonly_false,

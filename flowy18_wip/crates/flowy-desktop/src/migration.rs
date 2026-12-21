@@ -71,6 +71,31 @@ pub fn show_error(message: &str) {
     }
 }
 
+/// A package cannot initiate the old product's cutover. Serialize startup
+/// with any migration tool and refuse incomplete layouts without opening
+/// or retiring a legacy lock.
+pub fn prepare_packaged(target: &Path) -> io::Result<Option<InstanceLock>> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| invalid("missing data parent"))?;
+    plain_directory_exists(parent)?;
+    plain_directory_exists(target)?;
+    let gate = startup_gate(parent)?;
+    plain_directory_exists(parent)?;
+    plain_directory_exists(target)?;
+    if cutover_is_pending(parent)?
+        || layout_version(&target.join(MARKER))? == Some(1)
+    {
+        return Err(invalid(
+            "Finish the existing data migration before starting this package.",
+        ));
+    }
+    flowy_core::persistence::ensure_no_symlink_components(
+        &target.join("logs"),
+    )?;
+    Ok(Some(gate))
+}
+
 pub fn prepare(
     target: &Path,
     legacy: &Path,

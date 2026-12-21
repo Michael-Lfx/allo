@@ -109,6 +109,11 @@ pub fn configure_brand(brand: Brand) {
     let _ = BRAND.set(brand);
 }
 
+fn is_windows_package(bundle_id: &str) -> bool {
+    cfg!(windows)
+        && matches!(bundle_id, "com.Flowy.Studio.Preview" | "com.Flowy.Studio")
+}
+
 pub fn enqueue_urls(urls: Vec<String>) {
     tracing::debug!(
         target: "flowy.boot",
@@ -200,18 +205,22 @@ pub fn install(brand: Brand, open_main: fn(&mut App), cx: &mut App) {
             "isolated E2E or test mode: skipped URL scheme registration and tray icon"
         );
     } else {
-        cx.spawn(async move |cx| {
-            let scheme = brand.url_scheme;
-            tracing::debug!(
-                target: "flowy.boot",
-                stage = "shell::register_url_scheme",
-                scheme,
-                "register"
-            );
-            let task = cx.update(|cx| cx.register_url_scheme(scheme));
-            let _ = task.await;
-        })
-        .detach();
+        // Windows packages do not own a system URL handler. Keep the
+        // tray, but leave existing registrations untouched.
+        if !is_windows_package(brand.bundle_id) {
+            cx.spawn(async move |cx| {
+                let scheme = brand.url_scheme;
+                tracing::debug!(
+                    target: "flowy.boot",
+                    stage = "shell::register_url_scheme",
+                    scheme,
+                    "register"
+                );
+                let task = cx.update(|cx| cx.register_url_scheme(scheme));
+                let _ = task.await;
+            })
+            .detach();
+        }
         match tray::build(cx) {
             Ok(handle) => {
                 TRAY.with(|slot| {

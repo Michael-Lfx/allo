@@ -36,9 +36,37 @@ fn absolute_override(env_override: Option<&str>) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+#[cfg(any(windows, test))]
+fn package_roots(
+    bundle: &str,
+    roaming: &Path,
+    local: &Path,
+) -> io::Result<(PathBuf, Option<PathBuf>)> {
+    let parent = match bundle {
+        "com.Flowy.Studio.Preview" => local.join("FlowyStudio.1.8.Preview"),
+        "com.Flowy.Studio" => roaming.join("FlowyStudio"),
+        _ => return Err(io::Error::other("unknown Windows package identity")),
+    };
+    Ok((parent.join("data"), None))
+}
+
 /// Select the active root and, for the default Windows brand, its known
 /// pre-FlowyStudio location. An explicit root never participates in migration.
 pub fn startup_roots() -> io::Result<(PathBuf, Option<PathBuf>)> {
+    #[cfg(windows)]
+    if crate::brand::is_windows_package() {
+        let dirs = directories::BaseDirs::new().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Windows AppData is unavailable",
+            )
+        })?;
+        return package_roots(
+            crate::brand::bundle_id(),
+            dirs.data_dir(),
+            dirs.data_local_dir(),
+        );
+    }
     let env_override = std::env::var("FLOWY_DATA_DIR").ok();
     if let Some(root) = absolute_override(env_override.as_deref()) {
         return Ok((root, None));
@@ -341,6 +369,44 @@ mod tests {
             "flowy-session-{tag}-{}-{stamp}-{id}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn packaged_windows_never_inherits_another_channels_root() {
+        let roaming = std::path::Path::new("roaming");
+        let local = std::path::Path::new("local");
+        assert_eq!(
+            super::package_roots("com.Flowy.Studio.Preview", roaming, local)
+                .unwrap(),
+            (local.join("FlowyStudio.1.8.Preview/data"), None)
+        );
+        assert_eq!(
+            super::package_roots("com.Flowy.Studio", roaming, local).unwrap(),
+            (roaming.join("FlowyStudio/data"), None)
+        );
+        assert!(
+            super::package_roots("com.Flowy.Flowy", roaming, local).is_err()
+        );
+        #[cfg(windows)]
+        {
+            let Some(channel) = option_env!("FLOWY_WINDOWS_CHANNEL") else {
+                return;
+            };
+            let dirs = directories::BaseDirs::new().unwrap();
+            let expected = match channel {
+                "preview" => {
+                    dirs.data_local_dir().join("FlowyStudio.1.8.Preview")
+                }
+                "stable" => dirs.data_dir().join("FlowyStudio"),
+                _ => panic!("invalid Windows channel"),
+            };
+            let (root, legacy) = super::startup_roots().unwrap();
+            assert_eq!(root, expected.join("data"));
+            assert!(legacy.is_none());
+            assert!(super::windows_product_roots().unwrap().is_none());
+            assert!(crate::brand::is_windows_package());
+            assert_ne!(crate::brand::url_scheme(), "flowy");
+        }
     }
 
     #[test]

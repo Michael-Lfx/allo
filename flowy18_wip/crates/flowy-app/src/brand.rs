@@ -1,3 +1,8 @@
+/// Package builds own their storage and do not consume the shared update feed.
+pub const fn is_windows_package() -> bool {
+    option_env!("FLOWY_WINDOWS_EXE").is_some()
+}
+
 pub const fn product() -> &'static str {
     env!("FLOWY_PRODUCT")
 }
