@@ -1320,6 +1320,8 @@
   "composer.pasted_copy": "Copy",
   "composer.pasted_remove": "Remove",
   "composer.drop_files_hint": "Drop files or images to attach",
+  "drawer.team": "Командна робота",
+  "drawer.team_empty": "У цій розмові не видно учасників команди.",
   "drawer.tab_hub": "Робоча панель",
   "drawer.search_placeholder": "Пошук результатів, файлів або завдань...",
   "drawer.quick_open_file": "Відкрити перегляд файлу робочої області",

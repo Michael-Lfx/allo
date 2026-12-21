@@ -1320,6 +1320,8 @@
   "composer.pasted_copy": "Copy",
   "composer.pasted_remove": "Remove",
   "composer.drop_files_hint": "Drop files or images to attach",
+  "drawer.team": "チーム連携",
+  "drawer.team_empty": "この会話に表示できるメンバーはいません。",
   "drawer.tab_hub": "ワークベンチ",
   "drawer.search_placeholder": "成果物、ファイル、担当を検索…",
   "drawer.quick_open_file": "ワークスペースファイルのプレビューを開く",

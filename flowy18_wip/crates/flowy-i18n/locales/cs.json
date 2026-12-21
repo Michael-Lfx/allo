@@ -1320,6 +1320,8 @@
   "composer.pasted_copy": "Copy",
   "composer.pasted_remove": "Remove",
   "composer.drop_files_hint": "Drop files or images to attach",
+  "drawer.team": "Týmová spolupráce",
+  "drawer.team_empty": "V této konverzaci nejsou vidět žádní členové týmu.",
   "drawer.tab_hub": "Pracovní plocha",
   "drawer.search_placeholder": "Hledat výstupy, soubory nebo úkoly...",
   "drawer.quick_open_file": "Otevřít náhled souboru pracovního prostoru",

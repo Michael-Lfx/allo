@@ -1320,6 +1320,8 @@
   "composer.pasted_copy": "Copy",
   "composer.pasted_remove": "Remove",
   "composer.drop_files_hint": "Drop files or images to attach",
+  "drawer.team": "Travail en équipe",
+  "drawer.team_empty": "Aucun membre de l’équipe n’est visible dans cette conversation.",
   "drawer.tab_hub": "Atelier",
   "drawer.search_placeholder": "Rechercher livrables, fichiers ou tâches…",
   "drawer.quick_open_file": "Ouvrir l'aperçu des fichiers de l'espace",

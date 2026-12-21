@@ -200,6 +200,7 @@ impl WorkbenchDrawer {
             .flex()
             .flex_col()
             .gap(self.theme.space(14.))
+            .child(self.team_entry(cx))
             .child(search_field);
 
         if !searching {

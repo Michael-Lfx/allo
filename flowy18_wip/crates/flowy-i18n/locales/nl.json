@@ -1320,6 +1320,8 @@
   "composer.pasted_copy": "Copy",
   "composer.pasted_remove": "Remove",
   "composer.drop_files_hint": "Drop files or images to attach",
+  "drawer.team": "Samenwerking",
+  "drawer.team_empty": "Er zijn geen teamleden zichtbaar in dit gesprek.",
   "drawer.tab_hub": "Werkbank",
   "drawer.search_placeholder": "Zoek resultaten, bestanden of taken...",
   "drawer.quick_open_file": "Bestandsvoorbeeld in werkruimte openen",

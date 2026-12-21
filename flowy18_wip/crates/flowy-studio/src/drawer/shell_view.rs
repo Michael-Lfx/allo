@@ -259,7 +259,10 @@ impl WorkbenchDrawer {
         let active_session = self.cached_active_session_id();
         let deliverable_badge_count = self.deliverable_count(cx);
 
+        let showing_team = self.team.open
+            && self.drawer_deck.active() == &DrawerTabId::Deliverables;
         let raw_body = match self.drawer_deck.active() {
+            DrawerTabId::Deliverables if showing_team => self.team_view(cx),
             DrawerTabId::Deliverables => self.workbench_hub_view(window, cx),
             DrawerTabId::FilePreview(path) => {
                 let path_str = path.to_string_lossy();
@@ -301,7 +304,7 @@ impl WorkbenchDrawer {
 
         // Transition tab body ONLY on genuine tab changes (`drawer_tab_epoch > 0`),
         // so background file/metadata syncs schedule zero animations.
-        let body = if self.drawer_tab_epoch > 0 {
+        let body = if !showing_team && self.drawer_tab_epoch > 0 {
             crate::motion::view_transition_reveal(
                 ("drawer-tab-body", self.drawer_tab_epoch),
                 self.drawer_tab_dir,
@@ -347,15 +350,23 @@ impl WorkbenchDrawer {
                         window,
                         cx,
                     ))
-                    .child(
+                    .child(if showing_team {
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(body)
+                            .into_any_element()
+                    } else {
                         theme::scroll_area("drawer-scroll", &self.theme)
                             .a11y_label(
                                 self.t("a11y.scroll_deliverables_drawer"),
                             )
                             .flex_1()
                             .min_h_0()
-                            .child(body),
-                    ),
+                            .child(body)
+                            .into_any_element()
+                    }),
             );
 
         // Strictly mutex width spring with manual resize drag: dragging tracks

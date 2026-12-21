@@ -1320,6 +1320,8 @@
   "composer.pasted_copy": "Copy",
   "composer.pasted_remove": "Remove",
   "composer.drop_files_hint": "Drop files or images to attach",
+  "drawer.team": "팀 협업",
+  "drawer.team_empty": "이 대화에 표시할 팀원이 없습니다.",
   "drawer.tab_hub": "워크벤치",
   "drawer.search_placeholder": "산출물, 파일 또는 협업 작업 검색…",
   "drawer.quick_open_file": "작업 공간 파일 미리보기 열기",

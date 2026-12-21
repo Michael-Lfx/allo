@@ -225,6 +225,9 @@ impl StudioPanel {
             self.revision_target = None;
             self.close_board_modal_state(cx);
             self.apply_draft_workspace(Some(entry.root.clone()));
+            self.drawer.update(cx, |drawer, cx| {
+                drawer.bind_team_folder(Some(entry.root.clone()), cx);
+            });
             self.sync_dialogue_memory_context(false, cx);
             self.sync_dialogue_memory_popovers(cx);
             self.refresh_local_env();

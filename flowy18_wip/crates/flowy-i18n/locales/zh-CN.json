@@ -1320,6 +1320,8 @@
   "composer.pasted_copy": "复制",
   "composer.pasted_remove": "移除",
   "composer.drop_files_hint": "松开以添加文件或图片",
+  "drawer.team": "团队协作",
+  "drawer.team_empty": "当前会话暂无可见的协作成员",
   "drawer.tab_hub": "工作台",
   "drawer.search_placeholder": "搜索交付成果、文件或分工…",
   "drawer.quick_open_file": "打开工作区文件预览",

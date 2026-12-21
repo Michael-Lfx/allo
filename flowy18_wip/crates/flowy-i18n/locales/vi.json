@@ -1320,6 +1320,8 @@
   "composer.pasted_copy": "Copy",
   "composer.pasted_remove": "Remove",
   "composer.drop_files_hint": "Drop files or images to attach",
+  "drawer.team": "Cộng tác nhóm",
+  "drawer.team_empty": "Không có thành viên nhóm nào hiển thị trong cuộc trò chuyện này.",
   "drawer.tab_hub": "Bàn làm việc",
   "drawer.search_placeholder": "Tìm kết quả, tệp hoặc tác vụ...",
   "drawer.quick_open_file": "Mở xem trước tệp không gian làm việc",

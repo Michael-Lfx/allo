@@ -9,6 +9,7 @@ mod global_view;
 mod modal;
 mod session_view;
 pub mod state;
+pub mod team;
 #[cfg(test)]
 mod tests;
 mod trace_panel;
