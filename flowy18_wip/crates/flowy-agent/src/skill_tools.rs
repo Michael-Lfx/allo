@@ -813,7 +813,7 @@ mod tests {
         assert!(
             matches!(result, ToolExecutionResult::Error {code,..} if code=="RUNTIME_UNAVAILABLE")
         );
-        assert!(!fs::is_file(root.join("unexpected")));
+        assert!(!flowy_core::fs::exists(root.join("unexpected")).unwrap());
     }
 
     #[tokio::test]

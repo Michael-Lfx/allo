@@ -149,7 +149,7 @@ fn speed_label(bytes_per_second: u64) -> String {
     format!("{} MB/s", megabytes(bytes_per_second))
 }
 
-fn installed(s: &Status, part: Component) -> bool {
+const fn installed(s: &Status, part: Component) -> bool {
     match part {
         Component::Core => s.core.is_some(),
         Component::Office => s.office.is_some(),
