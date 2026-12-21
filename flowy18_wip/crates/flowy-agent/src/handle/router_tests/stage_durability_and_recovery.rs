@@ -1615,6 +1615,17 @@ fn stage4_crash_boundaries_compaction_index_rebuild_and_offline_router_recovery(
         .get(&weather_wid)
         .and_then(|r| r.submission_attributions.keys().next().cloned())
         .expect("weather submission id");
+    let original = core_idx
+        .get(&router_id)
+        .unwrap()
+        .question_results
+        .iter()
+        .find(|r| {
+            r.worker_id == weather_wid
+                && r.submission_id.as_deref() == Some(weather_sub.as_str())
+        })
+        .expect("weather reply saved before crash");
+    assert!(original.receipt_id.is_some() && original.attempt_id.is_some());
     let weather_origin = core_idx
         .get(&weather_wid)
         .and_then(|r| r.submission_attributions.get(&weather_sub))
@@ -1736,6 +1747,18 @@ fn stage4_crash_boundaries_compaction_index_rebuild_and_offline_router_recovery(
         Some(ReceiptState::Completed),
         "Boundary 1: saved conclusion must reconcile uncommitted lease to Completed"
     );
+
+    // Completing duplicate leases only guards against replay. Neither
+    // synthetic receipt owns the original answer after recovery.
+    let restored = flowy_agent_core::SessionIndex::load(&root).unwrap();
+    let weather: Vec<_> = restored
+        .get(&router_id)
+        .unwrap()
+        .question_results
+        .iter()
+        .filter(|r| r.worker_id == weather_wid)
+        .collect();
+    assert_eq!(weather, [original]);
 
     // Compact AcceptanceQueue past retention limit AND delete index.json, then reopen
     // completely disconnected (`LlmConfig::default()` — Router 100% unavailable).
