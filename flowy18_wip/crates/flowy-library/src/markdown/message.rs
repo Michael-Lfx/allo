@@ -41,12 +41,34 @@ struct Display {
     last: RefCell<Option<(Block, Option<String>)>>,
 }
 
+impl Display {
+    fn frozen(&self) -> bool {
+        self.selected.get() > 0 || self.groups.selected()
+    }
+}
+
+#[derive(Default)]
+struct MessageState {
+    lease: cache::Lease,
+    tail: RefCell<Option<gpui::WeakEntity<Display>>>,
+}
+
 impl RenderOnce for Message {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let lease = window.use_keyed_state("markdown-stream", cx, |_, _| {
-            cache::Lease::default()
+            MessageState::default()
         });
-        let blocks = cache::load(lease.read(cx), &self.source, self.streaming);
+        // Release only the unselected tail before appending. Otherwise its
+        // snapshot forces copy-on-write of every existing table row or code byte.
+        let message = lease.read(cx);
+        if let Some(tail) = message.tail.take().and_then(|weak| weak.upgrade())
+        {
+            let display = tail.read(cx);
+            if !display.frozen() {
+                display.last.take();
+            }
+        }
+        let blocks = cache::load(&message.lease, &self.source, self.streaming);
         let mut body = div()
             .flex()
             .flex_col()
@@ -54,15 +76,17 @@ impl RenderOnce for Message {
             .min_w_0()
             .gap(self.theme.space(10.));
         let mut budget = 16 * 1024 * 1024;
-        for block in blocks.iter() {
+        for (index, block) in blocks.iter().enumerate() {
             let state = window.use_keyed_state(
                 ("message-selection", block.range.start),
                 cx,
                 |_, _| Display::default(),
             );
             let display = state.read(cx);
-            let frozen =
-                display.selected.get() > 0 || display.groups.selected();
+            if self.streaming && index + 1 == blocks.len() {
+                lease.read(cx).tail.replace(Some(state.downgrade()));
+            }
+            let frozen = display.frozen();
             let mut last = display.last.borrow_mut();
             if !frozen {
                 *last = if self.streaming

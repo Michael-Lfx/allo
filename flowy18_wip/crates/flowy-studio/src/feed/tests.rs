@@ -5716,3 +5716,81 @@ fn dm22_save_as_memory_h1_row_reuse_eviction_and_session_switch(
         vec![Some("u-b".to_owned())]
     );
 }
+
+#[gpui::test]
+fn composer_redraw_reuses_feed_until_content_or_bounds_change(
+    cx: &mut TestAppContext,
+) {
+    struct Host {
+        feed: gpui::Entity<ChatFeed>,
+        draft: String,
+        height: gpui::Pixels,
+    }
+    impl Render for Host {
+        fn render(
+            &mut self,
+            _: &mut Window,
+            _: &mut Context<'_, Self>,
+        ) -> impl IntoElement {
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(crate::chat::chat_feed(self.feed.clone()))
+                .child(
+                    div().flex_none().h(self.height).child(self.draft.clone()),
+                )
+        }
+    }
+    let (host, cx) = cx.add_window_view(|_, cx| {
+        let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
+        let feed = cx.new(|cx| {
+            let mut feed = ChatFeed::new(
+                ui,
+                I18n::embedded("Flowy"),
+                Some("chat".into()),
+                cx,
+            );
+            feed.sync_rows(
+                Some("chat".into()),
+                vec![assistant_line("Hello **world**")],
+                cx,
+            );
+            feed
+        });
+        Host {
+            feed,
+            draft: String::new(),
+            height: px(36.),
+        }
+    });
+    let feed = cx.read_entity(&host, |h, _| h.feed.clone());
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|w, c| w.draw(c).clear(c));
+        cx.read_entity(&feed, |f, _| f.rendered)
+    };
+    draw(cx);
+    let initial = draw(cx);
+    assert!(initial > 0);
+    for _ in 0..5 {
+        host.update(cx, |h, c| {
+            h.draft.push('a');
+            c.notify();
+        });
+        assert_eq!(draw(cx), initial);
+    }
+    feed.update(cx, |f, c| {
+        f.sync_rows(
+            Some("chat".into()),
+            vec![assistant_line("Hello **world**!")],
+            c,
+        );
+    });
+    let updated = draw(cx);
+    assert!(updated > initial);
+    host.update(cx, |h, c| {
+        h.height = px(72.);
+        c.notify();
+    });
+    assert!(draw(cx) > updated);
+}

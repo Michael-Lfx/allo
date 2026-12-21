@@ -85,7 +85,12 @@ impl Cache {
         streaming: bool,
     ) -> Rc<[Block]> {
         let options = ast::options();
-        let hash = ast::AstCache::hash_source(source);
+        // Live entries are identified by their lease, never by a content hash.
+        let hash = if streaming {
+            0
+        } else {
+            ast::AstCache::hash_source(source)
+        };
         let limit = if streaming {
             STREAMS
         } else {
@@ -109,20 +114,20 @@ impl Cache {
                 self.0.push_front(entry);
                 return result;
             }
-            // Definitions can change earlier links. Parse in full whenever links
-            // or definitions may span the boundary. Revisit the last two nodes:
+            let append = source.len() <= super::document::MAX_DOCUMENT
+                && source.starts_with(&entry.source);
+            if append && append_code(&mut entry, source) {
+                let result = entry.blocks.clone();
+                self.insert(entry, limit);
+                return result;
+            }
+            // Definitions can change earlier links. Revisit the last two nodes:
             // the final line can still become a list, Setext heading or table.
-            if source.starts_with(&entry.source)
-                && !source.contains('[')
-                && let Some(updated) = append_table(&mut entry, source)
-            {
+            let reuse = append && !source.contains('[');
+            if reuse && let Some(updated) = append_table(&mut entry, source) {
                 blocks = updated;
                 offset = source.len();
-            } else if source.len() <= super::document::MAX_DOCUMENT
-                && source.starts_with(&entry.source)
-                && !source.contains('[')
-                && entry.blocks.len() >= 3
-            {
+            } else if reuse && entry.blocks.len() >= 3 {
                 let keep = entry.blocks.len() - 2;
                 offset = entry.blocks[keep].range.start;
                 if source[..offset].ends_with('\n') {
@@ -153,6 +158,72 @@ impl Cache {
         );
         blocks
     }
+}
+
+// Only extend a literal, unindented open fence. The previous parser output
+// must exactly cover the raw body. Reparse on a potential closing fence,
+// including a delimiter split between chunks, or on newline normalization.
+fn append_code(entry: &mut Entry, source: &str) -> bool {
+    let Some(last) = entry.blocks.last() else {
+        return false;
+    };
+    let [
+        OwnedNode::Element(
+            OwnedTag::CodeBlock(OwnedCodeBlockKind::Fenced(_)),
+            children,
+        ),
+    ] = last.nodes.as_ref()
+    else {
+        return false;
+    };
+    let [OwnedNode::Text(code)] = children.as_slice() else {
+        return false;
+    };
+    let raw = &entry.source[last.range.clone()];
+    let Some((header, body)) = raw.split_once('\n') else {
+        return false;
+    };
+    let Some(marker @ (b'`' | b'~')) = header.bytes().next() else {
+        return false;
+    };
+    let tail = &source[entry.source.len()..];
+    if (last.range.start > 0
+        && !entry.source[..last.range.start].ends_with('\n'))
+        || last.range.end != entry.source.len()
+        || body != code
+        || entry.source.ends_with('\r')
+        || tail.contains(['\r', '\0'])
+        || body
+            .rsplit_once('\n')
+            .map_or(body, |(_, line)| line)
+            .trim_start()
+            .starts_with(char::from(marker))
+        || tail.contains(char::from(marker))
+    {
+        return false;
+    }
+    let Some(blocks) = Rc::get_mut(&mut entry.blocks) else {
+        return false;
+    };
+    let Some(block) = blocks.last_mut() else {
+        return false;
+    };
+    let Some([OwnedNode::Element(_, nodes)]) = Rc::get_mut(&mut block.nodes)
+    else {
+        return false;
+    };
+    let [OwnedNode::Text(text)] = nodes.as_mut_slice() else {
+        return false;
+    };
+    let old = text.capacity();
+    text.push_str(tail);
+    let added = text.capacity() - old;
+    block.range.end = source.len();
+    block.bytes += added;
+    let old = entry.source.capacity();
+    entry.source.push_str(tail);
+    entry.bytes += added + (entry.source.capacity() - old);
+    true
 }
 
 // Reparse the original two-line header with only the appended rows. Fall
@@ -222,6 +293,52 @@ pub(super) fn load(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn open_code_appends_in_place_and_reparses_closing_fences() {
+        for fence in ["```", "~~~"] {
+            let lease = Lease::default();
+            let mut source =
+                format!("# heading\n\n{fence}rust\nlet x = [1];\n");
+            let initial = load(&lease, &source, true);
+            let ptr = initial.last().unwrap().nodes.as_ptr();
+            drop(initial);
+            for (i, chunk) in
+                ["let y = ", "2;\n", &fence[..1], &fence[1..], "\n# done"]
+                    .iter()
+                    .enumerate()
+            {
+                source.push_str(chunk);
+                let live = load(&lease, &source, true);
+                if i < 2 {
+                    assert_eq!(ptr, live.last().unwrap().nodes.as_ptr());
+                }
+                let mut fresh = Vec::new();
+                parse_suffix(&source, 0, &mut fresh);
+                assert_eq!(live.len(), fresh.len());
+                for (a, b) in live.iter().zip(fresh) {
+                    assert_eq!(a.range, b.range);
+                    assert_eq!(a.nodes, b.nodes);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn open_code_preserves_snapshots_and_normalizes_newlines() {
+        let lease = Lease::default();
+        let mut source = String::from("```\na\n");
+        let snapshot = load(&lease, &source, true);
+        for part in ["b", "\r", "\nc", "\n```\n", "text"] {
+            source.push_str(part);
+            let live = load(&lease, &source, true);
+            let mut fresh = Vec::new();
+            parse_suffix(&source, 0, &mut fresh);
+            assert_eq!(live.len(), fresh.len());
+            assert_eq!(live[0].nodes, fresh[0].nodes);
+        }
+        assert_eq!(snapshot[0].range.end, "```\na\n".len());
+    }
+
     #[test]
     fn appended_rows_match_a_fresh_parse() {
         let owner = Lease::default();

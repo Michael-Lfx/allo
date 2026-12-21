@@ -11,7 +11,11 @@ use gpui_kit::base::{
     SelectableText, TextSelectionHandle, TextSelectionRegistration,
     TextSelectionRun,
 };
-use std::{cell::Cell, ops::Range, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+};
 
 const MAX_CHARS: usize = 4096;
 
@@ -79,7 +83,103 @@ pub(super) struct Run {
     pub styles: Vec<(Range<usize>, HighlightStyle)>,
 }
 
+// Only cache plain segments. Highlight runs are consumed during layout.
+// GPUI remeasures a StyledText when its wrap width changes. Always prepaint
+// even clipped pieces so offscreen text remains part of native drag selection.
+struct PlainPiece(Rc<RefCell<StyledText>>);
+
+impl gpui::Element for PlainPiece {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+    fn source_location(
+        &self,
+    ) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        self.0
+            .borrow_mut()
+            .request_layout(id, inspector, window, cx)
+    }
+    fn prepaint(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0
+            .borrow_mut()
+            .prepaint(id, inspector, bounds, layout, window, cx);
+    }
+    fn paint(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut (),
+        state: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if bounds.intersects(&window.content_mask().bounds) {
+            self.0
+                .borrow_mut()
+                .paint(id, inspector, bounds, layout, state, window, cx);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Pieces {
+    style: Option<(gpui::TextStyle, Pixels, u32)>,
+    items: Vec<(SharedString, Rc<RefCell<StyledText>>)>,
+}
+
+impl Pieces {
+    fn prepare(&mut self, window: &Window, count: usize) {
+        let key = (
+            window.text_style(),
+            window.rem_size(),
+            window.scale_factor().to_bits(),
+        );
+        if self.style.as_ref() != Some(&key) {
+            self.items.clear();
+            self.style = Some(key);
+        }
+        self.items.truncate(count);
+    }
+    fn get(&mut self, index: usize, span: &str) -> (SharedString, PlainPiece) {
+        if let Some((text, styled)) = self.items.get(index)
+            && text.as_ref() == span
+        {
+            return (text.clone(), PlainPiece(styled.clone()));
+        }
+        let text = SharedString::from(span.to_owned());
+        let styled = Rc::new(RefCell::new(StyledText::new(text.clone())));
+        // Bound retained layouts to the first 64 chunks of each mounted run.
+        if index < 64 {
+            self.items.truncate(index);
+            self.items.push((text.clone(), styled.clone()));
+        }
+        (text, PlainPiece(styled))
+    }
+}
+
 struct Participant {
+    pieces: RefCell<Option<Box<Pieces>>>,
     handle: TextSelectionHandle,
     _subscription: gpui::Subscription,
     active: Rc<Cell<bool>>,
@@ -127,6 +227,7 @@ impl RenderOnce for Run {
                     cx,
                 );
                 Participant {
+                    pieces: RefCell::default(),
                     handle,
                     _subscription: subscription,
                     active,
@@ -136,6 +237,14 @@ impl RenderOnce for Run {
         );
         let handle = state.read(cx).handle.clone();
         let spans = pieces(&self.text);
+        let mut cache = state.read(cx).pieces.borrow_mut();
+        if spans.len() == 1 || !self.styles.is_empty() {
+            *cache = None;
+        } else {
+            cache
+                .get_or_insert_with(Box::default)
+                .prepare(window, spans.len());
+        }
         if spans.len() == 1 {
             return SelectableText::with_handle(
                 ("message-text", self.id),
@@ -149,7 +258,13 @@ impl RenderOnce for Run {
         let mut offset = 0;
         let mut runs = Vec::new();
         let mut body = div().relative().flex().flex_col().w_full().min_w_0();
-        for span in spans {
+        for (index, span) in spans.into_iter().enumerate() {
+            if let Some(cache) = cache.as_mut() {
+                let (text, piece) = cache.get(index, span);
+                runs.push((text, piece.0.borrow().layout().clone()));
+                body = body.child(piece);
+                continue;
+            }
             let end = offset + span.len();
             let text = SharedString::from(span.to_owned());
             let styled = StyledText::new(text.clone()).with_highlights(
@@ -227,4 +342,26 @@ fn rectangles(
         ));
     }
     rects
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stable_plain_pieces_reuse_layout_and_rewrites_invalidate_the_tail() {
+        let mut cache = Pieces::default();
+        let (_, first) = cache.get(0, "stable");
+        let (_, old) = cache.get(1, "changing");
+        let (_, same) = cache.get(0, "stable");
+        let (_, new) = cache.get(1, "changing tail");
+        assert!(Rc::ptr_eq(&first.0, &same.0));
+        assert!(!Rc::ptr_eq(&old.0, &new.0));
+        for i in 2..100 {
+            cache.get(i, "other");
+        }
+        assert_eq!(cache.items.len(), 64);
+        cache.get(0, "rewritten");
+        assert_eq!(cache.items.len(), 1);
+    }
 }

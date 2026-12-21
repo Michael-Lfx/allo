@@ -30,6 +30,19 @@ pub struct ChatCanvasView {
     pub on_toggle_bg_tasks: ToggleBgTasksHandler,
 }
 
+// The feed has a definite flex slot. GPUI can replay it on sibling edits
+// while still invalidating on feed notifications, scrolling or a resized editor.
+pub fn chat_feed(feed: Entity<crate::feed::ChatFeed>) -> AnyElement {
+    feed.cached(
+        gpui::StyleRefinement::default()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .size_full(),
+    )
+    .into_any_element()
+}
+
 impl RenderOnce for ChatCanvasView {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
@@ -42,9 +55,8 @@ impl RenderOnce for ChatCanvasView {
             self.on_toggle_bg_tasks,
         );
         let in_work_stage = self.work_stage_body.is_some();
-        let primary_body = self
-            .work_stage_body
-            .unwrap_or_else(|| self.feed.into_any_element());
+        let primary_body =
+            self.work_stage_body.unwrap_or_else(|| chat_feed(self.feed));
         div()
             .id("chat")
             .flex_1()
