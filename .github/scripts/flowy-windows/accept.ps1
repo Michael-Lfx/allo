@@ -34,6 +34,21 @@ try {
         Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $account
         $options.Credential = [pscredential]::new("$env:COMPUTERNAME\$name",$secret)
         $options.LoadUserProfile = $true
+        # Set the profile before PowerShell or the shell can cache known folders.
+        $profiles = Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' ProfilesDirectory
+        $homePath = Join-Path $profiles $name
+        if (Test-Path $homePath) { throw 'Expected a new profile' }
+        $options.Environment = @{
+            USERNAME = $name
+            USERPROFILE = $homePath
+            HOME = $homePath
+            HOMEDRIVE = $homePath.Substring(0,2)
+            HOMEPATH = $homePath.Substring(2)
+            APPDATA = "$homePath\AppData\Roaming"
+            LOCALAPPDATA = "$homePath\AppData\Local"
+            TEMP = "$homePath\AppData\Local\Temp"
+            TMP = "$homePath\AppData\Local\Temp"
+        }
         # Only this job's throwaway test directory needs write access.
         & icacls.exe $dir /grant "*$($account.SID.Value):(OI)(CI)M"
         if ($LASTEXITCODE) { throw 'Cannot prepare acceptance directory' }

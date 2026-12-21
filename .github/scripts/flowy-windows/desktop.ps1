@@ -170,6 +170,7 @@ function Check-Sentinels {
 }
 try {
     Record 'Checking effective privileges and desktop'
+    [void][IO.Directory]::CreateDirectory($env:TEMP)
     Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
@@ -201,28 +202,25 @@ public static class WindowProbe {
     $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     Require (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'administrator'
     Require ([Environment]::UserInteractive -and (Get-Process -Id $PID).SessionId -gt 0) 'interactive desktop'
-    # Start-Process inherits runner environment variables even with LoadUserProfile.
-    # Bind the child to the profile Windows registered for its own SID.
+    # Verify the inherited paths against Windows' registration for this SID.
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $profileRoot = Get-ItemPropertyValue "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" ProfileImagePath
     Require ($profileRoot -and (Test-Path $profileRoot -PathType Container) -and
         (Split-Path $profileRoot -Leaf) -eq [Environment]::UserName) 'registered user profile'
-    $env:USERNAME = [Environment]::UserName
-    $env:USERPROFILE = $env:HOME = $profileRoot
-    $env:HOMEDRIVE = $profileRoot.Substring(0,2)
-    $env:HOMEPATH = $profileRoot.Substring(2)
-    $env:APPDATA = "$profileRoot\AppData\Roaming"
-    $env:LOCALAPPDATA = "$profileRoot\AppData\Local"
-    Require ([Environment]::GetFolderPath('ApplicationData','Create') -eq $env:APPDATA -and
-        [Environment]::GetFolderPath('LocalApplicationData','Create') -eq $env:LOCALAPPDATA) 'own user profile'
-    $env:TEMP = $env:TMP = [IO.Directory]::CreateDirectory("$env:LOCALAPPDATA\Temp").FullName
-    $programs = [Environment]::GetFolderPath('Programs','Create')
-    $desktop = [Environment]::GetFolderPath('DesktopDirectory','Create')
-    $startup = [Environment]::GetFolderPath('Startup','Create')
-    foreach ($folder in $programs,$desktop,$startup) {
-        Require ($folder -and $folder.StartsWith("$profileRoot\") -and
-            (Test-Path $folder -PathType Container)) 'private shell directory'
+    Require ($env:USERPROFILE -eq $profileRoot) 'profile environment'
+    $folders = @{}
+    foreach ($kind in 'ApplicationData','LocalApplicationData','Programs','DesktopDirectory','Startup') {
+        $folder = [Environment]::GetFolderPath($kind,'Create')
+        $inside = $folder -and $folder.StartsWith("$profileRoot\",[StringComparison]::OrdinalIgnoreCase)
+        $exists = $folder -and (Test-Path -LiteralPath $folder -PathType Container)
+        Record "$kind path=[$folder] inProfile=$inside exists=$exists"
+        Require ($inside -and $exists) "private shell directory $kind"
+        $folders[$kind] = $folder
     }
+    Require ($folders.ApplicationData -eq $env:APPDATA -and $folders.LocalApplicationData -eq $env:LOCALAPPDATA) 'own user profile'
+    $programs = $folders.Programs
+    $desktop = $folders.DesktopDirectory
+    $startup = $folders.Startup
     Record "Standard user, private profile, interactive session $((Get-Process -Id $PID).SessionId)"
     if ($Probe) {
         "PASS $env:GITHUB_SHA" | Set-Content "$dir/result.txt"
