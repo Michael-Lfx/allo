@@ -761,7 +761,7 @@ mod tests {
 
     #[cfg(all(windows, target_arch = "x86_64"))]
     #[tokio::test]
-    async fn missing_runtime_denies_skill_before_approval_and_execution() {
+    async fn windows_missing_runtime_denies_skill_before_approval() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         fs::create_dir_all(root.join("scripts")).unwrap();
