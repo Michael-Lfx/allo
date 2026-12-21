@@ -171,9 +171,14 @@ impl Renderer<'_> {
                         len: display.len(),
                         font: face,
                         color: Hsla::from(color),
-                        background_color: style
-                            .code
-                            .then(|| Hsla::from(self.theme.soft())),
+                        background_color: style.code.then(|| {
+                            if self.scope.is_none() {
+                                return Hsla::from(self.theme.soft());
+                            }
+                            let opacity =
+                                if self.theme.dark { 0.08 } else { 0.045 };
+                            Hsla::from(self.theme.ink().opacity(opacity))
+                        }),
                         strikethrough: style.strikethrough.then(|| {
                             StrikethroughStyle {
                                 thickness: px(1.),
