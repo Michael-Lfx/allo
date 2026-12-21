@@ -17,22 +17,38 @@ impl Drop for Lease {
     }
 }
 thread_local! {
- static STREAMING:RefCell<Cache>=RefCell::default();
- static SETTLED:RefCell<Cache>=RefCell::default();
+    static STREAMING: RefCell<Cache> = RefCell::default();
+    static SETTLED: RefCell<Cache> = RefCell::default();
 }
 
+// Charge vector capacity as well as the heap allocations owned by each
+// populated node. Shared nodes are charged independently in each cache.
 pub(super) fn retained(nodes: &[OwnedNode]) -> usize {
-    std::mem::size_of_val(nodes)+nodes.iter().map(|node|match node{
- OwnedNode::Text(s)|OwnedNode::InlineCode(s)=>s.capacity(),
- OwnedNode::Element(tag,children)=>{
- let extra=match tag{
- OwnedTag::Table(a)=>a.capacity()*std::mem::size_of::<pulldown_cmark::Alignment>(),
- OwnedTag::Link{dest_url:s}|OwnedTag::CodeBlock(OwnedCodeBlockKind::Fenced(s))=>s.capacity(),
- _=>0};
- extra+retained(children)+(children.capacity()-children.len())*size_of::<OwnedNode>()
- },
- _=>0
- }).sum::<usize>()
+    std::mem::size_of_val(nodes) + nodes.iter().map(heap_bytes).sum::<usize>()
+}
+
+fn heap_bytes(node: &OwnedNode) -> usize {
+    match node {
+        OwnedNode::Text(text) | OwnedNode::InlineCode(text) => text.capacity(),
+        OwnedNode::Element(tag, children) => {
+            let extra = match tag {
+                OwnedTag::Table(alignments) => {
+                    alignments.capacity()
+                        * size_of::<pulldown_cmark::Alignment>()
+                }
+                OwnedTag::Link { dest_url: text }
+                | OwnedTag::CodeBlock(OwnedCodeBlockKind::Fenced(text)) => {
+                    text.capacity()
+                }
+                _ => 0,
+            };
+            extra
+                + retained(children)
+                + (children.capacity() - children.len())
+                    * size_of::<OwnedNode>()
+        }
+        _ => 0,
+    }
 }
 struct Entry {
     owner: Rc<()>,
@@ -102,7 +118,8 @@ impl Cache {
             {
                 blocks = updated;
                 offset = source.len();
-            } else if source.starts_with(&entry.source)
+            } else if source.len() <= super::document::MAX_DOCUMENT
+                && source.starts_with(&entry.source)
                 && !source.contains('[')
                 && entry.blocks.len() >= 3
             {
@@ -115,7 +132,9 @@ impl Cache {
                 }
             }
         }
-        parse_suffix(source, offset, &mut blocks);
+        if offset < source.len() {
+            parse_suffix(source, offset, &mut blocks);
+        }
         let blocks: Rc<[Block]> = blocks.into();
         let bytes = source.len()
             + size_of::<Entry>()
@@ -213,6 +232,25 @@ mod tests {
         let settled = load(&owner, &text, false);
         assert_eq!(live[0].nodes, settled[0].nodes);
         assert_eq!(live[0].widths, settled[0].widths);
+    }
+    #[test]
+    fn byte_limit_evicts_before_count_and_skips_oversized_entries() {
+        let mut cache = Cache::default();
+        let owner = Rc::new(());
+        let sample = |bytes| Entry {
+            owner: owner.clone(),
+            hash: 0,
+            options: ast::options(),
+            source: String::new(),
+            blocks: Rc::default(),
+            bytes,
+        };
+        cache.insert(sample(BYTES - 1), STREAMS);
+        cache.insert(sample(2), STREAMS);
+        assert_eq!(cache.0.len(), 1);
+        assert_eq!(cache.0[0].bytes, 2);
+        cache.insert(sample(BYTES + 1), STREAMS);
+        assert_eq!(cache.0.len(), 1);
     }
     #[test]
     fn reuse_evict_rebuild_and_isolate() {

@@ -94,7 +94,13 @@ pub(super) fn parse_suffix(
     blocks: &mut Vec<Block>,
 ) {
     if source.len() > MAX_DOCUMENT {
-        blocks.push(Block::new(offset..source.len(), None));
+        // Keep complete structures before the budget boundary. The final
+        // parsed block may continue beyond the cut, so include it in the
+        // selectable tail instead of guessing its closing delimiter.
+        let end = source.floor_char_boundary(MAX_DOCUMENT);
+        parse_suffix(&source[..end], offset, blocks);
+        let start = blocks.pop().map_or(offset, |last| last.range.start);
+        blocks.push(Block::new(start..source.len(), None));
         return;
     }
     let mut events =

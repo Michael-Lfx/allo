@@ -1,3 +1,5 @@
+#[path = "conversation_tests.rs"]
+mod conversation;
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -650,4 +652,18 @@ fn markdown_long_lines_are_lossless() {
     let mut raw = String::new();
     plain_text(&blocks[0].nodes, &mut raw);
     assert_eq!(raw, format!("{}\n", "a".repeat(80 * 1024)));
+}
+
+#[test]
+fn markdown_extreme_tail_preserves_complete_prefix() {
+    let text = format!(
+        "# title\n\n{}",
+        "中".repeat(super::document::MAX_DOCUMENT / 3 + 1)
+    );
+    let mut blocks = Vec::new();
+    super::document::parse_suffix(&text, 0, &mut blocks);
+    assert_eq!(blocks.len(), 2);
+    assert!(!blocks[0].nodes.is_empty());
+    assert!(blocks[1].nodes.is_empty());
+    assert_eq!(blocks[1].range, 9..text.len());
 }

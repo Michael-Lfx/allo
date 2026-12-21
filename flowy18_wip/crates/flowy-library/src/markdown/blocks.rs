@@ -18,9 +18,24 @@ use super::inline::{
     leading_task_marker, plain_text, table_col_widths,
 };
 
+#[derive(Clone)]
+pub(super) struct Labels {
+    locale: &'static str,
+    copy: String,
+    scroll: String,
+}
+impl Labels {
+    pub fn new(i18n: &I18n) -> Self {
+        Self {
+            locale: i18n.locale().code(),
+            copy: i18n.t("markdown.copy_code"),
+            scroll: i18n.t("a11y.scroll_table_preview"),
+        }
+    }
+}
 pub(super) struct Renderer<'a> {
     theme: &'a ResolvedTheme,
-    i18n: &'a I18n,
+    labels: Labels,
     interactive: bool,
     next_control: Cell<usize>,
     pub(super) scope: Option<super::runs::Scope>,
@@ -28,14 +43,21 @@ pub(super) struct Renderer<'a> {
 }
 
 impl<'a> Renderer<'a> {
-    pub(super) const fn new(
+    pub(super) fn new(
         theme: &'a ResolvedTheme,
         i18n: &'a I18n,
         interactive: bool,
     ) -> Self {
+        Self::with_labels(theme, Labels::new(i18n), interactive)
+    }
+    pub(super) const fn with_labels(
+        theme: &'a ResolvedTheme,
+        labels: Labels,
+        interactive: bool,
+    ) -> Self {
         Self {
             theme,
-            i18n,
+            labels,
             interactive,
             next_control: Cell::new(0),
             scope: None,
@@ -46,7 +68,7 @@ impl<'a> Renderer<'a> {
 
 impl Renderer<'_> {
     fn body_font(&self) -> Font {
-        theme::ui_font_for_locale(self.i18n.locale().code())
+        theme::ui_font_for_locale(self.labels.locale)
     }
 
     fn control(&self) -> usize {
@@ -55,10 +77,10 @@ impl Renderer<'_> {
         id
     }
 
-    fn copy(&self, key: &str, text: String) -> impl IntoElement {
+    fn copy(&self, text: String) -> impl IntoElement {
         theme::IconButton::new(
             ("markdown-copy", self.control()),
-            self.i18n.t(key),
+            self.labels.copy.clone(),
             theme::icons::copy().size(px(13.)),
         )
         .size(theme::ControlSize::Small)
@@ -291,6 +313,84 @@ impl Renderer<'_> {
         result
     }
 
+    fn table_rows(
+        &self,
+        col_widths: &[f32],
+        alignments: &[Alignment],
+        row_count: usize,
+        base: usize,
+        items: &[OwnedNode],
+    ) -> Div {
+        let scope = self.scope.clone();
+        let body = div()
+            .on_children_prepainted(move |rows, window, _| {
+                if let Some(scope) = scope.as_ref() {
+                    scope.groups.track(base, &rows, scope, window);
+                }
+            })
+            .flex()
+            .flex_col();
+        let rows = items.iter().enumerate().filter_map(|(index, row)| {
+            let OwnedNode::Element(
+                tag @ (OwnedTag::TableHead | OwnedTag::TableRow),
+                cells,
+            ) = row
+            else {
+                return None;
+            };
+            let row_idx = base + index;
+            let header = matches!(tag, OwnedTag::TableHead);
+            let face = if header {
+                self.body_font().bold()
+            } else {
+                self.body_font()
+            };
+            let cells =
+                cells.iter().enumerate().filter_map(|(col_idx, cell)| {
+                    let OwnedNode::Element(OwnedTag::TableCell, content) = cell
+                    else {
+                        return None;
+                    };
+                    let width =
+                        col_widths.get(col_idx).copied().unwrap_or(160.);
+                    let alignment = alignments
+                        .get(col_idx)
+                        .copied()
+                        .unwrap_or(Alignment::None);
+                    let el = self
+                        .table_cell_prose(content, &face, self.theme.ink())
+                        .debug_selector(move || {
+                            format!("markdown-cell-{row_idx}-{col_idx}")
+                        })
+                        .w(px(width))
+                        .min_w_0()
+                        .overflow_hidden()
+                        .flex_none()
+                        .px(self.theme.space(8.))
+                        .py(self.theme.space(4.))
+                        .when(row_idx + 1 < row_count, |cell| {
+                            cell.border_b_1()
+                                .border_color(self.theme.hairline())
+                        })
+                        .when(header, |cell| cell.bg(self.theme.soft()));
+                    Some(match alignment {
+                        Alignment::Center => el.justify_center().text_center(),
+                        Alignment::Right => el.justify_end().text_right(),
+                        Alignment::Left | Alignment::None => {
+                            el.justify_start().text_left()
+                        }
+                    })
+                });
+            Some(
+                div()
+                    .debug_selector(move || format!("markdown-row-{row_idx}"))
+                    .flex_none()
+                    .flex()
+                    .children(cells),
+            )
+        });
+        body.children(rows)
+    }
     fn block_inner(
         &self,
         node: &OwnedNode,
@@ -441,10 +541,7 @@ impl Renderer<'_> {
                                         )),
                                 )
                                 .when(self.interactive, |row| {
-                                    row.child(self.copy(
-                                        "markdown.copy_code",
-                                        code.clone(),
-                                    ))
+                                    row.child(self.copy(code.clone()))
                                 }),
                         )
                     })
@@ -497,117 +594,7 @@ impl Renderer<'_> {
                         <[f32]>::to_vec,
                     );
                 let total_width: f32 = col_widths.iter().sum();
-                let rows: Vec<_> = children
-                    .iter()
-                    .filter_map(|row| {
-                        let OwnedNode::Element(
-                            row_tag
-                            @ (OwnedTag::TableHead | OwnedTag::TableRow),
-                            cells,
-                        ) = row
-                        else {
-                            return None;
-                        };
-                        Some((matches!(row_tag, OwnedTag::TableHead), cells))
-                    })
-                    .collect();
-                let row_count = rows.len();
-                let render_rows =
-                    |renderer: &Renderer<'_>,
-                     base: usize,
-                     items: &[(bool, &Vec<OwnedNode>)]| {
-                        let scope = renderer.scope.clone();
-                        div()
-                            .on_children_prepainted(move |rows, window, _| {
-                                if let Some(scope) = scope.as_ref() {
-                                    scope
-                                        .groups
-                                        .track(base, &rows, scope, window);
-                                }
-                            })
-                            .flex()
-                            .flex_col()
-                            .children(items.iter().copied().enumerate().map(
-                                |(row_idx, (header, cells))| {
-                                    let row_idx = base + row_idx;
-                                    let face = if header {
-                                        renderer.body_font().bold()
-                                    } else {
-                                        renderer.body_font()
-                                    };
-                                    let has_next = row_idx + 1 < row_count;
-                                    div()
-                                        .debug_selector(move || {
-                                            format!("markdown-row-{row_idx}")
-                                        })
-                                        .flex_none()
-                                        .flex()
-                                        .children(
-                                            cells
-                                                .iter()
-                                                .filter_map(|node| {
-                                                    let OwnedNode::Element(
-                                                        OwnedTag::TableCell,
-                                                        cell,
-                                                    ) = node
-                                                    else {
-                                                        return None;
-                                                    };
-                                                    Some(cell)
-                                                })
-                                                .enumerate()
-                                                .map(|(col_idx, cell)| {
-                                                    let width = col_widths
-                                                        .get(col_idx)
-                                                        .copied()
-                                                        .unwrap_or(160.);
-                                                    let alignment = alignments
-                                                        .get(col_idx)
-                                                        .copied()
-                                                        .unwrap_or(
-                                                            Alignment::None,
-                                                        );
-                                                    let el = renderer
-                                                    .table_cell_prose(
-                                                        cell,
-                                                        &face,
-                                                        self.theme.ink(),
-                                                    )
-                                                    .w(px(width))
-                                                    .min_w_0()
-                                                    .overflow_hidden()
-                                                    .flex_none()
-                                                    .px(self.theme.space(8.))
-                                                    .py(self.theme.space(4.))
-                                                    .when(has_next, |cell| {
-                                                        cell.border_b_1()
-                                                            .border_color(
-                                                                self.theme
-                                                                    .hairline(),
-                                                            )
-                                                    })
-                                                    .when(header, |cell| {
-                                                        cell.bg(self
-                                                            .theme
-                                                            .soft())
-                                                    });
-                                                    match alignment {
-                                                        Alignment::Center => el
-                                                            .justify_center()
-                                                            .text_center(),
-                                                        Alignment::Right => el
-                                                            .justify_end()
-                                                            .text_right(),
-                                                        Alignment::Left
-                                                        | Alignment::None => el
-                                                            .justify_start()
-                                                            .text_left(),
-                                                    }
-                                                }),
-                                        )
-                                },
-                            ))
-                    };
+                let row_count = children.len();
                 let table_shell = div()
                     .debug_selector(|| "markdown-table-body".to_owned())
                     .flex()
@@ -617,15 +604,15 @@ impl Renderer<'_> {
                     && self.widths.is_some_and(|w| !w.is_empty())
                 {
                     table_shell.children(
-                        rows.chunks(super::groups::ROWS).enumerate().map(
+                        children.chunks(super::groups::ROWS).enumerate().map(
                             |(index, chunk)| {
                                 scope.groups.wrap(
                                     index,
                                     chunk.len(),
                                     |selected| {
-                                        let mut group = Renderer::new(
+                                        let mut group = Renderer::with_labels(
                                             self.theme,
-                                            self.i18n,
+                                            self.labels.clone(),
                                             self.interactive,
                                         );
                                         group.scope =
@@ -634,8 +621,10 @@ impl Renderer<'_> {
                                                 ..scope.clone()
                                             });
                                         group.next_control.set(index << 20);
-                                        render_rows(
-                                            &group,
+                                        group.table_rows(
+                                            &col_widths,
+                                            alignments,
+                                            row_count,
                                             index * super::groups::ROWS,
                                             chunk,
                                         )
@@ -645,7 +634,13 @@ impl Renderer<'_> {
                         ),
                     )
                 } else {
-                    table_shell.child(render_rows(self, 0, &rows))
+                    table_shell.child(self.table_rows(
+                        &col_widths,
+                        alignments,
+                        row_count,
+                        0,
+                        children,
+                    ))
                 };
                 let inner = if self.interactive || self.scope.is_some() {
                     theme::scroll_area(
@@ -653,7 +648,7 @@ impl Renderer<'_> {
                         self.theme,
                     )
                     .horizontal()
-                    .a11y_label(self.i18n.t("a11y.scroll_table_preview"))
+                    .a11y_label(self.labels.scroll.clone())
                     .debug_selector(|| "markdown-table-scroll".to_owned())
                     .w_full()
                     .viewport_style(|s| s.pb(px(12.)))

@@ -14,7 +14,7 @@ struct Message {
     source: String,
     streaming: bool,
     theme: ResolvedTheme,
-    i18n: I18n,
+    labels: super::blocks::Labels,
     adjust: Rc<dyn Fn(gpui::Pixels)>,
 }
 
@@ -29,7 +29,7 @@ pub fn render_message(
         source: source.to_owned(),
         streaming,
         theme,
-        i18n: i18n.clone(),
+        labels: super::blocks::Labels::new(i18n),
         adjust: Rc::new(adjust),
     }
 }
@@ -120,9 +120,9 @@ impl RenderOnce for Message {
                     styles: Vec::new(),
                 })
             } else {
-                let mut renderer = Renderer::new(
+                let mut renderer = Renderer::with_labels(
                     &self.theme,
-                    &self.i18n,
+                    self.labels.clone(),
                     !self.streaming && previous.is_none(),
                 );
                 renderer.scope = Some(scope);
