@@ -16,7 +16,8 @@ pub use client::{
 };
 pub use config::{
     Config, DEFAULT_APP, DEFAULT_BASE_URL, DEFAULT_CHANNEL,
-    EMAIL_OTP_COOLDOWN_SECS, EMAIL_OTP_LENGTH,
+    EMAIL_OTP_COOLDOWN_SECS, EMAIL_OTP_LENGTH, MEDIA_REQUEST_TIMEOUT_SECS,
+    REQUEST_TIMEOUT_SECS,
 };
 pub use credits_api::{
     ConsumptionDim, CreditConsumptionPoint, CreditConsumptionStats,

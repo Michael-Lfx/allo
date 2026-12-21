@@ -10,6 +10,6 @@ mod model;
 pub use desk::{STUDIO_MODEL_MENU, StudioDesk};
 pub use model::{
     AccountStrip, AssetCard, EpisodeCard, FilmCard, ModelChoice, ProjectCard,
-    SegmentCard, StudioAction, StudioLabels, StudioPlace, StudioSnapshot,
-    StudioStep, TakeCard, TaskCard,
+    SegmentCard, ShotBind, SnapshotCard, StudioAction, StudioLabels,
+    StudioPlace, StudioSnapshot, StudioStep, StylingCard, TakeCard, TaskCard,
 };

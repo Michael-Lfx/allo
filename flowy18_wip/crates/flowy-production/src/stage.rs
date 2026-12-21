@@ -35,6 +35,7 @@ pub enum TaskStage {
     Saving,
     Completed,
     Failed,
+    Dismissed,
 }
 
 impl TaskStage {
@@ -48,6 +49,7 @@ impl TaskStage {
             Self::Saving => "saving",
             Self::Completed => "completed",
             Self::Failed => "failed",
+            Self::Dismissed => "dismissed",
         }
     }
 
@@ -61,6 +63,7 @@ impl TaskStage {
             "saving" => Some(Self::Saving),
             "completed" => Some(Self::Completed),
             "failed" => Some(Self::Failed),
+            "dismissed" => Some(Self::Dismissed),
             _ => None,
         }
     }

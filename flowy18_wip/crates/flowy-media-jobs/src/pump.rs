@@ -6,14 +6,13 @@
 
 use std::path::Path;
 
-use base64::Engine;
 use flowy_core::fs;
 use flowy_media_gateway::{
     IMAGE_GENERATIONS_PATH, ImageRequest, OSS_PRESIGN_PATH, SPEECH_PATH,
     SpeechRequest, VIDEO_CREATE_MAX_ATTEMPTS, VIDEO_TASKS_PATH, VideoImage,
     VideoRequest, build_image_body, build_presign_body, build_speech_body,
     build_video_body, created_task_id, envelope_data, first_https_url,
-    is_insufficient_credits, is_sensitive_content, parse_presign,
+    is_insufficient_credits, is_sensitive_content, parse_presign, put_headers,
     retry_delay_secs, video_caps, video_task,
 };
 use flowy_production::{
@@ -47,6 +46,7 @@ pub fn pump_all(
     ffmpeg: Option<&Path>,
 ) -> Result<PumpReport, StoreError> {
     store.reconcile()?;
+    store.dismiss_resolved_tasks()?;
     let mut report = PumpReport {
         submitted: 0,
         downloaded: 0,
@@ -506,7 +506,15 @@ fn store_bytes(
 ) -> Result<(), StoreError> {
     let task = store.task(task_id)?;
     let rel = if task.kind == "image" {
-        if let Some(bible_id) = task.bible_id.as_deref() {
+        let payload = parse_payload(&task.payload_json);
+        let styling_id = payload
+            .get("styling_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        if let Some(styling_id) = styling_id {
+            store.record_styling_bytes(&styling_id, bytes, "png")?
+        } else if let Some(bible_id) = task.bible_id.as_deref() {
             store.record_asset_bytes(bible_id, bytes, "png")?
         } else {
             let rel = hashed_rel("image", bytes);
@@ -565,7 +573,7 @@ fn reference_images(
     });
     let mut images = Vec::new();
     for slot in slots.into_iter().take(limit) {
-        let url = public_or_data(store, port, &slot, true)?;
+        let url = signed_public_url(store, port, &slot)?;
         let role = slot
             .get("role")
             .and_then(Value::as_str)
@@ -590,20 +598,20 @@ fn reference_sounds(
         .unwrap_or_default();
     let mut urls = Vec::new();
     for slot in slots.into_iter().take(limit) {
-        urls.push(public_or_data(store, port, &slot, false)?);
+        urls.push(signed_public_url(store, port, &slot)?);
     }
     Ok(urls)
 }
 
-fn public_or_data(
+fn signed_public_url(
     store: &ProductionStore,
     port: &dyn MediaPort,
     slot: &Value,
-    allow_data: bool,
 ) -> Result<String, String> {
     if let Some(url) = slot
         .get("url")
         .and_then(Value::as_str)
+        .map(str::trim)
         .filter(|url| url.starts_with("https://"))
     {
         return Ok(url.to_string());
@@ -615,21 +623,18 @@ fn public_or_data(
     let bytes = store
         .read_rel(rel)
         .map_err(|_| format!("missing reference file {rel}"))?;
-    let extension = std::path::Path::new(rel).extension();
-    let mime = if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) {
-        "audio/wav"
-    } else if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")) {
-        "video/mp4"
-    } else {
-        "image/png"
-    };
-    match presign_put(port, rel, mime, &bytes) {
-        Ok(url) => Ok(url),
-        Err(_) if allow_data => Ok(data_url(&bytes, mime)),
-        Err(_) => Err(
-            "reference audio or video needs a signed upload; sign in and try again".into(),
-        ),
+    if bytes.is_empty() {
+        return Err(format!("reference file {rel} is empty"));
     }
+    let mime = media_mime(rel, &bytes);
+    presign_put(port, rel, mime, &bytes).map_err(|fault| match fault {
+        PortFault::Auth => {
+            "reference file needs a signed upload; sign in and try again".into()
+        }
+        PortFault::Transport | PortFault::Body => {
+            "OSS upload failed; sign in and try again".into()
+        }
+    })
 }
 
 fn presign_put(
@@ -638,16 +643,100 @@ fn presign_put(
     mime: &str,
     bytes: &[u8],
 ) -> Result<String, PortFault> {
-    let name = rel.rsplit(['/', '\\']).next().unwrap_or("file");
+    let name = upload_name(rel, mime);
     let body = build_presign_body(&flowy_media_gateway::PresignRequest {
-        file_name: name.to_string(),
+        file_name: name,
         content_type: mime.to_string(),
         expires_seconds: 900,
     });
     let response = port.post_json(OSS_PRESIGN_PATH, &body)?;
+    if response.status == 401 || response.status == 403 {
+        return Err(PortFault::Auth);
+    }
+    if !(200..300).contains(&response.status) {
+        return Err(PortFault::Body);
+    }
     let grant = parse_presign(&response.bytes).map_err(|_| PortFault::Body)?;
-    port.put_bytes(&grant.upload_url, &grant.content_type, bytes)?;
+    let headers = put_headers(&grant, mime);
+    port.put_bytes(&grant.upload_url, &headers, bytes)?;
+    if !grant.public_url.starts_with("https://") {
+        return Err(PortFault::Body);
+    }
     Ok(grant.public_url)
+}
+
+fn media_mime(rel: &str, bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        return "image/png";
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return "image/jpeg";
+    }
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        return "image/webp";
+    }
+    if bytes.starts_with(b"GIF8") {
+        return "image/gif";
+    }
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") {
+        return "audio/wav";
+    }
+    if bytes.starts_with(b"ID3")
+        || (bytes.first() == Some(&0xFF)
+            && bytes.get(1).is_some_and(|byte| byte & 0xE0 == 0xE0))
+    {
+        return "audio/mpeg";
+    }
+    if bytes.get(4..8) == Some(b"ftyp") {
+        return "video/mp4";
+    }
+    let extension = Path::new(rel).extension();
+    if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) {
+        "audio/wav"
+    } else if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("mp3")) {
+        "audio/mpeg"
+    } else if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("m4a")) {
+        "audio/mp4"
+    } else if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("aac")) {
+        "audio/aac"
+    } else if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("ogg")) {
+        "audio/ogg"
+    } else if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")) {
+        "video/mp4"
+    } else if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("webm")) {
+        "video/webm"
+    } else if extension.is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg")
+    }) {
+        "image/jpeg"
+    } else if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("webp")) {
+        "image/webp"
+    } else {
+        "image/png"
+    }
+}
+
+fn upload_name(rel: &str, mime: &str) -> String {
+    let name = rel.rsplit(['/', '\\']).next().unwrap_or("file");
+    let stem = Path::new(name)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.trim().is_empty())
+        .unwrap_or("file");
+    let extension = match mime {
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "audio/wav" => "wav",
+        "audio/mpeg" => "mp3",
+        "audio/mp4" => "m4a",
+        "audio/aac" => "aac",
+        "audio/ogg" => "ogg",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        _ => "png",
+    };
+    format!("{stem}.{extension}")
 }
 
 fn parse_payload(text: &str) -> Value {
@@ -781,11 +870,6 @@ fn hashed_rel(kind: &str, bytes: &[u8]) -> String {
         "speech" => format!("素材/voice/{hex}.wav"),
         _ => format!("素材/video/{hex}.mp4"),
     }
-}
-
-fn data_url(bytes: &[u8], mime: &str) -> String {
-    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-    format!("data:{mime};base64,{encoded}")
 }
 
 #[cfg(test)]
