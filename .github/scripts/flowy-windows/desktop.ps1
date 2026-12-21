@@ -101,10 +101,11 @@ function Open-Studio($c,[switch]$Shortcut,[switch]$Portable) {
         if ($proc.HasExited) { throw "Exited $($proc.ExitCode)" }
         $proc.MainWindowTitle -eq $c.Title -and [WindowProbe]::Visible($proc.MainWindowHandle,$proc.Id)
     } 'GPUI window' 60
+    $productWindow = $proc.MainWindowHandle
     Until { (Test-Locked $c.Lock) -and (Test-Path "$($c.Data)\logs") -and
         (Test-Path "$($c.Data)\sessions\workspaces" -PathType Container) -and
         (Test-Path "$($c.Data)\runtime\prepare.lock" -PathType Leaf) } 'default workspace and runtime initialization'
-    Record "$($c.Name) pid=$($proc.Id) path and title matched HWND=$($proc.MainWindowHandle) client=$([WindowProbe]::Size) instance lock held"
+    Record "$($c.Name) pid=$($proc.Id) path and title matched HWND=$productWindow client=$([WindowProbe]::Size) instance lock held"
     $manifest = if ((Hash $binary) -eq $c.New.InputSha256) { $c.New } else { $c.Old }
     foreach ($dll in $manifest.Runtime) {
         $loaded = @($proc.Modules | Where-Object ModuleName -eq $dll.Name)
@@ -114,7 +115,7 @@ function Open-Studio($c,[switch]$Shortcut,[switch]$Portable) {
         Record "$($c.Name) loaded $($loaded[0].FileName) version=$($loaded[0].FileVersionInfo.FileVersion) sha256=$($dll.Sha256)"
     }
     # The UI Automation client is part of Windows PowerShell on the hosted runner.
-    & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File "$PSScriptRoot/login.ps1" -AppId $proc.Id
+    & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File "$PSScriptRoot/login.ps1" -AppId $proc.Id -WindowId $productWindow.ToInt64()
     Require ($LASTEXITCODE -eq 0) 'login controls'
     Record "$($c.Name) sign-in form visible with no account"
     Check-Sentinels
