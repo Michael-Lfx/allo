@@ -201,12 +201,20 @@ public static class WindowProbe {
     $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     Require (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'administrator'
     Require ([Environment]::UserInteractive -and (Get-Process -Id $PID).SessionId -gt 0) 'interactive desktop'
-    $profile = [Environment]::GetFolderPath('UserProfile')
-    $env:USERPROFILE = $profile
-    $env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
-    $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
-    Require ($profile -and (Split-Path $profile -Leaf) -eq [Environment]::UserName -and
-        $env:LOCALAPPDATA.StartsWith("$profile\") -and $env:APPDATA.StartsWith("$profile\")) 'own user profile'
+    # Start-Process inherits runner environment variables even with LoadUserProfile.
+    # Bind the child to the profile Windows registered for its own SID.
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $profileRoot = Get-ItemPropertyValue "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" ProfileImagePath
+    Require ($profileRoot -and (Test-Path $profileRoot -PathType Container) -and
+        (Split-Path $profileRoot -Leaf) -eq [Environment]::UserName) 'registered user profile'
+    $env:USERNAME = [Environment]::UserName
+    $env:USERPROFILE = $env:HOME = $profileRoot
+    $env:HOMEDRIVE = $profileRoot.Substring(0,2)
+    $env:HOMEPATH = $profileRoot.Substring(2)
+    $env:APPDATA = "$profileRoot\AppData\Roaming"
+    $env:LOCALAPPDATA = "$profileRoot\AppData\Local"
+    Require ([Environment]::GetFolderPath('ApplicationData','Create') -eq $env:APPDATA -and
+        [Environment]::GetFolderPath('LocalApplicationData','Create') -eq $env:LOCALAPPDATA) 'own user profile'
     $env:TEMP = $env:TMP = [IO.Directory]::CreateDirectory("$env:LOCALAPPDATA\Temp").FullName
     Record "Standard user, private profile, interactive session $((Get-Process -Id $PID).SessionId)"
     if ($Probe) {
