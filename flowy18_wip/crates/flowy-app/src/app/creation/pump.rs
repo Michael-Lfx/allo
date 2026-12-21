@@ -6,15 +6,16 @@ use flowy_auth::{AuthClient, SessionStore};
 use flowy_core::fs;
 use flowy_creation::load_catalog;
 use flowy_media_compose::resolve_ffmpeg;
-use flowy_media_jobs::{HttpPort, pump_all};
+use flowy_media_jobs::{HttpPort, poster_frame, pump_all};
 use flowy_production::{ProductionStore, studios_dir};
 
-pub(super) fn pump_catalog(catalog: &Path) {
+pub(super) fn pump_catalog(catalog: &Path) -> bool {
     let Ok(loaded) = load_catalog(catalog) else {
-        return;
+        return false;
     };
     let token = session_token(catalog);
     let ffmpeg = ffmpeg_binary(catalog);
+    let mut changed = false;
     for work in loaded.works() {
         let db =
             studios_dir(catalog).join(format!("{}.sqlite", work.opus_id()));
@@ -27,9 +28,65 @@ pub(super) fn pump_catalog(catalog: &Path) {
         };
         if let Some(token) = token.as_deref() {
             let port = HttpPort::new(token);
-            let _ = pump_all(&store, &port, ffmpeg.as_deref());
+            if let Ok(report) = pump_all(&store, &port, ffmpeg.as_deref())
+                && (report.submitted > 0
+                    || report.downloaded > 0
+                    || report.failed > 0)
+            {
+                changed = true;
+            }
+        }
+        if repair_posters(&store, ffmpeg.as_deref()) {
+            changed = true;
         }
     }
+    changed
+}
+
+fn repair_posters(store: &ProductionStore, ffmpeg: Option<&Path>) -> bool {
+    let Ok(takes) = store.all_takes() else {
+        return false;
+    };
+    let mut changed = false;
+    for take in takes {
+        let poster_rel = take
+            .poster_rel
+            .clone()
+            .filter(|rel| !rel.is_empty())
+            .unwrap_or_else(|| format!("{}.jpg", take.rel_path));
+        let poster_ready = store
+            .absolute_rel(&poster_rel)
+            .is_some_and(|path| fs::is_file(&path));
+        if poster_ready
+            && take.poster_rel.as_deref() == Some(poster_rel.as_str())
+        {
+            continue;
+        }
+        if !poster_ready {
+            let Some(binary) = ffmpeg else {
+                continue;
+            };
+            poster_frame(
+                binary,
+                &take.rel_path,
+                &poster_rel,
+                store.opus_root(),
+            );
+        }
+        let ready = store
+            .absolute_rel(&poster_rel)
+            .is_some_and(|path| fs::is_file(&path));
+        if ready {
+            let stored = store.set_take_poster(&take.id, &poster_rel).is_ok();
+            if !poster_ready
+                || (stored
+                    && take.poster_rel.as_deref() != Some(poster_rel.as_str()))
+            {
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 pub(super) fn session_token(catalog: &Path) -> Option<String> {
@@ -259,19 +316,82 @@ fn strip_aipc(value: &str) -> String {
 }
 
 pub(super) fn ffmpeg_binary(catalog: &Path) -> Option<PathBuf> {
-    if let Some(configured) = std::env::var_os("FLOWY_FFMPEG") {
-        let path = PathBuf::from(configured);
-        if resolve_ffmpeg(&path).is_ok() {
-            return Some(path);
-        }
+    if let Some(configured) = std::env::var_os("FLOWY_FFMPEG")
+        && let Some(path) = found_ffmpeg(PathBuf::from(configured))
+    {
+        return Some(path);
     }
     let name = if cfg!(windows) {
         "ffmpeg.exe"
     } else {
         "ffmpeg"
     };
-    let bundled = catalog.parent()?.join("bin").join(name);
-    resolve_ffmpeg(&bundled).ok().map(|()| bundled)
+    if let Some(creation) = catalog.parent() {
+        if let Some(path) = found_ffmpeg(creation.join("bin").join(name)) {
+            return Some(path);
+        }
+        if let Some(root) = creation.parent()
+            && let Some(path) = found_ffmpeg(root.join("bin").join(name))
+        {
+            return Some(path);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        if let Some(path) = found_ffmpeg(dir.join("bin").join(name)) {
+            return Some(path);
+        }
+        if let Some(path) = found_ffmpeg(dir.join(name)) {
+            return Some(path);
+        }
+    }
+    if let Some(path) = ffmpeg_in_known_dirs(name) {
+        return Some(path);
+    }
+    ffmpeg_on_path(name)
+}
+
+fn found_ffmpeg(path: PathBuf) -> Option<PathBuf> {
+    resolve_ffmpeg(&path).ok().map(|()| path)
+}
+
+fn ffmpeg_in_known_dirs(name: &str) -> Option<PathBuf> {
+    let mut dirs = Vec::new();
+    if cfg!(windows) {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let local = PathBuf::from(local);
+            dirs.push(local.join("ffmpeg"));
+            dirs.push(local.join("Flowy").join("bin"));
+            dirs.push(local.join("Flowy").join("Nomi").join("bin"));
+        }
+        if let Some(home) = std::env::var_os("USERPROFILE") {
+            dirs.push(
+                PathBuf::from(home)
+                    .join("scoop")
+                    .join("apps")
+                    .join("ffmpeg")
+                    .join("current")
+                    .join("bin"),
+            );
+        }
+    }
+    for dir in dirs {
+        if let Some(path) = found_ffmpeg(dir.join(name)) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn ffmpeg_on_path(name: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&paths) {
+        if let Some(path) = found_ffmpeg(dir.join(name)) {
+            return Some(path);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

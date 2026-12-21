@@ -15,7 +15,7 @@ use flowy_media_jobs::cancel_task;
 use flowy_media_jobs::export_jianying;
 use flowy_production::{
     AssetRow, EpisodeRow, MentionSlot, ProductionStore, ProjectRow, StoreError,
-    StylingRow, TaskFault, TaskRow, TaskStage, bible_field, bible_rel,
+    StylingRow, TakeRow, TaskFault, TaskRow, TaskStage, bible_field, bible_rel,
     bind_mentions, cue_lines, image_prompt, import_legacy_json,
     manuscript_is_usable, prose_preview, stored_picture, studios_dir,
     style_presets, visual_notes, write_picture,
@@ -731,12 +731,15 @@ pub(super) fn segment_cards(
                 binds,
                 takes: takes
                     .into_iter()
-                    .map(|take| flowy_create::TakeCard {
-                        id: take.id.into(),
-                        label: take.rel_path.clone().into(),
-                        primary: take.is_primary,
-                        poster_rel: take.poster_rel,
-                        media_rel: take.rel_path,
+                    .map(|take| {
+                        let poster_rel = take_poster(store, &take);
+                        flowy_create::TakeCard {
+                            id: take.id.into(),
+                            label: take.rel_path.clone().into(),
+                            primary: take.is_primary,
+                            poster_rel,
+                            media_rel: take.rel_path,
+                        }
                     })
                     .collect(),
             }
@@ -1119,7 +1122,26 @@ fn previous_poster(
         .primary_take(&previous.id)
         .ok()
         .flatten()
-        .and_then(|take| take.poster_rel)
+        .and_then(|take| take_poster(store, &take))
+}
+
+fn take_poster(store: &ProductionStore, take: &TakeRow) -> Option<String> {
+    if let Some(rel) = take
+        .poster_rel
+        .as_deref()
+        .map(str::trim)
+        .filter(|rel| !rel.is_empty())
+        && store
+            .absolute_rel(rel)
+            .is_some_and(|path| fs::is_file(&path))
+    {
+        return Some(rel.to_string());
+    }
+    let guess = format!("{}.jpg", take.rel_path);
+    store
+        .absolute_rel(&guess)
+        .filter(|path| fs::is_file(path))
+        .map(|_| guess)
 }
 
 fn store_message(error: StoreError) -> String {
@@ -1131,12 +1153,34 @@ fn store_message(error: StoreError) -> String {
 
 pub(super) fn playable(folder: &Path, rel: &str) -> Option<PathBuf> {
     let path = folder.join(rel);
-    if flowy_core::file_kind::can_open_with_default_app(&path.to_string_lossy())
+    if !flowy_core::fs::is_file(&path) {
+        return None;
+    }
+    if studio_media(&path)
+        || flowy_core::file_kind::can_open_with_default_app(
+            &path.to_string_lossy(),
+        )
     {
         Some(path)
     } else {
         None
     }
+}
+
+fn studio_media(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("mp4")
+                || ext.eq_ignore_ascii_case("mov")
+                || ext.eq_ignore_ascii_case("webm")
+                || ext.eq_ignore_ascii_case("wav")
+                || ext.eq_ignore_ascii_case("mp3")
+                || ext.eq_ignore_ascii_case("m4a")
+                || ext.eq_ignore_ascii_case("aac")
+                || ext.eq_ignore_ascii_case("srt")
+                || ext.eq_ignore_ascii_case("ass")
+        })
 }
 
 fn styling_card(

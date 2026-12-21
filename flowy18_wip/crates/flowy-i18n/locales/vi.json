@@ -2205,5 +2205,9 @@
   "studio.bind_keep": "Keep scene",
   "studio.bind_clear_scene": "Clear scene",
   "studio.bind_add": "Add",
-  "studio.bind_remove": "Remove"
+  "studio.bind_remove": "Remove",
+  "studio.pause": "Pause",
+  "studio.preview_video": "Shot preview",
+  "studio.player_loading": "Opening preview",
+  "studio.player_failed": "This clip cannot play inside the app yet"
 }

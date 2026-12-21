@@ -1,8 +1,6 @@
 //! Plain snapshot the studio draws. The host fills it from the creation store.
 
-use std::sync::Arc;
-
-use gpui::{RenderImage, SharedString};
+use gpui::SharedString;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StudioPlace {
@@ -89,7 +87,7 @@ pub enum StudioAction {
     ModelMenuChanged,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StudioLabels {
     pub lead: SharedString,
     pub empty_title: SharedString,
@@ -116,6 +114,10 @@ pub struct StudioLabels {
     pub force_new: SharedString,
     pub cancel: SharedString,
     pub play: SharedString,
+    pub pause: SharedString,
+    pub preview_video: SharedString,
+    pub player_loading: SharedString,
+    pub player_failed: SharedString,
     pub burn_subtitles: SharedString,
     pub tasks: SharedString,
     pub balance: SharedString,
@@ -492,10 +494,4 @@ impl Default for StudioSnapshot {
             ref_limit: 4,
         }
     }
-}
-
-#[derive(Clone, Debug)]
-pub struct ImageCache {
-    pub rel: String,
-    pub image: Arc<RenderImage>,
 }
