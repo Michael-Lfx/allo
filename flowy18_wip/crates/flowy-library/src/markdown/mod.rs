@@ -8,6 +8,7 @@ mod message;
 mod runs;
 pub use message::render_message;
 mod blocks;
+mod cache;
 mod groups;
 mod inline;
 #[cfg(test)]

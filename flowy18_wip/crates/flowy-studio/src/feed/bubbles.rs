@@ -280,7 +280,10 @@ impl ChatFeed {
                 .into_any_element();
         }
         let markdown_body = super::assistant_body(
-            ("chat-body", row_id),
+            gpui::ElementId::NamedInteger(
+                format!("chat-body-{}", self.session).into(),
+                row_id,
+            ),
             display_text,
             is_streaming,
             self.theme,

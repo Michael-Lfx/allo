@@ -6,7 +6,7 @@ use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use std::{ops::Range, rc::Rc};
 
 pub(super) const BLOCK_BYTES: usize = 16 * 1024;
-const MAX_DOCUMENT: usize = 4 * 1024 * 1024;
+pub(super) const MAX_DOCUMENT: usize = 4 * 1024 * 1024;
 const MAX_BLOCKS: usize = 8192;
 
 #[derive(Clone)]
@@ -14,6 +14,7 @@ pub(super) struct Block {
     pub range: Range<usize>,
     pub nodes: Rc<[OwnedNode]>,
     pub widths: Vec<f32>,
+    pub bytes: usize,
 }
 
 impl Block {
@@ -26,6 +27,8 @@ impl Block {
             _ => Vec::new(),
         };
         Self {
+            bytes: super::cache::retained(&nodes)
+                + widths.capacity() * size_of::<f32>(),
             range,
             nodes: nodes.into(),
             widths,
