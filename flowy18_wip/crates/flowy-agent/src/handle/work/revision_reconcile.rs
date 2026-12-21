@@ -9,6 +9,52 @@ use crate::handle::{
 };
 use flowy_agent_core::WorkContract;
 
+// Preflight disambiguation completes the original claim before a Worker
+// runs. Confirmation starts a new submission, without a new queue attempt.
+// Only the exact consumed card can connect its answer to the parked question.
+pub(in crate::handle) fn confirmed_card_resume(
+    worker: &SessionRecord,
+    sub: &str,
+    receipt: &flowy_agent_core::AcceptedMessage,
+) -> bool {
+    let (Some(parked), Some(origin), Some(attr)) = (
+        receipt.submission_id.as_deref(),
+        receipt.origin_message_id.as_ref(),
+        worker.submission_attributions.get(sub),
+    ) else {
+        return false;
+    };
+    let Some(card) = attr
+        .dispatch_identity
+        .as_deref()
+        .and_then(|id| id.strip_prefix("resume:"))
+    else {
+        return false;
+    };
+    receipt.last_attempt_id.is_some()
+        && parked != sub
+        && card.strip_prefix("disambig-") == Some(parked)
+        && worker.consumed_card_resolutions.contains(card)
+        && worker.card_origins.get(card).is_none_or(|id| id == origin)
+        && receipt.completed_at_ms.is_some()
+        && !receipt.cancelled
+        && !receipt.dead
+        && !receipt.quarantined
+        && !receipt.needs_verification
+        && receipt.target_session_id.as_ref() == Some(&worker.id)
+        && receipt.router_session_id == worker.root_session_id
+        && attr.router_session_id == receipt.router_session_id
+        && attr.origin_message_id.as_ref() == Some(origin)
+        && attr.receipt_id.as_ref() == Some(&receipt.id)
+        && attr.attempt_id.is_none()
+        && worker.submission_revisions.get(sub)
+            == Some(&worker.current_task_version())
+        && latest_session_submission_id(worker).as_deref() == Some(sub)
+        && !worker.submission_attributions.iter().any(|(other, a)| {
+            other != sub && a.dispatch_identity == attr.dispatch_identity
+        })
+}
+
 pub(in crate::handle) fn latest_session_submission_id(
     record: &SessionRecord,
 ) -> Option<String> {

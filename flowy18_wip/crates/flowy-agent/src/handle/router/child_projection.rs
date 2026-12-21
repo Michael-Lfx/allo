@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use flowy_agent_core::{
     AcceptanceQueue, AcceptedMessage, BranchHeartbeat, CorrectionStatus,
-    ObjectVerifyState, ReceiptState, SessionRecord, SubmissionOutcome,
-    TurnState,
+    ObjectVerifyState, QuestionResultRecord, ReceiptState, SessionRecord,
+    SubmissionOutcome, TurnState,
 };
 
 use super::{ChildWorkState, ChildWorkSummary};
@@ -70,8 +70,18 @@ impl AgentRuntime {
         let receipts_by_owner =
             crate::handle::index_receipts_by_owner(&all_receipts);
         let child_refs: Vec<&SessionRecord> = children.iter().collect();
+        let gaps = engine
+            .with_session(root_session_id, |router| {
+                router
+                    .question_results
+                    .iter()
+                    .filter(|r| !r.missing_items.is_empty())
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         build_child_works_from_records(
-            root_session_id,
+            (root_session_id, &gaps),
             &child_refs,
             &receipts_by_owner,
             store.map(crate::handle::ArtifactLookup::Live),
@@ -103,7 +113,7 @@ pub(in crate::handle) struct ChildLiveView<'a> {
 /// `Engine` records and live views (zero mutex acquisitions, zero disk I/O when
 /// backed by [`ArtifactLookup::Snapshot`]).
 pub(in crate::handle) fn build_child_works_from_records<'a>(
-    root_session_id: &str,
+    (root_session_id, results): (&str, &[QuestionResultRecord]),
     children: &[&SessionRecord],
     receipts_by_owner: &std::collections::HashMap<&str, Vec<&AcceptedMessage>>,
     artifacts: Option<crate::handle::ArtifactLookup<'_>>,
@@ -127,14 +137,12 @@ pub(in crate::handle) fn build_child_works_from_records<'a>(
         let live_updated = live.map_or(rec.updated_at, |snap| snap.updated_at);
         let live_verified = live.and_then(|snap| snap.verified_passed);
         let latest_sub = crate::handle::work::latest_session_submission_id(rec);
-        let latest_outcome = latest_sub
+        let latest_revision = latest_sub
             .as_deref()
-            .and_then(|sub| rec.submission_outcomes.get(sub));
+            .and_then(|sub| rec.submission_revisions.get(sub).copied());
         let contract_revision = [
             rec.active_task_version,
-            latest_sub
-                .as_deref()
-                .and_then(|sub| rec.submission_revisions.get(sub).copied()),
+            latest_revision,
             rec.work_contract.as_ref().map(|c| c.revision),
         ]
         .into_iter()
@@ -169,6 +177,14 @@ pub(in crate::handle) fn build_child_works_from_records<'a>(
         }
         let scope_to_active_version = !rec.revision_ledger.is_empty()
             || contract_revision.is_some_and(|v| v > 1);
+        // A new revision can be active before its first user message arrives.
+        // The last message and terminal outcome still belong to the prior one.
+        let current =
+            !scope_to_active_version || latest_revision == contract_revision;
+        let latest_outcome = latest_sub
+            .as_deref()
+            .filter(|_| current)
+            .and_then(|sub| rec.submission_outcomes.get(sub));
         let verified_delivery =
             crate::handle::work_events::verify_submission_deliverables_with_lookup(
                 rec,
@@ -243,7 +259,7 @@ pub(in crate::handle) fn build_child_works_from_records<'a>(
             ChildWorkState::Partial
         } else if !delivered_artifact_ids.is_empty() {
             ChildWorkState::Delivered
-        } else if matches!(live_status, TurnStatus::Completed)
+        } else if (current && matches!(live_status, TurnStatus::Completed))
             || (!scope_to_active_version
                 && matches!(latest_outcome, Some(SubmissionOutcome::Completed)))
             || (scope_to_active_version
@@ -261,6 +277,48 @@ pub(in crate::handle) fn build_child_works_from_records<'a>(
         } else {
             ChildWorkState::Idle
         };
+        // Preserve the formal delivery verdict. A report can still name a
+        // data gap even after every requested file has been delivered.
+        if current
+            && matches!(
+                state,
+                ChildWorkState::Delivered | ChildWorkState::Partial
+            )
+            && let Some(sub) = latest_sub.as_deref()
+            && let Some(attr) = rec.submission_attributions.get(sub)
+            && let Some(receipt) = attr.receipt_id.as_deref()
+            && (attr.attempt_id.is_some()
+                || owner_receipts.iter().any(|r| {
+                    r.id == receipt
+                        && crate::handle::work::confirmed_card_resume(
+                            rec, sub, r,
+                        )
+                }))
+            && let Some(result) = results.iter().find(|r| {
+                !r.is_error
+                    && !r.legacy_fallback
+                    && r.delivered_to_chat
+                    && r.worker_id == rec.id
+                    && Some(r.contract_revision) == contract_revision
+                    && r.submission_id.as_deref() == Some(sub)
+                    && r.receipt_id.as_deref() == Some(receipt)
+                    && r.attempt_id == attr.attempt_id
+                    && r.origin_message_id == attr.origin_message_id
+            })
+        {
+            for item in &result.missing_items {
+                let formal = rec.work_contract.as_ref().is_some_and(|c| {
+                    c.required_items.iter().any(|d| {
+                        d.label().eq_ignore_ascii_case(
+                            item.trim_end_matches(['.', '。']),
+                        )
+                    })
+                });
+                if !formal && !missing_items.contains(item) {
+                    missing_items.push(item.clone());
+                }
+            }
+        }
         let title = if live_title.is_empty() {
             rec.title.clone()
         } else {
@@ -407,3 +465,6 @@ fn worker_verification_passed(
             matches!(obj.verify_state, ObjectVerifyState::Passed { .. })
         })
 }
+
+#[cfg(test)]
+mod gap_tests;

@@ -40,21 +40,22 @@ pub(in crate::handle) fn sibling_work_counts(
     (active_running, waiting_user)
 }
 
-/// Returns `true` when settled `[WorkEventBatch]` events warrant invoking
-/// structured stage-synthesis guidance rather than a single clean relay.
+/// A receipt key can survive a retry, but the submission cannot.
 pub(super) fn result_for_event<'a>(
     router: &'a SessionRecord,
     event: &WorkEvent,
 ) -> Option<&'a QuestionResultRecord> {
+    let submission =
+        event.submission_id.as_deref().filter(|id| !id.is_empty())?;
     router.question_results.iter().find(|saved| {
         saved.worker_id == event.worker_id
+            && saved.submission_id.as_deref() == Some(submission)
+            && saved.origin_message_id == event.origin_message_id
+            && Some(saved.contract_revision) == event.contract_revision
             && event
-                .contract_revision
-                .is_none_or(|revision| saved.contract_revision == revision)
-            && event.result_key.as_ref().map_or_else(
-                || saved.submission_id == event.submission_id,
-                |key| saved.result_key == *key,
-            )
+                .result_key
+                .as_ref()
+                .is_none_or(|key| saved.result_key == *key)
     })
 }
 
@@ -137,6 +138,7 @@ pub(super) fn event_has_visible_origin(
     let origin = match result_for_event(router, event) {
         Some(record) if record.legacy_fallback => return false,
         Some(record) => record.origin_message_id.as_deref(),
+        None if event.result_key.is_some() => return false,
         None => event.origin_message_id.as_deref(),
     };
     origin_resolves_to_visible_user_turn(router, origin)
@@ -231,12 +233,11 @@ pub(super) fn format_work_event_batch(
     router_id: &str,
     events: &[WorkEvent],
     turn_scope: &OutboundContextScope,
-) -> String {
+) -> (String, Vec<QuestionResultRecord>) {
     let mut works = harness.child_works(router_id);
     works.retain(|w| space_state::child_work_matches_scope(w, turn_scope));
-    let router_rec = lock(&harness.engine)
-        .clone()
-        .and_then(|engine| engine.session(router_id));
+    let engine = lock(&harness.engine).clone();
+    let router_rec = engine.as_ref().and_then(|eng| eng.session(router_id));
     let complex =
         batch_needs_stage_synthesis(&works, router_rec.as_ref(), events);
     let mut out = String::from("[WorkEventBatch]\n");
@@ -271,12 +272,20 @@ pub(super) fn format_work_event_batch(
                     (Some(ev_rev), None) => format!("rev=v{ev_rev}"),
                     (None, None) => "rev=-".to_owned(),
                 };
-                let succeeded = lock(&harness.engine)
-                    .as_ref()
-                    .and_then(|engine| engine.session(&work.work_id))
-                    .map_or_default(|record| {
+                let succeeded = committed_rec
+                    .filter(|rec| {
+                        Some(rec.contract_revision) == work.contract_revision
+                    })
+                    .and_then(|rec| {
+                        engine
+                            .as_ref()?
+                            .session(&work.work_id)
+                            .map(|record| (rec, record))
+                    })
+                    .map_or_default(|(rec, record)| {
                         super::goal_belief::succeeded_tool_names(
-                            &record.messages,
+                            &record,
+                            rec.submission_id.as_deref(),
                         )
                         .join(",")
                     });
@@ -309,50 +318,71 @@ pub(super) fn format_work_event_batch(
             }
         }
     }
-    // Only the evidence for this batch enters the Router prompt.
-    let per_result_chars = (12_000 / events.len().max(1)).min(4_000);
-    for event in events {
-        // Evidence is emitted only for an authoritative Worker still present
-        // in the already scope-filtered snapshot for this batch.
-        let Some(work) =
-            works.iter().find(|work| work.work_id == event.worker_id)
-        else {
-            continue;
-        };
-        let stale = matches!(
-            (event.contract_revision, work.contract_revision),
-            (Some(event_rev), Some(work_rev)) if event_rev < work_rev
-        );
-        if !stale
-            && let Some(rec) = router_rec
-                .as_ref()
-                .and_then(|router| result_for_event(router, event))
-        {
-            let cand_json: Vec<serde_json::Value> = lock(&harness.engine)
-                .as_ref()
-                .and_then(|eng| eng.session(&event.worker_id))
-                .map_or_default(|w| {
-                    w.target_candidates
-                        .values()
-                        .map(|c| {
-                            serde_json::json!({
-                                "object_id": c.candidate_id,
-                                "rel_path": c.rel_path,
-                            })
-                        })
-                        .collect()
-                });
-            let evidence = serde_json::json!({
-                "work_id": rec.worker_id,
-                "body": evidence_body(harness, rec, per_result_chars),
-                "sources": rec.sources,
-                "data_timestamp": rec.data_timestamp,
-                "missing_items": rec.missing_items,
-                "artifact_ids": rec.artifact_ids,
-                "target_candidates": cand_json,
-            });
-            let _ = writeln!(out, "result_evidence={evidence}");
+    // A follow-up may report just one changed member. Freeze the whole
+    // visible, same-scope basis the summary will cover, before submitting.
+    let mut evidence = Vec::new();
+    if let (Some(router), Some(engine)) = (router_rec.as_ref(), engine.as_ref())
+    {
+        let origins: Vec<_> = events
+            .iter()
+            .filter_map(|event| result_for_event(router, event))
+            .filter_map(|r| r.origin_message_id.as_deref())
+            .filter(|origin| {
+                super::result_settlement::recorded_scope_matches(
+                    router, origin, turn_scope,
+                )
+            })
+            .collect();
+        for rec in &router.question_results {
+            if !rec.legacy_fallback
+                && rec
+                    .origin_message_id
+                    .as_deref()
+                    .is_some_and(|o| origins.contains(&o))
+                && works.iter().any(|w| {
+                    w.work_id == rec.worker_id
+                        && w.contract_revision == Some(rec.contract_revision)
+                        && w.state
+                            != crate::handle::router::ChildWorkState::Stopped
+                })
+                && let Some(sub) = rec.submission_id.as_deref()
+                && engine.with_session(&rec.worker_id, |worker| {
+                    worker.root_session_id.as_deref() == Some(router_id)
+                        && super::goal_belief::submission_scope_matches(
+                            worker, sub,
+                        )
+                }) == Some(true)
+            {
+                evidence.push(rec.clone());
+            }
         }
+    }
+    let per_result_chars = (12_000 / evidence.len().max(1)).min(4_000);
+    for rec in &evidence {
+        let cand_json: Vec<serde_json::Value> = engine
+            .as_ref()
+            .and_then(|eng| eng.session(&rec.worker_id))
+            .map_or_default(|w| {
+                w.target_candidates
+                    .values()
+                    .map(|c| {
+                        serde_json::json!({
+                            "object_id": c.candidate_id,
+                            "rel_path": c.rel_path,
+                        })
+                    })
+                    .collect()
+            });
+        let row = serde_json::json!({
+            "work_id": rec.worker_id,
+            "body": evidence_body(harness, rec, per_result_chars),
+            "sources": rec.sources,
+            "data_timestamp": rec.data_timestamp,
+            "missing_items": rec.missing_items,
+            "artifact_ids": rec.artifact_ids,
+            "target_candidates": cand_json,
+        });
+        let _ = writeln!(out, "result_evidence={row}");
     }
     let (active_running, waiting_user) = sibling_work_counts(&works);
     let _ = writeln!(
@@ -360,7 +390,7 @@ pub(super) fn format_work_event_batch(
         "[SiblingWorks active_running={active_running} waiting_user={waiting_user}]"
     );
     let _ = writeln!(out, "[SynthesisMode complex={complex}]");
-    out
+    (out, evidence)
 }
 
 fn evidence_body(
@@ -387,3 +417,6 @@ fn evidence_body(
     };
     raw.chars().take(limit).collect()
 }
+
+#[cfg(test)]
+mod joint_tests;

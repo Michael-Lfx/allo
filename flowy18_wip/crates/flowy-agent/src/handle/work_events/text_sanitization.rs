@@ -3,7 +3,7 @@
 use flowy_agent_core::QuestionResultRecord;
 
 use super::deliverable_verification::{
-    extract_result_evidence, is_control_signal_text,
+    explicit_missing_items, is_control_signal_text,
 };
 
 fn is_generated_work_id(token: &str) -> bool {
@@ -284,6 +284,7 @@ fn format_evidence_footer(
     data_timestamp: Option<&str>,
     missing_items: &[String],
     artifact_count: usize,
+    missing_label: &str,
 ) -> Vec<String> {
     let mut extras = Vec::new();
     let missing_sources: Vec<String> = sources
@@ -303,10 +304,7 @@ fn format_evidence_footer(
     // A filename in a title or a success claim is not a missing-item notice.
     let mut unmentioned_missing = Vec::new();
     if !missing_items.is_empty() {
-        let reported: Vec<_> = body_text
-            .lines()
-            .flat_map(|line| extract_result_evidence(line).2)
-            .collect();
+        let reported = explicit_missing_items(body_text);
         for item in missing_items {
             let clean = sanitize_user_facing_text(item.trim());
             if !clean.is_empty()
@@ -321,7 +319,10 @@ fn format_evidence_footer(
         }
     }
     if !unmentioned_missing.is_empty() {
-        extras.push(format!("缺项：{}", unmentioned_missing.join("、")));
+        extras.push(format!(
+            "{missing_label}：{}",
+            unmentioned_missing.join("、")
+        ));
     }
     if body_text.trim().is_empty() && artifact_count > 0 {
         extras.push(format!("已交付 {artifact_count} 份文件。"));
@@ -355,6 +356,7 @@ pub(in crate::handle) fn render_question_result_text(
         rec.data_timestamp.as_deref(),
         &rec.missing_items,
         rec.artifact_ids.len(),
+        "缺项",
     );
     if !extras.is_empty() {
         if !base.trim().is_empty() {
@@ -403,6 +405,13 @@ pub(in crate::handle) fn render_origin_group_text(
         latest_ts.as_deref(),
         &all_missing,
         total_artifacts,
+        // A later reply may address an earlier member's gap. Preserve the
+        // receipt without claiming that the group still needs the same input.
+        if records.iter().any(|r| r.missing_items.is_empty()) {
+            "成员提交时的缺项"
+        } else {
+            "缺项"
+        },
     );
     if !extras.is_empty() {
         if !base.trim().is_empty() {

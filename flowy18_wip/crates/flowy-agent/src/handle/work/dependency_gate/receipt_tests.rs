@@ -24,12 +24,14 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_reply("Finished the local summary")
+    }
+
+    fn with_reply(reply: &'static str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let server = RouterMockServer::start(
             PromptGate::new(),
-            Arc::new(|_, _| {
-                MockReply::Text("Finished the local summary".into())
-            }),
+            Arc::new(move |_, _| MockReply::Text(reply.into())),
         );
         let handle =
             AgentHandle::with_config(root.path().into(), server.config());
@@ -622,6 +624,20 @@ fn valid_versions_keep_their_own_summary_and_artifacts() {
 }
 
 #[test]
+fn sc03c_confirmed_worker_choice_delivers_only_the_resumed_submission() {
+    assert_eq!(resume_card(None, false, false), Ok(None));
+    assert_eq!(
+        resume_card_reply(
+            None,
+            false,
+            false,
+            "Finished the local summary\n缺项：区域汇总"
+        ),
+        Ok(None)
+    );
+}
+
+#[test]
 fn card_resume_uses_only_the_original_receipt_dependency() {
     let independent = resume_card(None, true, false);
     let bound = resume_card(Some(current("source")), true, false);
@@ -641,16 +657,51 @@ fn resume_card(
     append: bool,
     expire: bool,
 ) -> Result<Option<String>, &'static str> {
+    resume_card_reply(dependency, append, expire, "Finished the local summary")
+}
+
+fn resume_card_reply(
+    dependency: Option<WorkDependencySpec>,
+    append: bool,
+    expire: bool,
+    answer: &'static str,
+) -> Result<Option<String>, &'static str> {
     use crate::handle::{CardAction, CardActionOutcome, CardSelection};
     use flowy_agent_core::{PendingCard, RequiredDeliverable, WorkContract};
 
-    let f = Fixture::new();
+    let f = Fixture::with_reply(answer);
     let engine = f.engine();
     for id in ["source", "later"] {
         engine.insert_session(f.source(id)).unwrap();
     }
-    let original =
-        f.dispatch("把刚才那份的报价改成 32 万元。", None, dependency);
+    let origin = "submission-00000000000000000000000000000abc";
+    let brief = "把刚才那份的报价改成 32 万元。";
+    let mut router = engine.session(&f.router).unwrap();
+    router.messages.push(Message {
+        id: origin.into(),
+        role: Role::User,
+        source: MessageSource::User,
+        content: vec![ContentBlock::text(brief)],
+        display_text: None,
+        dispatch_receipt_id: None,
+        turn_id: None,
+        submission: None,
+    });
+    engine.insert_session(router).unwrap();
+    let original = f
+        .handle
+        .inner
+        .dispatch_work_from_router(
+            &f.router,
+            DispatchWorkRequest {
+                brief: brief.into(),
+                request_id: Some(brief.into()),
+                caller_submission_id: Some(origin.into()),
+                dependency,
+                ..Default::default()
+            },
+        )
+        .unwrap();
     let worker = &original.work_id;
     // A prior contract with two writable files makes the first claim park
     // a real disambiguation card before it sends any HTTP request.
@@ -749,6 +800,83 @@ fn resume_card(
             tail.contains("bound_version: v1") && tail.contains("FIRST_ONLY"),
             "{tail}"
         );
+    }
+    if !append {
+        let receipt = f.receipt(&original.receipt_id);
+        let results = engine.session(&f.router).unwrap().question_results;
+        let sub = &message.id;
+        let attr = &resumed.submission_attributions[sub];
+        assert_eq!(attr.dispatch_identity, Some(format!("resume:{card_id}")));
+        assert!(resumed.consumed_card_resolutions.contains(card_id));
+        assert_eq!(results.len(), 1, "saved={results:?}");
+        let result = &results[0];
+        assert_eq!(result.submission_id.as_ref(), Some(sub));
+        assert_ne!(result.submission_id, receipt.submission_id);
+        assert_eq!(result.receipt_id.as_ref(), Some(&original.receipt_id));
+        assert_eq!(result.origin_message_id.as_deref(), Some(origin));
+        assert!(result.attempt_id.is_none());
+        assert_eq!(result.contract_revision, resumed.current_task_version());
+        assert!(matches!(
+            resumed.submission_outcomes[sub],
+            SubmissionOutcome::Partial { .. }
+        ));
+        let reports_gap = answer.contains("区域汇总");
+        let mut missing = vec!["sales.xlsx", "detail.xlsx"];
+        if reports_gap {
+            missing.insert(0, "区域汇总");
+        }
+        assert_eq!(result.missing_items, missing);
+        assert_eq!(result.body, answer);
+        let check_gaps = |f: &Fixture, confirmed| {
+            let child = f
+                .handle
+                .child_works(&f.router)
+                .into_iter()
+                .find(|child| child.work_id == *worker)
+                .unwrap();
+            let mut actual = child.missing_items;
+            actual.sort();
+            let mut expected = vec!["detail.xlsx", "sales.xlsx"];
+            if confirmed && reports_gap {
+                expected.push("区域汇总");
+            }
+            assert_eq!(actual, expected);
+        };
+        check_gaps(&f, true);
+        assert!(result.delivered_to_chat && !result.is_error);
+        // Neither the old lease nor the card id alone can authenticate a reply.
+        let replay = |attempt| {
+            crate::handle::work_events::commit_worker_question_result(
+                &engine,
+                &f.handle.inner.state,
+                crate::handle::work_events::CommitResultInput {
+                    router_id: &f.router,
+                    worker_id: worker,
+                    receipt_id: Some(&receipt.id),
+                    submission_id: Some(sub),
+                    attempt_id: attempt,
+                    is_error: false,
+                    error_body: None,
+                },
+            )
+            .unwrap()
+        };
+        assert!(replay(None).is_some());
+        assert!(replay(receipt.last_attempt_id.as_deref()).is_none());
+        let mut unconfirmed = resumed.clone();
+        unconfirmed.consumed_card_resolutions.remove(card_id);
+        engine.insert_session(unconfirmed).unwrap();
+        check_gaps(&f, false);
+        assert!(replay(None).is_none());
+        engine.insert_session(resumed.clone()).unwrap();
+        drop(engine);
+        let f = f.reopen();
+        check_gaps(&f, true);
+        assert_eq!(
+            f.engine().session(&f.router).unwrap().question_results,
+            results
+        );
+        assert_eq!(f.server.recorded().len(), 1);
     }
     Ok(predecessor.map(str::to_owned))
 }

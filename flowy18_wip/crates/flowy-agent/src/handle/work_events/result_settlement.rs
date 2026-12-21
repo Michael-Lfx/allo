@@ -1,5 +1,7 @@
 //! Durable Worker question-result commits and announcement batch reconciliation.
 
+use std::borrow::Cow;
+
 use flowy_agent_core::{
     AcceptanceQueue, ContentBlock, Engine, Message, MessageSource,
     QuestionResultRecord, Role, SessionRecord, SubmissionOutcome, TurnState,
@@ -7,7 +9,9 @@ use flowy_agent_core::{
 };
 
 use crate::handle::{
-    AgentRuntime, HostState, lock, now_ms, work::receipt_matches_submission,
+    AgentRuntime, HostState, lock, now_ms,
+    router::space_state,
+    work::{latest_session_submission_id, receipt_matches_submission},
 };
 
 use super::batch_synthesis::{batch_needs_stage_synthesis, result_for_event};
@@ -34,6 +38,53 @@ pub(in crate::handle) struct CommitResultOutcome {
     pub(in crate::handle) record: QuestionResultRecord,
 }
 
+// The current Router window may have changed since dispatch. Compare only
+// the original message's durable scope with the owning Worker's scope.
+fn router_scope_matches(
+    router: &SessionRecord,
+    message_id: &str,
+    worker: &SessionRecord,
+) -> bool {
+    let scope = space_state::outbound_scope_for_origin(
+        &worker.origin,
+        worker.workspace.as_ref().map(|ws| ws.root.as_path()),
+    );
+    recorded_scope_matches(router, message_id, &scope)
+}
+
+pub(super) fn recorded_scope_matches(
+    router: &SessionRecord,
+    message_id: &str,
+    scope: &flowy_agent_core::OutboundContextScope,
+) -> bool {
+    let recorded = router.submission_scopes.get(message_id);
+    if recorded.is_none() && router.turn_context_scopes.is_empty() {
+        return true;
+    }
+    !space_state::message_recorded_scope_mismatch(router, message_id, scope)
+        && recorded.is_none_or(|r| {
+            *scope
+                == space_state::outbound_scope_for_origin(
+                    &r.origin,
+                    r.workspace.as_ref().map(|ws| ws.root.as_path()),
+                )
+        })
+}
+
+// The prompt bounds one submission. Late messages can still carry a
+// different turn id inside that window. Untagged histories match each other.
+fn messages_for_turn(slice: &[Message]) -> Cow<'_, [Message]> {
+    let Some(anchor) = slice.first() else {
+        return Cow::Borrowed(slice);
+    };
+    let same_turn = |message: &Message| message.turn_id == anchor.turn_id;
+    if slice.iter().all(same_turn) {
+        Cow::Borrowed(slice)
+    } else {
+        Cow::Owned(slice.iter().filter(|m| same_turn(m)).cloned().collect())
+    }
+}
+
 pub(in crate::handle) fn commit_worker_question_result(
     engine: &Engine,
     state: &HostState,
@@ -57,49 +108,132 @@ pub(in crate::handle) fn commit_worker_question_result(
         return Ok(None);
     }
 
-    let effective_receipt_id = input
+    // A callback identifies a submission. Neither the active lease nor a
+    // dispatch for some other question is a substitute for that identity.
+    let Some(sub) = input.submission_id.filter(|sub| !sub.is_empty()) else {
+        return Ok(None);
+    };
+    let slice = submission_message_slice(&worker_rec.messages, Some(sub));
+    let attribution = worker_rec.submission_attributions.get(sub);
+    let message_receipt =
+        slice.first().and_then(|m| m.dispatch_receipt_id.as_deref());
+    let receipt_id = input
         .receipt_id
-        .map(str::to_owned)
-        .or_else(|| {
-            input.submission_id.and_then(|sub| {
-                worker_rec
-                    .submission_attributions
-                    .get(sub)
-                    .and_then(|a| a.receipt_id.clone())
-            })
-        })
-        .or_else(|| {
-            lock(&state.live)
-                .get(input.worker_id)
-                .and_then(|s| s.active_dispatch_receipt_id.clone())
+        .or_else(|| attribution.and_then(|a| a.receipt_id.as_deref()))
+        .or(message_receipt);
+    let receipt = receipt_id
+        .map(|id| AcceptanceQueue::new(state.root.clone()).get(id))
+        .transpose()?
+        .flatten();
+    let bound = receipt.as_ref();
+    let attempt = bound.and_then(|r| r.last_attempt_id.as_deref());
+    let resumed = bound.is_some_and(|r| {
+        message_receipt == Some(r.id.as_str())
+            && crate::handle::work::confirmed_card_resume(&worker_rec, sub, r)
+    });
+    let invalid_receipt = receipt_id.is_some()
+        && bound.is_none_or(|r| {
+            r.cancelled
+                || attempt.is_none()
+                || !(resumed || receipt_matches_submission(&worker_rec, sub, r))
         });
-
-    let queue = AcceptanceQueue::new(state.root.clone());
-    let receipt_record = effective_receipt_id
-        .as_deref()
-        .and_then(|rid| queue.get(rid).ok().flatten());
-
-    let bound = receipt_record.as_ref().filter(|receipt| {
-        input.submission_id.is_some_and(|sub| {
-            receipt_matches_submission(&worker_rec, sub, receipt)
-        }) && input.attempt_id.is_none_or(|attempt| {
-            receipt.last_attempt_id.as_deref() == Some(attempt)
+    let scoped = super::goal_belief::submission_scope_matches(&worker_rec, sub);
+    // Unscoped historical snapshots still support recovery of the original
+    // text and formal file checks. They cannot prove a current prose gap.
+    let unscoped_history = worker_rec.origin
+        == flowy_agent_core::SessionOrigin::Unknown
+        && !worker_rec.submission_scopes.contains_key(sub)
+        && worker_rec.turn_context_scopes.is_empty();
+    if invalid_receipt
+        || (!scoped && !unscoped_history)
+        || message_receipt.is_some_and(|id| Some(id) != receipt_id)
+        || input
+            .attempt_id
+            .is_some_and(|id| resumed || Some(id) != attempt)
+        || attribution
+            .and_then(|a| a.router_session_id.as_deref())
+            .is_some_and(|id| id != input.router_id)
+        || (slice.is_empty() && bound.is_none())
+    {
+        return Ok(None);
+    }
+    let receipt_attr =
+        receipt_id.and_then(|id| worker_rec.receipt_attributions.get(id));
+    let dispatch = receipt_id.and_then(|id| {
+        router_rec
+            .dispatch_requests
+            .values()
+            .find(|d| d.receipt_id == id)
+    });
+    let origins = [
+        attribution.and_then(|a| a.origin_message_id.as_deref()),
+        bound.and_then(|r| r.origin_message_id.as_deref()),
+        receipt_attr.and_then(|a| a.origin_message_id.as_deref()),
+        dispatch.and_then(|d| d.origin_message_id.as_deref()),
+    ];
+    let origin = origins.into_iter().flatten().next();
+    if origins.into_iter().flatten().any(|id| Some(id) != origin)
+        || origin.is_some_and(|id| {
+            !router_scope_matches(&router_rec, id, &worker_rec)
         })
-    });
-    let active = worker_rec.work_contract.as_ref().map(|c| c.revision);
-    let revision = input.submission_id.map_or(active, |sub| {
-        worker_rec
-            .submission_revisions
-            .get(sub)
-            .copied()
-            .or_else(|| bound.and_then(|r| r.expected_task_version))
-    });
+        || dispatch.is_some_and(|d| d.worker_id != input.worker_id)
+        || receipt_attr
+            .and_then(|a| a.router_session_id.as_deref())
+            .is_some_and(|id| id != input.router_id)
+    {
+        return Ok(None);
+    }
+    let revision = worker_rec
+        .submission_revisions
+        .get(sub)
+        .copied()
+        .or_else(|| bound.and_then(|r| r.expected_task_version));
     let contract_revision = revision.unwrap_or_default();
+    let current = worker_rec.current_task_version();
     let historical = input.submission_id.filter(|_| {
         revision.is_none()
-            || contract_revision
-                != active.unwrap_or_else(|| worker_rec.current_task_version())
+            || contract_revision != current
+            || worker_rec
+                .work_contract
+                .as_ref()
+                .is_some_and(|c| c.revision != contract_revision)
     });
+    let latest = latest_session_submission_id(&worker_rec);
+    let latest_turn = latest.as_deref() == Some(sub);
+    if !latest_turn
+        && origin.is_some()
+        && latest
+            .as_deref()
+            .and_then(|id| worker_rec.submission_attributions.get(id))
+            .and_then(|a| a.origin_message_id.as_deref())
+            == origin
+    {
+        return Ok(None);
+    }
+    let result_key = receipt_id
+        .map_or_else(|| format!("sub:{sub}"), |id| format!("receipt:{id}"));
+    // Other origins may still need their own historical result on restart.
+    // A prior callback for this same slot cannot revise a saved verdict, even
+    // while its replacement has no result yet.
+    if router_rec.question_results.iter().any(|r| {
+        r.worker_id == input.worker_id
+            && (r.result_key == result_key
+                || (origin.is_some()
+                    && r.origin_message_id.as_deref() == origin))
+            && (historical.is_some()
+                || !latest_turn
+                || r.contract_revision > contract_revision
+                || (r.receipt_id.is_some() && bound.is_none())
+                || (r.submission_id.as_deref() == Some(sub)
+                    && (r.result_key != result_key
+                        || (!r.is_error && input.is_error))))
+    }) {
+        return Ok(None);
+    }
+    let origin_message_id = origin.map(str::to_owned);
+    let origin_resolved =
+        origin_resolves_to_visible_user_turn(&router_rec, origin);
+    let effective_receipt_id = receipt_id.map(str::to_owned);
     if historical.is_some() {
         // The journal omits empty lists, including on legacy receipts.
         // Scope only this session snapshot, never the live Work contract.
@@ -114,11 +248,19 @@ pub(in crate::handle) fn commit_worker_question_result(
     let previous =
         historical.and_then(|sub| worker_rec.submission_outcomes.get(sub));
 
-    let live_lines = lock(&state.live)
-        .get(input.worker_id)
-        .map(|s| s.projection.lines.clone());
-    let slice =
-        submission_message_slice(&worker_rec.messages, input.submission_id);
+    let can_report_text_gap = scoped
+        && historical.is_none()
+        && latest_turn
+        && origin_resolved
+        && bound.is_some_and(|r| r.expected_deliverables.is_empty())
+        && worker_rec
+            .work_contract
+            .as_ref()
+            .is_none_or(|c| c.required_items.is_empty())
+        && matches!(
+            worker_rec.submission_outcomes.get(sub),
+            Some(SubmissionOutcome::Completed)
+        );
     let mut verified = verify_submission_deliverables(
         &worker_rec,
         state.artifact_store.get(),
@@ -155,26 +297,20 @@ pub(in crate::handle) fn commit_worker_question_result(
                 .unwrap_or("chat.status_error");
             (msg.to_owned(), Vec::new(), true, Vec::new())
         } else {
-            let final_body = confirmed_final_assistant_body(
-                slice,
-                live_lines.as_deref(),
-                input.submission_id.is_none(),
-            )
-            .unwrap_or_default();
+            let turn = messages_for_turn(slice);
+            let final_body = confirmed_final_assistant_body(&turn, None, false)
+                .unwrap_or_default();
             let has_usable = !final_body.trim().is_empty()
                 || !verified.matched_artifact_ids.is_empty();
             if has_usable {
-                if !verified.missing_items.is_empty()
-                    && update_partial
-                    && let Some(sub) = input.submission_id
-                {
-                    let _ = engine.set_submission_outcome(
+                if !verified.missing_items.is_empty() && update_partial {
+                    engine.set_submission_outcome(
                         input.worker_id,
                         sub,
                         SubmissionOutcome::Partial {
                             missing: verified.missing_items.clone(),
                         },
-                    );
+                    )?;
                 }
                 (
                     final_body,
@@ -183,25 +319,26 @@ pub(in crate::handle) fn commit_worker_question_result(
                     verified.missing_items,
                 )
             } else {
-                if historical.is_some() && worker_rec.work_contract.is_none() {
+                // Conflicting text alone is not a failed delivery by this turn.
+                if turn.len() != slice.len()
+                    || (historical.is_some()
+                        && worker_rec.work_contract.is_none())
+                {
                     return Ok(None);
                 }
                 if previous.is_none()
-                    && let Some(sub) = input.submission_id
-                {
-                    let already_failed = matches!(
+                    && !matches!(
                         worker_rec.submission_outcomes.get(sub),
                         Some(SubmissionOutcome::Failed { .. })
-                    );
-                    if !already_failed {
-                        let _ = engine.set_submission_outcome(
-                            input.worker_id,
-                            sub,
-                            SubmissionOutcome::Failed {
-                                message: "MISSING_DELIVERABLE".to_owned(),
-                            },
-                        );
-                    }
+                    )
+                {
+                    engine.set_submission_outcome(
+                        input.worker_id,
+                        sub,
+                        SubmissionOutcome::Failed {
+                            message: "MISSING_DELIVERABLE".to_owned(),
+                        },
+                    )?;
                 }
                 (
                     "chat.result_missing_deliverable".to_owned(),
@@ -215,48 +352,6 @@ pub(in crate::handle) fn commit_worker_question_result(
         return Ok(None);
     }
 
-    let origin_message_id = input
-        .submission_id
-        .and_then(|sub| {
-            worker_rec
-                .submission_attributions
-                .get(sub)
-                .and_then(|a| a.origin_message_id.clone())
-        })
-        .or_else(|| {
-            effective_receipt_id.as_deref().and_then(|rid| {
-                worker_rec
-                    .receipt_attributions
-                    .get(rid)
-                    .and_then(|a| a.origin_message_id.clone())
-            })
-        })
-        .or_else(|| {
-            receipt_record
-                .as_ref()
-                .and_then(|r| r.origin_message_id.clone())
-        })
-        .or_else(|| {
-            router_rec
-                .dispatch_requests
-                .values()
-                .find(|d| {
-                    d.worker_id == input.worker_id
-                        && effective_receipt_id
-                            .as_deref()
-                            .is_none_or(|rid| d.receipt_id == rid)
-                })
-                .and_then(|d| d.origin_message_id.clone())
-        });
-    let origin_resolved = origin_resolves_to_visible_user_turn(
-        &router_rec,
-        origin_message_id.as_deref(),
-    );
-    let result_key = effective_receipt_id
-        .as_ref()
-        .map(|rid| format!("receipt:{rid}"))
-        .or_else(|| input.submission_id.map(|sub| format!("sub:{sub}")))
-        .unwrap_or_else(|| format!("worker:{}", input.worker_id));
     let _has_later =
         has_later_visible_user(&router_rec, origin_message_id.as_deref());
     let (sources, data_timestamp, mut missing_items) = if effective_is_error {
@@ -273,6 +368,19 @@ pub(in crate::handle) fn commit_worker_question_result(
     for m in &mut missing_items {
         *m = m.trim().to_owned();
     }
+    if can_report_text_gap
+        && !effective_is_error
+        && artifact_ids.is_empty()
+        && !missing_items.is_empty()
+    {
+        engine.set_submission_outcome(
+            input.worker_id,
+            sub,
+            SubmissionOutcome::Partial {
+                missing: missing_items.clone(),
+            },
+        )?;
+    }
     let worker_title = worker_rec.title.trim().to_owned();
     let record = QuestionResultRecord {
         result_key,
@@ -280,10 +388,8 @@ pub(in crate::handle) fn commit_worker_question_result(
         worker_id: input.worker_id.to_owned(),
         worker_title,
         receipt_id: effective_receipt_id,
-        attempt_id: input.attempt_id.map(str::to_owned).or_else(|| {
-            receipt_record.and_then(|r| r.lease.map(|l| l.attempt_id))
-        }),
-        submission_id: input.submission_id.map(str::to_owned),
+        attempt_id: attempt.filter(|_| !resumed).map(str::to_owned),
+        submission_id: Some(sub.to_owned()),
         contract_revision,
         body: extracted_body,
         sources,
@@ -403,23 +509,35 @@ pub(in crate::handle) fn worker_failure_evidence(
         return "chat.status_error".to_owned();
     };
     let raw = raw_failure_text(&rec, submission_id);
-    let tool_error = last_tool_error(&rec.messages);
+    let messages =
+        super::goal_belief::submission_tool_messages(&rec, submission_id);
+    let tool_error = last_tool_error(messages);
     let shown = displayed_failure(&raw, &tool_error);
     let error = if shown.is_empty() {
         worker_failure_error_key(engine, worker_id, submission_id)
     } else {
         shown.as_str()
     };
-    let goal = rec
-        .work_contract
-        .as_ref()
-        .and_then(|contract| contract.goal_capability.as_deref())
-        .unwrap_or("-");
+    let goal = super::goal_belief::submission_goal(
+        engine,
+        &rec,
+        submission_id,
+        rec.work_contract
+            .iter()
+            .filter_map(|contract| contract.goal_capability.as_deref())
+            .chain(messages.iter().flat_map(|m| &m.content).filter_map(
+                |block| match block {
+                    ContentBlock::ToolCall { name, .. } => Some(name.as_str()),
+                    _ => None,
+                },
+            )),
+    )
+    .unwrap_or("-");
     let succeeded =
-        super::goal_belief::succeeded_tool_names(&rec.messages).join(",");
+        super::goal_belief::succeeded_tool_names(&rec, submission_id).join(",");
     failure_evidence_line(
         goal,
-        &last_tool_name(&rec.messages),
+        &last_tool_name(messages),
         book_generation,
         &succeeded,
         error,
@@ -452,7 +570,12 @@ fn raw_failure_text(
             _ => None,
         });
     let status = match &rec.status {
-        TurnState::Error { message } => Some(message.clone()),
+        TurnState::Error { message }
+            if latest_session_submission_id(rec).as_deref()
+                == submission_id =>
+        {
+            Some(message.clone())
+        }
         _ => None,
     };
     submitted.or(status).unwrap_or_default()
@@ -503,33 +626,162 @@ fn last_tool_name(messages: &[Message]) -> String {
         .unwrap_or_default()
 }
 
+// A confirmed choice already reviewed the original text gap. A successful
+// final dispatch from that exact confirmation must not ask the same question
+// again. This does not certify the prior answer or close the goal.
+pub(super) fn reviewed_text_gap(
+    router: &SessionRecord,
+    goal: &flowy_agent_core::OpenGoal,
+    receipts: &[flowy_agent_core::AcceptedMessage],
+) -> bool {
+    let [first, last] = goal.steps.as_slice() else {
+        return false;
+    };
+    let (Some(initial), Some(final_id)) =
+        (first.current_receipt(), last.current_receipt())
+    else {
+        return false;
+    };
+    let Some(original) = receipts.iter().find(|r| r.id == initial) else {
+        return false;
+    };
+    if !first.completes_request
+        || !last.completes_request
+        || goal.continued_through_receipt_id.as_deref() != Some(initial)
+        || last.failure_sig.as_deref() != Some("")
+        || !original.expected_deliverables.is_empty()
+        || !original.expected_write_paths.is_empty()
+        || original.last_attempt_id.is_none()
+        || original.submission_id.is_none()
+    {
+        return false;
+    }
+    let gap = router
+        .question_results
+        .iter()
+        .chain(first.displaced_result.as_deref())
+        .any(|r| {
+            r.receipt_id.as_deref() == Some(initial)
+                && r.attempt_id == original.last_attempt_id
+                && r.submission_id == original.submission_id
+                && r.origin_message_id.as_ref() == Some(&goal.origin_message_id)
+                && r.worker_id == first.work_id
+                && Some(r.contract_revision) == first.task_version
+                && !r.is_error
+                && r.artifact_ids.is_empty()
+                && r.missing_items.len() == 1
+        });
+    if !gap {
+        return false;
+    }
+    for (sub, attr) in &router.submission_attributions {
+        let Some(card) = attr
+            .dispatch_identity
+            .as_deref()
+            .and_then(|id| id.strip_prefix("resume:"))
+        else {
+            continue;
+        };
+        if attr.origin_message_id.as_ref() != Some(&goal.origin_message_id)
+            || !router.consumed_card_resolutions.contains(card)
+            || router.card_origins.get(card) != Some(&goal.origin_message_id)
+        {
+            continue;
+        }
+        let turn = submission_message_slice(&router.messages, Some(sub));
+        let Some(anchor) = turn.first().filter(|m| {
+            m.turn_id.is_some() && matches!(m.source, MessageSource::CardResume)
+        }) else {
+            continue;
+        };
+        for result in turn.iter().filter(|m| {
+            m.turn_id == anchor.turn_id && matches!(&m.source, MessageSource::Tool { tool } if tool == "dispatch_work")
+        }) {
+            if result.content.iter().any(|block| {
+                let ContentBlock::ToolResult { content, is_error, .. } = block else { return false; };
+                *is_error != Some(true) && content.iter().filter_map(ContentBlock::as_text)
+                    .filter_map(|text| serde_json::from_str::<crate::handle::router::DispatchWorkResult>(text).ok())
+                    .any(|sent| !sent.deduplicated && sent.work_id == last.work_id && sent.receipt_id == final_id)
+            }) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub(super) fn reconcile_successful_announcement(
     harness: &AgentRuntime,
     engine: &Engine,
     router_id: &str,
     batch: &[WorkEvent],
+    evidence: &[QuestionResultRecord],
     reply_submission: Option<&str>,
 ) {
     let Some(router_rec) = engine.session(router_id) else {
         return;
     };
-    let batch_msgs: Vec<&Message> = reply_submission
-        .and_then(|submission| {
-            router_rec.messages.iter().position(|message| {
-                message.id == submission
-                    && matches!(
-                        &message.source,
-                        MessageSource::SystemEvent { event_kind }
-                        if event_kind == "work_event_batch"
-                    )
-            })
+    let Some(submission) = reply_submission else {
+        return;
+    };
+    let batch_turn =
+        submission_message_slice(&router_rec.messages, Some(submission));
+    if !matches!(batch_turn.first().map(|m| &m.source),
+        Some(MessageSource::SystemEvent { event_kind }) if event_kind == "work_event_batch"
+    ) {
+        return;
+    }
+    // A summary belongs to the exact set sent to the Router. One surviving
+    // member cannot authorize a replacement that arrived during the request.
+    if evidence.is_empty()
+        || evidence.iter().any(|record| {
+            record.legacy_fallback
+                || record.submission_id.is_none()
+                || !is_result_deliverable_to_chat(&router_rec, record)
+                || !router_rec.question_results.contains(record)
+                || !engine
+                    .with_session(&record.worker_id, |worker| {
+                        worker.root_session_id.as_deref() == Some(router_id)
+                            && record.contract_revision != 0
+                            && worker.current_task_version()
+                                == record.contract_revision
+                            && record.origin_message_id.as_deref().is_some_and(
+                                |origin| {
+                                    router_scope_matches(
+                                        &router_rec,
+                                        origin,
+                                        worker,
+                                    )
+                                },
+                            )
+                            && router_scope_matches(
+                                &router_rec,
+                                submission,
+                                worker,
+                            )
+                    })
+                    .unwrap_or(false)
         })
-        .map_or_default(|start| {
-            router_rec.messages[start + 1..]
-                .iter()
-                .take_while(|message| message.role != Role::User)
-                .collect()
-        });
+    {
+        return;
+    }
+    let mut keys_for_slot = Vec::new();
+    for ev in batch {
+        if !matches!(ev.kind, WorkEventKind::Completed | WorkEventKind::Failed)
+        {
+            continue;
+        }
+        let Some(rec) =
+            result_for_event(&router_rec, ev).filter(|r| evidence.contains(r))
+        else {
+            return;
+        };
+        keys_for_slot.push(rec.result_key.clone());
+    }
+    if keys_for_slot.is_empty() {
+        return;
+    }
+    let batch_msgs = messages_for_turn(batch_turn);
     let wrong_tool_or_error = batch_msgs.iter().any(|message| {
         message.content.iter().any(|block| match block {
             flowy_agent_core::ContentBlock::ToolCall { name, .. } => {
@@ -551,7 +803,7 @@ pub(super) fn reconcile_successful_announcement(
     let reply = if wrong_tool_or_error {
         None
     } else {
-        batch_msgs.iter().copied().rfind(|message| {
+        batch_msgs.iter().rfind(|message| {
             message.role == Role::Assistant
                 && !message.content.iter().any(|block| {
                     matches!(
@@ -561,39 +813,6 @@ pub(super) fn reconcile_successful_announcement(
                 })
         })
     };
-    let mut keys_for_slot = Vec::new();
-    let mut grouped: Vec<(Option<String>, String, u32)> = Vec::new();
-    for ev in batch {
-        if !matches!(ev.kind, WorkEventKind::Completed | WorkEventKind::Failed)
-        {
-            continue;
-        }
-        let current_ver = engine.current_task_version(&ev.worker_id);
-        if ev
-            .contract_revision
-            .is_some_and(|ev_ver| current_ver.is_some_and(|cur| ev_ver < cur))
-        {
-            continue;
-        }
-        let Some(rec) = result_for_event(&router_rec, ev) else {
-            continue;
-        };
-        if current_ver.is_some_and(|cur| rec.contract_revision < cur) {
-            continue;
-        }
-        if !is_result_deliverable_to_chat(&router_rec, rec) {
-            continue;
-        }
-        keys_for_slot.push(rec.result_key.clone());
-        if !rec.legacy_fallback {
-            grouped.push((
-                rec.origin_message_id.clone(),
-                rec.result_key.clone(),
-                rec.contract_revision,
-            ));
-        }
-    }
-
     let summary_text = reply
         .map(|m| sanitize_user_facing_text(&m.text()))
         .map(|s| s.trim().to_owned())
@@ -604,30 +823,28 @@ pub(super) fn reconcile_successful_announcement(
         Some(&router_rec),
         batch,
     );
-    let single_origin = grouped
+    let single_origin = evidence
         .first()
-        .and_then(|(origin, _, _)| origin.clone())
-        .filter(|first_origin| {
-            origin_resolves_to_visible_user_turn(
-                &router_rec,
-                Some(first_origin.as_str()),
-            ) && grouped
+        .and_then(|r| r.origin_message_id.as_deref())
+        .filter(|&origin| {
+            evidence
                 .iter()
-                .all(|(o, _, _)| o.as_deref() == Some(first_origin.as_str()))
+                .all(|r| r.origin_message_id.as_deref() == Some(origin))
+                && router_rec
+                    .question_results
+                    .iter()
+                    .filter(|r| {
+                        r.origin_message_id.as_deref() == Some(origin)
+                            && !r.legacy_fallback
+                    })
+                    .all(|r| evidence.contains(r))
         });
     let summary_grounded = summary_text
         .as_deref()
-        .zip(single_origin.as_deref())
-        .is_some_and(|(summary, origin_id)| {
-            let group_recs: Vec<&QuestionResultRecord> = router_rec
-                .question_results
-                .iter()
-                .filter(|r| {
-                    r.origin_message_id.as_deref() == Some(origin_id)
-                        && !r.legacy_fallback
-                        && !r.is_error
-                })
-                .collect();
+        .filter(|_| single_origin.is_some())
+        .is_some_and(|summary| {
+            let group_recs: Vec<_> =
+                evidence.iter().filter(|r| !r.is_error).collect();
             if group_recs.is_empty() {
                 return false;
             }
@@ -663,52 +880,24 @@ pub(super) fn reconcile_successful_announcement(
                 })
             })
         });
-    let mut summary_saved = false;
-    if needs_synthesis
+    let summary_saved = needs_synthesis
         && summary_grounded
-        && let (Some(origin_id), Some(summary)) = (single_origin, summary_text)
-    {
-        let mut expected_revs: Vec<(String, u32)> = router_rec
-            .question_results
-            .iter()
-            .filter(|r| {
-                r.origin_message_id.as_deref() == Some(origin_id.as_str())
-                    && !r.legacy_fallback
-            })
-            .filter_map(|r| {
-                let cur = engine.current_task_version(&r.worker_id);
-                cur.is_none_or(|c| r.contract_revision >= c)
-                    .then(|| (r.result_key.clone(), r.contract_revision))
-            })
-            .collect();
-        for (_, key, rev) in &grouped {
-            if !expected_revs.iter().any(|(k, _)| k == key) {
-                expected_revs.push((key.clone(), *rev));
-            }
-        }
-        if !expected_revs.is_empty()
-            && engine
-                .record_question_summary(
-                    router_id,
-                    &origin_id,
-                    &expected_revs,
-                    summary,
-                )
-                .unwrap_or(false)
-        {
-            summary_saved = true;
-            harness.state.stream_changed(router_id);
-        }
-    }
-    if !keys_for_slot.is_empty() {
-        let _ = engine.mark_question_results_delivered(
-            router_id,
-            &keys_for_slot,
-            false,
-            None,
+        && single_origin.zip(summary_text).is_some_and(
+            |(origin_id, summary)| {
+                engine
+                    .record_question_summary_for_results(
+                        router_id, origin_id, evidence, summary,
+                    )
+                    .unwrap_or(false)
+            },
         );
-        harness.state.stream_changed(router_id);
-    }
+    let _ = engine.mark_question_results_delivered(
+        router_id,
+        &keys_for_slot,
+        false,
+        None,
+    );
+    harness.state.stream_changed(router_id);
     tracing::info!(
         target: "flowy.timeline",
         event = "work_event_batch_reconciled",
@@ -753,3 +942,6 @@ mod tests {
 
 #[cfg(test)]
 mod recovery_tests;
+
+#[cfg(test)]
+mod order_tests;

@@ -671,7 +671,9 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
 #[test]
 fn s2_t2_queued_followup_during_hung_summary_shows_waiting_and_drains_after_settle_or_fail()
  {
-    for summary_fails in [false, true] {
+    for (summary_fails, staggered) in
+        [(false, false), (true, false), (false, true)]
+    {
         let root = temp_dir(if summary_fails {
             "s2-q-fail"
         } else {
@@ -699,11 +701,20 @@ fn s2_t2_queued_followup_during_hung_summary_shows_waiting_and_drains_after_sett
                         ]);
                     }
                     if req.last_user.starts_with("[WorkEventBatch]") {
-                        g.enter_and_wait("t2-q-hold");
+                        let both = req.last_user.contains("A1 原始证据")
+                            && req.last_user.contains("A2 原始证据");
+                        if staggered && both {
+                            g.enter_and_wait("t2-q-current");
+                        } else {
+                            g.enter_and_wait("t2-q-hold");
+                        }
                         if summary_fails {
                             return MockReply::Error(
                                 "upstream summary 503".into(),
                             );
+                        }
+                        if !both {
+                            return MockReply::Text("仅见一路的阶段稿".into());
                         }
                         return MockReply::Text(
                             "汇总完成：A1 与 A2 两路结论一致。".into(),
@@ -720,6 +731,9 @@ fn s2_t2_queued_followup_during_hung_summary_shows_waiting_and_drains_after_sett
                     );
                 }
                 if req.last_user.contains("qa-part-2") {
+                    if staggered {
+                        g.enter_and_wait("t2-q-a2");
+                    }
                     return MockReply::Text(
                         "A2 原始证据（来源：https://example.test/qa2）".into(),
                     );
@@ -765,8 +779,38 @@ fn s2_t2_queued_followup_during_hung_summary_shows_waiting_and_drains_after_sett
             h_queued.question_statuses
         );
 
+        // A report sent before A2 finished cannot speak for both Workers.
+        // Commit the two raw replies before releasing the first report.
+        let both_visible = || {
+            let history = handle.chat_history();
+            ["A1 原始证据", "A2 原始证据"].iter().all(|part| {
+                history.rows.iter().any(|row| {
+                    matches!(row,
+                    ChatLine::Assistant { text, .. } if text.contains(part))
+                })
+            })
+        };
+        gate.release("t2-q-a2");
+        wait_until(
+            Duration::from_secs(10),
+            both_visible,
+            "both original A replies",
+        );
+
         // Release summary gate -> B drains automatically after A settles or fails!
         gate.release("t2-q-hold");
+        if staggered {
+            gate.wait_for_key("t2-q-current", Duration::from_secs(20));
+            assert!(both_visible());
+            let pending = handle.chat_history();
+            assert!(pending.rows.iter().any(|row| matches!(row,
+                ChatLine::Assistant { text, .. } if text.contains("来自B的直答结果"))));
+            let disk = flowy_agent_core::SessionIndex::load(&root).unwrap();
+            let records = &disk.get(&router_id).unwrap().question_results;
+            assert_eq!(records.len(), 2);
+            assert!(records.iter().all(|r| r.summary_body.is_none()));
+            gate.release("t2-q-current");
+        }
         wait_until(
             Duration::from_secs(10),
             || {
@@ -779,6 +823,17 @@ fn s2_t2_queued_followup_during_hung_summary_shows_waiting_and_drains_after_sett
             "queued B consumed after A summary settles or fails",
         );
 
+        if !summary_fails {
+            // B has priority. A complete report may still be queued behind B.
+            wait_until(
+                Duration::from_secs(10),
+                || {
+                    handle.chat_history().rows.iter().any(|row| matches!(row,
+                    ChatLine::Assistant { text, .. } if text.contains("汇总完成：A1 与 A2")))
+                },
+                "A report based on both current replies",
+            );
+        }
         let h_done = handle.chat_history();
         assert!(
             h_done.rows.iter().any(|l| {
@@ -786,6 +841,16 @@ fn s2_t2_queued_followup_during_hung_summary_shows_waiting_and_drains_after_sett
             }),
             "B answer must appear after drain"
         );
+        if staggered {
+            assert_eq!(
+                server
+                    .recorded()
+                    .iter()
+                    .filter(|req| req.last_user.starts_with("[WorkEventBatch]"))
+                    .count(),
+                2
+            );
+        }
         if summary_fails {
             assert!(
                 h_done.rows.iter().any(|l| {

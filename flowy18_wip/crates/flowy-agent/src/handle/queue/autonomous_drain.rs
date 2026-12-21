@@ -367,6 +367,7 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
         return reconciled;
     };
     let now = now_ms();
+    let durable_history = std::cell::OnceCell::new();
     let pool_status_for_completed = |receipt: &AcceptedMessage| {
         let failed_outcome = receipt
             .target_session_id
@@ -458,6 +459,24 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
                     },
                 )
                 .and_then(|result| {
+                    // A mismatched callback cannot publish an answer. Before
+                    // retiring a duplicate lease without a write, prove the
+                    // Worker turn itself survived on disk. Read once per pass.
+                    if result.is_none() {
+                        let disk = durable_history.get_or_init(|| {
+                            flowy_agent_core::SessionIndex::load(&state.root)
+                        });
+                        if !disk.as_ref().is_ok_and(|index| {
+                            index.get(session_id).is_some_and(|worker| {
+                                worker.root_session_id.as_deref() == Some(router_id)
+                                    && submission_committed_in_session(worker, submission_id)
+                            })
+                        }) {
+                            return Err(std::io::Error::other(
+                                "cannot confirm persisted Worker submission",
+                            ));
+                        }
+                    }
                     if let Some(result) = result
                         && engine
                             .with_session(router_id, |router_rec| {

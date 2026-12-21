@@ -46,8 +46,9 @@ pub(super) use self::mutation_guard::{
 };
 pub use self::mutation_guard::{VerifiedSummaryContext, VerifiedUndoTarget};
 pub(super) use self::revision_reconcile::{
-    latest_session_submission_id, reconcile_partial_work_after_override,
-    reconcile_partial_work_for_revision, submission_committed_in_session,
+    confirmed_card_resume, latest_session_submission_id,
+    reconcile_partial_work_after_override, reconcile_partial_work_for_revision,
+    submission_committed_in_session,
 };
 pub(super) use self::runtime_maintenance::{
     collect_host_workspace_roots, run_boot_recovery_with_guard,

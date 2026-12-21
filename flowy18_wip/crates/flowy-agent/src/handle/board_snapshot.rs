@@ -608,7 +608,16 @@ impl AgentHandle {
                                 Vec::new,
                                 |children| {
                                     build_child_works_from_records(
-                                        sid,
+                                        (
+                                            sid,
+                                            record_by_id.get(sid).map_or(
+                                                &[][..],
+                                                |r| {
+                                                    r.question_results
+                                                        .as_slice()
+                                                },
+                                            ),
+                                        ),
                                         children,
                                         &receipts_by_owner,
                                         artifacts,
@@ -938,7 +947,12 @@ impl AgentHandle {
             && root_role == SessionRole::Router
         {
             build_child_works_from_records(
-                &root_session_id,
+                (
+                    &root_session_id,
+                    record_by_id
+                        .get(root_session_id.as_str())
+                        .map_or(&[][..], |r| r.question_results.as_slice()),
+                ),
                 &children,
                 &receipts_by_owner,
                 artifacts,

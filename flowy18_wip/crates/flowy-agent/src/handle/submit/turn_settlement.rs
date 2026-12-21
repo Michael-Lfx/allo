@@ -459,7 +459,7 @@ pub(in crate::handle) fn spawn_turn_settlement<F>(
                 && !dep_superseded
                 && !preflight_rejected
                 && !office_unverified_blocked
-                && work_events::capability_goal_met(&engine, &id);
+                && work_events::capability_goal_met(&engine, &id, expected_sub.as_deref());
             let is_worker_failure = (matches!(
                 outcome,
                 Ok(LoopOutcome::Failed) | Err(_)
