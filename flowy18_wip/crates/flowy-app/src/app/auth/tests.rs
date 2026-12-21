@@ -462,29 +462,24 @@ fn codex_r2_select_tier_install_failure_preserves_route_config_and_ui_consistenc
                 user_id: Some(101),
             }));
         });
-        app.cloud_sync.update(cx, |rt, _| rt.set_effective_tier(1));
+        app.cloud_sync.update(cx, |rt, _| rt.set_effective_tier(0));
+        let catalog_model = |endpoint: &str| flowy_agent::CatalogModel {
+            id: "AIPC-deepseek-v4.1-flash".into(),
+            name: "DeepSeek V4.1 Flash".into(),
+            endpoint: endpoint.into(),
+            ..flowy_agent::CatalogModel::default()
+        };
         app.studio.update(cx, |panel, _| {
-            panel.catalog.replace(vec![
-                flowy_agent::CatalogModel {
-                    id: "AIPC-qwen3.8-flash".into(),
-                    name: "Lite".into(),
-                    endpoint: "https://server.flowyaipc.com/claw/v1-lite"
-                        .into(),
-                    ..flowy_agent::CatalogModel::default()
-                },
-                flowy_agent::CatalogModel {
-                    id: "AIPC-deepseek-v4.1-flash".into(),
-                    name: "Standard".into(),
-                    endpoint: "https://server.flowyaipc.com/claw/v1-std".into(),
-                    ..flowy_agent::CatalogModel::default()
-                },
-            ]);
+            panel.catalog.replace(vec![catalog_model(
+                "https://server.flowyaipc.com/claw/v1-lite",
+            )]);
         });
 
-        // 1. Apply Lite tier cleanly -> establish baseline config + route.
-        app.select_cloud_tier(flowy_agent::Model::Lite, cx);
+        // 1. Apply the default Lite tier as a free account after catalog load.
+        assert_eq!(app.prefs.model, flowy_agent::Model::Lite);
+        app.apply_selected_tier(cx);
         let agent = app.studio.read(cx).agent.clone();
-        assert_eq!(agent.current_config().model, "AIPC-qwen3.8-flash");
+        assert_eq!(agent.current_config().model, "AIPC-deepseek-v4.1-flash");
         assert_eq!(
             agent.current_config().base_url,
             "https://server.flowyaipc.com/claw/v1-lite"
@@ -503,14 +498,20 @@ fn codex_r2_select_tier_install_failure_preserves_route_config_and_ui_consistenc
         };
         let epoch_before_fail = agent.service_epoch();
 
-        // 2. Simulate config-install failure during switch Lite -> Standard
-        //    (distinct endpoint -> distinct canonical route key).
+        // 2. Lite and Standard share a model. Simulate a catalog endpoint
+        //    change so a failed upgrade still tests a distinct route key.
+        app.cloud_sync.update(cx, |rt, _| rt.set_effective_tier(1));
+        app.studio.update(cx, |panel, _| {
+            panel.catalog.replace(vec![catalog_model(
+                "https://server.flowyaipc.com/claw/v1-std",
+            )]);
+        });
         agent.set_load_failed_for_test(true);
         app.select_cloud_tier(flowy_agent::Model::Standard, cx);
 
         // Agent config, route status, and service_epoch MUST remain strictly
         // consistent on Lite (NEVER new Standard route + old Lite config!).
-        assert_eq!(agent.current_config().model, "AIPC-qwen3.8-flash");
+        assert_eq!(agent.current_config().model, "AIPC-deepseek-v4.1-flash");
         assert_eq!(
             agent.current_config().base_url,
             "https://server.flowyaipc.com/claw/v1-lite"
