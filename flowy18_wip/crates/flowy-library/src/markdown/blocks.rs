@@ -558,11 +558,11 @@ impl Renderer<'_> {
                         let code_body = if let Some(scope) = &self.scope {
                             div()
                                 .font_family(theme::mono_font().family)
-                                .child(super::runs::Run {
+                                .child(super::syntax::Code {
                                     scope: scope.clone(),
                                     id: code_id,
                                     text: code,
-                                    styles: Vec::new(),
+                                    language: language.to_owned(),
                                 })
                                 .into_any_element()
                         } else {

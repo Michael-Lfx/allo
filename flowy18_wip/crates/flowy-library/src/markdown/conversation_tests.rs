@@ -125,18 +125,36 @@ fn markdown_real_code_shapes_long_lines(cx: &mut gpui::TestAppContext) {
 fn markdown_real_visual_split_keeps_copy_contiguous(
     cx: &mut gpui::TestAppContext,
 ) {
+    check_copy(cx, "", "abc ".repeat(1500));
+}
+
+#[gpui::test]
+fn markdown_highlighted_copy_across_pieces(cx: &mut gpui::TestAppContext) {
+    check_copy(cx, "rust", "let x = 42; // hello\n".repeat(290));
+}
+
+fn check_copy(cx: &mut gpui::TestAppContext, lang: &str, text: String) {
     let scroll = ScrollHandle::new();
-    let text = "abc ".repeat(1500);
     let (_, cx) = cx.add_window_view(|_, _| Conversation {
         i18n: I18n::embedded("Flowy"),
         scroll: scroll.clone(),
-        source: format!("~~~\n{text}\n~~~"),
+        source: format!("~~~{lang}\n{text}\n~~~"),
         streaming: true,
     });
     draw(cx);
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        cx.debug_bounds("markdown-styled-pieces").is_some(),
+        !lang.is_empty()
+    );
     let mods = Modifiers::default();
     let button = MouseButton::Left;
-    cx.simulate_mouse_down(point(px(10.), px(17.)), button, mods);
+    cx.simulate_mouse_down(
+        point(px(10.), px(if lang.is_empty() { 17. } else { 39. })),
+        button,
+        mods,
+    );
     cx.simulate_mouse_move(point(px(260.), px(140.)), Some(button), mods);
     scroll.set_offset(point(px(0.), -scroll.max_offset().y));
     draw(cx);
@@ -147,4 +165,37 @@ fn markdown_real_visual_split_keeps_copy_contiguous(
     let copied = cx.update(TextSelection::selected_text);
     assert!(copied.len() > 4096, "copied {} bytes", copied.len());
     assert!(text.contains(&copied));
+}
+
+#[gpui::test]
+fn streaming_code_retains_only_matching_highlights(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (view, cx) = cx.add_window_view(|_, _| Conversation {
+        i18n: I18n::embedded("Flowy"),
+        scroll: ScrollHandle::new(),
+        source: format!("~~~rust\n{}let tail", "let n = 42;\n".repeat(360)),
+        streaming: true,
+    });
+    draw(cx);
+    cx.run_until_parked();
+    draw(cx);
+    assert!(cx.debug_bounds("markdown-styled-pieces").is_some());
+    view.update(cx, |v, c| {
+        v.source.push_str(" = 42;\n");
+        c.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("markdown-styled-pieces").is_some());
+    view.update(cx, |v, c| {
+        v.source =
+            format!("~~~unknown-tag\n{}\n~~~", "let n = 42;\n".repeat(360));
+        v.streaming = false;
+        c.notify();
+    });
+    draw(cx);
+    cx.run_until_parked();
+    draw(cx);
+    assert!(cx.debug_bounds("markdown-code-wrap").is_some());
+    assert!(cx.debug_bounds("markdown-styled-pieces").is_none());
 }
