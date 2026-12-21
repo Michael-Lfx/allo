@@ -52,7 +52,7 @@ fn seed_multi_root_same_named_works(root: &std::path::Path) {
                         {
                             "id": "wa1-a1",
                             "role": "assistant",
-                            "content": [{"type": "text", "text": "项目 A 报表核对通过。"}],
+                            "content": [{"type": "text", "text": "项目 A 报表核对通过。\n\n| Name | Count |\n| --- | ---: |\n| A | 2 |"}],
                             "source": {"kind": "model", "provider": "mock", "model": "mock"}
                         }
                     ]
@@ -386,6 +386,10 @@ fn ui0a_work_chat_opens_in_main_stage_with_member_bar_only_in_work_view(
     assert!(
         vcx.debug_bounds("work-stage-canvas").is_some(),
         "Work reading view must render on the main stage canvas"
+    );
+    assert!(
+        vcx.debug_bounds("markdown-table-scroll").is_some(),
+        "the persisted Worker reply should render a native Markdown table"
     );
     vcx.read_entity(&panel, |panel, _| {
         assert_eq!(

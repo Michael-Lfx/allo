@@ -726,23 +726,20 @@ impl WorkStageCanvasView {
 
         for (ix, line) in lines.iter().enumerate() {
             match line {
-                ChatLine::User { .. } => {
-                    let Some(display) =
-                        work_line_display_body(line, &self.i18n)
+                ChatLine::User { .. }
+                | ChatLine::Assistant { .. }
+                | ChatLine::ArtifactText { .. }
+                | ChatLine::AutomationResult { .. } => {
+                    let Some(card) =
+                        Self::render_message_card(ix, line, &self.i18n, theme)
                     else {
                         continue;
                     };
                     visible_count += 1;
-                    push_item(
-                        Some(WorkStageAnchorTarget::LineIndex(ix)),
-                        Self::render_message_card(
-                            ("work-msg-user", ix as u64),
-                            self.i18n.t("work_stage.router_role_label"),
-                            display,
-                            true,
-                            theme,
-                        ),
-                    );
+                    push_item(Some(WorkStageAnchorTarget::LineIndex(ix)), card);
+                    if !matches!(line, ChatLine::User { .. }) {
+                        continue;
+                    }
                     if let Some(turn_group) = turns.get(turn_idx)
                         && !turn_group.steps.is_empty()
                     {
@@ -760,25 +757,6 @@ impl WorkStageCanvasView {
                     }
                     turn_idx += 1;
                 }
-                ChatLine::Assistant { .. }
-                | ChatLine::ArtifactText { .. }
-                | ChatLine::AutomationResult { .. } => {
-                    let Some(clean) = work_line_display_body(line, &self.i18n)
-                    else {
-                        continue;
-                    };
-                    visible_count += 1;
-                    push_item(
-                        Some(WorkStageAnchorTarget::LineIndex(ix)),
-                        Self::render_message_card(
-                            ("work-msg-assistant", ix as u64),
-                            self.i18n.t("work_stage.work_role_label"),
-                            clean,
-                            false,
-                            theme,
-                        ),
-                    );
-                }
                 ChatLine::Status { text } => {
                     visible_count += 1;
                     let label = if text.starts_with("chat.")
@@ -794,7 +772,10 @@ impl WorkStageCanvasView {
                             .id(("work-msg-status", ix as u64))
                             .text_xs()
                             .text_color(theme.muted())
-                            .child(crate::selectable::label(label))
+                            .child(crate::selectable::text(
+                                ("work-status-body", ix),
+                                label,
+                            ))
                             .into_any_element(),
                     );
                 }
@@ -819,42 +800,73 @@ impl WorkStageCanvasView {
     }
 
     fn render_message_card(
-        id: (&'static str, u64),
-        role_label: String,
-        body: String,
-        from_router: bool,
+        ix: usize,
+        line: &ChatLine,
+        i18n: &I18n,
         theme: theme::ResolvedTheme,
-    ) -> AnyElement {
-        let bg = if from_router {
-            theme.soft().opacity(0.65)
+    ) -> Option<AnyElement> {
+        let display = work_line_display_body(line, i18n)?;
+        let from_router = matches!(line, ChatLine::User { .. });
+        let (id, role_label, bg) = if from_router {
+            (
+                ("work-msg-user", ix),
+                i18n.t("work_stage.router_role_label"),
+                theme.soft().opacity(0.65),
+            )
         } else {
-            theme.card()
+            (
+                ("work-msg-assistant", ix),
+                i18n.t("work_stage.work_role_label"),
+                theme.card(),
+            )
         };
-        div()
-            .id(id)
-            .w_full()
-            .p(theme.space(12.))
-            .rounded(theme.radius_card())
-            .border_1()
-            .border_color(theme.hairline())
-            .bg(bg)
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted())
-                    .child(role_label),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.ink())
-                    .whitespace_normal()
-                    .child(crate::selectable::label(body)),
-            )
-            .into_any_element()
+        let body = match line {
+            ChatLine::Assistant { .. } | ChatLine::ArtifactText { .. } => {
+                crate::feed::assistant_body(
+                    ("work-body", ix),
+                    &display,
+                    false,
+                    theme,
+                    i18n,
+                )
+                .into_any_element()
+            }
+            _ => crate::selectable::text(("work-plain-body", ix), display)
+                .into_any_element(),
+        };
+        Some(
+            div()
+                .id(id)
+                .min_w_0()
+                .w_full()
+                .p(theme.space(12.))
+                .rounded(theme.radius_card())
+                .border_1()
+                .border_color(theme.hairline())
+                .bg(bg)
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted())
+                        .child(role_label),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(theme.ink())
+                        .whitespace_normal()
+                        .child(body),
+                )
+                .into_any_element(),
+        )
     }
 }
+
+#[cfg(test)]
+mod tests;
