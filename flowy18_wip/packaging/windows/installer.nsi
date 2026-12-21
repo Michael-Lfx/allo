@@ -13,6 +13,26 @@ UninstPage uninstConfirm
 UninstPage instfiles
 Var Updating
 Var Gate
+Var Created
+
+!macro ForgetPackage
+  ; Preserve any values or subkeys not created by this package.
+  DeleteRegValue HKCU "${KEY}" "DesktopTime"
+  ClearErrors
+  DeleteRegValue HKCU "${KEY}" "MenuTime"
+  DeleteRegValue HKCU "${KEY}" "AppTime"
+  DeleteRegValue HKCU "${KEY}" "UninstallTime"
+  DeleteRegValue HKCU "${KEY}" "NoRepair"
+  DeleteRegValue HKCU "${KEY}" "NoModify"
+  DeleteRegValue HKCU "${KEY}" "QuietUninstallString"
+  DeleteRegValue HKCU "${KEY}" "UninstallString"
+  DeleteRegValue HKCU "${KEY}" "DisplayIcon"
+  DeleteRegValue HKCU "${KEY}" "DisplayVersion"
+  DeleteRegValue HKCU "${KEY}" "DisplayName"
+  DeleteRegValue HKCU "${KEY}" "InstallLocation"
+  DeleteRegValue HKCU "${KEY}" "Owner"
+  DeleteRegKey /ifempty HKCU "${KEY}"
+!macroend
 
 !macro Stop CODE TEXT
   MessageBox MB_OK|MB_ICONSTOP "${TEXT}" /SD IDOK
@@ -83,6 +103,7 @@ Var Gate
 Function .onInit
   !insertmacro Initialize
   StrCpy $Updating 0
+  StrCpy $Created 0
   ReadRegStr $0 HKCU "${KEY}" "Owner"
   ${If} $0 != ""
     StrCpy $Updating 1
@@ -147,12 +168,16 @@ checkValue:
   Goto checkValue
 valuesFree:
   ClearErrors
+  WriteUninstaller "$PLUGINSDIR\${UNINSTALL}"
+  IfErrors installError
   CreateDirectory "$INSTDIR"
   IfErrors installError
   System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\${APP}", w "$INSTDIR\${APP}", i 1) i.r0'
   StrCmp $0 0 installError
-  WriteUninstaller "$INSTDIR\${UNINSTALL}"
-  IfErrors installError
+  StrCpy $Created 1
+  System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\${UNINSTALL}", w "$INSTDIR\${UNINSTALL}", i 1) i.r0'
+  StrCmp $0 0 installError
+  StrCpy $Created 2
   WriteRegStr HKCU "${KEY}" "Owner" "${ID}"
   WriteRegStr HKCU "${KEY}" "DisplayName" "${PRODUCT}"
   WriteRegStr HKCU "${KEY}" "DisplayVersion" "${PACKAGE_VERSION}"
@@ -168,11 +193,25 @@ valuesFree:
   SetOutPath "$INSTDIR"
   CreateShortcut "${MENU}" "$INSTDIR\${APP}" "" "$INSTDIR\${APP}"
   IfErrors installError
+  StrCpy $Created 3
   !insertmacro Remember "${MENU}" MenuTime
   Goto done
 notOwned:
   !insertmacro Stop 80 "安装目录或系统入口已存在或已更改，未覆盖。"
 installError:
+  ; Roll back only files acquired by this invocation, never an upgrade.
+  SetOutPath "$PLUGINSDIR"
+  ${If} $Created >= 3
+    Delete "${MENU}"
+  ${EndIf}
+  ${If} $Created >= 2
+    !insertmacro ForgetPackage
+    Delete "$INSTDIR\${UNINSTALL}"
+  ${EndIf}
+  ${If} $Created >= 1
+    Delete "$INSTDIR\${APP}"
+    RMDir "$INSTDIR"
+  ${EndIf}
   !insertmacro Stop 1603 "无法完成安装，请检查权限和剩余空间。"
 done:
   SetErrorLevel 0
@@ -234,31 +273,19 @@ Section "Uninstall"
   !insertmacro CheckOwner
   SetOutPath "$TEMP"
   ClearErrors
-  Call un.RemoveStartup
-  Delete "$INSTDIR\${APP}"
-  IfErrors fail
+  ; Keep both ownership anchors until potentially busy shortcuts are gone.
+  System::Call 'kernel32::CreateFileW(w "$INSTDIR\${UNINSTALL}", i 0x10000, i 7, p 0, i 3, i 0, p 0) p.r0'
+  StrCmp $0 -1 fail
+  System::Call 'kernel32::CloseHandle(p r0)'
   !insertmacro RemoveLink "${MENU}" MenuTime
   !insertmacro RemoveLink "${DESKTOP}" DesktopTime
+  Call un.RemoveStartup
   ClearErrors
+  Delete "$INSTDIR\${APP}"
+  IfErrors fail
   Delete "$INSTDIR\${UNINSTALL}"
   IfErrors fail
-  ; Preserve any values or subkeys not created by this package.
-  DeleteRegValue HKCU "${KEY}" "DesktopTime"
-  ClearErrors
-  DeleteRegValue HKCU "${KEY}" "MenuTime"
-  DeleteRegValue HKCU "${KEY}" "AppTime"
-  DeleteRegValue HKCU "${KEY}" "UninstallTime"
-  DeleteRegValue HKCU "${KEY}" "NoRepair"
-  DeleteRegValue HKCU "${KEY}" "NoModify"
-  DeleteRegValue HKCU "${KEY}" "QuietUninstallString"
-  DeleteRegValue HKCU "${KEY}" "UninstallString"
-  DeleteRegValue HKCU "${KEY}" "DisplayIcon"
-  DeleteRegValue HKCU "${KEY}" "DisplayVersion"
-  DeleteRegValue HKCU "${KEY}" "DisplayName"
-  DeleteRegValue HKCU "${KEY}" "InstallLocation"
-  DeleteRegValue HKCU "${KEY}" "Owner"
-  IfErrors fail
-  DeleteRegKey /ifempty HKCU "${KEY}"
+  !insertmacro ForgetPackage
   RMDir "$INSTDIR"
   SetErrorLevel 0
   Goto done

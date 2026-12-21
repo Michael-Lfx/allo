@@ -46,7 +46,7 @@ $seen = @()
 foreach ($i in 0,1) {
     $inputPath = (Resolve-Path -LiteralPath $src[$i]).Path
     $hash = (Get-FileHash -LiteralPath $inputPath).Hash
-    if ($hash -in $seen) { throw 'Upgrade must use distinct program bytes' }
+    if ($hash -in $seen) { throw 'Channels must use distinct program bytes' }
     $seen += $hash
     $version = $versions[$i]
     $channel = @('Preview','Stable')[$i]
