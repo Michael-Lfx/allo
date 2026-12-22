@@ -105,7 +105,8 @@ impl ChatFeed {
             .items_center()
             .gap(px(4.))
             .when(align_end, |bar| bar.justify_end().pr(px(4.)))
-            .when(!align_end, |bar| bar.justify_start().pl(px(4.)))
+            // Align the visible copy stroke with the text, keeping the 24px hit area.
+            .when(!align_end, |bar| bar.justify_start().ml(px(-7.)))
             .opacity(if is_copied { 1.0 } else { 0.0 })
             .when(!is_copied, |bar| {
                 bar.group_hover(hover_group, |style| style.opacity(1.0))
@@ -260,13 +261,18 @@ impl ChatFeed {
             && self.lines[index + 1..]
                 .iter()
                 .all(|l| !matches!(l, ChatLine::User { .. }));
-        let cleaned;
         let display_text =
             if is_process || matches!(line, ChatLine::ArtifactText { .. }) {
                 text
             } else {
-                cleaned = sanitize_user_facing_bubble(text, &|k| self.t(k));
-                cleaned.as_str()
+                self.cleaned_replies[index]
+                    .get_or_init(|| {
+                        let cleaned =
+                            sanitize_user_facing_bubble(text, &|k| self.t(k));
+                        (cleaned != text).then_some(cleaned)
+                    })
+                    .as_deref()
+                    .unwrap_or(text)
             };
         if display_text.trim().is_empty() && (!is_process || is_streaming) {
             return div()
@@ -314,31 +320,43 @@ impl ChatFeed {
                 ))
                 .into_any_element();
         }
+        // The list already provides 4px on either side of the row boundary.
+        let follows_summary = index.checked_sub(1).is_some_and(|prev| {
+            self.projection
+                .folds
+                .get(&prev)
+                .is_some_and(|fold| !fold.expanded)
+        });
         let hover_group = SharedString::from(format!("msg-hover-{row_id}"));
         let show_actions =
             !is_streaming && !turn_is_live && !display_text.trim().is_empty();
-        let quote_payload = QuoteMessage::from_active_quote(
-            build_quote_from_assistant_line(display_text, assistant_message_id),
-        );
         div()
             .id(("chat-assistant", row_id))
             .when(show_actions, |row| row.group(hover_group.clone()))
             .w_full()
-            .pt(self.theme.space(2.))
+            .when(!follows_summary, |row| row.pt(self.theme.space(2.)))
             .pb(self.theme.space(6.))
             .flex()
             .flex_col()
             .items_start()
-            .gap(self.theme.space(4.))
             .child(self.assistant_bubble(
                 row_id,
                 markdown_body,
                 640.,
-                (8., 12.),
+                (
+                    if follows_summary { 0. } else { 8. },
+                    if show_actions { 8. } else { 12. },
+                ),
                 "chat-final-bubble",
                 cx,
             ))
             .when(show_actions, |col| {
+                let quote_payload = QuoteMessage::from_active_quote(
+                    build_quote_from_assistant_line(
+                        display_text,
+                        assistant_message_id,
+                    ),
+                );
                 col.child(self.bubble_action_bar(
                     row_id,
                     hover_group,

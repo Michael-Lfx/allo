@@ -133,7 +133,12 @@ impl RenderOnce for Message {
                 adjust: self.adjust.clone(),
             };
             let content = if block.nodes.is_empty() {
-                div().w_full().min_w_0().child(super::runs::Run {
+                let fallback = div()
+                    .w_full()
+                    .min_w_0()
+                    .cursor_text()
+                    .text_color(self.theme.message_ink());
+                fallback.child(super::runs::Run {
                     scope,
                     id: 0,
                     text: previous

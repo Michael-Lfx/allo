@@ -944,8 +944,10 @@ impl StudioPanel {
                     self.refresh_active_context_reports();
                 }
                 self.refresh_trace_cache(cx);
-                self.drawer
-                    .update(cx, |d, _| d.apply_diagnostics_focus(focus));
+                self.drawer.update(cx, |d, cx| {
+                    d.apply_diagnostics_focus(focus);
+                    cx.notify();
+                });
                 self.sync_board_view(cx);
                 cx.notify();
             }

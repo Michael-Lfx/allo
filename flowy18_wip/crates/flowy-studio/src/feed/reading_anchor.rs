@@ -309,7 +309,7 @@ pub fn render_floating_reading_pills(
     let mut row = div()
         .id("chat-reading-float-bar")
         .absolute()
-        .bottom(px(10.))
+        .bottom(px(16.))
         .left_0()
         .right_0()
         .flex()
@@ -363,8 +363,8 @@ pub fn render_floating_reading_pills(
             theme::interactive(selector, label.clone(), &theme)
                 .debug_selector(move || selector.to_owned())
                 .occlude()
-                .h(px(28.))
-                .px(theme.space(12.))
+                .when(accent, |el| el.h(px(28.)).px(theme.space(12.)))
+                .when(!accent, |el| el.size(px(32.)).justify_center())
                 .rounded(theme.radius_pill())
                 .border_1()
                 .border_color(if accent {
@@ -388,13 +388,25 @@ pub fn render_floating_reading_pills(
                             .bg(theme.accent()),
                     )
                 })
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.ink())
-                        .child(label),
-                )
+                .when(accent, |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.ink())
+                            .child(label),
+                    )
+                })
+                .when(!accent, |el| {
+                    el.child(
+                        theme::icons::arrow_up()
+                            .with_transformation(gpui::Transformation::rotate(
+                                gpui::radians(std::f32::consts::PI),
+                            ))
+                            .size(px(18.))
+                            .text_color(theme.ink()),
+                    )
+                })
                 .on_click(on_jump_latest),
         );
     }

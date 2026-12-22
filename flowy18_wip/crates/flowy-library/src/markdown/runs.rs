@@ -212,49 +212,54 @@ impl Drop for Participant {
         }
     }
 }
+fn participant(
+    id: usize,
+    selected: Rc<Cell<usize>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Entity<Participant> {
+    window.use_keyed_state(("message-run", id), cx, |window, cx| {
+        let handle = TextSelectionHandle::new("", cx);
+        let view = window.current_view();
+        let active = Rc::new(Cell::new(false));
+        let flag = active.clone();
+        let count = selected.clone();
+        let subscription = handle.subscribe(
+            move |event, cx| {
+                use gpui_kit::base::TextSelectionEvent;
+                let on = match event {
+                    TextSelectionEvent::SelectionChanged(snapshot) => {
+                        snapshot.is_some()
+                    }
+                    TextSelectionEvent::Cleared => false,
+                    _ => return,
+                };
+                if flag.replace(on) != on {
+                    count.set(if on {
+                        count.get() + 1
+                    } else {
+                        count.get().saturating_sub(1)
+                    });
+                }
+                cx.notify(view);
+            },
+            cx,
+        );
+        Participant {
+            pieces: RefCell::default(),
+            handle,
+            _subscription: subscription,
+            active,
+            selected,
+        }
+    })
+}
+
 impl RenderOnce for Run {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let order = ((self.scope.start as u64) << 32) + self.id as u64;
         let selected = self.scope.selected;
-        let state = window.use_keyed_state(
-            ("message-run", self.id),
-            cx,
-            |window, cx| {
-                let handle = TextSelectionHandle::new("", cx);
-                let view = window.current_view();
-                let active = Rc::new(Cell::new(false));
-                let flag = active.clone();
-                let count = selected.clone();
-                let subscription = handle.subscribe(
-                    move |event, cx| {
-                        use gpui_kit::base::TextSelectionEvent;
-                        let on = match event {
-                            TextSelectionEvent::SelectionChanged(snapshot) => {
-                                snapshot.is_some()
-                            }
-                            TextSelectionEvent::Cleared => false,
-                            _ => return,
-                        };
-                        if flag.replace(on) != on {
-                            count.set(if on {
-                                count.get() + 1
-                            } else {
-                                count.get().saturating_sub(1)
-                            });
-                        }
-                        cx.notify(view);
-                    },
-                    cx,
-                );
-                Participant {
-                    pieces: RefCell::default(),
-                    handle,
-                    _subscription: subscription,
-                    active,
-                    selected,
-                }
-            },
-        );
+        let state = participant(self.id, selected, window, cx);
         let handle = state.read(cx).handle.clone();
         let spans = pieces(&self.text);
         let mut cache = state.read(cx).pieces.borrow_mut();
@@ -301,42 +306,126 @@ impl RenderOnce for Run {
             body = body.child(piece);
             offset = end;
         }
-        let paint = handle.clone();
-        let color = self.scope.theme.accent().opacity(0.25);
-        body.child(
-            canvas(
-                move |bounds, w, c| {
-                    let hit = w.insert_hitbox(bounds, HitboxBehavior::Normal);
-                    let registration =
-                        TextSelectionRegistration::new(hit, bounds)
-                            .with_document_order(order)
-                            .with_text_bounds(vec![bounds])
-                            .with_rendered_element(&handle, w, c);
-                    handle.register(registration, w, c);
-                },
-                move |_, (), w, c| {
-                    let runs: Vec<_> = runs
-                        .into_iter()
-                        .map(|(text, layout)| {
-                            let bounds = layout.bounds();
-                            TextSelectionRun::new(text, layout, bounds)
-                        })
-                        .collect();
-                    let projection = paint.update_runs(&runs, c);
-                    for (run, range) in runs.iter().zip(projection.ranges()) {
-                        if let Some(range) = range {
-                            for rect in rectangles(run.layout(), range) {
-                                w.paint_quad(fill(rect, color));
-                            }
+        selectable_flow(body, runs, handle, order, self.scope.theme)
+    }
+}
+
+/// Keep the padded code labels and adjacent prose in one selection participant.
+/// Padding is layout only, so copying across labels doesn't add spaces or LFs.
+#[derive(IntoElement)]
+pub(super) struct InlineFlow {
+    pub id: usize,
+    pub scope: Option<Scope>,
+    pub theme: ResolvedTheme,
+    pub text: String,
+    pub runs: Vec<gpui::TextRun>,
+}
+
+impl RenderOnce for InlineFlow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let start = self.scope.as_ref().map_or(0, |scope| scope.start);
+        let selected = self.scope.map_or_default(|scope| scope.selected);
+        let state = participant(self.id, selected, window, cx);
+        let handle = state.read(cx).handle.clone();
+        let mut body = div()
+            .relative()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .min_w_0()
+            .max_w_full();
+        let mut layouts = Vec::new();
+        let mut offset = 0;
+        let mut runs = self.runs.into_iter().peekable();
+        while let Some(mut first) = runs.next() {
+            let background = first.background_color.take();
+            let mut end = offset + first.len;
+            let mut group = vec![first];
+            if background.is_none() {
+                while let Some(next) =
+                    runs.next_if(|run| run.background_color.is_none())
+                {
+                    end += next.len;
+                    group.push(next);
+                }
+            }
+            let text = SharedString::from(self.text[offset..end].to_owned());
+            offset = end;
+            let styled = StyledText::new(text.clone()).with_runs(group);
+            layouts.push((text, styled.layout().clone()));
+            let piece =
+                div()
+                    .min_w_0()
+                    .max_w_full()
+                    .when_some(background, |el, bg| {
+                        el.debug_selector(|| "markdown-inline-code".to_owned())
+                            .relative()
+                            .px(self.theme.space(6.))
+                            .mx(self.theme.space(2.))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .top(gpui::px(1.))
+                                    .bottom(gpui::px(1.))
+                                    .rounded(self.theme.radius_control())
+                                    .bg(bg),
+                            )
+                    });
+            body = body.child(piece.child(styled));
+        }
+        selectable_flow(
+            body,
+            layouts,
+            handle,
+            ((start as u64) << 32) + self.id as u64,
+            self.theme,
+        )
+    }
+}
+
+fn selectable_flow(
+    body: gpui::Div,
+    runs: Vec<(SharedString, gpui::TextLayout)>,
+    handle: TextSelectionHandle,
+    order: u64,
+    theme: ResolvedTheme,
+) -> gpui::AnyElement {
+    let paint = handle.clone();
+    let color = theme.accent().opacity(0.25);
+    body.child(
+        canvas(
+            move |bounds, w, c| {
+                let hit = w.insert_hitbox(bounds, HitboxBehavior::Normal);
+                let registration = TextSelectionRegistration::new(hit, bounds)
+                    .with_document_order(order)
+                    .with_text_bounds(vec![bounds])
+                    .with_rendered_element(&handle, w, c);
+                handle.register(registration, w, c);
+            },
+            move |_, (), w, c| {
+                let runs: Vec<_> = runs
+                    .into_iter()
+                    .map(|(text, layout)| {
+                        let bounds = layout.bounds();
+                        TextSelectionRun::new(text, layout, bounds)
+                    })
+                    .collect();
+                let projection = paint.update_runs(&runs, c);
+                for (run, range) in runs.iter().zip(projection.ranges()) {
+                    if let Some(range) = range {
+                        for rect in rectangles(run.layout(), range) {
+                            w.paint_quad(fill(rect, color));
                         }
                     }
-                },
-            )
-            .absolute()
-            .inset_0(),
+                }
+            },
         )
-        .into_any_element()
-    }
+        .absolute()
+        .inset_0(),
+    )
+    .into_any_element()
 }
 
 fn rectangles(

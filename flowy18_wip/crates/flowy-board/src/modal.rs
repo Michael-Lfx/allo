@@ -663,6 +663,7 @@ impl BoardView {
                 session_id,
                 spans,
                 in_modal: true,
+                turn_anchor: None,
                 trace_filter: self.data.trace_filter,
                 expanded_turns: &self.data.diag_expanded_turns,
                 closing_turn: self.data.diag_closing_turn,

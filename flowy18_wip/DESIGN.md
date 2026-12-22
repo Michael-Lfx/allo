@@ -2,12 +2,12 @@
 name: Flowy 1.8
 description: Restrained, warm-ink monochrome native GPUI desktop workspace with outline-first controls.
 colors:
-  canvas-light: "#f8f8f7"
+  canvas-light: "#fefefe"
   dock-light: "#f1f1f1"
   card-light: "#fcfcfb"
   soft-light: "#efeee9"
   ink-light: "#1c1c1c"
-  muted-light: "#6b6861"
+  muted-light: "#52504b"
   accent-light: "#1c1c1c"
   on-accent-light: "#fafaf8"
   canvas-dark: "#1c1c1a"
@@ -162,7 +162,7 @@ All UI colors live in [`ResolvedTheme`](crates/flowy-ui/src/tokens/theme.rs), re
 
 | Role | Light | Dark | Semantic Usage |
 | --- | --- | --- | --- |
-| `canvas()` | `#f8f8f7` | `#1c1c1a` | Primary application stage backdrop |
+| `canvas()` | `#fefefe` | `#1c1c1a` | Primary application stage backdrop |
 | `dock()` | `#f1f1f1` | `#242422` | Persistent left sidebar and modal left rail |
 | `dock_hover()` | `#e9e9e9` | `#30302e` | Neutral hover elevation in sidebar / rail rows |
 | `dock_selected()` | `#e3e3e3` | `#363632` | Calm neutral active row in sidebar / rail |
@@ -171,7 +171,8 @@ All UI colors live in [`ResolvedTheme`](crates/flowy-ui/src/tokens/theme.rs), re
 | `pill_surface()` | `#fcfcfb` | `#282826` | Floating status capsules above composer |
 | `ink()` | `#1c1c1c` | `#f4f3ef` | Primary readable text and primary icons |
 | `on_ink()` | `#fafaf8` | `#1c1c1a` | Foreground when placed on `ink()` fill |
-| `muted()` | `#6b6861` | `#a8a49c` | Secondary descriptions, helper text, metadata, and input placeholder copy (`>= 4.5:1`) |
+| `message_ink()` | `#0a0a0a` | `#f4f3ef` | Conversation text on canvas and user bubbles |
+| `muted()` | `#52504b` | `#a8a49c` | Secondary descriptions, helper text, metadata, and input placeholder copy (`>= 4.5:1`) |
 | `toolbar_icon()` | `#5c5c5c` | `#b0b0ac` | Unselected toolbar icons and search magnifier |
 | `tab_idle()` / `tab_selected()` | `#8e8e8e` / `#363636` | `#a6a6a2` / `#d6d6d2` | Filter tab text steps |
 | `tab_selected_bg()` | `#ececea` | `#343432` | Neutral selected filter chip surface |

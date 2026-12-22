@@ -263,6 +263,11 @@ pub(in crate::feed) fn apply_section_folds(
             old_to_new.get(&old_row).map(|&new_row| (new_row, meta))
         })
         .collect();
+    projection.questions_with_steps =
+        std::mem::take(&mut projection.questions_with_steps)
+            .into_iter()
+            .filter_map(|row| old_to_new.get(&row).copied())
+            .collect();
     let old_ack = std::mem::take(&mut projection.ack_rows);
     projection.ack_rows = old_ack
         .into_iter()
