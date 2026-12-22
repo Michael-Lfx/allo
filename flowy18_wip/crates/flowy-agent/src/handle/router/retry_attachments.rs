@@ -225,8 +225,12 @@ mod tests {
         assert!(retry_request("重试销售报表任务"));
         assert!(!retry_request("不要重试"));
         let dir = tempfile::tempdir().unwrap();
+        // Persisted attachments use long paths even when Windows TEMP is an 8.3 alias.
+        let root = crate::local_path::strip_verbatim_prefix(
+            &flowy_core::fs::canonicalize(dir.path()).unwrap(),
+        );
         let name = "2025销售数据分析报表_副本.xlsx";
-        let path = dir.path().join(name);
+        let path = root.join(name);
         flowy_core::fs::write(&path, b"data").unwrap();
         let file = super::AttachmentReference {
             path: path.clone(),
@@ -243,7 +247,7 @@ mod tests {
             .attachments
             .push(file.clone());
         let other_file = super::AttachmentReference {
-            path: dir.path().join("other.xlsx"),
+            path: root.join("other.xlsx"),
             display_name: "other.xlsx".into(),
             ..file.clone()
         };
@@ -292,7 +296,7 @@ mod tests {
             };
         let run = |p: &SessionRecord, c: &SessionRecord, brief: String| {
             select(
-                dir.path(),
+                &root,
                 p,
                 2,
                 &scope,
@@ -337,7 +341,7 @@ mod tests {
         other.id = "other-worker".into();
         let both = |other: &SessionRecord, id: Option<&str>| {
             select(
-                dir.path(),
+                &root,
                 &parent,
                 2,
                 &scope,
@@ -367,7 +371,7 @@ mod tests {
         );
         assert_eq!(both(&other, Some("other-worker")), Ok(Vec::new()));
         let mut duplicate = file.clone();
-        duplicate.path = dir.path().join("other").join(name);
+        duplicate.path = root.join("other").join(name);
         assert_eq!(
             super::add_unique(&mut vec![file], &duplicate),
             Err(super::UNAVAILABLE)
