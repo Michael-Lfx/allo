@@ -240,6 +240,7 @@ fn is_dynamic_context_tail_message(text: &str) -> bool {
 }
 
 pub enum MockReply {
+    MeteredToolCalls(Vec<(String, String, Value)>, u64, u64),
     Text(String),
     ToolCalls(Vec<(String, String, Value)>),
     TextThenToolCalls(String, Vec<(String, String, Value)>),
@@ -435,10 +436,22 @@ impl RouterMockServer {
                                 MockReply::Text(text) => {
                                     let _ = write_sse_text(&mut socket, &text);
                                 }
+                                MockReply::MeteredToolCalls(
+                                    calls,
+                                    input,
+                                    output,
+                                ) => {
+                                    let _ = write_sse_tool_calls(
+                                        &mut socket,
+                                        &calls,
+                                        Some((input, output)),
+                                    );
+                                }
                                 MockReply::ToolCalls(calls) => {
                                     let _ = write_sse_tool_calls(
                                         &mut socket,
                                         &calls,
+                                        None,
                                     );
                                 }
                                 MockReply::TextThenToolCalls(text, calls) => {
@@ -610,6 +623,7 @@ fn write_sse_text(socket: &mut TcpStream, text: &str) -> std::io::Result<()> {
 fn write_sse_tool_calls(
     socket: &mut TcpStream,
     calls: &[(String, String, Value)],
+    usage: Option<(u64, u64)>,
 ) -> std::io::Result<()> {
     let tool_deltas: Vec<Value> = calls
         .iter()
@@ -640,7 +654,7 @@ fn write_sse_tool_calls(
             "finish_reason": null
         }]
     });
-    let finish = json!({
+    let mut finish = json!({
         "id": "r-tool-chunk",
         "object": "chat.completion.chunk",
         "created": 1,
@@ -651,6 +665,9 @@ fn write_sse_tool_calls(
             "finish_reason": "tool_calls"
         }]
     });
+    if let Some((input, output)) = usage {
+        finish["usage"] = json!({"prompt_tokens":input,"completion_tokens":output,"total_tokens":input+output});
+    }
     write!(
         socket,
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {chunk}\n\ndata: {finish}\n\ndata: [DONE]\n\n"

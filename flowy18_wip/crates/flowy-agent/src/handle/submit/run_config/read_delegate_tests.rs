@@ -500,4 +500,5 @@ fn child_provider_failure_neither_retries_nor_exports_the_raw_error() {
 mod authority;
 mod capacity;
 mod concurrency;
+mod settlement;
 mod wire;
