@@ -15,8 +15,8 @@ use super::TeamCanvasEvent;
 use super::canvas_view::TeamCanvasView;
 use super::edge_layer::TeamTreeEdgeElement;
 use super::layout::{
-    CanvasPoint, CanvasVisibilityPlan, DRAG_THRESHOLD_PX, TeamEdgeGeometry,
-    TeamNodeId, TeamTreeLayout, preserve_manual_camera,
+    CanvasPoint, CanvasRect, CanvasVisibilityPlan, DRAG_THRESHOLD_PX,
+    TeamEdgeGeometry, TeamNodeId, TeamTreeLayout,
 };
 use super::scene::{ProjectedScene, TeamCanvasScene};
 
@@ -82,11 +82,41 @@ impl TeamCanvasView {
         }
     }
 
+    pub(super) fn clamp_session_scroll(&mut self, bounds: CanvasRect) {
+        let top = 0.0_f32;
+        let bottom = bounds.bottom().mul_add(
+            -self.camera.zoom,
+            f32::from(self.viewport_bounds.size.height) - 20.,
+        );
+        self.camera.pan_y = self.camera.pan_y.clamp(bottom.min(top), top);
+    }
+
     pub(in crate::team) fn handle_wheel(
         &mut self,
         event: &ScrollEvent,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.session_members
+            && !event.modifiers.control
+            && !event.modifiers.platform
+        {
+            let delta = event.delta.pixel_delta(px(40.));
+            let dy = f32::from(delta.y);
+            if dy.abs() > f32::EPSILON
+                && let Some(layout) = self.current_layout()
+            {
+                let before = self.camera.pan_y;
+                self.camera.pan_y += dy;
+                self.clamp_session_scroll(layout.content_bounds);
+                if (self.camera.pan_y - before).abs() > f32::EPSILON {
+                    self.camera.user_adjusted = true;
+                    cx.emit(TeamCanvasEvent::CameraChanged(self.camera));
+                    cx.notify();
+                }
+            }
+            cx.stop_propagation();
+            return;
+        }
         let dy = match event.delta {
             ScrollDelta::Lines(lines) => lines.y,
             ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / 40.0,
@@ -100,8 +130,7 @@ impl TeamCanvasView {
             f32::from(event.position.y),
         );
         let origin = self.viewport_origin();
-        self.camera
-            .zoom_at(cursor, origin, self.camera.zoom * factor);
+        self.zoom_at_point(cursor, origin, factor);
         cx.stop_propagation();
         cx.emit(TeamCanvasEvent::CameraChanged(self.camera));
         cx.notify();
@@ -222,7 +251,7 @@ impl TeamCanvasView {
             }
         }
 
-        if vis.offscreen_active_count > 0 {
+        if !self.session_members && vis.offscreen_active_count > 0 {
             let label = format!(
                 "{} ({}) · {}",
                 self.labels.offscreen_active_prefix,
@@ -271,18 +300,14 @@ impl TeamCanvasView {
                             && next_layout.root.is_some()
                         {
                             if !view.camera.user_adjusted {
-                                view.camera.fit_to_rect(
+                                view.fit_tree(
                                     next_layout.content_bounds,
-                                    next_w,
-                                    next_h,
                                     false,
                                 );
                             } else if let Some(prev) = prev_layout.as_ref() {
-                                preserve_manual_camera(
-                                    &mut view.camera,
+                                view.preserve_camera_after_layout(
                                     prev,
                                     &next_layout,
-                                    view.selected.as_ref(),
                                 );
                             }
                         }

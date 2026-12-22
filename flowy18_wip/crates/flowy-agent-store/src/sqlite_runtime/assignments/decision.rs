@@ -37,7 +37,7 @@ fn identity(
     ))
 }
 
-fn insert(
+pub(in crate::sqlite_runtime) fn insert(
     conn: &Connection,
     scope: &RouterTaskScope,
     task: &BoardTaskId,

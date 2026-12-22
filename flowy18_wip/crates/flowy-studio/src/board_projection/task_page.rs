@@ -146,7 +146,11 @@ pub(super) fn collect(
         for row in rows.iter().filter(|r| {
             r.task_id.as_str() == task.task_id && r.goal_rev == task.goal_rev
         }) {
-            if preparing(row) {
+            // A reservation without a published receipt is not safe to
+            // redispatch. Expose it until the original receipt reconciles.
+            if row.phase == AssignmentPhase::Reserved {
+                task.unavailable += 1;
+            } else if preparing(row) {
                 task.preparing.push(row.assignment_id.as_str().to_owned());
             } else if row.phase == AssignmentPhase::Bound
                 && !task

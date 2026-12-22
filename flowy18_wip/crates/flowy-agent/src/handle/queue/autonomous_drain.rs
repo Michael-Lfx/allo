@@ -17,6 +17,7 @@ impl AgentRuntime {
         {
             return;
         }
+        self.wake_plans();
         probe_clock_jump(&self.state.drain_sleep_until_ms);
         if self
             .state

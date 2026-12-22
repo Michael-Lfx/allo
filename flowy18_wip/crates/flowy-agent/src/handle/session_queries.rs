@@ -17,7 +17,7 @@ use flowy_agent_core::{
 };
 
 use super::{
-    AgentHandle, AgentWorkspace, ChatLine, LiveSessionState,
+    AgentHandle, AgentRuntime, AgentWorkspace, ChatLine, LiveSessionState,
     ReportedContextUsage, SessionInvocationRecord, TurnStatus,
     extract_session_preview, lock, now_ms, observer,
     turn_usage_index_for_record,
@@ -104,9 +104,56 @@ pub(super) fn reported_context_from_record(
     })
 }
 
+impl AgentRuntime {
+    pub(super) fn active_session_id(&self) -> Option<String> {
+        lock(&self.state.active).clone()
+    }
+
+    pub(super) fn context_generation(&self) -> u64 {
+        self.state.context_generation.load(Ordering::Acquire)
+    }
+
+    pub(super) fn active_context_scope_key(&self) -> Option<String> {
+        let active = self.active_session_id();
+        let (origin, live_workspace) = match active {
+            Some(id) => lock(&self.state.live)
+                .get(&id)
+                .map_or((SessionOrigin::Unknown, None), |session| {
+                    (session.origin.clone(), session.workspace.clone())
+                }),
+            None => (SessionOrigin::Home, None),
+        };
+        let draft = lock(&self.state.workspace_for_new_sessions)
+            .clone()
+            .filter(|ws| !ws.project_id.trim().is_empty());
+        let scope = match origin {
+            SessionOrigin::Unknown => return None,
+            SessionOrigin::Project { project_id } => {
+                let ws = live_workspace?;
+                TurnScope::project(project_id, ws.root)
+            }
+            SessionOrigin::Home => {
+                let project_ws = live_workspace
+                    .filter(|ws| !ws.project_id.trim().is_empty())
+                    .or(draft);
+                match project_ws {
+                    Some(ws) => {
+                        TurnScope::project(Some(ws.project_id), ws.root)
+                    }
+                    None => TurnScope::home(),
+                }
+            }
+        };
+        super::router::space_state::canonical_context_scope_key(
+            &scope.origin,
+            scope.workspace.as_ref().map(|ws| ws.root.as_path()),
+        )
+    }
+}
+
 impl AgentHandle {
     pub fn active_session_id(&self) -> Option<String> {
-        lock(&self.inner.state.active).clone()
+        self.inner.active_session_id()
     }
 
     /// Returns the IDs of sessions whose turn is currently running.
@@ -395,7 +442,7 @@ impl AgentHandle {
 
     /// Memory-only selection revision, including empty Home/Project contexts.
     pub fn context_generation(&self) -> u64 {
-        self.inner.state.context_generation.load(Ordering::Acquire)
+        self.inner.context_generation()
     }
 
     /// Return the active session's workspace, or the context for the next
@@ -418,40 +465,7 @@ impl AgentHandle {
     /// project B's chat top bar or suppress B's unread notifications.
     #[must_use]
     pub fn active_context_scope_key(&self) -> Option<String> {
-        let active = lock(&self.inner.state.active).clone();
-        let (origin, live_workspace) = match active {
-            Some(id) => lock(&self.inner.state.live)
-                .get(&id)
-                .map_or((SessionOrigin::Unknown, None), |session| {
-                    (session.origin.clone(), session.workspace.clone())
-                }),
-            None => (SessionOrigin::Home, None),
-        };
-        let draft = lock(&self.inner.state.workspace_for_new_sessions)
-            .clone()
-            .filter(|ws| !ws.project_id.trim().is_empty());
-        let scope = match origin {
-            SessionOrigin::Unknown => return None,
-            SessionOrigin::Project { project_id } => {
-                let ws = live_workspace?;
-                TurnScope::project(project_id, ws.root)
-            }
-            SessionOrigin::Home => {
-                let project_ws = live_workspace
-                    .filter(|ws| !ws.project_id.trim().is_empty())
-                    .or(draft);
-                match project_ws {
-                    Some(ws) => {
-                        TurnScope::project(Some(ws.project_id), ws.root)
-                    }
-                    None => TurnScope::home(),
-                }
-            }
-        };
-        super::router::space_state::canonical_context_scope_key(
-            &scope.origin,
-            scope.workspace.as_ref().map(|ws| ws.root.as_path()),
-        )
+        self.inner.active_context_scope_key()
     }
 
     /// Return the external local folder bound to the active session, or the

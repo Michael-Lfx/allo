@@ -13,7 +13,7 @@ use gpui::{
 
 use super::TeamCanvasEvent;
 use super::layout::{
-    CanvasPoint, TeamCanvasCamera, TeamNodeId, TeamTreeLayout,
+    CanvasPoint, CanvasRect, TeamCanvasCamera, TeamNodeId, TeamTreeLayout,
     compute_tree_layout, compute_visibility_plan, hit_test_screen,
     preserve_manual_camera,
 };
@@ -100,6 +100,10 @@ impl TeamCanvasView {
             return project_scene(scene, expanded, order);
         }
         let mut projected = project_scene(scene, false, order);
+        // Keep attention lanes first and running work above the queued backlog.
+        projected.visible_members.sort_by_key(|m| {
+            (m.lane, m.node.state == flowy_agent::ChildWorkState::Queued)
+        });
         projected.folded_idle.append(&mut projected.history_members);
         projected.should_draw_tree |= !projected.folded_idle.is_empty();
         if expanded || projected.folded_idle.len() < SESSION_GROUP_MIN {
@@ -234,12 +238,7 @@ impl TeamCanvasView {
                 self.prev_member_order = projected.member_order;
                 self.scene = Some(scene);
                 if layout.root.is_some() {
-                    self.camera.fit_to_rect(
-                        layout.content_bounds,
-                        self.viewport_width_px(),
-                        self.viewport_height_px(),
-                        false,
-                    );
+                    self.fit_tree(layout.content_bounds, false);
                 }
                 cx.notify();
                 return outcome;
@@ -262,19 +261,9 @@ impl TeamCanvasView {
 
         self.reconcile_selection_after_update(&scene, &next_projected);
         if let Some(prev) = prev_layout.as_ref().filter(|l| l.root.is_some()) {
-            preserve_manual_camera(
-                &mut self.camera,
-                prev,
-                &next_layout,
-                self.selected.as_ref(),
-            );
+            self.preserve_camera_after_layout(prev, &next_layout);
         } else if !self.camera.user_adjusted && next_layout.root.is_some() {
-            self.camera.fit_to_rect(
-                next_layout.content_bounds,
-                self.viewport_width_px(),
-                self.viewport_height_px(),
-                false,
-            );
+            self.fit_tree(next_layout.content_bounds, false);
         }
         self.prev_member_order = next_projected.member_order;
         self.scene = Some(scene);
@@ -305,12 +294,7 @@ impl TeamCanvasView {
             );
             let next = compute_tree_layout(&projected, self.container_width_px);
             self.reconcile_folded_selection(&projected);
-            preserve_manual_camera(
-                &mut self.camera,
-                prev,
-                &next,
-                self.selected.as_ref(),
-            );
+            self.preserve_camera_after_layout(prev, &next);
         }
         cx.emit(TeamCanvasEvent::ToggleIdleGroup {
             expanded: self.idle_expanded,
@@ -318,17 +302,49 @@ impl TeamCanvasView {
         cx.notify();
     }
 
-    /// Fits all visible tree nodes inside the current viewport.
+    pub(super) fn preserve_camera_after_layout(
+        &mut self,
+        prev: &TeamTreeLayout,
+        next: &TeamTreeLayout,
+    ) {
+        preserve_manual_camera(
+            &mut self.camera,
+            prev,
+            next,
+            self.selected.as_ref(),
+        );
+        // A shorter tree can leave a deep scroll beyond the last row.
+        if self.session_members
+            && self.camera.pan_y < 0.
+            && next.content_bounds.bottom() < prev.content_bounds.bottom()
+        {
+            self.clamp_session_scroll(next.content_bounds);
+        }
+    }
+
+    // Session cards have fixed-size text. Fit the responsive width, keeping
+    // the first row in view even when the tree extends below the viewport.
+    pub(super) fn fit_tree(&mut self, bounds: CanvasRect, manual: bool) {
+        if self.session_members {
+            // The layout already accounts for the drawer margins.
+            self.camera.reset();
+            self.camera.user_adjusted = manual;
+        } else {
+            self.camera.fit_to_rect(
+                bounds,
+                self.viewport_width_px(),
+                self.viewport_height_px(),
+                manual,
+            );
+        }
+    }
+
+    /// Fits the session tree width or the complete task tree.
     pub fn fit_to_content(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(layout) = self.current_layout()
             && layout.root.is_some()
         {
-            self.camera.fit_to_rect(
-                layout.content_bounds,
-                self.viewport_width_px(),
-                self.viewport_height_px(),
-                true,
-            );
+            self.fit_tree(layout.content_bounds, true);
             cx.emit(TeamCanvasEvent::CameraChanged(self.camera));
             cx.notify();
         }
@@ -341,6 +357,25 @@ impl TeamCanvasView {
         cx.notify();
     }
 
+    pub(super) fn zoom_at_point(
+        &mut self,
+        cursor: CanvasPoint,
+        origin: CanvasPoint,
+        factor: f32,
+    ) {
+        // Keep enough height for two lines of unscaled session text.
+        let zoom = self.camera.zoom * factor;
+        self.camera.zoom_at(
+            cursor,
+            origin,
+            if self.session_members {
+                zoom.max(0.85)
+            } else {
+                zoom
+            },
+        );
+    }
+
     /// Zooms smoothly around the viewport center (toolbar `+`/`-`).
     pub fn zoom_by_factor(&mut self, factor: f32, cx: &mut Context<'_, Self>) {
         let origin = self.viewport_origin();
@@ -348,8 +383,7 @@ impl TeamCanvasView {
             self.viewport_width_px().mul_add(0.5, origin.x),
             self.viewport_height_px().mul_add(0.5, origin.y),
         );
-        self.camera
-            .zoom_at(center, origin, self.camera.zoom * factor);
+        self.zoom_at_point(center, origin, factor);
         cx.emit(TeamCanvasEvent::CameraChanged(self.camera));
         cx.notify();
     }
@@ -367,12 +401,37 @@ impl TeamCanvasView {
             self.viewport_height_px(),
         );
         if let Some(bounds) = vis.offscreen_active_bounds {
-            self.camera.fit_to_rect(
-                bounds.expand(24.0),
-                self.viewport_width_px(),
-                self.viewport_height_px(),
-                true,
-            );
+            if self.session_members {
+                let viewport = self.camera.viewport_world_rect(
+                    self.viewport_width_px(),
+                    self.viewport_height_px(),
+                );
+                let Some(target) = layout.children.iter().find(|child| {
+                    matches!(
+                        child.lane,
+                        Some(
+                            TeamWorkLane::Active
+                                | TeamWorkLane::Attention
+                                | TeamWorkLane::Problem
+                        )
+                    ) && !child.rect.intersects(&viewport)
+                }) else {
+                    return;
+                };
+                self.camera.pan_by(
+                    (viewport.center_x() - target.rect.center_x())
+                        * self.camera.zoom,
+                    (viewport.center_y() - target.rect.center_y())
+                        * self.camera.zoom,
+                );
+            } else {
+                self.camera.fit_to_rect(
+                    bounds.expand(24.0),
+                    self.viewport_width_px(),
+                    self.viewport_height_px(),
+                    true,
+                );
+            }
             cx.emit(TeamCanvasEvent::LocateOffscreenActivity);
             cx.emit(TeamCanvasEvent::CameraChanged(self.camera));
             cx.notify();
@@ -605,7 +664,6 @@ impl Render for TeamCanvasView {
                 .into_any_element();
         }
 
-        let toolbar = self.render_toolbar(&scene, &projected, cx);
         let detail_member = self.detail_open.as_ref().and_then(|key| {
             scene
                 .members
@@ -619,9 +677,7 @@ impl Render for TeamCanvasView {
             .size_full()
             .bg(t.canvas())
             .flex()
-            .flex_col()
-            .child(toolbar)
-            .child(theme::h_divider());
+            .flex_col();
 
         if projected.should_draw_tree {
             let layout =
@@ -641,8 +697,15 @@ impl Render for TeamCanvasView {
                 rendered_edges: vis.visible_edge_indices.len(),
                 offscreen_active_count: vis.offscreen_active_count,
             };
-            root =
-                root.child(self.render_tree_viewport(
+            root = root
+                .child(self.render_toolbar(
+                    &scene,
+                    &projected,
+                    vis.offscreen_active_count,
+                    cx,
+                ))
+                .child(theme::h_divider())
+                .child(self.render_tree_viewport(
                     &scene, &projected, &layout, &vis, cx,
                 ));
             if !scene.task.results.is_empty() {
@@ -659,8 +722,10 @@ impl Render for TeamCanvasView {
             }
         } else {
             self.last_cull_stats = CanvasCullStats::default();
-            root =
-                root.child(self.render_zero_member_stage(&scene, &projected));
+            root = root
+                .child(self.render_toolbar(&scene, &projected, 0, cx))
+                .child(theme::h_divider())
+                .child(self.render_zero_member_stage(&scene, &projected));
         }
 
         if let Some(member) = detail_member {

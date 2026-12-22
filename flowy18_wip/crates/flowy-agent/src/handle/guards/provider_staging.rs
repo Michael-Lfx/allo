@@ -32,6 +32,7 @@ const RESERVED_HOST_TOOLS: &[&str] = &[
     "control_work",
     "ask_user_choice",
     "inspect_file",
+    "schedule_plan",
     "write_plan",
 ];
 

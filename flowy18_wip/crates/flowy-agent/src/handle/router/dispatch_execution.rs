@@ -264,6 +264,18 @@ impl AgentRuntime {
                     )?;
             }
             let expected_deliverables = match intent {
+                // The durable read role freezes an empty output contract.
+                // An input filename or a later assistant reply is not a write.
+                DispatchIntent::Standard
+                    if plan
+                        .as_ref()
+                        .is_some_and(PlannedDispatch::scheduled_read)
+                        && req.requested_mode
+                            == Some(WorkAccessMode::ReadOnly)
+                        && req.expected_files.is_empty() =>
+                {
+                    Vec::new()
+                }
                 DispatchIntent::Standard => {
                     if req.automation_turn_scope.is_some()
                         || self.is_creation_desk_context(

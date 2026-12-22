@@ -1,11 +1,11 @@
 //! Host-side artifact catalog, retry-delivery, and override delivery flows.
 
 use super::{
-    AgentHandle, AgentUpdate, ArtifactRecord, ArtifactStore, BTreeSet,
-    ChatLine, DeliveryCommit, HostState, Path, PathBuf, SessionOrigin,
-    SessionRole, TurnStatus, apply_delivery_commit_to_live, confined_to,
-    confirm_commit_audit, lock, log_storage_io_error, next_stamp, now_ms,
-    persist_index, reconcile_partial_work_after_override,
+    AgentHandle, AgentRuntime, AgentUpdate, ArtifactRecord, ArtifactStore,
+    BTreeSet, ChatLine, DeliveryCommit, HostState, Path, PathBuf,
+    SessionOrigin, SessionRole, TurnStatus, apply_delivery_commit_to_live,
+    confined_to, confirm_commit_audit, lock, log_storage_io_error, next_stamp,
+    now_ms, persist_index, reconcile_partial_work_after_override,
 };
 use crate::artifact_store::PublicationState;
 
@@ -28,16 +28,21 @@ impl HostState {
     }
 }
 
-impl AgentHandle {
-    /// The host-side artifact catalog API. A missing store means startup
-    /// storage initialization failed; callers should surface a storage error.
-    pub fn artifact_store(&self) -> Result<ArtifactStore, &'static str> {
-        self.inner
-            .state
+impl AgentRuntime {
+    pub(super) fn artifact_store(&self) -> Result<ArtifactStore, &'static str> {
+        self.state
             .artifact_store
             .get()
             .cloned()
             .ok_or("notice.session_storage_failed")
+    }
+}
+
+impl AgentHandle {
+    /// The host-side artifact catalog API. A missing store means startup
+    /// storage initialization failed; callers should surface a storage error.
+    pub fn artifact_store(&self) -> Result<ArtifactStore, &'static str> {
+        self.inner.artifact_store()
     }
 
     /// A confirmed source deletion is separate from a temporarily missing

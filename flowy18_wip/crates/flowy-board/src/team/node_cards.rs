@@ -3,7 +3,7 @@
 
 use flowy_agent::ChildWorkState;
 use flowy_ui as theme;
-use flowy_ui::Clickable as _;
+use flowy_ui::{Clickable as _, FixedWidth as _};
 use gpui::{
     Animation, AnimationExt, AnyElement, ClickEvent, Context, FontWeight,
     SharedString, div, prelude::*, px,
@@ -38,6 +38,7 @@ impl TeamCanvasView {
         &self,
         scene: &TeamCanvasScene,
         projected: &ProjectedScene,
+        offscreen: usize,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let t = self.theme;
@@ -101,8 +102,9 @@ impl TeamCanvasView {
             )
         };
 
-        let mut right =
-            div().flex_none().flex().items_center().gap(px(4.)).child(
+        let mut right = div().flex_none().flex().items_center().gap(px(4.));
+        if !self.session_members {
+            right = right.child(
                 div()
                     .debug_selector(|| "team-canvas-counters".to_owned())
                     .text_size(t.helper_size())
@@ -110,17 +112,14 @@ impl TeamCanvasView {
                     .pr(px(4.))
                     .child(counters),
             );
+        }
 
         if projected.should_draw_tree {
-            if self.can_collapse(projected) {
+            if !self.session_members && self.can_collapse(projected) {
                 right = right.child(
                     theme::Button::new(
                         "team-canvas-fold-idle",
-                        if self.session_members {
-                            self.labels.collapse_members_label.clone()
-                        } else {
-                            self.labels.idle_group_collapse_label.clone()
-                        },
+                        self.labels.idle_group_collapse_label.clone(),
                     )
                     .variant(theme::ControlVariant::Secondary)
                     .size(theme::ControlSize::Small)
@@ -209,6 +208,82 @@ impl TeamCanvasView {
                 );
         }
 
+        if self.session_members && projected.should_draw_tree {
+            let mut heading = div().w_full().flex().items_center().gap(px(4.));
+            let mut controls = div().w_full().flex().items_center().gap(px(4.));
+            if !projected.folded_idle.is_empty() || self.can_collapse(projected)
+            {
+                let (label, icon) = if self.idle_expanded {
+                    (
+                        &self.labels.collapse_members_label,
+                        theme::icons::chevron_up(),
+                    )
+                } else {
+                    (
+                        &self.labels.idle_group_expand_hint,
+                        theme::icons::chevron_down(),
+                    )
+                };
+                let toggle = div()
+                    .debug_selector(|| "team-canvas-fold-idle".to_owned())
+                    .flex_none()
+                    .w(px(138.))
+                    .child(
+                        theme::Button::new(
+                            "team-canvas-fold-idle",
+                            label.clone(),
+                        )
+                        .icon(icon.size(px(14.)))
+                        .primary()
+                        .full_width()
+                        .size(theme::ControlSize::Small)
+                        .on_click(cx.listener(
+                            |view, _, _, cx| view.toggle_idle_group(cx),
+                        )),
+                    );
+                if self.container_width_px < 320. {
+                    heading = heading.child(toggle);
+                } else {
+                    controls = controls.child(toggle);
+                }
+            }
+            controls = controls.child(div().flex_1().min_w_0());
+            if offscreen > 0 {
+                let label = format!(
+                    "{} ({}) · {}",
+                    self.labels.offscreen_active_prefix,
+                    offscreen,
+                    self.labels.locate_offscreen_label
+                );
+                controls = controls.child(
+                    theme::IconButton::new(
+                        "team-canvas-locate-offscreen",
+                        label,
+                        theme::icons::search().size(px(14.)),
+                    )
+                    .framed()
+                    .extent(px(28.))
+                    .on_click(cx.listener(
+                        |view, _, _, cx| view.locate_offscreen_activity(cx),
+                    )),
+                );
+            }
+            return div()
+                .w_full()
+                .flex_none()
+                .px(px(8.))
+                .py(px(8.))
+                .bg(t.card())
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(heading.child(left.overflow_hidden()))
+                .child(controls.child(right.debug_selector(|| {
+                    "team-canvas-camera-controls".to_owned()
+                })))
+                .into_any_element();
+        }
+
         div()
             .w_full()
             .px(px(12.))
@@ -243,7 +318,11 @@ impl TeamCanvasView {
             .w(px(rect.width))
             .h(px(rect.height))
             .px(px(10.))
-            .py(px(8.))
+            .py(if self.session_members && self.camera.zoom < 1. {
+                px(4.)
+            } else {
+                px(8.)
+            })
             .rounded(t.radius_card())
             .border_1()
             .border_color(if selected {
@@ -274,7 +353,11 @@ impl TeamCanvasView {
                             .whitespace_nowrap()
                             .truncate()
                             .font(theme::ui_font())
-                            .text_size(t.helper_size())
+                            .text_size(if self.session_members {
+                                t.body_size()
+                            } else {
+                                t.helper_size()
+                            })
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.ink())
                             .child(scene.root_label.clone()),
@@ -344,6 +427,43 @@ impl TeamCanvasView {
             node.key.root_session_id, node.key.work_id
         ));
 
+        let title = div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .truncate()
+            .font(theme::ui_font())
+            .text_size(if self.session_members {
+                t.body_size()
+            } else {
+                t.helper_size()
+            })
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(t.ink())
+            .child(member.disambiguated_title.clone());
+        let status = theme::StatusPill::new(status_text)
+            .compact()
+            .colors(pill_bg, pill_fg);
+        let hint = div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .truncate()
+            .text_size(t.helper_size())
+            .text_color(t.muted())
+            .child(secondary);
+        let row = div().w_full().flex().items_center().gap(px(6.));
+        let (first, second) = if self.session_members {
+            // Keep the full card width for the member's name, even when a
+            // translated state label is longer than the name itself.
+            (
+                title.w_full(),
+                row.child(status.text_size(t.helper_size()))
+                    .child(hint.flex_1()),
+            )
+        } else {
+            (row.child(title.flex_1()).child(status), hint.w_full())
+        };
         let card = theme::interactive(element_id, a11y, &t)
             .debug_selector(move || selector_id)
             .absolute()
@@ -352,7 +472,11 @@ impl TeamCanvasView {
             .w(px(rect.width))
             .h(px(rect.height))
             .px(px(10.))
-            .py(px(8.))
+            .py(if self.session_members && self.camera.zoom < 1. {
+                px(4.)
+            } else {
+                px(8.)
+            })
             .rounded(t.radius_tile())
             .border_1()
             .border_color(if selected { t.ink() } else { border })
@@ -365,42 +489,8 @@ impl TeamCanvasView {
             .flex_col()
             .justify_between()
             .gap(px(4.))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .font(theme::ui_font())
-                            .text_size(t.helper_size())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.ink())
-                            .child(member.disambiguated_title.clone()),
-                    )
-                    .child(
-                        theme::StatusPill::new(status_text)
-                            .compact()
-                            .colors(pill_bg, pill_fg),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .truncate()
-                    .text_size(t.helper_size())
-                    .text_color(t.muted())
-                    .child(secondary),
-            )
+            .child(first)
+            .child(second)
             .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
                 view.select_member(
                     work_key.clone(),
@@ -445,7 +535,11 @@ impl TeamCanvasView {
             .w(px(rect.width))
             .h(px(rect.height))
             .px(px(10.))
-            .py(px(8.))
+            .py(if self.session_members && self.camera.zoom < 1. {
+                px(4.)
+            } else {
+                px(8.)
+            })
             .rounded(t.radius_tile())
             .border_1()
             .border_color(if selected {
@@ -476,7 +570,11 @@ impl TeamCanvasView {
                             .whitespace_nowrap()
                             .truncate()
                             .font(theme::ui_font())
-                            .text_size(t.helper_size())
+                            .text_size(if self.session_members {
+                                t.body_size()
+                            } else {
+                                t.helper_size()
+                            })
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.ink())
                             .child(title),

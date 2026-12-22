@@ -9,6 +9,7 @@ use super::{
     read_task, revision::check_dependencies, validate_goal, validate_key,
 };
 use crate::ids::{BoardTaskId, ContentDigest};
+use crate::sqlite_runtime::{AssignmentDraft, assignments::insert_assignment};
 use crate::store_error::{StoreError, StoreResult};
 
 impl RuntimeStore {
@@ -21,6 +22,34 @@ impl RuntimeStore {
         append_to: Option<&str>,
         items: &[RouterTaskDraft],
     ) -> StoreResult<Vec<RouterTask>> {
+        self.save_batch(scope, source_key, append_to, items, None)
+    }
+
+    /// Commit one prepared assignment per item in input order. Replays
+    /// observe current tasks without reopening any assignment.
+    pub fn save_scheduled_tasks(
+        &self,
+        scope: &RouterTaskScope,
+        source_key: &str,
+        items: &[RouterTaskDraft],
+        roles: &[AssignmentDraft],
+    ) -> StoreResult<Vec<RouterTask>> {
+        if items.len() != roles.len() {
+            return Err(StoreError::InvalidRouterTask(
+                "assignment count mismatch",
+            ));
+        }
+        self.save_batch(scope, source_key, None, items, Some(roles))
+    }
+
+    fn save_batch(
+        &self,
+        scope: &RouterTaskScope,
+        source_key: &str,
+        append_to: Option<&str>,
+        items: &[RouterTaskDraft],
+        roles: Option<&[AssignmentDraft]>,
+    ) -> StoreResult<Vec<RouterTask>> {
         validate_key(source_key)?;
         if let Some(plan_key) = append_to {
             validate_key(plan_key)?;
@@ -29,6 +58,14 @@ impl RuntimeStore {
             }
         }
         let digest = batch_digest(append_to, items)?;
+        // Preserve the plan-only digest. Bind scheduled replays to the
+        // original role requests even after replacement or goal revision.
+        let digest = if let Some(roles) = roles {
+            ContentDigest::from_bytes(&serde_json::to_vec(&(digest, roles))?)
+                .to_hex()
+        } else {
+            digest
+        };
         let plan_key = append_to.unwrap_or(source_key);
         self.with_short_write_tx(|tx| {
             let conn = &tx.tx;
@@ -57,6 +94,11 @@ impl RuntimeStore {
             }
             if tasks.iter().any(|task| !task.depends_on.is_empty()) {
                 check_dependencies(conn, scope, plan_key)?;
+            }
+            if let Some(roles) = roles {
+                for (task, role) in tasks.iter().zip(roles) {
+                    insert_assignment(conn, scope, &task.task_id, task.goal_rev, role, None)?;
+                }
             }
             Ok(tasks)
         })

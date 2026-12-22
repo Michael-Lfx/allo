@@ -28,6 +28,7 @@ mod r07_fold_loopback_tests;
 mod retry_attachments;
 #[cfg(test)]
 mod router_tests;
+mod schedule_plan;
 pub(super) mod space_state;
 #[cfg(test)]
 mod space_state_tests;

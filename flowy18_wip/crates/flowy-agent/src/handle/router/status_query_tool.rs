@@ -22,6 +22,7 @@ use super::space_state;
 use crate::handle::{AgentRuntime, WorkspaceTargetCandidate, lock};
 
 pub(super) fn query_work_status_tool(
+    text_plan: Arc<std::sync::atomic::AtomicBool>,
     harness: Weak<AgentRuntime>,
     router_id: String,
     is_announcement: bool,
@@ -47,6 +48,7 @@ pub(super) fn query_work_status_tool(
             let harness = Weak::clone(&harness);
             let router_id = router_id.clone();
             let turn_scope = turn_scope.clone();
+            let text_plan = Arc::clone(&text_plan);
             Box::pin(async move {
                 let Some(harness) = harness.upgrade() else {
                     return ToolExecutionResult::error(
@@ -122,7 +124,8 @@ pub(super) fn query_work_status_tool(
                         });
                         let store = h.state.artifact_store.get();
                         let read_outcome = if !is_announcement
-                            && (include_full_text || req_artifact_id.is_some())
+                            && (req_artifact_id.is_some() || (include_full_text
+                                && !text_plan.load(std::sync::atomic::Ordering::Acquire)))
                         {
                             let caller_sub = caller_submission_id
                                 .as_deref()

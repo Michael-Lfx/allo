@@ -220,6 +220,7 @@ fn router_and_readonly_worker_never_invoke_or_expose_providers_while_router_sees
             "dispatch_work",
             "inspect_file",
             "query_work_status",
+            "schedule_plan",
             "write_plan",
         ]
     );
