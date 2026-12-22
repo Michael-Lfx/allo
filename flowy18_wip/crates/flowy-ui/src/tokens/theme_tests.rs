@@ -51,8 +51,15 @@ mod tests {
                     contrast(t.accent(), t.on_accent()) >= 4.5,
                     "accent {accent:?}"
                 );
+                for bg in [t.canvas(), t.user_bubble()] {
+                    assert!(
+                        contrast(t.message_ink(), bg) >= contrast(t.ink(), bg)
+                    );
+                }
                 for bg in [t.card(), t.canvas(), t.dock(), t.soft()] {
-                    assert!(contrast(t.muted(), bg) >= 4.5);
+                    assert!(
+                        contrast(t.muted(), bg) >= if dark { 4.5 } else { 6.5 }
+                    );
                     assert!(contrast(t.status_active(), bg) >= 4.5);
                     assert!(
                         contrast(

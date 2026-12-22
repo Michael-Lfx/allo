@@ -153,7 +153,7 @@ impl ChatFeed {
                         .min_w_0()
                         .text_sm()
                         .font_weight(FontWeight(450.))
-                        .text_color(t.ink())
+                        .text_color(t.message_ink())
                         .whitespace_normal()
                         .child(crate::selectable::label(clean)),
                 )

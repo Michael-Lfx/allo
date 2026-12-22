@@ -78,6 +78,14 @@ impl Renderer<'_> {
         theme::ui_font_for_locale(self.labels.locale)
     }
 
+    fn body_ink(&self) -> Rgba {
+        if self.scope.is_some() {
+            self.theme.message_ink()
+        } else {
+            self.theme.ink()
+        }
+    }
+
     fn control(&self) -> usize {
         let id = self.next_control.get();
         self.next_control.set(id + 1);
@@ -313,7 +321,7 @@ impl Renderer<'_> {
                 result = result.child(self.prose_inner(
                     &nodes[first..index],
                     &body_font,
-                    self.theme.ink(),
+                    self.body_ink(),
                     &mut skip_task,
                     ProseKind::Body,
                 ));
@@ -325,7 +333,7 @@ impl Renderer<'_> {
             result = result.child(self.prose_inner(
                 &nodes[first..],
                 &body_font,
-                self.theme.ink(),
+                self.body_ink(),
                 &mut skip_task,
                 ProseKind::Body,
             ));
@@ -378,7 +386,7 @@ impl Renderer<'_> {
                         .copied()
                         .unwrap_or(Alignment::None);
                     let el = self
-                        .table_cell_prose(content, &face, self.theme.ink())
+                        .table_cell_prose(content, &face, self.body_ink())
                         .debug_selector(move || {
                             format!("markdown-cell-{row_idx}-{col_idx}")
                         })
@@ -425,7 +433,7 @@ impl Renderer<'_> {
                 self.prose_inner(
                     children,
                     &body_font,
-                    self.theme.ink(),
+                    self.body_ink(),
                     skip_task,
                     ProseKind::Body,
                 )
@@ -437,7 +445,7 @@ impl Renderer<'_> {
                     .prose_inner(
                         children,
                         &heading_font,
-                        self.theme.ink(),
+                        self.body_ink(),
                         &mut false,
                         ProseKind::Heading,
                     )
