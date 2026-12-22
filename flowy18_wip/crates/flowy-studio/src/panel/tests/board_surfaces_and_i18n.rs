@@ -207,7 +207,7 @@ fn board_preview_failed_gate_uses_inspected_board_session_not_chat_feed(
 }
 
 #[gpui::test]
-fn quote_file_from_board_opens_inspected_session_and_attaches_quote(
+fn quote_file_from_board_never_switches_root_or_inserts_raw_path(
     cx: &mut gpui::TestAppContext,
 ) {
     let root = crate::test_support::temp_test_path("flowy-panel-board-quote");
@@ -234,7 +234,9 @@ fn quote_file_from_board_opens_inspected_session_and_attaches_quote(
         );
 
         panel.open_board(cx);
-        panel.update_board_state(cx, |s| { s.enter_session(sid_a.clone()); });
+        panel.update_board_state(cx, |s| {
+            s.enter_session(sid_a.clone());
+        });
         panel.open_board_agent_trace(
             crate::board::state::ROUTER_AGENT_ID.into(),
             sid_a.clone(),
@@ -246,23 +248,14 @@ fn quote_file_from_board_opens_inspected_session_and_attaches_quote(
         panel.drawer.update(cx, |drawer, _| {
             drawer.preview_state.file = Some("/tmp/q.md".into());
         });
-
-        panel.quote_file_to_composer("/tmp/q.md", None, cx);
-        assert_ne!(panel.surface, StudioSurface::Board);
-        assert!(panel.board_state(cx).active_modal.is_none());
-        assert!(panel.drawer.read(cx).preview_state.file.is_none());
+        panel.quote_file_to_composer("/tmp/q.md", cx);
+        assert_eq!(panel.surface, StudioSurface::Board);
         assert_eq!(
             panel.agent.active_session_id().as_deref(),
-            Some(sid_a.as_str()),
-            "quoting from Board must switch active session to inspected session A"
+            Some(sid_b.as_str())
         );
-        assert!(
-            panel
-                .active_quote
-                .as_ref()
-                .is_some_and(|q| q.excerpt.contains("q.md")),
-            "attached file quote must survive transition from Board"
-        );
+        assert!(panel.active_quote.is_none());
+        assert!(panel.pending_composer_inputs.is_empty());
     });
 
     drop(panel);

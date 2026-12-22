@@ -211,7 +211,6 @@ pub fn filter_work_artifacts(
 pub struct DrawerHubLabels {
     pub go_to_library: String,
     pub work_empty_deliverables: String,
-    pub continue_editing: String,
     pub related_materials: String,
 }
 
@@ -222,7 +221,6 @@ impl DrawerHubLabels {
         Self {
             go_to_library: i18n.t("drawer.go_to_library"),
             work_empty_deliverables: i18n.t("drawer.work_empty_deliverables"),
-            continue_editing: i18n.t("drawer.continue_editing"),
             related_materials: i18n.t("drawer.section_related_materials"),
         }
     }

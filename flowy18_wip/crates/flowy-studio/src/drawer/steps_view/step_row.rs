@@ -80,7 +80,6 @@ impl WorkbenchDrawer {
                         title: heading,
                         subtitle: snippet,
                         detail,
-                        fix_prompt: None,
                         expanded,
                         copied,
                         policy,
@@ -114,7 +113,7 @@ impl WorkbenchDrawer {
                     (theme::icons::workflow().size(px(13.)), self.theme.ink())
                 };
                 let title = if redacted_target.is_empty() {
-                    redacted_name.clone()
+                    redacted_name
                 } else {
                     format!(
                         "{redacted_name} | {}",
@@ -178,19 +177,6 @@ impl WorkbenchDrawer {
                 } else {
                     StepDetailSlot::ExpandableCollapsed
                 };
-                let fix_summary = (mount_detail && can_expand && is_error)
-                    .then(|| {
-                        let msg =
-                            result.as_ref().map_or("", |(_, out)| out.as_str());
-                        let localized_msg =
-                            Self::localize_step_text_with(msg, &|key| {
-                                self.t(key)
-                            });
-                        bounded_redacted_text(
-                            &format!("{redacted_name}: {localized_msg}"),
-                            240,
-                        )
-                    });
                 self.render_expandable_step_shell(
                     ExpandableStepRow {
                         item_id,
@@ -199,7 +185,6 @@ impl WorkbenchDrawer {
                         title,
                         subtitle,
                         detail,
-                        fix_prompt: fix_summary.map(|s| (s, None)),
                         expanded,
                         copied,
                         policy,
@@ -239,11 +224,6 @@ impl WorkbenchDrawer {
                 } else {
                     StepDetailSlot::ExpandableCollapsed
                 };
-                let fix_prompt =
-                    (mount_detail && can_expand && is_error).then(|| {
-                        let body = localized.as_deref().unwrap_or("");
-                        (bounded_redacted_text(body, 240), None)
-                    });
                 self.render_expandable_step_shell(
                     ExpandableStepRow {
                         item_id,
@@ -260,7 +240,6 @@ impl WorkbenchDrawer {
                         title,
                         subtitle: snippet,
                         detail,
-                        fix_prompt,
                         expanded,
                         copied,
                         policy,
@@ -290,7 +269,6 @@ impl WorkbenchDrawer {
                         title,
                         subtitle: String::new(),
                         detail,
-                        fix_prompt: None,
                         expanded,
                         copied,
                         policy,

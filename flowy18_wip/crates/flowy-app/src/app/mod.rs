@@ -13,7 +13,6 @@ mod shell;
 mod skills;
 mod state;
 mod studio_bridge;
-mod updates;
 
 use crate::i18n::{I18n, Locale};
 use crate::prefs::Preferences;
@@ -59,7 +58,6 @@ pub enum Screen {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Studio,
-    Updates,
     Board,
     // Computer,
     // Agent,
@@ -107,7 +105,7 @@ pub struct FlowyApp {
     personalization: Entity<personalization::PersonalizationController>,
     pub user_menu: bool,
     notifications: notifications::NotificationCenter,
-    updates: updates::UpdatesState,
+    pages_open: bool,
     pub prefs: Preferences,
     pub i18n: I18n,
     cloud_sync: Entity<runtime::cloud_sync::CloudSyncRuntime>,
@@ -207,7 +205,7 @@ impl FlowyApp {
         self.set_input_text(&self.quick_search.query, "", cx);
         self.dismiss_transient_popovers(cx);
         self.clear_notifications_for_sign_out();
-        self.updates.reset();
+        self.pages_open = false;
         self.notice = None;
         self.undo_verify_task = None;
         self.memory_return_context = None;
@@ -334,6 +332,20 @@ impl FlowyApp {
             settings::SettingsEvent::Notice(key) => self.note(key, cx),
             settings::SettingsEvent::AboutPageOpened => {
                 self.mark_current_ota_notification_read(cx);
+            }
+            settings::SettingsEvent::OpenEnvironment => {
+                self.close_settings(cx);
+                self.close_dock_popovers();
+                self.prepare_dock_popover_toggle(cx);
+                self.studio.update(
+                    cx,
+                    flowy_studio::StudioPanel::toggle_env_status_popover,
+                );
+                cx.notify();
+            }
+            settings::SettingsEvent::OpenSection(Section::More) => {
+                self.close_settings(cx);
+                self.select_navigation("personalization", Section::More, cx);
             }
             settings::SettingsEvent::OpenSection(section) => {
                 self.close_settings(cx);
@@ -689,10 +701,7 @@ impl FlowyApp {
             }
             E::Notice(key) => self.note(key, cx),
             E::OpenConversation(sid) => {
-                self.push_section(Section::Studio, cx);
-                self.studio.update(cx, |panel, cx| {
-                    panel.open_session(sid, cx);
-                });
+                self.focus_current_conversation(sid, cx);
             }
             E::OpenAutomationsPopover { session_id, target } => {
                 let active = self.studio.read(cx).agent.active_session_id();
@@ -926,9 +935,7 @@ impl FlowyApp {
                         panel.clear_memory_preview(cx);
                     }
                     panel.revalidate_dialogue_memory(cx);
-                    if !panel.is_read_only_receipt_active() {
-                        panel.focus_composer_on_next_render(cx);
-                    }
+                    panel.focus_composer_on_next_render(cx);
                 });
             } else if exists_active {
                 self.studio.update(cx, |panel, cx| {
@@ -972,9 +979,7 @@ impl FlowyApp {
                     panel.set_surface(flowy_studio::StudioSurface::Home, cx);
                 }
                 panel.revalidate_dialogue_memory(cx);
-                if !panel.is_read_only_receipt_active() {
-                    panel.focus_composer_on_next_render(cx);
-                }
+                panel.focus_composer_on_next_render(cx);
             });
         }
         self.sync_studio_shell_nav(cx);

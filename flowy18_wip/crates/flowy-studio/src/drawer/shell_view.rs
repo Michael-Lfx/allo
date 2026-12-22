@@ -243,7 +243,7 @@ impl WorkbenchDrawer {
     }
 
     /// Unified right-hand workbench drawer: pinned Hub (`Deliverables`) plus
-    /// dynamic `Steps`, `FilePreview`, and single-slot `WorkInspector` tabs.
+    /// dynamic `Steps`, `FilePreview`, and `WorkInspector` tabs.
     pub fn render_drawer(
         &self,
         window: &mut Window,
@@ -259,11 +259,12 @@ impl WorkbenchDrawer {
         let active_session = self.cached_active_session_id();
         let deliverable_badge_count = self.deliverable_count(cx);
 
-        let showing_team = self.team.open
-            && self.drawer_deck.active() == &DrawerTabId::Deliverables;
+        let showing_team = self.drawer_deck.active().is_team();
         let raw_body = match self.drawer_deck.active() {
-            DrawerTabId::Deliverables if showing_team => self.team_view(cx),
-            DrawerTabId::Deliverables => self.workbench_hub_view(window, cx),
+            DrawerTabId::Team | DrawerTabId::TeamTask(_) => self.team_view(cx),
+            DrawerTabId::Blank | DrawerTabId::Deliverables => {
+                self.workbench_hub_view(window, cx)
+            }
             DrawerTabId::FilePreview(path) => {
                 let path_str = path.to_string_lossy();
                 match (&self.preview_state.file, self.preview_state.body()) {
@@ -296,9 +297,17 @@ impl WorkbenchDrawer {
                         .into_any_element()
                 }
             }
-            DrawerTabId::Steps => {
-                self.steps_tab_view(active_session.as_deref(), window, cx)
-            }
+            DrawerTabId::Steps => div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(self.hub_context_summary_row(cx))
+                .child(self.steps_tab_view(
+                    active_session.as_deref(),
+                    window,
+                    cx,
+                ))
+                .into_any_element(),
             DrawerTabId::Diagnostics => self.diagnostics_tab_view(window, cx),
         };
 
@@ -359,6 +368,15 @@ impl WorkbenchDrawer {
                             .into_any_element()
                     } else {
                         theme::scroll_area("drawer-scroll", &self.theme)
+                            .when(
+                                matches!(
+                                    self.drawer_deck.active(),
+                                    DrawerTabId::WorkInspector(_)
+                                ),
+                                |area| {
+                                    area.track_scroll(&self.inspector_scroll)
+                                },
+                            )
                             .a11y_label(
                                 self.t("a11y.scroll_deliverables_drawer"),
                             )

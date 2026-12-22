@@ -5,14 +5,16 @@
 //! caller-supplied [`ChildWorkSummary`] iterator with zero `AgentHandle` lock
 //! scans.
 
+use crate::drawer::tab_bar_view::TeamTarget;
 use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use flowy_agent::{ChildWorkState, ChildWorkSummary, SessionRole};
 use flowy_i18n::{I18n, Locale};
+use flowy_studio_ports::task_projection::{TaskBoard, TaskRow};
 use gpui::{App, Window};
 
 use super::snapshot::clean_public_task_title;
@@ -130,6 +132,7 @@ impl TaskDrawerGroup {
 /// One deduplicated, display-ready task row in the floating task drawer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskDrawerRow {
+    pub task: Option<Arc<TeamTarget>>,
     pub work_id: String,
     pub root_session_id: String,
     pub title: String,
@@ -218,7 +221,6 @@ pub struct TaskDrawerLabels {
     pub group_running: String,
     pub group_queued: String,
     pub group_recent: String,
-    pub back_to_main: String,
     /// Template containing `{count}` for the footer expand row.
     pub all_tasks_template: String,
     pub back_to_recent: String,
@@ -264,7 +266,6 @@ impl TaskDrawerLabels {
             group_running: i18n.t("task_drawer.group_running"),
             group_queued: i18n.t("task_drawer.group_queued"),
             group_recent: i18n.t("task_drawer.group_recent"),
-            back_to_main: i18n.t("task_drawer.back_to_main"),
             all_tasks_template: i18n
                 .tf("task_drawer.all_tasks_count", count_var),
             back_to_recent: i18n.t("task_drawer.back_to_recent"),
@@ -308,13 +309,12 @@ impl TaskDrawerLabels {
 /// Action emitted when the user interacts with [`super::TaskDrawerView`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TaskDrawerAction {
-    /// Row click opens the target work directly in the main stage (no inspect-first step).
-    OpenWorkInMainStage {
+    OpenTask(Arc<TeamTarget>),
+    OpenWorkDetail {
         root_session_id: String,
         work_id: String,
         title: String,
     },
-    ReturnToMainChat,
     ToggleShowAll,
     LoadMore,
     Close,
@@ -482,15 +482,17 @@ fn dedup_works_with_capacity<'a>(
 }
 
 fn summarize_counts(
-    merged: &[MergedWork<'_>],
+    states: impl Iterator<Item = ChildWorkState>,
     visible_limit: usize,
 ) -> TaskDrawerCounts {
     let mut running_count = 0_usize;
     let mut waiting_count = 0_usize;
     let mut active_total = 0_usize;
 
-    for entry in merged {
-        match task_drawer_group(entry.state) {
+    let mut total_count = 0;
+    for state in states {
+        total_count += 1;
+        match task_drawer_group(state) {
             TaskDrawerGroup::Waiting => {
                 waiting_count += 1;
                 active_total += 1;
@@ -510,7 +512,7 @@ fn summarize_counts(
         running_count,
         waiting_count,
         active_total,
-        total_count: merged.len(),
+        total_count,
         overflow_active: active_total.saturating_sub(visible_limit),
     }
 }
@@ -522,7 +524,9 @@ fn visible_snapshot_works(
         .sessions
         .iter()
         .filter(|session| {
-            !session.summary.archived && session.role == SessionRole::Router
+            snapshot.active_session_id.as_ref() == Some(&session.summary.id)
+                && !session.summary.archived
+                && session.role == SessionRole::Router
         })
         .flat_map(|session| {
             let root_id = session.summary.id.as_str();
@@ -538,7 +542,9 @@ fn snapshot_works_capacity_hint(snapshot: &StudioReadSnapshot) -> usize {
         .sessions
         .iter()
         .filter(|session| {
-            !session.summary.archived && session.role == SessionRole::Router
+            snapshot.active_session_id.as_ref() == Some(&session.summary.id)
+                && !session.summary.archived
+                && session.role == SessionRole::Router
         })
         .map(|session| session.child_works.len())
         .sum()
@@ -576,7 +582,8 @@ fn project_task_drawer_filtered_with_capacity<'a>(
 ) -> TaskDrawerProjection {
     let visible_limit = task_drawer_visible_limit(viewport_height_px);
     let merged = dedup_works_with_capacity(works, capacity_hint, is_visible);
-    let counts = summarize_counts(&merged, visible_limit);
+    let counts =
+        summarize_counts(merged.iter().map(|w| w.state), visible_limit);
 
     let mut rows: Vec<TaskDrawerRow> = merged
         .into_iter()
@@ -594,6 +601,7 @@ fn project_task_drawer_filtered_with_capacity<'a>(
             let is_selected = active_work_id
                 .is_some_and(|active| active == entry.primary.work_id);
             TaskDrawerRow {
+                task: None,
                 work_id: entry.primary.work_id.clone(),
                 root_session_id: entry.primary.root_session_id.clone(),
                 title,
@@ -637,14 +645,98 @@ pub fn project_task_drawer_from_read_snapshot(
     viewport_height_px: f32,
     i18n: &I18n,
 ) -> TaskDrawerProjection {
-    project_task_drawer_filtered_with_capacity(
+    let mut projection = project_task_drawer_filtered_with_capacity(
         visible_snapshot_works(snapshot),
         snapshot_works_capacity_hint(snapshot),
         active_work_id,
         viewport_height_px,
         i18n,
         |_| true,
-    )
+    );
+    if let Some(board) = current_task_board(snapshot) {
+        let (plans, assigned) = planned_tasks(board);
+        let mut rows: Vec<_> = projection
+            .rows
+            .iter()
+            .filter(|row| {
+                row.root_session_id != board.root_session_id
+                    || !assigned.contains(row.work_id.as_str())
+            })
+            .cloned()
+            .collect();
+        rows.extend(plans.into_iter().map(|(task, state)| {
+            let title = clean_public_task_title(
+                i18n,
+                task.title.as_deref().unwrap_or_default(),
+                "chat.bg_task_fallback",
+            );
+            TaskDrawerRow {
+                task: Some(TeamTarget::new(board, task, None)),
+                work_id: task.task_id.clone(),
+                root_session_id: board.root_session_id.clone(),
+                title,
+                subtitle: None,
+                state,
+                group: task_drawer_group(state),
+                badge_key: if task.assignments.is_empty() {
+                    if task.unavailable > 0 {
+                        "drawer.task_unavailable"
+                    } else {
+                        "drawer.task_preparing"
+                    }
+                } else {
+                    work_state_badge_key(state)
+                },
+                is_spinning: is_spinning_state(state),
+                is_selected: false,
+                updated_at: 0,
+            }
+        }));
+        rows.sort_by_key(|row| {
+            (task_drawer_state_rank(row.state), row.task.is_none())
+        });
+        projection.counts = summarize_counts(
+            rows.iter().map(|row| row.state),
+            projection.visible_limit,
+        );
+        projection.rows = rows.into();
+    }
+    projection
+}
+
+fn current_task_board(snapshot: &StudioReadSnapshot) -> Option<&TaskBoard> {
+    snapshot.task_board.as_deref().filter(|board| {
+        snapshot.active_session_id.as_ref() == Some(&board.root_session_id)
+            && snapshot.sessions.iter().any(|session| {
+                session.summary.id == board.root_session_id
+                    && session.role == SessionRole::Router
+                    && !session.summary.archived
+            })
+    })
+}
+
+fn planned_tasks(
+    board: &TaskBoard,
+) -> (Vec<(&TaskRow, ChildWorkState)>, HashSet<&str>) {
+    let mut seen = HashSet::new();
+    let mut assigned = HashSet::new();
+    let mut plans = Vec::new();
+    for task in &board.tasks {
+        if !seen.insert((task.task_id.as_str(), task.goal_rev)) {
+            continue;
+        }
+        let state = task
+            .assignments
+            .iter()
+            .map(|a| {
+                assigned.insert(a.member.work_id.as_str());
+                a.member.state
+            })
+            .min_by_key(|state| task_drawer_state_rank(*state))
+            .unwrap_or(ChildWorkState::Idle);
+        plans.push((task, state));
+    }
+    (plans, assigned)
 }
 
 /// Computes deduplicated badge counts from [`StudioReadSnapshot`] without
@@ -660,7 +752,19 @@ pub fn project_task_drawer_counts_from_read_snapshot(
         snapshot_works_capacity_hint(snapshot),
         |_| true,
     );
-    summarize_counts(&merged, visible_limit)
+    if let Some(board) = current_task_board(snapshot) {
+        let (plans, assigned) = planned_tasks(board);
+        let states = merged
+            .iter()
+            .filter(|w| {
+                w.primary.root_session_id != board.root_session_id
+                    || !assigned.contains(w.primary.work_id.as_str())
+            })
+            .map(|w| w.state)
+            .chain(plans.into_iter().map(|(_, state)| state));
+        return summarize_counts(states, visible_limit);
+    }
+    summarize_counts(merged.iter().map(|w| w.state), visible_limit)
 }
 
 #[derive(Debug)]
@@ -701,6 +805,26 @@ pub struct TaskDrawerCache {
 }
 
 impl TaskDrawerCache {
+    pub(crate) fn validate(
+        &self,
+        snapshot: &StudioReadSnapshot,
+        versions: (u64, u64),
+    ) -> bool {
+        if snapshot.task_versions == Some(versions)
+            && snapshot.task_board.as_ref().is_none_or(|board| {
+                (board.access_epoch, board.task_revision) == versions
+                    && Some(&board.root_session_id)
+                        == snapshot.active_session_id.as_ref()
+            })
+        {
+            return true;
+        }
+        let mut inner = self.inner.borrow_mut();
+        inner.badge = None;
+        inner.projection = None;
+        false
+    }
+
     /// Returns cached `(running_count, waiting_count, active_total)` for
     /// `snapshot_rev`, recomputing only when `snapshot_rev` changes.
     #[must_use]
@@ -708,7 +832,11 @@ impl TaskDrawerCache {
         &self,
         snapshot_rev: u64,
         snapshot: &StudioReadSnapshot,
+        versions: (u64, u64),
     ) -> (usize, usize, usize) {
+        if !self.validate(snapshot, versions) {
+            return (0, 0, 0);
+        }
         if let Some(cached) = self.inner.borrow().badge.as_ref()
             && cached.snapshot_rev == snapshot_rev
         {
@@ -740,10 +868,14 @@ impl TaskDrawerCache {
         &self,
         snapshot_rev: u64,
         snapshot: &StudioReadSnapshot,
+        versions: (u64, u64),
         active_work_id: Option<&str>,
         height_tier: TaskDrawerHeightTier,
         i18n: &I18n,
     ) -> TaskDrawerProjection {
+        if !self.validate(snapshot, versions) {
+            return TaskDrawerProjection::default();
+        }
         let locale = i18n.locale();
         if let Some(cached) = self.inner.borrow().projection.as_ref()
             && cached.snapshot_rev == snapshot_rev
@@ -1139,6 +1271,160 @@ mod tests {
         assert_eq!(proj.rows.len(), 1);
         assert_eq!(proj.rows[0].work_id, "w-ok");
         assert_eq!(proj.counts, counts);
+        let mut inactive = snapshot;
+        inactive.sessions[1].summary.archived = false;
+        let active_only = project_task_drawer_from_read_snapshot(
+            &inactive, None, 739., &i18n,
+        );
+        assert_eq!(active_only, proj);
+        inactive.active_session_id = None;
+        assert!(
+            project_task_drawer_from_read_snapshot(
+                &inactive, None, 739., &i18n
+            )
+            .rows
+            .is_empty()
+        );
+        assert_eq!(
+            project_task_drawer_counts_from_read_snapshot(&inactive, 739.),
+            TaskDrawerCounts::default()
+        );
+    }
+
+    #[test]
+    fn planned_rows_keep_unassigned_and_reused_workers_without_duplicating_legacy_work()
+     {
+        use flowy_studio_ports::task_projection::{TaskAssignment, TaskMember};
+        let task = |id: &str, assigned: bool| TaskRow {
+            task_id: id.to_owned(),
+            goal_rev: 1,
+            title: Some("same".to_owned()),
+            has_assignment: assigned,
+            preparing: vec![],
+            unavailable: 0,
+            assignments: if assigned {
+                vec![TaskAssignment {
+                    artifacts: vec![],
+                    assignment_id: id.to_owned(),
+                    receipt_id: format!("receipt-{id}"),
+                    attempt_id: None,
+                    submission_id: None,
+                    origin_message_id: None,
+                    contract_revision: None,
+                    conclusion: None,
+                    member: TaskMember {
+                        work_id: "shared".into(),
+                        title: None,
+                        state: ChildWorkState::Running,
+                    },
+                }]
+            } else {
+                vec![]
+            },
+        };
+        let board = TaskBoard {
+            root_session_id: "r-main".into(),
+            scope_key: "scope".into(),
+            access_epoch: 7,
+            task_revision: 1,
+            turn_scope: flowy_agent::TurnScope::home(),
+            tasks: vec![
+                task("a", true),
+                task("b", true),
+                task("a", true),
+                task("c", false),
+            ],
+            ungrouped: vec![],
+        };
+        let mut snapshot = StudioReadSnapshot {
+            active_session_id: Some("r-main".into()),
+            sessions: vec![StudioSessionSnapshot {
+                summary: SessionSummary {
+                    id: "r-main".into(),
+                    title: "Main".into(),
+                    updated_at: 10,
+                    project_id: None,
+                    workspace_root: None,
+                    pinned: false,
+                    archived: false,
+                    permission_mode: flowy_agent::PermissionMode::Auto,
+                    effective_permission_mode:
+                        flowy_agent::PermissionMode::Auto,
+                },
+                role: SessionRole::Router,
+                status: TurnStatus::Idle,
+                heartbeat: None,
+                preview: None,
+                child_works: vec![
+                    make_work("shared", ChildWorkState::Running, 2),
+                    make_work("legacy", ChildWorkState::Completed, 1),
+                ],
+                own_pending_cards: vec![],
+            }],
+            task_versions: Some((board.access_epoch, board.task_revision)),
+            task_board: Some(Arc::new(board)),
+            ..StudioReadSnapshot::default()
+        };
+        let project = |snapshot: &StudioReadSnapshot| {
+            project_task_drawer_from_read_snapshot(
+                snapshot,
+                None,
+                740.,
+                &I18n::embedded("Flowy"),
+            )
+        };
+        let projection = project(&snapshot);
+        assert_eq!(projection.rows.len(), 4);
+        assert_eq!(
+            projection.counts,
+            project_task_drawer_counts_from_read_snapshot(&snapshot, 740.)
+        );
+        assert_eq!(projection.counts.running_count, 2);
+        let board = snapshot.task_board.as_deref().unwrap();
+        let cache = TaskDrawerCache::default();
+        let versions = (board.access_epoch, board.task_revision);
+        let cached = |versions| {
+            cache.projection(
+                1,
+                &snapshot,
+                versions,
+                None,
+                TaskDrawerHeightTier::Tall,
+                &I18n::embedded("Flowy"),
+            )
+        };
+        for stale in
+            [(versions.0 + 1, versions.1), (versions.0, versions.1 + 1)]
+        {
+            assert_eq!(cached(versions).rows.len(), 4);
+            assert_eq!(cache.badge_counts(1, &snapshot, versions), (2, 0, 2));
+            assert_eq!(cache.badge_counts(1, &snapshot, stale), (0, 0, 0));
+            assert!(cached(stale).rows.is_empty());
+        }
+        let targets: Vec<_> = projection
+            .rows
+            .iter()
+            .filter_map(|row| row.task.as_ref())
+            .collect();
+        assert_eq!(
+            targets
+                .iter()
+                .map(|target| target.resolve(board).unwrap().task_id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
+        assert!(
+            projection
+                .rows
+                .iter()
+                .any(|r| r.task.is_none() && r.work_id == "legacy")
+        );
+        let board =
+            Arc::get_mut(snapshot.task_board.as_mut().unwrap()).unwrap();
+        board.access_epoch += 1;
+        assert!(targets[0].resolve(board).is_none());
+        board.root_session_id = "foreign".into();
+        assert!(project(&snapshot).rows.iter().all(|row| row.task.is_none()));
     }
 
     #[test]
@@ -1187,7 +1473,9 @@ mod tests {
         let mut i18n = I18n::embedded("Flowy");
         i18n.set_locale(Locale::ZhCn);
         let cache = TaskDrawerCache::default();
+        let versions = (5, 12);
         let make_snapshot = |works: Vec<ChildWorkSummary>| StudioReadSnapshot {
+            task_versions: Some(versions),
             active_session_id: Some("r-main".to_owned()),
             sessions: vec![StudioSessionSnapshot {
                 summary: SessionSummary {
@@ -1223,13 +1511,13 @@ mod tests {
         ]);
 
         assert_eq!(snapshot_works_capacity_hint(&snap1), 2);
-        assert_eq!(cache.badge_counts(1, &snap1), (1, 1, 2));
+        assert_eq!(cache.badge_counts(1, &snap1, versions), (1, 1, 2));
         // Same snapshot_rev hits cache without recomputing even if a different
         // snapshot reference is supplied.
-        assert_eq!(cache.badge_counts(1, &snap2), (1, 1, 2));
+        assert_eq!(cache.badge_counts(1, &snap2, versions), (1, 1, 2));
         assert_eq!(cache.recompute_counts(), (1, 0));
 
-        assert_eq!(cache.badge_counts(2, &snap2), (2, 0, 2));
+        assert_eq!(cache.badge_counts(2, &snap2, versions), (2, 0, 2));
         assert_eq!(cache.recompute_counts(), (2, 0));
 
         assert_eq!(
@@ -1248,6 +1536,7 @@ mod tests {
         let p1 = cache.projection(
             1,
             &snap1,
+            versions,
             None,
             TaskDrawerHeightTier::Compact,
             &i18n,
@@ -1255,6 +1544,7 @@ mod tests {
         let p2 = cache.projection(
             1,
             &snap1,
+            versions,
             None,
             TaskDrawerHeightTier::Compact,
             &i18n,
@@ -1265,6 +1555,7 @@ mod tests {
         let p_selected = cache.projection(
             1,
             &snap1,
+            versions,
             Some("w-1"),
             TaskDrawerHeightTier::Compact,
             &i18n,
@@ -1280,6 +1571,7 @@ mod tests {
         let p_tall = cache.projection(
             1,
             &snap1,
+            versions,
             Some("w-1"),
             TaskDrawerHeightTier::Tall,
             &i18n,
@@ -1290,6 +1582,7 @@ mod tests {
         let p_rev2 = cache.projection(
             2,
             &snap2,
+            versions,
             Some("w-1"),
             TaskDrawerHeightTier::Tall,
             &i18n,
@@ -1301,10 +1594,47 @@ mod tests {
         let _ = cache.projection(
             2,
             &snap2,
+            versions,
             Some("w-1"),
             TaskDrawerHeightTier::Tall,
             &i18n,
         );
         assert_eq!(cache.recompute_counts(), (2, 5));
+
+        for stale in
+            [(versions.0 + 1, versions.1), (versions.0, versions.1 + 1)]
+        {
+            assert_eq!(cache.badge_counts(2, &snap2, versions), (2, 0, 2));
+            assert_eq!(
+                cache
+                    .projection(
+                        2,
+                        &snap2,
+                        versions,
+                        None,
+                        TaskDrawerHeightTier::Tall,
+                        &i18n
+                    )
+                    .rows
+                    .len(),
+                3
+            );
+            assert!(
+                cache
+                    .projection(
+                        2,
+                        &snap2,
+                        stale,
+                        None,
+                        TaskDrawerHeightTier::Tall,
+                        &i18n
+                    )
+                    .rows
+                    .is_empty()
+            );
+            assert_eq!(cache.badge_counts(2, &snap2, stale), (0, 0, 0));
+            assert!(cache.inner.borrow().projection.is_none());
+            assert!(cache.inner.borrow().badge.is_none());
+        }
     }
 }

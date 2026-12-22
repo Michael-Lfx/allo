@@ -129,6 +129,31 @@ impl ChatFeed {
             .map_or_else(Vec::new, |entries| attach_badges(entries, &badges))
     }
 
+    pub(crate) fn contains_workspace_file(&self, path: &str) -> bool {
+        let key = crate::ports::canonical_path_key(path);
+        !key.is_empty()
+            && self.cached_all_items.as_ref().is_some_and(|items| {
+                items.iter().any(|item| {
+                    crate::ports::canonical_path_key(&item.entry.path) == key
+                })
+            })
+    }
+
+    pub(crate) fn preview_artifact_available(
+        &self,
+        id: &str,
+        work: &str,
+    ) -> bool {
+        self.artifacts.get(id).is_some_and(|item| {
+            item.source_session_id == work
+                && !item.pending
+                && !item.source_deleted
+                && !item.source_unavailable
+                && item.availability
+                    == crate::library::ArtifactAvailability::Available
+        })
+    }
+
     /// Returns `true` when `path` has an unsettled failed verification as its
     /// latest chronological verdict in the active session (§8.3).
     #[must_use]

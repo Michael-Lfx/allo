@@ -41,7 +41,158 @@ pub struct ScopedRouterTaskPage {
     pub page: RouterTaskPage,
 }
 
+/// Scoped publication evidence; never log the bodies.
+#[derive(PartialEq, Eq)]
+pub struct RouterTaskEvidence {
+    pub results: Vec<crate::QuestionResultRecord>,
+    pub attributions:
+        std::collections::BTreeMap<String, crate::SubmissionAttribution>,
+}
+
+impl std::fmt::Debug for RouterTaskEvidence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RouterTaskEvidence")
+            .field("result_count", &self.results.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl AgentHandle {
+    #[must_use]
+    pub fn router_task_revision(&self) -> u64 {
+        self.inner
+            .state
+            .router_task_revision
+            .load(Ordering::Acquire)
+    }
+
+    pub fn router_task_evidence(
+        &self,
+        page: &ScopedRouterTaskPage,
+        rows: &[crate::RouterAssignment],
+    ) -> Result<RouterTaskEvidence, &'static str> {
+        let root = &page.root_session_id;
+        let mut evidence =
+            self.with_router_tasks(root, None, None, |db, scope, turn| {
+                if turn != page.turn_scope
+                    || db.page_assignments(scope, &page.page, &[])? != rows
+                {
+                    return Err(StoreError::RouterTaskConflict);
+                }
+                let engine = lock(&self.inner.engine)
+                    .clone()
+                    .ok_or(StoreError::RouterTaskNotFound)?;
+                let parent = engine
+                    .session(root)
+                    .ok_or(StoreError::RouterTaskNotFound)?;
+                let grants = rows
+                    .iter()
+                    .filter(|row| {
+                        row.ready && row.phase == crate::AssignmentPhase::Bound
+                    })
+                    .map(|row| row.grant_id.as_str())
+                    .collect::<std::collections::HashSet<_>>();
+                for grant in grants {
+                    check_submission(
+                        &self.inner.state.root,
+                        &parent,
+                        grant,
+                        &scope.scope_key,
+                    )
+                    .map_err(|_| StoreError::RouterTaskNotFound)?;
+                }
+                let receipts = rows
+                    .iter()
+                    .filter(|row| {
+                        row.ready && row.phase == crate::AssignmentPhase::Bound
+                    })
+                    .filter_map(|row| row.receipt_id.as_deref())
+                    .collect::<std::collections::HashSet<_>>();
+                let results = parent
+                    .question_results
+                    .iter()
+                    .filter(|r| {
+                        r.receipt_id
+                            .as_deref()
+                            .is_some_and(|id| receipts.contains(id))
+                    })
+                    .filter(|r| {
+                        if r.artifact_ids.is_empty() {
+                            return true;
+                        }
+                        let Some(row) = rows.iter().find(|row| {
+                            row.receipt_id == r.receipt_id
+                                && row.work_id.as_ref() == Some(&r.worker_id)
+                                && row.attempt_id == r.attempt_id
+                                && row.submission_id == r.submission_id
+                                && row.outcome
+                                    == Some(crate::AssignmentOutcome::Verified)
+                        }) else {
+                            return false;
+                        };
+                        let Some(worker) = engine.session(&r.worker_id) else {
+                            return false;
+                        };
+                        history::matches_delivery(scope, row, &worker, r)
+                    })
+                    .cloned()
+                    .collect();
+                let origins = rows
+                    .iter()
+                    .map(|r| r.origin_id.as_str())
+                    .collect::<std::collections::HashSet<_>>();
+                let attributions = parent
+                    .submission_attributions
+                    .iter()
+                    .filter(|(_, a)| {
+                        a.origin_message_id
+                            .as_deref()
+                            .is_some_and(|id| origins.contains(id))
+                    })
+                    .map(|(id, a)| (id.clone(), a.clone()))
+                    .collect();
+                Ok(RouterTaskEvidence {
+                    results,
+                    attributions,
+                })
+            })?;
+        // Manifest I/O must not hold the dispatch lock. Resolve only the files
+        // named by a matching result and the exact submission's delivery.
+        let wanted = evidence
+            .results
+            .iter()
+            .flat_map(|r| r.artifact_ids.iter().cloned())
+            .collect::<std::collections::BTreeSet<_>>();
+        if !wanted.is_empty() {
+            let (_, records) = self
+                .artifact_store()?
+                .snapshot_committed_records_for(Some(&wanted))
+                .map_err(|_| STORAGE_FAILED)?;
+            for result in &mut evidence.results {
+                if result.artifact_ids.is_empty() {
+                    continue;
+                }
+                result.artifact_ids.retain(|id| {
+                    records.get(id).is_some_and(|record| {
+                        let receipt = &record.manifest.receipt;
+                        receipt.artifact_id == *id
+                            && receipt.session_id == result.worker_id
+                            && Some(&receipt.submission_id)
+                                == result.submission_id.as_ref()
+                            && super::work_events::available_delivery(record)
+                            && super::work_events::formal_delivery_pair(record)
+                                .is_some()
+                    })
+                });
+                if result.artifact_ids.is_empty() {
+                    // Never turn a withdrawn file into a fileless answer.
+                    result.delivered_to_chat = false;
+                }
+            }
+        }
+        Ok(evidence)
+    }
+
     /// Save the one initial batch for a durable user submission, or append
     /// another submission's batch to an existing plan in the same space.
     pub fn save_router_tasks(
@@ -56,7 +207,9 @@ impl AgentHandle {
             Some(submission_id),
             append_to,
             |store, scope, _| {
-                store.save_router_tasks(scope, submission_id, append_to, items)
+                store
+                    .save_router_tasks(scope, submission_id, append_to, items)
+                    .inspect(|_| self.inner.state.router_tasks_changed())
             },
         )
     }
@@ -70,7 +223,9 @@ impl AgentHandle {
         change: RouterTaskChange,
     ) -> Result<RouterTask, &'static str> {
         self.with_router_tasks(router_id, None, None, |store, scope, _| {
-            store.change_router_task(scope, id, expected_row_rev, change)
+            store
+                .change_router_task(scope, id, expected_row_rev, change)
+                .inspect(|_| self.inner.state.router_tasks_changed())
         })
     }
 

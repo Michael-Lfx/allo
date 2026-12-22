@@ -767,6 +767,10 @@ fn a2_return_to_router_preserves_wide_drawer_open_and_closed_state(
 
     panel.update(cx, |panel, cx| {
         panel.set_host_owns_shell_top_bar(true, cx);
+        assert_eq!(panel.surface, crate::StudioSurface::Chat);
+        panel.process_agent_updates(vec![flowy_agent::AgentUpdate::Initialized], cx);
+        assert_eq!(panel.surface, crate::StudioSurface::Chat);
+        assert!(!panel.session_opened_by_user);
         panel.workspace_width_px = 1280.0;
         panel.fill_prompt("主对话未发草稿", cx);
 
@@ -1459,6 +1463,31 @@ fn fix03_cold_start_with_existing_primary_router_and_no_active_session_reuses_si
             flowy_agent::ChatLine::User { text, .. }
                 if text.contains("cold start prompt with existing primary router")
         )));
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn hosted_chat_recovers_bound_primary_without_allocating_another_root(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = open_cold_panel(cx, "hosted-cold-primary");
+    panel.update(cx, |panel, cx| {
+        let sid = panel.agent.ensure_primary_router_session().unwrap();
+        panel.agent.clear_active().unwrap();
+        assert!(panel.agent.active_session_id().is_none());
+        panel.set_host_owns_shell_top_bar(true, cx);
+        panel.initialized = false;
+        panel.process_agent_updates(
+            vec![flowy_agent::AgentUpdate::Initialized],
+            cx,
+        );
+        assert_eq!(panel.surface, crate::StudioSurface::Chat);
+        assert_eq!(panel.agent.active_session_id().as_ref(), Some(&sid));
+        assert_eq!(panel.agent.list_sessions().len(), 1);
+        assert!(!panel.session_opened_by_user);
+        assert_eq!(panel.agent.pending_acceptances().len(), 0);
     });
     drop(panel);
     let _ = std::fs::remove_dir_all(root);

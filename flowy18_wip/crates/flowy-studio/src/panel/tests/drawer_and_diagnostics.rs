@@ -232,7 +232,7 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
 }
 
 #[gpui::test]
-fn drawer_workbench_async_preview_fix_in_chat_and_scope_switching(
+fn drawer_workbench_async_preview_rejects_unbound_file_quotes(
     cx: &mut TestAppContext,
 ) {
     let root = crate::test_support::temp_test_path("flowy-studio-workbench");
@@ -389,30 +389,11 @@ fn drawer_workbench_async_preview_fix_in_chat_and_scope_switching(
             !panel.drawer.read(cx).deliverable_statuses.is_empty(),
             "background metadata probe populates cached file statuses"
         );
-
-        // Fix in chat fills empty prompt, then preserves non-empty draft as quote.
-        panel.request_fix_in_chat(
-            "Sheet1!B2".into(),
-            Some(bad_str.clone()),
-            None,
-            cx,
-        );
-        assert!(
-            panel.prompt_text(cx).contains("broken.csv"),
-            "empty prompt filled with fix request"
-        );
-        assert!(panel.active_quote.is_none());
-
         panel.set_prompt_text("keep my draft", cx);
-        panel.request_fix_in_chat("Sheet1!B2".into(), Some(bad_str), None, cx);
+        panel.quote_file_to_composer(&b_str, cx);
         assert_eq!(panel.prompt_text(cx), "keep my draft");
-        assert!(
-            panel
-                .active_quote
-                .as_ref()
-                .is_some_and(|q| q.excerpt.contains("broken.csv")),
-            "existing draft must stay intact while fix context moves to quote"
-        );
+        assert!(panel.active_quote.is_none());
+        assert!(panel.pending_composer_inputs.is_empty());
     });
 
     drop(panel);

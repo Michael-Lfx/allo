@@ -810,14 +810,28 @@ impl AgentHandle {
     /// Capture the pending rows under the same live lock as the settled prefix.
     /// Keep them out of verification, attention and sibling projections.
     #[must_use]
-    pub fn work_stage_snapshot(&self, work_id: &str) -> WorkStageSnapshot {
+    pub fn session_inspector_snapshot_with_tail(
+        &self,
+        session_id: &str,
+        include_siblings: bool,
+    ) -> (SessionInspectorSnapshot, Vec<ChatLine>, Option<usize>) {
         let mut tail = WorkStageTail::default();
-        let mut snapshot =
-            self.collect_inspector_snapshot(work_id, false, Some(&mut tail));
-        snapshot.lines.extend(tail.lines);
+        let snapshot = self.collect_inspector_snapshot(
+            session_id,
+            include_siblings,
+            Some(&mut tail),
+        );
+        (snapshot, tail.lines, tail.streaming_row)
+    }
+
+    #[must_use]
+    pub fn work_stage_snapshot(&self, work_id: &str) -> WorkStageSnapshot {
+        let (mut snapshot, pending, streaming_row) =
+            self.session_inspector_snapshot_with_tail(work_id, false);
+        snapshot.lines.extend(pending);
         WorkStageSnapshot {
             lines: snapshot.lines,
-            streaming_row: tail.streaming_row,
+            streaming_row,
             turn_status: snapshot.turn_status,
             session_all_attentions: snapshot.session_all_attentions,
         }
@@ -2046,6 +2060,16 @@ mod tests {
         }
         reset_thread_lock_count();
         let stage = handle.work_stage_snapshot(&worker_a);
+        assert!(thread_lock_count() <= 4);
+        reset_thread_lock_count();
+        let (inspected, pending, streaming) =
+            handle.session_inspector_snapshot_with_tail(&worker_a, true);
+        assert_eq!(inspected.root_session_id, router_id);
+        assert_eq!(streaming, stage.streaming_row);
+        assert_eq!(inspected.lines.len() + pending.len(), stage.lines.len());
+        assert!(
+            matches!(pending.last(), Some(ChatLine::Assistant { text, .. }) if text == "**hel")
+        );
         assert!(thread_lock_count() <= 4);
         assert_eq!(stage.streaming_row, Some(2));
         assert!(

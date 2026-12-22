@@ -18,6 +18,26 @@ use super::{
 use crate::app::{Section, state::ActiveDialog};
 use crate::i18n::I18n;
 
+fn can_locate_in_active_root(
+    active: Option<&str>,
+    target: &str,
+    has_anchor: impl FnOnce() -> bool,
+) -> bool {
+    active == Some(target) && has_anchor()
+}
+
+#[cfg(test)]
+#[test]
+fn locating_a_library_receipt_never_reads_or_selects_another_root() {
+    assert!(can_locate_in_active_root(Some("a"), "a", || true));
+    assert!(!can_locate_in_active_root(Some("a"), "a", || false));
+    for root in [None, Some("b")] {
+        assert!(!can_locate_in_active_root(root, "a", || panic!(
+            "foreign history read"
+        )));
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum ArtifactAction {
     Favorite(bool),
@@ -71,8 +91,13 @@ impl ArtifactLibraryCoordinator {
                 .collect();
             let mut items = crate::library::items(records, &sessions, &deleted);
             for item in &mut items {
-                item.source_unavailable |=
-                    unavailable.contains(&item.source_session_id);
+                // Worker sessions are deliberately omitted from the conversation list.
+                let sid = &item.source_session_id;
+                item.source_unavailable = !item.source_deleted
+                    && (unavailable.contains(sid)
+                        || (item.source_unavailable
+                            && agent.session_role(sid)
+                                != flowy_agent::SessionRole::Worker));
                 item.override_used |= overridden_ids.contains(&item.id);
             }
             let has_issues =
@@ -226,7 +251,6 @@ impl ArtifactLibraryCoordinator {
         let generation = self.artifact_navigation_generation;
         let feedback = self.artifact_feedback(artifact_id);
         let agent = self.agent.clone();
-        let previous = agent.active_session_id();
         let target_root = agent.root_session_id(session_id);
         let (target, anchor, out_id) = (
             target_root.clone(),
@@ -234,25 +258,18 @@ impl ArtifactLibraryCoordinator {
             artifact_id.to_owned(),
         );
         let job = cx.background_executor().spawn(async move {
-            if !agent.source_available(&target) {
-                return Err("library.source.unavailable");
-            }
-            agent.select_session_if_active(&target, previous.as_deref())?;
-            let found = agent.session_contains_artifact(&target, &anchor);
-            if !found {
-                if let Some(prev) = previous {
-                    let _ =
-                        agent.select_session_if_active(&prev, Some(&target));
-                } else {
-                    let _ =
-                        agent.begin_home_conversation_if_active(Some(&target));
-                }
-                return Err("library.source.unavailable");
-            }
-            Ok(())
+            // Locating a receipt must never switch the active conversation.
+            can_locate_in_active_root(
+                agent.active_session_id().as_deref(),
+                &target,
+                || {
+                    agent.source_available(&target)
+                        && agent.session_contains_artifact(&target, &anchor)
+                },
+            )
         });
         cx.spawn(async move |weak, cx| {
-            let ok = job.await.is_ok();
+            let ok = job.await;
             let _ = weak.update(cx, |coord, cx| {
                 if generation != coord.artifact_navigation_generation {
                     return;

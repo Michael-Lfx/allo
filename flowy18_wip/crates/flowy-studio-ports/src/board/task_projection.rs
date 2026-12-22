@@ -177,9 +177,14 @@ pub struct TaskAssignment {
     pub assignment_id: String,
     pub receipt_id: String,
     pub attempt_id: Option<String>,
+    pub submission_id: Option<String>,
+    pub origin_message_id: Option<String>,
+    pub contract_revision: Option<u32>,
     pub member: TaskMember,
     /// An independently published answer, never a synthetic file or acceptance.
     pub conclusion: Option<String>,
+    /// Exact published result IDs. The host must still revalidate access on open.
+    pub artifacts: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -189,11 +194,18 @@ pub struct TaskRow {
     pub title: Option<String>,
     /// A confirmed binding can outlive the member's availability in the snapshot.
     pub has_assignment: bool,
+    pub preparing: Vec<String>,
+    pub unavailable: usize,
     pub assignments: Vec<TaskAssignment>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct TaskBoard {
+    pub root_session_id: String,
+    pub scope_key: String,
+    pub access_epoch: u64,
+    pub task_revision: u64,
+    pub turn_scope: TurnScope,
     pub tasks: Vec<TaskRow>,
     pub ungrouped: Vec<TaskMember>,
 }
@@ -228,12 +240,12 @@ fn public_label(text: &str, limit: usize) -> Option<String> {
     (!label.is_empty()).then_some(label)
 }
 
-fn public_answer(
-    binding: &BoardAssignmentInput<'_>,
+fn public_result<'a>(
+    binding: &BoardAssignmentInput<'a>,
     work: &ChildWorkSummary,
     scope: &TaskBoardScope,
     origins: &HashSet<&str>,
-) -> Option<String> {
+) -> Option<&'a QuestionResultRecord> {
     let attempt = binding.attempt.as_ref()?;
     let result = attempt.result?;
     let visible = origins.contains(attempt.origin_message_id)
@@ -255,21 +267,21 @@ fn public_answer(
         || result.origin_message_id.as_deref()
             != Some(attempt.origin_message_id)
         || result.contract_revision != attempt.contract_revision
-        || work.contract_revision != Some(attempt.contract_revision)
         || binding.receipt_state != ChildWorkState::Completed
-        || work.state != ChildWorkState::Completed
-        || !work.missing_items.is_empty()
+        || (result.artifact_ids.is_empty()
+            && (work.contract_revision != Some(attempt.contract_revision)
+                || work.state != ChildWorkState::Completed
+                || !work.missing_items.is_empty()))
         || result.legacy_fallback
         || !result.delivered_to_chat
         || result.delivered_via_router_message
         || result.is_error
         || !result.missing_items.is_empty()
-        || !result.artifact_ids.is_empty()
-        || result.body.trim().is_empty()
+        || (result.artifact_ids.is_empty() && result.body.trim().is_empty())
     {
         return None;
     }
-    public_label(&result.body, 160)
+    Some(result)
 }
 
 /// Project one authorized Router from an unconsumed snapshot.
@@ -302,6 +314,8 @@ pub fn project_task_board(
             goal_rev: task.key.goal_rev,
             title: public_label(task.title, 80),
             has_assignment: false,
+            preparing: Vec::new(),
+            unavailable: 0,
             assignments: Vec::new(),
         });
     }
@@ -362,6 +376,7 @@ pub fn project_task_board(
         };
         for binding in roles {
             if let Some(&index) = positions.get(binding.key.task_id) {
+                let result = public_result(binding, work, scope, &origins);
                 rows[index].assignments.push(TaskAssignment {
                     assignment_id: binding.assignment_id.to_owned(),
                     receipt_id: binding.receipt_id.to_owned(),
@@ -369,12 +384,28 @@ pub fn project_task_board(
                         .attempt
                         .as_ref()
                         .map(|a| a.attempt_id.to_owned()),
+                    submission_id: binding
+                        .attempt
+                        .as_ref()
+                        .map(|a| a.submission_id.to_owned()),
+                    origin_message_id: binding
+                        .attempt
+                        .as_ref()
+                        .map(|a| a.origin_message_id.to_owned()),
+                    contract_revision: binding
+                        .attempt
+                        .as_ref()
+                        .map(|a| a.contract_revision),
                     member: TaskMember {
                         work_id: member.work_id.clone(),
                         title: member.title.clone(),
                         state: binding.receipt_state,
                     },
-                    conclusion: public_answer(binding, work, scope, &origins),
+                    conclusion: result
+                        .filter(|r| r.artifact_ids.is_empty())
+                        .and_then(|r| public_label(&r.body, 160)),
+                    artifacts: result
+                        .map_or_default(|r| r.artifact_ids.clone()),
                 });
             }
         }
@@ -382,6 +413,11 @@ pub fn project_task_board(
     Some(PendingTaskBoard {
         scope: scope.clone(),
         board: TaskBoard {
+            root_session_id: scope.root_session_id.clone(),
+            scope_key: scope.scope_key.clone(),
+            access_epoch: 0,
+            task_revision: 0,
+            turn_scope: scope.turn_scope.clone(),
             tasks: rows,
             ungrouped,
         },

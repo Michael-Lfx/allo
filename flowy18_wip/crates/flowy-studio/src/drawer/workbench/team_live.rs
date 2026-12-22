@@ -1,32 +1,37 @@
-//! Read-only projection of the active Router's scoped members. No task binding.
+//! Read-only scoped team and task scenes.
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use flowy_agent::{
     ChildWorkState, ChildWorkSummary, SessionOrigin, TurnScope,
     turn_context_scope_key,
 };
 use flowy_board::team::{
-    TeamCanvasLabels, TeamCanvasScene, TeamCanvasView, TeamMemberNode,
+    ResultAvailability, TaskKey, TeamCanvasLabels, TeamCanvasScene,
+    TeamCanvasView, TeamMemberNode, TeamResultItem, TeamResultKind,
     TeamTaskSummary, TeamVisibilityScope, WorkKey, is_executing_state,
 };
 use flowy_i18n::Locale;
+use flowy_studio_ports::task_projection::TaskBoard;
 use flowy_ui::{Button, Clickable as _, ControlSize};
 use gpui::{AnyElement, Context, Entity, Task, div, prelude::*};
 
-use super::WorkbenchDrawer;
+use super::{DrawerTabId, WorkbenchDrawer};
+use crate::drawer::tab_bar_view::TeamTarget;
 
 #[derive(Default)]
 pub(in crate::drawer) struct LiveTeam {
-    pub(in crate::drawer) open: bool,
     root: Option<String>,
+    board: Option<Arc<TaskBoard>>,
     epoch: u64,
     // The shell selects ordinary folders without a project ID. A submit
     // clears the draft, but the binding lasts until the next selection.
     folder: Option<(u64, PathBuf)>,
     revision: u64,
     pending: Option<Task<()>>,
-    canvas: Option<Entity<TeamCanvasView>>,
+    canvases: HashMap<DrawerTabId, Entity<TeamCanvasView>>,
+    published: std::collections::HashSet<DrawerTabId>,
     numbers: HashMap<WorkKey, usize>,
 }
 
@@ -43,11 +48,16 @@ impl LiveTeam {
         self.numbers.clear();
         self.revision = self.revision.wrapping_add(1);
         self.pending = None;
-        self.canvas = None;
+        self.canvases.clear();
+        self.published.clear();
+    }
+
+    pub(super) fn remove(&mut self, tab: &DrawerTabId) {
+        self.canvases.remove(tab);
+        self.published.remove(tab);
     }
 
     pub(super) fn close(&mut self) {
-        self.open = false;
         self.invalidate();
     }
 }
@@ -88,7 +98,97 @@ fn visible_members(
         .collect()
 }
 
+// Read the immutable snapshot, never a workspace path with the same name.
+fn task_file_available(
+    agent: &flowy_agent::AgentHandle,
+    id: &str,
+    work: &str,
+    submission: &str,
+) -> bool {
+    agent.source_available(work)
+        && agent.read_artifact(id).is_ok()
+        && agent.artifact(id).ok().flatten().is_some_and(|record| {
+            let receipt = &record.manifest.receipt;
+            record.available
+                && !record.corrupt
+                && !record.manifest.superseded
+                && record.preference.trashed_at_ms.is_none()
+                && record.manifest.publication_state
+                    == flowy_agent::PublicationState::Committed
+                && receipt.session_id == work
+                && receipt.submission_id == submission
+                && receipt.artifact_id == id
+        })
+}
+
 impl WorkbenchDrawer {
+    #[cfg(test)]
+    pub(in crate::drawer) fn active_team_canvas(
+        &self,
+    ) -> Entity<TeamCanvasView> {
+        self.team.canvases[self.drawer_deck.active()].clone()
+    }
+
+    pub(crate) fn sync_task_board(&mut self, board: Option<Arc<TaskBoard>>) {
+        if self.team.board != board {
+            self.team.revision = self.team.revision.wrapping_add(1);
+            self.team.pending = None;
+            self.team.published.clear();
+            self.team.canvases.retain(|tab, _| match tab {
+                DrawerTabId::TeamTask(target) => {
+                    board.as_ref().is_some_and(|b| target.resolve(b).is_some())
+                }
+                _ => true,
+            });
+        }
+        self.team.board = board;
+    }
+    pub(crate) fn task_board(&self) -> Option<&TaskBoard> {
+        let board = self.team.board.as_deref()?;
+        let epoch = self.agent.context_generation();
+        if self.team.root.as_ref() != Some(&board.root_session_id)
+            || epoch != board.access_epoch
+            || board.task_revision != self.agent.router_task_revision()
+        {
+            return None;
+        }
+        if let Some((generation, path)) = &self.team.folder
+            && *generation == epoch
+            && board.turn_scope != TurnScope::project(None, path.clone())
+        {
+            return None;
+        }
+        Some(board)
+    }
+    pub(crate) fn focus_team_task(
+        &mut self,
+        task_id: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(board) = self.task_board() else {
+            return;
+        };
+        let Some(task) = board.tasks.iter().find(|t| t.task_id == task_id)
+        else {
+            return;
+        };
+        self.focus_team_target(TeamTarget::new(board, task, None), cx);
+    }
+
+    pub(crate) fn focus_team_target(
+        &mut self,
+        target: Arc<TeamTarget>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self
+            .task_board()
+            .and_then(|board| target.resolve(board))
+            .is_some()
+        {
+            self.open_drawer_tab(DrawerTabId::TeamTask(target), cx);
+        }
+    }
+
     pub(crate) fn bind_team_folder(
         &mut self,
         folder: Option<PathBuf>,
@@ -99,11 +199,11 @@ impl WorkbenchDrawer {
         if self.team.folder == binding {
             return;
         }
+        self.invalidate_content(cx);
+        self.team.board = None;
         self.team.folder = binding;
-        if self.team.open {
-            self.team.invalidate();
-            self.sync_team_root(self.team.root.clone(), cx);
-        }
+        self.team.invalidate();
+        self.sync_team_root(self.team.root.clone(), cx);
     }
 
     pub(crate) fn sync_team_root(
@@ -114,10 +214,37 @@ impl WorkbenchDrawer {
         let epoch = self.agent.context_generation();
         if self.team.root != root || self.team.epoch != epoch {
             self.team.invalidate();
+            if self.team.root.is_some() || self.team.epoch != epoch {
+                self.invalidate_content(cx);
+            }
+        }
+        if self.team.board.as_ref().is_some_and(|board| {
+            board.access_epoch != epoch
+                || Some(&board.root_session_id) != root.as_ref()
+        }) {
+            self.team.board = None;
         }
         self.team.root = root;
         self.team.epoch = epoch;
-        if self.team.open {
+        let board = self.task_board();
+        let stale = self
+            .drawer_deck
+            .tabs()
+            .iter()
+            .filter(|tab| match tab {
+                DrawerTabId::TeamTask(target) => {
+                    board.and_then(|b| target.resolve(b)).is_none()
+                }
+                _ => false,
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for tab in stale {
+            self.team.remove(&tab);
+            self.drawer_deck.close(&tab);
+            cx.notify();
+        }
+        if self.drawer_deck.active().is_team() {
             self.refresh_team(cx);
             cx.notify();
         }
@@ -127,8 +254,7 @@ impl WorkbenchDrawer {
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.team.open && self.team.epoch != self.agent.context_generation()
-        {
+        if self.team.epoch != self.agent.context_generation() {
             self.sync_team_root(self.team.root.clone(), cx);
         }
     }
@@ -141,20 +267,31 @@ impl WorkbenchDrawer {
         let revision = self.team.revision;
         let epoch = self.agent.context_generation();
         if self.team.epoch != epoch {
-            self.team.epoch = epoch;
-            self.team.numbers.clear();
-            self.team.canvas = None;
+            self.team.invalidate();
+            return;
         }
         let (Some(root), Some(input)) =
             (self.team.root.clone(), self.synced_read_context.as_ref())
         else {
-            self.team.canvas = None;
+            self.team.remove(self.drawer_deck.active());
             return;
         };
+        let tab = self.drawer_deck.active().clone();
+        let board = self.task_board().and_then(|_| self.team.board.clone());
+        if self.team.board.is_some() && board.is_none() {
+            self.team.remove(&tab);
+            return;
+        }
+        let target = match &tab {
+            DrawerTabId::TeamTask(target) => Some(target.clone()),
+            DrawerTabId::Team => None,
+            _ => return,
+        };
         if input.active_session_id.as_ref() != Some(&root)
-            || input.child_works.is_empty()
+            || (input.child_works.is_empty()
+                && board.as_ref().is_none_or(|b| b.tasks.is_empty()))
         {
-            self.team.canvas = None;
+            self.team.remove(self.drawer_deck.active());
             return;
         }
         let works = input.child_works.clone();
@@ -186,17 +323,35 @@ impl WorkbenchDrawer {
                         }
                         None => agent.active_context_scope_key()?,
                     };
-                    let visible = visible_members(&works, &root, &local_space);
+                    let mut visible =
+                        visible_members(&works, &root, &local_space);
+                    let board = board.filter(|b| b.scope_key == local_space);
+                    if let Some(target) = &target {
+                        let task = target.resolve(board.as_deref()?)?;
+                        visible.retain(|&i| {
+                            task.assignments.iter().any(|a| {
+                                target.includes(a)
+                                    && a.member.work_id == works[i].work_id
+                            })
+                        });
+                    }
+                    if visible.is_empty()
+                        && board.as_ref().is_none_or(|b| b.tasks.is_empty())
+                    {
+                        return None;
+                    }
                     let visibility = TeamVisibilityScope {
                         local_space,
                         root_id: root,
                         access_epoch: epoch,
                     };
-                    Some((visibility, works, visible))
+                    Some((visibility, works, visible, board, target))
                 })
                 .await;
             let _ = this.update(cx, |drawer, cx| {
-                if !drawer.team.open || drawer.team.revision != revision {
+                if drawer.drawer_deck.active() != &tab
+                    || drawer.team.revision != revision
+                {
                     return;
                 }
                 drawer.team.pending = None;
@@ -204,20 +359,116 @@ impl WorkbenchDrawer {
                     drawer.reconcile_team_context(cx);
                     return;
                 }
-                if let Some((scope, works, visible)) =
-                    result.filter(|(_, _, indices)| !indices.is_empty())
+                if let Some((scope, works, visible, board, target)) = result
+                    && board.as_deref() == drawer.task_board()
+                    && (drawer.team.board.is_none() || board.is_some())
                 {
-                    let members = visible
-                        .into_iter()
-                        .map(|index| drawer.team_member(&works[index]))
-                        .collect();
-                    drawer.show_team(scope, members, cx);
+                    let (summary, members) = drawer.task_scene(
+                        &scope,
+                        &works,
+                        visible,
+                        board.as_deref(),
+                        target.as_deref(),
+                    );
+                    drawer.show_team(scope, members, summary, cx);
                 } else {
-                    drawer.team.canvas = None;
+                    drawer.team.remove(&tab);
                 }
                 cx.notify();
             });
         }));
+    }
+
+    fn task_scene(
+        &mut self,
+        scope: &TeamVisibilityScope,
+        works: &[ChildWorkSummary],
+        visible: Vec<usize>,
+        board: Option<&TaskBoard>,
+        target: Option<&TeamTarget>,
+    ) -> (TeamTaskSummary, Vec<TeamMemberNode>) {
+        let task_id = target.map(|key| key.task_id.as_str());
+        let mut summary = TeamTaskSummary {
+            title: self.t("drawer.team"),
+            ..Default::default()
+        };
+        if let Some(board) = board {
+            if let Some(task) = board
+                .tasks
+                .iter()
+                .find(|t| Some(t.task_id.as_str()) == task_id)
+            {
+                summary.title = task
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| self.t("chat.bg_task_fallback"));
+                summary.task_key = Some(TaskKey::new(
+                    scope.root_id.clone(),
+                    task.task_id.clone(),
+                ));
+                summary.unassigned_task = !task.has_assignment;
+                summary.results = task
+                    .assignments
+                    .iter()
+                    .filter(|a| target.is_none_or(|key| key.includes(a)))
+                    .filter_map(|a| {
+                        Some(TeamResultItem {
+                            kind: TeamResultKind::Conclusion {
+                                result_key: format!("receipt:{}", a.receipt_id),
+                                summary: Some(a.conclusion.clone()?),
+                                as_of: None,
+                            },
+                            availability: ResultAvailability::Available,
+                        })
+                    })
+                    .collect();
+                if task.unavailable > 0 || !task.preparing.is_empty() {
+                    summary.title.push_str(" · ");
+                    summary.title.push_str(&self.t(if task.unavailable > 0 {
+                        "drawer.task_unavailable"
+                    } else {
+                        "drawer.task_preparing"
+                    }));
+                }
+            } else if !board.tasks.is_empty() {
+                summary.title =
+                    format!("{} · {}", summary.title, board.tasks.len());
+                summary.unassigned_task =
+                    board.tasks.iter().all(|t| !t.has_assignment);
+            }
+        }
+        let selected = board.and_then(|b| {
+            b.tasks
+                .iter()
+                .find(|task| Some(task.task_id.as_str()) == task_id)
+        });
+        let members = visible
+            .into_iter()
+            .map(|index| {
+                let work = &works[index];
+                let mut member = self.team_member(work);
+                if let Some(task) = selected {
+                    // Worker activity governs folding. Show each selected
+                    // receipt separately, including older completed roles.
+                    let states = task
+                        .assignments
+                        .iter()
+                        .filter(|a| {
+                            a.member.work_id == work.work_id
+                                && target.is_none_or(|key| key.includes(a))
+                        })
+                        .map(|a| {
+                            self.t(crate::router_works::work_state_badge_key(
+                                a.member.state,
+                            ))
+                        })
+                        .collect::<Vec<_>>();
+                    member.activity_hint = Some(states.join(" · "));
+                }
+                member
+            })
+            .collect();
+        (summary, members)
     }
 
     fn team_member(&mut self, work: &ChildWorkSummary) -> TeamMemberNode {
@@ -259,6 +510,7 @@ impl WorkbenchDrawer {
         &mut self,
         visibility: TeamVisibilityScope,
         members: Vec<TeamMemberNode>,
+        task: TeamTaskSummary,
         cx: &mut Context<'_, Self>,
     ) {
         let mut labels = if self.i18n.locale() == Locale::ZhCn {
@@ -285,7 +537,10 @@ impl WorkbenchDrawer {
         let scene = TeamCanvasScene {
             visibility,
             generation: self.team.revision,
-            view_key: "session-members".into(),
+            view_key: match self.drawer_deck.active() {
+                DrawerTabId::TeamTask(target) => target.task_id.clone(),
+                _ => "session-members".into(),
+            },
             root_label: "Main Agent".into(),
             root_status: format!(
                 "{} {} / {}",
@@ -293,11 +548,13 @@ impl WorkbenchDrawer {
                 running,
                 members.len()
             ),
-            task: TeamTaskSummary::default(),
+            task,
             members,
             hidden: false,
         };
-        let canvas = self.team.canvas.get_or_insert_with(|| {
+        let active = self.drawer_deck.active().clone();
+        self.team.published.insert(active.clone());
+        let canvas = self.team.canvases.entry(active).or_insert_with(|| {
             cx.new(|cx| {
                 TeamCanvasView::for_session(self.ui.clone(), labels.clone(), cx)
             })
@@ -317,19 +574,174 @@ impl WorkbenchDrawer {
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .child(Button::new("drawer-team", self.t("drawer.team")).on_click(
                 cx.listener(|drawer, _, _, cx| {
-                    drawer.team.open = true;
-                    drawer.refresh_team(cx);
-                    cx.notify();
+                    let only =
+                        drawer.task_board().and_then(|board| {
+                            match board.tasks.as_slice() {
+                                [task] if board.ungrouped.is_empty() => {
+                                    Some(task.task_id.clone())
+                                }
+                                _ => None,
+                            }
+                        });
+                    if let Some(id) = only {
+                        drawer.focus_team_task(id, cx);
+                    } else {
+                        drawer.open_drawer_tab(DrawerTabId::Team, cx);
+                    }
                 }),
             ))
             .into_any_element()
+    }
+
+    fn task_outcomes(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let DrawerTabId::TeamTask(target) = self.drawer_deck.active() else {
+            return None;
+        };
+        let board = self.task_board()?;
+        let task = target.resolve(board)?;
+        let feed = self.feed.read(cx);
+        let mut items = Vec::new();
+        for a in task.assignments.iter().filter(|a| target.includes(a)) {
+            if let Some(answer) = &a.conclusion {
+                items.push(
+                    div()
+                        .debug_selector(|| "team-public-answer".into())
+                        .text_size(self.theme.body_size())
+                        .text_color(self.theme.ink())
+                        .child(answer.clone())
+                        .into_any_element(),
+                );
+            }
+            for id in &a.artifacts {
+                let work = &a.member.work_id;
+                if !feed.preview_artifact_available(id, work) {
+                    continue;
+                }
+                let Some(title) = feed.artifact_title(id) else {
+                    continue;
+                };
+                let id = id.clone();
+                let key = TeamTarget::new(board, task, Some(a));
+                let generation = self.team.revision;
+                let index = items.len();
+                items.push(
+                    div()
+                        .debug_selector(move || format!("team-result-{index}"))
+                        .child(
+                            Button::new(("team-result", items.len()), title)
+                                .size(ControlSize::Small)
+                                .on_click(cx.listener(
+                                    move |drawer, _, _, cx| {
+                                        if drawer.team.revision == generation {
+                                            drawer.preview_task_result(
+                                                key.clone(),
+                                                id.clone(),
+                                                cx,
+                                            );
+                                        }
+                                    },
+                                )),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+        if items.is_empty() {
+            return None;
+        }
+        let height = if items.len() == 1 { 82. } else { 128. };
+        Some(
+            flowy_ui::scroll_area("team-results", &self.theme)
+                .a11y_label(self.t("a11y.scroll_deliverables_drawer"))
+                .h(self.theme.space(height))
+                .w_full()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(self.theme.space(4.))
+                        .px(self.theme.space(8.))
+                        .children(items),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn preview_task_result(
+        &self,
+        key: Arc<TeamTarget>,
+        id: String,
+        cx: &Context<'_, Self>,
+    ) {
+        let Some(board) = self.task_board() else {
+            return;
+        };
+        let Some(a) = key.resolve(board).and_then(|task| {
+            task.assignments
+                .iter()
+                .find(|a| key.includes(a) && a.artifacts.contains(&id))
+        }) else {
+            return;
+        };
+        let Some(submission) = a.submission_id.clone() else {
+            return;
+        };
+        let work = a.member.work_id.clone();
+        let agent = self.agent.clone();
+        let revision = self.team.revision;
+        let active = self.drawer_deck.active().clone();
+        let request = id.clone();
+        let source = work.clone();
+        cx.spawn(async move |weak, cx| {
+            let valid = cx
+                .background_executor()
+                .spawn(async move {
+                    task_file_available(&agent, &request, &source, &submission)
+                })
+                .await;
+            let _ = weak.update(cx, |drawer, cx| {
+                if drawer.team.revision != revision
+                    || !drawer.drawer_open
+                    || drawer.drawer_deck.active() != &active
+                {
+                    return;
+                }
+                let current = drawer
+                    .task_board()
+                    .and_then(|board| key.resolve(board))
+                    .is_some_and(|task| {
+                        task.assignments.iter().any(|a| {
+                            key.includes(a) && a.artifacts.contains(&id)
+                        })
+                    });
+                if valid
+                    && current
+                    && drawer
+                        .feed
+                        .read(cx)
+                        .preview_artifact_available(&id, &work)
+                {
+                    cx.emit(super::DrawerEvent::PreviewTaskArtifact(id));
+                } else {
+                    cx.emit(super::DrawerEvent::Notice(Some(
+                        "library.source.unavailable",
+                    )));
+                }
+            });
+        })
+        .detach();
     }
 
     pub(in crate::drawer) fn team_view(
         &self,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let content = if let Some(canvas) = &self.team.canvas {
+        let active = self.drawer_deck.active();
+        let content = if self.team.epoch == self.agent.context_generation()
+            && (self.team.board.is_none() || self.task_board().is_some())
+            && self.team.published.contains(active)
+            && let Some(canvas) = self.team.canvases.get(active)
+        {
             canvas.clone().into_any_element()
         } else {
             div()
@@ -372,14 +784,53 @@ impl WorkbenchDrawer {
                                 .size(ControlSize::Small)
                                 .on_click(
                                     cx.listener(|drawer, _, _, cx| {
-                                        drawer.team.close();
-                                        cx.notify();
+                                        drawer.close_drawer_tab(
+                                            &drawer
+                                                .drawer_deck
+                                                .active()
+                                                .clone(),
+                                            cx,
+                                        );
                                     }),
                                 ),
                             ),
                     )
-                    .child(self.t("drawer.team")),
+                    .flex_wrap()
+                    .child(
+                        Button::new(
+                            "drawer-team-steps",
+                            self.t("drawer.tab_steps"),
+                        )
+                        .size(ControlSize::Small)
+                        .ghost()
+                        .on_click(cx.listener(
+                            |drawer, _, _, cx| {
+                                drawer.open_drawer_tab(DrawerTabId::Steps, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        Button::new(
+                            "drawer-team-diagnostics",
+                            if self.feed.read(cx).has_trace_attention() {
+                                self.t("drawer.trace_attention_label")
+                            } else {
+                                self.t("drawer.tab_diagnostics")
+                            },
+                        )
+                        .size(ControlSize::Small)
+                        .ghost()
+                        .on_click(cx.listener(
+                            |drawer, _, _, cx| {
+                                drawer.open_drawer_tab(
+                                    DrawerTabId::Diagnostics,
+                                    cx,
+                                );
+                            },
+                        )),
+                    ),
             )
+            .children(self.task_outcomes(cx))
             .child(div().flex_1().min_h_0().overflow_hidden().child(content))
             .into_any_element()
     }

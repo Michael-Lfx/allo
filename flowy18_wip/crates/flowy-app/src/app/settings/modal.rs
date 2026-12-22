@@ -549,13 +549,30 @@ fn toggle_row(
 fn visible_section_shortcuts(
     props: &SettingsLayerProps<'_>,
     query: &str,
-) -> Vec<(&'static str, String, Section)> {
+) -> Vec<(&'static str, String, SettingsEvent)> {
     let mut entries = vec![
-        ("automation", "dock.automation", Section::Automation),
-        ("skills", "more.skills", Section::Skills),
+        (
+            "automation",
+            "dock.automation",
+            SettingsEvent::OpenSection(Section::Automation),
+        ),
+        (
+            "personalization",
+            "more.personal",
+            SettingsEvent::OpenSection(Section::More),
+        ),
+        (
+            "environment",
+            "env.popover_title",
+            SettingsEvent::OpenEnvironment,
+        ),
     ];
     if props.prefs.creation_enabled {
-        entries.push(("creation", "dock.creation", Section::Creation));
+        entries.push((
+            "creation",
+            "dock.creation",
+            SettingsEvent::OpenSection(Section::Creation),
+        ));
     }
     entries
         .into_iter()
@@ -570,7 +587,7 @@ fn section_shortcut_link(
     settings: &Entity<SettingsController>,
     id: &'static str,
     label: String,
-    section: Section,
+    action: SettingsEvent,
     theme: ResolvedTheme,
 ) -> impl IntoElement {
     let elem_id = SharedString::from(format!("settings-open-{id}"));
@@ -605,10 +622,7 @@ fn section_shortcut_link(
         )
         .on_click(move |_e, _w, cx| {
             target.update(cx, |_, cx| {
-                SettingsController::emit_event(
-                    SettingsEvent::OpenSection(section),
-                    cx,
-                );
+                SettingsController::emit_event(action.clone(), cx);
             });
         })
 }

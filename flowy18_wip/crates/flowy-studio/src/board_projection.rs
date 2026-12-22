@@ -109,6 +109,8 @@ pub struct StudioSessionSnapshot {
 /// acquiring per-getter locks during `Render::render`.
 #[derive(Clone, Debug, Default)]
 pub struct StudioReadSnapshot {
+    pub task_versions: Option<(u64, u64)>,
+    pub task_board: Option<Arc<flowy_studio_ports::task_projection::TaskBoard>>,
     pub active_session_id: Option<String>,
     /// Whether `sessions` / `child_works` / `session_attentions` were projected
     /// from an initialized online `Engine` rather than cold-boot live metadata.
@@ -119,11 +121,16 @@ pub struct StudioReadSnapshot {
     pub session_attentions: HashMap<String, Vec<AttentionItem>>,
 }
 
+mod task_page;
+
 impl StudioReadSnapshot {
     /// Extracts the lightweight read model from a freshly collected
     /// [`BoardSnapshotInputs`] before board projection consumes its lines.
     #[must_use]
-    pub fn from_board_inputs(inputs: &BoardSnapshotInputs) -> Self {
+    pub fn from_board_inputs(
+        inputs: &BoardSnapshotInputs,
+        task_versions: (u64, u64),
+    ) -> Self {
         let sessions = inputs
             .sessions
             .iter()
@@ -138,6 +145,8 @@ impl StudioReadSnapshot {
             })
             .collect();
         Self {
+            task_versions: Some(task_versions),
+            task_board: None,
             active_session_id: inputs.active_session_id.clone(),
             engine_ready: inputs.engine_ready,
             sessions,
@@ -231,11 +240,15 @@ pub fn build_board_snapshot_projection(
     let observed_telemetry_revision = agent.telemetry_revision();
     let default_label = i18n.t("studio.space_default_sub");
     let unassigned_title = i18n.t("chat.bg_tasks_title");
+    let task_versions =
+        (agent.context_generation(), agent.router_task_revision());
     let inputs = agent.board_snapshot_inputs_with_reason(
         visible_receipts,
         snapshot_reason.as_str(),
     );
-    let read_snapshot = StudioReadSnapshot::from_board_inputs(&inputs);
+    let mut read_snapshot =
+        StudioReadSnapshot::from_board_inputs(&inputs, task_versions);
+    read_snapshot.task_board = task_page::collect(agent, &inputs).map(Arc::new);
     let snapshot = crate::ports::project_board_snapshot(
         inputs,
         visible_receipts,
@@ -551,30 +564,6 @@ pub fn collect_board_failed_paths(
     paths
 }
 
-/// Resolves a child Worker's own pending confirmation card into an
-/// [`AttentionNavTarget`] without falling back to unrelated pending cards.
-#[must_use]
-pub fn resolve_worker_pending_card_target(
-    agent: &AgentHandle,
-    root_session_id: &str,
-    worker_id: &str,
-    title: &str,
-) -> Option<AttentionNavTarget> {
-    let cid = agent
-        .root_pending_cards(root_session_id)
-        .into_iter()
-        .find(|routed| routed.owner_session_id == worker_id)
-        .map(|routed| routed.card.card_id().to_owned())?;
-    Some(AttentionNavTarget {
-        root_session_id: root_session_id.to_owned(),
-        owner_session_id: Some(worker_id.to_owned()),
-        card_id: Some(cid),
-        receipt_id: None,
-        event_key: None,
-        fallback_title: Some(title.to_owned()),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -658,3 +647,6 @@ mod tests {
         assert_eq!(read_snap.chief_preview(), Some("Chief summary line"));
     }
 }
+
+#[cfg(test)]
+mod task_page_integration;

@@ -52,9 +52,6 @@ impl WorkbenchDrawer {
         let retry_deliv_receipt = retry_rid.clone();
         let retry_deliv_sid = item.owner_session_id.clone();
         let retry_submission_id = item.submission_id.clone();
-        let revise_root = item.root_session_id.clone();
-        let revise_wid = item.owner_session_id.clone();
-        let revise_title = crate::ports::redact_trace_text(item.title.trim());
 
         div()
             .id(id)
@@ -159,25 +156,6 @@ impl WorkbenchDrawer {
                                     cx.emit(DrawerEvent::DismissAttention {
                                         root_session_id: dismiss_sid.clone(),
                                         event_key: dismiss_key.clone(),
-                                    });
-                                },
-                            )),
-                        )
-                    })
-                    .when(item.capabilities.can_revise, |row| {
-                        row.child(
-                            theme::Button::new(
-                                ("wi-revise", id.1),
-                                self.t("chat.bg_work_revise"),
-                            )
-                            .variant(theme::ControlVariant::Secondary)
-                            .size(theme::ControlSize::Small)
-                            .on_click(cx.listener(
-                                move |_drawer, _, _, cx| {
-                                    cx.emit(DrawerEvent::BeginWorkRevision {
-                                        root_session_id: revise_root.clone(),
-                                        work_id: revise_wid.clone(),
-                                        title: revise_title.clone(),
                                     });
                                 },
                             )),
@@ -376,28 +354,6 @@ impl WorkbenchDrawer {
                                                     },
                                                 ),
                                             );
-                                        },
-                                    )),
-                                )
-                            })
-                            .when_some(hint, |row, session_id| {
-                                row.child(
-                                    theme::Button::new(
-                                        "receipt-inspector-open",
-                                        self.t("drawer.work_open_session"),
-                                    )
-                                    .variant(theme::ControlVariant::Secondary)
-                                    .size(theme::ControlSize::Small)
-                                    .trailing_icon(
-                                        theme::icons::arrow_up_right()
-                                            .size(px(12.)),
-                                    )
-                                    .on_click(cx.listener(
-                                        move |drawer, _, _, cx| {
-                                            cx.emit(DrawerEvent::OpenSession(
-                                                session_id.clone(),
-                                            ));
-                                            drawer.close_drawer(cx);
                                         },
                                     )),
                                 )

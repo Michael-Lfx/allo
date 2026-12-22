@@ -52,6 +52,16 @@ impl Drop for AutoTitleClaimGuard {
     }
 }
 
+/// The persistent main conversation has no generated title. An unreadable
+/// binding must not trigger a speculative model request.
+pub(in crate::handle) fn allows_auto_title(
+    state: &HostState,
+    id: &str,
+) -> bool {
+    crate::handle::router::space_state::load_space_doc(&state.root)
+        .is_ok_and(|doc| doc.primary_router_id.as_deref() != Some(id))
+}
+
 pub(in crate::handle) fn try_claim_auto_title_in_epoch(
     harness: &AgentRuntime,
     id: &str,
@@ -71,6 +81,9 @@ pub(in crate::handle) fn try_claim_auto_title(
     id: &str,
     signal: &CancelToken,
 ) -> Option<AutoTitleClaimGuard> {
+    if !allows_auto_title(state, id) {
+        return None;
+    }
     let acquired = {
         let mut live = lock(&state.live);
         live.get_mut(id).is_some_and(|session| {

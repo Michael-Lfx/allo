@@ -321,15 +321,19 @@ fn p1_1_more_section_credit_pill_mounts_root_credit_card_and_dismisses(
         "OverlayEvent::CloseRequested(user-menu) must dismiss account-menu-bounds"
     );
 
-    // Triggering EnvStatus from the avatar menu on Section::More mounts the root global status popover.
+    // Triggering EnvStatus from settings on Section::More mounts the root global status popover.
     vcx.simulate_click(trigger.center(), Modifiers::none());
+    settle_frames(&mut vcx);
+    app.update(&mut vcx, |app, cx| {
+        app.open_settings_page(settings::Page::General, cx);
+    });
     settle_frames(&mut vcx);
     let env_btn = vcx.update(|window, _| {
         window
             .find_all_by_label(&env_label)
             .into_iter()
             .find(gpui_kit::test::ElementSnapshot::visible)
-            .expect("env status entry in account menu")
+            .expect("env status entry in settings")
             .bounds()
     });
     vcx.simulate_click(env_btn.center(), Modifiers::none());
@@ -399,7 +403,7 @@ fn p1_3_collapsed_dock_studio_controls_work_with_focus_cleared(
         assert_eq!(app.nav_back, vec![Section::Studio, Section::More]);
     });
     assert!(vcx.debug_bounds("dock-top-bar").is_none());
-    assert!(vcx.debug_bounds("studio-top-bar").is_some());
+    assert!(vcx.debug_bounds("studio-top-bar").is_none());
 
     // Explicitly clear window focus before clicking A2 tasks trigger.
     vcx.update(gpui::Window::blur);
@@ -773,10 +777,10 @@ fn all_main_sections_converge_onto_44px_top_bar_and_reach_credit_pill(
                     && avatar.right() <= shell_bar.right() + px(0.5),
                 "{width}x{height} {name}: user-avatar-trigger {avatar:?} outside {shell_bar:?}"
             );
-            if studio_surface == Some(StudioSurface::Home) {
+            if section == Section::Studio {
                 assert!(
                     vcx.debug_bounds(bar_selector).is_none(),
-                    "{width}x{height} Home: studio-top-bar must stay hidden under A2"
+                    "{width}x{height} {name}: chat must not restore the second title bar"
                 );
                 continue;
             }
@@ -1072,18 +1076,22 @@ fn popover_mutual_exclusion_library_skills_credits_and_section_switch(
     );
     assert!(vcx.debug_bounds("account-menu-bounds").is_none());
 
-    // 5. Open EnvStatus from avatar menu on More, then switch to Board -> must clear studio popover.
+    // 5. Open EnvStatus from settings on More, then switch to Board -> must clear studio popover.
     let more_avatar = vcx
         .debug_bounds("user-avatar-trigger")
         .expect("user-avatar-trigger on More");
     vcx.simulate_click(more_avatar.center(), Modifiers::none());
+    settle_frames(&mut vcx);
+    app.update(&mut vcx, |app, cx| {
+        app.open_settings_page(settings::Page::General, cx);
+    });
     settle_frames(&mut vcx);
     let env_btn = vcx.update(|window, _| {
         window
             .find_all_by_label(&env_label)
             .into_iter()
             .find(gpui_kit::test::ElementSnapshot::visible)
-            .expect("env status entry in account menu")
+            .expect("env status entry in settings")
             .bounds()
     });
     vcx.simulate_click(env_btn.center(), Modifiers::none());
@@ -1247,6 +1255,47 @@ fn automation_welcome_and_manager_scroll_render_without_collapsing(
         manager_bounds.size
     );
 
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn narrow_shell_picks_a_page_without_a_second_row(cx: &TestAppContext) {
+    let root = test_root("narrow-shell-pages");
+    let (app, mut vcx) = open_sized_app(cx, &root, 640., 720.);
+    let (pages, library) = app.update(&mut vcx, |app, cx| {
+        app.screen = Screen::Main;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
+        cx.notify();
+        (app.t("dock.pages"), app.t("dock.library"))
+    });
+    settle_frames(&mut vcx);
+    let bar = vcx.debug_bounds("a2-shell-top-bar").expect("shell");
+    assert!(bar.size.height <= px(theme::TOP_BAR_HEIGHT + 1.));
+    let visible = |vcx: &mut gpui::VisualTestContext, label: &str| {
+        vcx.update(|window, _| {
+            window
+                .find_all_by_label(label)
+                .into_iter()
+                .find(gpui_kit::test::ElementSnapshot::visible)
+                .expect("page navigation")
+                .bounds()
+        })
+    };
+    let picker = visible(&mut vcx, &pages);
+    assert!(
+        picker.left() >= vcx.debug_bounds("a2-search-trigger").unwrap().right()
+    );
+    assert!(picker.right() <= vcx.debug_bounds("deliverables").unwrap().left());
+    vcx.simulate_click(picker.center(), Modifiers::none());
+    settle_frames(&mut vcx);
+    let item = visible(&mut vcx, &library);
+    vcx.simulate_click(item.center(), Modifiers::none());
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |app, _| {
+        assert_eq!(app.section, Section::Library);
+        assert!(!app.pages_open);
+    });
     drop(app);
     let _ = std::fs::remove_dir_all(root);
 }

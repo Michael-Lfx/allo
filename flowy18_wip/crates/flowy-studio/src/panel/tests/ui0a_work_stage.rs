@@ -343,7 +343,7 @@ fn ui0a_pending_cards_default_collapsed_until_expanded_or_targeted(
 }
 
 #[gpui::test]
-fn ui0a_work_chat_opens_in_main_stage_with_member_bar_only_in_work_view(
+fn ui0a_work_chat_opens_in_inspector_and_preserves_router_draft(
     cx: &mut TestAppContext,
 ) {
     let root = crate::test_support::temp_test_path("ui0a-work-stage");
@@ -370,6 +370,24 @@ fn ui0a_work_chat_opens_in_main_stage_with_member_bar_only_in_work_view(
     );
 
     panel.update(vcx, |panel, cx| {
+        panel.agent.clear_active().expect("clear active root");
+        panel.set_prompt_text("unbound draft", cx);
+        let result = panel.open_message_in_session(
+            "w-a-1",
+            Some("r-a"),
+            Some("w-a-1"),
+            flowy_agent::ChatHistoryAnchor::Message {
+                kind: None,
+                id: "wa1-a1".into(),
+            },
+            None,
+            cx,
+        );
+        assert_eq!(result, Err("notice.work_cross_root_blocked"));
+        assert!(panel.agent.active_session_id().is_none());
+        assert_eq!(panel.prompt_text(cx), "unbound draft");
+        panel.open_session("r-a", cx);
+        panel.set_prompt_text("router draft", cx);
         panel.open_child_work_in_parent(
             "r-a",
             "w-a-1",
@@ -379,14 +397,24 @@ fn ui0a_work_chat_opens_in_main_stage_with_member_bar_only_in_work_view(
     });
     vcx.update(|window, cx| window.draw(cx).clear(cx));
 
-    assert!(
-        vcx.debug_bounds("work-member-bar").is_some(),
-        "Work reading view must mount the Swarm member switcher bar on main stage"
-    );
-    assert!(
-        vcx.debug_bounds("work-stage-canvas").is_some(),
-        "Work reading view must render on the main stage canvas"
-    );
+    assert!(vcx.debug_bounds("work-member-bar").is_none());
+    assert!(vcx.debug_bounds("work-stage-canvas").is_none());
+    panel.update(vcx, |panel, cx| {
+        assert!(panel.work_stage.active_view.is_router());
+        assert!(panel.revision_target.is_none());
+        assert_eq!(panel.prompt_text(cx), "router draft");
+        assert!(matches!(
+            panel.drawer.read(cx).inspected_work.as_ref(),
+            Some(crate::drawer::InspectedWork::Session { id, .. }) if id == "w-a-1"
+        ));
+        let anchor = flowy_agent::ChatHistoryAnchor::Message { kind: None, id: "wa1-a1".into() };
+        panel.open_message_in_session("w-a-1", Some("r-a"), Some("w-a-1"), anchor, None, cx).expect("open matching work message");
+        assert!(panel.drawer.read(cx).inspector_anchor.is_some());
+        assert!(panel.work_stage.active_view.is_router());
+        assert!(panel.revision_target.is_none());
+        assert!(!panel.open_work_detail("r-b", "w-b-1", "B".into(), cx));
+        assert_eq!(panel.prompt_text(cx), "router draft");
+    });
     assert!(
         vcx.debug_bounds("markdown-table-scroll").is_some(),
         "the persisted Worker reply should render a native Markdown table"
@@ -484,12 +512,8 @@ fn ui0a_cross_root_same_named_work_is_blocked_and_receipt_is_readonly(
     vcx.simulate_resize(size(px(1240.), px(820.)));
     panel.update(vcx, |panel, cx| {
         panel.open_session("r-a", cx);
-        let opened = panel.open_work_in_main_stage(
-            "r-a",
-            "w-b-1",
-            "季度报表核对".into(),
-            cx,
-        );
+        let opened =
+            panel.open_work_detail("r-a", "w-b-1", "季度报表核对".into(), cx);
         assert!(
             !opened,
             "same-named work w-b-1 owned by r-b must never open under root r-a"
@@ -505,6 +529,17 @@ fn ui0a_cross_root_same_named_work_is_blocked_and_receipt_is_readonly(
                 "session_hint": "r-a"
             }))
             .expect("deserialize receipt");
+        panel.set_prompt_text("router receipt draft", cx);
+        panel.handle_router_work_action(
+            crate::router_works::RouterWorkAction::OpenReceiptInspector(Box::new(receipt.clone())),
+            cx,
+        );
+        assert!(panel.work_stage.active_view.is_router());
+        assert_eq!(panel.prompt_text(cx), "router receipt draft");
+        assert!(matches!(
+            panel.drawer.read(cx).inspected_work.as_ref(),
+            Some(crate::drawer::InspectedWork::Receipt(r)) if r.id == "rcpt-readonly-1"
+        ));
         panel.open_receipt_in_main_stage(receipt, cx);
         let caps = panel.active_work_capabilities();
         assert!(caps.is_readonly_receipt);

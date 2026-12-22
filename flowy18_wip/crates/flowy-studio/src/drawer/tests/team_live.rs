@@ -46,6 +46,10 @@ fn push_members(
         let sid = panel.agent.active_session_id().unwrap();
         let mut snapshot = StudioReadSnapshot::from_board_inputs(
             &panel.agent.board_snapshot_inputs(&[]),
+            (
+                panel.agent.context_generation(),
+                panel.agent.router_task_revision(),
+            ),
         );
         snapshot.engine_ready = true;
         let root = snapshot
@@ -86,6 +90,73 @@ fn open<'a>(
     });
     draw_settled(cx);
     (panel, root, dir, cx)
+}
+
+#[gpui::test]
+fn team_live_prepared_task_without_workers_disappears_on_revocation(
+    cx: &mut gpui::TestAppContext,
+) {
+    use flowy_studio_ports::task_projection::{TaskBoard, TaskRow};
+    let (panel, root, _dir, cx) = open(cx, "team-plan");
+    panel.update(cx, |panel, cx| {
+        let board = TaskBoard {
+            root_session_id: root.clone(),
+            scope_key: panel.agent.active_context_scope_key().unwrap(),
+            turn_scope: flowy_agent::TurnScope::home(),
+            access_epoch: panel.agent.context_generation(),
+            task_revision: panel.agent.router_task_revision(),
+            tasks: vec![TaskRow {
+                task_id: "plan-1".into(),
+                goal_rev: 1,
+                title: Some("Prepare report".into()),
+                has_assignment: false,
+                assignments: vec![],
+                preparing: vec!["role".into()],
+                unavailable: 0,
+            }],
+            ungrouped: vec![],
+        };
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.sync_read_context_quiet(
+                Some(root.clone()),
+                None,
+                std::sync::Arc::from([]),
+            );
+            drawer.sync_task_board(Some(std::sync::Arc::new(board)));
+            drawer.sync_team_root(Some(root.clone()), cx);
+            drawer.focus_team_task("plan-1".into(), cx);
+        });
+    });
+    draw_settled(cx);
+    // The board deliberately renders a summary instead of a tree when
+    // there are no members. A generic empty drawer cannot satisfy this.
+    panel.read_with(cx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
+        let active = drawer.drawer_deck.active();
+        let DrawerTabId::TeamTask(key) = active else {
+            panic!("expected a prepared task tab");
+        };
+        assert_eq!(key.task_id, "plan-1");
+        assert_eq!(drawer.drawer_tab_label(active), "Prepare report");
+    });
+    assert!(cx.debug_bounds("team-canvas-summary-stage").is_some());
+    assert!(cx.debug_bounds("team-canvas-unassigned-task").is_some());
+    assert!(cx.debug_bounds("team-node-root").is_none());
+    assert!(cx.debug_bounds("drawer-team-empty").is_none());
+    panel.update(cx, |panel, cx| {
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.sync_task_board(None);
+            drawer.sync_team_root(Some(root.clone()), cx);
+            assert!(drawer.task_board().is_none());
+            assert_eq!(drawer.drawer_deck.tabs(), &[DrawerTabId::Blank]);
+        });
+    });
+    draw_settled(cx);
+    assert!(cx.debug_bounds("team-node-root").is_none());
+    assert!(cx.debug_bounds("team-canvas-summary-stage").is_none());
+    assert!(cx.debug_bounds("team-canvas-unassigned-task").is_none());
+    assert!(cx.debug_bounds("team-canvas-root").is_none());
+    assert!(cx.debug_bounds("drawer-team-open").is_some());
 }
 
 #[gpui::test]
@@ -379,4 +450,163 @@ fn team_live_history_folds_after_scope_and_conflict_filtering(
     draw_settled(cx);
     assert!(cx.debug_bounds("team-node-idle-cluster").is_some());
     assert!(cx.debug_bounds("team-node-member-first").is_none());
+}
+
+#[gpui::test]
+fn team_task_reactivation_restores_source_camera_and_rejects_replaced_assignment(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::drawer::tab_bar_view::TeamTarget;
+    use flowy_studio_ports::task_projection::{
+        TaskAssignment, TaskBoard, TaskMember, TaskRow,
+    };
+    use std::sync::Arc;
+    let (panel, root, _dir, cx) = open(cx, "team-source");
+    let drawer = panel.read_with(cx, |p, _| p.drawer.clone());
+    let assignment = |id: &str| TaskAssignment {
+        artifacts: if id == "a-1" {
+            vec![
+                "one".into(),
+                "two".into(),
+                "missing".into(),
+                "foreign".into(),
+            ]
+        } else {
+            vec![]
+        },
+        assignment_id: id.into(),
+        receipt_id: format!("receipt-{id}"),
+        attempt_id: Some("first".into()),
+        submission_id: None,
+        origin_message_id: None,
+        contract_revision: Some(1),
+        member: TaskMember {
+            work_id: "shared".into(),
+            title: Some("Same member".into()),
+            state: ChildWorkState::Completed,
+        },
+        conclusion: (id != "a-1").then(|| id.into()),
+    };
+    let make_board = |scope_key, access_epoch, task_revision| TaskBoard {
+        root_session_id: root.clone(),
+        scope_key,
+        turn_scope: flowy_agent::TurnScope::home(),
+        access_epoch,
+        task_revision,
+        tasks: ["a", "b"]
+            .into_iter()
+            .map(|id| TaskRow {
+                task_id: id.into(),
+                goal_rev: 1,
+                title: Some("Same title".into()),
+                has_assignment: true,
+                assignments: vec![
+                    assignment(&format!("{id}-1")),
+                    assignment(&format!("{id}-2")),
+                ],
+                preparing: vec![],
+                unavailable: 0,
+            })
+            .collect(),
+        ungrouped: vec![],
+    };
+    let board = panel.read_with(cx, |p, _| {
+        make_board(
+            p.agent.active_context_scope_key().unwrap(),
+            p.agent.context_generation(),
+            p.agent.router_task_revision(),
+        )
+    });
+    let a = TeamTarget::new(&board, &board.tasks[0], None);
+    let b = TeamTarget::new(&board, &board.tasks[1], None);
+    let one = TeamTarget::new(
+        &board,
+        &board.tasks[0],
+        Some(&board.tasks[0].assignments[0]),
+    );
+    let two = TeamTarget::new(
+        &board,
+        &board.tasks[0],
+        Some(&board.tasks[0].assignments[1]),
+    );
+    assert_ne!(one, two);
+    assert!(!one.includes(&board.tasks[0].assignments[1]));
+    let feed = drawer.read_with(cx, |d, _| d.feed.clone());
+    feed.update(cx, |feed, cx| {
+        let items = ["one", "two", "missing", "foreign", "latest"]
+            .into_iter()
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({
+                    "id":id,"title":"report.csv",
+                    "source_session_id":if id=="foreign"{"other"}else{"shared"},
+                    "availability":if id=="missing"{"missing"}else{"available"}
+                }))
+                .unwrap()
+            })
+            .collect();
+        feed.set_artifacts(items, cx);
+    });
+    drawer.update(cx, |d, cx| {
+        d.sync_read_context_quiet(
+            Some(root.clone()),
+            None,
+            Arc::from([member("shared", &root, ChildWorkState::Completed)]),
+        );
+        d.sync_task_board(Some(Arc::new(board)));
+        d.sync_team_root(Some(root.clone()), cx);
+        d.focus_team_target(a.clone(), cx);
+    });
+    draw_settled(cx);
+    assert!(cx.debug_bounds("team-node-root").is_some());
+    assert!(cx.debug_bounds("team-node-member-shared").is_some());
+    assert!(cx.debug_bounds("team-result-0").is_some());
+    assert!(cx.debug_bounds("team-result-1").is_some());
+    assert!(cx.debug_bounds("team-result-2").is_none());
+    assert!(cx.debug_bounds("team-public-answer").is_some());
+    let original = drawer.read_with(cx, |d, _| d.active_team_canvas());
+    let zoom = original.update(cx, |view, cx| {
+        view.zoom_by_factor(1.25, cx);
+        view.camera().zoom
+    });
+    drawer.update(cx, |d, cx| {
+        d.open_work_inspector_local(
+            InspectedWork::Session {
+                id: "shared".into(),
+                title: "Member".into(),
+            },
+            cx,
+        );
+        d.focus_team_target(b.clone(), cx);
+    });
+    draw_settled(cx);
+    drawer.update(cx, |d, cx| {
+        assert_ne!(d.active_team_canvas().entity_id(), original.entity_id());
+        let inspector = DrawerTabId::WorkInspector("shared".into());
+        d.select_drawer_tab(&inspector, cx);
+        d.close_drawer_tab(&inspector, cx);
+        assert_eq!(d.drawer_deck.active(), &DrawerTabId::TeamTask(a.clone()));
+        assert!(d.drawer_deck.contains(&DrawerTabId::TeamTask(b)));
+    });
+    draw_settled(cx);
+    drawer.update(cx, |d, cx| {
+        let restored = d.active_team_canvas();
+        assert_eq!(restored.entity_id(), original.entity_id());
+        assert!((restored.read(cx).camera().zoom - zoom).abs() < f32::EPSILON);
+        d.focus_team_target(one.clone(), cx);
+        d.focus_team_target(two.clone(), cx);
+        assert!(d.drawer_deck.contains(&DrawerTabId::TeamTask(one.clone())));
+        assert_eq!(d.drawer_deck.active(), &DrawerTabId::TeamTask(two.clone()));
+        let current = d.task_board().unwrap();
+        let mut board = make_board(
+            current.scope_key.clone(),
+            current.access_epoch,
+            current.task_revision,
+        );
+        board.tasks[0].assignments[0].attempt_id = Some("retry".into());
+        d.sync_task_board(Some(Arc::new(board)));
+        d.sync_team_root(Some(root.clone()), cx);
+        assert!(!d.drawer_deck.contains(&DrawerTabId::TeamTask(one.clone())));
+        d.focus_team_target(one, cx);
+        assert_eq!(d.drawer_deck.active(), &DrawerTabId::TeamTask(two));
+    });
 }

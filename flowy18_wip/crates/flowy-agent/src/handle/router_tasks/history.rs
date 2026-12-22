@@ -128,6 +128,40 @@ pub(super) fn assignment_history<'a>(
 }
 
 /// The caller supplies the original requirements when settling a submission.
+/// Never select the worker's latest group: it may belong to a later role.
+pub(super) fn matches_delivery(
+    scope: &RouterTaskScope,
+    row: &RouterAssignment,
+    worker: &SessionRecord,
+    result: &crate::QuestionResultRecord,
+) -> bool {
+    if result.artifact_ids.is_empty() || result.worker_id != worker.id {
+        return false;
+    }
+    if result.receipt_id != row.receipt_id
+        || result.attempt_id != row.attempt_id
+        || result.submission_id != row.submission_id
+        || result.origin_message_id.as_ref() != Some(&row.origin_id)
+    {
+        return false;
+    }
+    let Ok(items) = assignment_history(scope, row, worker) else {
+        return false;
+    };
+    items.into_iter().any(|item| {
+        Some(item.attempt_id) == result.attempt_id.as_deref()
+            && Some(item.submission_id) == result.submission_id.as_deref()
+            && item.revision == result.contract_revision
+            && matches!(item.outcome, Some(SubmissionOutcome::Completed))
+            && item.delivery.is_some_and(|delivery| {
+                result
+                    .artifact_ids
+                    .iter()
+                    .all(|id| delivery.artifact_ids.contains(id))
+            })
+    })
+}
+
 /// An already verified predecessor can be checked for withdrawn artifacts
 /// without borrowing the Worker's current contract.
 pub(super) fn evidence(
@@ -447,6 +481,24 @@ mod tests {
         let mut c = commit("a-current");
         c.artifact_ids = vec![aid.clone()];
         published.delivery_commits.push(c.clone());
+        let result = crate::QuestionResultRecord {
+            worker_id: worker.id.clone(),
+            receipt_id: row.receipt_id.clone(),
+            attempt_id: row.attempt_id.clone(),
+            submission_id: row.submission_id.clone(),
+            origin_message_id: Some(row.origin_id.clone()),
+            contract_revision: u32::try_from(row.contract_rev.unwrap())
+                .unwrap(),
+            artifact_ids: vec![aid.clone()],
+            ..Default::default()
+        };
+        assert!(matches_delivery(&home(), &row, &published, &result));
+        let mut wrong = result.clone();
+        wrong.artifact_ids.push("another-submission".into());
+        assert!(!matches_delivery(&home(), &row, &published, &wrong));
+        wrong = result;
+        wrong.attempt_id = Some("older".into());
+        assert!(!matches_delivery(&home(), &row, &published, &wrong));
         assert_eq!(
             judge(published.clone(), &required),
             Ok(AssignmentOutcome::Missing)

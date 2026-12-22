@@ -99,6 +99,7 @@ impl PlannedDispatch {
             .runtime_store()?
             .reserve_assignment(&self.scope, &self.row, worker, u64::from(rev))
             .map_err(|_| "ASSIGNMENT_CONFLICT")?;
+        runtime.state.router_tasks_changed();
         Ok(())
     }
 
@@ -146,6 +147,7 @@ impl PlannedDispatch {
                     "STORAGE_ERROR"
                 }
             })?;
+        runtime.state.router_tasks_changed();
         Ok(())
     }
 
@@ -159,6 +161,7 @@ impl PlannedDispatch {
             .runtime_store()?
             .publish_assignment(&self.scope, &self.row)
             .map_err(|_| "ASSIGNMENT_CONFLICT")?;
+        runtime.state.router_tasks_changed();
         Ok(())
     }
 
@@ -322,7 +325,9 @@ impl AgentRuntime {
             &plan.row,
             &claim.attempt_id,
             &claim.submission_id,
-        )
+        )?;
+        self.state.router_tasks_changed();
+        Ok(())
     }
     pub(in crate::handle) fn receipt_plan(
         &self,

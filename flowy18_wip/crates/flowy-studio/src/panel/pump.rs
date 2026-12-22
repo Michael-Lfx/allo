@@ -90,12 +90,26 @@ impl StudioPanel {
             matches!(update, flowy_agent::AgentUpdate::Initialized)
         });
         if initialized {
+            let first_init = !self.initialized;
             self.initialized = true;
-            // Startup always lands on Home: an existing history must not pull
-            // the app back into the last thread. A session the user opened in
-            // this run may restore into Chat, and an emptied conversation
-            // steps back down to Home.
-            if self.session_opened_by_user
+            if self.host_owns_shell_top_bar
+                && self.surface != StudioSurface::Board
+            {
+                self.surface = StudioSurface::Chat;
+                // A persisted primary can outlive a cleared active selection.
+                // Never create a session or override a user action during boot.
+                if first_init
+                    && !self.session_opened_by_user
+                    && self.draft_workspace.is_none()
+                    && !self.submission_pending
+                    && self.composer.read(cx).is_editor_empty(cx)
+                    && let Some(root) = self.agent.primary_router_id()
+                    && self.agent.active_session_id().as_deref() != Some(&root)
+                {
+                    self.open_session(&root, cx);
+                    self.session_opened_by_user = false;
+                }
+            } else if self.session_opened_by_user
                 && matches!(
                     self.surface,
                     StudioSurface::Home | StudioSurface::Chat

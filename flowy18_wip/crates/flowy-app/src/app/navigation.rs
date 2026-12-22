@@ -143,6 +143,7 @@ impl FlowyApp {
         let opening = !self.tasks_drawer_open;
         self.prepare_dock_popover_toggle(cx);
         self.user_menu = false;
+        self.pages_open = false;
         self.notifications.set_popover_open(false);
         self.tasks_drawer_open = opening;
         if !opening {
@@ -198,7 +199,6 @@ impl FlowyApp {
                 let _ = weak_close.update(cx, |app, cx| {
                     app.close_tasks_drawer(cx);
                     if focus_studio {
-                        app.updates.return_snapshot = None;
                         app.push_section(Section::Studio, cx);
                     }
                 });
@@ -223,32 +223,12 @@ impl FlowyApp {
             PrimaryNavTab, ShellTopBarActionHandler, ShellTopBarLabels,
             ShellTopBarProps, is_narrow_nav, render_shell_top_bar,
         };
-        let (
-            running_count,
-            waiting_count,
-            in_studio_chat,
-            in_work,
-            can_fold_section,
-            deliverables_open,
-            deliverable_count,
-            env_needs_attention,
-        ) = {
-            let studio = self.studio.read(cx);
-            let (running, waiting, _) = studio.task_drawer_badge_counts();
-            let in_studio_chat = self.section == Section::Studio
-                && studio.surface != StudioSurface::Board;
-            let in_work = in_studio_chat && studio.is_work_stage_active();
-            (
-                running,
-                waiting,
-                in_studio_chat,
-                in_work,
-                studio.cached_can_fold_current_section(),
-                studio.is_drawer_open(cx),
-                studio.host_deliverable_count(cx),
-                studio.host_env_needs_attention(),
-            )
-        };
+        let studio = self.studio.read(cx);
+        let (_, waiting_count, _) = studio.task_drawer_badge_counts();
+        let in_studio_chat = self.section == Section::Studio
+            && studio.surface != StudioSurface::Board;
+        let deliverables_open = studio.is_drawer_open(cx);
+        let env_needs_attention = studio.host_env_needs_attention();
         let user_initial: SharedString = self
             .auth
             .read(cx)
@@ -262,12 +242,6 @@ impl FlowyApp {
             .unwrap_or('F')
             .to_string()
             .into();
-        let deliverables_a11y = if deliverable_count > 0 {
-            let count = deliverable_count.to_string();
-            self.tf("studio.deliverables_count", &[("count", count.as_str())])
-        } else {
-            self.t("chat.deliverables")
-        };
         let weak = cx.entity().downgrade();
         let on_action: ShellTopBarActionHandler =
             Rc::new(move |action, _window, cx| {
@@ -276,16 +250,17 @@ impl FlowyApp {
                 });
             });
         render_shell_top_bar(ShellTopBarProps {
+            automation: if in_studio_chat {
+                studio.conversation_automations_trigger(self.studio.downgrade())
+            } else {
+                None
+            },
             active_tab: PrimaryNavTab::from_section(self.section),
             tasks_drawer_open: self.tasks_drawer_open,
-            running_count,
             waiting_count,
-            show_fold_section: in_studio_chat && !in_work,
-            can_fold_section,
-            show_return_to_router: in_work,
+            pages_open: self.pages_open,
             show_deliverables_toggle: in_studio_chat,
             deliverables_open,
-            deliverable_count,
             user_initial,
             user_menu_open: self.user_menu,
             unread_notifications: self.notifications.unread_count(),
@@ -297,7 +272,6 @@ impl FlowyApp {
             rtl: self.i18n.locale().is_rtl(),
             labels: ShellTopBarLabels {
                 tasks: self.t("dock.tasks").into(),
-                tasks_running_a11y: self.t("chat.bg_task_running").into(),
                 tasks_waiting_a11y: self
                     .t("chat.status_waiting_for_user")
                     .into(),
@@ -306,10 +280,8 @@ impl FlowyApp {
                 memory: self.t("dock.memory").into(),
                 library: self.t("dock.library").into(),
                 ai_hardware: self.t("dock.ai_hardware").into(),
-                fold_section: self.t("chat.fold_section").into(),
-                return_to_router: self.t("work_stage.back_to_router").into(),
-                deliverables: self.t("chat.deliverables").into(),
-                deliverables_a11y: deliverables_a11y.into(),
+                pages: self.t("dock.pages").into(),
+                deliverables: self.t("drawer.tab_hub").into(),
                 user_menu: self.t("dock.user_fallback").into(),
             },
             theme: self.theme,
@@ -341,17 +313,11 @@ impl FlowyApp {
             A::SelectTab(Tab::AiHardware) => {
                 self.select_navigation("ai-hardware", Section::AiHardware, cx);
             }
-            A::FoldSection => {
+            A::TogglePages => {
+                let opening = !self.pages_open;
+                self.prepare_dock_popover_toggle(cx);
                 self.close_dock_popovers();
-                self.studio.update(cx, |panel, cx| {
-                    let _ = panel.fold_current_section(cx);
-                });
-                cx.notify();
-            }
-            A::ReturnToRouter => {
-                self.close_dock_popovers();
-                self.studio
-                    .update(cx, StudioPanel::return_to_router_from_host);
+                self.pages_open = opening;
                 cx.notify();
             }
             A::ToggleDeliverables => {
@@ -379,7 +345,6 @@ impl FlowyApp {
     }
 
     pub(in crate::app) fn navigate_back(&mut self, cx: &mut Context<'_, Self>) {
-        self.updates.return_snapshot = None;
         self.sync_section_from_studio(cx);
         if self.screen == Screen::Main
             && self.section == Section::More
@@ -401,7 +366,6 @@ impl FlowyApp {
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
-        self.updates.return_snapshot = None;
         let Some(next) = self.nav_forward.pop() else {
             return;
         };
@@ -437,7 +401,6 @@ impl FlowyApp {
         event: &super::creation::CreationEvent,
         cx: &mut Context<'_, Self>,
     ) {
-        self.updates.return_snapshot = None;
         match event {
             super::creation::CreationEvent::Continue(opus_id) => {
                 self.opus_prompt = None;
@@ -552,21 +515,6 @@ impl FlowyApp {
         cx: &mut Context<'_, Self>,
     ) {
         self.close_dock_popovers();
-        self.updates.return_snapshot = None;
-        if id == "new-task" {
-            self.updates.return_snapshot = None;
-            self.push_section(Section::Studio, cx);
-            let folded_ok = self.studio.update(cx, |panel, cx| {
-                panel.open_primary_router(cx);
-                panel.fold_current_section(cx).is_ok()
-            });
-            if folded_ok {
-                self.notice = None;
-                self.studio
-                    .update(cx, |panel, cx| panel.set_notice(None, cx));
-            }
-            return;
-        }
         if id == "chat" {
             self.push_section(Section::Studio, cx);
             self.studio.update(cx, StudioPanel::open_primary_router);
@@ -588,8 +536,7 @@ impl FlowyApp {
                 super::personalization::PersonalizationController::close_memory_management,
             );
         }
-        if matches!(section, Section::Skills | Section::More | Section::Updates)
-        {
+        if matches!(section, Section::Skills | Section::More) {
             self.notice = None;
             if self.section == section {
                 self.apply_section(section, cx);
@@ -599,165 +546,48 @@ impl FlowyApp {
         self.push_section(section, cx);
     }
 
-    pub(in crate::app) fn updates_items(
+    pub(super) fn render_page_menu(
         &self,
         cx: &Context<'_, Self>,
-    ) -> Vec<super::updates::UpdatesItem> {
-        let studio = self.studio.read(cx);
-        let read_snap = studio.read_snapshot();
-        let library = self.library.read(cx);
-        super::updates::collect_updates_items(
-            read_snap,
-            library.items(),
-            &self.notifications,
-            &self.i18n,
+    ) -> AnyElement {
+        let mut menu = theme::menu(
+            "shell-pages-menu",
+            self.t("dock.pages"),
+            &self.theme,
+            &self.ui,
+            cx,
         )
-    }
-
-    pub(in crate::app) fn updates_action_handler(
-        cx: &Context<'_, Self>,
-    ) -> super::updates::UpdatesActionHandler {
-        let weak = cx.entity().downgrade();
-        Rc::new(move |action, _window, cx| {
-            let _ = weak.update(cx, |app, cx| {
-                app.handle_updates_action(action, cx);
-            });
-        })
-    }
-
-    pub(in crate::app) fn handle_updates_action(
-        &mut self,
-        action: super::updates::UpdatesAction,
-        cx: &mut Context<'_, Self>,
-    ) {
-        use super::updates::UpdatesAction as A;
-        match action {
-            A::SetFilter(filter) => {
-                if self.updates.set_filter(filter) {
-                    cx.notify();
-                }
-            }
-            A::OpenItem { item_id, target } => {
-                self.activate_updates_target(item_id, target, cx);
-            }
-            A::OpenBoard => {
-                self.push_section(Section::Board, cx);
-            }
-            A::ReturnToUpdates => {
-                self.return_to_updates(cx);
-            }
+        .w(gpui::px(192.))
+        .p(gpui::px(6.));
+        for (id, key, section) in [
+            ("chat", "dock.chat", Section::Studio),
+            ("memory", "dock.memory", Section::More),
+            ("library", "dock.library", Section::Library),
+            ("ai-hardware", "dock.ai_hardware", Section::AiHardware),
+        ] {
+            let weak = cx.entity().downgrade();
+            menu = menu.child(
+                theme::menu_item(
+                    id,
+                    self.t(key),
+                    false,
+                    &self.theme,
+                    move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ = weak.update(cx, |app, cx| {
+                            app.select_navigation(id, section, cx);
+                            cx.notify();
+                        });
+                    },
+                )
+                .w_full()
+                .px(gpui::px(10.))
+                .h(self.theme.control_height(theme::ControlSize::Medium))
+                .flex()
+                .items_center(),
+            );
         }
-    }
-
-    pub(in crate::app) fn activate_updates_target(
-        &mut self,
-        item_id: String,
-        target: super::updates::UpdatesTarget,
-        cx: &mut Context<'_, Self>,
-    ) {
-        use super::updates::UpdatesTarget as T;
-        self.updates.capture_return_snapshot(item_id);
-        match target {
-            T::Attention(nav_target) => {
-                let exists = self
-                    .studio
-                    .read(cx)
-                    .agent
-                    .list_sessions()
-                    .iter()
-                    .any(|s| s.id == nav_target.root_session_id);
-                if !exists {
-                    self.updates.return_snapshot = None;
-                    self.note("updates.source_missing", cx);
-                    return;
-                }
-                self.push_section(Section::Studio, cx);
-                self.studio.update(cx, |panel, cx| {
-                    panel.open_attention_target(nav_target, cx);
-                });
-            }
-            T::Work {
-                root_session_id,
-                work_id,
-                title,
-            } => {
-                let opened = self.studio.update(cx, |panel, cx| {
-                    panel.open_work_in_main_stage(
-                        &root_session_id,
-                        &work_id,
-                        title,
-                        cx,
-                    )
-                });
-                if !opened {
-                    self.updates.return_snapshot = None;
-                    self.note("updates.source_missing", cx);
-                    return;
-                }
-                self.push_section(Section::Studio, cx);
-            }
-            T::Delivery { artifact_id, .. } => {
-                let available = self
-                    .library
-                    .read(cx)
-                    .items()
-                    .iter()
-                    .find(|item| item.id == artifact_id)
-                    .is_some_and(|item| {
-                        item.availability
-                            == flowy_library::ArtifactAvailability::Available
-                    });
-                if !available {
-                    self.updates.return_snapshot = None;
-                    self.note("updates.source_missing", cx);
-                    return;
-                }
-                self.push_section(Section::Library, cx);
-                self.open_artifact_preview(&artifact_id, cx);
-            }
-            T::Automation {
-                run_id,
-                conversation_id,
-                ..
-            } => {
-                if let Some(conv_id) = conversation_id
-                    && !conv_id.trim().is_empty()
-                    && self
-                        .studio
-                        .read(cx)
-                        .agent
-                        .list_sessions()
-                        .iter()
-                        .any(|s| s.id == conv_id)
-                {
-                    self.push_section(Section::Studio, cx);
-                    self.studio.update(cx, |panel, cx| {
-                        panel.open_session(&conv_id, cx);
-                    });
-                    return;
-                }
-                if let Some(rid) = run_id {
-                    self.automations.update(cx, |rt, _| {
-                        rt.set_view(flowy_studio::AutomationView::Run(rid));
-                    });
-                    self.push_section(Section::Automation, cx);
-                    return;
-                }
-                self.updates.return_snapshot = None;
-                self.note("updates.source_missing", cx);
-            }
-        }
-        cx.notify();
-    }
-
-    pub(in crate::app) fn return_to_updates(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.updates.restore_from_snapshot() {
-            self.push_section(Section::Updates, cx);
-            cx.notify();
-        }
+        menu.into_any_element()
     }
 
     pub(in crate::app) fn toggle_user_menu(
@@ -765,6 +595,7 @@ impl FlowyApp {
         cx: &mut Context<'_, Self>,
     ) {
         self.prepare_dock_popover_toggle(cx);
+        self.pages_open = false;
         self.tasks_drawer_open = false;
         self.tasks_drawer_show_all = false;
         self.tasks_drawer_page_limit = 50;
@@ -841,24 +672,17 @@ impl FlowyApp {
             A::OpenSettings => {
                 self.open_settings_page(settings::Page::General, cx);
             }
-            A::OpenPersonalization => {
-                self.select_navigation("personalization", Section::More, cx);
+            A::OpenSkills => {
+                self.select_navigation("skills", Section::Skills, cx);
+            }
+            A::OpenAutomation => {
+                self.select_navigation("automation", Section::Automation, cx);
             }
             A::OpenNotifications => {
                 self.toggle_notification_popover(cx);
             }
-            A::OpenUpdates => {
-                self.select_navigation("updates", Section::Updates, cx);
-            }
             A::OpenBoard => {
                 self.select_navigation("board", Section::Board, cx);
-            }
-            A::OpenEnvStatus => {
-                self.close_dock_popovers();
-                self.prepare_dock_popover_toggle(cx);
-                self.studio
-                    .update(cx, StudioPanel::toggle_env_status_popover);
-                cx.notify();
             }
             A::OpenHome | A::OpenDocs => {
                 self.user_menu = false;
@@ -952,6 +776,19 @@ impl FlowyApp {
         })
     }
 
+    pub(super) fn focus_current_conversation(
+        &mut self,
+        id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.studio.read(cx).agent.active_session_id().as_deref() != Some(id)
+        {
+            self.note("notice.history_outside_chat", cx);
+            return;
+        }
+        self.push_section(Section::Studio, cx);
+    }
+
     pub(in crate::app) fn activate_quick_search_target(
         &mut self,
         target: shell::quick_search::SearchTarget,
@@ -960,7 +797,6 @@ impl FlowyApp {
         use shell::quick_search::SearchTarget as T;
         self.active_dialog = state::ActiveDialog::None;
         self.quick_search.reset();
-        self.updates.return_snapshot = None;
         match target {
             T::Session(session_id) => {
                 let exists = self
@@ -974,10 +810,7 @@ impl FlowyApp {
                     self.note("library.source.unavailable", cx);
                     return;
                 }
-                self.push_section(Section::Studio, cx);
-                self.studio.update(cx, |panel, cx| {
-                    panel.open_session(&session_id, cx);
-                });
+                self.focus_current_conversation(&session_id, cx);
             }
             T::Artifact(artifact_id) => {
                 let exists = self
@@ -1002,7 +835,7 @@ impl FlowyApp {
                 title,
             } => {
                 let opened = self.studio.update(cx, |panel, cx| {
-                    panel.open_work_in_main_stage(
+                    panel.open_work_detail(
                         &root_session_id,
                         &work_id,
                         title,
@@ -1046,6 +879,10 @@ impl FlowyApp {
                 });
                 if let Err(err) = res {
                     self.note(err, cx);
+                } else {
+                    self.notice = None;
+                    self.studio
+                        .update(cx, |panel, cx| panel.set_notice(None, cx));
                 }
             }
         }

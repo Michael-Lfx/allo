@@ -113,6 +113,7 @@ impl WorkbenchDrawer {
 
     pub fn pick_drawer_workspace_file(&self, cx: &Context<'_, Self>) {
         let generation = self.generation;
+        let access = self.agent.context_generation();
         let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -122,7 +123,9 @@ impl WorkbenchDrawer {
         cx.spawn(async move |weak, cx| {
             let result = picked.await;
             let _ = weak.update(cx, |drawer, cx| {
-                if drawer.generation != generation {
+                if drawer.generation != generation
+                    || drawer.agent.context_generation() != access
+                {
                     return;
                 }
                 let Ok(Ok(Some(paths))) = result else {
@@ -139,7 +142,7 @@ impl WorkbenchDrawer {
         .detach();
     }
 
-    pub(super) fn is_preview_path_failed(
+    pub(in crate::drawer) fn is_preview_path_failed(
         &self,
         path: &str,
         cx: &Context<'_, Self>,
@@ -151,16 +154,54 @@ impl WorkbenchDrawer {
         self.feed.read(cx).is_path_failed(path)
     }
 
+    fn discard_revoked_artifact(
+        &mut self,
+        path: &str,
+        cx: &Context<'_, Self>,
+    ) -> bool {
+        if self.host.surface == StudioSurface::Board
+            || !self.preview_sources.get(path).is_some_and(|source| {
+                source.artifact_id.is_some()
+                    && !self.recent_source_available(path, source, cx)
+            })
+        {
+            return false;
+        }
+        self.evict_preview_path(path);
+        true
+    }
+
+    pub(super) fn evict_preview_path(&mut self, path: &str) {
+        let removed = self.preview_sources.remove(path);
+        self.recent_files.retain(|(file, _)| file != path);
+        if self.pending_keep_preview.as_ref().is_some_and(|keep| {
+            keep.path.as_deref() == Some(path)
+                || keep.artifact_id.is_some()
+                    && keep.artifact_id.as_ref()
+                        == removed
+                            .as_ref()
+                            .and_then(|meta| meta.artifact_id.as_ref())
+        }) {
+            self.pending_keep_preview = None;
+        }
+        self.drawer_deck
+            .close(&DrawerTabId::FilePreview(PathBuf::from(path)));
+        if self.preview_state.file.as_deref() == Some(path) {
+            self.preview_state.clear();
+        }
+    }
+
     pub(super) fn start_preview_load(
         &mut self,
         target: String,
         cx: &Context<'_, Self>,
     ) {
-        self.start_preview_load_with_source(
-            target,
-            PreviewSourceMeta::default(),
-            cx,
-        );
+        let source = self
+            .preview_sources
+            .get(&target)
+            .cloned()
+            .unwrap_or_default();
+        self.start_preview_load_with_source(target, source, cx);
     }
 
     pub(super) fn start_preview_load_with_source(
@@ -172,6 +213,13 @@ impl WorkbenchDrawer {
         self.preview_state.clear();
         let preview_gen = self.preview_state.generation;
         let drawer_gen = self.generation;
+        let access = self.agent.context_generation();
+        if self.host.surface != StudioSurface::Board {
+            self.preview_sources.insert(target.clone(), source.clone());
+            if self.discard_revoked_artifact(&target, cx) {
+                return;
+            }
+        }
         self.preview_state.file = Some(target.clone());
         self.preview_state.artifact_id = source.artifact_id;
         self.preview_state.source_root_session_id =
@@ -190,13 +238,15 @@ impl WorkbenchDrawer {
         self.preview_state.task = Some(cx.spawn(async move |weak, cx| {
             let (loaded, fingerprint) = job.await;
             let _ = weak.update(cx, |drawer, cx| {
-                if !drawer.is_preview_callback_current(
-                    drawer_gen,
-                    preview_gen,
-                    &expected_file,
-                    expected_artifact_id.as_deref(),
-                    expected_work_id.as_deref(),
-                ) {
+                if drawer.agent.context_generation() != access
+                    || !drawer.is_preview_callback_current(
+                        drawer_gen,
+                        preview_gen,
+                        &expected_file,
+                        expected_artifact_id.as_deref(),
+                        expected_work_id.as_deref(),
+                    )
+                {
                     return;
                 }
                 if let Some(failed_path) = drawer
@@ -217,12 +267,120 @@ impl WorkbenchDrawer {
                     )));
                     return;
                 }
+                if drawer.discard_revoked_artifact(&expected_file, cx) {
+                    cx.notify();
+                    return;
+                }
+                drawer.record_preview_result(&expected_file, &loaded, cx);
                 drawer.preview_state.set_body(Some(loaded));
                 drawer.preview_state.fingerprint = fingerprint;
                 drawer.preview_state.task = None;
                 cx.notify();
             });
         }));
+    }
+
+    // The catalog can change without a context-generation bump. Never infer
+    // continued access from a cached path or a matching filename.
+    pub(crate) fn recent_source_available(
+        &self,
+        path: &str,
+        source: &PreviewSourceMeta,
+        cx: &Context<'_, Self>,
+    ) -> bool {
+        if self.is_preview_path_failed(path, cx) {
+            return false;
+        }
+        let (Some(root), Some(work)) = (
+            source.source_root_session_id.as_deref(),
+            source.source_work_id.as_deref(),
+        ) else {
+            return source == &PreviewSourceMeta::default();
+        };
+        if self.cached_active_session_id().as_deref() != Some(root)
+            || self.active_scope.work_id().is_some_and(|id| id != work)
+            || !self.active_session_child_works_shared().iter().any(|item| {
+                item.work_id == work && item.root_session_id == root
+            })
+        {
+            return false;
+        }
+        if let Some(id) = source.artifact_id.as_deref() {
+            return self.feed.read(cx).preview_artifact_available(id, work);
+        }
+        if let Some(scope) = self.active_scope.as_work() {
+            let key = crate::ports::canonical_path_key(path);
+            return !key.is_empty()
+                && scope.workspace_files.iter().any(|item| {
+                    crate::ports::canonical_path_key(&item.entry.path) == key
+                });
+        }
+        self.feed.read(cx).contains_workspace_file(path)
+    }
+
+    pub(in crate::drawer) fn reopen_recent_file(
+        &mut self,
+        path: &str,
+        source: &PreviewSourceMeta,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self
+            .recent_files
+            .iter()
+            .any(|(file, meta)| file == path && meta == source)
+        {
+            return;
+        }
+        if !self.recent_source_available(path, source, cx) {
+            self.discard_revoked_artifact(path, cx);
+            self.recent_files.retain(|(file, _)| file != path);
+            cx.emit(super::DrawerEvent::Notice(Some(
+                "library.source.unavailable",
+            )));
+            cx.notify();
+            return;
+        }
+        if let Some(id) = &source.artifact_id {
+            // Re-resolve the manifest and the workspace boundary in the host.
+            cx.emit(super::DrawerEvent::PreviewArtifact(id.clone()));
+        } else {
+            self.open_drawer_file_preview_with_source(
+                path.to_owned(),
+                source.clone(),
+                cx,
+            );
+        }
+    }
+
+    pub(in crate::drawer) fn clear_recent_files(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.recent_files.clear();
+        cx.notify();
+    }
+
+    fn record_preview_result(
+        &mut self,
+        path: &str,
+        body: &PreviewBody,
+        cx: &Context<'_, Self>,
+    ) {
+        if self.host.surface == StudioSurface::Board
+            || self.drawer_deck.active()
+                != &DrawerTabId::FilePreview(PathBuf::from(path))
+        {
+            return;
+        }
+        self.recent_files.retain(|(file, _)| file != path);
+        if !matches!(body, PreviewBody::Notice(_) | PreviewBody::Loading)
+            && let Some(source) = self.preview_sources.get(path)
+            && self.recent_source_available(path, source, cx)
+        {
+            self.recent_files
+                .insert(0, (path.to_owned(), source.clone()));
+            self.recent_files.truncate(12);
+        }
     }
 
     /// Re-checks `(modified, len)` metadata for the active preview file off the
@@ -235,8 +393,12 @@ impl WorkbenchDrawer {
         let Some(target) = self.preview_state.file.clone() else {
             return;
         };
+        if self.discard_revoked_artifact(&target, cx) {
+            return;
+        }
         let preview_gen = self.preview_state.generation;
         let drawer_gen = self.generation;
+        let access = self.agent.context_generation();
         let expected_file = target.clone();
         let expected_artifact_id = self.preview_state.artifact_id.clone();
         let expected_work_id = self.active_scope.work_id().map(str::to_owned);
@@ -262,13 +424,19 @@ impl WorkbenchDrawer {
             Some(cx.spawn(async move |weak, cx| {
                 let updated = job.await;
                 let _ = weak.update(cx, |drawer, cx| {
-                    if !drawer.is_preview_callback_current(
-                        drawer_gen,
-                        preview_gen,
-                        &expected_file,
-                        expected_artifact_id.as_deref(),
-                        expected_work_id.as_deref(),
-                    ) {
+                    if drawer.agent.context_generation() != access
+                        || !drawer.is_preview_callback_current(
+                            drawer_gen,
+                            preview_gen,
+                            &expected_file,
+                            expected_artifact_id.as_deref(),
+                            expected_work_id.as_deref(),
+                        )
+                    {
+                        return;
+                    }
+                    if drawer.discard_revoked_artifact(&expected_file, cx) {
+                        cx.notify();
                         return;
                     }
                     drawer.preview_state.refresh_task = None;
@@ -306,6 +474,7 @@ impl WorkbenchDrawer {
                             drawer.preview_state.active_sheet = 0;
                         }
                     }
+                    drawer.record_preview_result(&expected_file, &body, cx);
                     drawer.preview_state.set_body(Some(body));
                     drawer.preview_state.fingerprint = fingerprint;
                     cx.notify();
@@ -364,10 +533,6 @@ impl WorkbenchDrawer {
             {
                 self.drawer_deck
                     .close(&DrawerTabId::FilePreview(active_path));
-            }
-            if matches!(self.drawer_deck.active(), DrawerTabId::FilePreview(_))
-            {
-                self.drawer_deck.set_active(&DrawerTabId::Deliverables);
             }
             self.record_drawer_tab_transition(was_open, prev_ix, &prev_tab);
             let needs_ctx = self.sync_active_drawer_tab_local(true, cx);
@@ -572,7 +737,7 @@ mod tests {
         panel.update(vcx, |panel, cx| {
             panel.toggle_deliverables(cx);
             assert!(panel.drawer.read(cx).drawer_open);
-            panel.open_popover(crate::panel::ActivePopover::DrawerAddTab);
+            panel.open_popover(crate::panel::ActivePopover::DrawerDiagCopy);
             panel.drawer.update(cx, |drawer, cx| {
                 drawer.copy_drawer_step_text(
                     "t0-s0".to_owned(),
@@ -770,6 +935,27 @@ mod tests {
         let (gen_a, pgen_a) = panel.update(vcx, |panel, cx| {
             panel.workspace_width_px = 1280.0;
             panel.open_session("r-main", cx);
+            // Opening a session updates the live agent before the drawer's
+            // read snapshot. Publish the matching root and its workers first.
+            panel.refresh_board_now(cx);
+            let snapshot = panel.read_snapshot();
+            assert_eq!(snapshot.active_session_id.as_deref(), Some("r-main"));
+            assert!(snapshot.sessions.iter().any(|s| s.summary.id == "r-main"
+                && s.child_works.iter().any(|w| w.work_id == "w-a")));
+            assert!(!panel.open_drawer_work_file_preview(
+                file_a_str.clone(), Some("art-a".into()), Some("r-main".into()),
+                Some("w-a".into()), Some("Work A".into()), cx,
+            ), "until catalog publication, let the host display the committed artifact");
+            assert!(!panel.is_drawer_open(cx));
+            panel.set_artifacts(
+                vec![
+                    serde_json::from_value(serde_json::json!({
+                        "id":"art-a","title":"Quote","source_session_id":"w-a"
+                    }))
+                    .unwrap(),
+                ],
+                cx,
+            );
             assert!(!panel.drawer.read(cx).is_open());
             assert!(panel.open_work_in_main_stage(
                 "r-main",
@@ -786,6 +972,12 @@ mod tests {
                 Some("w-a")
             );
 
+            let revision = panel
+                .revision_target
+                .clone()
+                .expect("explicit Work A revision");
+            assert_eq!(revision.root_session_id, "r-main");
+            assert_eq!(revision.work_id, "w-a");
             panel.open_drawer_work_file_preview(
                 file_a_str.clone(),
                 Some("art-a".into()),
@@ -794,7 +986,7 @@ mod tests {
                 Some("Work A".into()),
                 cx,
             );
-            assert!(panel.revision_target.is_none());
+            assert_eq!(panel.revision_target.as_ref(), Some(&revision));
             assert_eq!(panel.active_work_stage_ids(), Some(("r-main", "w-a")));
             let drawer = panel.drawer.read(cx);
             assert!(drawer.is_open());
@@ -817,7 +1009,7 @@ mod tests {
             assert!(drawer.preview_state.file.is_none());
             assert_eq!(
                 drawer.drawer_deck.active(),
-                &crate::drawer::DrawerTabId::Deliverables
+                &crate::drawer::DrawerTabId::Blank
             );
             assert!(!drawer.is_preview_callback_current(
                 gen_a,
@@ -841,6 +1033,7 @@ mod tests {
         //    and preserves preview only when artifact_id matches exactly.
         panel.update(vcx, |panel, cx| {
             panel.return_to_router_stage(cx);
+            assert!(panel.revision_target.is_none());
             panel.open_drawer_work_file_preview(
                 file_a_str.clone(),
                 Some("art-a".into()),
@@ -849,6 +1042,9 @@ mod tests {
                 Some("Work A".into()),
                 cx,
             );
+            assert!(panel.revision_target.is_none(), "read-only preview from the Router must not arm revision");
+            assert!(panel.active_work_stage_ids().is_none());
+            assert!(panel.drawer.read(cx).preview_state.task.is_some());
             panel.drawer.update(cx, |drawer, _| {
                 drawer.arm_keep_preview_for_revision(
                     crate::drawer::PreviewKeepTarget {
@@ -1004,6 +1200,68 @@ mod tests {
                 ),
                 "retained preview should finish loading after Router -> source Work switch"
             );
+        });
+
+        // Removing A from the catalog must evict its inactive tab and stale
+        // click target without disturbing B, even if both files still exist.
+        let file_b = root.join("still-visible.md");
+        std::fs::write(&file_b, "# Still here").unwrap();
+        let path_b = file_b.to_string_lossy().into_owned();
+        let source = panel.update(vcx, |panel, cx| {
+            panel.drawer.update(cx, |drawer, cx| {
+                let source = drawer
+                    .recent_files
+                    .iter()
+                    .find(|(path, _)| path == &file_a_str)
+                    .expect("successful preview enters history")
+                    .1
+                    .clone();
+                assert!(drawer.recent_source_available(
+                    &file_a_str,
+                    &source,
+                    cx
+                ));
+                drawer.open_drawer_file_preview(path_b.clone(), cx);
+                source
+            })
+        });
+        vcx.run_until_parked();
+        panel.update(vcx, |panel, cx| {
+            use crate::drawer::DrawerTabId;
+            let tab_a = DrawerTabId::FilePreview(file_a.clone());
+            let tab_b = DrawerTabId::FilePreview(file_b.clone());
+            let before = panel.drawer.read(cx);
+            assert!(before.drawer_deck.contains(&tab_a));
+            assert_eq!(before.drawer_deck.active(), &tab_b);
+            let generation = before.generation;
+            let preview_gen = before.preview_state.generation;
+            panel.set_artifacts(Vec::new(), cx);
+            panel.drawer.update(cx, |drawer, cx| {
+                assert!(flowy_core::fs::exists(&file_a).unwrap());
+                assert_eq!(generation, drawer.generation);
+                assert!(!drawer.recent_source_available(
+                    &file_a_str,
+                    &source,
+                    cx
+                ));
+                assert!(!drawer.drawer_deck.contains(&tab_a));
+                assert!(!drawer.preview_sources.contains_key(&file_a_str));
+                assert_eq!(drawer.recent_files.len(), 1);
+                assert_eq!(drawer.recent_files[0].0, path_b);
+                drawer.reopen_recent_file(&file_a_str, &source, cx);
+                assert_eq!(drawer.drawer_deck.active(), &tab_b);
+                assert_eq!(drawer.preview_state.generation, preview_gen);
+                assert_eq!(
+                    drawer.preview_state.file.as_deref(),
+                    Some(path_b.as_str())
+                );
+                assert!(drawer.preview_sources.contains_key(&path_b));
+                assert!(drawer.preview_state.task.is_none());
+                assert!(matches!(
+                    drawer.preview_state.body(),
+                    Some(crate::drawer::PreviewBody::Markdown(_))
+                ));
+            });
         });
 
         // 4. Narrow/overlay mode closes drawer on work switch.

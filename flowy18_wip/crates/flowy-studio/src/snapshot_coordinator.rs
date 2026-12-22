@@ -43,6 +43,8 @@ impl SnapshotRefreshReason {
 pub struct SnapshotCollectFingerprint {
     pub live_session_count: usize,
     pub telemetry_revision: u64,
+    pub access_epoch: u64,
+    pub task_revision: u64,
 }
 
 /// Tracks the last authoritative full collect so popover boundaries and pump
@@ -196,6 +198,8 @@ mod tests {
         let mut coord = StudioSnapshotCoordinator::new();
         let fp = SnapshotCollectFingerprint {
             live_session_count: 18,
+            access_epoch: 1,
+            task_revision: 1,
             telemetry_revision: 3,
         };
         coord.record_full_collect(
@@ -218,6 +222,8 @@ mod tests {
         let mut coord = StudioSnapshotCoordinator::new();
         let fp = SnapshotCollectFingerprint {
             live_session_count: 18,
+            access_epoch: 1,
+            task_revision: 1,
             telemetry_revision: 1,
         };
         coord.record_full_collect(
@@ -244,6 +250,8 @@ mod tests {
         let mut coord = StudioSnapshotCoordinator::new();
         let fp = SnapshotCollectFingerprint {
             live_session_count: 18,
+            access_epoch: 1,
+            task_revision: 1,
             telemetry_revision: 1,
         };
         coord.begin_scheduled_collect(
@@ -263,6 +271,8 @@ mod tests {
         let mut coord = StudioSnapshotCoordinator::new();
         let fp = SnapshotCollectFingerprint {
             live_session_count: 18,
+            access_epoch: 1,
+            task_revision: 1,
             telemetry_revision: 1,
         };
         coord.record_full_collect(
@@ -283,6 +293,8 @@ mod tests {
         let mut coord = StudioSnapshotCoordinator::new();
         let fp = SnapshotCollectFingerprint {
             live_session_count: 18,
+            access_epoch: 1,
+            task_revision: 1,
             telemetry_revision: 3,
         };
         coord.record_full_collect(
@@ -290,8 +302,24 @@ mod tests {
             SnapshotRefreshReason::StructuralAgentUpdate,
             fp,
         );
+        assert!(coord.should_run_full_collect(
+            SnapshotRefreshReason::PopoverStructuralBoundary,
+            SnapshotCollectFingerprint {
+                access_epoch: 2,
+                ..fp
+            }
+        ));
+        assert!(coord.should_run_full_collect(
+            SnapshotRefreshReason::PopoverStructuralBoundary,
+            SnapshotCollectFingerprint {
+                task_revision: 2,
+                ..fp
+            }
+        ));
         let fp2 = SnapshotCollectFingerprint {
             live_session_count: 19,
+            access_epoch: 1,
+            task_revision: 1,
             telemetry_revision: 3,
         };
         assert!(coord.should_run_full_collect(

@@ -439,22 +439,7 @@ impl WorkbenchDrawer {
             undo_target.map(|target| target.task_id.clone());
         let path_reveal = file.path.clone();
         let path_ext = file.path.clone();
-        let path_quote = file.path.clone();
         let allow_ext = can_open_deliverable_externally(&path_ext, status);
-
-        let quote_btn = theme::IconButton::new(
-            ("deliverable-quote", index as u64),
-            format!("{} | {name}", self.t("drawer.quote_file")),
-            theme::icons::quote(),
-        )
-        .variant(theme::ControlVariant::Ghost)
-        .size(theme::ControlSize::Small)
-        .on_click(cx.listener(move |_drawer, _, _, cx| {
-            cx.stop_propagation();
-            cx.emit(crate::drawer::DrawerEvent::QuoteFileToComposer {
-                path: path_quote.clone(),
-            });
-        }));
 
         let reveal_btn = theme::IconButton::new(
             ("deliverable-reveal", index as u64),
@@ -503,7 +488,6 @@ impl WorkbenchDrawer {
             .gap(px(2.))
             .opacity(0.0)
             .group_hover(row_group.clone(), |style| style.opacity(1.0))
-            .child(quote_btn)
             .child(reveal_btn)
             .children(ext_btn);
 

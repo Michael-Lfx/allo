@@ -9,7 +9,7 @@ use gpui::{Entity, Focusable as _, Window};
 use super::super::PendingComposerInput;
 use crate::composer::{ActiveRevisionTarget, ComposerView};
 use crate::feed::QuoteMessage;
-use crate::quote::{ActiveQuote, QuoteRole, make_quote_excerpt};
+use crate::quote::{ActiveQuote, make_quote_excerpt};
 
 pub(super) fn sync_session_quote(
     current: Option<String>,
@@ -42,8 +42,9 @@ fn stash_session_quote(
     }
 }
 
+#[cfg(test)]
 pub(super) fn build_plain_quote(
-    role: QuoteRole,
+    role: crate::quote::QuoteRole,
     raw_text: &str,
 ) -> Option<ActiveQuote> {
     let excerpt = make_quote_excerpt(raw_text);

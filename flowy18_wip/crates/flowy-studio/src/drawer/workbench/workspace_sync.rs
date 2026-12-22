@@ -202,20 +202,7 @@ impl WorkbenchDrawer {
             && self.feed.read(cx).failed_verifications().is_empty()
             && self.feed.read(cx).session_artifacts().is_empty())
         .then(|| filtered[0].path.clone());
-        let active_session = self.cached_active_session_id();
-        let preserved_scope = self
-            .active_scope
-            .as_work()
-            .filter(|_| {
-                self.active_scope
-                    .matches_active_session(active_session.as_deref())
-            })
-            .map(|_| self.active_scope.clone());
-        let _ = self.reset_local();
-        if let Some(scope) = preserved_scope {
-            self.active_scope = scope;
-            self.bump_scope_rev();
-        }
+        self.inspected_work = None;
         self.drawer_open = true;
         self.deliverables = Some(DeliverablesSource::TurnSnapshot(filtered));
         self.deliverables_view_scope = DeliverablesFilterMode::Latest;
@@ -232,51 +219,18 @@ impl WorkbenchDrawer {
         (notice, true)
     }
 
-    /// Toggles the unified right-hand workbench drawer on pinned Tab 0 (Hub)
-    /// synchronously without emitting upward events; returns
-    /// `(opened, close_popovers)`.
+    /// Hiding preserves the tab deck and each tab's view state.
     pub fn toggle_deliverables_local(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) -> (bool, bool) {
         if self.drawer_open {
-            let close_popovers = self.reset_local();
+            let close_popovers = self.hide_local();
             cx.notify();
             return (false, close_popovers);
         }
-        let (latest_files, has_all) = {
-            let feed = self.feed.read(cx);
-            (
-                feed.latest_deliverables(),
-                feed.all_deliverable_items().is_some_and(|v| !v.is_empty()),
-            )
-        };
-        let active_session = self.cached_active_session_id();
-        let preserved_scope = self
-            .active_scope
-            .as_work()
-            .filter(|_| {
-                self.active_scope
-                    .matches_active_session(active_session.as_deref())
-            })
-            .map(|_| self.active_scope.clone());
-        let _ = self.reset_local();
-        if let Some(scope) = preserved_scope {
-            self.active_scope = scope;
-            self.bump_scope_rev();
-        }
         self.drawer_open = true;
-        if let Some(files) = latest_files {
-            self.deliverables = Some(DeliverablesSource::Latest(files));
-            self.deliverables_view_scope = DeliverablesFilterMode::Latest;
-        } else if has_all {
-            self.deliverables_view_scope = DeliverablesFilterMode::All;
-        } else {
-            self.deliverables_view_scope = DeliverablesFilterMode::Latest;
-        }
-        self.drawer_deck.open_or_focus(DrawerTabId::Deliverables);
-        self.refresh_drawer_metadata(cx);
-        cx.notify();
+        self.sync_active_drawer_tab(cx);
         (true, true)
     }
 
@@ -342,6 +296,22 @@ impl WorkbenchDrawer {
         self.open_drawer_file_preview_with_source(path.to_owned(), source, cx);
     }
 
+    pub(in crate::drawer) fn content_files(
+        &self,
+        cx: &gpui::App,
+    ) -> Vec<crate::feed::DeliverableItem> {
+        if self.drawer_deck.active() == &DrawerTabId::Blank
+            && self.active_scope.as_work().is_none()
+        {
+            return self
+                .feed
+                .read(cx)
+                .all_deliverable_items()
+                .unwrap_or_default();
+        }
+        self.visible_workspace_deliverables(cx)
+    }
+
     pub fn visible_workspace_deliverables(
         &self,
         cx: &gpui::App,
@@ -379,7 +349,7 @@ impl WorkbenchDrawer {
             self.drawer_meta_generation.wrapping_add(1);
         let meta_gen = self.drawer_meta_generation;
         let drawer_gen = self.generation;
-        let items = self.visible_workspace_deliverables(cx);
+        let items = self.content_files(cx);
         let paths: Vec<String> =
             items.into_iter().map(|item| item.entry.path).collect();
         if paths.is_empty() {
@@ -431,6 +401,37 @@ impl WorkbenchDrawer {
                 }
             });
         }));
+    }
+
+    /// Invalidate all source-backed tabs before a new catalog can paint.
+    /// History can outlive a closed tab, so check its entries independently.
+    pub(crate) fn prune_preview_sources(&mut self, cx: &mut Context<'_, Self>) {
+        let mut history = std::mem::take(&mut self.recent_files);
+        let old_len = history.len();
+        history.retain(|(path, source)| {
+            self.recent_source_available(path, source, cx)
+        });
+        self.recent_files = history;
+        let revoked: Vec<_> = self
+            .preview_sources
+            .iter()
+            .filter(|(path, source)| {
+                !self.recent_source_available(path, source, cx)
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        if revoked.is_empty() && old_len == self.recent_files.len() {
+            return;
+        }
+        let active = self.drawer_deck.active().clone();
+        for path in revoked {
+            self.evict_preview_path(&path);
+        }
+        if self.drawer_open && self.drawer_deck.active() != &active {
+            self.sync_active_drawer_tab(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     /// Reconciles live deliverables/previews/diagnostics stamp synchronously;
@@ -492,6 +493,7 @@ impl WorkbenchDrawer {
             self.preview_state.clear();
             evicted_failed_preview = true;
         }
+        self.prune_preview_sources(cx);
         let mut refresh_diagnostics = false;
         let mut refresh_trace = false;
         let mut needs_ctx = false;

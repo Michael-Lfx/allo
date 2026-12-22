@@ -677,14 +677,16 @@ fn ux07_ux08_cardless_reason_legacy_recovery_themes_narrow_keyboard_and_a11y(
             "plain streaming frames should reuse the current attention projection",
         );
         panel.agent.set_external_effect_verifier(None);
+        panel.set_prompt_text("keep cardless draft", cx);
         panel.open_task_target("w-done-m", cx);
-        assert_eq!(
-            panel.work_stage.active_view.work_id(),
-            Some("w-done-m"),
-            "UI-0a opens cardless child Work on the main stage"
-        );
+        assert_eq!(panel.inspected_session_id(cx), Some("w-done-m"));
+        assert!(panel.work_stage.active_view.is_router());
+        assert!(panel.revision_target.is_none());
         assert!(panel.stale_attention_notice.is_none());
-        panel.return_to_router_stage(cx);
+        assert_eq!(panel.agent.active_session_id().as_deref(), Some("r-mixed"));
+        assert_eq!(panel.prompt_text(cx), "keep cardless draft");
+        panel.close_drawer_from_host(cx);
+        assert_eq!(panel.prompt_text(cx), "keep cardless draft");
         cx.notify();
     });
     draw(&mut vcx);
@@ -1318,6 +1320,24 @@ fn drawer_undo_buttons_emit_host_event_without_preview_and_fence_sessions(
         vcx.update(|window, cx| window.draw(cx).clear(cx));
     }
 
+    // The blank tab only summarizes recent results. Enter the collection
+    // through the same button users click before interacting with Undo.
+    assert!(vcx.debug_bounds("drawer-deliv-undo-0").is_none());
+    let all_results = vcx
+        .debug_bounds("drawer-all-results")
+        .expect("blank tab exposes the full collection");
+    vcx.simulate_click(all_results.center(), gpui::Modifiers::none());
+    for _ in 0..3 {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    panel.read_with(&vcx, |panel, cx| {
+        assert_eq!(
+            panel.drawer.read(cx).drawer_deck.active(),
+            &crate::drawer::DrawerTabId::Deliverables
+        );
+    });
+
     // 1. Clicking deliverable row Undo emits StudioEvent::UndoVerifiedMutation
     //    WITHOUT triggering file preview click propagation.
     emitted.lock().expect("lock").clear();
@@ -1407,6 +1427,11 @@ fn drawer_undo_buttons_emit_host_event_without_preview_and_fence_sessions(
         panel.refresh_verify_summary(cx);
         panel.open_session(&sid_b, cx);
         panel.toggle_deliverables(cx);
+        // Check the actual collection on B, where stale controls could render.
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer
+                .open_drawer_tab(crate::drawer::DrawerTabId::Deliverables, cx);
+        });
         cx.notify();
     });
     for _ in 0..3 {
@@ -1419,6 +1444,10 @@ fn drawer_undo_buttons_emit_host_event_without_preview_and_fence_sessions(
             drawer.session_undo_targets.is_empty(),
             "switching sessions must clear prior session undo targets"
         );
+        assert_eq!(
+            drawer.drawer_deck.active(),
+            &crate::drawer::DrawerTabId::Deliverables
+        );
         assert!(
             !drawer.undo_in_flight,
             "switching sessions must clear prior session undo_in_flight"
@@ -1426,6 +1455,7 @@ fn drawer_undo_buttons_emit_host_event_without_preview_and_fence_sessions(
     });
     assert!(vcx.debug_bounds("drawer-wal-undo-0").is_none());
     assert!(vcx.debug_bounds("drawer-deliv-undo-0").is_none());
+    assert!(vcx.debug_bounds("drawer-art-undo-0").is_none());
 
     // 6. Returning A (in-flight) -> B -> A: restoring `set_verify_undo_in_flight(true)`
     //    before async refresh settles must NOT be clobbered by subsequent

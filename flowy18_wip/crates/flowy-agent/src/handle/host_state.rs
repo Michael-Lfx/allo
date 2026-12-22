@@ -300,6 +300,8 @@ pub(super) struct HostState {
     /// Monotonic counter bumped whenever any telemetry record is pushed live,
     /// allowing UI diagnostics caches to detect updates without locking.
     pub(super) telemetry_revision: AtomicU64,
+    /// Changes independently of context and telemetry on durable plan writes.
+    pub(super) router_task_revision: AtomicU64,
     /// Monotonic revision bumped whenever sessions, messages, artifacts,
     /// skills, fold boundaries, or service epochs mutate, enabling lock-free
     /// cache validation for Quick Search.
@@ -546,6 +548,7 @@ impl HostState {
             tool_started_at: Mutex::new(HashMap::new()),
             live_telemetry: Mutex::new(HashMap::new()),
             telemetry_revision: AtomicU64::new(0),
+            router_task_revision: AtomicU64::new(0),
             search_revision: AtomicU64::new(1),
             search_precise_calls: AtomicU64::new(0),
             search_sessions_calls: AtomicU64::new(0),
@@ -774,6 +777,11 @@ impl HostState {
                 session_id: session_id.to_owned(),
             });
         }
+    }
+
+    pub(super) fn router_tasks_changed(&self) {
+        self.router_task_revision.fetch_add(1, Ordering::Release);
+        self.push_update(AgentUpdate::Sessions);
     }
 
     pub(super) fn bump_search_revision(&self) {

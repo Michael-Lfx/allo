@@ -112,16 +112,13 @@ fn skills_and_personalization_are_direct_navigation_items(
             (
                 app.t("dock.plugins"),
                 app.t("dock.more"),
-                app.t("more.skills"),
+                app.t("dock.skill_market"),
                 app.t("more.personal"),
                 app.t("dock.automation"),
                 app.t("skills.mine"),
                 app.t("skills.library_explore"),
             )
         });
-    // Under A2 shell, hidden legacy items (plugins/more/automation) never render
-    // as top-level buttons; Skills is opened via Settings rail shortcuts and
-    // Personalization is opened via the avatar menu.
     draw(cx);
     cx.update(|window, _| {
         for label in [&plugins, &more, &automation, &skills, &personalization] {
@@ -134,7 +131,7 @@ fn skills_and_personalization_are_direct_navigation_items(
             );
         }
     });
-    let open_skills_via_settings =
+    let open_personalization_via_settings =
         |cx: &mut VisualTestContext,
          app: &Entity<FlowyApp>,
          skills_label: &str| {
@@ -144,7 +141,7 @@ fn skills_and_personalization_are_direct_navigation_items(
             draw(cx);
             click(cx, skills_label);
         };
-    let open_personalization_via_avatar =
+    let open_skills_via_avatar =
         |cx: &mut VisualTestContext, personal_label: &str| {
             let avatar = cx
                 .debug_bounds("user-avatar-trigger")
@@ -153,7 +150,7 @@ fn skills_and_personalization_are_direct_navigation_items(
             draw(cx);
             click(cx, personal_label);
         };
-    open_skills_via_settings(cx, &app, &skills);
+    open_skills_via_avatar(cx, &skills);
     cx.read_entity(&app, |app, _| assert_eq!(app.section, Section::Skills));
     click(cx, &mine);
     cx.read_entity(&app, |app, _| {
@@ -161,7 +158,7 @@ fn skills_and_personalization_are_direct_navigation_items(
         assert_eq!(app.active_dialog, state::ActiveDialog::None);
         assert_eq!(app.nav_back.last(), Some(&Section::Skills));
     });
-    open_personalization_via_avatar(cx, &personalization);
+    open_personalization_via_settings(cx, &app, &personalization);
     cx.update_entity(&app, super::FlowyApp::navigate_back);
     cx.read_entity(&app, |app, _| {
         assert_eq!(app.section, Section::MySkills);
@@ -175,7 +172,7 @@ fn skills_and_personalization_are_direct_navigation_items(
     });
     click(cx, &explore);
     cx.read_entity(&app, |app, _| assert_eq!(app.section, Section::Skills));
-    open_personalization_via_avatar(cx, &personalization);
+    open_personalization_via_settings(cx, &app, &personalization);
     cx.read_entity(&app, |app, _| {
         assert_eq!(app.section, Section::More);
         assert_eq!(app.nav_back.last(), Some(&Section::Skills));
@@ -453,8 +450,7 @@ fn home_workspace_picker_and_chat_header_path_follow_session_first_contract(
         });
         assert!(cx.debug_bounds("composer-workspace-trigger").is_some());
 
-        // 4. Opening a bound Chat session shows `chat-workspace-path` next to
-        //    the session title and hides the Home composer workspace trigger.
+        // 4. A locked workspace must not restore the retired chat header.
         let (bound_sid, home_sid) = app.update(cx, |app, cx| {
             app.studio.update(cx, |panel, cx| {
                 panel.bind_draft_workspace(&folder, cx).unwrap();
@@ -477,13 +473,13 @@ fn home_workspace_picker_and_chat_header_path_follow_session_first_contract(
         });
         draw(cx);
         assert!(
-            cx.debug_bounds("chat-workspace-path").is_some(),
-            "Bound Chat session must display workspace path beside title: dark={dark}"
+            cx.debug_bounds("chat-workspace-path").is_none(),
+            "Bound Chat session must not restore the old workspace title: dark={dark}"
         );
         assert!(
-            cx.debug_bounds("composer-workspace-trigger").is_none()
-                && cx.debug_bounds("composer-workspace-pill").is_none(),
-            "Chat composer must hide workspace picker trigger once locked: dark={dark}"
+            cx.debug_bounds("composer-workspace-pill").is_some()
+                && cx.debug_bounds("studio-top-bar").is_none(),
+            "The hosted chat must keep the workspace selector in its composer only, dark={dark}"
         );
 
         // 5. Opening a default Home Chat session never shows `chat-workspace-path`
@@ -509,7 +505,7 @@ fn home_workspace_picker_and_chat_header_path_follow_session_first_contract(
 }
 
 #[gpui::test]
-fn startup_home_picker_long_folder_chip_and_mru_pin_contract(
+fn startup_chat_picker_long_folder_chip_and_mru_pin_contract(
     cx: &mut TestAppContext,
 ) {
     fn draw(cx: &mut VisualTestContext) {
@@ -545,7 +541,7 @@ fn startup_home_picker_long_folder_chip_and_mru_pin_contract(
     });
 
     // Wait for background session boot so `active_session_id` restores to
-    // `Some("restored")` while the user still sits on Startup Home.
+    // `Some("restored")` in the main conversation.
     let agent =
         cx.read_entity(&app, |app, cx| app.studio.read(cx).agent.clone());
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -561,7 +557,7 @@ fn startup_home_picker_long_folder_chip_and_mru_pin_contract(
 
     cx.read_entity(&app, |app, cx| {
         let panel = app.studio.read(cx);
-        assert_eq!(panel.surface, StudioSurface::Home);
+        assert_eq!(panel.surface, StudioSurface::Chat);
         assert_eq!(
             panel.agent.active_session_id().as_deref(),
             Some("restored")
@@ -569,7 +565,7 @@ fn startup_home_picker_long_folder_chip_and_mru_pin_contract(
     });
     assert!(
         cx.debug_bounds("composer-workspace-trigger").is_some(),
-        "returning user on Startup Home with restored active session must still see workspace picker"
+        "returning user in the main conversation with restored active session must still see workspace picker"
     );
 
     // Bind a very long folder name and confirm the `x` clear button stays
@@ -745,7 +741,10 @@ fn new_task_reconciles_deferred_studio_notice(cx: &mut TestAppContext) {
     cx.update(|cx| {
         app.update(cx, |app, cx| {
             assert_eq!(app.notice, Some("notice.attach_later"));
-            app.select_navigation("new-task", Section::Studio, cx);
+            app.activate_quick_search_target(
+                shell::quick_search::SearchTarget::FoldSection,
+                cx,
+            );
         });
     });
     cx.run_until_parked();
@@ -782,7 +781,10 @@ fn storage_error_survives_login_settings_and_navigation_until_dismissed(
             app.screen = Screen::Main;
             app.activate_dialog(state::ActiveDialog::Settings, cx);
             app.select_navigation("automation", Section::Automation, cx);
-            app.select_navigation("new-task", Section::Studio, cx);
+            app.activate_quick_search_target(
+                shell::quick_search::SearchTarget::FoldSection,
+                cx,
+            );
         });
     });
     cx.update(|cx| {
@@ -828,7 +830,10 @@ fn failed_new_task_is_not_hidden_by_navigation(cx: &mut TestAppContext) {
         .0;
     cx.update(|cx| {
         app.update(cx, |app, cx| {
-            app.select_navigation("new-task", Section::Studio, cx);
+            app.activate_quick_search_target(
+                shell::quick_search::SearchTarget::FoldSection,
+                cx,
+            );
         });
     });
     // The storage error is delivered by the 33ms Studio pump; advance the
@@ -1288,6 +1293,16 @@ fn ux06_ux07_dock_sidebar_attention_subrows_click_locates_card_two_and_dismiss_u
     let deadline = std::time::Instant::now()
         + flowy_core::test_wait_timeout(std::time::Duration::from_secs(3));
     loop {
+        // This legacy multi-root fixture has no personal-space binding.
+        app.update(cx, |app, cx| {
+            app.studio.update(cx, |panel, cx| {
+                if !panel.agent.is_initializing()
+                    && panel.agent.active_session_id().is_none()
+                {
+                    panel.open_session("r-cards", cx);
+                }
+            });
+        });
         // Attention is seeded synchronously. Tick the Studio pump so the
         // asynchronous board snapshot can populate the task drawer too.
         cx.executor()
@@ -1885,8 +1900,8 @@ fn personalization_remains_editable_with_local_notice_and_create_is_hidden(
                         && node.visible()
                 })
                 .count(),
-            1,
-            "personalization entry in avatar menu must remain visible"
+            0,
+            "personalization is only available via settings"
         );
     });
     cx.update_entity(&app, |app, cx| {
@@ -2053,16 +2068,13 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
         assert_eq!(app.notifications.session_unread_summary(&conv_a).total, 2);
     });
 
-    // 3. Approved Option A: activating AutomationRun notification opens the
-    //    owning conversation directly in Section::Studio and clears unread.
+    // 3. A notification owned by the current conversation keeps that root.
     app.update(cx, |app, cx| {
+        app.studio
+            .update(cx, |panel, cx| panel.open_session(&conv_a, cx));
         app.section = Section::Skills;
-        app.activate_notification(
+        app.activate_notification_by_key(
             &NotificationItem::automation_run_key("run-ok-2"),
-            NotificationAction::AutomationRun {
-                run_id: "run-ok-2".to_owned(),
-                conversation_id: Some(conv_a.clone()),
-            },
             cx,
         );
     });

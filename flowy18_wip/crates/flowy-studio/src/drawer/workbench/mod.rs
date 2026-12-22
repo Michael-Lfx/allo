@@ -45,14 +45,7 @@ pub enum DrawerEvent {
     CloseAllPopovers,
     TogglePopover(ActivePopover),
     DrawerWidthChanged(f32),
-    OpenBoardForCurrentSession,
-    OpenSession(String),
     OpenAttentionTarget(crate::AttentionNavTarget),
-    BeginWorkRevision {
-        root_session_id: String,
-        work_id: String,
-        title: String,
-    },
     DismissAttention {
         root_session_id: String,
         event_key: String,
@@ -71,11 +64,8 @@ pub enum DrawerEvent {
     QuoteFileToComposer {
         path: String,
     },
-    RequestFixInChat {
-        summary: String,
-        path: Option<String>,
-    },
     PreviewArtifact(String),
+    PreviewTaskArtifact(String),
     PreviewLocalFile(crate::LocalFilePreviewRequest),
     SaveArtifact(String),
     RevealFile(String),
@@ -170,6 +160,11 @@ pub struct WorkbenchDrawer {
     pub feed: Entity<ChatFeed>,
     pub host: DrawerHostSnapshot,
     pub drawer_deck: DrawerTabDeck,
+    pub(in crate::drawer) recent_files:
+        Vec<(String, crate::drawer::PreviewSourceMeta)>,
+    preview_sources:
+        std::collections::HashMap<String, crate::drawer::PreviewSourceMeta>,
+    pub(crate) inspector_scroll: ScrollHandle,
     pub drawer_tab_scroll: ScrollHandle,
     pub drawer_open: bool,
     pub drawer_expanded: bool,
@@ -186,6 +181,8 @@ pub struct WorkbenchDrawer {
     _drawer_search_sub: Subscription,
     drawer_search_pending_clear: bool,
     pub deliverables: Option<DeliverablesSource>,
+    pub(crate) inspector_anchor:
+        Option<(String, flowy_agent::ChatHistoryAnchor)>,
     pub inspected_work: Option<InspectedWork>,
     pub inspected_work_cache: HashMap<String, InspectedWork>,
     pub preview_state: PreviewState,
@@ -288,6 +285,9 @@ impl WorkbenchDrawer {
             feed,
             host: DrawerHostSnapshot::default(),
             drawer_deck: DrawerTabDeck::new(),
+            recent_files: Vec::new(),
+            preview_sources: std::collections::HashMap::new(),
+            inspector_scroll: ScrollHandle::new(),
             drawer_tab_scroll: ScrollHandle::new(),
             drawer_open: false,
             drawer_expanded: false,
@@ -299,6 +299,7 @@ impl WorkbenchDrawer {
             _drawer_search_sub: drawer_search_sub,
             drawer_search_pending_clear: false,
             deliverables: None,
+            inspector_anchor: None,
             inspected_work: None,
             inspected_work_cache: HashMap::new(),
             preview_state: PreviewState::default(),
@@ -336,7 +337,7 @@ impl WorkbenchDrawer {
     pub fn sync_i18n(&mut self, i18n: I18n, cx: &mut Context<'_, Self>) {
         self.hub_labels = DrawerHubLabels::from_i18n(&i18n);
         self.i18n = i18n;
-        if self.team.open {
+        if self.drawer_deck.active().is_team() {
             self.refresh_team(cx);
         }
         cx.notify();
@@ -393,14 +394,15 @@ impl WorkbenchDrawer {
         self.diagnostics_drawer.reset();
         self.drawer_search_pending_clear = true;
         self.drawer_deck.on_session_changed();
+        self.recent_files.clear();
+        self.preview_sources.clear();
         self.deliverables = None;
         self.inspected_work = None;
+        self.inspector_anchor = None;
         self.inspected_work_cache.clear();
         self.preview_state.clear();
-        let close_drawer_popover = matches!(
-            self.host.popover,
-            ActivePopover::DrawerAddTab | ActivePopover::DrawerDiagCopy
-        );
+        let close_drawer_popover =
+            matches!(self.host.popover, ActivePopover::DrawerDiagCopy);
         self.drawer_meta_generation =
             self.drawer_meta_generation.wrapping_add(1);
         self.drawer_meta_task = None;
@@ -409,25 +411,12 @@ impl WorkbenchDrawer {
         close_drawer_popover
     }
 
-    pub fn reset(&mut self, cx: &mut Context<'_, Self>) {
-        if self.reset_local() {
-            cx.emit(DrawerEvent::CloseAllPopovers);
-        }
-        cx.emit(DrawerEvent::RefreshTraceCache);
-        cx.emit(DrawerEvent::DiagnosticsStateChanged);
-    }
-
     fn record_drawer_tab_transition(
         &mut self,
         was_open: bool,
         prev_ix: usize,
         prev_tab: &DrawerTabId,
     ) {
-        if self.team.open
-            && self.drawer_deck.active() != &DrawerTabId::Deliverables
-        {
-            self.team.close();
-        }
         if !was_open || !self.drawer_open {
             return;
         }
@@ -511,12 +500,20 @@ impl WorkbenchDrawer {
             DrawerTabId::FilePreview(path) => {
                 self.pending_keep_preview = None;
                 let path_str = path.to_string_lossy();
+                self.preview_sources.remove(path_str.as_ref());
                 if self.preview_state.file.as_deref() == Some(path_str.as_ref())
                 {
                     self.preview_state.clear();
                 }
             }
             DrawerTabId::WorkInspector(work_id) => {
+                if self
+                    .inspector_anchor
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == work_id)
+                {
+                    self.inspector_anchor = None;
+                }
                 self.inspected_work_cache.remove(work_id);
                 if self
                     .inspected_work
@@ -531,7 +528,12 @@ impl WorkbenchDrawer {
                 close_diag_popover =
                     self.host.popover == ActivePopover::DrawerDiagCopy;
             }
-            DrawerTabId::Deliverables | DrawerTabId::Steps => {}
+            DrawerTabId::Team | DrawerTabId::TeamTask(_) => {
+                self.team.remove(tab);
+            }
+            DrawerTabId::Blank
+            | DrawerTabId::Deliverables
+            | DrawerTabId::Steps => {}
         }
         self.record_drawer_tab_transition(was_open, prev_ix, &prev_tab);
         let needs_ctx = self.sync_active_drawer_tab_local(true, cx);
@@ -627,7 +629,11 @@ impl WorkbenchDrawer {
         let mut needs_context_reports = false;
         let active = self.drawer_deck.active().clone();
         match active {
-            DrawerTabId::Deliverables => {
+            DrawerTabId::Team | DrawerTabId::TeamTask(_) => {
+                self.inspected_work = None;
+                self.refresh_team(cx);
+            }
+            DrawerTabId::Blank | DrawerTabId::Deliverables => {
                 self.inspected_work = None;
                 if backfill_deliverables && self.deliverables.is_none() {
                     self.deliverables = self
@@ -761,6 +767,7 @@ impl WorkbenchDrawer {
     /// Arms a one-shot preview retention token for an explicit "Continue
     /// editing" click so a wide-mode switch to the source work keeps the exact
     /// same file preview open.
+    #[cfg(test)]
     pub fn arm_keep_preview_for_revision(&mut self, target: PreviewKeepTarget) {
         self.pending_keep_preview = Some(target);
     }
@@ -784,16 +791,14 @@ impl WorkbenchDrawer {
     ) -> bool {
         let pending_keep = self.pending_keep_preview.take();
         let same_target = self.active_scope.same_target(&next_scope);
+        if !same_target {
+            self.recent_files.clear();
+            self.preview_sources.clear();
+        }
         if !self.drawer_open {
             let changed = self.active_scope != next_scope;
             if !same_target {
-                self.generation = self.generation.wrapping_add(1);
-                self.preview_state.clear();
-                self.drawer_meta_generation =
-                    self.drawer_meta_generation.wrapping_add(1);
-                self.drawer_meta_task = None;
-                self.deliverable_statuses.clear();
-                self.stale_verify_artifact_path = None;
+                let _ = self.reset_local();
             }
             self.active_scope = next_scope;
             if changed {
@@ -838,6 +843,7 @@ impl WorkbenchDrawer {
         self.bump_scope_rev();
         self.generation = self.generation.wrapping_add(1);
         self.inspected_work = None;
+        self.inspector_anchor = None;
         self.inspected_work_cache.clear();
         self.drawer_files_expanded = false;
         self.drawer_search_pending_clear = true;
@@ -873,14 +879,12 @@ impl WorkbenchDrawer {
                 self.drawer_deck.active(),
                 DrawerTabId::FilePreview(_) | DrawerTabId::WorkInspector(_)
             ) {
-                self.drawer_deck.set_active(&DrawerTabId::Deliverables);
+                self.drawer_deck.open_or_focus(DrawerTabId::Blank);
             }
         }
         self.refresh_drawer_metadata(cx);
-        let close_popovers = matches!(
-            self.host.popover,
-            ActivePopover::DrawerAddTab | ActivePopover::DrawerDiagCopy
-        );
+        let close_popovers =
+            matches!(self.host.popover, ActivePopover::DrawerDiagCopy);
         cx.notify();
         close_popovers
     }
@@ -914,7 +918,10 @@ impl WorkbenchDrawer {
                 DrawerTabId::FilePreview(_) | DrawerTabId::WorkInspector(_) => {
                     stale_tabs.push(tab.clone());
                 }
-                DrawerTabId::Deliverables
+                DrawerTabId::Blank
+                | DrawerTabId::Team
+                | DrawerTabId::TeamTask(_)
+                | DrawerTabId::Deliverables
                 | DrawerTabId::Steps
                 | DrawerTabId::Diagnostics => {}
             }
@@ -929,12 +936,12 @@ impl WorkbenchDrawer {
 
         let Some(target_tab) = kept_tab else {
             self.preview_state.clear();
-            self.drawer_deck.set_active(&DrawerTabId::Deliverables);
+            self.drawer_deck.open_or_focus(DrawerTabId::Blank);
             return;
         };
         self.drawer_deck.set_active(&target_tab);
 
-        if had_load_task && let Some(file) = self.preview_state.file.clone() {
+        if let Some(file) = self.preview_state.file.clone() {
             let mode = self.preview_state.mode;
             let active_sheet = self.preview_state.active_sheet;
             let source = crate::drawer::PreviewSourceMeta {
@@ -946,10 +953,15 @@ impl WorkbenchDrawer {
                 source_work_id: self.preview_state.source_work_id.clone(),
                 source_work_title: self.preview_state.source_work_title.clone(),
             };
-            self.start_preview_load_with_source(file, source, cx);
-            self.preview_state.mode = mode;
-            self.preview_state.active_sheet = active_sheet;
-        } else if had_refresh_task {
+            if had_load_task {
+                self.start_preview_load_with_source(file, source, cx);
+                self.preview_state.mode = mode;
+                self.preview_state.active_sheet = active_sheet;
+            } else {
+                self.preview_sources.insert(file, source);
+            }
+        }
+        if !had_load_task && had_refresh_task {
             self.check_active_preview_freshness(cx);
         }
     }
@@ -962,6 +974,7 @@ impl WorkbenchDrawer {
         let was_open = self.drawer_open;
         let prev_ix = self.drawer_deck.active_index();
         let prev_tab = self.drawer_deck.active().clone();
+        self.inspector_anchor = None;
         let work_id = work.tab_id();
         self.drawer_open = true;
         self.inspected_work_cache
@@ -984,7 +997,47 @@ impl WorkbenchDrawer {
     }
 
     pub fn close_drawer(&mut self, cx: &mut Context<'_, Self>) {
-        self.reset(cx);
+        if self.hide_local() {
+            cx.emit(DrawerEvent::CloseAllPopovers);
+        }
+        cx.emit(DrawerEvent::RefreshTraceCache);
+        cx.emit(DrawerEvent::DiagnosticsStateChanged);
+        cx.notify();
+    }
+
+    pub fn hide_local(&mut self) -> bool {
+        self.steps_drawer.clear_copy();
+        self.drawer_open = false;
+        self.drawer_resize = None;
+        self.drawer_expanded = false;
+        self.bump_width_spring_epoch();
+        self.host.popover == ActivePopover::DrawerDiagCopy
+    }
+
+    pub(super) fn invalidate_content(&mut self, cx: &mut Context<'_, Self>) {
+        self.generation = self.generation.wrapping_add(1);
+        self.drawer_meta_generation =
+            self.drawer_meta_generation.wrapping_add(1);
+        self.drawer_meta_task = None;
+        self.drawer_search_pending_clear = true;
+        self.deliverable_statuses.clear();
+        self.deliverables = None;
+        self.invalidate_deliverable_count_cache();
+        self.preview_state.clear();
+        self.recent_files.clear();
+        self.preview_sources.clear();
+        self.inspected_work = None;
+        self.inspector_anchor = None;
+        self.inspected_work_cache.clear();
+        self.pending_keep_preview = None;
+        for tab in self.drawer_deck.tabs().to_vec() {
+            if matches!(
+                tab,
+                DrawerTabId::FilePreview(_) | DrawerTabId::WorkInspector(_)
+            ) {
+                self.drawer_deck.close(&tab);
+            }
+        }
         cx.notify();
     }
 

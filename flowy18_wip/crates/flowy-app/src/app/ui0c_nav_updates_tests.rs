@@ -98,17 +98,17 @@ fn ui0c_four_primary_entries_present_and_memory_reuses_personalization_host(
         });
         (
             app.t("dock.chat"),
-            app.t("dock.updates"),
+            app.t("dock.automation"),
             app.t("dock.library"),
             app.t("dock.memory"),
             app.t("dock.board"),
-            app.t("more.skills"),
+            app.t("dock.skill_market"),
             app.t("more.personal"),
         )
     });
     settle_frames(&mut vcx);
 
-    let (chat, updates, library, memory, board, _skills, personal) = labels;
+    let (chat, automation, library, memory, board, skills, personal) = labels;
     // A2 shell centers the 3 primary navigation tabs on a2-shell-top-bar.
     for (name, label) in [
         ("dock.chat", &chat),
@@ -121,6 +121,7 @@ fn ui0c_four_primary_entries_present_and_memory_reuses_personalization_host(
             "expected exactly one visible top-bar button for {name} ({label:?})"
         );
     }
+    assert_eq!(count_visible_buttons(&mut vcx, &personal), 0);
     // Secondary destinations live inside the avatar menu instead of a permanent dock.
     let avatar_bounds = vcx
         .debug_bounds("user-avatar-trigger")
@@ -128,9 +129,9 @@ fn ui0c_four_primary_entries_present_and_memory_reuses_personalization_host(
     vcx.simulate_click(avatar_bounds.center(), Modifiers::none());
     settle_frames(&mut vcx);
     for (name, label) in [
-        ("dock.updates", &updates),
+        ("dock.automation", &automation),
         ("dock.board", &board),
-        ("more.personal", &personal),
+        ("dock.skill_market", &skills),
     ] {
         assert_eq!(
             count_visible_buttons(&mut vcx, label),
@@ -180,9 +181,7 @@ fn ui0c_four_primary_entries_present_and_memory_reuses_personalization_host(
 }
 
 #[gpui::test]
-fn ui0c_repeat_new_draft_via_dock_preserves_unsent_home_draft(
-    cx: &TestAppContext,
-) {
+fn ui0c_repeat_search_fold_preserves_unsent_draft(cx: &TestAppContext) {
     let root = test_root("ui0c-repeat-new-draft");
     let workspace_dir = root.join("bound-ws");
     std::fs::create_dir_all(&workspace_dir).expect("create workspace");
@@ -192,7 +191,10 @@ fn ui0c_repeat_new_draft_via_dock_preserves_unsent_home_draft(
     app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
-        app.select_navigation("new-task", Section::Studio, cx);
+        app.activate_quick_search_target(
+            shell::quick_search::SearchTarget::FoldSection,
+            cx,
+        );
     });
     settle_frames(&mut vcx);
 
@@ -203,7 +205,10 @@ fn ui0c_repeat_new_draft_via_dock_preserves_unsent_home_draft(
 
     // Click New Draft a second time while already on Home: draft MUST be preserved.
     app.update(&mut vcx, |app, cx| {
-        app.select_navigation("new-task", Section::Studio, cx);
+        app.activate_quick_search_target(
+            shell::quick_search::SearchTarget::FoldSection,
+            cx,
+        );
     });
     settle_frames(&mut vcx);
 
@@ -214,233 +219,12 @@ fn ui0c_repeat_new_draft_via_dock_preserves_unsent_home_draft(
             1,
             "repeated fold/new-task navigation must not create duplicate empty sessions"
         );
-        assert!(
-            matches!(
-                studio.surface,
-                StudioSurface::Chat | StudioSurface::Home
-            ),
-            "expected Chat (sole router) or Home, got {:?}",
-            studio.surface
-        );
+        assert_eq!(studio.surface,StudioSurface::Chat);
         assert_eq!(
             studio.prompt.read(cx).value().as_ref(),
             "跨新建按钮保留的未发草稿",
             "repeated New Draft / fold click must preserve unsent draft"
         );
-    });
-
-    drop(app);
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[gpui::test]
-fn ui0c_updates_exact_jump_missing_source_and_return_state_restoration(
-    cx: &TestAppContext,
-) {
-    let root = test_root("ui0c-updates-jump-return");
-    let sessions = root.join("sessions");
-    std::fs::create_dir_all(&sessions).expect("create sessions dir");
-    std::fs::write(
-        sessions.join("history.json"),
-        serde_json::json!({
-            "active": "r-up-a",
-            "sessions": [
-                {
-                    "id": "r-up-a",
-                    "title": "项目甲主对话",
-                    "titled": true,
-                    "updated_at": 1000,
-                    "role": "router",
-                    "status": { "kind": "idle" },
-                    "messages": [
-                        {
-                            "id": "a-u1",
-                            "role": "user",
-                            "content": [{ "type": "text", "text": "推进项目甲" }],
-                            "source": { "kind": "user" }
-                        }
-                    ]
-                },
-                {
-                    "id": "w-up-a",
-                    "title": "季度核对",
-                    "titled": true,
-                    "updated_at": 1010,
-                    "role": "worker",
-                    "root_session_id": "r-up-a",
-                    "access_mode": "read_only",
-                    "status": { "kind": "completed" },
-                    "messages": [
-                        {
-                            "id": "wa-u1",
-                            "role": "user",
-                            "content": [{ "type": "text", "text": "项目甲核对" }],
-                            "source": { "kind": "user" }
-                        }
-                    ]
-                },
-                {
-                    "id": "r-up-b",
-                    "title": "项目乙主对话",
-                    "titled": true,
-                    "updated_at": 2000,
-                    "role": "router",
-                    "status": { "kind": "idle" },
-                    "messages": [
-                        {
-                            "id": "b-u1",
-                            "role": "user",
-                            "content": [{ "type": "text", "text": "推进项目乙" }],
-                            "source": { "kind": "user" }
-                        }
-                    ]
-                },
-                {
-                    "id": "w-up-b",
-                    "title": "季度核对",
-                    "titled": true,
-                    "updated_at": 2020,
-                    "role": "worker",
-                    "root_session_id": "r-up-b",
-                    "access_mode": "read_only",
-                    "status": { "kind": "running" },
-                    "messages": [
-                        {
-                            "id": "wb-u1",
-                            "role": "user",
-                            "content": [{ "type": "text", "text": "项目乙核对" }],
-                            "source": { "kind": "user" }
-                        }
-                    ]
-                }
-            ]
-        })
-        .to_string(),
-    )
-    .expect("write history.json");
-
-    let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
-    app.update(&mut vcx, |app, cx| {
-        app.screen = Screen::Main;
-        app.ota.update(cx, |ota, _| ota.set_checked(true));
-        app.push_section(Section::Updates, cx);
-    });
-    settle_frames(&mut vcx);
-
-    let updates_bar = vcx
-        .debug_bounds("updates-top-bar")
-        .expect("updates-top-bar must render on Section::Updates");
-    assert!(
-        (f32::from(updates_bar.size.height) - flowy_ui::TOP_BAR_HEIGHT).abs()
-            < 1.0,
-        "updates-top-bar must be 44px tall"
-    );
-
-    let target_b = app.update(&mut vcx, |app, cx| {
-        app.handle_updates_action(
-            updates::UpdatesAction::SetFilter(updates::UpdatesFilter::Works),
-            cx,
-        );
-        let items = app.updates_items(cx);
-        let works = updates::filter_updates_items(
-            &items,
-            updates::UpdatesFilter::Works,
-        );
-        assert_eq!(
-            works.len(),
-            2,
-            "both same-named works across root-a and root-b must appear distinctly"
-        );
-        let wb = works
-            .iter()
-            .find(|item| item.id == "work:r-up-b:w-up-b")
-            .expect("must find root-b's work by stable ID");
-        (wb.id.clone(), wb.target.clone())
-    });
-    settle_frames(&mut vcx);
-
-    let saved_offset = gpui::point(gpui::px(0.), gpui::px(-24.));
-    app.update(&mut vcx, |app, cx| {
-        app.updates.scroll.set_offset(saved_offset);
-        app.activate_updates_target(target_b.0.clone(), target_b.1.clone(), cx);
-    });
-    settle_frames(&mut vcx);
-
-    app.read_with(&vcx, |app, cx| {
-        assert_eq!(app.section, Section::Studio);
-        let studio = app.studio.read(cx);
-        assert_eq!(
-            studio.active_work_stage_ids(),
-            Some(("r-up-b", "w-up-b")),
-            "Updates must jump strictly by stable (root_id, work_id), never same-name root-a"
-        );
-        assert!(app.updates.return_snapshot.is_some());
-    });
-    assert!(
-        vcx.debug_bounds("updates-return-bar").is_some(),
-        "updates-return-bar must be visible while inspecting a target opened from Updates"
-    );
-
-    app.update(&mut vcx, |app, cx| {
-        app.return_to_updates(cx);
-    });
-    settle_frames(&mut vcx);
-
-    app.read_with(&vcx, |app, _| {
-        assert_eq!(app.section, Section::Updates);
-        assert_eq!(app.updates.filter, updates::UpdatesFilter::Works);
-        assert_eq!(
-            app.updates.selected_item_id.as_deref(),
-            Some("work:r-up-b:w-up-b")
-        );
-        assert!(app.updates.return_snapshot.is_none());
-    });
-
-    // Manual navigation after jumping from Updates must clear stale return_snapshot.
-    app.update(&mut vcx, |app, cx| {
-        app.activate_updates_target(target_b.0.clone(), target_b.1.clone(), cx);
-    });
-    settle_frames(&mut vcx);
-    assert!(vcx.debug_bounds("updates-return-bar").is_some());
-    app.update(&mut vcx, |app, cx| {
-        app.select_navigation("library", Section::Library, cx);
-    });
-    settle_frames(&mut vcx);
-    app.read_with(&vcx, |app, _| {
-        assert_eq!(app.section, Section::Library);
-        assert!(
-            app.updates.return_snapshot.is_none(),
-            "manual navigation must clear stale updates return_snapshot"
-        );
-    });
-    assert!(
-        vcx.debug_bounds("updates-return-bar").is_none(),
-        "updates-return-bar must disappear after manual navigation"
-    );
-    app.update(&mut vcx, |app, cx| {
-        app.push_section(Section::Updates, cx);
-    });
-    settle_frames(&mut vcx);
-
-    app.update(&mut vcx, |app, cx| {
-        app.activate_updates_target(
-            "deliv:missing-id-999".to_owned(),
-            updates::UpdatesTarget::Delivery {
-                artifact_id: "missing-id-999".to_owned(),
-                session_id: "r-up-b".to_owned(),
-                available: false,
-            },
-            cx,
-        );
-    });
-    settle_frames(&mut vcx);
-    app.read_with(&vcx, |app, _| {
-        assert_eq!(
-            app.notice,
-            Some("updates.source_missing"),
-            "missing artifact must show honest source_missing notice without same-name substitution"
-        );
-        assert_eq!(app.section, Section::Updates);
     });
 
     drop(app);
@@ -547,7 +331,7 @@ fn ui0c_escape_key_dismisses_drawer_then_work_stage_in_studio(
     });
 
     // R3: returning from Memory Management while an unbound work view is active
-    // preserves StudioSurface::Chat when was_chat is true, and resets on Home.
+    // preserves StudioSurface::Chat when was_chat is true, and otherwise exits the old work view.
     app.update(&mut vcx, |app, cx| {
         app.studio.update(cx, |panel, cx| {
             assert!(panel.open_work_in_main_stage(
@@ -581,7 +365,7 @@ fn ui0c_escape_key_dismisses_drawer_then_work_stage_in_studio(
     settle_frames(&mut vcx);
     app.read_with(&vcx, |app, cx| {
         let s = app.studio.read(cx);
-        assert_eq!(s.surface, flowy_studio::StudioSurface::Home);
+        assert_eq!(s.surface, flowy_studio::StudioSurface::Chat);
         assert!(!s.is_work_stage_active());
     });
 
@@ -625,7 +409,7 @@ fn ui0c_escape_key_dismisses_drawer_then_work_stage_in_studio(
 }
 
 #[gpui::test]
-fn ui0_ab_creation_updates_memory_return_and_personalization_roundtrip(
+fn ui0_ab_creation_memory_return_and_personalization_roundtrip(
     cx: &TestAppContext,
 ) {
     let root = test_root("ui0-ab-roundtrip");
@@ -688,15 +472,8 @@ fn ui0_ab_creation_updates_memory_return_and_personalization_roundtrip(
     });
     settle_frames(&mut vcx);
 
-    // 1. CreationEvent::Start clears stale Updates return_snapshot and lands on Studio Home.
     app.update(&mut vcx, |app, cx| {
-        app.updates.capture_return_snapshot("item-stale".into());
-        assert!(app.updates.return_snapshot.is_some());
         app.on_creation_event(&creation::CreationEvent::Start, cx);
-        assert!(
-            app.updates.return_snapshot.is_none(),
-            "CreationEvent::Start must clear stale Updates return_snapshot"
-        );
         app.studio.update(cx, |panel, cx| {
             panel.open_session("r-app-1", cx);
         });
@@ -735,15 +512,14 @@ fn ui0_ab_creation_updates_memory_return_and_personalization_roundtrip(
         );
     });
 
-    // 3. Clicking Top-bar Memory then Avatar-menu Personalization exits Memory Management view cleanly.
+    // Settings opens Personalization and exits Memory Management.
     click_visible_button(&mut vcx, &memory_label);
     assert!(app.read_with(&vcx, |app, cx| {
         app.personalization.read(cx).is_memory_management_open()
     }));
-    let avatar_bounds = vcx
-        .debug_bounds("user-avatar-trigger")
-        .expect("user-avatar-trigger bounds");
-    vcx.simulate_click(avatar_bounds.center(), Modifiers::none());
+    app.update(&mut vcx, |app, cx| {
+        app.activate_dialog(state::ActiveDialog::Settings, cx);
+    });
     settle_frames(&mut vcx);
     click_visible_button(&mut vcx, &personal_label);
     app.read_with(&vcx, |app, cx| {
