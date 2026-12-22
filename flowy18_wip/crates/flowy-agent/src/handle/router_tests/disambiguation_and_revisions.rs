@@ -3042,8 +3042,8 @@ fn reused_worker_keeps_c_scope_after_approval_without_reviving_a_or_b() {
         .unwrap();
     wait_idle(&handle, &worker, "approved C resumed");
     assert_eq!(std::fs::read(&c).unwrap(), b"approved C");
-    assert!(!project.path().join("A.txt").try_exists().unwrap());
-    assert!(!project.path().join("B.txt").try_exists().unwrap());
+    assert!(!flowy_core::fs::exists(&project.path().join("A.txt")).unwrap());
+    assert!(!flowy_core::fs::exists(&project.path().join("B.txt")).unwrap());
 }
 
 #[test]
@@ -3154,7 +3154,10 @@ fn retarget_home_and_project_reject_old_writes_and_settle_only_b() {
                 session.submission_outcomes[&submission],
                 SubmissionOutcome::Completed
             );
-            assert!(!workspace.path().join("B.txt").try_exists().unwrap());
+            assert!(
+                !flowy_core::fs::exists(&workspace.path().join("B.txt"))
+                    .unwrap()
+            );
             if stage_only {
                 assert_eq!(
                     std::fs::read_to_string(
@@ -3164,7 +3167,10 @@ fn retarget_home_and_project_reject_old_writes_and_settle_only_b() {
                     "new"
                 );
                 assert!(
-                    !workspace.path().join("out/B.txt").try_exists().unwrap()
+                    !flowy_core::fs::exists(
+                        &workspace.path().join("out/B.txt")
+                    )
+                    .unwrap()
                 );
             }
         } else {
