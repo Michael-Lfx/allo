@@ -517,6 +517,12 @@ impl ChatFeed {
             )
             .chain(
                 self.projection
+                    .questions_with_steps
+                    .symmetric_difference(&projection.questions_with_steps)
+                    .copied(),
+            )
+            .chain(
+                self.projection
                     .ack_rows
                     .symmetric_difference(&projection.ack_rows)
                     .copied(),

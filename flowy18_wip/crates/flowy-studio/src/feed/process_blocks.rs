@@ -601,6 +601,48 @@ impl ChatFeed {
         block.into_any_element()
     }
 
+    pub(super) fn progress_title(
+        &self,
+        row_id: u64,
+        summary_text: String,
+        is_live: bool,
+        cx: &gpui::App,
+    ) -> gpui::Div {
+        let policy = self.effective_motion_policy(cx);
+        let leading_indicator = if is_live {
+            crate::motion::live_dot(
+                ("turn-fold-live-dot", row_id),
+                self.theme.status_active(),
+                policy,
+            )
+        } else {
+            theme::icons::check()
+                .size(px(12.))
+                .text_color(self.theme.status_verified())
+                .into_any_element()
+        };
+
+        div()
+            .h(px(26.))
+            .pl(self.theme.space(2.))
+            .flex()
+            .items_center()
+            .gap(self.theme.space(6.))
+            .child(leading_indicator)
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if is_live {
+                        self.theme.ink()
+                    } else {
+                        self.theme.muted()
+                    })
+                    .child(summary_text),
+            )
+    }
+
     pub(super) fn turn_fold_capsule(
         &self,
         index: usize,
@@ -641,19 +683,6 @@ impl ChatFeed {
                 )
             });
 
-        let leading_indicator = if is_live {
-            crate::motion::live_dot(
-                ("turn-fold-live-dot", row_id),
-                self.theme.status_active(),
-                policy,
-            )
-        } else {
-            theme::icons::check()
-                .size(px(12.))
-                .text_color(self.theme.status_verified())
-                .into_any_element()
-        };
-
         // A plain button keeps the standard invoke path (pointer, keyboard and
         // UIA click all land on the same handler); an expanded a11y state would
         // turn the node into a menu button whose invoke is never delivered.
@@ -666,26 +695,14 @@ impl ChatFeed {
         .max_w_full()
         .min_w_0()
         .h(px(26.))
-        .px(self.theme.space(2.))
+        .pr(self.theme.space(2.))
         .rounded(self.theme.radius_control())
         .flex()
         .items_center()
         .gap(self.theme.space(6.))
         .cursor_pointer()
         .hover(|style| style.bg(self.theme.output_soft()))
-        .child(leading_indicator)
-        .child(
-            div()
-                .flex_none()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if is_live {
-                    self.theme.ink()
-                } else {
-                    self.theme.muted()
-                })
-                .child(summary_text),
-        )
+        .child(self.progress_title(row_id, summary_text, is_live, cx))
         .when_some(active_glimpse, |row, glimpse| {
             row.child(
                 div()

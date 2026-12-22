@@ -130,6 +130,52 @@ fn durable_artifact_anchor_resolves_the_projected_row_in_long_history(
 }
 
 #[gpui::test]
+fn processing_yields_only_to_steps_in_the_same_turn(cx: &mut TestAppContext) {
+    let (feed, cx) = cx.add_window_view(|_, cx| {
+        let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
+        ChatFeed::new(ui, I18n::embedded("Flowy"), Some("steps".into()), cx)
+    });
+    let mut history = ChatHistory {
+        rows: vec![
+            user_line("previous"),
+            ChatLine::Tool {
+                text: "old detail".into(),
+            },
+            assistant_line("done"),
+            user_line("current"),
+        ],
+        question_statuses: vec![QuestionTurnStatus {
+            origin_key: "turn:1".into(),
+            turn_index: 1,
+            phase: flowy_agent::QuestionTurnPhase::Processing,
+            goal: None,
+            stage_hint: None,
+            work_id: None,
+            card_id: None,
+        }],
+        status: TurnStatus::Running,
+        ..ChatHistory::default()
+    };
+    feed.update(cx, |feed, cx| {
+        feed.sync_history(Some("steps".into()), history.clone(), cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("chat-question-status").is_some());
+
+    // Keep the question status unchanged as the first step arrives.
+    history.rows.push(ChatLine::Tool {
+        text: "detail".into(),
+    });
+    feed.update(cx, |feed, cx| {
+        feed.sync_history(Some("steps".into()), history, cx);
+        assert!(feed.projection.fold_meta[&4].live);
+        assert_eq!(feed.projection.fold_meta[&4].step_count, 1);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("chat-question-status").is_none());
+}
+
+#[gpui::test]
 fn folding_a_read_detail_returns_to_its_turn_control(cx: &mut TestAppContext) {
     let (feed, cx) = cx.add_window_view(|_, cx| {
         let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
@@ -2878,17 +2924,23 @@ fn s2_t1_ux01_ux02_status_identity_switch_reopen_and_legacy_history(
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(cx.debug_bounds("chat-final-bubble").is_none());
     assert!(cx.debug_bounds("chat-ack-bubble").is_none());
-    assert!(cx.debug_bounds("chat-turn-fold").is_some());
-
-    // Expand fold while pre-tool process prose streams -> still never flashes final/ack!
-    feed.update(cx, |feed, cx| {
-        if let Some((&key, _)) = feed.projection.folds.iter().next() {
-            feed.set_turn_expanded(feed.projection.folds[&key].key, true, cx);
-        }
-    });
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(cx.debug_bounds("chat-final-bubble").is_none());
-    assert!(cx.debug_bounds("chat-ack-bubble").is_none());
+    assert!(cx.debug_bounds("chat-question-status").is_none());
+    // Opening and closing live steps must never restore the placeholder.
+    for expanded in [true, false] {
+        let fold = cx.debug_bounds("chat-turn-fold").unwrap();
+        cx.simulate_click(fold.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        feed.update(cx, |feed, _| {
+            assert_eq!(
+                feed.projection.folds.values().next().unwrap().expanded,
+                expanded
+            );
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("chat-question-status").is_none());
+        assert!(cx.debug_bounds("chat-final-bubble").is_none());
+        assert!(cx.debug_bounds("chat-ack-bubble").is_none());
+    }
 
     // Release dispatch gate -> Worker is created & running under SAME origin_key!
     {
