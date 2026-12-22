@@ -518,7 +518,7 @@ fn stage2_card_suspension_red_error_suppression_single_batch_dedup_and_crash_res
         },
     });
     assert!(dup_click.is_err(), "duplicate click must be rejected");
-    handle.set_before_card_resume_submit_hook(None);
+    // Keep the injected crash active until the old runtime exits; background retries must not commit the choice.
     drop(handle);
 
     // First reopen WITHOUT key/turns enabled -> clickable card MUST be preserved!
@@ -543,13 +543,15 @@ fn stage2_card_suspension_red_error_suppression_single_batch_dedup_and_crash_res
     live_reopened.set_before_card_resume_submit_hook(Some(Arc::new(
         |_s, _c| Err("INJECTED_CRASH_BEFORE_CARD_RESUME"),
     )));
-    let _ = live_reopened.apply_card_action(CardAction::ResolveCard {
-        session_id: router_id.clone(),
-        card_id: card_id2,
-        selection: CardSelection::Disambiguate {
-            object_ids: vec!["focus-idx".into()],
-        },
-    });
+    let second_crash =
+        live_reopened.apply_card_action(CardAction::ResolveCard {
+            session_id: router_id.clone(),
+            card_id: card_id2,
+            selection: CardSelection::Disambiguate {
+                object_ids: vec!["focus-idx".into()],
+            },
+        });
+    assert_eq!(second_crash, Err("INJECTED_CRASH_BEFORE_CARD_RESUME"));
     drop(live_reopened);
 
     let recovered =
