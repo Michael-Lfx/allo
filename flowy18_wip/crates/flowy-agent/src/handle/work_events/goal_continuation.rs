@@ -727,7 +727,7 @@ fn drive_selected_goal(
                 });
                 match blocked {
                     Ok(true) => {
-                        progress::notify_blocked(&harness.state, router_id)
+                        progress::notify_blocked(&harness.state, router_id);
                     }
                     Err(_) => harness.state.report_storage_error(),
                     Ok(false) => {}
