@@ -76,6 +76,7 @@ impl AgentHandle {
                 .map(|r| r.draft(grant))
                 .collect::<StoreResult<Vec<_>>>()?;
             db.prepare_assignments(scope, id, goal_rev, &drafts)
+                .inspect(|_| self.inner.state.router_tasks_changed())
         })
     }
 
@@ -88,6 +89,7 @@ impl AgentHandle {
     ) -> Result<RouterAssignment, &'static str> {
         self.with_router_tasks(root, Some(grant), None, |db, scope, _| {
             db.replace_assignment(scope, row, &role.draft(grant)?)
+                .inspect(|_| self.inner.state.router_tasks_changed())
         })
     }
 
@@ -98,6 +100,7 @@ impl AgentHandle {
     ) -> Result<RouterAssignment, &'static str> {
         self.with_router_tasks(root, None, None, |db, scope, _| {
             db.cancel_assignment(scope, row)
+                .inspect(|_| self.inner.state.router_tasks_changed())
         })
     }
 

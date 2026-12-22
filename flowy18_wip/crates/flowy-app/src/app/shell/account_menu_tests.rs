@@ -21,11 +21,11 @@ fn account_menu_renders_refined_width_and_omits_about_row(cx: &TestAppContext) {
                 app.t("dock.home"),
                 app.t("dock.docs"),
                 [
-                    app.t("more.personal"),
+                    app.t("dock.skill_market"),
                     app.t("notifications.title"),
-                    app.t("dock.updates"),
+                    app.t("dock.automation"),
                     app.t("dock.board"),
-                    app.t("env.popover_title"),
+                    app.t("dock.settings"),
                 ],
             )
         });

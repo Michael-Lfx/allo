@@ -14,13 +14,12 @@ use super::shell::conversation_actions::{
 use super::{
     FlowyApp, Section, notifications, personalization, settings, state,
 };
-#[cfg(test)]
-use crate::notifications::NotificationAction;
 use crate::notifications::NotificationTab;
 
 impl FlowyApp {
     pub(super) const fn close_dock_popovers(&mut self) {
         self.user_menu = false;
+        self.pages_open = false;
         self.tasks_drawer_open = false;
         self.tasks_drawer_show_all = false;
         self.tasks_drawer_page_limit = 50;
@@ -129,6 +128,10 @@ impl FlowyApp {
             "studio-model-menu" => {
                 self.creation
                     .update(cx, |desk, cx| desk.close_model_menu(cx));
+            }
+            "shell-pages-menu" => {
+                self.pages_open = false;
+                cx.notify();
             }
             "user-menu" => {
                 self.close_user_menu(cx);
@@ -256,6 +259,7 @@ impl FlowyApp {
     ) {
         self.prepare_dock_popover_toggle(cx);
         self.user_menu = false;
+        self.pages_open = false;
         self.tasks_drawer_open = false;
         self.tasks_drawer_show_all = false;
         self.tasks_drawer_page_limit = 50;
@@ -295,41 +299,23 @@ impl FlowyApp {
         }
     }
 
-    #[cfg(test)]
-    pub(in crate::app) fn activate_notification(
-        &mut self,
-        event_key: &str,
-        action: NotificationAction,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let effect =
-            self.notifications
-                .activate(self.store.root(), event_key, action);
-        self.apply_notification_effect(effect, cx);
-    }
-
     pub(in crate::app) fn activate_notification_by_key(
         &mut self,
         event_key: &str,
         cx: &mut Context<'_, Self>,
     ) {
-        let effect = self
-            .notifications
-            .activate_key(self.store.root(), event_key);
-        self.apply_notification_effect(effect, cx);
-    }
-
-    fn apply_notification_effect(
-        &mut self,
-        effect: Option<notifications::NotificationNavEffect>,
-        cx: &mut Context<'_, Self>,
-    ) {
+        let active = self.studio.read(cx).agent.active_session_id();
+        let effect = self.notifications.activate_key(
+            self.store.root(),
+            event_key,
+            active.as_deref(),
+        );
         match effect {
-            Some(notifications::NotificationNavEffect::Session(sid)) => {
+            Some(notifications::NotificationNavEffect::OutsideChat) => {
+                self.note("notice.history_outside_chat", cx);
+            }
+            Some(notifications::NotificationNavEffect::Session) => {
                 self.push_section(Section::Studio, cx);
-                self.studio.update(cx, |panel, cx| {
-                    panel.open_session(&sid, cx);
-                });
             }
             Some(notifications::NotificationNavEffect::AutomationRun(
                 run_id,
@@ -793,7 +779,6 @@ impl FlowyApp {
         cx: &mut Context<'_, Self>,
     ) {
         self.close_dock_popovers();
-        self.updates.return_snapshot = None;
         self.push_section(Section::Studio, cx);
         self.studio
             .update(cx, flowy_studio::StudioPanel::open_primary_router);

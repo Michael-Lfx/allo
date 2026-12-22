@@ -57,6 +57,7 @@ impl StudioPanel {
         sd::bind_draft_workspace(&mut self.draft_workspace, &self.agent, root);
     }
 
+    #[cfg(test)]
     pub(crate) fn set_active_quote(
         &mut self,
         role: crate::quote::QuoteRole,
@@ -134,22 +135,21 @@ impl StudioPanel {
             );
             return;
         }
-        if !self.open_work_in_main_stage(
-            root_session_id,
-            work_id,
-            title.clone(),
-            cx,
-        ) {
-            return;
-        }
-        let fallback = self.t("chat.bg_task_fallback");
+        self.open_work_in_main_stage(root_session_id, work_id, title, cx);
+    }
+
+    pub(super) fn arm_revision(
+        &mut self,
+        root_session_id: &str,
+        work_id: &str,
+        title: &str,
+    ) {
         self.revision_target = Some(cq::build_revision_target(
             root_session_id,
             work_id,
-            &title,
-            fallback,
+            title,
+            self.t("chat.bg_task_fallback"),
         ));
-        cx.notify();
     }
 
     /// Hands off from a retired legacy `Standard` session into a fresh
@@ -250,13 +250,6 @@ impl StudioPanel {
         if self.submission_pending {
             return;
         }
-        if matches!(
-            self.work_stage.active_view,
-            crate::work_stage::ActiveWorkView::ReadOnlyReceipt { .. }
-        ) {
-            self.emit_notice(Some("notice.work_action_blocked"), cx);
-            return;
-        }
         self.sync_dialogue_memory_context(false, cx);
         // Text or rich token content queued for the next render has not reached
         // the prompt state yet; it is still what the user asked to send.
@@ -266,26 +259,11 @@ impl StudioPanel {
             .then(|| self.active_quote.clone())
             .flatten();
         let pending_override = self.pending_prompt_content();
-        let effective_revision_target =
-            self.revision_target.clone().or_else(|| {
-                if let crate::work_stage::ActiveWorkView::WorkSession {
-                    root_session_id,
-                    work_id,
-                    title,
-                } = &self.work_stage.active_view
-                {
-                    let fallback = self.t("chat.bg_task_fallback");
-                    Some(cq::build_revision_target(
-                        root_session_id,
-                        work_id,
-                        title,
-                        fallback,
-                    ))
-                } else {
-                    None
-                }
-            });
-        let is_work_revision = effective_revision_target.is_some();
+        let is_work_revision = self.revision_target.is_some();
+        if self.work_stage.is_active() && !is_work_revision {
+            self.emit_notice(Some("notice.work_action_blocked"), cx);
+            return;
+        }
         let model_id = self.catalog.selected_model().map(|m| m.id.clone());
         let plan = sd::plan_prompt_submission(
             &self.agent,
@@ -295,7 +273,7 @@ impl StudioPanel {
             (
                 pending_override.as_ref(),
                 submitted_quote.as_ref(),
-                effective_revision_target,
+                self.revision_target.clone(),
             ),
             cx,
         );

@@ -2831,14 +2831,7 @@ fn nav01_duplicate_subjects_disambiguated_by_short_id_only_on_collision(
     let z1_label = format!("张总 · 总包 · {}", s(&c_same_org_1.id));
     let z2_label = format!("张总 · 总包 · {}", s(&c_same_org_2.id));
 
-    // 1. Cold-start bound session (WITHOUT ever opening selector dropdown)
-    // still disambiguates duplicate matter trigger (L2 R1).
-    let bound_label = app.read_with(&vcx, |a, _| {
-        a.tf("memory.matter_bound_label", &[("name", m1_label.as_str())])
-    });
-    let bare_bound_label = app.read_with(&vcx, |a, _| {
-        a.tf("memory.matter_bound_label", &[("name", "青禾项目")])
-    });
+    // Historical bindings survive the removal of the chat matter selector.
     app.update(&mut vcx, |app, cx| {
         app.i18n.set_locale(Locale::ZhCn);
         app.studio
@@ -2861,31 +2854,18 @@ fn nav01_duplicate_subjects_disambiguated_by_short_id_only_on_collision(
         });
         cx.notify();
     });
-    wait_until(
-        &mut vcx,
-        "cold-start bound trigger shows disambiguated matter",
-        |vcx| vcx.update(|w, _| !w.find_all_by_label(&bound_label).is_empty()),
-    );
-
-    // 1b. Studio matter selector popover disambiguates duplicate matters only.
-    let trigger = vcx
-        .debug_bounds("chat-matter-selector-trigger")
-        .expect("matter selector trigger");
-    vcx.simulate_click(trigger.center(), Modifiers::none());
-    wait_until(&mut vcx, "unique matter loaded in selector", |vcx| {
-        vcx.update(|w, _| !w.find_all_by_label("独一事项").is_empty())
-    });
-    vcx.update(|w, _| {
-        assert_eq!(w.find_all_by_label("独一事项").len(), 1);
-        assert!(
-            w.find_all_by_label("青禾项目").is_empty(),
-            "duplicate matters must not render bare identical labels"
-        );
-        assert_eq!(w.find_all_by_label(&m1_label).len(), 1);
-        assert_eq!(w.find_all_by_label(&m2_label).len(), 1);
-    });
-    vcx.simulate_click(trigger.center(), Modifiers::none());
     settle_frames(&mut vcx);
+    assert!(vcx.debug_bounds("chat-matter-selector-trigger").is_none());
+    app.read_with(&vcx, |app, cx| {
+        assert_eq!(
+            app.studio
+                .read(cx)
+                .active_root_session_matter_id()
+                .1
+                .as_deref(),
+            Some(m1.id.as_str())
+        );
+    });
 
     // 2. Memory management Matters & Contacts rails + ContactScope picker.
     app.update(&mut vcx, FlowyApp::open_memory_management_from_studio);
@@ -2973,33 +2953,52 @@ fn nav01_duplicate_subjects_disambiguated_by_short_id_only_on_collision(
     });
     assert_eq!(expected_item_scope, scope_m1);
 
-    // 3. Archiving `m2` and returning WITHOUT opening selector clears stale suffix (L2 R1).
-    block_on_memory(svc.archive_subject(m2.id, 1)).unwrap();
-    app.update(&mut vcx, FlowyApp::return_from_memory_management);
-    wait_until(
+    // Reopening management after an archive must drop the stale suffix.
+    ctrl.update(
         &mut vcx,
-        "stale suffix cleared after archiving duplicate matter",
-        |vcx| {
-            vcx.update(|w, _| {
-                !w.find_all_by_label(&bare_bound_label).is_empty()
-            })
-        },
+        super::controller::LocalMemoryController::close_picker,
     );
-    // Creating a new duplicate matter and returning re-applies disambiguation suffix.
-    app.update(&mut vcx, FlowyApp::open_memory_management_from_studio);
-    settle_frames(&mut vcx);
-    let _m4 = block_on_memory(svc.create_subject(CreateSubjectInput {
+    block_on_memory(svc.archive_subject(m2.id, 1)).unwrap();
+    let reopen_matters = |vcx: &mut VisualTestContext| {
+        app.update(vcx, FlowyApp::return_from_memory_management);
+        settle_frames(vcx);
+        assert!(vcx.debug_bounds("chat-matter-selector-trigger").is_none());
+        app.read_with(vcx, |app, cx| {
+            assert_eq!(
+                app.studio
+                    .read(cx)
+                    .active_root_session_matter_id()
+                    .1
+                    .as_deref(),
+                Some(m1.id.as_str())
+            );
+        });
+        app.update(vcx, FlowyApp::open_memory_management_from_studio);
+        wait_for_ready(&ctrl, vcx, "reloaded memory page");
+        ctrl.update(vcx, |c, cx| c.select_tab(MemoryTab::Matters, cx));
+        wait_for_ready(&ctrl, vcx, "reloaded matter subjects");
+        settle_frames(vcx);
+    };
+    reopen_matters(&mut vcx);
+    vcx.update(|w, _| {
+        assert_eq!(w.find_all_by_label("青禾项目").len(), 1);
+        assert!(w.find_all_by_label(&m1_label).is_empty());
+        assert!(w.find_all_by_label(&m2_label).is_empty());
+    });
+    let m4 = block_on_memory(svc.create_subject(CreateSubjectInput {
         kind: SubjectKind::Matter,
         name: "青禾项目".into(),
         contact_org: None,
     }))
     .unwrap();
-    app.update(&mut vcx, FlowyApp::return_from_memory_management);
-    wait_until(
-        &mut vcx,
-        "suffix restored after creating new duplicate matter",
-        |vcx| vcx.update(|w, _| !w.find_all_by_label(&bound_label).is_empty()),
-    );
+    let m4_label = format!("青禾项目 · {}", s(&m4.id));
+    reopen_matters(&mut vcx);
+    vcx.update(|w, _| {
+        assert!(w.find_all_by_label("青禾项目").is_empty());
+        assert_eq!(w.find_all_by_label(&m1_label).len(), 1);
+        assert_eq!(w.find_all_by_label(&m4_label).len(), 1);
+        assert!(w.find_all_by_label(&m2_label).is_empty());
+    });
 
     drop(app);
     let _ = std::fs::remove_dir_all(root);

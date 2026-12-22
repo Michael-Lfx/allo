@@ -7,10 +7,9 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flowy_agent::{
-    AcceptedMessage, AttentionItem, AttentionKind, ChatLine, ReceiptState,
-    WorkStageSnapshot,
-};
+#[cfg(test)]
+use flowy_agent::{AcceptedMessage, ReceiptState};
+use flowy_agent::{AttentionItem, AttentionKind, ChatLine, WorkStageSnapshot};
 use flowy_i18n::I18n;
 use flowy_ui as theme;
 use flowy_ui::prelude::*;
@@ -34,7 +33,9 @@ pub struct WorkStageCanvasView {
     pub capabilities: WorkCapabilities,
     pub revision_phase: Option<WorkRevisionPhase>,
     pub revision_retry_target: Option<(String, u64)>,
+    #[cfg(test)]
     pub receipt_state: Option<ReceiptState>,
+    #[cfg(test)]
     pub receipt_owner: String,
     pub work_progress: Option<crate::ports::WorkContractProgress>,
     pub expanded_substeps: HashSet<String>,
@@ -52,6 +53,7 @@ impl RenderOnce for WorkStageCanvasView {
         let reduce_motion = cx.reduce_motion()
             || theme.motion_policy() == theme::MotionPolicy::Reduced;
         let children: Vec<AnyElement> = match &self.active_view {
+            #[cfg(test)]
             ActiveWorkView::ReadOnlyReceipt {
                 root_session_id,
                 receipt,
@@ -152,6 +154,7 @@ fn wrap_work_message_highlight(
 }
 
 impl WorkStageCanvasView {
+    #[cfg(test)]
     fn render_readonly_receipt(
         &self,
         root_session_id: Option<&str>,
@@ -822,7 +825,7 @@ impl WorkStageCanvasView {
         }
     }
 
-    fn render_message_card(
+    pub(crate) fn render_message_card(
         ix: usize,
         line: &ChatLine,
         streaming_row: Option<usize>,

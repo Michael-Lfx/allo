@@ -1250,6 +1250,8 @@ fn s6_drawer_go_library_and_top_bar_switch_dismiss_idle_chat_source_memory_edito
 fn s6_work_switch_and_memory_roundtrip_preserve_cross_work_artifact_isolation_and_missing_primary_router(
     cx: &TestAppContext,
 ) {
+    use flowy_agent::{DeliveryCommit, PrepareArtifact, SessionOrigin};
+
     let root = test_root("s6-work-artifact-and-missing-root");
     let file_a = root.join("ws-a").join("quote.txt");
     let file_b = root.join("ws-b").join("quote.txt");
@@ -1257,7 +1259,7 @@ fn s6_work_switch_and_memory_roundtrip_preserve_cross_work_artifact_isolation_an
     let file_a_str = file_a.to_string_lossy().into_owned();
 
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
-    app.update(&mut vcx, |app, cx| {
+    let artifact_id = app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
         app.section = Section::Studio;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
@@ -1269,18 +1271,103 @@ fn s6_work_switch_and_memory_roundtrip_preserve_cross_work_artifact_isolation_an
             agent.ensure_primary_router_session().as_deref(),
             Ok("r-s6")
         );
+        let store = agent.artifact_store().unwrap();
+        let receipt = store
+            .prepare(PrepareArtifact {
+                source_root: file_a.parent().unwrap().to_owned(),
+                relative_path: "quote.txt".into(),
+                source_relative_path: "quote.txt".into(),
+                conversation_import: false,
+                session_id: "w-s6-1".into(),
+                submission_id: "s6-quote".into(),
+                tool_call_id: "s6-task-a".into(),
+                delivery_key: "quote-a".into(),
+                display_name: Some("quote.txt".into()),
+                origin: SessionOrigin::Home,
+            })
+            .unwrap();
+        store
+            .recover_commits(&[DeliveryCommit {
+                session_id: receipt.session_id.clone(),
+                submission_id: receipt.submission_id.clone(),
+                artifact_ids: vec![receipt.artifact_id.clone()],
+                completed_successfully: true,
+                committed_at_ms: receipt.created_at_ms,
+                origin: SessionOrigin::Home,
+                origin_title_snapshot: "报价核算 A".into(),
+                dependency: None,
+            }])
+            .unwrap();
+        assert_eq!(
+            store.read_payload(&receipt.artifact_id).unwrap(),
+            b"# Quote Work 1"
+        );
+        app.load_library(cx);
+        receipt.artifact_id
+    });
+    wait_until(&mut vcx, "Worker artifact loaded in library", |vcx| {
+        app.read_with(vcx, |a, cx| {
+            a.library
+                .read(cx)
+                .items()
+                .iter()
+                .any(|item| item.id == artifact_id)
+        })
+    });
+    app.update(&mut vcx, |app, cx| {
+        let item = app
+            .library
+            .read(cx)
+            .items()
+            .iter()
+            .find(|item| item.id == artifact_id)
+            .unwrap();
+        assert_eq!(item.source_session_id, "w-s6-1");
+        assert_eq!(
+            item.availability,
+            flowy_library::ArtifactAvailability::Available
+        );
+        assert!(!item.source_deleted && !item.source_unavailable);
         app.studio.update(cx, |panel, cx| {
             panel.open_session("r-s6", cx);
+            panel.refresh_board_now(cx);
+        });
+    });
+    // In the app the Studio snapshot is collected asynchronously. A source
+    // is eligible only after the active root and Worker are both projected.
+    wait_until(
+        &mut vcx,
+        "Worker visible in active router snapshot",
+        |vcx| {
+            app.read_with(vcx, |app, cx| {
+                let snapshot = app.studio.read(cx).read_snapshot();
+                snapshot.active_session_id.as_deref() == Some("r-s6")
+                    && snapshot.sessions.iter().any(|s| {
+                        s.summary.id == "r-s6"
+                            && s.child_works
+                                .iter()
+                                .any(|w| w.work_id == "w-s6-1")
+                    })
+            })
+        },
+    );
+    app.update(&mut vcx, |app, cx| {
+        app.studio.update(cx, |panel, cx| {
             assert!(panel.open_work_in_main_stage(
                 "r-s6",
                 "w-s6-1",
                 "报价核算 A".into(),
                 cx,
             ));
+            assert_eq!(
+                panel.host_deliverable_count(cx),
+                1,
+                "Work 1 must own the loaded artifact"
+            );
             panel.fill_prompt("Work 1 专属草稿", cx);
             panel.open_drawer_work_file_preview(
                 file_a_str.clone(),
-                Some("art-w1".into()),
+                Some(artifact_id.clone()),
                 Some("r-s6".into()),
                 Some("w-s6-1".into()),
                 Some("报价核算 A".into()),
@@ -1292,8 +1379,8 @@ fn s6_work_switch_and_memory_roundtrip_preserve_cross_work_artifact_isolation_an
     settle_frames(&mut vcx);
 
     // Roundtrip to Memory and back, then switch to sibling Work 2:
-    // Work 1's quote.md preview and Work 1's draft must not leak into Work 2.
-    wait_until(&mut vcx, "Work 1 markdown preview painted", |v| {
+    // Work 1's quote.txt preview and Work 1's draft must not leak into Work 2.
+    wait_until(&mut vcx, "Work 1 text preview painted", |v| {
         v.debug_bounds("drawer-source-scroll").is_some()
     });
     app.update(&mut vcx, |app, cx| {
@@ -1314,7 +1401,10 @@ fn s6_work_switch_and_memory_roundtrip_preserve_cross_work_artifact_isolation_an
     });
     settle_frames(&mut vcx);
     app.read_with(&vcx, |a, cx| {
-        let compiled = a.studio.read(cx).compiled_draft_submission(cx);
+        let panel = a.studio.read(cx);
+        assert_eq!(panel.active_work_stage_ids(), Some(("r-s6", "w-s6-2")));
+        assert_eq!(panel.host_deliverable_count(cx), 0);
+        let compiled = panel.compiled_draft_submission(cx);
         assert!(
             compiled.text.is_empty(),
             "Work 1 draft must not leak into Work 2, got {:?}",
@@ -1326,8 +1416,9 @@ fn s6_work_switch_and_memory_roundtrip_preserve_cross_work_artifact_isolation_an
         "Work 1 quote.txt preview must clear on switching to Work 2"
     );
     assert!(
-        vcx.debug_bounds("drawer-work-empty").is_some(),
-        "Work 2 drawer must display its own empty deliverables scope, not Work 1"
+        vcx.debug_bounds("drawer-hub-search").is_some()
+            && vcx.debug_bounds("drawer-all-results").is_none(),
+        "Work 2 must return to a blank tab without Work 1's collection"
     );
     app.update(&mut vcx, |app, cx| {
         app.studio.update(cx, |panel, cx| {

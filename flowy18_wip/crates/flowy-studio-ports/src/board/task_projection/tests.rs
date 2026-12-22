@@ -138,6 +138,56 @@ fn project(
 }
 
 #[test]
+fn task_results_require_exact_receipt_and_never_copy_newer_worker_files() {
+    let mut current = worker("w", &TurnScope::home());
+    current.delivered_artifact_ids = vec!["unrelated".into()];
+    current.contract_revision = Some(6);
+    let snapshot = inputs(vec![current]);
+    let mut answer = result();
+    answer.artifact_ids = vec!["first".into(), "second".into()];
+    let board = project(&snapshot, &[binding(&answer)]);
+    let role = &board.tasks[0].assignments[0];
+    assert_eq!(role.artifacts, ["first", "second"]);
+    assert_eq!(role.conclusion, None);
+    for mismatch in [
+        QuestionResultRecord {
+            receipt_id: Some("other".into()),
+            ..answer.clone()
+        },
+        QuestionResultRecord {
+            attempt_id: Some("other".into()),
+            ..answer.clone()
+        },
+        QuestionResultRecord {
+            submission_id: Some("other".into()),
+            ..answer.clone()
+        },
+        QuestionResultRecord {
+            origin_message_id: Some("other".into()),
+            ..answer.clone()
+        },
+        QuestionResultRecord {
+            contract_revision: 6,
+            ..answer.clone()
+        },
+        QuestionResultRecord {
+            delivered_to_chat: false,
+            ..answer.clone()
+        },
+        QuestionResultRecord {
+            missing_items: vec!["missing".into()],
+            ..answer
+        },
+    ] {
+        let board = project(&snapshot, &[binding(&mismatch)]);
+        assert_eq!(
+            board.tasks[0].assignments[0].artifacts,
+            Vec::<String>::new()
+        );
+    }
+}
+
+#[test]
 fn planned_task_is_unassigned_without_members_or_receipts() {
     let snapshot = inputs(Vec::new());
     let board = project(&snapshot, &[]);

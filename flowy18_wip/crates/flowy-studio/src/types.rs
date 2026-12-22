@@ -209,8 +209,6 @@ pub enum ActivePopover {
     Automations,
     /// Progress Board scope selector dropdown (`全部总览` / per-session).
     BoardScope,
-    /// Drawer `+` menu for opening dynamic views (`Steps` / `Trace`).
-    DrawerAddTab,
     /// Diagnostics tab top-bar copy popover (`复制当前筛选 JSONL` / `复制诊断摘要`).
     DrawerDiagCopy,
     /// Chat header root-session local memory matter selector popover.
@@ -242,7 +240,6 @@ impl ActivePopover {
             Self::StopTasks => Some("stop-tasks-popover"),
             Self::Automations => Some("conversation-automations-popover"),
             Self::BoardScope => Some("board-scope-menu"),
-            Self::DrawerAddTab => Some("drawer-add-tab-menu"),
             Self::DrawerDiagCopy => Some("drawer-diag-copy-menu"),
             Self::MatterSelector => {
                 Some(crate::dialogue_memory::MATTER_SELECTOR_POPOVER_ID)

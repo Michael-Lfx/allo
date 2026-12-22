@@ -1,13 +1,4 @@
-//! Unified A2 top shell navigation bar (`RenderOnce`, zero host entity coupling).
-//!
-//! Layout:
-//! - Left: floating Tasks drawer launcher (with live un-truncated running and
-//!   waiting counts) + independent global search trigger (`Ctrl/Cmd+K`).
-//! - Center: `Chat` / `Memory` / `Library` segmented navigation (wraps cleanly
-//!   onto a second centered row when the shell content width is `< 800px`).
-//! - Right: Router-only `Fold section` (or `Return to Router` when viewing a
-//!   Work session), `Deliverables` right-drawer toggle, and the unique user
-//!   avatar anchor (with a compact unread/environment attention dot).
+//! Single-row shell with a page picker on narrow windows.
 
 use std::rc::Rc;
 
@@ -20,12 +11,9 @@ use gpui::{
 
 use crate::app::Section;
 
-/// Content-area logical width below which the three centered primary tabs wrap
-/// onto a dedicated second row (`A2` README §2).
 pub(in crate::app) const NARROW_NAV_BREAKPOINT_PX: f32 = 800.0;
 
-/// Height of the wrapped second navigation row when [`is_narrow_nav`] is true.
-const NARROW_NAV_ROW_HEIGHT_PX: f32 = 38.0;
+pub(in crate::app) const PAGE_ANCHOR: &str = "shell-pages";
 
 /// Measured `OverlayHost` anchor identifier for the top-left Tasks launcher.
 pub(in crate::app) const TASKS_DRAWER_ANCHOR_ID: &str = "a2-tasks-trigger";
@@ -33,8 +21,6 @@ pub(in crate::app) const TASKS_DRAWER_ANCHOR_ID: &str = "a2-tasks-trigger";
 /// Measured `OverlayHost` anchor identifier for the unique top-right avatar.
 pub(in crate::app) const USER_AVATAR_ANCHOR_ID: &str = "user-avatar-trigger";
 
-/// Returns whether the centered primary navigation tabs should wrap onto a
-/// second row at the given measured logical shell width.
 #[must_use]
 pub(in crate::app) fn is_narrow_nav(shell_width_px: f32) -> bool {
     shell_width_px > 0.0 && shell_width_px < NARROW_NAV_BREAKPOINT_PX
@@ -51,7 +37,7 @@ pub(in crate::app) enum PrimaryNavTab {
 
 impl PrimaryNavTab {
     /// Maps an application [`Section`] to its highlighted primary tab, or
-    /// `None` when viewing a secondary page (Updates, Board, Skills, Automation).
+    /// `None` when viewing a secondary page (Board, Skills, Automation).
     #[must_use]
     pub(in crate::app) const fn from_section(section: Section) -> Option<Self> {
         match section {
@@ -59,8 +45,7 @@ impl PrimaryNavTab {
             Section::More => Some(Self::Memory),
             Section::Library | Section::Creation => Some(Self::Library),
             Section::AiHardware => Some(Self::AiHardware),
-            Section::Updates
-            | Section::Board
+            Section::Board
             | Section::Automation
             | Section::Skills
             | Section::MySkills => None,
@@ -74,8 +59,7 @@ pub(in crate::app) enum ShellTopBarAction {
     ToggleTasksDrawer,
     OpenSearch,
     SelectTab(PrimaryNavTab),
-    FoldSection,
-    ReturnToRouter,
+    TogglePages,
     ToggleDeliverables,
     ToggleUserMenu,
 }
@@ -88,32 +72,26 @@ pub(in crate::app) type ShellTopBarActionHandler =
 #[derive(Clone, Debug)]
 pub(in crate::app) struct ShellTopBarLabels {
     pub(in crate::app) tasks: SharedString,
-    pub(in crate::app) tasks_running_a11y: SharedString,
     pub(in crate::app) tasks_waiting_a11y: SharedString,
     pub(in crate::app) search: SharedString,
     pub(in crate::app) chat: SharedString,
     pub(in crate::app) memory: SharedString,
     pub(in crate::app) library: SharedString,
     pub(in crate::app) ai_hardware: SharedString,
-    pub(in crate::app) fold_section: SharedString,
-    pub(in crate::app) return_to_router: SharedString,
+    pub(in crate::app) pages: SharedString,
     pub(in crate::app) deliverables: SharedString,
-    pub(in crate::app) deliverables_a11y: SharedString,
     pub(in crate::app) user_menu: SharedString,
 }
 
 /// Read-only inputs required to render the unified A2 top shell bar.
 pub(in crate::app) struct ShellTopBarProps<'a> {
+    pub(in crate::app) automation: Option<gpui::AnyElement>,
     pub(in crate::app) active_tab: Option<PrimaryNavTab>,
     pub(in crate::app) tasks_drawer_open: bool,
-    pub(in crate::app) running_count: usize,
     pub(in crate::app) waiting_count: usize,
-    pub(in crate::app) show_fold_section: bool,
-    pub(in crate::app) can_fold_section: bool,
-    pub(in crate::app) show_return_to_router: bool,
+    pub(in crate::app) pages_open: bool,
     pub(in crate::app) show_deliverables_toggle: bool,
     pub(in crate::app) deliverables_open: bool,
-    pub(in crate::app) deliverable_count: usize,
     pub(in crate::app) user_initial: SharedString,
     pub(in crate::app) user_menu_open: bool,
     pub(in crate::app) unread_notifications: usize,
@@ -147,10 +125,8 @@ pub(in crate::app) fn avatar_mark(
         .child(initial.to_owned())
 }
 
-/// Renders the unified A2 top shell bar (single `44px` row on wide windows,
-/// wrapping the centered segmented tabs onto a second row below `800px`).
 pub(in crate::app) fn render_shell_top_bar(
-    props: ShellTopBarProps<'_>,
+    mut props: ShellTopBarProps<'_>,
 ) -> impl IntoElement + use<> {
     let theme = props.theme;
     let control_h = theme::top_bar_control_height(&theme);
@@ -160,7 +136,9 @@ pub(in crate::app) fn render_shell_top_bar(
         px(12.)
     };
     let left_controls = render_left_controls(&props, control_h);
-    let right_controls = render_right_controls(&props, control_h);
+    let right_controls = h_flex()
+        .children(props.automation.take())
+        .child(render_right_controls(&props, control_h));
 
     let mut primary_row = h_flex()
         .id("a2-shell-top-bar-row")
@@ -208,6 +186,14 @@ pub(in crate::app) fn render_shell_top_bar(
             )
             .child(
                 h_flex()
+                    .min_w_0()
+                    .flex_1()
+                    .justify_center()
+                    .when(props.draggable, gpui::InteractiveElement::occlude)
+                    .child(render_page_picker(&props, control_h)),
+            )
+            .child(
+                h_flex()
                     .flex_none()
                     .when(props.draggable, gpui::InteractiveElement::occlude)
                     .child(right_controls),
@@ -247,7 +233,7 @@ pub(in crate::app) fn render_shell_top_bar(
             );
     }
 
-    let mut bar = v_flex()
+    let bar = v_flex()
         .id("a2-shell-top-bar")
         .debug_selector(|| "a2-shell-top-bar".to_owned())
         .w_full()
@@ -256,20 +242,6 @@ pub(in crate::app) fn render_shell_top_bar(
         .text_color(theme.ink())
         .font(theme::ui_font())
         .child(primary_row);
-
-    if props.narrow_nav {
-        bar = bar.child(
-            h_flex()
-                .id("a2-shell-top-bar-narrow-nav")
-                .debug_selector(|| "a2-shell-top-bar-narrow-nav".to_owned())
-                .w_full()
-                .h(px(NARROW_NAV_ROW_HEIGHT_PX))
-                .px(px(12.))
-                .pb(px(4.))
-                .justify_center()
-                .child(render_primary_nav(&props)),
-        );
-    }
 
     bar.child(theme::h_divider().theme(theme))
 }
@@ -280,18 +252,19 @@ fn render_left_controls(
 ) -> impl IntoElement + use<> {
     let theme = props.theme;
     let caption = theme.text_metrics(theme::TextRole::Caption);
-    let a11y_label = format_tasks_a11y_label(
-        &props.labels.tasks,
-        &props.labels.tasks_running_a11y,
-        &props.labels.tasks_waiting_a11y,
-        props.running_count,
-        props.waiting_count,
-    );
+    let a11y_label = if props.waiting_count == 0 {
+        props.labels.tasks.to_string()
+    } else {
+        format!(
+            "{} · {} {}",
+            props.labels.tasks,
+            props.waiting_count,
+            props.labels.tasks_waiting_a11y
+        )
+    };
     let on_tasks = Rc::clone(&props.on_action);
     let open = props.tasks_drawer_open;
-    let running_count = props.running_count;
     let waiting_count = props.waiting_count;
-    let policy = theme.motion_policy();
 
     // Omit `.aria_expanded(...)`: gpui-pre 0.3.14 drops AccessKit
     // `Action::Expand`, so keeping the plain button role stays clickable via UIA.
@@ -331,20 +304,8 @@ fn render_left_controls(
                         theme.toolbar_icon()
                     }),
             )
-            .child(props.labels.tasks.clone())
-            .when(running_count > 0, |btn| {
-                btn.child(
-                    theme::StatusPill::new(running_count.to_string())
-                        .active()
-                        .compact()
-                        .rounded(px(5.))
-                        .leading(
-                            theme::icons::loader_circle()
-                                .size(px(11.))
-                                .spinning(policy),
-                        )
-                        .debug_selector("a2-tasks-running-count"),
-                )
+            .when(!props.narrow_nav, |btn| {
+                btn.child(props.labels.tasks.clone())
             })
             .when(waiting_count > 0, |btn| {
                 btn.child(
@@ -475,51 +436,12 @@ fn render_right_controls(
     let theme = props.theme;
     let caption = theme.text_metrics(theme::TextRole::Caption);
 
-    let fold_or_return = if props.show_fold_section {
-        let on_fold = Rc::clone(&props.on_action);
-        Some(
-            theme::Button::new(
-                "a2-fold-section",
-                props.labels.fold_section.clone(),
-            )
-            .ghost()
-            .size(theme::ControlSize::Small)
-            .height(control_h)
-            .disabled(!props.can_fold_section)
-            .on_click(move |_event, window, cx| {
-                cx.stop_propagation();
-                on_fold(ShellTopBarAction::FoldSection, window, cx);
-            })
-            .into_any_element(),
-        )
-    } else if props.show_return_to_router {
-        let on_return = Rc::clone(&props.on_action);
-        Some(
-            theme::Button::new(
-                "a2-return-to-router",
-                props.labels.return_to_router.clone(),
-            )
-            .secondary()
-            .size(theme::ControlSize::Small)
-            .height(control_h)
-            .icon(theme::icons::chevron_left().size(px(13.)))
-            .on_click(move |_event, window, cx| {
-                cx.stop_propagation();
-                on_return(ShellTopBarAction::ReturnToRouter, window, cx);
-            })
-            .into_any_element(),
-        )
-    } else {
-        None
-    };
-
     let deliverables = props.show_deliverables_toggle.then(|| {
         let on_toggle = Rc::clone(&props.on_action);
         let open = props.deliverables_open;
-        let count = props.deliverable_count;
         theme::interactive(
             "deliverables",
-            props.labels.deliverables_a11y.clone(),
+            props.labels.deliverables.clone(),
             &theme,
         )
         .debug_selector(|| "deliverables".to_owned())
@@ -548,9 +470,6 @@ fn render_right_controls(
         .child(theme::icons::panel_right().size(px(15.)).flex_none())
         .when(!props.narrow_nav, |btn| {
             btn.child(props.labels.deliverables.clone())
-        })
-        .when(count > 0, |btn| {
-            btn.child(theme::top_bar_badge(count.to_string(), &theme))
         })
         .on_click(move |_event, window, cx| {
             cx.stop_propagation();
@@ -608,7 +527,6 @@ fn render_right_controls(
     h_flex()
         .flex_none()
         .gap(px(6.))
-        .children(fold_or_return)
         .children(deliverables)
         .child(theme::anchor_trigger(
             avatar_btn,
@@ -617,28 +535,40 @@ fn render_right_controls(
         ))
 }
 
-fn format_tasks_a11y_label(
-    base: &str,
-    running_label: &str,
-    waiting_label: &str,
-    running_count: usize,
-    waiting_count: usize,
-) -> String {
-    match (running_count, waiting_count) {
-        (0, 0) => base.to_owned(),
-        (r, 0) => format!("{base} · {r} {running_label}"),
-        (0, w) => format!("{base} · {w} {waiting_label}"),
-        (r, w) => format!("{base} · {r} {running_label} · {w} {waiting_label}"),
-    }
+fn render_page_picker(
+    props: &ShellTopBarProps<'_>,
+    height: gpui::Pixels,
+) -> impl IntoElement + use<> {
+    let on_action = Rc::clone(&props.on_action);
+    let label = match props.active_tab {
+        Some(PrimaryNavTab::Chat) => &props.labels.chat,
+        Some(PrimaryNavTab::Memory) => &props.labels.memory,
+        Some(PrimaryNavTab::Library) => &props.labels.library,
+        Some(PrimaryNavTab::AiHardware) => &props.labels.ai_hardware,
+        None => &props.labels.pages,
+    };
+    theme::SelectField::new(
+        PAGE_ANCHOR,
+        props.labels.pages.clone(),
+        label.clone(),
+    )
+    .height(height)
+    .size(theme::ControlSize::Small)
+    .expanded(props.pages_open)
+    .anchor(PAGE_ANCHOR, props.ui)
+    .on_click(move |_, window, cx| {
+        cx.stop_propagation();
+        on_action(ShellTopBarAction::TogglePages, window, cx);
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{PrimaryNavTab, format_tasks_a11y_label, is_narrow_nav};
+    use super::{PrimaryNavTab, is_narrow_nav};
     use crate::app::Section;
 
     #[test]
-    fn narrow_nav_wraps_strictly_below_800px_once_measured() {
+    fn narrow_nav_uses_page_picker_strictly_below_800px_once_measured() {
         assert!(!is_narrow_nav(0.0));
         assert!(is_narrow_nav(390.0));
         assert!(is_narrow_nav(799.0));
@@ -669,7 +599,6 @@ mod tests {
             Some(PrimaryNavTab::AiHardware)
         );
         for secondary in [
-            Section::Updates,
             Section::Board,
             Section::Automation,
             Section::Skills,
@@ -677,26 +606,6 @@ mod tests {
         ] {
             assert_eq!(PrimaryNavTab::from_section(secondary), None);
         }
-    }
-
-    #[test]
-    fn tasks_a11y_label_keeps_exact_untruncated_counts() {
-        assert_eq!(
-            format_tasks_a11y_label("Tasks", "running", "waiting", 0, 0),
-            "Tasks"
-        );
-        assert_eq!(
-            format_tasks_a11y_label("Tasks", "running", "waiting", 1234, 0),
-            "Tasks · 1234 running"
-        );
-        assert_eq!(
-            format_tasks_a11y_label("Tasks", "running", "waiting", 0, 12),
-            "Tasks · 12 waiting"
-        );
-        assert_eq!(
-            format_tasks_a11y_label("Tasks", "running", "waiting", 8, 3),
-            "Tasks · 8 running · 3 waiting"
-        );
     }
 
     #[gpui::test]

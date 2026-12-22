@@ -152,28 +152,6 @@ impl StudioPanel {
         cx.notify();
     }
 
-    /// Opens the Progress Board focused on the current conversation's session view.
-    pub(crate) fn open_board_for_current_session(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let sid = self
-            .agent
-            .active_session_id()
-            .map(|id| self.agent.root_session_id(&id));
-        if let Some(sid) = sid {
-            self.prepare_board_surface(cx);
-            self.refresh_board_snapshot_with_sync(
-                false,
-                crate::snapshot_coordinator::SnapshotRefreshReason::UserAction,
-                cx,
-            );
-            self.enter_board_session(sid, cx);
-        } else {
-            self.open_board(cx);
-        }
-    }
-
     /// Closes any active Board modal or transient override acknowledgement cleanly.
     pub fn close_board_drawer(&mut self, cx: &mut Context<'_, Self>) {
         let changed = self.update_board_state(cx, |state| {
@@ -614,6 +592,8 @@ impl StudioPanel {
                 .sessions
                 .len(),
             telemetry_revision: self.agent.telemetry_revision(),
+            access_epoch: self.agent.context_generation(),
+            task_revision: self.agent.router_task_revision(),
         }
     }
 
@@ -754,14 +734,31 @@ impl StudioPanel {
                         latest_generation = panel.board_generation,
                         "discarded stale background board snapshot"
                     );
-                    panel.board_snapshot_collect_inflight = false;
-                    panel.snapshot_coordinator.clear_inflight_collect();
+                    // The replacement worker owns the in-flight marker.
                     return;
                 }
                 let sync_visible_turns =
                     panel.board_snapshot_pending_sync_visible;
                 let apply_reason = panel.board_snapshot_active_reason;
                 let coalesced = panel.board_snapshot_collect_coalesced;
+                // A structural request can replace every binding while keeping
+                // both the live count and telemetry revision unchanged.
+                if fingerprint.access_epoch != panel.agent.context_generation()
+                    || fingerprint.task_revision != panel.agent.router_task_revision()
+                    || (projection.read_snapshot.engine_ready
+                        && projection.read_snapshot.active_session_id != panel.agent.active_session_id())
+                    || coalesced > 0
+                {
+                    panel.board_snapshot_collect_inflight = false;
+                    panel.board_snapshot_inflight_fingerprint = None;
+                    panel.snapshot_coordinator.clear_inflight_collect();
+                    panel.refresh_board_snapshot_with_sync(
+                        sync_visible_turns,
+                        crate::snapshot_coordinator::SnapshotRefreshReason::UserAction,
+                        cx,
+                    );
+                    return;
+                }
                 panel.apply_board_snapshot_projection(
                     projection,
                     BoardSnapshotApplyMeta {
@@ -798,6 +795,12 @@ impl StudioPanel {
         );
         self.board_snapshot = projection.snapshot;
         self.read_snapshot = projection.read_snapshot;
+        if self.read_snapshot.task_board.as_ref().is_some_and(|board| {
+            board.task_revision != self.agent.router_task_revision()
+                || board.access_epoch != self.agent.context_generation()
+        }) {
+            self.read_snapshot.task_board = None;
+        }
         self.read_snapshot_rev = self.read_snapshot_rev.wrapping_add(1);
         self.all_attentions_map = projection.all_attentions_map;
         self.board_work_progress = projection.work_progress;
@@ -1026,8 +1029,7 @@ impl StudioPanel {
         }
     }
 
-    /// Focus a child Worker's own pending confirmation card in its parent
-    /// conversation, or open its work inspector without falling back to card #1.
+    /// Open the read-only worker detail.
     pub(crate) fn open_child_work_in_parent(
         &mut self,
         root_session_id: &str,
@@ -1035,18 +1037,6 @@ impl StudioPanel {
         title: String,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Some(target) =
-            crate::board_projection::resolve_worker_pending_card_target(
-                &self.agent,
-                root_session_id,
-                worker_id,
-                &title,
-            )
-        {
-            self.open_attention_target(target, cx);
-            return;
-        }
-        let _ =
-            self.open_work_in_main_stage(root_session_id, worker_id, title, cx);
+        self.open_work_detail(root_session_id, worker_id, title, cx);
     }
 }

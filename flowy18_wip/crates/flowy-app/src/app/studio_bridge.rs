@@ -79,29 +79,14 @@ impl FlowyApp {
         match self.section {
             Section::Studio => {
                 let active_chat_root = self.studio.update(cx, |panel, cx| {
-                    // Enter the currently selected session when returning from
-                    // another section, but never on launch: an existing
-                    // history must not pull the app back into the last thread.
-                    let surface = if (panel.session_opened_by_user()
-                        && panel.agent.has_messages())
-                        || panel.is_work_stage_active()
-                    {
-                        StudioSurface::Chat
-                    } else {
-                        StudioSurface::Home
-                    };
                     panel.close_all_popovers();
                     panel.close_board_drawer(cx);
-                    panel.set_surface(surface, cx);
+                    panel.set_surface(StudioSurface::Chat, cx);
                     panel.set_notice(notice, cx);
-                    (surface == StudioSurface::Chat)
-                        .then(|| {
-                            panel
-                                .agent
-                                .active_session_id()
-                                .map(|id| panel.agent.root_session_id(&id))
-                        })
-                        .flatten()
+                    panel
+                        .agent
+                        .active_session_id()
+                        .map(|id| panel.agent.root_session_id(&id))
                 });
                 if let Some(root_id) = active_chat_root {
                     self.mark_session_notifications_read(&root_id, cx);
@@ -126,14 +111,6 @@ impl FlowyApp {
                 });
                 self.refresh_automation(cx);
                 self.mark_automation_notifications_read(cx);
-            }
-            Section::Updates => {
-                self.studio.update(cx, |panel, cx| {
-                    panel.close_all_popovers();
-                    panel.close_board_drawer(cx);
-                    panel.refresh_board_now(cx);
-                    panel.set_notice(notice, cx);
-                });
             }
             Section::Library | Section::Creation | Section::AiHardware => {
                 self.studio.update(cx, |panel, cx| {
@@ -490,7 +467,8 @@ impl FlowyApp {
                     if app.service_epoch != expected_service_epoch
                         || app.workspace_picker_generation != generation
                         || app.section != Section::Studio
-                        || app.studio.read(cx).surface != StudioSurface::Home
+                        || app.studio.read(cx).surface == StudioSurface::Board
+                        || app.studio.read(cx).is_work_stage_active()
                     {
                         return None;
                     }

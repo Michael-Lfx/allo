@@ -531,7 +531,7 @@ impl FlowyApp {
             personalization: personalization_entity,
             user_menu: false,
             notifications: notifications::NotificationCenter::default(),
-            updates: super::updates::UpdatesState::default(),
+            pages_open: false,
             prefs,
             i18n,
             cloud_sync,

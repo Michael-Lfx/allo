@@ -243,9 +243,8 @@ impl StudioPanel {
                 },
             )
         });
-        let automations_trigger = (self.surface == StudioSurface::Chat
-            && !self.conversation_automations.is_empty())
-        .then(|| self.conversation_automations_trigger(cx));
+        let automations_trigger =
+            self.conversation_automations_trigger(cx.entity().downgrade());
         crate::studio_top_bar::StudioTopBarView {
             surface: self.surface,
             active_session_title,
@@ -622,8 +621,8 @@ impl StudioPanel {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        let top_bar = (!(self.host_owns_shell_top_bar
-            && self.surface == StudioSurface::Home))
+        let top_bar = (!self.host_owns_shell_top_bar
+            || self.surface == StudioSurface::Board)
             .then(|| self.studio_top_bar(window, cx).into_any_element());
         // The plain status line has no action. Put the confirm button on the
         // same line the user already reads, including Home and Board.
@@ -956,14 +955,6 @@ impl StudioPanel {
                     board.render_scope_popover(cx).into_any_element()
                 }),
             ),
-            ActivePopover::DrawerAddTab if drawer_active => (
-                "drawer-add-tab-menu",
-                "drawer-add-tab-trigger",
-                false,
-                self.drawer.update(cx, |d, cx| {
-                    d.drawer_add_tab_menu(cx).into_any_element()
-                }),
-            ),
             ActivePopover::DrawerDiagCopy if drawer_active => (
                 "drawer-diag-copy-menu",
                 "drawer-diag-copy-trigger",
@@ -972,7 +963,7 @@ impl StudioPanel {
                     d.drawer_diag_copy_menu(cx).into_any_element()
                 }),
             ),
-            ActivePopover::DrawerAddTab | ActivePopover::DrawerDiagCopy => {
+            ActivePopover::DrawerDiagCopy => {
                 return None;
             }
             ActivePopover::MatterSelector
@@ -1005,21 +996,31 @@ impl StudioPanel {
         Some(wrapped)
     }
 
-    fn conversation_automations_trigger(
+    /// Shared anchor for hosted and standalone chat. Only show scoped tasks.
+    pub fn conversation_automations_trigger(
         &self,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        ConversationAutomationsTrigger::new(
-            self.conversation_automations.clone(),
-            self.popover == ActivePopover::Automations,
-            self.ui.clone(),
-            self.i18n.clone(),
-            Self::panel_cb(cx, |panel, cx| {
-                panel.toggle_popover(ActivePopover::Automations);
-                cx.notify();
-            }),
+        weak: gpui::WeakEntity<Self>,
+    ) -> Option<AnyElement> {
+        if self.surface != StudioSurface::Chat
+            || self.conversation_automations.is_empty()
+        {
+            return None;
+        }
+        Some(
+            ConversationAutomationsTrigger::new(
+                self.conversation_automations.clone(),
+                self.popover == ActivePopover::Automations,
+                self.ui.clone(),
+                self.i18n.clone(),
+                Arc::new(move |_, cx| {
+                    let _ = weak.update(cx, |panel, cx| {
+                        panel.toggle_popover(ActivePopover::Automations);
+                        cx.notify();
+                    });
+                }),
+            )
+            .into_any_element(),
         )
-        .into_any_element()
     }
 
     pub(crate) fn conversation_automations_popover(
@@ -1089,6 +1090,9 @@ impl Render for StudioPanel {
         };
         let mut composer_state =
             build_composer_view_state(ComposerStateInputs {
+                hosted_chat: self.host_owns_shell_top_bar
+                    && self.surface == StudioSurface::Chat
+                    && !self.work_stage.is_active(),
                 surface: self.surface,
                 agent: &self.agent,
                 i18n: &self.i18n,

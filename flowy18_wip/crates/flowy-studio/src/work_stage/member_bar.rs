@@ -222,6 +222,7 @@ impl RenderOnce for WorkMemberBarView {
             );
         }
 
+        #[cfg(test)]
         if let ActiveWorkView::ReadOnlyReceipt { receipt, .. } =
             &self.active_view
         {

@@ -1509,7 +1509,16 @@ fn r4_failed_revision_then_add_attachment_blocks_stale_retry_and_send(
     draw_settled(vcx);
     assert_eq!(vcx.read_entity(&panel, super::visible_prompt), "");
 
-    // 5. Attachment-only send (empty text) also rejects with unsupported notice & keeps tray.
+    // Successful revision consumes its explicit target. The visible stage
+    // alone cannot authorize another send.
+    panel.update(vcx, |p, cx| {
+        assert!(p.revision_target.is_none());
+        p.send_prompt(cx);
+        assert_eq!(p.notice, Some("notice.work_action_blocked"));
+        p.begin_work_revision("r-rev", "w-ok", "可修订分析工单".into(), cx);
+        assert!(p.revision_target.is_some());
+    });
+    // 5. A newly requested revision still rejects attachment-only sends.
     attach_local_file_in_test(&panel, vcx, &attach);
     panel.update(vcx, |p, cx| p.emit_notice(None, cx));
     panel.update(vcx, StudioPanel::send_prompt);

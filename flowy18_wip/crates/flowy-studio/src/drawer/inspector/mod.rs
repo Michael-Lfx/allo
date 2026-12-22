@@ -1,4 +1,4 @@
-//! Single-slot work inspector tab inside the right-hand workbench drawer:
+//! Read-only work inspector tab inside the right-hand workbench drawer:
 //! session/worker status summary, compact in-place sibling switcher pills,
 //! attention reason cards, queued receipt inspection, and turn-grouped steps.
 
@@ -14,7 +14,7 @@ use gpui::{
 use crate::drawer::shell_view::effective_motion_policy;
 use crate::drawer::workbench::WorkbenchDrawer;
 
-/// What the single reusable `WorkInspector` slot displays when inspecting a
+/// What a `WorkInspector` slot displays when inspecting a
 /// delegated work session or queued receipt without leaving the active chat.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InspectedWork {
@@ -47,18 +47,14 @@ impl WorkbenchDrawer {
     pub fn work_inspector_view(
         &self,
         work: &InspectedWork,
-        show_open_session: bool,
+        show_siblings: bool,
         window: &mut Window,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         match work {
-            InspectedWork::Session { id, title } => self.inspect_session_view(
-                id,
-                title,
-                show_open_session,
-                window,
-                cx,
-            ),
+            InspectedWork::Session { id, title } => {
+                self.inspect_session_view(id, title, show_siblings, window, cx)
+            }
             InspectedWork::Receipt(receipt) => {
                 self.inspect_receipt_view(receipt, cx)
             }
@@ -112,12 +108,22 @@ impl WorkbenchDrawer {
         &self,
         id: &str,
         title: &str,
-        show_open_session: bool,
+        show_siblings: bool,
         window: &mut Window,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let policy = effective_motion_policy(self.theme.motion_policy(), cx);
-        let snap = self.agent.session_inspector_snapshot(id, show_open_session);
+        let (snap, pending, streaming) = self
+            .agent
+            .session_inspector_snapshot_with_tail(id, show_siblings);
+        if snap.role == flowy_agent::SessionRole::Worker
+            && self.agent.active_session_id().as_deref()
+                != Some(&snap.root_session_id)
+        {
+            return div()
+                .child(self.t("notice.work_cross_root_blocked"))
+                .into_any_element();
+        }
         let is_running = snap.is_running;
         let has_pending_cards = snap.has_pending_cards;
         let root_id = snap.root_session_id;
@@ -174,7 +180,6 @@ impl WorkbenchDrawer {
             || work_status
                 .as_ref()
                 .is_some_and(|w| !w.delivered_artifact_ids.is_empty());
-        let open_id = id.to_owned();
         let locate_id = id.to_owned();
         let stop_id = id.to_owned();
         let trace_id = id.to_owned();
@@ -221,9 +226,10 @@ impl WorkbenchDrawer {
             "delivered" => theme::StatusPill::new(self.t(badge_key)).active(),
             _ => theme::StatusPill::new(self.t(badge_key)),
         };
+        let is_member = id != root_id;
         let root_for_locate = root_id;
 
-        // Compact in-place sibling switcher reusing the single WorkInspector slot.
+        // Compact in-place sibling switcher reusing the work inspector.
         let sibling_switcher = (sibling_works.len() > 1).then(|| {
             let mut pills = div()
                 .id("work-inspector-siblings")
@@ -290,6 +296,40 @@ impl WorkbenchDrawer {
             pills
         });
 
+        let focus = self
+            .inspector_anchor
+            .as_ref()
+            .filter(|(session, _)| session == id)
+            .and_then(|(_, anchor)| {
+                crate::work_stage::resolve_work_stage_anchor(
+                    &lines,
+                    &turn_status,
+                    anchor,
+                    &self.i18n,
+                )
+            });
+        let mut messages = Vec::new();
+        let mut focused_message = None;
+        if is_member {
+            for (index, line) in lines.iter().chain(&pending).enumerate() {
+                if let Some(card) = crate::work_stage::timeline::WorkStageCanvasView::render_message_card(
+                    index, line, streaming, &self.inspector_scroll, &self.i18n, self.theme
+                ) {
+                    if focus.as_ref().is_some_and(|f| f.target == crate::work_stage::WorkStageAnchorTarget::LineIndex(index)) {
+                        focused_message = Some(
+                            div()
+                                .id("inspector-message-anchor")
+                                .debug_selector(|| "inspector-message-anchor".to_owned())
+                                .border_1()
+                                .border_color(self.theme.focus_ring())
+                                .child(card)
+                        );
+                    } else {
+                        messages.push(card);
+                    }
+                }
+            }
+        }
         let steps_col =
             self.structured_steps_view(id, &lines, is_running, window, cx);
 
@@ -299,6 +339,15 @@ impl WorkbenchDrawer {
             .flex()
             .flex_col()
             .gap(self.theme.space(12.))
+            .children(focused_message)
+            .when(is_member, |col| {
+                col.child(
+                    div()
+                        .text_xs()
+                        .text_color(self.theme.muted())
+                        .child(self.t("drawer.work_read_only")),
+                )
+            })
             .children(sibling_switcher)
             .child(
                 div()
@@ -358,33 +407,6 @@ impl WorkbenchDrawer {
                                                     session_id: stop_id.clone(),
                                                 },
                                             );
-                                        },
-                                    )),
-                                )
-                            })
-                            .when(show_open_session, |row| {
-                                row.child(
-                                    theme::Button::new(
-                                        "work-inspector-open",
-                                        self.t("drawer.work_open_session"),
-                                    )
-                                    .variant(theme::ControlVariant::Secondary)
-                                    .size(theme::ControlSize::Small)
-                                    .trailing_icon(
-                                        theme::icons::arrow_up_right()
-                                            .size(px(12.)),
-                                    )
-                                    .on_click(cx.listener(
-                                        move |drawer, _, _, cx| {
-                                            let root_id = drawer
-                                                .agent
-                                                .root_session_id(&open_id);
-                                            cx.emit(
-                                                crate::drawer::DrawerEvent::OpenSession(
-                                                    root_id,
-                                                ),
-                                            );
-                                            drawer.close_drawer(cx);
                                         },
                                     )),
                                 )
@@ -468,7 +490,8 @@ impl WorkbenchDrawer {
                         )
                     }),
             )
-            .child(steps_col)
+            .children(steps_col)
+            .children(messages)
             .into_any_element()
     }
 }

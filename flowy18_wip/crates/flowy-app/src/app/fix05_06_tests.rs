@@ -38,6 +38,23 @@ fn wait_for_agent_ready(
     pump_short_frames(vcx, 6);
 }
 
+// Legacy history.json seeds the engine manifest but has no active UI index.
+fn select_fixture_router(
+    app: &gpui::Entity<FlowyApp>,
+    vcx: &mut gpui::VisualTestContext,
+) {
+    app.update(vcx, |app, cx| {
+        app.studio.update(cx, |panel, cx| {
+            panel.open_session("r-main", cx);
+            assert_eq!(
+                panel.agent.active_session_id().as_deref(),
+                Some("r-main")
+            );
+        });
+    });
+    pump_short_frames(vcx, 2);
+}
+
 fn stats_delta(
     after: SearchStatsSnapshot,
     before: SearchStatsSnapshot,
@@ -366,6 +383,7 @@ fn fix05_ctrlk_worker_message_click_and_confirm_scroll_and_highlight_exact_work(
         app.ota.update(cx, |ota, _| ota.set_checked(true));
     });
     wait_for_agent_ready(cx, &mut vcx, &app);
+    select_fixture_router(&app, &mut vcx);
 
     // 1. Open Ctrl+K, search shared keyword, verify duplicate-title Works are
     //    disambiguated, and click the `w-beta` message row via real UI click.
@@ -445,38 +463,20 @@ fn fix05_ctrlk_worker_message_click_and_confirm_scroll_and_highlight_exact_work(
         assert_eq!(app.active_dialog, state::ActiveDialog::None);
         assert_eq!(app.section, Section::Studio);
         let panel = app.studio.read(cx);
-        assert_eq!(
-            panel.active_work_stage_ids(),
-            Some(("r-main", "w-beta")),
-            "clicking w-beta message must open w-beta, not same-titled w-alpha"
-        );
-        assert!(
-            panel.work_stage_scroll_offset().y < px(-100.),
-            "jumping to deep off-screen message must actually scroll work-stage viewport: {:?}",
-            panel.work_stage_scroll_offset()
-        );
+        assert_eq!(panel.inspected_session_id(cx), Some("w-beta"));
+        assert!(!panel.is_work_stage_active());
     });
     let scroll_beta = vcx
-        .debug_bounds("work-stage-scroll")
-        .expect("work-stage-scroll must render");
-    let hl_beta = vcx
-        .debug_bounds("work-stage-message-highlight-target")
-        .expect(
-            "FIX-05: target message row in w-beta must be visibly highlighted",
-        );
+        .debug_bounds("drawer-workbench")
+        .expect("drawer-workbench must render");
+    let hl_beta = vcx.debug_bounds("inspector-message-anchor").expect(
+        "FIX-05: target message row in w-beta must be visibly highlighted",
+    );
     assert!(
         hl_beta.top() >= scroll_beta.top() - px(2.)
             && hl_beta.bottom() <= scroll_beta.bottom() + px(2.),
         "FIX-05: off-screen target message {hl_beta:?} must scroll inside viewport {scroll_beta:?}"
     );
-    // Highlight auto-clears cleanly after `COPY_FEEDBACK` (1.2s).
-    settle_frames(&mut vcx);
-    assert!(
-        vcx.debug_bounds("work-stage-message-highlight-target")
-            .is_none(),
-        "work-stage highlight ring must auto-clear after COPY_FEEDBACK"
-    );
-
     // 2. Re-open Ctrl+K, navigate via keyboard selection to `w-alpha` message,
     //    and confirm via keyboard (`confirm_quick_search`).
     app.update(&mut vcx, |app, cx| {
@@ -511,25 +511,15 @@ fn fix05_ctrlk_worker_message_click_and_confirm_scroll_and_highlight_exact_work(
 
     app.read_with(&vcx, |app, cx| {
         let panel = app.studio.read(cx);
-        assert_eq!(
-            panel.active_work_stage_ids(),
-            Some(("r-main", "w-alpha")),
-            "keyboard confirm must open w-alpha, not w-beta"
-        );
-        assert!(
-            panel.work_stage_scroll_offset().y < px(-100.),
-            "keyboard confirm to deep off-screen message must scroll viewport: {:?}",
-            panel.work_stage_scroll_offset()
-        );
+        assert_eq!(panel.inspected_session_id(cx), Some("w-alpha"));
+        assert!(!panel.is_work_stage_active());
     });
     let scroll_alpha = vcx
-        .debug_bounds("work-stage-scroll")
-        .expect("work-stage-scroll must render for w-alpha");
-    let hl_alpha = vcx
-        .debug_bounds("work-stage-message-highlight-target")
-        .expect(
-            "FIX-05: keyboard confirm must highlight target message in w-alpha",
-        );
+        .debug_bounds("drawer-workbench")
+        .expect("drawer-workbench must render for w-alpha");
+    let hl_alpha = vcx.debug_bounds("inspector-message-anchor").expect(
+        "FIX-05: keyboard confirm must highlight target message in w-alpha",
+    );
     assert!(
         hl_alpha.top() >= scroll_alpha.top() - px(2.)
             && hl_alpha.bottom() <= scroll_alpha.bottom() + px(2.),
@@ -560,10 +550,10 @@ fn fix05_ctrlk_worker_message_click_and_confirm_scroll_and_highlight_exact_work(
     });
     pump_short_frames(&mut vcx, 8);
     let scroll_top = vcx
-        .debug_bounds("work-stage-scroll")
-        .expect("work-stage-scroll after re-jump");
+        .debug_bounds("drawer-workbench")
+        .expect("drawer-workbench after re-jump");
     let hl_top = vcx
-        .debug_bounds("work-stage-message-highlight-target")
+        .debug_bounds("inspector-message-anchor")
         .expect("re-jump to earlier hit m-alpha-early must highlight target");
     assert!(
         hl_top.top() >= scroll_top.top() - px(2.)
@@ -580,6 +570,13 @@ fn fix05_ctrlk_worker_message_click_and_confirm_scroll_and_highlight_exact_work(
         app.ota.update(cx, |ota, _| ota.set_checked(true));
     });
     wait_for_agent_ready(cx, &mut vcx2, &reopened);
+    reopened.read_with(&vcx2, |app, cx| {
+        assert_eq!(
+            app.studio.read(cx).agent.active_session_id().as_deref(),
+            Some("r-main"),
+            "explicitly selected root must survive restart"
+        );
+    });
     reopened.update(&mut vcx2, |app, cx| {
         app.open_search(cx);
         let query = app.quick_search.query.clone();
@@ -610,14 +607,13 @@ fn fix05_ctrlk_worker_message_click_and_confirm_scroll_and_highlight_exact_work(
     pump_short_frames(&mut vcx2, 8);
     reopened.read_with(&vcx2, |app, cx| {
         assert_eq!(
-            app.studio.read(cx).active_work_stage_ids(),
-            Some(("r-main", "w-beta")),
+            app.studio.read(cx).inspected_session_id(cx),
+            Some("w-beta"),
             "restart roundtrip must still jump into w-beta"
         );
     });
     assert!(
-        vcx2.debug_bounds("work-stage-message-highlight-target")
-            .is_some(),
+        vcx2.debug_bounds("inspector-message-anchor").is_some(),
         "restart roundtrip must highlight w-beta target message"
     );
 
@@ -780,6 +776,7 @@ fn fix06_streaming_deltas_do_not_starve_ctrlk_search_or_commit(
         app.ota.update(cx, |ota, _| ota.set_checked(true));
     });
     wait_for_agent_ready(cx, &mut vcx, &app);
+    select_fixture_router(&app, &mut vcx);
     let agent =
         app.read_with(&vcx, |app, cx| app.studio.read(cx).agent.clone());
     let stream_active = Arc::new(AtomicBool::new(true));
@@ -851,8 +848,8 @@ fn fix06_streaming_deltas_do_not_starve_ctrlk_search_or_commit(
             "Enter must confirm a committed row even while streaming deltas continue"
         );
         assert_eq!(
-            app.studio.read(cx).active_work_stage_ids(),
-            Some(("r-main", "w-000")),
+            app.studio.read(cx).inspected_session_id(cx),
+            Some("w-000"),
             "confirmed row must jump to the matched Work message"
         );
     });
@@ -1159,8 +1156,7 @@ fn fix05_work_stage_bidirectional_jumps_and_router_work_draft_protection(
     });
     pump_short_frames(&mut vcx, 8);
     assert!(
-        vcx.debug_bounds("work-stage-message-highlight-target")
-            .is_some(),
+        vcx.debug_bounds("inspector-message-anchor").is_some(),
         "early jump inside Work must highlight target"
     );
     app.read_with(&vcx, |app, cx| {
@@ -1192,10 +1188,10 @@ fn fix05_work_stage_bidirectional_jumps_and_router_work_draft_protection(
     });
     pump_short_frames(&mut vcx, 8);
     let work_scroll = vcx
-        .debug_bounds("work-stage-scroll")
-        .expect("work-stage-scroll must render");
+        .debug_bounds("drawer-workbench")
+        .expect("drawer-workbench must render");
     let work_hl = vcx
-        .debug_bounds("work-stage-message-highlight-target")
+        .debug_bounds("inspector-message-anchor")
         .expect("deep jump inside Work must highlight target");
     assert!(
         work_hl.top() >= work_scroll.top() - px(2.)
@@ -1489,6 +1485,7 @@ fn fix06_service_route_switch_invalidates_open_and_inflight_search(
         app.ota.update(cx, |ota, _| ota.set_checked(true));
     });
     wait_for_agent_ready(cx, &mut vcx, &app);
+    select_fixture_router(&app, &mut vcx);
 
     let agent =
         app.read_with(&vcx, |app, cx| app.studio.read(cx).agent.clone());
@@ -1661,9 +1658,9 @@ fn fix06_service_route_switch_invalidates_open_and_inflight_search(
             "mouse Activate on refreshed epoch row must succeed"
         );
         assert_eq!(
-            app.studio.read(cx).active_work_stage_ids(),
-            Some(("r-main", "w-003")),
-            "refreshed mouse click must open w-003 Work stage"
+            app.studio.read(cx).inspected_session_id(cx),
+            Some("w-003"),
+            "refreshed mouse click must inspect w-003"
         );
     });
 

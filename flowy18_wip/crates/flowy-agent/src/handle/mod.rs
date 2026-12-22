@@ -180,7 +180,8 @@ pub use self::router::{
     write_managed_plan,
 };
 pub use self::router_tasks::{
-    RouterAssignmentAttempt, RouterTaskRole, ScopedRouterTaskPage,
+    RouterAssignmentAttempt, RouterTaskEvidence, RouterTaskRole,
+    ScopedRouterTaskPage,
 };
 use self::session_queries::reported_context_from_record;
 use self::sessions::validate_bound_workspace_dir;

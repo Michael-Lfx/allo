@@ -45,7 +45,6 @@ struct ExpandableStepRow {
     title: String,
     subtitle: String,
     detail: StepDetailSlot,
-    fix_prompt: Option<(String, Option<String>)>,
     expanded: bool,
     copied: bool,
     policy: theme::MotionPolicy,
@@ -200,7 +199,6 @@ impl WorkbenchDrawer {
             title,
             subtitle,
             detail,
-            fix_prompt,
             expanded,
             copied,
             policy,
@@ -329,7 +327,7 @@ impl WorkbenchDrawer {
                                         )),
                                 )
                                 .child({
-                                    let mut bar = div()
+                                    div()
                                         .flex()
                                         .flex_wrap()
                                         .items_center()
@@ -383,36 +381,7 @@ impl WorkbenchDrawer {
                                                         },
                                                     )),
                                                 ),
-                                        );
-                                    if let Some((fix_summary, fix_path)) =
-                                        fix_prompt
-                                    {
-                                        bar = bar.child(
-                                            theme::Button::new(
-                                                SharedString::from(format!(
-                                                    "step-fix-{item_id}"
-                                                )),
-                                                self.t("drawer.fix_in_chat"),
-                                            )
-                                            .variant(
-                                                theme::ControlVariant::Secondary,
-                                            )
-                                            .size(theme::ControlSize::Small)
-                                            .on_click(cx.listener(
-                                                move |_drawer, _, _, cx| {
-                                                    cx.emit(
-                                                        crate::drawer::DrawerEvent::RequestFixInChat {
-                                                            summary: fix_summary
-                                                                .clone(),
-                                                            path: fix_path
-                                                                .clone(),
-                                                        },
-                                                    );
-                                                },
-                                            )),
-                                        );
-                                    }
-                                    bar
+                                        )
                                 }),
                         )
                         .into_any_element()

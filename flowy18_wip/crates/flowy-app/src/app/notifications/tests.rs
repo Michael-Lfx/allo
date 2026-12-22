@@ -133,3 +133,80 @@ fn notification_popover_stays_fixed_372x440_across_tabs_and_narrow_max_dock(
     drop(app);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn historical_notifications_and_search_never_replace_the_active_root(
+    cx: &TestAppContext,
+) {
+    let root = test_root("historical-notification");
+    let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
+    settle_frames(&mut vcx);
+    app.update(&mut vcx, |app, cx| {
+        app.screen = Screen::Main;
+        let agent = app.studio.read(cx).agent.clone();
+        let old = agent.create_router_session().unwrap();
+        let current = agent.create_router_session().unwrap();
+        app.studio
+            .update(cx, |panel, cx| panel.open_session(&current, cx));
+        let key = NotificationItem::session_result_key(&old, "msg");
+        app.notifications.inbox_mut().ingest(
+            NotificationItem {
+                event_key: key.clone(),
+                kind: NotificationKind::SessionCompleted,
+                title: "Previous".into(),
+                summary: "Done".into(),
+                created_at_ms: 9_000_000_000_000,
+                read: false,
+                root_session_id: Some(old.clone()),
+                action: NotificationAction::Session {
+                    root_session_id: old.clone(),
+                },
+            },
+            false,
+        );
+        app.activate_notification_by_key(&key, cx);
+        assert_eq!(app.notice, Some("notice.history_outside_chat"));
+        assert_eq!(app.notifications.session_unread_summary(&old).total, 1);
+        assert_eq!(
+            agent.active_session_id().as_deref(),
+            Some(current.as_str())
+        );
+        app.notice = None;
+        app.activate_quick_search_target(
+            crate::app::shell::quick_search::SearchTarget::Session(old.clone()),
+            cx,
+        );
+        assert_eq!(app.notice, Some("notice.history_outside_chat"));
+        assert_eq!(
+            agent.active_session_id().as_deref(),
+            Some(current.as_str())
+        );
+        let run = flowy_automation::RunId::generate().to_string();
+        let run_key = NotificationItem::automation_run_key(&run);
+        assert!(app.notifications.inbox_mut().ingest(
+            NotificationItem {
+                event_key: run_key.clone(),
+                kind: NotificationKind::AutomationFinished,
+                title: "Scheduled".into(),
+                summary: "Finished".into(),
+                created_at_ms: 9_000_000_000_001,
+                read: false,
+                root_session_id: Some(old.clone()),
+                action: NotificationAction::AutomationRun {
+                    run_id: run,
+                    conversation_id: Some(old.clone())
+                },
+            },
+            false
+        ));
+        app.activate_notification_by_key(&run_key, cx);
+        assert_eq!(app.section, crate::app::Section::Automation);
+        assert_eq!(
+            agent.active_session_id().as_deref(),
+            Some(current.as_str())
+        );
+        assert_eq!(app.notifications.session_unread_summary(&old).total, 1);
+    });
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}

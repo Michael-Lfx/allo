@@ -7,6 +7,14 @@ use flowy_agent::{
 use gpui::Context;
 
 impl StudioPanel {
+    pub(super) const fn empty_chat_surface(&self) -> StudioSurface {
+        if self.host_owns_shell_top_bar {
+            StudioSurface::Chat
+        } else {
+            StudioSurface::Home
+        }
+    }
+
     pub fn set_surface(
         &mut self,
         surface: StudioSurface,
@@ -17,6 +25,11 @@ impl StudioPanel {
         {
             self.return_to_router_stage(cx);
         }
+        let surface = if surface == StudioSurface::Home {
+            self.empty_chat_surface()
+        } else {
+            surface
+        };
         if matches!(surface, StudioSurface::Chat) {
             self.session_opened_by_user = true;
         }
@@ -66,7 +79,7 @@ impl StudioPanel {
         self.pending_cards_expanded = false;
         let _ = self.agent.clear_active();
         self.apply_draft_workspace(None);
-        self.surface = StudioSurface::Home;
+        self.surface = self.empty_chat_surface();
         self.composer.update(cx, |composer, _| {
             composer.clear_transient_state();
             composer.sync_draft_context(
@@ -162,7 +175,7 @@ impl StudioPanel {
                 self.quote_session = None;
                 self.pending_cards_expanded = false;
                 self.apply_draft_workspace(None);
-                self.surface = StudioSurface::Home;
+                self.surface = self.empty_chat_surface();
                 self.composer.update(cx, |composer, _| {
                     composer.clear_transient_state();
                 });
@@ -250,7 +263,7 @@ impl StudioPanel {
         }
         self.apply_draft_workspace(Some(entry.root.clone()));
         self.close_board_modal_state(cx);
-        self.surface = StudioSurface::Home;
+        self.surface = self.empty_chat_surface();
         self.sync_dialogue_memory_context(false, cx);
         self.sync_dialogue_memory_popovers(cx);
         self.refresh_local_env();
@@ -341,7 +354,7 @@ impl StudioPanel {
         self.clear_pending_composer_inputs();
         self.draft_workspace = None;
         self.submission = None;
-        self.surface = StudioSurface::Home;
+        self.surface = self.empty_chat_surface();
         self.composer.update(cx, |composer, _| {
             composer.clear_transient_state();
         });
@@ -453,7 +466,9 @@ impl StudioPanel {
                     sessions.iter().any(|s| s.id == active_id && !s.archived)
                 },
             );
-        if active_is_live && self.agent.has_messages() {
+        if active_is_live
+            && (self.host_owns_shell_top_bar || self.agent.has_messages())
+        {
             self.session_opened_by_user = true;
             if self.surface != StudioSurface::Chat {
                 self.close_board_modal_state(cx);
@@ -584,6 +599,17 @@ impl StudioPanel {
         preserve_card_focus: bool,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.agent.session_role(id) == SessionRole::Worker {
+            let root = self.agent.root_session_id(id);
+            let title = self
+                .agent
+                .child_works(&root)
+                .into_iter()
+                .find(|w| w.work_id == id)
+                .map_or_else(|| self.t("chat.bg_task_fallback"), |w| w.title);
+            self.open_work_detail(&root, id, title, cx);
+            return;
+        }
         self.session_opened_by_user = true;
         // Reopening the current session must not round-trip its own draft.
         let same = self.agent.active_session_id().as_deref() == Some(id);
@@ -626,7 +652,8 @@ impl StudioPanel {
                 self.sync_receipts();
                 let bound_root = self.agent.active_bound_workspace();
                 self.draft_workspace = None;
-                self.surface = if self.agent.has_messages()
+                self.surface = if self.host_owns_shell_top_bar
+                    || self.agent.has_messages()
                     || !self.agent.root_pending_cards(id).is_empty()
                     || !self.agent.session_attention_items(id).is_empty()
                 {
@@ -687,6 +714,8 @@ impl StudioPanel {
     ) {
         self.feed
             .update(cx, |feed, cx| feed.set_artifacts(artifacts, cx));
+        self.drawer
+            .update(cx, crate::drawer::WorkbenchDrawer::prune_preview_sources);
         self.refresh_mention_deliverables(cx);
         if self.drawer.read(cx).is_open() {
             self.drawer
@@ -806,7 +835,7 @@ impl StudioPanel {
             self.work_stage.reset_to_router();
             self.revision_target = None;
             self.pending_cards_expanded = false;
-            self.surface = StudioSurface::Home;
+            self.surface = self.empty_chat_surface();
             self.apply_draft_workspace(None);
             self.composer.update(cx, |composer, _| {
                 composer.clear_transient_state();
@@ -842,6 +871,7 @@ impl StudioPanel {
                         || !still_exists(root_session_id)
                         || !still_exists(work_id)
                 }
+                #[cfg(test)]
                 crate::work_stage::ActiveWorkView::ReadOnlyReceipt {
                     root_session_id: Some(root_id),
                     ..
@@ -1105,7 +1135,7 @@ impl StudioPanel {
             self.return_to_router_stage(cx);
         } else if self.agent.active_session_id().is_none() {
             self.set_surface(StudioSurface::Home, cx);
-        } else if self.agent.has_messages() {
+        } else if self.host_owns_shell_top_bar || self.agent.has_messages() {
             self.set_surface(StudioSurface::Chat, cx);
         }
     }
@@ -1137,6 +1167,11 @@ impl StudioPanel {
         if !root_exists {
             return Err("library.source.unavailable");
         }
+        if self.agent.active_session_id().as_deref()
+            != Some(target_root.as_str())
+        {
+            return Err("notice.work_cross_root_blocked");
+        }
         let is_worker_target = expected_work_id.is_some()
             || (session_id != target_root
                 && self.agent.session_role(session_id) == SessionRole::Worker);
@@ -1154,26 +1189,20 @@ impl StudioPanel {
                 .find(|item| item.work_id == session_id)
                 .ok_or("library.source.unavailable")?;
             let snap = self.agent.session_inspector_snapshot(session_id, false);
-            let resolved = crate::work_stage::resolve_work_stage_anchor(
+            crate::work_stage::resolve_work_stage_anchor(
                 &snap.lines,
                 &snap.turn_status,
                 &anchor,
                 &self.i18n,
             )
             .ok_or("notice.quote_target_missing")?;
-            if self.open_work_in_main_stage(
-                &target_root,
-                session_id,
-                work.title,
-                cx,
-            ) {
-                self.focus_work_stage_anchor(
-                    &target_root,
-                    session_id,
-                    anchor,
-                    resolved.expand_substep_key,
-                    cx,
-                );
+            if self.open_work_detail(&target_root, session_id, work.title, cx) {
+                self.drawer.update(cx, |drawer, cx| {
+                    drawer.inspector_scroll.set_offset(gpui::Point::default());
+                    drawer.inspector_anchor =
+                        Some((session_id.to_owned(), anchor));
+                    cx.notify();
+                });
                 return Ok(());
             }
             return Err("library.source.unavailable");

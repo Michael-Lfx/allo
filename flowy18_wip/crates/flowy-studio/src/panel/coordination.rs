@@ -505,7 +505,10 @@ impl StudioPanel {
         use crate::router_works::RouterWorkAction;
         match action {
             RouterWorkAction::OpenReceiptInspector(receipt) => {
-                self.open_receipt_in_main_stage(*receipt, cx);
+                self.open_work_inspector(
+                    crate::drawer::InspectedWork::Receipt(receipt),
+                    cx,
+                );
             }
             RouterWorkAction::CancelReceipt { receipt_id } => {
                 self.cancel_receipt(&receipt_id, cx);
@@ -787,7 +790,7 @@ impl StudioPanel {
         {
             self.open_session_with_focus_policy(root_session_id, true, cx);
         }
-        self.reset_drawer(cx);
+        self.close_drawer_from_host(cx);
     }
 
     /// Shared navigator called identically by original chat questions, background
@@ -798,11 +801,33 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         use crate::board_projection::AttentionOpenPlan;
+        let plan = crate::board_projection::plan_attention_open(
+            &self.agent,
+            target.clone(),
+        );
+        // Only an explicit, still-live approval target may navigate to its owning chat.
+        if self.agent.active_session_id().as_deref()
+            != Some(target.root_session_id.as_str())
+            && !matches!(&plan, AttentionOpenPlan::ActiveCard { root_session_id, card_id }
+                if root_session_id == &target.root_session_id && target.card_id.as_ref() == Some(card_id))
+        {
+            self.emit_notice(Some("notice.work_cross_root_blocked"), cx);
+            return;
+        }
+        if target.card_id.is_none()
+            && let Some(owner) = target.owner_session_id.as_deref()
+            && owner != target.root_session_id
+        {
+            let title = target
+                .fallback_title
+                .unwrap_or_else(|| self.t("chat.bg_task_fallback"));
+            self.open_work_detail(&target.root_session_id, owner, title, cx);
+            return;
+        }
         self.close_all_popovers();
         self.close_board_drawer_state(cx);
         self.stale_attention_notice = None;
-        match crate::board_projection::plan_attention_open(&self.agent, target)
-        {
+        match plan {
             AttentionOpenPlan::Missing => {
                 self.clear_pending_card_focus();
                 self.emit_notice(Some("notice.target_card_unavailable"), cx);
@@ -873,80 +898,48 @@ impl StudioPanel {
         cx.notify();
     }
 
-    fn ensure_composer_surface_from_board(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.surface != StudioSurface::Board {
-            return;
-        }
-        self.close_board_drawer_state(cx);
-        self.clear_preview_state(cx);
-        let board_sid = self
-            .board_state(cx)
-            .selected_session_id()
-            .filter(|id| *id != crate::ports::UNASSIGNED_QUEUE_SESSION_ID)
-            .map(str::to_owned);
-        if let Some(sid) = board_sid {
-            self.open_session(&sid, cx);
-        } else {
-            self.surface = StudioSurface::Home;
-            self.emit_notice(None, cx);
-            cx.emit(super::StudioEvent::SessionsChanged);
-            cx.notify();
-        }
-    }
-
     pub(crate) fn quote_file_to_composer(
         &mut self,
         path: &str,
-        window: Option<&mut Window>,
         cx: &mut Context<'_, Self>,
     ) {
-        use gpui::Focusable as _;
-        self.ensure_composer_surface_from_board(cx);
-        let quote_text =
-            crate::composer_state::format_drawer_quote_text(path, &self.i18n);
-        self.set_active_quote(
-            crate::quote::QuoteRole::Assistant,
-            &quote_text,
-            cx,
-        );
-        if let Some(window) = window {
-            self.prompt.read(cx).focus_handle(cx).focus(window, cx);
-        } else {
-            self.pending_composer_focus = true;
+        use crate::drawer::PreviewBody;
+        let preview = &self.drawer.read(cx).preview_state;
+        if self.surface == StudioSurface::Chat
+            && !self.work_stage.is_active()
+            && self.revision_target.is_none()
+            && preview.file.as_deref() == Some(path)
+            && !matches!(
+                preview.body(),
+                None | Some(PreviewBody::Notice(_) | PreviewBody::Loading)
+            )
+            && let Some(id) = preview
+                .artifact_id
+                .clone()
+                .filter(|id| !id.trim().is_empty())
+            && let Ok(Some(record)) = self.agent.artifact(&id)
+            && record.available
+            && !record.corrupt
+        {
+            let source = &record.manifest.receipt.session_id;
+            let root = self.agent.root_session_id(source);
+            if self.agent.active_session_id().as_deref() == Some(root.as_str())
+                && preview
+                    .source_root_session_id
+                    .as_ref()
+                    .is_none_or(|r| r == &root)
+                && preview.source_work_id.as_ref().is_none_or(|w| w == source)
+                && (source == &root || self.can_inspect_work(&root, source))
+            {
+                self.insert_deliverable_reference(
+                    id,
+                    crate::ports::basename(path),
+                    cx,
+                );
+                return;
+            }
         }
-    }
-
-    pub(crate) fn request_fix_in_chat(
-        &mut self,
-        summary: String,
-        path: Option<String>,
-        window: Option<&mut Window>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        use gpui::Focusable as _;
-        self.ensure_composer_surface_from_board(cx);
-        let fix_text = crate::composer_state::format_drawer_fix_prompt(
-            &summary,
-            path.as_deref(),
-            &self.i18n,
-        );
-        if self.prompt_text(cx).trim().is_empty() {
-            self.fill_prompt(&fix_text, cx);
-        } else {
-            self.set_active_quote(
-                crate::quote::QuoteRole::Assistant,
-                &fix_text,
-                cx,
-            );
-        }
-        if let Some(window) = window {
-            self.prompt.read(cx).focus_handle(cx).focus(window, cx);
-        } else {
-            self.pending_composer_focus = true;
-        }
+        self.emit_notice(Some("library.source.unavailable"), cx);
     }
 
     // ── Main-Stage Swarm Work View Coordination ─────────────────────────────
@@ -970,6 +963,7 @@ impl StudioPanel {
             crate::work_stage::ActiveWorkView::Router => {
                 crate::work_stage::WorkCapabilities::default()
             }
+            #[cfg(test)]
             crate::work_stage::ActiveWorkView::ReadOnlyReceipt { .. } => {
                 crate::work_stage::WorkCapabilities::readonly_receipt()
             }
@@ -999,6 +993,7 @@ impl StudioPanel {
                 root_session_id,
                 work_id,
             )),
+            #[cfg(test)]
             crate::work_stage::ActiveWorkView::ReadOnlyReceipt { .. } => {
                 Some(crate::work_stage::READONLY_RECEIPT_DRAFT_KEY.to_owned())
             }
@@ -1151,6 +1146,7 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         match self.work_stage.active_view.clone() {
+            #[cfg(test)]
             crate::work_stage::ActiveWorkView::ReadOnlyReceipt { .. } => {}
             crate::work_stage::ActiveWorkView::WorkSession {
                 root_session_id,
@@ -1342,6 +1338,53 @@ impl StudioPanel {
         }
     }
 
+    fn can_inspect_work(&self, root: &str, work: &str) -> bool {
+        self.agent.active_session_id().as_deref() == Some(root)
+            && self.agent.root_session_id(work) == root
+            && self
+                .agent
+                .child_works(root)
+                .iter()
+                .any(|w| w.work_id == work)
+    }
+
+    #[must_use]
+    pub fn inspected_session_id<'a>(
+        &self,
+        cx: &'a gpui::App,
+    ) -> Option<&'a str> {
+        let drawer = self.drawer.read(cx);
+        if drawer.is_open()
+            && let Some(crate::drawer::InspectedWork::Session { id, .. }) =
+                drawer.inspected_work.as_ref()
+        {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    pub fn open_work_detail(
+        &mut self,
+        root: &str,
+        work: &str,
+        title: String,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if !self.can_inspect_work(root, work) {
+            self.emit_notice(Some("notice.work_cross_root_blocked"), cx);
+            return false;
+        }
+        self.open_work_inspector(
+            crate::drawer::InspectedWork::Session {
+                id: work.to_owned(),
+                title,
+            },
+            cx,
+        );
+        true
+    }
+
     pub fn open_work_in_main_stage(
         &mut self,
         root_session_id: &str,
@@ -1410,6 +1453,7 @@ impl StudioPanel {
             });
             self.restore_work_draft_for(root_session_id, work_id, cx);
         }
+        self.arm_revision(root_session_id, work_id, &title);
         self.work_stage.active_view =
             crate::work_stage::ActiveWorkView::WorkSession {
                 root_session_id: root_session_id.to_owned(),
@@ -1429,6 +1473,7 @@ impl StudioPanel {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn open_receipt_in_main_stage(
         &mut self,
         receipt: flowy_agent::AcceptedMessage,
@@ -1498,7 +1543,7 @@ impl StudioPanel {
             });
             self.restore_router_draft_for(&active_root, cx);
         } else {
-            self.surface = StudioSurface::Home;
+            self.surface = self.empty_chat_surface();
             self.composer.update(cx, |composer, _| {
                 composer.clear_transient_state();
             });
@@ -1552,6 +1597,7 @@ impl StudioPanel {
     }
 
     #[must_use]
+    #[cfg(test)]
     pub const fn is_read_only_receipt_active(&self) -> bool {
         matches!(
             self.work_stage.active_view,
@@ -1561,64 +1607,21 @@ impl StudioPanel {
 
     #[must_use]
     pub const fn active_work_stage_ids(&self) -> Option<(&str, &str)> {
-        match &self.work_stage.active_view {
-            crate::work_stage::ActiveWorkView::WorkSession {
-                root_session_id,
-                work_id,
-                ..
-            } => Some((root_session_id.as_str(), work_id.as_str())),
-            _ => None,
+        if let crate::work_stage::ActiveWorkView::WorkSession {
+            root_session_id,
+            work_id,
+            ..
+        } = &self.work_stage.active_view
+        {
+            Some((root_session_id.as_str(), work_id.as_str()))
+        } else {
+            None
         }
     }
 
     #[must_use]
     pub fn work_stage_scroll_offset(&self) -> gpui::Point<gpui::Pixels> {
         self.work_stage.scroll.offset()
-    }
-
-    pub(crate) fn focus_work_stage_anchor(
-        &mut self,
-        root_session_id: &str,
-        work_id: &str,
-        anchor: flowy_agent::ChatHistoryAnchor,
-        expand_substep_key: Option<String>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if let Some(key) = expand_substep_key {
-            self.work_stage.expanded_substeps.insert(key);
-        }
-        self.work_stage.highlight_epoch =
-            self.work_stage.highlight_epoch.wrapping_add(1);
-        let epoch = self.work_stage.highlight_epoch;
-        let focus = crate::work_stage::WorkStageMessageFocus {
-            root_session_id: root_session_id.to_owned(),
-            work_id: work_id.to_owned(),
-            anchor,
-            epoch,
-        };
-        self.work_stage.pending_scroll_focus = Some(focus.clone());
-        self.work_stage.pending_scroll_retries = 0;
-        self.work_stage.highlighted_message = Some(focus);
-        self.work_stage.rendered_focus_child.set(None);
-        self.work_stage.highlight_task =
-            Some(cx.spawn(async move |weak, cx| {
-                cx.background_executor()
-                    .timer(crate::motion::COPY_FEEDBACK)
-                    .await;
-                let _ = weak.update(cx, |panel, cx| {
-                    if panel
-                        .work_stage
-                        .highlighted_message
-                        .as_ref()
-                        .is_some_and(|m| m.epoch == epoch)
-                    {
-                        panel.work_stage.highlighted_message = None;
-                        panel.work_stage.highlight_task = None;
-                        cx.notify();
-                    }
-                });
-            }));
-        cx.notify();
     }
 
     pub(crate) fn apply_pending_work_stage_scroll(
@@ -1690,7 +1693,9 @@ impl StudioPanel {
     }
 
     pub fn open_workbench_drawer(&mut self, cx: &mut Context<'_, Self>) {
-        self.open_deliverables(Vec::new(), cx);
+        if !self.drawer.read(cx).is_open() {
+            self.toggle_deliverables(cx);
+        }
     }
 
     /// Pushes already-cached `StudioReadSnapshot` metadata into the right-hand
@@ -1714,6 +1719,7 @@ impl StudioPanel {
         {
             self.drawer.update(cx, |drawer, cx| {
                 drawer.sync_read_context_quiet(None, None, Arc::from([]));
+                drawer.sync_task_board(None);
                 drawer.sync_team_root(None, cx);
             });
             return;
@@ -1751,6 +1757,7 @@ impl StudioPanel {
                 workspace_root,
                 child_works,
             );
+            drawer.sync_task_board(self.read_snapshot.task_board.clone());
             drawer.sync_team_root(team_root, cx);
         });
     }
@@ -1832,8 +1839,11 @@ impl StudioPanel {
                     },
                 ))
             }
-            crate::work_stage::ActiveWorkView::Router
-            | crate::work_stage::ActiveWorkView::ReadOnlyReceipt { .. } => {
+            crate::work_stage::ActiveWorkView::Router => {
+                crate::drawer::DrawerScope::Router
+            }
+            #[cfg(test)]
+            crate::work_stage::ActiveWorkView::ReadOnlyReceipt { .. } => {
                 crate::drawer::DrawerScope::Router
             }
         }
@@ -1854,12 +1864,22 @@ impl StudioPanel {
         }
     }
 
+    fn task_drawer_versions(&self) -> (u64, u64) {
+        (
+            self.agent.context_generation(),
+            self.agent.router_task_revision(),
+        )
+    }
+
     /// Returns deduplicated `(running_count, waiting_count, active_total)` for
     /// the floating A2 task drawer badge purely from the cached read snapshot.
     #[must_use]
     pub fn task_drawer_badge_counts(&self) -> (usize, usize, usize) {
-        self.task_drawer_cache
-            .badge_counts(self.read_snapshot_rev, &self.read_snapshot)
+        self.task_drawer_cache.badge_counts(
+            self.read_snapshot_rev,
+            &self.read_snapshot,
+            self.task_drawer_versions(),
+        )
     }
 
     /// Renders the floating A2 task drawer (`304px` preferred width, clamped to
@@ -1894,9 +1914,11 @@ impl StudioPanel {
             crate::router_works::TaskDrawerHeightTier::from_viewport_height(
                 viewport_h,
             );
+        let versions = self.task_drawer_versions();
         let projection = self.task_drawer_cache.projection(
             self.read_snapshot_rev,
             &self.read_snapshot,
+            versions,
             active_work_id,
             height_tier,
             &self.i18n,
@@ -1915,15 +1937,57 @@ impl StudioPanel {
         let on_action: crate::router_works::TaskDrawerActionHandler =
             Rc::new(move |action, window, cx| {
                 use crate::router_works::TaskDrawerAction as A;
+                if matches!(&action, A::OpenTask(_) | A::OpenWorkDetail { .. })
+                    && !weak.upgrade().is_some_and(|entity| {
+                        let panel = entity.read(cx);
+                        panel.task_drawer_versions() == versions
+                            && panel
+                                .task_drawer_cache
+                                .validate(&panel.read_snapshot, versions)
+                    })
+                {
+                    on_close(false, window, cx);
+                    return;
+                }
                 match action {
-                    A::OpenWorkInMainStage {
+                    A::OpenTask(target) => {
+                        let opened = weak
+                            .update(cx, |panel, cx| {
+                                panel.sync_drawer_read_context_quiet(cx);
+                                if !panel
+                                    .drawer
+                                    .read(cx)
+                                    .task_board()
+                                    .is_some_and(|board| {
+                                        panel.agent.active_session_id().as_ref()
+                                            == Some(&board.root_session_id)
+                                            && target.resolve(board).is_some()
+                                    })
+                                {
+                                    panel.emit_notice(
+                                        Some("notice.work_cross_root_blocked"),
+                                        cx,
+                                    );
+                                    return false;
+                                }
+                                panel.drawer.update(cx, |drawer, cx| {
+                                    drawer.focus_team_target(target, cx);
+                                });
+                                panel.close_all_popovers();
+                                cx.notify();
+                                true
+                            })
+                            .unwrap_or(false);
+                        on_close(opened, window, cx);
+                    }
+                    A::OpenWorkDetail {
                         root_session_id,
                         work_id,
                         title,
                     } => {
                         let opened = weak
                             .update(cx, |panel, cx| {
-                                panel.open_work_in_main_stage(
+                                panel.open_work_detail(
                                     &root_session_id,
                                     &work_id,
                                     title,
@@ -1932,10 +1996,6 @@ impl StudioPanel {
                             })
                             .unwrap_or(false);
                         on_close(opened, window, cx);
-                    }
-                    A::ReturnToMainChat => {
-                        let _ = weak.update(cx, Self::return_to_router_stage);
-                        on_close(true, window, cx);
                     }
                     A::ToggleShowAll => on_toggle_all(window, cx),
                     A::LoadMore => on_load_more(window, cx),
@@ -1946,7 +2006,6 @@ impl StudioPanel {
             projection,
             show_all,
             page_limit: effective_page_limit,
-            has_active_work: active_work_id.is_some(),
             viewport_width_px: viewport_w,
             max_height_px,
             labels: crate::router_works::TaskDrawerLabels::from_i18n(
@@ -1971,15 +2030,8 @@ impl StudioPanel {
         });
     }
 
-    /// Opens a read-only inline file preview in the right-hand drawer with
-    /// optional source work provenance (`artifact_id` / `work_id`) without
-    /// changing the active composer input target.
-    /// Opens a read-only inline file preview in the right-hand drawer when the
-    /// committed artifact has a safe, workspace-scoped local source file owned
-    /// by a child Worker, preserving stable `artifact_id` / `work_id` provenance
-    /// for the "Continue editing" action (`D06`). Returns `false` when the
-    /// caller should fall back to the host artifact lightbox (e.g. Home sandbox
-    /// or deleted workspace source).
+    /// Preview an authorized local Worker file without changing the input
+    /// target. Fall back to the committed payload if the source isn't ready.
     pub(super) fn try_open_drawer_artifact_preview(
         &self,
         artifact_id: &str,
@@ -2051,8 +2103,7 @@ impl StudioPanel {
             Some(work.work_id),
             Some(work.title),
             cx,
-        );
-        true
+        )
     }
 
     pub fn open_drawer_work_file_preview(
@@ -2063,21 +2114,27 @@ impl StudioPanel {
         source_work_id: Option<String>,
         source_work_title: Option<String>,
         cx: &mut Context<'_, Self>,
-    ) {
+    ) -> bool {
         self.sync_drawer_host_quiet(cx);
-        self.drawer.update(cx, |drawer, cx| {
-            drawer.open_drawer_file_preview_with_source(
-                path,
-                crate::drawer::PreviewSourceMeta {
-                    artifact_id,
-                    source_root_session_id,
-                    source_work_id,
-                    source_work_title,
-                },
-                cx,
-            );
+        let source = crate::drawer::PreviewSourceMeta {
+            artifact_id,
+            source_root_session_id,
+            source_work_id,
+            source_work_title,
+        };
+        let opened = self.drawer.update(cx, |drawer, cx| {
+            if source.artifact_id.is_some()
+                && !drawer.recent_source_available(&path, &source, cx)
+            {
+                return false;
+            }
+            drawer.open_drawer_file_preview_with_source(path, source, cx);
+            true
         });
-        cx.notify();
+        if opened {
+            cx.notify();
+        }
+        opened
     }
 
     pub fn dismiss_top_studio_layer(
@@ -2093,7 +2150,14 @@ impl StudioPanel {
             return true;
         }
         if self.drawer.read(cx).is_open() {
-            self.reset_drawer(cx);
+            if self.drawer.read(cx).drawer_expanded {
+                self.drawer.update(
+                    cx,
+                    crate::drawer::WorkbenchDrawer::toggle_drawer_expanded,
+                );
+            } else {
+                self.close_drawer_from_host(cx);
+            }
             cx.notify();
             return true;
         }
@@ -2155,7 +2219,7 @@ impl StudioPanel {
                 work_id,
                 title,
             } => {
-                let _ = self.open_work_in_main_stage(
+                let _ = self.open_work_detail(
                     &root_session_id,
                     &work_id,
                     title,
@@ -2314,6 +2378,7 @@ impl StudioPanel {
                 };
                 self.emit_notice(notice, cx);
             }
+            #[cfg(test)]
             A::OpenParentChat(session_id) => {
                 self.return_to_router_stage(cx);
                 self.open_session(&session_id, cx);

@@ -1,9 +1,4 @@
-//! Pinned Tab 0 Workbench Hub: live search filter, calm borderless Quick
-//! Launcher (including the sole Progress Board jump entry in the drawer),
-//! on-demand failed verification banner, scope-isolated Deliverables list
-//! (`Router` recent deliverables + "Go to library" vs `Work`-only deliverables
-//! and authorized related materials), and published artifacts.
-
+//! Scoped content search, recent previews and the results collection.
 mod deliverables;
 pub mod scope;
 mod undo_matching;
@@ -18,10 +13,11 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, Window, div, prelude::*, px};
 
 use crate::drawer::workbench::WorkbenchDrawer;
-use crate::drawer::{DeliverablesSource, DrawerTabId};
+use crate::drawer::{DeliverablesFilterMode, DeliverablesSource, DrawerTabId};
 use crate::feed::DeliverableItem;
 use crate::library::LibraryItem;
 
@@ -92,13 +88,14 @@ fn artifact_matches_query(item: &LibraryItem, query_lower: &str) -> bool {
 }
 
 impl WorkbenchDrawer {
-    /// Pinned Tab 0 Workbench Hub view.
+    /// Blank tab and full results share one scoped content filter.
     pub fn workbench_hub_view(
         &self,
         _window: &mut Window,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let workspace_items = self.visible_workspace_deliverables(cx);
+        let blank = self.drawer_deck.active() == &DrawerTabId::Blank;
+        let workspace_items = self.content_files(cx);
         let active_session = self.cached_active_session_id();
         let active_work_scope = self.active_scope.as_work().filter(|_| {
             self.active_scope
@@ -111,7 +108,6 @@ impl WorkbenchDrawer {
             related_items,
             latest_count,
             all_count,
-            trace_attention,
         ) = {
             let feed = self.feed.read(cx);
             if let Some(work) = active_work_scope {
@@ -124,14 +120,7 @@ impl WorkbenchDrawer {
                     &work.authorized_artifact_ids,
                 );
                 let count = workspace_items.len();
-                (
-                    Vec::new(),
-                    published,
-                    related,
-                    count,
-                    count,
-                    feed.has_trace_attention(),
-                )
+                (Vec::new(), published, related, count, count)
             } else {
                 (
                     feed.failed_verifications().to_vec(),
@@ -139,7 +128,6 @@ impl WorkbenchDrawer {
                     Vec::new(),
                     feed.latest_deliverable_items().map_or(0, |v| v.len()),
                     feed.all_deliverable_items().map_or(0, |v| v.len()),
-                    feed.has_trace_attention(),
                 )
             }
         };
@@ -153,7 +141,7 @@ impl WorkbenchDrawer {
         let query_lower = query.trim().to_lowercase();
         let searching = !query_lower.is_empty();
 
-        let filtered_files: Vec<DeliverableItem> = workspace_items
+        let mut filtered_files: Vec<DeliverableItem> = workspace_items
             .into_iter()
             .filter(|item| {
                 let kind_label =
@@ -166,7 +154,7 @@ impl WorkbenchDrawer {
             })
             .collect();
 
-        let filtered_published: Vec<LibraryItem> = published_items
+        let mut filtered_published: Vec<LibraryItem> = published_items
             .into_iter()
             .filter(|item| artifact_matches_query(item, &query_lower))
             .collect();
@@ -176,7 +164,7 @@ impl WorkbenchDrawer {
             .filter(|item| artifact_matches_query(item, &query_lower))
             .collect();
 
-        let search_placeholder = self.t("drawer.search_placeholder");
+        let search_placeholder = self.t("drawer.content_search");
         let search_field = theme::SearchField::new(
             "drawer-hub-search",
             search_placeholder.clone(),
@@ -200,48 +188,7 @@ impl WorkbenchDrawer {
             .flex()
             .flex_col()
             .gap(self.theme.space(14.))
-            .child(self.team_entry(cx))
             .child(search_field);
-
-        if !searching {
-            root = root.child(self.hub_context_summary_row(cx)).child(
-                self.hub_quick_launcher(
-                    active_session.as_deref(),
-                    trace_attention,
-                    cx,
-                ),
-            );
-            if let Some(work) = active_work_scope {
-                let cleaned = self.clean_public_task_title(
-                    &work.title,
-                    "chat.bg_task_fallback",
-                );
-                root = root.child(
-                    div()
-                        .id("drawer-work-scope-header")
-                        .debug_selector(|| {
-                            "drawer-work-scope-header".to_owned()
-                        })
-                        .w_full()
-                        .px(self.theme.space(8.))
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(self.theme.muted())
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(crate::selectable::label(cleaned)),
-                );
-            }
-        }
-
-        if !failed_items.is_empty() && !searching {
-            root = root.child(self.failed_verifications_banner(
-                &failed_items,
-                active_session.as_deref(),
-                cx,
-            ));
-        }
 
         let raw_undo_targets: &[flowy_studio_ports::UndoTargetSummary] =
             if active_session.is_some()
@@ -267,10 +214,234 @@ impl WorkbenchDrawer {
         } else {
             Cow::Borrowed(raw_undo_targets)
         };
+        let mut extra_matches = false;
+        if blank {
+            if !searching {
+                root = root.child(self.team_entry(cx)).child(
+                    theme::Button::new(
+                        "drawer-project-files",
+                        self.t("drawer.project_files"),
+                    )
+                    .on_click(cx.listener(
+                        |drawer, _, _, cx| {
+                            drawer.pick_drawer_workspace_file(cx);
+                        },
+                    )),
+                );
+            }
+            if let Some(board) = self.task_board() {
+                let project =
+                    board.turn_scope.workspace.as_ref().map_or_default(
+                        |workspace| {
+                            crate::ports::basename(
+                                &workspace.root.to_string_lossy(),
+                            )
+                        },
+                    );
+                let mut row = 0usize;
+                for (index, task) in board.tasks.iter().enumerate() {
+                    let title = task
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| self.t("chat.bg_task_fallback"));
+                    if searching && title.to_lowercase().contains(&query_lower)
+                    {
+                        let label = if project.is_empty() {
+                            title.clone()
+                        } else {
+                            format!("{project} · {title}")
+                        };
+                        let target =
+                            crate::drawer::tab_bar_view::TeamTarget::new(
+                                board, task, None,
+                            );
+                        root = root.child(
+                            theme::Button::new(
+                                ("drawer-task-result", index),
+                                label,
+                            )
+                            .on_click(cx.listener(
+                                move |drawer, _, _, cx| {
+                                    drawer
+                                        .focus_team_target(target.clone(), cx);
+                                },
+                            )),
+                        );
+                        extra_matches = true;
+                    }
+                    for (slot, assignment) in
+                        task.assignments.iter().enumerate()
+                    {
+                        let member = assignment
+                            .member
+                            .title
+                            .clone()
+                            .unwrap_or_else(|| self.t("drawer.team"));
+                        let conclusion = assignment
+                            .conclusion
+                            .as_deref()
+                            .unwrap_or_default()
+                            .trim();
+                        if searching {
+                            if !member.to_lowercase().contains(&query_lower)
+                                && !conclusion
+                                    .to_lowercase()
+                                    .contains(&query_lower)
+                            {
+                                continue;
+                            }
+                        } else if conclusion.is_empty() || row >= 4 {
+                            continue;
+                        }
+                        let label = [
+                            project.as_str(),
+                            title.as_str(),
+                            member.as_str(),
+                            conclusion,
+                        ]
+                        .into_iter()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                        let target =
+                            crate::drawer::tab_bar_view::TeamTarget::new(
+                                board,
+                                task,
+                                Some(assignment),
+                            );
+                        root = root.child(
+                            theme::Button::new(
+                                ("drawer-member-result", row),
+                                format!("{} · {label}", slot + 1),
+                            )
+                            .on_click(cx.listener(
+                                move |drawer, _, _, cx| {
+                                    drawer
+                                        .focus_team_target(target.clone(), cx);
+                                },
+                            )),
+                        );
+                        row += 1;
+                        extra_matches = true;
+                    }
+                }
+            }
+            let files = self.recent_files.iter().filter(|(path, source)| {
+                self.recent_source_available(path, source, cx)
+                    && deliverable_matches_query(path, "", &query_lower)
+            });
+            for (index, (path, source)) in files.enumerate() {
+                if index == 0 {
+                    extra_matches = true;
+                    root = root.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(self.t("drawer.recent_opened"))
+                            .child(
+                                theme::Button::new(
+                                    "drawer-clear-recent",
+                                    self.t("drawer.clear_recent"),
+                                )
+                                .on_click(
+                                    cx.listener(|drawer, _, _, cx| {
+                                        drawer.clear_recent_files(cx);
+                                    }),
+                                ),
+                            ),
+                    );
+                }
+                let path = path.clone();
+                let source = source.clone();
+                root = root.child(
+                    theme::Button::new(
+                        ("drawer-recent-file", index),
+                        crate::ports::basename(&path),
+                    )
+                    .on_click(cx.listener(
+                        move |drawer, _, _, cx| {
+                            drawer.reopen_recent_file(&path, &source, cx);
+                        },
+                    )),
+                );
+            }
+            if !searching
+                && (!filtered_files.is_empty()
+                    || !filtered_published.is_empty()
+                    || !filtered_related.is_empty()
+                    || !failed_items.is_empty()
+                    || !scoped_undo_targets.is_empty())
+            {
+                root = root.child(
+                    div()
+                        .w_full()
+                        .debug_selector(|| "drawer-all-results".to_owned())
+                        .child(
+                            theme::Button::new(
+                                "drawer-all-results",
+                                self.t("drawer.all_results"),
+                            )
+                            .full_width()
+                            .on_click(cx.listener(
+                                |drawer, _, _, cx| {
+                                    drawer.set_deliverables_view_scope(
+                                        DeliverablesFilterMode::All,
+                                        cx,
+                                    );
+                                    drawer.open_drawer_tab(
+                                        DrawerTabId::Deliverables,
+                                        cx,
+                                    );
+                                },
+                            )),
+                        ),
+                );
+            }
+        }
+
+        if !blank
+            && !searching
+            && let Some(work) = active_work_scope
+        {
+            let cleaned = self
+                .clean_public_task_title(&work.title, "chat.bg_task_fallback");
+            root = root.child(
+                div()
+                    .id("drawer-work-scope-header")
+                    .debug_selector(|| "drawer-work-scope-header".to_owned())
+                    .w_full()
+                    .px(self.theme.space(8.))
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(self.theme.muted())
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(crate::selectable::label(cleaned)),
+            );
+        }
+
+        if !blank && !failed_items.is_empty() && !searching {
+            root = root.child(self.failed_verifications_banner(
+                &failed_items,
+                active_session.as_deref(),
+                cx,
+            ));
+        }
+
+        if blank && !searching {
+            filtered_files.truncate(4);
+            filtered_published.truncate(4);
+        }
         let matched_undo = undo_matching::match_drawer_undo_targets(
             &filtered_files,
             &filtered_published,
-            &scoped_undo_targets,
+            if blank {
+                &[]
+            } else {
+                scoped_undo_targets.as_ref()
+            },
         );
         let filtered_unmatched_undo: Vec<
             &flowy_studio_ports::UndoTargetSummary,
@@ -297,7 +468,10 @@ impl WorkbenchDrawer {
 
         let show_files = !filtered_files.is_empty()
             || !filtered_unmatched_undo.is_empty()
-            || (!is_work_scope && !searching && (is_snapshot || all_count > 0));
+            || (!blank
+                && !is_work_scope
+                && !searching
+                && (is_snapshot || all_count > 0));
         if show_files {
             root = root.child(self.hub_deliverables_section(
                 deliverables::HubDeliverablesInput {
@@ -308,7 +482,7 @@ impl WorkbenchDrawer {
                     latest_count,
                     all_count,
                     is_snapshot,
-                    searching,
+                    searching: searching || blank,
                 },
                 cx,
             ));
@@ -334,7 +508,8 @@ impl WorkbenchDrawer {
             ));
         }
 
-        if is_work_scope
+        if !blank
+            && is_work_scope
             && !searching
             && !show_files
             && filtered_published.is_empty()
@@ -369,11 +544,12 @@ impl WorkbenchDrawer {
             );
         }
 
-        if !is_work_scope && !searching {
+        if !blank && !is_work_scope && !searching {
             root = root.child(self.hub_go_to_library_row(cx));
         }
 
         if searching
+            && !extra_matches
             && filtered_files.is_empty()
             && filtered_published.is_empty()
             && filtered_related.is_empty()
@@ -470,153 +646,6 @@ impl WorkbenchDrawer {
                     )),
                 ),
             )
-            .into_any_element()
-    }
-
-    fn hub_quick_launcher(
-        &self,
-        active_session: Option<&str>,
-        trace_attention: bool,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let open_file_label = self.t("drawer.quick_open_file");
-        let steps_label = self.t("drawer.quick_steps");
-        let board_label = self.t("drawer.open_board_full");
-        let trace_label = self.t("drawer.quick_trace");
-
-        let launcher_row =
-            |id: &'static str,
-             label: String,
-             icon: theme::icons::Icon,
-             trailing_arrow: bool,
-             attention: bool,
-             debug_tag: Option<&'static str>| {
-                let mut row =
-                    theme::interactive(id, label.clone(), &self.theme)
-                        .w_full()
-                        .min_w_0()
-                        .px(self.theme.space(8.))
-                        .py(px(7.))
-                        .rounded(self.theme.radius_control())
-                        .cursor_pointer()
-                        .hover(|style| style.bg(self.theme.soft()))
-                        .flex()
-                        .items_center()
-                        .gap(self.theme.space(8.))
-                        .child(
-                            icon.size(px(14.))
-                                .flex_none()
-                                .text_color(self.theme.muted()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(self.theme.ink())
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(label),
-                        )
-                        .when(attention, |r| {
-                            r.child(
-                                div()
-                                    .size(px(6.))
-                                    .flex_none()
-                                    .rounded_full()
-                                    .bg(self.theme.status_attention()),
-                            )
-                        })
-                        .when(trailing_arrow, |r| {
-                            r.child(
-                                theme::icons::arrow_up_right()
-                                    .size(px(12.))
-                                    .flex_none()
-                                    .text_color(self.theme.muted()),
-                            )
-                        });
-                if let Some(tag) = debug_tag {
-                    row = row.debug_selector(move || tag.to_owned());
-                }
-                row
-            };
-
-        let open_file_row = launcher_row(
-            "drawer-hub-quick-open-file",
-            open_file_label,
-            theme::icons::folder_open(),
-            false,
-            false,
-            None,
-        )
-        .on_click(cx.listener(|drawer, _, _, cx| {
-            drawer.pick_drawer_workspace_file(cx);
-        }));
-
-        let steps_row = launcher_row(
-            "drawer-hub-quick-steps",
-            steps_label,
-            theme::icons::list_check(),
-            false,
-            false,
-            None,
-        )
-        .on_click(cx.listener(|drawer, _, _, cx| {
-            drawer.open_drawer_tab(DrawerTabId::Steps, cx);
-        }));
-
-        // THE SOLE Progress Board jump entry in the entire drawer.
-        let board_row = launcher_row(
-            "drawer-hub-open-board",
-            board_label,
-            theme::icons::workflow(),
-            true,
-            false,
-            Some("drawer-hub-open-board"),
-        )
-        .on_click(cx.listener(|_drawer, _, _, cx| {
-            cx.emit(crate::drawer::DrawerEvent::OpenBoardForCurrentSession);
-        }));
-
-        let trace_row = active_session.map(|sid| {
-            let trace_sid = sid.to_owned();
-            let initial_filter = if trace_attention {
-                crate::ports::TraceFilter::WarnAndError
-            } else {
-                crate::ports::TraceFilter::All
-            };
-            launcher_row(
-                "drawer-hub-quick-trace",
-                trace_label,
-                theme::icons::sliders_horizontal(),
-                false,
-                trace_attention,
-                Some("drawer-hub-quick-trace"),
-            )
-            .on_click(cx.listener(move |_drawer, _, _, cx| {
-                cx.emit(crate::drawer::DrawerEvent::Inspect(
-                    crate::ports::InspectRequest::Diagnostics {
-                        session_id: Some(trace_sid.clone()),
-                        sub_view: crate::ports::DiagnosticsSubView::Calls,
-                        filter: Some(initial_filter),
-                        focus: None,
-                    },
-                ));
-            }))
-        });
-
-        div()
-            .id("drawer-hub-quick-launcher")
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(open_file_row)
-            .child(steps_row)
-            .child(board_row)
-            .children(trace_row)
             .into_any_element()
     }
 }

@@ -21,7 +21,8 @@ use crate::session::Session;
 /// Navigation or dialog side effect returned when activating a notification.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) enum NotificationNavEffect {
-    Session(String),
+    Session,
+    OutsideChat,
     AutomationRun(RunId),
     SettingsAbout,
 }
@@ -155,60 +156,51 @@ impl NotificationCenter {
         self.persist_if(root, c)
     }
 
-    pub(in crate::app) fn activate(
+    pub(in crate::app) fn activate_key(
         &mut self,
         root: &Path,
         event_key: &str,
-        action: NotificationAction,
+        active_session: Option<&str>,
     ) -> Option<NotificationNavEffect> {
         self.popover_open = false;
-        let _ = self.inbox.mark_read(event_key);
+        let action = self
+            .inbox
+            .items(NotificationTab::All)
+            .into_iter()
+            .find(|item| item.event_key == event_key)?
+            .action
+            .clone();
+        // Resolve the destination before consuming the unread notification.
         let effect = match action {
             NotificationAction::Session { root_session_id } => {
+                if active_session != Some(root_session_id.as_str()) {
+                    return Some(NotificationNavEffect::OutsideChat);
+                }
                 let _ = self.inbox.mark_session_read(&root_session_id);
-                Some(NotificationNavEffect::Session(root_session_id))
+                NotificationNavEffect::Session
             }
             NotificationAction::AutomationRun {
                 run_id,
                 conversation_id,
             } => {
-                if let Some(conv_id) = conversation_id
-                    && !conv_id.trim().is_empty()
-                {
-                    let _ = self.inbox.mark_session_read(&conv_id);
-                    Some(NotificationNavEffect::Session(conv_id))
+                if let Some(id) = conversation_id.filter(|id| {
+                    !id.trim().is_empty() && active_session == Some(id.as_str())
+                }) {
+                    let _ = self.inbox.mark_session_read(&id);
+                    NotificationNavEffect::Session
+                } else if let Ok(run) = RunId::parse(&run_id) {
+                    NotificationNavEffect::AutomationRun(run)
                 } else {
-                    RunId::parse(&run_id)
-                        .ok()
-                        .map(NotificationNavEffect::AutomationRun)
+                    return Some(NotificationNavEffect::OutsideChat);
                 }
             }
             NotificationAction::SettingsAbout => {
-                Some(NotificationNavEffect::SettingsAbout)
+                NotificationNavEffect::SettingsAbout
             }
         };
-        self.persist(root);
-        effect
-    }
-
-    pub(in crate::app) fn activate_key(
-        &mut self,
-        root: &Path,
-        event_key: &str,
-    ) -> Option<NotificationNavEffect> {
-        let action = self
-            .inbox
-            .items(NotificationTab::All)
-            .into_iter()
-            .find(|item| item.event_key == event_key)
-            .map(|item| item.action.clone());
-        if let Some(action) = action {
-            return self.activate(root, event_key, action);
-        }
-        self.popover_open = false;
         let _ = self.inbox.mark_read(event_key);
         self.persist(root);
-        None
+        Some(effect)
     }
 
     pub(in crate::app) fn on_session_result_settled(

@@ -1,9 +1,8 @@
 //! Pure `RenderOnce` floating A2 task drawer view.
 //!
 //! Renders without a full-screen scrim and never opens on hover. Clicking any
-//! task row emits [`TaskDrawerAction::OpenWorkInMainStage`] directly using the
-//! cloned `work_id` / `root_session_id` captured for that row (never a row
-//! index), and expanded "All tasks" mode mounts only the bounded slice returned
+//! task row uses the captured team target or a legacy work/root pair.
+//! Expanded "All tasks" mode mounts only the bounded slice returned
 //! by [`TaskDrawerProjection::window`].
 
 use std::collections::{HashMap, HashSet};
@@ -36,7 +35,6 @@ pub struct TaskDrawerView {
     pub projection: TaskDrawerProjection,
     pub show_all: bool,
     pub page_limit: usize,
-    pub has_active_work: bool,
     pub viewport_width_px: f32,
     pub max_height_px: f32,
     pub labels: TaskDrawerLabels,
@@ -53,7 +51,6 @@ impl fmt::Debug for TaskDrawerView {
             .field("counts", &self.projection.counts)
             .field("show_all", &self.show_all)
             .field("page_limit", &self.page_limit)
-            .field("has_active_work", &self.has_active_work)
             .field("viewport_width_px", &self.viewport_width_px)
             .field("max_height_px", &self.max_height_px)
             .finish_non_exhaustive()
@@ -112,15 +109,6 @@ impl RenderOnce for TaskDrawerView {
                 &self.on_action,
             ))
             .child(theme::h_divider())
-            .when(self.has_active_work, |shell| {
-                shell
-                    .child(render_back_to_main(
-                        &self.labels,
-                        theme,
-                        &self.on_action,
-                    ))
-                    .child(theme::h_divider())
-            })
             .child(
                 theme::scroll_area("task-drawer-scroll", &theme)
                     .a11y_label(self.labels.scroll_a11y.clone())
@@ -191,55 +179,6 @@ fn render_header(
             .on_click(move |_, window, cx| {
                 on_close(TaskDrawerAction::Close, window, cx);
             }),
-        )
-        .into_any_element()
-}
-
-fn render_back_to_main(
-    labels: &TaskDrawerLabels,
-    theme: theme::ResolvedTheme,
-    on_action: &TaskDrawerActionHandler,
-) -> AnyElement {
-    let label = labels.back_to_main.clone();
-    let on_back = Rc::clone(on_action);
-    div()
-        .w_full()
-        .p(theme.space(4.))
-        .child(
-            theme::interactive("task-drawer-back-main", label.clone(), &theme)
-                .debug_selector(|| "task-drawer-back-main".to_owned())
-                .w_full()
-                .min_w_0()
-                .px(theme.space(8.))
-                .py(px(6.))
-                .rounded(theme.radius_control())
-                .cursor_pointer()
-                .hover(move |style| style.bg(theme.dock_hover()))
-                .flex()
-                .items_center()
-                .gap(theme.space(8.))
-                .child(
-                    theme::icons::chevron_left()
-                        .flex_none()
-                        .size(px(14.))
-                        .text_color(theme.muted()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .font(theme::ui_font())
-                        .text_size(theme.helper_size())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.ink())
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(label),
-                )
-                .on_click(move |_, window, cx| {
-                    on_back(TaskDrawerAction::ReturnToMainChat, window, cx);
-                }),
         )
         .into_any_element()
 }
@@ -377,7 +316,8 @@ fn render_row(
     on_action: &TaskDrawerActionHandler,
 ) -> AnyElement {
     let row_id = SharedString::from(format!(
-        "task-drawer-row-{:016x}",
+        "task-drawer-{}-{:016x}",
+        if row.task.is_some() { "plan" } else { "row" },
         stable_work_id_hash(&row.work_id)
     ));
     let state_text = if row.state == ChildWorkState::Verifying {
@@ -399,6 +339,7 @@ fn render_row(
     let root_session_id = row.root_session_id.clone();
     let work_id = row.work_id.clone();
     let title_for_action = row.title.clone();
+    let task_target = row.task.clone();
     let on_open = Rc::clone(on_action);
 
     theme::interactive(row_id, a11y_label, &theme)
@@ -483,10 +424,14 @@ fn render_row(
         .child(trailing)
         .on_click(move |_, window, cx| {
             on_open(
-                TaskDrawerAction::OpenWorkInMainStage {
-                    root_session_id: root_session_id.clone(),
-                    work_id: work_id.clone(),
-                    title: title_for_action.clone(),
+                if let Some(task) = &task_target {
+                    TaskDrawerAction::OpenTask(task.clone())
+                } else {
+                    TaskDrawerAction::OpenWorkDetail {
+                        root_session_id: root_session_id.clone(),
+                        work_id: work_id.clone(),
+                        title: title_for_action.clone(),
+                    }
                 },
                 window,
                 cx,

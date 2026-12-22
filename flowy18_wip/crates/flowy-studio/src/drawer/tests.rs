@@ -109,141 +109,71 @@ fn build_harness<'a>(
 // --- Tab Deck State Machine Tests ---
 
 #[test]
-fn closing_pinned_deliverables_is_noop() {
+fn blank_is_unique_and_opening_existing_content_consumes_it() {
     let mut deck = DrawerTabDeck::new();
-    assert!(deck.is_pinned(&DrawerTabId::Deliverables));
-    assert_eq!(deck.tabs(), &[DrawerTabId::Deliverables]);
-    assert_eq!(deck.active(), &DrawerTabId::Deliverables);
-
-    assert!(!deck.close(&DrawerTabId::Deliverables));
-    assert_eq!(deck.tabs(), &[DrawerTabId::Deliverables]);
-    assert_eq!(deck.active(), &DrawerTabId::Deliverables);
-
-    deck.open_or_focus(DrawerTabId::Steps);
-    assert!(!deck.is_pinned(&DrawerTabId::Steps));
-    assert!(!deck.close(&DrawerTabId::Deliverables));
-    assert_eq!(
-        deck.tabs(),
-        &[DrawerTabId::Deliverables, DrawerTabId::Steps]
-    );
-    assert_eq!(deck.active(), &DrawerTabId::Steps);
+    assert_eq!(deck.tabs(), &[DrawerTabId::Blank]);
+    deck.open_or_focus(DrawerTabId::Deliverables);
+    deck.open_or_focus(DrawerTabId::Team);
+    deck.open_or_focus(DrawerTabId::Blank);
+    deck.open_or_focus(DrawerTabId::Blank);
+    assert_eq!(deck.tabs().len(), 3);
+    deck.open_or_focus(DrawerTabId::Deliverables);
+    assert_eq!(deck.tabs(), &[DrawerTabId::Deliverables, DrawerTabId::Team]);
+    assert!(deck.close(&DrawerTabId::Deliverables));
+    assert_eq!(deck.active(), &DrawerTabId::Team);
+    assert!(deck.close(&DrawerTabId::Team));
+    assert_eq!(deck.tabs(), &[DrawerTabId::Blank]);
 }
 
 #[test]
-fn closing_last_dynamic_tab_falls_back_to_nearest_left_and_deliverables() {
+fn reopening_file_updates_source_and_follows_only_one_hop() {
     let mut deck = DrawerTabDeck::new();
     let file = DrawerTabId::FilePreview(PathBuf::from("report.md"));
-    let work = DrawerTabId::WorkInspector("work-1".into());
     deck.open_or_focus(DrawerTabId::Steps);
     deck.open_or_focus(file.clone());
-    deck.open_or_focus(work.clone());
-    assert_eq!(deck.active(), &work);
-
-    // Closing active rightmost tab falls back to nearest left (`file`).
-    assert!(deck.close(&work));
-    assert_eq!(deck.active(), &file);
-
-    // Closing non-active left tab keeps active (`file`) focused.
-    assert!(deck.close(&DrawerTabId::Steps));
-    assert_eq!(deck.active(), &file);
-
-    // Closing last dynamic tab falls back to pinned `Deliverables`.
+    deck.open_or_focus(DrawerTabId::Team);
+    deck.open_or_focus(file.clone());
+    assert_eq!(deck.tabs().len(), 3);
     assert!(deck.close(&file));
-    assert_eq!(deck.tabs(), &[DrawerTabId::Deliverables]);
-    assert_eq!(deck.active(), &DrawerTabId::Deliverables);
-}
-
-#[test]
-fn duplicate_open_or_focus_deduplicates_and_focuses_existing_tab() {
-    let mut deck = DrawerTabDeck::new();
-    let file = DrawerTabId::FilePreview(PathBuf::from("notes.md"));
-    let work = DrawerTabId::WorkInspector("w-1".into());
-    deck.open_or_focus(DrawerTabId::Steps);
-    deck.open_or_focus(file.clone());
-    deck.open_or_focus(work.clone());
-    assert_eq!(deck.tabs().len(), 4);
-    assert_eq!(deck.active(), &work);
-
-    deck.open_or_focus(file.clone());
-    assert_eq!(deck.tabs().len(), 4);
-    assert_eq!(deck.active(), &file);
-
-    deck.open_or_focus(DrawerTabId::Deliverables);
-    assert_eq!(deck.tabs().len(), 4);
-    assert_eq!(deck.active(), &DrawerTabId::Deliverables);
-}
-
-#[test]
-fn on_session_changed_prunes_dynamic_tabs_and_resets_to_deliverables() {
-    let mut deck = DrawerTabDeck::new();
-    deck.open_or_focus(DrawerTabId::Steps);
-    deck.open_or_focus(DrawerTabId::FilePreview(PathBuf::from("a.csv")));
-    deck.open_or_focus(DrawerTabId::WorkInspector("w-42".into()));
-    assert_eq!(deck.tabs().len(), 4);
-
-    deck.on_session_changed();
-    assert_eq!(deck.tabs(), &[DrawerTabId::Deliverables]);
-    assert_eq!(deck.active(), &DrawerTabId::Deliverables);
-}
-
-#[test]
-fn narrow_280px_compacts_pinned_tab_only_when_dynamic_tabs_open() {
-    let mut deck = DrawerTabDeck::new();
-    assert!(!deck.should_compact_pinned(280.0));
-
-    deck.open_or_focus(DrawerTabId::Steps);
-    assert!(deck.should_compact_pinned(280.0));
-    assert!(deck.should_compact_pinned(320.0));
-    assert!(!deck.should_compact_pinned(360.0));
-    assert!(!deck.should_compact_pinned(0.0));
-    assert!(!deck.should_compact_pinned(f32::NAN));
-}
-
-#[test]
-fn set_active_rejects_unopened_tab_and_switches_open_tabs() {
-    let mut deck = DrawerTabDeck::new();
-    assert!(!deck.set_active(&DrawerTabId::Steps));
-    assert_eq!(deck.active(), &DrawerTabId::Deliverables);
-
-    deck.open_or_focus(DrawerTabId::Steps);
-    assert!(deck.set_active(&DrawerTabId::Deliverables));
-    assert_eq!(deck.active(), &DrawerTabId::Deliverables);
-    assert!(deck.set_active(&DrawerTabId::Steps));
+    assert_eq!(deck.active(), &DrawerTabId::Team);
+    assert!(deck.close(&DrawerTabId::Team));
     assert_eq!(deck.active(), &DrawerTabId::Steps);
 }
 
-// --- Wave 2 Regression Test 1: Single-Slot WorkInspector Reuse ---
+#[test]
+fn closing_background_keeps_focus_and_forgets_stale_source() {
+    let mut deck = DrawerTabDeck::new();
+    assert!(!deck.set_active(&DrawerTabId::Diagnostics));
+    deck.open_or_focus(DrawerTabId::Steps);
+    deck.open_or_focus(DrawerTabId::Team);
+    deck.open_or_focus(DrawerTabId::Diagnostics);
+    deck.open_or_focus(DrawerTabId::Deliverables);
+    assert!(deck.set_active(&DrawerTabId::Steps));
+    assert!(deck.set_active(&DrawerTabId::Diagnostics));
+    assert!(deck.close(&DrawerTabId::Team));
+    assert_eq!(deck.active(), &DrawerTabId::Diagnostics);
+    assert!(deck.close(&DrawerTabId::Diagnostics));
+    assert_eq!(deck.active(), &DrawerTabId::Steps);
+    deck.on_session_changed();
+    assert_eq!(deck.tabs(), &[DrawerTabId::Blank]);
+}
+
+#[test]
+fn valid_source_precedes_recent_tab_selection() {
+    let mut deck = DrawerTabDeck::new();
+    deck.open_or_focus(DrawerTabId::Team);
+    deck.open_or_focus(DrawerTabId::Steps);
+    deck.open_or_focus(DrawerTabId::Diagnostics);
+    assert!(deck.set_active(&DrawerTabId::Steps));
+    assert!(deck.close(&DrawerTabId::Steps));
+    assert_eq!(deck.active(), &DrawerTabId::Team);
+}
 
 #[gpui::test]
-fn single_slot_work_inspector_reuses_slot_across_three_sub_works(
+fn distinct_inspectors_survive_switching_and_fall_back_to_source(
     cx: &mut gpui::TestAppContext,
 ) {
-    let mut deck = DrawerTabDeck::new();
-    deck.open_or_focus(DrawerTabId::Steps);
-    deck.open_or_focus(DrawerTabId::WorkInspector("w-1".into()));
-    assert_eq!(deck.tabs().len(), 3);
-    assert_eq!(deck.active(), &DrawerTabId::WorkInspector("w-1".into()));
-
-    deck.open_or_focus(DrawerTabId::WorkInspector("w-2".into()));
-    assert_eq!(
-        deck.tabs().len(),
-        3,
-        "opening a second WorkInspector must reuse the single slot in-place"
-    );
-    assert_eq!(deck.active(), &DrawerTabId::WorkInspector("w-2".into()));
-
-    deck.open_or_focus(DrawerTabId::WorkInspector("w-3".into()));
-    assert_eq!(deck.tabs().len(), 3);
-    assert_eq!(
-        deck.tabs(),
-        &[
-            DrawerTabId::Deliverables,
-            DrawerTabId::Steps,
-            DrawerTabId::WorkInspector("w-3".into()),
-        ]
-    );
-
-    let (panel, root, cx) = build_harness(cx, "single-slot-inspector", true);
+    let (panel, root, cx) = build_harness(cx, "multi-inspector", true);
     panel.update(cx, |panel, cx| {
         for (id, title) in [
             ("sub-1", "Research Data"),
@@ -263,10 +193,11 @@ fn single_slot_work_inspector_reuses_slot_across_three_sub_works(
             assert_eq!(
                 drawer.drawer_deck.tabs(),
                 &[
-                    DrawerTabId::Deliverables,
+                    DrawerTabId::WorkInspector("sub-1".into()),
+                    DrawerTabId::WorkInspector("sub-2".into()),
                     DrawerTabId::WorkInspector("sub-3".into()),
                 ],
-                "StudioPanel must keep exactly one WorkInspector slot after 3 sub-Works"
+                "each inspector has an independent stable key"
             );
             assert_eq!(
                 drawer.inspected_work,
@@ -284,11 +215,76 @@ fn single_slot_work_inspector_reuses_slot_across_three_sub_works(
         });
         {
             let drawer = panel.drawer.read(cx);
-            assert_eq!(drawer.drawer_deck.tabs(), &[DrawerTabId::Deliverables]);
-            assert!(drawer.inspected_work.is_none());
+            assert_eq!(
+                drawer.drawer_deck.active(),
+                &DrawerTabId::WorkInspector("sub-2".into())
+            );
+            assert_eq!(
+                drawer.inspected_work,
+                Some(InspectedWork::Session {
+                    id: "sub-2".into(),
+                    title: "Draft Slides".into()
+                })
+            );
         }
     });
 
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn recent_files_require_success_and_clear_without_deleting_source(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (panel, root, cx) = build_harness(cx, "recent-files", true);
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("result.md");
+    let path = file.to_string_lossy().into_owned();
+    let missing = root.join("missing.md").to_string_lossy().into_owned();
+    std::fs::write(&file, "# Result").unwrap();
+    let drawer = panel.read_with(cx, |panel, _| panel.drawer.clone());
+    drawer.update(cx, |drawer, cx| {
+        drawer.open_drawer_file_preview(missing, cx);
+        assert_eq!(drawer.recent_files.len(), 0);
+    });
+    cx.run_until_parked();
+    drawer.update(cx, |drawer, cx| {
+        assert_eq!(drawer.recent_files.len(), 0);
+        drawer.open_drawer_file_preview(path.clone(), cx);
+        drawer.reset_local();
+    });
+    cx.run_until_parked();
+    drawer.read_with(cx, |drawer, _| assert_eq!(drawer.recent_files.len(), 0));
+    for _ in 0..2 {
+        drawer.update(cx, |drawer, cx| {
+            drawer.open_drawer_file_preview(path.clone(), cx);
+        });
+        cx.run_until_parked();
+        drawer.read_with(cx, |drawer, _| {
+            assert_eq!(drawer.recent_files.len(), 1);
+            assert_eq!(drawer.recent_files[0].0, path);
+        });
+    }
+    drawer.update(cx, |drawer, cx| {
+        drawer.close_drawer(cx);
+        assert!(!drawer.is_open());
+        assert!(drawer.toggle_deliverables_local(cx).0);
+        assert_eq!(
+            drawer.drawer_deck.active(),
+            &DrawerTabId::FilePreview(file.clone())
+        );
+        drawer.open_drawer_tab(DrawerTabId::Blank, cx);
+        drawer.clear_recent_files(cx);
+        assert_eq!(drawer.recent_files.len(), 0);
+        assert!(
+            drawer
+                .drawer_deck
+                .contains(&DrawerTabId::FilePreview(file.clone()))
+        );
+    });
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Result");
+    drop(drawer);
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -795,15 +791,15 @@ fn coplanar_top_bars_align_at_44px_and_expand_restore_clamps_under_900x640(
             assert!(drawer.inspected_work.is_none());
         }
 
-        panel.toggle_popover(ActivePopover::DrawerAddTab);
-        assert_eq!(panel.active_popup_scope(), Some("drawer-add-tab-menu"));
-        assert!(panel.dismiss_overlay("drawer-add-tab-menu", cx));
+        panel.toggle_popover(ActivePopover::DrawerDiagCopy);
+        assert_eq!(panel.active_popup_scope(), Some("drawer-diag-copy-menu"));
+        assert!(panel.dismiss_overlay("drawer-diag-copy-menu", cx));
         assert_eq!(panel.active_popup_scope(), None);
 
         panel.reset_drawer(cx);
         {
             let drawer = panel.drawer.read(cx);
-            assert_eq!(drawer.drawer_deck.tabs(), &[DrawerTabId::Deliverables]);
+            assert_eq!(drawer.drawer_deck.tabs(), &[DrawerTabId::Blank]);
             assert!(!drawer.drawer_expanded);
         }
     });
@@ -857,6 +853,121 @@ fn drawer_add_tab_trigger_anchors_to_plus_button_not_full_strip(
         "drawer-add-tab-trigger must sit beside the '+' button, not at strip left edge: trigger={trigger:?} vs bar={drawer_bar:?}"
     );
 
+    for _ in 0..2 {
+        let anchor = panel
+            .read_with(cx, |panel, cx| {
+                panel
+                    .ui
+                    .overlays
+                    .read(cx)
+                    .anchor_bounds("drawer-add-tab-trigger")
+            })
+            .expect("plus button");
+        cx.simulate_click(anchor.center(), gpui::Modifiers::none());
+        draw_settled(cx);
+        panel.read_with(cx, |panel, cx| {
+            let deck = &panel.drawer.read(cx).drawer_deck;
+            assert_eq!(deck.active(), &DrawerTabId::Blank);
+            assert_eq!(
+                deck.tabs()
+                    .iter()
+                    .filter(|tab| **tab == DrawerTabId::Blank)
+                    .count(),
+                1
+            );
+        });
+    }
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn blank_opens_collection_for_only_scoped_wal_or_failed_check(
+    cx: &mut gpui::TestAppContext,
+) {
+    use flowy_studio_ports::UndoTargetSummary;
+    let (panel, root, cx) = build_harness(cx, "drawer-only-recovery", false);
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
+    let sid = panel.update(cx, |panel, cx| {
+        let sid = panel.agent.create_router_session().expect("session");
+        panel.open_session(&sid, cx);
+        panel.surface = StudioSurface::Chat;
+        panel.refresh_board_now(cx);
+        panel.toggle_deliverables(cx);
+        sid
+    });
+    draw_settled(cx);
+    let drawer = panel.read_with(cx, |panel, _| panel.drawer.clone());
+    let target = UndoTargetSummary::new("wal-only", "only.md", 1);
+    drawer.update(cx, |drawer, cx| {
+        drawer.set_session_undo_targets(
+            Some("other-session".into()),
+            vec![target.clone()],
+            cx,
+        );
+    });
+    draw_settled(cx);
+    assert!(cx.debug_bounds("drawer-all-results").is_none());
+    drawer.update(cx, |drawer, cx| {
+        drawer.set_session_undo_targets(Some(sid.clone()), vec![target], cx);
+    });
+    draw_settled(cx);
+    let open_collection = |cx: &mut gpui::VisualTestContext| {
+        assert!(cx.debug_bounds("drawer-wal-undo-0").is_none());
+        assert!(cx.debug_bounds("deliverables-failed-banner").is_none());
+        let button = cx
+            .debug_bounds("drawer-all-results")
+            .expect("collection entry");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        draw_settled(cx);
+        drawer.read_with(cx, |drawer, _| {
+            assert_eq!(drawer.drawer_deck.active(), &DrawerTabId::Deliverables);
+            assert!(drawer.preview_state.file.is_none());
+        });
+    };
+    open_collection(cx);
+    assert!(cx.debug_bounds("drawer-wal-undo-0").is_some());
+    assert!(cx.debug_bounds("deliverables-failed-banner").is_none());
+
+    panel.update(cx, |panel, cx| {
+        panel.feed.update(cx, |feed, cx| {
+            feed.sync_history(
+                Some(sid.clone()),
+                flowy_agent::ChatHistory {
+                    rows: vec![ChatLine::Verification {
+                        report_id: "only-failure".into(),
+                        artifact_path: "failed.md".into(),
+                        artifact_hash: "bad".into(),
+                        ok: false,
+                        issues: vec![VerificationIssue {
+                            code: "formula_error".into(),
+                            field: "B2".into(),
+                        }],
+                        semantic_hint: None,
+                        override_used: false,
+                        provenance_warnings: Vec::new(),
+                        source_session_id: None,
+                    }],
+                    status: TurnStatus::Completed,
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(feed.failed_verifications().len(), 1);
+        });
+        drawer.update(cx, |drawer, cx| {
+            drawer.set_session_undo_targets(Some(sid), Vec::new(), cx);
+            drawer.close_drawer_tab(&DrawerTabId::Deliverables, cx);
+            assert_eq!(drawer.drawer_deck.active(), &DrawerTabId::Blank);
+            assert_eq!(drawer.content_files(cx).len(), 0);
+        });
+    });
+    draw_settled(cx);
+    open_collection(cx);
+    assert!(cx.debug_bounds("deliverables-failed-banner").is_some());
+    assert!(cx.debug_bounds("drawer-wal-undo-0").is_none());
+    drop(drawer);
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -1020,10 +1131,10 @@ fn evicting_failed_file_preview_falls_back_and_loads_previous_preview(
     let _ = std::fs::remove_dir_all(root);
 }
 
-// --- Wave 2 Regression Test 2: Hub Live Search + Single Progress Board Entry ---
+// --- Wave 2 Regression Test 2: Content search without monitoring shortcuts ---
 
 #[gpui::test]
-fn hub_live_search_filters_deliverables_with_single_board_entry(
+fn blank_search_filters_deliverables_without_board_entry(
     cx: &mut gpui::TestAppContext,
 ) {
     assert!(deliverable_matches_query(
@@ -1081,14 +1192,15 @@ fn hub_live_search_filters_deliverables_with_single_board_entry(
     cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
     draw_settled(cx);
 
-    // Hub mounts SearchField + THE SOLE Progress Board entry button.
+    // Blank mounts content search and team navigation.
+    assert!(cx.debug_bounds("drawer-team-open").is_some());
     assert!(
         cx.debug_bounds("drawer-hub-search").is_some(),
         "Hub must mount live SearchField"
     );
     assert!(
-        cx.debug_bounds("drawer-hub-open-board").is_some(),
-        "Hub must mount the sole Progress Board jump button"
+        cx.debug_bounds("drawer-hub-open-board").is_none(),
+        "Blank must omit the board launcher"
     );
 
     // Typing a live search query hides Quick Launcher and filters items; reset clears it.
@@ -1122,7 +1234,7 @@ fn hub_live_search_filters_deliverables_with_single_board_entry(
     panel.read_with(cx, |panel, cx| {
         assert_eq!(panel.drawer.read(cx).drawer_search_query(cx), "");
     });
-    assert!(cx.debug_bounds("drawer-hub-open-board").is_some());
+    assert!(cx.debug_bounds("drawer-hub-open-board").is_none());
 
     // Non-Hub tabs (`Steps`, `FilePreview`, `WorkInspector`) must NEVER render a duplicate Board button.
     panel.update(cx, |panel, cx| {
@@ -1306,7 +1418,7 @@ fn preview_fingerprint_reloads_on_disk_edit_and_detects_deletion(
     std::fs::write(&doc, "# V2\nUpdated content after agent edit.").unwrap();
     panel.update(cx, |panel, cx| {
         panel.drawer.update(cx, |drawer, cx| {
-            drawer.select_drawer_tab(&DrawerTabId::Deliverables, cx);
+            drawer.open_drawer_tab(DrawerTabId::Blank, cx);
             drawer
                 .select_drawer_tab(&DrawerTabId::FilePreview(doc.clone()), cx);
         });
@@ -1369,6 +1481,7 @@ fn preview_fingerprint_reloads_on_disk_edit_and_detects_deletion(
 // --- Wave 2 Regression Test 5: 2-Level Nested Collapsible Reveal ---
 
 struct StepsCollapsibleHarness {
+    running: bool,
     panel: gpui::Entity<StudioPanel>,
     session_id: String,
     lines: Vec<ChatLine>,
@@ -1385,12 +1498,12 @@ impl gpui::Render for StepsCollapsibleHarness {
             drawer.structured_steps_view(
                 &self.session_id,
                 &self.lines,
-                false,
+                self.running,
                 window,
                 cx,
             )
         });
-        gpui::div().size_full().child(body)
+        gpui::div().size_full().children(body)
     }
 }
 
@@ -1452,13 +1565,27 @@ fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settl
         });
         cx.observe(&panel, |_, _, cx| cx.notify()).detach();
         StepsCollapsibleHarness {
+            running: true,
             panel,
             session_id: sid_clone,
-            lines,
+            lines: Vec::new(),
         }
     });
     let panel = cx.read_entity(&harness, |h, _| h.panel.clone());
     cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(720.)));
+    draw_settled(cx);
+
+    assert!(cx.debug_bounds("drawer-steps-waiting").is_some());
+    harness.update(cx, |h, cx| {
+        h.running = false;
+        cx.notify();
+    });
+    draw_settled(cx);
+    assert!(cx.debug_bounds("drawer-steps-waiting").is_none());
+    harness.update(cx, |h, cx| {
+        h.lines = lines;
+        cx.notify();
+    });
     draw_settled(cx);
 
     // Historical turn 0 starts collapsed & settled -> strictly O(1) lazy skip.
@@ -1620,6 +1747,7 @@ fn twenty_historical_step_turns_render_lazily_and_reset_clears_closing_guards(
         });
         cx.observe(&panel, |_, _, cx| cx.notify()).detach();
         StepsCollapsibleHarness {
+            running: false,
             panel,
             session_id: sid_clone,
             lines,
@@ -1730,6 +1858,7 @@ fn historical_turn_and_step_item_preserve_spring_glide_across_lazy_unmount(
         });
         cx.observe(&panel, |_, _, cx| cx.notify()).detach();
         StepsCollapsibleHarness {
+            running: false,
             panel,
             session_id: sid_clone,
             lines,
@@ -2003,10 +2132,10 @@ fn drawer_tab_epoch_stays_invariant_across_three_sync_refreshes_and_reduced_moti
     let _ = std::fs::remove_dir_all(root);
 }
 
-// --- V2 Regression Test: Diagnostics Tab, Hub Context Row, Cache Invariant & Redacted Copy ---
+// --- V2 Regression Test: Diagnostics Tab, Content-only Blank, Cache Invariant & Redacted Copy ---
 
 #[gpui::test]
-fn diagnostics_tab_reuses_single_slot_clears_cache_when_closed_and_hub_renders_context_row(
+fn diagnostics_tab_reuses_single_slot_clears_cache_when_closed_and_blank_omits_context_row(
     cx: &mut gpui::TestAppContext,
 ) {
     let mut deck = DrawerTabDeck::new();
@@ -2014,11 +2143,11 @@ fn diagnostics_tab_reuses_single_slot_clears_cache_when_closed_and_hub_renders_c
     deck.open_or_focus(DrawerTabId::Diagnostics);
     assert_eq!(
         deck.tabs(),
-        &[DrawerTabId::Deliverables, DrawerTabId::Diagnostics],
+        &[DrawerTabId::Diagnostics],
         "Diagnostics must stay a single deduplicated slot"
     );
     assert!(deck.close(&DrawerTabId::Diagnostics));
-    assert_eq!(deck.tabs(), &[DrawerTabId::Deliverables]);
+    assert_eq!(deck.tabs(), &[DrawerTabId::Blank]);
 
     let (panel, root, cx) = build_harness(cx, "v2-diagnostics-hub", true);
     let sid = panel.update(cx, |panel, cx| {
@@ -2039,14 +2168,14 @@ fn diagnostics_tab_reuses_single_slot_clears_cache_when_closed_and_hub_renders_c
     cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
     draw_settled(cx);
 
-    // Hub mounts the quiet 1-line borderless Context row while cached_diagnostics stays None.
+    // Blank is content-only.
     assert!(
-        cx.debug_bounds("drawer-hub-context-row").is_some(),
-        "Hub must mount quiet 1-line context summary row"
+        cx.debug_bounds("drawer-hub-context-row").is_none(),
+        "Blank omits context diagnostics"
     );
     assert!(
-        cx.debug_bounds("drawer-hub-open-board").is_some(),
-        "Hub keeps the sole Progress Board jump button"
+        cx.debug_bounds("drawer-hub-open-board").is_none(),
+        "Blank omits the board launcher"
     );
     panel.read_with(cx, |panel, _| {
         assert!(
@@ -2148,7 +2277,7 @@ fn diagnostics_tab_reuses_single_slot_clears_cache_when_closed_and_hub_renders_c
     panel.update(cx, |panel, cx| {
         assert!(panel.diagnostics_cache.cached_diagnostics.is_some());
         panel.drawer.update(cx, |drawer, cx| {
-            drawer.select_drawer_tab(&DrawerTabId::Deliverables, cx);
+            drawer.open_drawer_tab(DrawerTabId::Blank, cx);
         });
     });
     cx.run_until_parked();

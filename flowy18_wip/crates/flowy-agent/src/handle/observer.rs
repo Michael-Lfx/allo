@@ -14,8 +14,8 @@ pub(super) use artifact_capture::{
     confirm_commit_audit, sync_artifact_title,
 };
 pub(super) use auto_title_and_deletions::{
-    AutoTitleRequest, cancel_receipts_for_sessions, generate_title,
-    migrate_legacy_source_deletions, recover_session_deletions,
+    AutoTitleRequest, allows_auto_title, cancel_receipts_for_sessions,
+    generate_title, migrate_legacy_source_deletions, recover_session_deletions,
     try_claim_auto_title_in_epoch,
 };
 pub(super) use history_restore::{

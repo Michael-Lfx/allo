@@ -17,6 +17,7 @@ pub struct ComposerStateInputs<'a> {
     pub cloud_ready: bool,
     pub submission_pending: bool,
     pub status: &'a TurnStatus,
+    pub hosted_chat: bool,
     pub draft_workspace: Option<&'a PathBuf>,
     pub workspace_menu_open: bool,
     pub add_menu_open: bool,
@@ -48,8 +49,8 @@ pub fn build_composer_view_state(
     } else {
         crate::composer::ComposerSurfaceMode::HomeDraft
     };
-    let show_workspace_picker = inputs.surface == StudioSurface::Home;
-    let bound_draft = inputs.draft_workspace.map(PathBuf::as_path);
+    let show_workspace_picker =
+        inputs.hosted_chat || inputs.surface == StudioSurface::Home;
     let mention_workspace_root = if inputs.surface == StudioSurface::Home {
         inputs.draft_workspace.cloned()
     } else {
@@ -57,6 +58,11 @@ pub fn build_composer_view_state(
             .agent
             .active_bound_workspace()
             .or_else(|| inputs.draft_workspace.cloned())
+    };
+    let bound_draft = if inputs.hosted_chat {
+        mention_workspace_root.as_deref()
+    } else {
+        inputs.draft_workspace.map(PathBuf::as_path)
     };
     let workspace_label = bound_draft.map_or_else(
         || inputs.i18n.t("composer.workspace_default"),
@@ -275,30 +281,5 @@ pub fn format_working_label(
             i18n.tf("chat.working_for", &[("duration", &duration)])
         }
         other => i18n.t(other.key()),
-    }
-}
-
-/// Formats the localized composer quote or fix-prompt text for a drawer item.
-#[must_use]
-pub fn format_drawer_quote_text(path: &str, i18n: &I18n) -> String {
-    let name = crate::ports::basename(path);
-    let display = crate::ports::display_path_str(path);
-    i18n.tf(
-        "drawer.quote_file_text",
-        &[("name", &name), ("path", &display)],
-    )
-}
-
-#[must_use]
-pub fn format_drawer_fix_prompt(
-    summary: &str,
-    path: Option<&str>,
-    i18n: &I18n,
-) -> String {
-    if let Some(path) = path {
-        let name = crate::ports::basename(path);
-        i18n.tf("drawer.fix_prompt", &[("name", &name), ("issue", summary)])
-    } else {
-        i18n.tf("drawer.fix_prompt_generic", &[("issue", summary)])
     }
 }

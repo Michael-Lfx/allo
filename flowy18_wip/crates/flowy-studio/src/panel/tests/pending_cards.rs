@@ -226,10 +226,30 @@ fn stage2_router_cross_chat_cards_and_waiting_drawer(cx: &mut TestAppContext) {
             wait_label
         );
         let work = r2_waiting.unwrap().1.clone();
+        panel.set_prompt_text("keep r1 draft", cx);
         panel.open_child_work_in_parent(
             &work.root_session_id,
             &work.work_id,
             work.title.clone(),
+            cx,
+        );
+        assert_eq!(panel.agent.active_session_id().as_deref(), Some("r1"));
+        assert_eq!(panel.prompt_text(cx), "keep r1 draft");
+        assert!(panel.pending_card_focus.is_none());
+        let mut target = crate::AttentionNavTarget {
+            root_session_id: work.root_session_id.clone(),
+            owner_session_id: Some(work.work_id.clone()),
+            card_id: Some("missing".into()),
+            receipt_id: None,
+            event_key: None,
+            fallback_title: Some(work.title.clone()),
+        };
+        panel.open_attention_target(target.clone(), cx);
+        assert_eq!(panel.agent.active_session_id().as_deref(), Some("r1"));
+        assert_eq!(panel.prompt_text(cx), "keep r1 draft");
+        target.card_id = Some(work.pending_cards.first().expect("live card").card_id().to_owned());
+        panel.handle_router_work_action(
+            crate::router_works::RouterWorkAction::OpenAttentionTarget(target),
             cx,
         );
         assert_eq!(panel.agent.active_session_id().as_deref(), Some("r2"));
@@ -603,14 +623,34 @@ fn s0_repro_two_pending_cards_targets_second_card_and_scrolls_into_view(
         "fixture invariant: card #2 must overflow below viewport before focusing (second={second_before:?}, stack={stack_before:?})"
     );
 
-    // Click / open Worker w-c2 in parent conversation.
+    // Browsing a worker never implicitly selects an approval.
     panel.update(vcx, |panel, cx| {
+        panel.set_prompt_text("keep draft", cx);
         panel.open_child_work_in_parent(
             "r-cards",
             "w-c2",
             "请求B目标文件选择".into(),
             cx,
         );
+        assert_eq!(panel.inspected_session_id(cx), Some("w-c2"));
+        assert!(panel.pending_card_focus.is_none());
+        assert!(panel.work_stage.active_view.is_router());
+        assert_eq!(panel.prompt_text(cx), "keep draft");
+        let target = panel
+            .agent
+            .session_attention_items("r-cards")
+            .into_iter()
+            .find(|item| {
+                item.owner_session_id == "w-c2"
+                    && item.card_id.as_deref() == Some("card-second")
+            })
+            .expect("worker #2 approval");
+        panel.open_attention_target(
+            crate::AttentionNavTarget::from_item(&target),
+            cx,
+        );
+        assert!(!panel.is_drawer_open(cx));
+        assert_eq!(panel.prompt_text(cx), "keep draft");
     });
     vcx.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -618,7 +658,7 @@ fn s0_repro_two_pending_cards_targets_second_card_and_scrolls_into_view(
         assert_eq!(
             panel.pending_card_focus.as_deref(),
             Some("card-second"),
-            "baseline bug: clicking Worker #2 must focus card-second, not card-first"
+            "explicit approval for Worker #2 must focus card-second, not card-first"
         );
     });
     let stack_after = vcx

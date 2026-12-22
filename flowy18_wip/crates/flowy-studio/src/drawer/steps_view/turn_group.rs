@@ -33,26 +33,34 @@ impl WorkbenchDrawer {
         is_running: bool,
         window: &mut Window,
         cx: &Context<'_, Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let status = if is_running {
             TurnStatus::Running
         } else {
             TurnStatus::Completed
         };
-        let turns = collect_step_turns(lines, &status);
+        let mut turns = collect_step_turns(lines, &status);
         if turns.is_empty() {
-            return div()
-                .w_full()
-                .px(self.theme.space(10.))
-                .py(self.theme.space(12.))
-                .rounded(self.theme.radius_card())
-                .bg(self.theme.soft().opacity(0.45))
-                .font(theme::ui_font())
-                .text_size(self.theme.helper_size())
-                .text_color(self.theme.muted())
-                .whitespace_normal()
-                .child(crate::selectable::label(self.t("drawer.work_no_steps")))
-                .into_any_element();
+            if !is_running {
+                return None;
+            }
+            return Some(
+                div()
+                    .debug_selector(|| "drawer-steps-waiting".to_owned())
+                    .w_full()
+                    .px(self.theme.space(10.))
+                    .py(self.theme.space(12.))
+                    .rounded(self.theme.radius_card())
+                    .bg(self.theme.soft().opacity(0.45))
+                    .font(theme::ui_font())
+                    .text_size(self.theme.helper_size())
+                    .text_color(self.theme.muted())
+                    .whitespace_normal()
+                    .child(crate::selectable::label(
+                        self.t("drawer.work_no_steps"),
+                    ))
+                    .into_any_element(),
+            );
         }
 
         let total_steps: usize = turns.iter().map(|t| t.steps.len()).sum();
@@ -80,6 +88,25 @@ impl WorkbenchDrawer {
             ));
 
         let latest_turn_ix = turns.last().map(|t| t.turn_ix);
+        let focus = self
+            .inspector_anchor
+            .as_ref()
+            .filter(|(id, _)| id == session_id)
+            .and_then(|(_, anchor)| {
+                crate::work_stage::resolve_work_stage_anchor(
+                    lines, &status, anchor, &self.i18n,
+                )
+            });
+        let mut initially_open = latest_turn_ix;
+        if let Some(crate::work_stage::WorkStageAnchorTarget::SubstepGroup(
+            index,
+        )) = focus.map(|f| f.target)
+            && index < turns.len()
+        {
+            let focused = turns.remove(index);
+            initially_open = Some(focused.turn_ix);
+            turns.push(focused);
+        }
         let toggled = self.steps_drawer.turn_toggled.get(session_id);
         let mut root = div()
             .w_full()
@@ -89,7 +116,7 @@ impl WorkbenchDrawer {
             .child(summary_bar);
 
         for turn in turns.into_iter().rev() {
-            let default_open = Some(turn.turn_ix) == latest_turn_ix;
+            let default_open = Some(turn.turn_ix) == initially_open;
             let flipped =
                 toggled.is_some_and(|set| set.contains(&turn.turn_ix));
             let expanded = default_open ^ flipped;
@@ -98,7 +125,7 @@ impl WorkbenchDrawer {
                     session_id, turn, expanded, window, cx,
                 ));
         }
-        root.into_any_element()
+        Some(root.into_any_element())
     }
 
     fn render_step_turn_card(
@@ -353,8 +380,7 @@ impl WorkbenchDrawer {
         let failed_unsettled = !ok && !override_used;
         let locate_id = report_id;
         let locate_path = artifact_path.clone();
-        let fix_summary = format!("{badge}: {name}");
-        let open_path = artifact_path.clone();
+        let open_path = artifact_path;
 
         let mut card = div()
             .id(SharedString::from(format!("step-{item_id}")))
@@ -412,48 +438,24 @@ impl WorkbenchDrawer {
             .items_center()
             .gap(self.theme.space(6.));
         if failed_unsettled {
-            let fix_path = Some(artifact_path);
-            actions = actions
-                .child(
-                    theme::Button::new(
-                        SharedString::from(format!(
-                            "step-verify-fix-{item_id}"
-                        )),
-                        self.t("drawer.fix_in_chat"),
-                    )
-                    .variant(theme::ControlVariant::Secondary)
-                    .size(theme::ControlSize::Small)
-                    .on_click(cx.listener(
-                        move |_drawer, _, _, cx| {
-                            cx.emit(
-                                crate::drawer::DrawerEvent::RequestFixInChat {
-                                    summary: fix_summary.clone(),
-                                    path: fix_path.clone(),
-                                },
-                            );
-                        },
-                    )),
+            actions = actions.child(
+                theme::Button::new(
+                    SharedString::from(format!("step-verify-locate-{item_id}")),
+                    self.t("drawer.locate_card"),
                 )
-                .child(
-                    theme::Button::new(
-                        SharedString::from(format!(
-                            "step-verify-locate-{item_id}"
-                        )),
-                        self.t("drawer.locate_card"),
-                    )
-                    .variant(theme::ControlVariant::Ghost)
-                    .size(theme::ControlSize::Small)
-                    .on_click(cx.listener(
-                        move |drawer, _, window, cx| {
-                            drawer.locate_verification_card(
-                                &locate_id,
-                                &locate_path,
-                                Some(window),
-                                cx,
-                            );
-                        },
-                    )),
-                );
+                .variant(theme::ControlVariant::Ghost)
+                .size(theme::ControlSize::Small)
+                .on_click(cx.listener(
+                    move |drawer, _, window, cx| {
+                        drawer.locate_verification_card(
+                            &locate_id,
+                            &locate_path,
+                            Some(window),
+                            cx,
+                        );
+                    },
+                )),
+            );
         } else if !open_path.trim().is_empty() {
             actions = actions.child(
                 theme::Button::new(

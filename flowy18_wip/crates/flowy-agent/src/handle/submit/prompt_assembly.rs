@@ -364,8 +364,9 @@ impl AgentRuntime {
             );
         let is_background_announcement = is_router_announcement
             || matches!(&prompt.source, MessageSource::SystemEvent { event_kind } if event_kind != "goal_continuation");
-        let skip_auto_title =
-            core_session.role == SessionRole::Worker || is_internal_event_turn;
+        let skip_auto_title = core_session.role == SessionRole::Worker
+            || is_internal_event_turn
+            || !observer::allows_auto_title(state, id);
         let pre_resolved_contract =
             resumed.and_then(|item| item.contract.take());
         let user_display_text = prompt

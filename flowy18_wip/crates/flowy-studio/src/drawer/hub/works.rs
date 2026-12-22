@@ -24,6 +24,7 @@ impl WorkbenchDrawer {
     ) -> AnyElement {
         let mut banner = div()
             .id("deliverables-failed-banner")
+            .debug_selector(|| "deliverables-failed-banner".to_owned())
             .w_full()
             .p(self.theme.space(10.))
             .rounded(self.theme.radius_card())
@@ -68,8 +69,6 @@ impl WorkbenchDrawer {
 
         for (index, item) in failures.iter().enumerate() {
             let name = crate::ports::basename(&item.artifact_path);
-            let fix_summary = item.summary.clone();
-            let fix_path = item.artifact_path.clone();
             let locate_report_id = item.report_id.clone();
             let locate_path = item.artifact_path.clone();
             let trace_sid = active_session.map(str::to_owned);
@@ -125,26 +124,6 @@ impl WorkbenchDrawer {
                             .flex_wrap()
                             .items_center()
                             .gap(self.theme.space(6.))
-                            .child(
-                                theme::Button::new(
-                                    SharedString::from(format!(
-                                        "deliverables-fail-fix-{index}"
-                                    )),
-                                    self.t("drawer.fix_in_chat"),
-                                )
-                                .variant(theme::ControlVariant::Primary)
-                                .size(theme::ControlSize::Small)
-                                .on_click(cx.listener(
-                                    move |_drawer, _, _, cx| {
-                                        cx.emit(
-                                            crate::drawer::DrawerEvent::RequestFixInChat {
-                                                summary: fix_summary.clone(),
-                                                path: Some(fix_path.clone()),
-                                            },
-                                        );
-                                    },
-                                )),
-                            )
                             .child(
                                 theme::Button::new(
                                     SharedString::from(format!(

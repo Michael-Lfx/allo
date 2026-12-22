@@ -37,6 +37,7 @@ pub enum ActiveWorkView {
         work_id: String,
         title: String,
     },
+    #[cfg(test)]
     ReadOnlyReceipt {
         root_session_id: Option<String>,
         receipt: Box<AcceptedMessage>,
@@ -53,19 +54,25 @@ impl ActiveWorkView {
     pub const fn work_id(&self) -> Option<&str> {
         match self {
             Self::WorkSession { work_id, .. } => Some(work_id.as_str()),
-            Self::Router | Self::ReadOnlyReceipt { .. } => None,
+            Self::Router => None,
+            #[cfg(test)]
+            Self::ReadOnlyReceipt { .. } => None,
         }
     }
 
     #[must_use]
-    pub fn root_session_id(&self) -> Option<&str> {
+    pub const fn root_session_id(&self) -> Option<&str> {
         match self {
             Self::WorkSession {
                 root_session_id, ..
             } => Some(root_session_id.as_str()),
+            #[cfg(test)]
             Self::ReadOnlyReceipt {
                 root_session_id, ..
-            } => root_session_id.as_deref(),
+            } => match root_session_id {
+                Some(id) => Some(id.as_str()),
+                None => None,
+            },
             Self::Router => None,
         }
     }
@@ -90,6 +97,7 @@ pub struct WorkCapabilities {
 
 impl WorkCapabilities {
     #[must_use]
+    #[cfg(test)]
     pub const fn readonly_receipt() -> Self {
         Self {
             can_revise: false,
@@ -268,6 +276,7 @@ pub enum WorkStageAction {
         root_session_id: String,
         work_id: String,
     },
+    #[cfg(test)]
     OpenParentChat(String),
 }
 
@@ -278,6 +287,7 @@ pub type WorkStageActionHandler =
 
 /// Isolated draft key used while viewing a read-only receipt so empty editor
 /// state never overwrites the Router conversation's or Home's persisted draft.
+#[cfg(test)]
 pub const READONLY_RECEIPT_DRAFT_KEY: &str = "__readonly_receipt__";
 
 /// Collision-free composer draft key scoped to `(root_session_id, work_id)`.
@@ -497,7 +507,6 @@ pub struct WorkStageState {
     pub pending_scroll_focus: Option<WorkStageMessageFocus>,
     pub pending_scroll_retries: u8,
     pub highlighted_message: Option<WorkStageMessageFocus>,
-    pub highlight_epoch: u64,
     pub(crate) highlight_task: Option<Task<()>>,
     pub(crate) rendered_focus_child: Rc<Cell<Option<(u64, usize)>>>,
 }
@@ -592,6 +601,7 @@ pub fn build_stage_canvas_element(
     }
     let capabilities = match &state.active_view {
         ActiveWorkView::Router => return None,
+        #[cfg(test)]
         ActiveWorkView::ReadOnlyReceipt { .. } => {
             WorkCapabilities::readonly_receipt()
         }
@@ -606,15 +616,21 @@ pub fn build_stage_canvas_element(
             visible_receipts,
         ),
     };
-    let (snapshot, receipt_state, receipt_owner, work_progress) = match &state
-        .active_view
-    {
+    let (snapshot, work_progress) = match &state.active_view {
         ActiveWorkView::Router => return None,
         ActiveWorkView::WorkSession { work_id, .. } => {
             let snap = agent.work_stage_snapshot(work_id);
             let progress = work_progress_index.by_session.get(work_id).cloned();
-            (Some(snap), None, String::new(), progress)
+            (Some(snap), progress)
         }
+        #[cfg(test)]
+        ActiveWorkView::ReadOnlyReceipt { receipt, .. } => (
+            None,
+            work_progress_index.by_receipt.get(&receipt.id).cloned(),
+        ),
+    };
+    #[cfg(test)]
+    let (receipt_state, receipt_owner) = match &state.active_view {
         ActiveWorkView::ReadOnlyReceipt { receipt, .. } => {
             let r_state = visible_receipts
                 .iter()
@@ -623,10 +639,9 @@ pub fn build_stage_canvas_element(
             let owner = crate::popover_layout::resolve_receipt_owner(
                 agent, receipt, i18n,
             );
-            let progress =
-                work_progress_index.by_receipt.get(&receipt.id).cloned();
-            (None, r_state, owner, progress)
+            (r_state, owner)
         }
+        _ => (None, String::new()),
     };
     let (revision_phase, revision_retry_target) = match &state.active_view {
         ActiveWorkView::WorkSession {
@@ -637,9 +652,9 @@ pub fn build_stage_canvas_element(
             state.revisions.phase(root_session_id, work_id),
             state.revisions.retry_target(root_session_id, work_id),
         ),
-        ActiveWorkView::Router | ActiveWorkView::ReadOnlyReceipt { .. } => {
-            (None, None)
-        }
+        ActiveWorkView::Router => (None, None),
+        #[cfg(test)]
+        ActiveWorkView::ReadOnlyReceipt { .. } => (None, None),
     };
     Some(
         timeline::WorkStageCanvasView {
@@ -648,7 +663,9 @@ pub fn build_stage_canvas_element(
             capabilities,
             revision_phase,
             revision_retry_target,
+            #[cfg(test)]
             receipt_state,
+            #[cfg(test)]
             receipt_owner,
             work_progress,
             expanded_substeps: state.expanded_substeps.clone(),

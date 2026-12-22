@@ -241,6 +241,91 @@ fn interrupted_assignment_cannot_be_taken_by_another_wakeup() {
 }
 
 #[test]
+fn task_evidence_rejects_same_count_rebinding_without_dispatching() {
+    let p = Plan::new();
+    let page = p.host.router_task_page(&p.root, None, 256).unwrap();
+    let revision = p.host.router_task_revision();
+    let before = p.host.router_page_assignments(&page, &[]).unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(
+        p.host
+            .router_task_evidence(&page, &before)
+            .unwrap()
+            .results
+            .len(),
+        0
+    );
+    p.dispatch().unwrap();
+    assert!(p.host.router_task_revision() > revision);
+    let current = p.host.router_page_assignments(&page, &[]).unwrap();
+    assert_eq!(current.len(), before.len());
+    assert_ne!(current, before);
+    assert!(p.host.router_task_evidence(&page, &before).is_err());
+    assert_eq!(
+        p.host
+            .router_task_evidence(&page, &current)
+            .unwrap()
+            .results
+            .len(),
+        0
+    );
+    assert_eq!(posts(&p.server), 0);
+}
+
+#[test]
+fn task_revision_revokes_published_answer_in_same_context() {
+    let p = Plan::new();
+    p.dispatch().unwrap();
+    let dispatched = p.host.router_task_revision();
+    p.host.set_autonomous_drain(true);
+    p.host.inner.kick_autonomous_drain();
+    wait_until(
+        TIMEOUT,
+        || p.receipt().assignment_acknowledged && !p.host.has_active_claim(),
+        "task answer",
+    );
+    let page = p.host.router_task_page(&p.root, None, 256).unwrap();
+    let before = p.host.router_page_assignments(&page, &[]).unwrap();
+    let revision = p.host.router_task_revision();
+    assert!(revision > dispatched);
+    let epoch = p.host.context_generation();
+    let evidence = p.host.router_task_evidence(&page, &before).unwrap();
+    assert_eq!(evidence.results.len(), 1);
+    assert_eq!(p.host.router_task_revision(), revision);
+    let _ = p.host.drain_updates();
+    p.host
+        .revoke_router_assignment(&p.root, &before[0])
+        .unwrap();
+    assert_eq!(p.host.context_generation(), epoch);
+    assert!(p.host.router_task_revision() > revision);
+    assert!(
+        p.host
+            .drain_updates()
+            .iter()
+            .any(|u| matches!(u, crate::AgentUpdate::Sessions))
+    );
+    assert!(p.host.router_task_evidence(&page, &before).is_err());
+    let after = p.host.router_page_assignments(&page, &[]).unwrap();
+    assert_eq!(before.len(), after.len());
+    assert_eq!(
+        p.host
+            .router_task_evidence(&page, &after)
+            .unwrap()
+            .results
+            .len(),
+        0
+    );
+    let revoked = p.host.router_task_revision();
+    assert!(
+        p.host
+            .revoke_router_assignment(&p.root, &before[0])
+            .is_err()
+    );
+    assert_eq!(p.host.router_task_revision(), revoked);
+    assert_eq!(posts(&p.server), 1);
+}
+
+#[test]
 fn off_page_work_is_current_only_until_the_goal_changes() {
     let p = Plan::new();
     let bound = p.dispatch().unwrap();

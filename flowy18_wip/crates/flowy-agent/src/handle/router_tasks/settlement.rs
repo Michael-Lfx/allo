@@ -180,6 +180,7 @@ pub(in crate::handle) fn settle(
                 .runtime_store()?
                 .cancel_assignment(&plan.scope, &plan.row)
                 .map_err(|_| STORAGE_FAILED)?;
+            state.router_tasks_changed();
             AcceptanceQueue::new(state.root.clone())
                 .acknowledge_assignment(receipt)
                 .map_err(|_| STORAGE_FAILED)?;
@@ -243,6 +244,7 @@ pub(in crate::handle) fn settle(
     {
         db.account_superseded_attempt(&plan.scope, row)
             .map_err(|_| UNAVAILABLE)?;
+        state.router_tasks_changed();
         return acknowledge();
     }
     if outcome == AssignmentOutcome::Verified
@@ -257,6 +259,7 @@ pub(in crate::handle) fn settle(
     };
     db.settle_assignment(&plan.scope, row, outcome)
         .map_err(|_| STORAGE_FAILED)?;
+    state.router_tasks_changed();
     if outcome == AssignmentOutcome::Uncertain {
         return Ok(());
     }

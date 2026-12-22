@@ -53,6 +53,7 @@ struct SizedCanvasHarness {
     canvas: gpui::Entity<TeamCanvasView>,
     width: f32,
     height: f32,
+    visible: bool,
 }
 
 impl Render for SizedCanvasHarness {
@@ -64,7 +65,7 @@ impl Render for SizedCanvasHarness {
         div()
             .w(px(self.width))
             .h(px(self.height))
-            .child(self.canvas.clone())
+            .children(self.visible.then(|| self.canvas.clone()))
     }
 }
 
@@ -82,6 +83,17 @@ fn open_canvas_window(
     dark: bool,
     labels: TeamCanvasLabels,
 ) -> CanvasTestTuple<'_> {
+    open_canvas_window_in_mode(cx, width, height, dark, labels, false)
+}
+
+fn open_canvas_window_in_mode(
+    cx: &mut TestAppContext,
+    width: f32,
+    height: f32,
+    dark: bool,
+    labels: TeamCanvasLabels,
+    session_members: bool,
+) -> CanvasTestTuple<'_> {
     let events: Rc<RefCell<Vec<TeamCanvasEvent>>> =
         Rc::new(RefCell::new(Vec::new()));
     let events_sub = Rc::clone(&events);
@@ -96,7 +108,13 @@ fn open_canvas_window(
             ..ThemeOptions::default()
         };
         let ui = flowy_ui::UiContext::new(opts, dark, cx);
-        let canvas = cx.new(|cx| TeamCanvasView::new(ui, labels.clone(), cx));
+        let canvas = cx.new(|cx| {
+            if session_members {
+                TeamCanvasView::for_session(ui, labels, cx)
+            } else {
+                TeamCanvasView::new(ui, labels, cx)
+            }
+        });
         cx.subscribe(&canvas, move |_, _, event: &TeamCanvasEvent, _| {
             events_sub.borrow_mut().push(event.clone());
         })
@@ -106,6 +124,7 @@ fn open_canvas_window(
             canvas,
             width,
             height,
+            visible: true,
         }
     });
     let canvas = canvas_out.expect("canvas created");
@@ -1506,16 +1525,24 @@ fn team_canvas_v06_50_node_culling_keeps_crossing_edges_and_renders_cleanly(
 
 #[gpui::test]
 fn team_focus_threshold(cx: &mut TestAppContext) {
-    let (_h, canvas, _, vcx) =
-        open_canvas_window(cx, 720., 520., false, TeamCanvasLabels::zh_cn());
-    for (generation, count) in [0, 1, 2, 3, 20, 2, 3].into_iter().enumerate() {
+    let (_h, canvas, _, vcx) = open_canvas_window_in_mode(
+        cx,
+        720.,
+        520.,
+        false,
+        TeamCanvasLabels::zh_cn(),
+        true,
+    );
+    for (generation, count) in [0, 1, 2, 3, 2, 20, 3].into_iter().enumerate() {
         let mut scene = build_many_members_scene(count, generation as u64 + 1);
         for node in &mut scene.members {
             node.state = ChildWorkState::Idle;
             node.has_unresolved_blocker = false;
         }
+        if count == 2 {
+            scene.members.push(scene.members[0].clone());
+        }
         canvas.update(vcx, |view, cx| {
-            view.session_members = true;
             view.sync_scene(scene, cx);
             let nodes = view.current_layout().unwrap().children;
             if count >= 3 {
@@ -1531,6 +1558,111 @@ fn team_focus_threshold(cx: &mut TestAppContext) {
     }
     assert!(settle_frames(vcx, 16));
     assert_eq!(vcx.update(Window::simulate_next_frame), 0);
+}
+
+#[gpui::test]
+fn team_session_canvas_keeps_final_activity_after_rapid_updates(
+    cx: &mut TestAppContext,
+) {
+    use ChildWorkState::{Idle, Running};
+    use SceneApplyOutcome::{
+        AppliedSameScope, AppliedScopeSwitched, RejectedStaleGeneration,
+    };
+
+    let (_h, canvas, _, vcx) = open_canvas_window_in_mode(
+        cx,
+        720.,
+        520.,
+        false,
+        TeamCanvasLabels::zh_cn(),
+        true,
+    );
+    let mut scene = build_many_members_scene(0, 1);
+    scene.members = ["a", "b", "c"].map(|id| member(id, id, Idle)).to_vec();
+    let active_key = scene.members[0].key.clone();
+    canvas.update(vcx, |view, cx| {
+        assert_eq!(view.sync_scene(scene.clone(), cx), AppliedScopeSwitched);
+        assert_eq!(
+            view.current_layout().unwrap().children[0].id,
+            TeamNodeId::IdleCluster
+        );
+        let expired = scene.clone();
+        for state in [Running, Idle, Running] {
+            scene.members[0].state = state;
+            scene.generation += 1;
+            assert_eq!(view.sync_scene(scene.clone(), cx), AppliedSameScope);
+        }
+        assert_eq!(view.sync_scene(expired, cx), RejectedStaleGeneration);
+        let nodes = view.current_layout().unwrap().children;
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(nodes[0].id, TeamNodeId::Member(active_key));
+        assert_eq!(nodes[0].lane, Some(TeamWorkLane::Active));
+        assert!(nodes.iter().all(|n| n.id != TeamNodeId::IdleCluster));
+    });
+    assert!(settle_frames(vcx, 8));
+    assert!(vcx.debug_bounds("team-node-member-a").is_some());
+    assert!(vcx.debug_bounds("team-node-idle-cluster").is_none());
+}
+
+#[gpui::test]
+fn team_session_canvas_stops_hidden_frames_and_restores_manual_camera(
+    cx: &mut TestAppContext,
+) {
+    let (harness, canvas, _, vcx) = open_canvas_window_in_mode(
+        cx,
+        720.,
+        520.,
+        false,
+        TeamCanvasLabels::zh_cn(),
+        true,
+    );
+    let mut scene = build_many_members_scene(0, 1);
+    scene.members = ["a", "b", "c"]
+        .map(|id| member(id, id, ChildWorkState::Idle))
+        .to_vec();
+    canvas.update(vcx, |view, cx| {
+        view.sync_scene(scene, cx);
+        view.camera.pan_by(12., 18.);
+        view.zoom_by_factor(1.1, cx);
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(vcx.debug_bounds("team-node-idle-cluster").is_some());
+    let manual_camera = canvas.read_with(&*vcx, |view, _| view.camera());
+    assert!(manual_camera.user_adjusted);
+
+    // Present the pending visible frame and hide the canvas in one update.
+    // GPUI flushes notifications by drawing dirty test windows at its end.
+    let visible_callbacks = vcx.update(|window, cx| {
+        let callbacks = window.simulate_next_frame(cx);
+        harness.update(cx, |harness, cx| {
+            harness.visible = false;
+            cx.notify();
+        });
+        callbacks
+    });
+    assert!(visible_callbacks > 0);
+    for frame in 1..=10 {
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(16));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            vcx.update(Window::simulate_next_frame),
+            0,
+            "hidden frame {frame} scheduled a callback"
+        );
+        assert!(vcx.debug_bounds("team-canvas-root").is_none());
+    }
+
+    harness.update(vcx, |harness, cx| {
+        harness.visible = true;
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(vcx.debug_bounds("team-node-idle-cluster").is_some());
+    assert!(vcx.update(Window::simulate_next_frame) > 0);
+    canvas.read_with(&*vcx, |view, _| {
+        assert_eq!(view.camera(), manual_camera);
+    });
 }
 
 #[gpui::test]
@@ -1555,6 +1687,10 @@ fn team_focus_new_group_and_reactivated_selection(cx: &mut TestAppContext) {
         scene.generation += 1;
         view.sync_scene(scene.clone(), cx);
         assert!(view.idle_expanded());
+        let nodes = view.current_layout().unwrap().children;
+        assert_eq!(nodes.len(), 4);
+        assert!(nodes.iter().all(|n| n.id != TeamNodeId::IdleCluster));
+        assert_eq!(nodes[0].id, selected);
         view.toggle_idle_group(cx);
         assert_eq!(view.selected(), Some(&selected));
         assert_eq!(view.current_layout().unwrap().children.len(), 2);

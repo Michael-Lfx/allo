@@ -147,6 +147,38 @@ fn insert_test_worker(
 }
 
 #[test]
+fn primary_router_never_retries_a_legacy_pending_title() {
+    let dir = unique_temp_dir("primary-title");
+    let handle = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let id = handle.ensure_primary_router_session().unwrap();
+    let state = &handle.inner.state;
+    {
+        let mut live = lock(&state.live);
+        let session = live.get_mut(&id).unwrap();
+        session.title = "手工标题".into();
+        session.auto_title_pending = true;
+        drop(live);
+    }
+    assert!(!crate::handle::observer::allows_auto_title(state, &id));
+    assert!(crate::handle::observer::allows_auto_title(state, "other"));
+    let signal = flowy_agent_core::types::CancelToken::new();
+    assert!(
+        crate::handle::observer::try_claim_auto_title(state, &id, &signal)
+            .is_none()
+    );
+    {
+        let live = lock(&state.live);
+        let session = &live[&id];
+        assert_eq!(session.title, "手工标题");
+        assert_eq!(session.auto_title_attempts, 0);
+        assert!(!session.auto_title_in_flight);
+        drop(live);
+    }
+    drop(handle);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn r01_primary_router_empty_restart_dual_window_and_legacy_multi_root() {
     let dir = unique_temp_dir("r01-basic");
     let handle = AgentHandle::with_config(dir.clone(), LlmConfig::default());

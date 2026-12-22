@@ -1,4 +1,4 @@
-//! Stateless bottom-left Account Menu popover view.
+//! Account menu anchored to the shell avatar.
 //!
 //! Responsibilities:
 //! - Account identity header (deduplicated subtitle; never repeats display name)
@@ -30,11 +30,10 @@ pub(in crate::app) enum AccountMenuAction {
     OpenCredits,
     OpenAccount,
     OpenSettings,
-    OpenPersonalization,
+    OpenSkills,
     OpenNotifications,
-    OpenUpdates,
+    OpenAutomation,
     OpenBoard,
-    OpenEnvStatus,
     OpenHome,
     OpenDocs,
     SignOut,
@@ -143,22 +142,26 @@ impl RenderOnce for AccountMenuPopover {
             AccountMenuAction::OpenAccount,
             &self.on_action,
         ))
-        .child(account_menu_row(
+        .child(account_menu_status_row(
             theme,
             "user-settings",
             theme::icons::sliders_horizontal(),
             self.i18n.t("dock.settings"),
-            false,
+            if self.env_needs_attention {
+                RowStatus::AttentionDot
+            } else {
+                RowStatus::None
+            },
             AccountMenuAction::OpenSettings,
             &self.on_action,
         ))
         .child(account_menu_row(
             theme,
-            "user-personalization",
+            "user-skills",
             theme::icons::book(),
-            self.i18n.t("more.personal"),
+            self.i18n.t("dock.skill_market"),
             false,
-            AccountMenuAction::OpenPersonalization,
+            AccountMenuAction::OpenSkills,
             &self.on_action,
         ))
         .child(account_menu_divider())
@@ -177,11 +180,11 @@ impl RenderOnce for AccountMenuPopover {
         ))
         .child(account_menu_row(
             theme,
-            "user-updates",
+            "user-automation",
             theme::icons::list(),
-            self.i18n.t("dock.updates"),
+            self.i18n.t("dock.automation"),
             false,
-            AccountMenuAction::OpenUpdates,
+            AccountMenuAction::OpenAutomation,
             &self.on_action,
         ))
         .child(account_menu_row(
@@ -191,19 +194,6 @@ impl RenderOnce for AccountMenuPopover {
             self.i18n.t("dock.board"),
             false,
             AccountMenuAction::OpenBoard,
-            &self.on_action,
-        ))
-        .child(account_menu_status_row(
-            theme,
-            "user-env-status",
-            theme::icons::shield_check(),
-            self.i18n.t("env.popover_title"),
-            if self.env_needs_attention {
-                RowStatus::AttentionDot
-            } else {
-                RowStatus::None
-            },
-            AccountMenuAction::OpenEnvStatus,
             &self.on_action,
         ))
         .child(account_menu_divider())

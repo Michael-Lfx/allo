@@ -307,6 +307,9 @@ impl StudioPanel {
     ) {
         if self.host_owns_shell_top_bar != owned {
             self.host_owns_shell_top_bar = owned;
+            if owned && self.surface == StudioSurface::Home {
+                self.surface = StudioSurface::Chat;
+            }
             cx.notify();
         }
     }
@@ -360,7 +363,10 @@ impl StudioPanel {
     }
 
     pub fn close_drawer_from_host(&mut self, cx: &mut gpui::Context<'_, Self>) {
-        self.reset_drawer(cx);
+        if self.drawer.update(cx, |drawer, _| drawer.hide_local()) {
+            self.close_all_popovers();
+        }
+        self.refresh_trace_cache(cx);
         cx.notify();
     }
 
@@ -576,7 +582,9 @@ impl StudioPanel {
         self.reset_drawer(cx);
         self.apply_draft_workspace(None);
         if self.surface == StudioSurface::Chat {
-            self.surface = StudioSurface::Home;
+            if !self.host_owns_shell_top_bar {
+                self.surface = StudioSurface::Home;
+            }
             self.refresh_chat(cx);
         }
         self.sync_dialogue_memory_context(false, cx);
@@ -1154,18 +1162,7 @@ impl StudioPanel {
             E::DrawerWidthChanged(w) => {
                 cx.emit(StudioEvent::DrawerWidthChanged(w));
             }
-            E::OpenBoardForCurrentSession => {
-                self.open_board_for_current_session(cx);
-            }
-            E::OpenSession(sid) => self.open_session(&sid, cx),
             E::OpenAttentionTarget(t) => self.open_attention_target(t, cx),
-            E::BeginWorkRevision {
-                root_session_id,
-                work_id,
-                title,
-            } => {
-                self.begin_work_revision(&root_session_id, &work_id, title, cx);
-            }
             E::DismissAttention {
                 root_session_id,
                 event_key,
@@ -1186,10 +1183,10 @@ impl StudioPanel {
                 self.handle_router_work_action(action, cx);
             }
             E::QuoteFileToComposer { path } => {
-                self.quote_file_to_composer(&path, None, cx);
+                self.quote_file_to_composer(&path, cx);
             }
-            E::RequestFixInChat { summary, path } => {
-                self.request_fix_in_chat(summary, path, None, cx);
+            E::PreviewTaskArtifact(id) => {
+                cx.emit(StudioEvent::PreviewArtifact(id));
             }
             E::PreviewArtifact(id) => {
                 if !self.host_owns_shell_top_bar
