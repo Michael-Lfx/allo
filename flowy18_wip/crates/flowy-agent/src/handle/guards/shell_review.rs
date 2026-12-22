@@ -1,139 +1,58 @@
-//! Eligibility for independent review only. Never grants execution.
+//! Summarize only complete, fixed-form listings of user-named directories.
+//! Never forward shell source, arbitrary literals or the working directory.
 use std::path::Path;
 
-/// Keep opaque programs, arbitrary invocations and credentials out of review.
-/// The reviewer needs the whole script, including any final pipeline stages.
-pub(super) fn inspection(
+pub(in crate::handle) fn inspection(
     tool: &str,
     command: &str,
     cwd: &Path,
+    user: &str,
 ) -> Option<String> {
-    let cwd = cwd.to_str()?;
-    // A Windows extended drive path is local. Keep its original spelling in
-    // the evidence, but distinguish the prefix from a network share.
-    let local = cwd.strip_prefix(r"\\?\").unwrap_or(cwd);
-    if local != cwd && local.as_bytes().get(1) != Some(&b':') {
+    if command.len() > 8192 {
         return None;
     }
-    if command.len() > 8192
-        || cwd.len() > 2048
-        || [command, local].into_iter().any(|text| {
-            let lower = text.to_ascii_lowercase();
-            crate::title::redact_search_text(text) != text
-                || [
-                    "password", "secret", "token", "bearer", "api_key",
-                    "api-key", "apikey", "sk-", "://", "//", r"\\",
-                ]
-                .iter()
-                .any(|s| lower.contains(s))
-        })
-    {
-        return None;
-    }
-    let eligible = match tool {
-        "powershell" => powershell_inspection(command),
-        "bash" => bash_inspection(command),
-        _ => false,
+    let (paths, separator) = match tool {
+        "powershell" => (
+            command
+                .strip_prefix("foreach ($p in @('")?
+                .strip_suffix("')) { Get-ChildItem -LiteralPath $p }")?,
+            "','",
+        ),
+        "bash" => (
+            command
+                .strip_prefix("for p in ")?
+                .strip_suffix(r#"; do ls -- "$p"; done"#)?,
+            " ",
+        ),
+        _ => return None,
     };
-    eligible.then(|| {
-        serde_json::json!({
-            "shell":tool, "cwd":cwd, "command":command
-        })
-        .to_string()
-    })
-}
-
-// Admit local variables, literal arrays and control flow around inspection
-// cmdlets. Reject unknown words even inside branches and nested expressions.
-fn powershell_inspection(command: &str) -> bool {
-    let mut inspection = false;
-    let mut rest = command;
-    while let Some(ch) = rest.chars().next() {
-        let token = rest;
-        rest = &rest[ch.len_utf8()..];
-        match ch {
-            ' ' | '\t' | '\r' | '\n' | '(' | ')' | '{' | '}' | ',' | ';'
-            | '|' | '=' => {}
-            '@' if rest.starts_with('(') => {}
-            '"' | '\'' => {
-                let Some((literal, tail)) = rest.split_once(ch) else {
-                    return false;
-                };
-                if literal.contains([
-                    '$', '`', '‘', '’', '‚', '‛', '“', '”', '„', '‟', '\n',
-                    '\r',
-                ]) {
-                    return false;
-                }
-                rest = tail;
-            }
-            '$' if rest
-                .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') =>
-            {
-                rest = rest.trim_start_matches(|c: char| {
-                    c.is_ascii_alphanumeric() || c == '_'
-                });
-            }
-            '0'..='9' => {}
-            '-' | 'a'..='z' | 'A'..='Z' => {
-                rest = rest.trim_start_matches(|c: char| {
-                    c.is_ascii_alphabetic() || c == '-'
-                });
-                match token[..token.len() - rest.len()]
-                    .to_ascii_lowercase()
-                    .as_str()
-                {
-                    "get-childitem" | "gci" | "get-item" | "get-content"
-                    | "test-path" | "select-string" | "import-csv" => {
-                        inspection = true
-                    }
-                    "foreach" | "in" | "if" | "else" | "elseif"
-                    | "write-output" | "select-object" | "sort-object"
-                    | "measure-object" | "format-table" | "fullname"
-                    | "name" | "length" | "lastwritetime" | "extension"
-                    | "directoryname" | "silentlycontinue" | "stop"
-                    | "ignore" | "-path" | "-literalpath" | "-filter"
-                    | "-include" | "-exclude" | "-file" | "-directory"
-                    | "-recurse" | "-depth" | "-erroraction" | "-first"
-                    | "-last" | "-property" | "-expandproperty" | "-force"
-                    | "-descending" | "-pattern" | "-totalcount" | "-raw" => {}
-                    _ => return false,
-                }
-            }
-            _ => return false,
+    let mut positions = Vec::new();
+    for path in paths.split(separator) {
+        if positions.len() >= 32
+            || !path
+                .chars()
+                .all(|c| c.is_alphanumeric() || "/\\:._-".contains(c))
+            || (tool == "bash" && path.contains(['\\', ':']))
+            || !Path::new(path).is_absolute()
+            || path.starts_with("//")
+            || path.starts_with(r"\\")
+            || path
+                .split(['/', '\\'])
+                .any(|part| matches!(part, "." | ".."))
+            || path.get(2..).is_some_and(|tail| tail.contains(':'))
+        {
+            return None;
         }
+        let position = user.split_whitespace().position(|word| word == path)?;
+        crate::local_path::resolve_safe_local_dir(Path::new(path))?;
+        positions.push(position);
     }
-    inspection
-}
-
-// For simple Bash loops, require a literal command head for every statement.
-fn bash_inspection(command: &str) -> bool {
-    if command.contains([
-        '\\', '`', '&', '<', '>', '(', ')', '{', '}', '#', '\'', '"', '=',
-    ]) {
-        return false;
-    }
-    let mut inspection = false;
-    for segment in command.split([';', '\n', '|']) {
-        let segment = segment.trim();
-        let mut words = segment.split_whitespace();
-        match words.next() {
-            None => {}
-            Some("done" | "do") if words.next().is_none() => {}
-            Some("for")
-                if words.next().is_some() && words.next() == Some("in") => {}
-            Some(_) => {
-                let leaf =
-                    segment.strip_prefix("do ").unwrap_or(segment).trim();
-                if !matches!(leaf.split_whitespace().next(), Some("ls" | "cat" | "wc" | "head" | "tail" | "grep" | "echo"))
-                    || !super::readonly_shell_fence::is_verified_readonly_shell_command(leaf, false) {
-                    return false;
-                }
-                inspection = true;
-            }
-        }
-    }
-    inspection
+    let binding = serde_json::json!([tool, command, cwd.to_str()?]);
+    Some(serde_json::json!({
+        "shell": tool,
+        "directory_word_indices": positions,
+        "request_id": crate::delivery::hash_bytes(binding.to_string().as_bytes()),
+    }).to_string())
 }
 
 #[cfg(test)]
@@ -141,57 +60,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn guardian_receives_complete_search_only_after_readonly_fence_misses() {
-        let command = r#"$paths = @("C:\Downloads", "C:\Desktop")
-foreach ($p in $paths) { if (Test-Path $p) { Get-ChildItem -Path $p -Recurse -Filter "*销售*" -File -ErrorAction SilentlyContinue | Select-Object -First 20 FullName, Length, LastWriteTime } }
-Write-Output "---xlsx search---"
-Get-ChildItem -Path "C:\Users" -Recurse -Include "*.xlsx" -File -ErrorAction SilentlyContinue -Depth 4 | Select-Object -First 20 FullName"#;
-        let cwd = Path::new(".");
-        assert_eq!(
-            flowy_agent_core::tools::evaluate_shell_command(command, cwd),
-            flowy_agent_core::tools::ShellPolicyDecision::Allow
+    fn only_bound_directory_listings_get_a_redacted_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::local_path::strip_verbatim_prefix(dir.path());
+        let path = path.to_str().unwrap();
+        let user = format!("List {path}");
+        let cmd = format!(
+            "foreach ($p in @('{path}')) {{ Get-ChildItem -LiteralPath $p }}"
         );
-        assert!(!super::super::readonly_shell_fence::is_verified_readonly_shell_command(command, true));
-        let payload = inspection("powershell", command, cwd).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
-        assert_eq!(value["command"], command);
-        assert_eq!(value["cwd"], ".");
-        assert!(
-            inspection("bash", "for f in *.csv; do wc -l $f; done", cwd)
-                .is_some()
+        let inspect = |command: &str, user: &str| {
+            inspection("powershell", command, Path::new("private_cwd"), user)
+        };
+        let summary = inspect(&cmd, &user).unwrap();
+        assert!(!summary.contains("private_cwd"));
+        assert!(!summary.contains("Get-ChildItem"));
+        assert!(!summary.contains(path.rsplit(['/', '\\']).next().unwrap()));
+        let value: serde_json::Value = serde_json::from_str(&summary).unwrap();
+        assert_eq!(value["directory_word_indices"], serde_json::json!([1]));
+        assert_ne!(
+            Some(summary),
+            inspection("powershell", &cmd, Path::new("other"), &user)
         );
-    }
-
-    #[test]
-    fn guardian_never_gets_mixed_writes_secrets_or_truncated_scripts() {
-        for suffix in [
-            "Remove-Item x",
-            "git clean -f",
-            "Set-Content x y",
-            "Invoke-WebRequest x",
-            "Write-Output \"$(del x)\"",
-            "& $cmd",
-            "Write-Output 'API_KEY=private'",
-            "Get-Item $env:PATH",
-            "gci > out",
-        ] {
-            assert!(
-                inspection(
-                    "powershell",
-                    &format!("Get-ChildItem; {suffix}"),
-                    Path::new(".")
-                )
-                .is_none(),
-                "{suffix}"
-            );
-        }
+        assert!(inspect(&cmd, "List files").is_none());
         assert!(
-            inspection("powershell", &"gci;".repeat(2100), Path::new("."))
-                .is_none()
+            inspect(&format!("{cmd}; Write-Output 'private'"), &user).is_none()
         );
         assert!(
-            inspection("bash", "for f in *; do rm $f; done", Path::new("."))
-                .is_none()
+            inspect(&cmd.replace("$p }", "$p -Recurse }"), &user).is_none()
+        );
+        assert!(
+            inspection(
+                "bash",
+                "for f in *.csv; do wc -l $f; done",
+                dir.path(),
+                &user
+            )
+            .is_none()
         );
     }
 }

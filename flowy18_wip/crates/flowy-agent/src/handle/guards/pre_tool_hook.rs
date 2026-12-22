@@ -972,13 +972,17 @@ pub(in crate::handle) fn build_reviewed_hook(
                     },
                 ),
             };
-                let inspection = (locally_allowed && reviewer.is_some())
-                    .then(|| {
+                let inspection = reviewer
+                    .as_ref()
+                    .filter(|_| locally_allowed)
+                    .and_then(|reviewer| {
                         super::shell_review::inspection(
-                            tool_name, command, &cwd,
+                            tool_name,
+                            command,
+                            &cwd,
+                            reviewer.user_instruction(),
                         )
-                    })
-                    .flatten();
+                    });
                 let evidence = inspection.as_deref().map(|target| {
                     (crate::handle::guardian::SHELL_INSPECTION, target)
                 });
