@@ -6,13 +6,13 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use crate::store_error::{StoreError, StoreResult};
 
 /// Latest schema version created by this binary.
-pub const CURRENT_SCHEMA_VERSION: u32 = 6;
+pub const CURRENT_SCHEMA_VERSION: u32 = 7;
 
 /// Highest `min_reader_version` supported by this binary.
-pub const READER_SCHEMA_VERSION: u32 = 6;
+pub const READER_SCHEMA_VERSION: u32 = 7;
 
 /// Minimum reader version stamped into newly initialized databases.
-pub const INITIAL_MIN_READER_VERSION: u32 = 6;
+pub const INITIAL_MIN_READER_VERSION: u32 = 7;
 
 /// Protocol 5 proves the writer held the shared lock across a prepared mutation.
 /// Schema-only upgrades must preserve recovery of these existing WAL entries.
@@ -31,6 +31,7 @@ const V5_WRITER_PROTOCOL_COLUMN_SQL: &str = "ALTER TABLE wal_rollback_pins ADD C
 const V5_WAL_WRITER_PROTOCOL_COLUMN_SQL: &str = "ALTER TABLE mutation_wal ADD COLUMN writer_protocol INTEGER NOT NULL DEFAULT 4 CHECK (writer_protocol >= 4);";
 const V5_WRITER_PROTOCOL_SQL: &str = include_str!("v5_writer_protocol.sql");
 const V6_ROUTER_TASKS_SQL: &str = include_str!("v6_router_tasks.sql");
+const V7_TASK_ASSIGNMENTS_SQL: &str = include_str!("v7_task_assignments.sql");
 
 /// Metadata read from `schema_meta` for compatibility checks and diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,6 +214,25 @@ pub(crate) fn apply_migrations(
         .map_err(StoreError::from_sqlite)?;
     }
 
+    let v7_applied: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 7",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(StoreError::from_sqlite)?;
+
+    if v7_applied.is_none() {
+        tx.execute_batch(V7_TASK_ASSIGNMENTS_SQL)
+            .map_err(StoreError::from_sqlite)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?1, ?2, ?3)",
+            params![7_i64, "v7_task_assignments", now_ms],
+        )
+        .map_err(StoreError::from_sqlite)?;
+    }
+
     tx.execute(
         "INSERT OR IGNORE INTO schema_meta (id, current_version, min_reader_version, updated_at_ms)
          VALUES (1, ?1, ?2, ?3)",
@@ -342,6 +362,19 @@ mod tests {
         apply_migrations, read_existing_schema_meta,
     };
     use rusqlite::{Connection, params};
+
+    #[test]
+    fn v6_reader_cannot_open_an_assignment_runtime() {
+        let mut db = Connection::open_in_memory().expect("empty runtime");
+        let installed =
+            apply_migrations(&mut db, 0, 1).expect("install runtime schema");
+        let meta = read_existing_schema_meta(&db)
+            .expect("read schema metadata")
+            .expect("schema row");
+        assert_eq!(meta, installed);
+        // A v6 reader only rejects a future schema if its reader floor rose.
+        assert!(meta.min_reader_version > 6, "v6 reader could open {meta:?}");
+    }
 
     #[test]
     fn v5_reader_cannot_open_an_upgraded_runtime() {

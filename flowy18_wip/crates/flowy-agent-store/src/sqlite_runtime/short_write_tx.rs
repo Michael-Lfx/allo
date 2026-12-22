@@ -127,6 +127,7 @@ impl<'a> ShortWriteTx<'a> {
                         assigned_slot, payload_json, created_at_ms, updated_at_ms
                  FROM work_queue
                  WHERE status = 'queued'
+                   AND NOT EXISTS(SELECT 1 FROM task_assignments a WHERE a.receipt_id=work_queue.task_id)
                  ORDER BY priority DESC, created_at_ms ASC
                  LIMIT 1",
                 [],

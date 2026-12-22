@@ -69,8 +69,9 @@ fn fresh_store_installs_router_schema_once() -> TestResult {
     for _ in 0..2 {
         let store = fixture.open()?;
         let db = fixture.reader()?;
-        assert_eq!(schema_state(&db)?, (6, 6, 1, 1));
-        assert_eq!(store.schema_metadata().current_version, 6);
+        assert_eq!(schema_state(&db)?, (7, 7, 1, 1));
+        assert_eq!(store.schema_metadata().current_version, 7);
+        assert_eq!(assignment_schema(&db)?, (1, 1));
         assert_eq!(store.verify_runtime_pragmas()?.journal_mode, "wal");
         let count: i64 =
             db.query_row("SELECT count(*) FROM router_tasks", [], |r| {
@@ -130,6 +131,7 @@ fn v5_database(fixture: &Fixture) -> TestResult<Connection> {
             (3,'v3_cas_roots_and_indexes',3), (4,'v4_wal_rollback_pins',4),
             (5,'v5_writer_protocol',5);
          INSERT INTO work_queue VALUES('work','session',NULL,'queued',1,NULL,'{}',1,2);
+         INSERT INTO task_scopes VALUES('old','work','fs','/legacy','[]',1);
          INSERT INTO approval_tickets VALUES('ticket','work','write','managed_write','boot-router',0,10,'pending',NULL);
          INSERT INTO quota_ledger VALUES(1,1000,200,0,12,5);
          INSERT INTO rollback_plans VALUES('undo','work',0,1,'planned',NULL,5);"
@@ -153,6 +155,7 @@ fn v5_database(fixture: &Fixture) -> TestResult<Connection> {
 fn legacy_rows(db: &Connection) -> rusqlite::Result<Vec<Vec<Value>>> {
     [
         "work_queue",
+        "task_scopes",
         "approval_tickets",
         "verify_reports",
         "quota_ledger",
@@ -179,10 +182,11 @@ fn v5_upgrade_preserves_runtime_rows_and_blocks_stale_task_writes() -> TestResul
     let stale = v5_database(&fixture)?;
     let before = legacy_rows(&stale)?;
     drop(fixture.open()?);
-    assert_eq!(schema_state(&stale)?, (6, 6, 1, 1));
+    assert_eq!(schema_state(&stale)?, (7, 7, 1, 1));
     assert_eq!(legacy_rows(&stale)?, before);
+    assert_stale_queue_writes_blocked(&stale);
     let current = fixture.connect(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    register_writer(&current, 6)?;
+    register_writer(&current, 7)?;
     // Exercise the SQL boundary directly, including stale writes to a retired root.
     let insert = "INSERT INTO router_tasks(task_id,root_session_id,scope_key,plan_key,item_key,
         source_key,create_digest,title,acceptance,depends_on,position,row_rev,goal_rev,change_rev,state)
@@ -224,7 +228,7 @@ fn interrupted_v6_rolls_back_then_reopens() -> TestResult {
     let fixture = Fixture::new()?;
     let db = v5_database(&fixture)?;
     let before = legacy_rows(&db)?;
-    db.execute_batch("CREATE TRIGGER interrupt_v6 BEFORE UPDATE ON schema_meta WHEN NEW.current_version=6
+    db.execute_batch("CREATE TRIGGER interrupt_v6 BEFORE INSERT ON schema_migrations WHEN NEW.version=6
         BEGIN SELECT RAISE(ABORT,'v6 interrupted'); END;")?;
     let err = fixture.open().expect_err("stop before recording v6");
     assert!(err.to_string().contains("v6 interrupted"), "{err:?}");
@@ -234,7 +238,7 @@ fn interrupted_v6_rolls_back_then_reopens() -> TestResult {
     drop(db);
     drop(fixture.open()?);
     let db = fixture.reader()?;
-    assert_eq!(schema_state(&db)?, (6, 6, 1, 1));
+    assert_eq!(schema_state(&db)?, (7, 7, 1, 1));
     assert_eq!(legacy_rows(&db)?, before);
     Ok(())
 }
@@ -255,13 +259,13 @@ fn concurrent_open_migrates_once_with_read_only_snapshot() -> TestResult {
         let peer = threads.spawn(open);
         let local = open()?;
         assert_eq!(peer.join().expect("peer opener")?, local);
-        assert_eq!(local.current_version, 6);
+        assert_eq!(local.current_version, 7);
         Ok(())
     })?;
     assert_eq!(schema_state(&reader)?, (5, 5, 0, 0));
-    assert_eq!(schema_state(&fixture.reader()?)?, (6, 6, 1, 1));
+    assert_eq!(schema_state(&fixture.reader()?)?, (7, 7, 1, 1));
     reader.execute_batch("COMMIT")?;
-    assert_eq!(schema_state(&reader)?, (6, 6, 1, 1));
+    assert_eq!(schema_state(&reader)?, (7, 7, 1, 1));
     let err = reader
         .execute("UPDATE schema_meta SET current_version=5", [])
         .expect_err("read-only connection");
@@ -278,7 +282,155 @@ fn busy_v5_writer_cannot_publish_partial_migration() -> TestResult {
     assert_eq!(schema_state(&fixture.reader()?)?, (5, 5, 0, 0));
     db.execute_batch("ROLLBACK")?;
     drop(fixture.open()?);
+    assert_eq!(schema_state(&db)?, (7, 7, 1, 1));
+    Ok(())
+}
+
+fn assignment_schema(db: &Connection) -> rusqlite::Result<(u32, u32)> {
+    db.query_row(
+        "SELECT (SELECT count(*) FROM schema_migrations
+                 WHERE version=7 AND name='v7_task_assignments'),
+                (SELECT count(*) FROM sqlite_master
+                 WHERE type='table' AND name='task_assignments')",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+}
+
+fn v6_database(fixture: &Fixture) -> TestResult<Connection> {
+    let db = v5_database(fixture)?;
+    register_writer(&db, 6)?;
+    db.execute_batch(include_str!("../src/schema/v6_router_tasks.sql"))?;
+    db.execute_batch(
+        "INSERT INTO schema_migrations VALUES (6,'v6_router_tasks',6);
+         UPDATE schema_meta SET current_version=6, min_reader_version=6;
+         INSERT INTO router_tasks VALUES
+            ('board-live','root','home','plan','check','plan',lower(hex(zeroblob(32))),
+             'Check','Confirm total','[]','plan_only','open',0,2,1,2),
+            ('board-old','root','home','plan','old','plan',lower(hex(zeroblob(32))),
+             'Draft','Old goal','[]','plan_only','deleted',1,3,2,3),
+            ('board-gone','retired','','board-gone','board-gone','board-gone',lower(hex(zeroblob(32))),
+             '','','[]','plan_only','root_deleted',0,1,1,1);",
+    )?;
     assert_eq!(schema_state(&db)?, (6, 6, 1, 1));
+    assert_eq!(assignment_schema(&db)?, (0, 0));
+    Ok(db)
+}
+
+fn router_rows(db: &Connection) -> rusqlite::Result<Vec<Vec<Value>>> {
+    let mut query =
+        db.prepare("SELECT * FROM router_tasks ORDER BY task_id")?;
+    let columns = query.column_count();
+    query
+        .query_map([], |row| (0..columns).map(|i| row.get(i)).collect())?
+        .collect()
+}
+
+fn assert_stale_writes_blocked(db: &Connection, statements: &[&str]) {
+    for sql in statements {
+        let result = db.execute(sql, []);
+        assert!(
+            matches!(&result, Err(err) if err.to_string().contains("v7 store writer")),
+            "{sql}: {result:?}"
+        );
+    }
+}
+
+fn assert_stale_queue_writes_blocked(db: &Connection) {
+    assert_stale_writes_blocked(
+        db,
+        &[
+            "INSERT INTO work_queue VALUES('new','session',NULL,'queued',1,NULL,'{}',1,2)",
+            "UPDATE work_queue SET status='running', assigned_slot=0 WHERE task_id='work'",
+            "DELETE FROM work_queue WHERE task_id='work'",
+            "INSERT INTO task_scopes VALUES('new','work','fs','/new','[]',3)",
+            "UPDATE task_scopes SET root_locator='/new' WHERE task_id='work'",
+            "DELETE FROM task_scopes WHERE task_id='work'",
+        ],
+    );
+}
+
+#[test]
+fn v6_upgrade_preserves_rows_and_fences_open_writers() -> TestResult {
+    const INSERT_ASSIGNMENT: &str =
+        "INSERT INTO task_assignments(assignment_id,task_id,goal_rev,slot_key,required,
+            operation_key,grant_id,origin_id,request_digest)
+         VALUES('a','board-live',1,'review',1,'operation','grant','origin',lower(hex(zeroblob(32))))";
+    let fixture = Fixture::new()?;
+    let stale = v6_database(&fixture)?;
+    let before = legacy_rows(&stale)?;
+    let tasks = router_rows(&stale)?;
+    drop(fixture.open()?);
+    assert_eq!(schema_state(&stale)?, (7, 7, 1, 1));
+    assert_eq!(assignment_schema(&stale)?, (1, 1));
+    assert_eq!(legacy_rows(&stale)?, before);
+    assert_eq!(router_rows(&stale)?, tasks);
+    let count: u32 = stale.query_row(
+        "SELECT count(*) FROM task_assignments",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(count, 0, "existing plans must remain unassigned");
+    assert_stale_queue_writes_blocked(&stale);
+    assert_stale_writes_blocked(&stale, &[
+        "INSERT INTO router_tasks VALUES('new','root','home','plan','new','append',
+         lower(hex(zeroblob(32))),'Title','Goal','[]','plan_only','open',2,1,1,4)",
+        "UPDATE router_tasks SET state='root_deleted' WHERE root_session_id='root'",
+        "DELETE FROM router_tasks WHERE task_id='board-live'",
+        INSERT_ASSIGNMENT,
+    ]);
+    let current = fixture.connect(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    register_writer(&current, 7)?;
+    current.execute_batch("PRAGMA foreign_keys = ON")?;
+    assert_eq!(current.execute(INSERT_ASSIGNMENT, [])?, 1);
+    assert_stale_writes_blocked(
+        &stale,
+        &[
+            "UPDATE task_assignments SET row_rev = row_rev + 1 WHERE assignment_id='a'",
+            "DELETE FROM task_assignments WHERE assignment_id='a'",
+        ],
+    );
+    drop(current);
+    drop(fixture.open()?);
+    assert_eq!(assignment_schema(&stale)?, (1, 1));
+    assert_eq!(legacy_rows(&stale)?, before);
+    assert_eq!(router_rows(&stale)?, tasks);
+    let binding: (String, u64) = stale.query_row(
+        "SELECT task_id, row_rev FROM task_assignments WHERE assignment_id='a'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    assert_eq!(binding, ("board-live".to_owned(), 1));
+    Ok(())
+}
+
+#[test]
+fn interrupted_v7_rolls_back_then_reopens() -> TestResult {
+    let fixture = Fixture::new()?;
+    let db = v6_database(&fixture)?;
+    let before = legacy_rows(&db)?;
+    let tasks = router_rows(&db)?;
+    db.execute_batch(
+        "CREATE TRIGGER interrupt_v7 BEFORE UPDATE ON schema_meta WHEN NEW.current_version=7
+         BEGIN SELECT RAISE(ABORT,'v7 interrupted'); END;",
+    )?;
+    let err = fixture.open().expect_err("interrupt v7 before commit");
+    assert!(err.to_string().contains("v7 interrupted"), "{err:?}");
+    assert_eq!(schema_state(&db)?, (6, 6, 1, 1));
+    assert_eq!(assignment_schema(&db)?, (0, 0));
+    assert_eq!(legacy_rows(&db)?, before);
+    assert_eq!(router_rows(&db)?, tasks);
+    // The failed upgrade must not leave writer fences on v6 tables.
+    assert_eq!(db.execute("UPDATE work_queue SET priority=1", [])?, 1);
+    assert_eq!(db.execute("UPDATE router_tasks SET title=title", [])?, 3);
+    db.execute_batch("DROP TRIGGER interrupt_v7")?;
+    drop(db);
+    drop(fixture.open()?);
+    let db = fixture.reader()?;
+    assert_eq!(schema_state(&db)?, (7, 7, 1, 1));
+    assert_eq!(assignment_schema(&db)?, (1, 1));
+    assert_eq!(legacy_rows(&db)?, before);
+    assert_eq!(router_rows(&db)?, tasks);
     Ok(())
 }
 

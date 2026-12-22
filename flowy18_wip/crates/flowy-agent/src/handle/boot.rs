@@ -600,6 +600,10 @@ impl AgentHandle {
                             && super::work_events::is_result_deliverable_to_chat(
                                 &rec, item,
                             )
+                            && super::router_tasks::settlement::current_update(
+                                &state, &engine, &item.worker_id, item.submission_id.as_deref(),
+                                Some(&item.result_key),
+                            )
                             && item.receipt_id.as_deref().is_none_or(|rid| {
                                 !active_receipt_ids.contains(rid)
                             })

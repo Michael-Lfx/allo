@@ -19,6 +19,31 @@ pub(super) fn enqueue_task_in_store(
     now: i64,
     scope_created_at_ms: i64,
 ) -> StoreResult<()> {
+    let (item, scope) = queue_records(
+        task_id,
+        session_id,
+        workspace_root,
+        payload_json,
+        now,
+        scope_created_at_ms,
+    )?;
+    store.with_short_write_tx(|tx| {
+        tx.enqueue_work(&item)?;
+        if let Some(scope_rec) = &scope {
+            tx.register_task_scope(scope_rec)?;
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn queue_records(
+    task_id: &str,
+    session_id: &str,
+    workspace_root: Option<&Path>,
+    payload_json: String,
+    now: i64,
+    scope_created_at_ms: i64,
+) -> StoreResult<(WorkQueueItem, Option<TaskScopeRecord>)> {
     let tid = TaskId::new(task_id)?;
     let sid = SessionId::new(session_id)?;
     let scope = workspace_root.map(|ws| TaskScopeRecord {
@@ -40,13 +65,7 @@ pub(super) fn enqueue_task_in_store(
         created_at_ms: now,
         updated_at_ms: now,
     };
-    store.with_short_write_tx(|tx| {
-        tx.enqueue_work(&item)?;
-        if let Some(scope_rec) = &scope {
-            tx.register_task_scope(scope_rec)?;
-        }
-        Ok(())
-    })
+    Ok((item, scope))
 }
 
 /// Atomically claims `target` from SQLite `work_queue` onto `slot`, even when

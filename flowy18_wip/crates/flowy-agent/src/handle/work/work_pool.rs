@@ -211,6 +211,36 @@ impl WorkSlotLease {
         self.business_write.as_ref()
     }
 
+    pub(in crate::handle) fn activate_assignment(
+        &mut self,
+        scope: &flowy_agent_store::RouterTaskScope,
+        row: &flowy_agent_store::RouterAssignment,
+        attempt_id: &str,
+        submission_id: &str,
+    ) -> Result<(), &'static str> {
+        if self.settled
+            || self.in_store
+            || row.receipt_id.as_ref() != Some(&self.task_id)
+        {
+            return Err("notice.target_changed_reselect");
+        }
+        self.pool
+            .runtime_store()?
+            .claim_assignment(
+                scope,
+                row,
+                &flowy_agent_store::AssignmentAttempt {
+                    attempt_id: attempt_id.to_owned(),
+                    submission_id: submission_id.to_owned(),
+                    slot: self.slot,
+                    now_ms: current_timestamp_i64(),
+                },
+            )
+            .map_err(|_| "notice.agent_busy")?;
+        self.in_store = true;
+        Ok(())
+    }
+
     pub(in crate::handle) const fn mark_started(&mut self) {
         self.default_drop_status = WorkQueueStatus::Failed;
     }
@@ -456,6 +486,36 @@ impl WorkPoolCoordinator {
         )
     }
 
+    pub(in crate::handle) fn bind_assignment(
+        &self,
+        scope: &flowy_agent_store::RouterTaskScope,
+        row: &flowy_agent_store::RouterAssignment,
+        receipt_id: &str,
+        workspace_root: Option<&Path>,
+        payload: String,
+        requirements: &str,
+    ) -> StoreResult<flowy_agent_store::RouterAssignment> {
+        let worker = row
+            .work_id
+            .as_deref()
+            .ok_or(flowy_agent_store::StoreError::RouterTaskConflict)?;
+        let (item, resource) = super::work_queue_sync::queue_records(
+            receipt_id,
+            worker,
+            workspace_root,
+            payload,
+            self.next_enqueue_timestamp_ms(),
+            current_timestamp_i64(),
+        )?;
+        self.ensure_store()?.bind_assignment(
+            scope,
+            row,
+            &item,
+            resource.as_ref(),
+            requirements,
+        )
+    }
+
     pub(in crate::handle) fn claim_slot_for_task(
         self: &Arc<Self>,
         task_id: &str,
@@ -532,7 +592,10 @@ impl WorkPoolCoordinator {
             drop(business_write);
             return Ok(None);
         };
-        let in_store = self.try_mark_sqlite_running(task_id, slot);
+        // A plan lease is provisional until the exact attempt is authorized
+        // just before engine start, after workspace and route admission.
+        let in_store = !task_id.starts_with("assignment-accepted-")
+            && self.try_mark_sqlite_running(task_id, slot);
         Ok(Some(WorkSlotLease {
             pool: Arc::clone(self),
             slot,

@@ -383,6 +383,22 @@ impl AgentRuntime {
                 self.state
                     .work_pool
                     .settle_task_status(&claim.receipt_id, pool_status);
+                if receipt_on_disk
+                    .as_ref()
+                    .is_some_and(AcceptedMessage::is_assignment)
+                {
+                    let saved = queue
+                        .get(&claim.receipt_id)
+                        .map_err(|_| "notice.session_storage_failed")?
+                        .ok_or("notice.session_storage_failed")?;
+                    crate::handle::router_tasks::settlement::settle(
+                        &self.state,
+                        engine
+                            .as_deref()
+                            .ok_or("notice.session_storage_failed")?,
+                        &saved,
+                    )?;
+                }
                 self.state.push_update(AgentUpdate::Receipt {
                     id: claim.receipt_id.clone(),
                     state: next_state,

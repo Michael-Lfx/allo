@@ -469,6 +469,16 @@ impl AgentRuntime {
             return Err("notice.agent_busy");
         }
         let resolved_route_key = self.ensure_session_route_allowed(&id)?;
+        if let Some(claim) = &pending_claim
+            && claim.receipt_id.starts_with("assignment-accepted-")
+        {
+            self.activate_plan_claim(
+                claim,
+                work_slot_lease.as_mut(),
+                &id,
+                evolved_worker_ver,
+            )?;
+        }
         lock(&state.active_turn_service_epochs)
             .insert(id.clone(), submit_service_epoch);
         let mut recorded_in_memory_scope_key: Option<String> = None;

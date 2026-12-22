@@ -16,6 +16,13 @@ use super::{
 };
 use crate::turn_context_scope_key;
 
+mod assignment;
+mod history;
+mod planned_dispatch;
+pub(super) mod settlement;
+pub use assignment::{RouterAssignmentAttempt, RouterTaskRole};
+pub(super) use planned_dispatch::PlannedDispatch;
+
 #[cfg(test)]
 mod tests;
 
@@ -29,6 +36,7 @@ const STORAGE_FAILED: &str = "notice.session_storage_failed";
 /// newly focused router, even if both scopes and revisions are equal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedRouterTaskPage {
+    pub root_session_id: String,
     pub turn_scope: TurnScope,
     pub page: RouterTaskPage,
 }
@@ -80,7 +88,11 @@ impl AgentHandle {
             None,
             |store, scope, turn_scope| {
                 let page = store.router_task_page(scope, cursor, limit)?;
-                Ok(ScopedRouterTaskPage { turn_scope, page })
+                Ok(ScopedRouterTaskPage {
+                    root_session_id: router_id.to_owned(),
+                    turn_scope,
+                    page,
+                })
             },
         )
     }

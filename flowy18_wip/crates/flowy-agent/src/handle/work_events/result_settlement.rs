@@ -90,6 +90,15 @@ pub(in crate::handle) fn commit_worker_question_result(
     state: &HostState,
     input: CommitResultInput<'_>,
 ) -> std::io::Result<Option<CommitResultOutcome>> {
+    commit_result(engine, state, input, false)
+}
+
+pub(in crate::handle) fn commit_result(
+    engine: &Engine,
+    state: &HostState,
+    input: CommitResultInput<'_>,
+    recovered: bool,
+) -> std::io::Result<Option<CommitResultOutcome>> {
     let (Some(mut worker_rec), Some(router_rec)) = (
         engine.session(input.worker_id),
         engine.session(input.router_id),
@@ -126,6 +135,21 @@ pub(in crate::handle) fn commit_worker_question_result(
         .transpose()?
         .flatten();
     let bound = receipt.as_ref();
+    let _plan_guard = bound
+        .filter(|r| r.is_assignment())
+        .map(|_| lock(&state.dispatch));
+    if let Some(r) = bound
+        && !crate::handle::router_tasks::settlement::may_publish(
+            state,
+            engine,
+            r,
+            input.worker_id,
+            sub,
+            recovered,
+        )
+    {
+        return Ok(None);
+    }
     let attempt = bound.and_then(|r| r.last_attempt_id.as_deref());
     let resumed = bound.is_some_and(|r| {
         message_receipt == Some(r.id.as_str())

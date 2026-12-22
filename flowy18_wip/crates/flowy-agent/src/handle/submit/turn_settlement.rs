@@ -646,6 +646,7 @@ pub(in crate::handle) fn spawn_turn_settlement<F>(
             }
             if !dep_superseded
                 && session_role == SessionRole::Worker
+                && crate::handle::router_tasks::settlement::current_update(&state,&engine,&id,expected_sub.as_deref(),None)
                 && let Some(root_id) = session_root_id
                 && root_id != id
             {

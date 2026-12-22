@@ -25,6 +25,19 @@ pub struct TaskBoardScope {
 }
 
 impl TaskBoardScope {
+    /// Keep the requested root separate from the delayed page's owner.
+    /// Recheck all bindings before publishing; page revision alone cannot detect rebinds.
+    #[must_use]
+    pub fn from_page(
+        root: &str,
+        page: &flowy_agent::ScopedRouterTaskPage,
+    ) -> Option<Self> {
+        if root != page.root_session_id {
+            return None;
+        }
+        Self::new(root, page.turn_scope.clone(), page.page.revision)
+    }
+
     /// Call once at admission with a live-validated turn scope. Deriving the
     /// project's canonical key can touch the filesystem. Rendering cannot.
     #[must_use]
@@ -94,6 +107,8 @@ pub struct BoardAssignmentInput<'a> {
     pub assignment_id: &'a str,
     pub work_id: &'a str,
     pub receipt_id: &'a str,
+    /// Host-confirmed state of this exact receipt, never the aggregate Worker state.
+    pub receipt_state: ChildWorkState,
     pub attempt: Option<BoardAttempt<'a>>,
 }
 
@@ -241,6 +256,7 @@ fn public_answer(
             != Some(attempt.origin_message_id)
         || result.contract_revision != attempt.contract_revision
         || work.contract_revision != Some(attempt.contract_revision)
+        || binding.receipt_state != ChildWorkState::Completed
         || work.state != ChildWorkState::Completed
         || !work.missing_items.is_empty()
         || result.legacy_fallback
@@ -305,10 +321,13 @@ pub fn project_task_board(
             || binding.work_id.trim().is_empty()
             || !receipts.insert(binding.receipt_id)
             || !assignment_ids.insert(binding.assignment_id)
-            || by_work.insert(binding.work_id, binding).is_some()
         {
             return None;
         }
+        by_work
+            .entry(binding.work_id)
+            .or_insert_with(Vec::new)
+            .push(binding);
     }
 
     let origins = root
@@ -337,21 +356,27 @@ pub fn project_task_board(
             title: public_label(&work.title, 80),
             state: work.state,
         };
-        let Some(binding) = by_work.get(work.work_id.as_str()) else {
+        let Some(roles) = by_work.get(work.work_id.as_str()) else {
             ungrouped.push(member);
             continue;
         };
-        if let Some(&index) = positions.get(binding.key.task_id) {
-            rows[index].assignments.push(TaskAssignment {
-                assignment_id: binding.assignment_id.to_owned(),
-                receipt_id: binding.receipt_id.to_owned(),
-                attempt_id: binding
-                    .attempt
-                    .as_ref()
-                    .map(|a| a.attempt_id.to_owned()),
-                member,
-                conclusion: public_answer(binding, work, scope, &origins),
-            });
+        for binding in roles {
+            if let Some(&index) = positions.get(binding.key.task_id) {
+                rows[index].assignments.push(TaskAssignment {
+                    assignment_id: binding.assignment_id.to_owned(),
+                    receipt_id: binding.receipt_id.to_owned(),
+                    attempt_id: binding
+                        .attempt
+                        .as_ref()
+                        .map(|a| a.attempt_id.to_owned()),
+                    member: TaskMember {
+                        work_id: member.work_id.clone(),
+                        title: member.title.clone(),
+                        state: binding.receipt_state,
+                    },
+                    conclusion: public_answer(binding, work, scope, &origins),
+                });
+            }
         }
     }
     Some(PendingTaskBoard {

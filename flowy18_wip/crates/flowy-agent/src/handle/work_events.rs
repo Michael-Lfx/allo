@@ -37,7 +37,8 @@ pub(super) use inbox::{
     schedule_router_inbox_flush, settle_announcement,
 };
 pub(super) use result_settlement::{
-    CommitResultInput, commit_worker_question_result, worker_failure_error_key,
+    CommitResultInput, commit_result, commit_worker_question_result,
+    worker_failure_error_key,
 };
 pub use text_sanitization::sanitize_user_facing_text;
 pub(super) use text_sanitization::{

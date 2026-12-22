@@ -1,5 +1,10 @@
 //! `SQLite` WAL runtime, synchronous short-write transactions, and passive checkpointing.
 
+mod assignments;
+pub use assignments::{
+    AssignmentAttempt, AssignmentDraft, AssignmentOutcome, AssignmentPhase,
+    AssignmentProgress, RouterAssignment,
+};
 mod persistence_records;
 mod read_queries;
 mod router_tasks;
