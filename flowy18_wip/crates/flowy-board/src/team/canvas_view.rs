@@ -100,6 +100,10 @@ impl TeamCanvasView {
             return project_scene(scene, expanded, order);
         }
         let mut projected = project_scene(scene, false, order);
+        // Keep attention lanes first and running work above the queued backlog.
+        projected.visible_members.sort_by_key(|m| {
+            (m.lane, m.node.state == flowy_agent::ChildWorkState::Queued)
+        });
         projected.folded_idle.append(&mut projected.history_members);
         projected.should_draw_tree |= !projected.folded_idle.is_empty();
         if expanded || projected.folded_idle.len() < SESSION_GROUP_MIN {

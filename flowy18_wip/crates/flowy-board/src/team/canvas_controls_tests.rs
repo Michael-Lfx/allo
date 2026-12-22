@@ -157,3 +157,20 @@ fn team_session_narrow_mixed_controls_and_locate_keep_cards_readable(
         assert_eq!(view.camera(), TeamCanvasCamera::default());
     });
 }
+
+#[gpui::test]
+fn team_session_running_member_precedes_queued_backlog(cx: &mut TestAppContext) {
+    let (_h, canvas, _, vcx) =
+        open_canvas_window_in_mode(cx, 500., 480., false, TeamCanvasLabels::zh_cn(), true);
+    let mut scene = build_many_members_scene(17, 1);
+    for member in &mut scene.members {
+        member.state = ChildWorkState::Queued;
+        member.has_unresolved_blocker = false;
+    }
+    scene.members[16].state = ChildWorkState::Running;
+    let first = TeamNodeId::Member(scene.members[16].key.clone());
+    canvas.update(vcx, |view, cx| {
+        view.sync_scene(scene, cx);
+        assert_eq!(view.current_layout().unwrap().children[0].id, first);
+    });
+}

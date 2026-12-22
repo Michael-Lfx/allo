@@ -3704,9 +3704,10 @@ fn drawer_image_preview_preserves_aspect_height_and_drains_when_studio_unmounted
         let sid = panel.agent.create_session().expect("create session");
         panel.open_session(&sid, cx);
         panel.surface = StudioSurface::Chat;
-        panel
-            .drawer
-            .update(cx, |drawer, _| drawer.drawer_open = true);
+        panel.drawer.update(cx, |drawer, _| {
+            drawer.drawer_width = 360.0;
+            drawer.drawer_open = true;
+        });
         panel.set_preview_file(Some(landscape.clone()), cx);
     });
     draw_settled(cx);
