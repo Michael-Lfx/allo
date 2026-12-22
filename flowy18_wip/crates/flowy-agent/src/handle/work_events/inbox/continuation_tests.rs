@@ -495,3 +495,5 @@ fn sc03c_later_instruction_preempts_a_late_gap() {
     task.wait_for_results(1);
     task.assert_no_review();
 }
+
+mod progress_query_tests;

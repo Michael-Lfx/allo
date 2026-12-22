@@ -151,6 +151,7 @@ pub(super) fn sync_composer_for_handoff(
 }
 
 pub(super) enum PromptSubmissionPlan {
+    GoalProgress,
     Reject(&'static str),
     ReviseWork {
         target: ActiveRevisionTarget,
@@ -252,6 +253,16 @@ pub(super) fn plan_prompt_submission(
             "reject"
         );
         return PromptSubmissionPlan::Reject("notice.prompt_empty");
+    }
+    // Never infer read-only intent from free text, even when the eventual
+    // model turn would only call query_work_status. Raw input also excludes
+    // revisions, quotes, attachment trays and rich tokens.
+    if raw_plain_text.as_deref() == Some("/progress")
+        && submission.text == "/progress"
+        && flowy_agent::is_plain_text_submission(&submission)
+        && composer.read(cx).memory_preview_entries().is_empty()
+    {
+        return PromptSubmissionPlan::GoalProgress;
     }
     let active_session = if revision_target.is_some() {
         agent.active_session_id()

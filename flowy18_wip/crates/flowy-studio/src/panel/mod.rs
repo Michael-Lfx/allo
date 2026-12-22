@@ -114,6 +114,7 @@ pub struct StudioPanel {
     submission: Option<u128>,
     pub(crate) submission_pending: bool,
     submission_generation: u64,
+    progress_sequence: u64,
     pub(crate) submission_stop: Option<Arc<AtomicBool>>,
     pub(crate) working: Entity<WorkingIndicator>,
     pub(crate) status: flowy_agent::TurnStatus,

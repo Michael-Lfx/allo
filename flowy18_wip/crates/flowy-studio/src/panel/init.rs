@@ -606,6 +606,7 @@ impl StudioPanel {
             submission: None,
             submission_pending: false,
             submission_generation: 0,
+            progress_sequence: 0,
             submission_stop: None,
             working,
             status,

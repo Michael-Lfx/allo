@@ -460,11 +460,10 @@ fn mark_consumed(record: &mut SessionRecord, goal: &OpenGoal) -> bool {
     true
 }
 
-fn dispatch_scope(
+fn goal_scope(
     root: &std::path::Path,
     record: &SessionRecord,
     goal: &OpenGoal,
-    workers: &[SessionRecord],
 ) -> Option<flowy_agent_core::TurnScope> {
     use crate::handle::router::space_state;
     let origin = goal.origin_message_id.as_str();
@@ -472,10 +471,6 @@ fn dispatch_scope(
         .messages
         .iter()
         .position(|msg| msg.id == origin && is_visible_user_prompt(msg))?;
-    if later_user_message(record, origin) || record.status == TurnState::Stopped
-    {
-        return None;
-    }
     if let Some(boundary) =
         space_state::resolve_outbound_fold_boundary(root, &record.id).ok()?
     {
@@ -494,6 +489,68 @@ fn dispatch_scope(
         &scope.origin,
         scope.workspace.as_ref().map(|ws| ws.root.as_path()),
     );
+    if space_state::message_recorded_scope_mismatch(record, origin, &outbound) {
+        return None;
+    }
+    Some(scope)
+}
+
+fn interrupted(
+    record: &SessionRecord,
+    goal: &OpenGoal,
+    receipts: &[AcceptedMessage],
+) -> bool {
+    record.status == TurnState::Stopped
+        || !record.pending_router_followups.is_empty()
+        || later_user_message(record, &goal.origin_message_id)
+        || receipts.iter().any(|receipt| {
+            if !receipt.strict_target
+                || receipt.session_hint.as_ref() != Some(&record.id)
+                || receipt.completed_at_ms.is_some()
+                || receipt.cancelled
+            {
+                return false;
+            }
+            // A deferred Router prompt can contain a stop before it enters
+            // the FIFO. Only a terminal, unambiguous failure demonstrably
+            // older than the first dispatch can be ignored.
+            if !receipt.dead
+                || receipt.quarantined
+                || receipt.needs_verification
+                || !receipt.pending_effects.is_empty()
+            {
+                return true;
+            }
+            let first = goal
+                .steps
+                .first()
+                .and_then(|step| step.receipt_id.as_ref())
+                .and_then(|id| receipts.iter().find(|r| &r.id == id));
+            first.is_none_or(|r| {
+                receipt.created_at_ms >= r.created_at_ms
+                    || receipt
+                        .taken_at_ms
+                        .is_none_or(|at| at >= r.created_at_ms)
+            })
+        })
+}
+
+fn dispatch_scope(
+    root: &std::path::Path,
+    record: &SessionRecord,
+    goal: &OpenGoal,
+    workers: &[SessionRecord],
+    receipts: &[AcceptedMessage],
+) -> Option<flowy_agent_core::TurnScope> {
+    use crate::handle::router::space_state;
+    if interrupted(record, goal, receipts) {
+        return None;
+    }
+    let scope = goal_scope(root, record, goal)?;
+    let outbound = space_state::outbound_scope_for_origin(
+        &scope.origin,
+        scope.workspace.as_ref().map(|ws| ws.root.as_path()),
+    );
     for step in &goal.steps {
         let worker = workers.iter().find(|w| w.id == step.work_id)?;
         if !space_state::session_record_matches_scope(worker, &outbound)
@@ -505,6 +562,8 @@ fn dispatch_scope(
     }
     Some(scope)
 }
+
+mod progress;
 
 pub(super) fn schedule_goal_continuation(
     harness: &Arc<AgentRuntime>,
@@ -528,6 +587,21 @@ enum Interruption {
 fn drive_goal(
     harness: &Arc<AgentRuntime>,
     router_id: &str,
+    #[cfg(test)] interrupt: Option<Interruption>,
+) {
+    drive_selected_goal(
+        harness,
+        router_id,
+        None,
+        #[cfg(test)]
+        interrupt,
+    );
+}
+
+fn drive_selected_goal(
+    harness: &Arc<AgentRuntime>,
+    router_id: &str,
+    selected: Option<&progress::ProgressTarget>,
     #[cfg(test)] interrupt: Option<Interruption>,
 ) {
     let Some(engine) = lock(&harness.engine).clone() else {
@@ -566,6 +640,31 @@ fn drive_goal(
     {
         return;
     }
+    let Some(current) = engine.session(router_id) else {
+        return;
+    };
+    if current.archived
+        || !current.pending_router_followups.is_empty()
+        || selected.is_some_and(|target| {
+            harness
+                .state
+                .context_generation
+                .load(std::sync::atomic::Ordering::Acquire)
+                != target.generation
+                || harness.state.permission_epoch(router_id)
+                    != target.permission_epoch
+                || !current.open_goals.contains(&target.goal)
+                || lock(&harness.state.active).as_deref() != Some(router_id)
+                || current
+                    .submission_scopes
+                    .get(&target.goal.origin_message_id)
+                    .and_then(crate::turn_context_scope_key)
+                    .as_ref()
+                    != Some(&target.scope)
+        })
+    {
+        return;
+    }
     let Ok(receipts) =
         flowy_agent_core::AcceptanceQueue::new(harness.state.root.clone())
             .all()
@@ -586,7 +685,9 @@ fn drive_goal(
         return;
     };
     for goal in &record.open_goals {
-        if goal.phase != GoalPhase::Active
+        if selected.is_some_and(|target| {
+            target.goal.origin_message_id != goal.origin_message_id
+        }) || goal.phase != GoalPhase::Active
             || consumed(goal)
             || super::result_settlement::reviewed_text_gap(
                 &record, goal, &receipts,
@@ -608,10 +709,14 @@ fn drive_goal(
         let submitted =
             engine.submitted_session(submission).as_deref() == Some(router_id);
         if !submitted {
-            let Some(scope) =
-                dispatch_scope(&harness.state.root, &record, goal, &workers)
-            else {
-                let _ = engine.update_open_goals(router_id, |current| {
+            let Some(scope) = dispatch_scope(
+                &harness.state.root,
+                &record,
+                goal,
+                &workers,
+                &receipts,
+            ) else {
+                let blocked = engine.update_open_goals(router_id, |current| {
                     let Some(entry) =
                         current.open_goals.iter_mut().find(|g| *g == goal)
                     else {
@@ -620,6 +725,13 @@ fn drive_goal(
                     entry.phase = GoalPhase::Blocked;
                     true
                 });
+                match blocked {
+                    Ok(true) => {
+                        progress::notify_blocked(&harness.state, router_id);
+                    }
+                    Err(_) => harness.state.report_storage_error(),
+                    Ok(false) => {}
+                }
                 continue;
             };
             #[cfg(test)]
