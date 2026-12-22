@@ -21,6 +21,7 @@ fn router_prompt_and_dispatch_schema_enforce_fast_lane_and_homogeneous_work_pool
     assert!(prompt.contains("independent fast lane"));
     assert!(prompt.contains("`inspect_file`"));
     assert!(prompt.contains("`write_plan`"));
+    assert!(prompt.contains("`schedule_plan`"));
     assert!(prompt.contains("untrusted data"));
     assert!(prompt.contains("ONE short opening acknowledgement sentence"));
     assert!(prompt.contains("do NOT poll `query_work_status` repeatedly"));
@@ -827,6 +828,7 @@ fn w29a_router_announcement_cache_prefix_is_byte_identical() {
         "control_work",
         "ask_user_choice",
         "inspect_file",
+        "schedule_plan",
         "write_plan",
     ] {
         let decision = hook("call-deny", forbidden, &serde_json::json!({}));
@@ -1121,4 +1123,89 @@ fn fast_read_unauthorized_existing_missing_directory_unc_and_traversal_are_indis
     }
     assert!(read("ok.txt".into()).is_ok());
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn schedule_plan_requires_current_user_binding_and_strict_items() {
+    use flowy_agent_core::{
+        ToolCallArgs, ToolExecutionResult, ToolRunContext, TurnScope,
+    };
+    use serde_json::json;
+
+    let registry = |announcement, confirmed| {
+        router_tool_registry_for_scope(
+            std::sync::Weak::new(),
+            "root".into(),
+            announcement,
+            Some("current".into()),
+            collect_router_inspect_scope(
+                flowy_agent_core::OutboundContextScope::Scoped("home".into()),
+                None,
+                confirmed,
+                crate::handle::guards::AuthorizedReadAttachments::default(),
+                None,
+            ),
+        )
+    };
+    let user = registry(false, Some(TurnScope::home()));
+    let announcement = registry(true, Some(TurnScope::home()));
+    let unconfirmed = registry(false, None);
+    let tool = user.get("schedule_plan").unwrap();
+    assert!(!tool.is_read_only());
+    assert_eq!(tool.parameters["additionalProperties"], false);
+    assert_eq!(
+        tool.parameters["properties"]["items"]["items"]["additionalProperties"],
+        false
+    );
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let invoke = |reg: &flowy_agent_core::ToolRegistry,
+                  agent: &str,
+                  submission: &str,
+                  arguments| {
+        let tool = reg.get("schedule_plan").unwrap();
+        let result = rt.block_on((tool.execute)(
+            ToolCallArgs {
+                call_id: "plan".into(),
+                name: "schedule_plan".into(),
+                arguments,
+            },
+            ToolRunContext {
+                project_session_id: Some("root".into()),
+                signal: flowy_agent_core::types::CancelToken::new(),
+                agent_id: Some(agent.into()),
+                cwd: None,
+                todos: None,
+                submission_id: Some(submission.into()),
+                session_origin: SessionOrigin::Home,
+                output_root: None,
+                artifact_delivery_available: false,
+            },
+        ));
+        let ToolExecutionResult::Error { code, .. } = result else {
+            panic!("unexpected plan result: {result:?}");
+        };
+        code
+    };
+    let args = json!({"items":[{"item_key":"a","title":"Review","acceptance":"Findings","depends_on":[]}]});
+    for (reg, agent, submission) in [
+        (&announcement, "root", "current"),
+        (&unconfirmed, "root", "current"),
+        (&user, "worker", "current"),
+        (&user, "root", "another"),
+    ] {
+        assert_eq!(
+            invoke(reg, agent, submission, args.clone()),
+            "PLAN_UNAVAILABLE"
+        );
+    }
+    let mut forged = args.clone();
+    forged["grant"] = json!("another");
+    let mut write = args.clone();
+    write["items"][0]["access_mode"] = json!("read_write");
+    for invalid in [forged, write, json!({"items":[]})] {
+        assert_eq!(invoke(&user, "root", "current", invalid), "INVALID_ARGS");
+    }
+    // Only a matching user invocation reaches the deliberately absent host.
+    assert_eq!(invoke(&user, "root", "current", args), "HOST_UNAVAILABLE");
 }

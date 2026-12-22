@@ -6,6 +6,8 @@ use super::{
 };
 use crate::{TaskScopeRecord, WorkQueueItem};
 
+const SCHEDULED_SLOT: &str = "scheduled-read-v1";
+
 fn recheck(
     conn: &Connection,
     scope: &RouterTaskScope,
@@ -55,6 +57,23 @@ fn updated(
 }
 
 impl RuntimeStore {
+    /// Skip scheduler paging when this scope has no live unsettled reads.
+    pub fn has_scheduled_tasks(
+        &self,
+        scope: &RouterTaskScope,
+    ) -> StoreResult<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM router_tasks t JOIN task_assignments a USING(task_id)
+             WHERE t.root_session_id=?1 AND t.scope_key=?2 AND a.slot_key=?3
+               AND t.state='open' AND t.goal_rev=a.goal_rev
+               AND a.phase IN ('prepared','reserved','bound')
+               AND (a.outcome IS NULL OR a.outcome='uncertain'))",
+            params![scope.root_session_id, scope.scope_key, SCHEDULED_SLOT],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Limit startup repair to receipts that crossed the durable start gate.
     pub fn assignment_is_settled(&self, receipt: &str) -> StoreResult<bool> {
         let conn = self.lock_conn()?;

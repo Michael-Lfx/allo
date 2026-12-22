@@ -352,6 +352,11 @@ impl AgentRuntime {
                 Arc::downgrade(self),
                 id.clone(),
                 is_router_announcement,
+                submission_key.filter(|_| {
+                    !is_internal_event_turn
+                        && matches!(prompt_source, MessageSource::User)
+                        && confirmed_turn_scope.is_some()
+                }),
                 inspect_scope,
             );
             run_config.pre_tool_hook = Some(if is_router_announcement {

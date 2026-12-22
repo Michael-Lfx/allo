@@ -1,6 +1,7 @@
 //! Versioned responsibilities. All cross-store work stays outside SQL transactions.
 mod activation;
 mod decision;
+pub(super) use decision::insert as insert_assignment;
 mod progress;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -13,7 +14,7 @@ use crate::{
 };
 
 /// One slot in a complete declaration on a goal revision.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct AssignmentDraft {
     pub slot_key: String,
     pub required: bool,

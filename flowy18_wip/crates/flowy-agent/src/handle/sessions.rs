@@ -1506,6 +1506,7 @@ impl AgentHandle {
         if let Some(notify_id) = prepared.notify_fold_router {
             state.push_update(AgentUpdate::Session { id: notify_id });
         }
+        self.inner.wake_plans();
         Ok(prepared.router_id)
     }
 
@@ -2190,6 +2191,7 @@ impl AgentHandle {
             .state
             .context_generation
             .fetch_add(1, Ordering::AcqRel);
+        self.inner.wake_plans();
     }
 
     /// Set the explicit origin used by sessions created through the host.
@@ -2376,6 +2378,7 @@ impl AgentHandle {
             .state
             .context_generation
             .fetch_add(1, Ordering::AcqRel);
+        self.inner.wake_plans();
         Ok(())
     }
 

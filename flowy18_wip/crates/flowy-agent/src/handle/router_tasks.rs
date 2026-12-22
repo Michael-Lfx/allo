@@ -11,14 +11,21 @@ use flowy_agent_store::{
 };
 
 use super::{
-    AgentHandle, MessageSource, Role, SessionOrigin, SessionRecord,
-    SessionRole, lock, router::space_state, sessions::validate_turn_scope,
+    AgentHandle, AgentRuntime, MessageSource, Role, SessionOrigin,
+    SessionRecord, SessionRole, lock, router::space_state,
+    sessions::validate_turn_scope,
 };
 use crate::turn_context_scope_key;
 
 mod assignment;
 mod history;
 mod planned_dispatch;
+mod scheduler;
+impl PlannedDispatch {
+    pub(in crate::handle) fn scheduled_read(&self) -> bool {
+        self.row.slot_key == scheduler::SLOT
+    }
+}
 pub(super) mod settlement;
 pub use assignment::{RouterAssignmentAttempt, RouterTaskRole};
 pub(super) use planned_dispatch::PlannedDispatch;
@@ -263,7 +270,24 @@ impl AgentHandle {
             TurnScope,
         ) -> StoreResult<T>,
     ) -> Result<T, &'static str> {
-        let state = &self.inner.state;
+        self.inner
+            .with_router_tasks(router_id, source, append_to, operation)
+    }
+}
+
+impl AgentRuntime {
+    fn with_router_tasks<T>(
+        &self,
+        router_id: &str,
+        source: Option<&str>,
+        append_to: Option<&str>,
+        operation: impl FnOnce(
+            &RuntimeStore,
+            &RouterTaskScope,
+            TurnScope,
+        ) -> StoreResult<T>,
+    ) -> Result<T, &'static str> {
+        let state = &self.state;
         let _dispatch = lock(&state.dispatch);
         if self.is_initializing() {
             return Err("library.loading");
@@ -277,7 +301,7 @@ impl AgentHandle {
             return Err(UNAVAILABLE);
         }
         let generation = self.context_generation();
-        let engine = lock(&self.inner.engine).clone().ok_or(STORAGE_FAILED)?;
+        let engine = lock(&self.engine).clone().ok_or(STORAGE_FAILED)?;
         let record = engine.session(router_id).ok_or(UNAVAILABLE)?;
         if record.role != SessionRole::Router
             || record.root_session_id.is_some()
@@ -331,7 +355,7 @@ impl AgentHandle {
         &self,
         record: &SessionRecord,
     ) -> Result<TurnScope, &'static str> {
-        let state = &self.inner.state;
+        let state = &self.state;
         let workspace = {
             let live = lock(&state.live);
             let session = live.get(&record.id).ok_or(UNAVAILABLE)?;

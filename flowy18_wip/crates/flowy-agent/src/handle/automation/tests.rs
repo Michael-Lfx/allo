@@ -511,6 +511,7 @@ fn conversation_automations_report_host_state_for_the_router() {
             Arc::downgrade(&handle.inner),
             router_id.clone(),
             false,
+            None,
             inspect,
         );
         let tool = registry.get("query_work_status").unwrap();

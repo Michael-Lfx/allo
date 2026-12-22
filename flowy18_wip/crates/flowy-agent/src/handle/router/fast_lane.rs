@@ -107,6 +107,7 @@ pub(in crate::handle) fn router_tool_registry(
         harness,
         router_id,
         is_announcement,
+        None,
         default_scope,
     )
 }
@@ -117,6 +118,7 @@ pub(in crate::handle) fn router_tool_registry_for_scope(
     harness: Weak<AgentRuntime>,
     router_id: String,
     is_announcement: bool,
+    plan_submission: Option<String>,
     inspect_scope: RouterInspectScope,
 ) -> ToolRegistry {
     let registry = ToolRegistry::new();
@@ -143,6 +145,13 @@ pub(in crate::handle) fn router_tool_registry_for_scope(
         router_id.clone(),
         inspect_scope.clone(),
     ));
+    registry.register(super::schedule_plan::tool(
+        Weak::clone(&harness),
+        router_id.clone(),
+        plan_submission
+            .filter(|_| !is_announcement)
+            .zip(inspect_scope.confirmed_turn_scope.clone()),
+    ));
     registry.register(router_write_plan_tool(
         harness,
         router_id,
@@ -155,7 +164,7 @@ pub(in crate::handle) fn router_tool_registry_for_scope(
 /// announcement turns so Breakpoint #1 L0 tool definitions stay byte-identical
 /// while physically permitting ONLY read-only `query_work_status` and rejecting
 /// every other tool (`dispatch_work`, `control_work`, `ask_user_choice`,
-/// `inspect_file`, `write_plan`) with `ANNOUNCEMENT_TOOL_FORBIDDEN`.
+/// `inspect_file`, `schedule_plan`, `write_plan`) with `ANNOUNCEMENT_TOOL_FORBIDDEN`.
 pub(in crate::handle) fn build_announcement_pre_tool_hook() -> PreToolHook {
     Arc::new(
         |_call_id: &str, tool_name: &str, _args: &serde_json::Value| {

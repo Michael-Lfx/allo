@@ -2932,6 +2932,7 @@ fn w30a_inspect_file_stays_read_only_and_guards_conflicting_target_locks() {
         Arc::downgrade(&handle.inner),
         router_id.clone(),
         false,
+        None,
         super::router::collect_router_inspect_scope(
             outbound,
             Some(ws.clone()),

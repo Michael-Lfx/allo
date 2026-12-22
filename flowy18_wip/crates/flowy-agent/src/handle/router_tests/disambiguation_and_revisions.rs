@@ -2377,6 +2377,7 @@ fn s2_t2c_oversize_binary_missing_running_and_announcement_restrictions() {
         "control_work",
         "ask_user_choice",
         "inspect_file",
+        "schedule_plan",
         "write_plan",
     ] {
         assert!(matches!(

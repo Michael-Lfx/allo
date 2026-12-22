@@ -439,3 +439,4 @@ fn recover_root_deletion(committed: bool, block_first_boot: bool) {
         Err(super::StoreError::RouterTaskNotFound)
     ));
 }
+mod scheduling;

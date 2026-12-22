@@ -1,7 +1,9 @@
 //! Explicit, structured delegation. Saving a plan never invokes this path.
+use std::sync::Arc;
+
 use super::{
-    AgentHandle, BoardTaskId, RouterTask, StoreError, StoreResult,
-    check_submission, history, lock,
+    AgentHandle, AgentRuntime, BoardTaskId, RouterTask, StoreError,
+    StoreResult, check_submission, history, lock,
 };
 
 use flowy_agent_core::WorkAccessMode;
@@ -23,7 +25,7 @@ pub struct RouterTaskRole {
 }
 
 impl RouterTaskRole {
-    fn draft(&self, grant: &str) -> StoreResult<AssignmentDraft> {
+    pub(super) fn draft(&self, grant: &str) -> StoreResult<AssignmentDraft> {
         if self.brief.trim().is_empty()
             || self
                 .target_work_id
@@ -182,6 +184,18 @@ impl AgentHandle {
         id: &AssignmentId,
         role: &RouterTaskRole,
     ) -> Result<RouterAssignment, &'static str> {
+        self.inner.dispatch_router_assignment(root, grant, id, role)
+    }
+}
+
+impl AgentRuntime {
+    pub(super) fn dispatch_router_assignment(
+        self: &Arc<Self>,
+        root: &str,
+        grant: &str,
+        id: &AssignmentId,
+        role: &RouterTaskRole,
+    ) -> Result<RouterAssignment, &'static str> {
         let (scope, turn_scope, row) = self.with_router_tasks(
             root,
             Some(grant),
@@ -211,7 +225,7 @@ impl AgentHandle {
             explicit_dispatch_turn_scope: Some(turn_scope),
             ..Default::default()
         };
-        self.inner.dispatch_plan_role(root, request, scope, row)?;
+        self.dispatch_plan_role(root, request, scope, row)?;
         self.with_router_tasks(root, Some(grant), None, |db, scope, _| {
             db.assignment(scope, id)
         })

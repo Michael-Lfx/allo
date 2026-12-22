@@ -357,6 +357,7 @@ pub(super) struct HostState {
     pub(super) rollback_reserve_override_bytes: AtomicU64,
     pub(super) autonomous_drain: AtomicBool,
     pub(super) shutdown_requested: AtomicBool,
+    pub(super) plan_pass: Mutex<Option<bool>>,
     pub(super) drain_wakeup_scheduled: AtomicBool,
     /// Epoch ms deadline of the currently scheduled drain backoff sleep (`0` = none).
     pub(super) drain_sleep_until_ms: AtomicU64,
@@ -579,6 +580,7 @@ impl HostState {
             autonomous_drain: AtomicBool::new(false),
             read_delegation: Mutex::new(None),
             shutdown_requested: AtomicBool::new(false),
+            plan_pass: Mutex::new(None),
             drain_wakeup_scheduled: AtomicBool::new(false),
             drain_sleep_until_ms: AtomicU64::new(0),
             drain_cancel: CancelToken::new(),
