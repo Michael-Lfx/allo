@@ -756,6 +756,7 @@ fn revise_work_rolls_back_registered_correction_on_phase2_queue_full_and_boot_sy
                 &router_id,
                 crate::handle::router::DispatchWorkRequest {
                     brief: "initial work".to_owned(),
+                    expected_files: vec!["A.txt".into()],
                     requested_mode: Some(
                         flowy_agent_core::WorkAccessMode::ReadWrite,
                     ),
@@ -793,12 +794,15 @@ fn revise_work_rolls_back_registered_correction_on_phase2_queue_full_and_boot_sy
             .revise_work(
                 &router_id,
                 &worker_id,
-                "should not resurrect",
+                "只读 A.txt，另存并只交付 B.txt",
                 "req-full-phase2",
             )
             .expect_err("phase 2 queue full must reject");
         assert_eq!(err, "WORK_QUEUE_FULL");
-        assert!(fence.is_revoked(), "queue failure must never restore a revoked attempt");
+        assert!(
+            fence.is_revoked(),
+            "queue failure must never restore a revoked attempt"
+        );
         handle.set_before_revise_enqueue_hook(None);
         drop(handle);
 
@@ -812,8 +816,31 @@ fn revise_work_rolls_back_registered_correction_on_phase2_queue_full_and_boot_sy
         assert!(
             !all_receipts
                 .iter()
-                .any(|r| r.text == "should not resurrect"),
+                .any(|r| r.text == "只读 A.txt，另存并只交付 B.txt"),
             "rejected WORK_QUEUE_FULL revision must never resurrect on reboot: {all_receipts:?}"
+        );
+        reopened.set_autonomous_drain(false);
+        reopened
+            .inner
+            .state
+            .work_pool
+            .settle_task_status("filler-1", WorkQueueStatus::Completed);
+        let format = reopened
+            .revise_work(
+                &router_id,
+                &worker_id,
+                "只改格式",
+                "format-after-full",
+            )
+            .unwrap();
+        let next = reopened.receipt_by_id(&format.receipt_id).unwrap();
+        assert!(next.expected_write_paths.is_empty());
+        assert_eq!(
+            next.expected_deliverables
+                .iter()
+                .map(|item| item.label())
+                .collect::<Vec<_>>(),
+            ["A.txt"]
         );
         drop(reopened);
     }

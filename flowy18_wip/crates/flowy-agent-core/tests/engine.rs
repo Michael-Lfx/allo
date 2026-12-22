@@ -231,6 +231,67 @@ fn delivery_stream_with_gate(
 }
 
 #[tokio::test]
+async fn admitted_turn_settles_against_its_own_contract_after_retarget() {
+    use flowy_agent_core::{
+        CorrectionRecord, RequiredDeliverable, SubmissionOutcome, WorkContract,
+    };
+    let scratch = Scratch::new("contract-switch");
+    let mut cfg = config();
+    let contract = |name: &str| WorkContract {
+        revision: 1,
+        required_items: vec![RequiredDeliverable {
+            filename: Some(name.into()),
+            extension: "txt".into(),
+        }],
+        ..Default::default()
+    };
+    cfg.work_contract = Some(contract("A.txt"));
+    let engine = Arc::new(
+        Engine::open(
+            scratch.0.clone(),
+            cfg.clone(),
+            Arc::new(Recorder::default()),
+        )
+        .unwrap(),
+    );
+    engine.create_session("old".into(), 1).unwrap();
+    let pending = engine
+        .start_with_config(
+            "old".into(),
+            "original".into(),
+            cfg,
+            Some(text_stream("no file")),
+            Some(42),
+        )
+        .unwrap();
+    engine
+        .register_correction_with_contract(
+            "old",
+            CorrectionRecord {
+                correction_id: "change".into(),
+                pending_contract: Some(contract("B.txt")),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    engine
+        .mark_work_correction_enqueued("old", "change", "next")
+        .unwrap();
+    assert_eq!(pending.await.unwrap(), LoopOutcome::Completed);
+    let record = engine.session("old").unwrap();
+    assert_eq!(
+        record.work_contract.unwrap().required_items[0].label(),
+        "B.txt"
+    );
+    assert_eq!(
+        record.submission_outcomes[&format!("submission-{:032x}", 42)],
+        SubmissionOutcome::Partial {
+            missing: vec!["A.txt".into()]
+        }
+    );
+}
+
+#[tokio::test]
 async fn delivery_group_is_durable_before_marker_and_visible_after_marker() {
     let scratch = Scratch::new("delivery");
     let observer = Arc::new(Recorder::default());

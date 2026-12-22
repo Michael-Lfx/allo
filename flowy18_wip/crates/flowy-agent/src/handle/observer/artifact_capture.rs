@@ -5,6 +5,41 @@ use crate::handle::{
     SessionRecord, SubmissionOutcome, lock, log_storage_io_error, now_ms,
 };
 
+/// Never re-import a previous turn's path against the current contract. It
+/// may now contain the user's later edits, even if the filename was reused.
+fn revision_allows_capture(
+    session: &SessionRecord,
+    write: &crate::conversation_artifacts::ConversationWrite,
+) -> bool {
+    let Some(correction) = session.revision_ledger.last() else {
+        return true;
+    };
+    let revision = session.current_task_version();
+    if session.submission_revisions.get(&write.turn_id) != Some(&revision) {
+        return false;
+    }
+    if correction.target_version != revision {
+        return true;
+    }
+    let Some(workspace) = session.workspace.as_ref() else {
+        return false;
+    };
+    let submission = write
+        .turn_id
+        .strip_prefix("submission-")
+        .and_then(|id| u128::from_str_radix(id, 16).ok());
+    crate::handle::work::revision_targets::WriteScope::for_turn(
+        session,
+        &workspace.root,
+        submission,
+    )
+    .is_none_or(|scope| {
+        scope
+            .check("publish_file", &serde_json::json!({"path": write.raw_path}))
+            .is_none()
+    })
+}
+
 pub(in crate::handle) fn backfill_conversation_artifacts(
     state: &HostState,
     engine: &Engine,
@@ -34,6 +69,7 @@ pub(in crate::handle) fn backfill_conversation_artifacts(
                 &session.messages,
             )
             .into_iter()
+            .filter(|write| revision_allows_capture(&session, write))
             .filter(|write| {
                 !matches!(
                     session.submission_outcomes.get(&write.turn_id),
@@ -118,6 +154,7 @@ pub(in crate::handle) fn capture_turn_artifacts(
             },
         );
     }
+    writes.retain(|write| revision_allows_capture(&session, write));
     if writes.is_empty() {
         return;
     }

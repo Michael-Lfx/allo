@@ -439,10 +439,17 @@ impl AgentRuntime {
         } else {
             let scoped_target_lock = core_session.scoped_target_lock.clone();
             let revision_scope =
-                crate::handle::work::revision_targets::WriteScope::for_turn(
+                crate::handle::work::revision_targets::WriteScope::for_receipt(
                     core_session,
                     &cwd,
                     output_submission,
+                    pending_claim.as_ref().map_or_else(
+                        || Some(core_session.current_task_version()),
+                        |claim| claim.expected_task_version,
+                    ),
+                    pending_claim.as_ref().map_or(&[][..], |claim| {
+                        claim.expected_write_paths.as_slice()
+                    }),
                 );
             if let Some(ref target_lock) = scoped_target_lock {
                 crate::handle::target_scope::revalidate_target_lock(
@@ -505,6 +512,13 @@ impl AgentRuntime {
                 if let Some(scope) = revision_scope.as_ref() {
                     guarded_write = scope.restrict(guarded_write);
                 }
+                let guarded_write = write_fence.guard(Some(guarded_write));
+                #[cfg(test)]
+                let guarded_write =
+                    match lock(&state.write_hook_observer).clone() {
+                        Some(observe) => observe(guarded_write),
+                        None => guarded_write,
+                    };
                 run_config.registry = scoped_write_tool_registry(
                     business_write,
                     &state.root,
@@ -512,7 +526,7 @@ impl AgentRuntime {
                     Arc::clone(&self.skills.catalog),
                     active_skills,
                     authorized_attachments,
-                    Some(write_fence.guard(Some(guarded_write))),
+                    Some(guarded_write),
                 );
                 work_slot_lease = Some(lease);
                 ws_root
@@ -847,12 +861,15 @@ impl AgentRuntime {
                 // Deny forbidden writes before the approval policy can offer
                 // to expand the scope or consume a previously issued grant.
                 run_config.registry.add_guard(scope.clone().tool_guard());
-                run_config.pre_tool_hook = Some(Arc::new(move |call_id, name, args| {
-                    if let Some(reason) = scope.check(name, args) {
-                        return flowy_agent_core::PreToolDecision::Deny { reason };
-                    }
-                    review(call_id, name, args)
-                }));
+                run_config.pre_tool_hook =
+                    Some(Arc::new(move |call_id, name, args| {
+                        if let Some(reason) = scope.check(name, args) {
+                            return flowy_agent_core::PreToolDecision::Deny {
+                                reason,
+                            };
+                        }
+                        review(call_id, name, args)
+                    }));
             }
         }
         if core_session.role == SessionRole::Worker

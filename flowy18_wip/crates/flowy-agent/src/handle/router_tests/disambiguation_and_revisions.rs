@@ -2951,9 +2951,20 @@ fn del01_wait_for_result(handle: &AgentHandle, router: &str, revision: u32) {
 fn retarget_home_and_project_reject_old_writes_and_settle_only_b() {
     const FIRST: &str = "更新并交付 A.txt";
     const NEXT: &str = "只读 A.txt，禁止再写 A.txt，另存并只交付 B.txt";
-    for project in [false, true] {
+    const STAGE_ONLY: &str =
+        "只读 A.txt，只允许写入 stage/B.txt，只交付 out/B.txt";
+    for (project, wrong_only, brief) in [
+        (false, false, NEXT),
+        (true, false, NEXT),
+        (true, true, NEXT),
+        (true, false, STAGE_ONLY),
+    ] {
         let root = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
+        let stage_only = brief == STAGE_ONLY;
+        if stage_only {
+            std::fs::create_dir(workspace.path().join("stage")).unwrap();
+        }
         let step = AtomicUsize::new(0);
         let server = RouterMockServer::start(
             PromptGate::new(),
@@ -2976,7 +2987,13 @@ fn retarget_home_and_project_reject_old_writes_and_settle_only_b() {
                 }
                 let n = step.fetch_add(1, Ordering::SeqCst);
                 let revised = req.last_user.contains("只读");
-                let name = if revised { "B.txt" } else { "A.txt" };
+                let name = if !revised {
+                    "A.txt"
+                } else if stage_only {
+                    "stage/B.txt"
+                } else {
+                    "B.txt"
+                };
                 let write = |name: &str, value: &str| {
                     let path = Path::new(req.turn_output_dir().unwrap_or("."))
                         .join(name);
@@ -2988,6 +3005,9 @@ fn retarget_home_and_project_reject_old_writes_and_settle_only_b() {
                 };
                 if revised && n == 0 {
                     return write("A.txt", "wrong");
+                }
+                if revised && wrong_only {
+                    return MockReply::Text("完成".into());
                 }
                 if n == usize::from(revised) {
                     return write(
@@ -3024,17 +3044,35 @@ fn retarget_home_and_project_reject_old_writes_and_settle_only_b() {
         let engine = lock(&handle.inner.engine).clone().unwrap();
         let original = engine.session(&worker).unwrap().submission_outcomes;
         let revised = handle
-            .revise_work(&router, &worker, NEXT, "retarget")
+            .revise_work(&router, &worker, brief, "retarget")
             .unwrap();
         del01_wait_for_result(&handle, &router, 2);
         let session = engine.session(&worker).unwrap();
         let receipt = handle.receipt_by_id(&revised.receipt_id).unwrap();
         let submission = receipt.submission_id.unwrap();
-        assert_eq!(
-            session.submission_outcomes[&submission],
-            SubmissionOutcome::Completed,
-            "project={project}"
-        );
+        if wrong_only || stage_only {
+            assert_ne!(
+                session.submission_outcomes[&submission],
+                SubmissionOutcome::Completed
+            );
+            assert!(!workspace.path().join("B.txt").exists());
+            if stage_only {
+                assert_eq!(
+                    std::fs::read_to_string(
+                        workspace.path().join("stage/B.txt")
+                    )
+                    .unwrap(),
+                    "new"
+                );
+                assert!(!workspace.path().join("out/B.txt").exists());
+            }
+        } else {
+            assert_eq!(
+                session.submission_outcomes[&submission],
+                SubmissionOutcome::Completed,
+                "project={project}"
+            );
+        }
         for (id, result) in original {
             assert_eq!(session.submission_outcomes[&id], result);
         }
@@ -3050,11 +3088,22 @@ fn retarget_home_and_project_reject_old_writes_and_settle_only_b() {
                     .unwrap(),
                 "original"
             );
-            assert_eq!(
-                std::fs::read_to_string(workspace.path().join("B.txt"))
-                    .unwrap(),
-                "new"
-            );
+            if !wrong_only && !stage_only {
+                assert_eq!(
+                    std::fs::read_to_string(workspace.path().join("B.txt"))
+                        .unwrap(),
+                    "new"
+                );
+                let before = handle.artifacts().unwrap().len();
+                drop(handle);
+                std::fs::write(workspace.path().join("A.txt"), "user changes")
+                    .unwrap();
+                let reopened = AgentHandle::with_config(
+                    root.path().to_owned(),
+                    server.config(),
+                );
+                assert_eq!(reopened.artifacts().unwrap().len(), before);
+            }
         } else {
             let commit = session
                 .delivery_commits

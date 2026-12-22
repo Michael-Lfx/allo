@@ -772,9 +772,10 @@ impl AgentHandle {
                                         expected_task_version: Some(
                                             pending_corr.target_version,
                                         ),
-                                        expected_deliverables: rec
-                                            .work_contract
+                                        expected_deliverables: pending_corr
+                                            .pending_contract
                                             .as_ref()
+                                            .or(rec.work_contract.as_ref())
                                             .map_or_default(|contract| {
                                                 contract.required_items.clone()
                                             }),

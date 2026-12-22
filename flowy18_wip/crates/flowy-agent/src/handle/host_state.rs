@@ -212,6 +212,15 @@ pub(super) type WorkerFaultHook =
 #[cfg(test)]
 pub(super) type DispatchStageHook = Arc<dyn Fn() + Send + Sync>;
 
+#[cfg(test)]
+pub(super) type WriteHookObserver = Arc<
+    dyn Fn(
+            flowy_agent_core::tools::GuardedWriteHook,
+        ) -> flowy_agent_core::tools::GuardedWriteHook
+        + Send
+        + Sync,
+>;
+
 #[derive(Clone, Debug)]
 pub(super) struct DeferredTerminalSlot {
     generation: u64,
@@ -341,6 +350,8 @@ pub(super) struct HostState {
     /// The generation prevents a late monitor from revoking a newer turn.
     pub(super) write_fences:
         Mutex<HashMap<String, (u64, flowy_agent_core::tools::WriteFence)>>,
+    #[cfg(test)]
+    pub(super) write_hook_observer: Mutex<Option<WriteHookObserver>>,
     /// Worker `(session_id, submission_id)` runs invalidated by predecessor
     /// revision before commit; consumed post-turn to re-queue cleanly without
     /// surfacing `DeliveryFailed` or emitting stale Worker events.
@@ -554,6 +565,8 @@ impl HostState {
             drain_cancel: CancelToken::new(),
             worker_task_versions: Mutex::new(HashMap::new()),
             write_fences: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            write_hook_observer: Mutex::new(None),
             dependency_requeues: Mutex::new(std::collections::HashSet::new()),
             dependency_requeue_sessions: Mutex::new(
                 std::collections::HashSet::new(),

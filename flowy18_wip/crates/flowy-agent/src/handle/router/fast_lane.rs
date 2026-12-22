@@ -245,8 +245,12 @@ fn control_work_tool(
                             Ok(Ok(stop)) => {
                                 let mut receipt = serde_json::to_value(&stop)
                                     .unwrap_or_else(|_| json!({}));
-                                if matches!(stop.outcome.as_str(), "cancelled" | "stopping") {
-                                    receipt["text_file_writes_stopped"] = json!(true);
+                                if matches!(
+                                    stop.outcome.as_str(),
+                                    "cancelled" | "stopping"
+                                ) {
+                                    receipt["text_file_writes_stopped"] =
+                                        json!(true);
                                 }
                                 ToolExecutionResult::success_value(receipt)
                             }
@@ -285,9 +289,13 @@ fn control_work_tool(
                         .await;
                         match res {
                             Ok(Ok(dispatched)) => {
-                                let mut receipt = serde_json::to_value(dispatched)
-                                    .unwrap_or_else(|_| json!({}));
-                                receipt["previous_text_file_writes_stopped"] = json!(true);
+                                let mut receipt =
+                                    serde_json::to_value(&dispatched)
+                                        .unwrap_or_else(|_| json!({}));
+                                if !dispatched.deduplicated {
+                                    receipt["previous_text_file_writes_stopped"] =
+                                        json!(true);
+                                }
                                 ToolExecutionResult::success_value(receipt)
                             }
                             Ok(Err(code)) => ToolExecutionResult::error(

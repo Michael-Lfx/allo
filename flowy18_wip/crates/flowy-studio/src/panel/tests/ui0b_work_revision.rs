@@ -337,6 +337,50 @@ fn ui0b_decision_card_resolution_verifies_live_card_id_owner_and_options(
 }
 
 #[test]
+fn assignment_revision_refusal_is_not_a_stop_confirmation() {
+    use crate::work_stage::{
+        RevisionSettleDecision, RevisionSubmitGate, WorkRevisionLedger,
+    };
+    let mut ledger = WorkRevisionLedger::default();
+    let RevisionSubmitGate::Dispatch {
+        req_id, generation, ..
+    } = ledger.prepare_submit("router", "worker", "只读 A.txt", "只读 A.txt")
+    else {
+        panic!("revision was not submitted")
+    };
+    assert!(matches!(
+        ledger.settle_dispatch(
+            "router",
+            "worker",
+            generation,
+            &req_id,
+            Err("ASSIGNMENT_CONFLICT")
+        ),
+        RevisionSettleDecision::Failed {
+            reason_key: "work_stage.revision_assignment_conflict"
+        }
+    ));
+    let RevisionSubmitGate::Dispatch {
+        req_id, generation, ..
+    } = ledger.prepare_submit("router", "worker", "另存 B.txt", "另存 B.txt")
+    else {
+        panic!("edited draft was not submitted")
+    };
+    assert!(matches!(
+        ledger.settle_dispatch(
+            "router",
+            "worker",
+            generation,
+            &req_id,
+            Err("WORK_QUEUE_FULL")
+        ),
+        RevisionSettleDecision::Failed {
+            reason_key: "work_stage.revision_queue_full"
+        }
+    ));
+}
+
+#[test]
 fn ui0b_double_enter_retry_same_req_id_edit_new_req_id_and_unknown_guard() {
     use crate::work_stage::{
         RevisionSettleDecision, RevisionSubmitGate, WorkRevisionLedger,

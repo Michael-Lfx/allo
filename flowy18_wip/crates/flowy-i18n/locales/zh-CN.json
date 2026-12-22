@@ -1755,6 +1755,8 @@
   "work_stage.submit_revision": "提交修订",
   "work_stage.submit_revision_hint": "提交修订可能取消当前工单执行并重新安排，原稿保留至确认受理。",
   "work_stage.revision_submitting": "修订提交中…",
+  "work_stage.revision_assignment_conflict": "这项分工需在任务计划中修改。本次修订未停止原执行，如需停写，请单独停止该工单。",
+  "work_stage.revision_queue_full": "队列已满，修订未受理。请查看原工单状态，尚在运行时可单独停止。",
   "work_stage.revision_accepted": "修订已受理，上一轮的文本文件写入已停止。",
   "work_stage.revision_running": "修订执行中",
   "work_stage.revision_failed": "修订提交失败，已保留原稿，可直接重试。",

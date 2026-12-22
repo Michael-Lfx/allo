@@ -1317,7 +1317,6 @@ impl Engine {
                 created_at_ms: now_ms,
                 ..Default::default()
             },
-            None,
         )
     }
 
@@ -1327,7 +1326,6 @@ impl Engine {
         &self,
         worker_id: &str,
         mut correction: crate::CorrectionRecord,
-        contract: Option<crate::WorkContract>,
     ) -> std::io::Result<u32> {
         let mut inner = self.lock_inner();
         let record = inner.index.get_mut(worker_id).ok_or_else(|| {
@@ -1349,20 +1347,20 @@ impl Engine {
                     | crate::CorrectionStatus::ReceiptEnqueued
             ) {
                 entry.status = crate::CorrectionStatus::Superseded;
+                entry.pending_contract = None;
             }
         }
         correction.target_version = target_version;
         correction.status = crate::CorrectionStatus::Registered;
         correction.receipt_id = None;
         let now_ms = correction.created_at_ms;
-        record.revision_ledger.push(correction);
-        if let Some(contract) = contract {
-            record.work_contract = Some(contract);
-        }
-        record.active_task_version = Some(target_version);
-        if let Some(ref mut wc) = record.work_contract {
+        if let Some(ref mut contract) = correction.pending_contract {
+            contract.revision = target_version;
+        } else if let Some(ref mut wc) = record.work_contract {
             wc.revision = target_version;
         }
+        record.revision_ledger.push(correction);
+        record.active_task_version = Some(target_version);
         record.updated_at = now_ms;
         if let Err(error) = self.persist_session_locked(&inner, worker_id) {
             if let Some(record) = inner.index.get_mut(worker_id) {
@@ -1391,12 +1389,18 @@ impl Engine {
         };
         let prev_ledger = record.revision_ledger.clone();
         let mut changed = false;
-        let mut target_ver = 0_u32;
+        let target_ver = record.current_task_version();
+        let prev_contract = record.work_contract.clone();
         for entry in &mut record.revision_ledger {
-            if entry.correction_id == correction_id {
+            if entry.correction_id == correction_id
+                && entry.target_version == target_ver
+                && entry.status == crate::CorrectionStatus::Registered
+            {
                 entry.status = crate::CorrectionStatus::ReceiptEnqueued;
                 entry.receipt_id = Some(receipt_id.to_owned());
-                target_ver = entry.target_version;
+                if let Some(contract) = entry.pending_contract.take() {
+                    record.work_contract = Some(contract);
+                }
                 changed = true;
             }
         }
@@ -1418,6 +1422,7 @@ impl Engine {
         if let Err(error) = self.persist_session_locked(&inner, worker_id) {
             if let Some(record) = inner.index.get_mut(worker_id) {
                 record.revision_ledger = prev_ledger;
+                record.work_contract = prev_contract;
             }
             return Err(error);
         }
@@ -1433,23 +1438,44 @@ impl Engine {
         worker_id: &str,
         correction_id: &str,
     ) -> std::io::Result<()> {
+        self.supersede_correction(worker_id, Some(correction_id))
+            .map(|_| ())
+    }
+
+    /// An explicit Stop also owns the interval before a receipt exists.
+    pub fn stop_pending_correction(
+        &self,
+        worker_id: &str,
+    ) -> std::io::Result<bool> {
+        self.supersede_correction(worker_id, None)
+    }
+
+    fn supersede_correction(
+        &self,
+        worker_id: &str,
+        correction_id: Option<&str>,
+    ) -> std::io::Result<bool> {
         let mut inner = self.lock_inner();
         let Some(record) = inner.index.get_mut(worker_id) else {
-            return Ok(());
+            return Ok(false);
         };
         let prev_ledger = record.revision_ledger.clone();
         let mut changed = false;
         for entry in &mut record.revision_ledger {
-            if entry.correction_id == correction_id
+            if correction_id.is_none_or(|id| entry.correction_id == id)
                 && entry.status == crate::CorrectionStatus::Registered
                 && entry.receipt_id.is_none()
             {
                 entry.status = crate::CorrectionStatus::Superseded;
+                entry.cancelled_by_user = correction_id.is_none();
+                entry.pending_contract = None;
+                entry.write_paths = Some(Vec::new());
+                entry.delivery_paths.clear();
                 changed = true;
             }
         }
         if !changed {
-            return Ok(());
+            return Ok(false);
         }
         if let Err(error) = self.persist_session_locked(&inner, worker_id) {
             if let Some(record) = inner.index.get_mut(worker_id) {
@@ -1458,7 +1484,7 @@ impl Engine {
             return Err(error);
         }
         drop(inner);
-        Ok(())
+        Ok(true)
     }
 
     /// Record a resolved target lock on a Router session (`card_id` / `origin_message_id`).
