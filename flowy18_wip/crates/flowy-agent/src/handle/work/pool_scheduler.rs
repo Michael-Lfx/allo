@@ -494,11 +494,24 @@ impl AgentRuntime {
                     },
                 );
             }
-            let _ = engine.mark_work_correction_enqueued(
-                worker_id,
-                &corr_id,
-                &receipt.id,
-            );
+            if engine
+                .mark_work_correction_enqueued(worker_id, &corr_id, &receipt.id)
+                .is_err()
+            {
+                // The journal may have accepted a receipt, but its candidate
+                // contract is not active. Retire it before releasing dispatch.
+                // Boot also checks the cancellation if the session log remains
+                // unavailable here.
+                if matches!(queue.cancel(&receipt.id, now_ms()), Ok(true)) {
+                    self.state.work_pool.settle_task_status(
+                        &receipt.id,
+                        flowy_agent_store::WorkQueueStatus::Cancelled,
+                    );
+                    let _ = engine.cancel_work_correction(worker_id, &corr_id);
+                }
+                self.state.report_storage_error();
+                return Err("work_stage.revision_unknown");
+            }
             if let Some(explicit_id) = req_id
                 && engine
                     .record_dispatch_request(
@@ -515,13 +528,10 @@ impl AgentRuntime {
                     )
                     .is_err()
             {
-                let _ = queue.cancel(&receipt.id, now_ms());
-                self.state.work_pool.settle_task_status(
-                    &receipt.id,
-                    flowy_agent_store::WorkQueueStatus::Cancelled,
-                );
+                // This bounded Router index is reconstructed from the durable
+                // receipt on replay and boot. Do not undo an activated contract
+                // because the redundant lookup cache could not be persisted.
                 self.state.report_storage_error();
-                return Err("notice.session_storage_failed");
             }
             let _ = engine.record_worker_receipt_attribution(
                 worker_id,

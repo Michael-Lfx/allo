@@ -2948,6 +2948,105 @@ fn del01_wait_for_result(handle: &AgentHandle, router: &str, revision: u32) {
 }
 
 #[test]
+fn reused_worker_keeps_c_scope_after_approval_without_reviving_a_or_b() {
+    use super::router::DispatchWorkRequest;
+    use flowy_agent_core::TurnScope;
+    let root = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let server = RouterMockServer::start(
+        PromptGate::new(),
+        Arc::new(move |req, _| {
+            if !is_router_req(req) && req.last_tool_result.is_none() {
+                let approved = req.last_user.contains("[ScopeApproved]");
+                return MockReply::ToolCalls(vec![(
+                    format!("write-c-{approved}"),
+                    "write_file".into(),
+                    json!({"path":"C.txt","content":"approved C"}),
+                )]);
+            }
+            MockReply::Text("收到".into())
+        }),
+    );
+    let handle =
+        AgentHandle::with_config(root.path().to_owned(), server.config());
+    handle.set_autonomous_drain(false);
+    let router = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "reuse".into(),
+            root: project.path().to_owned(),
+        })
+        .unwrap();
+    let dispatch = |name: &str, worker: Option<String>| {
+        handle
+            .inner
+            .dispatch_work_from_router(
+                &router,
+                DispatchWorkRequest {
+                    brief: format!("更新并交付 {name}"),
+                    expected_files: vec![name.into()],
+                    request_id: Some(format!("dispatch-{name}")),
+                    requested_mode: Some(WorkAccessMode::ReadWrite),
+                    target_work_id: worker,
+                    explicit_dispatch_turn_scope: Some(TurnScope::project(
+                        Some("reuse".into()),
+                        project.path().to_owned(),
+                    )),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    };
+    let worker = dispatch("A.txt", None).work_id;
+    handle
+        .revise_work(
+            &router,
+            &worker,
+            "只读 A.txt，另存并只交付 B.txt",
+            "redirect",
+        )
+        .unwrap();
+    handle.cancel_work(&router, &worker).unwrap();
+    let third = dispatch("C.txt", Some(worker.clone()));
+    assert_eq!(third.work_id, worker);
+    let c = project.path().join("C.txt");
+    std::fs::write(&c, "original C").unwrap();
+    handle
+        .inner
+        .state
+        .rollback_reserve_override_bytes
+        .store(1, Ordering::Release);
+    let run = handle.run_accepted_once().unwrap().unwrap();
+    assert_eq!(run.receipt_id, third.receipt_id);
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            !handle.session_pending_cards(&worker).is_empty()
+                && !handle.has_active_claim()
+                && !handle.session_status(&worker).is_busy()
+        },
+        "V3 C requires an independent overwrite approval",
+    );
+    let PendingCard::ScopeConfirm {
+        card_id, ticket_id, ..
+    } = handle.session_pending_cards(&worker).remove(0)
+    else {
+        panic!("expected confirmation for C")
+    };
+    assert_eq!(std::fs::read(&c).unwrap(), b"original C");
+    handle
+        .apply_card_action(CardAction::ResolveCard {
+            session_id: worker.clone(),
+            card_id,
+            selection: CardSelection::ApproveScope { ticket_id },
+        })
+        .unwrap();
+    wait_idle(&handle, &worker, "approved C resumed");
+    assert_eq!(std::fs::read(&c).unwrap(), b"approved C");
+    assert!(!project.path().join("A.txt").exists());
+    assert!(!project.path().join("B.txt").exists());
+}
+
+#[test]
 fn retarget_home_and_project_reject_old_writes_and_settle_only_b() {
     const FIRST: &str = "更新并交付 A.txt";
     const NEXT: &str = "只读 A.txt，禁止再写 A.txt，另存并只交付 B.txt";

@@ -1055,6 +1055,73 @@ fn revision_replaces_appends_or_keeps_targets_without_rewriting_history() {
 }
 
 #[test]
+fn revision_link_failure_cannot_activate_b_but_router_index_failure_is_recoverable()
+ {
+    for fail_worker_link in [true, false] {
+        let f = DispatchFixture::new();
+        let first = f
+            .send(DispatchWorkRequest {
+                brief: "更新并交付 A.txt".into(),
+                expected_files: vec!["A.txt".into()],
+                ..request(1, true)
+            })
+            .unwrap();
+        f.fail(&first, 1);
+        let worker = &first.work_id;
+        let target = if fail_worker_link { worker } else { &f.router };
+        let path = flowy_agent_core::SessionIndex::session_log_path(
+            f.root.path(),
+            target,
+        );
+        let blocked = path.clone();
+        let backup = f.root.path().join("backup");
+        let saved = backup.clone();
+        f.handle
+            .set_before_revise_enqueue_hook(Some(Arc::new(move |_, _| {
+                std::fs::rename(&blocked, &saved).unwrap();
+                std::fs::create_dir(&blocked).unwrap();
+                Ok(())
+            })));
+        let brief = "只读 A.txt，另存并只交付 B.txt";
+        let revised = f.handle.revise_work(&f.router, worker, brief, "switch");
+        f.handle.set_before_revise_enqueue_hook(None);
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&backup, &path).unwrap();
+        let accepted = f
+            .queue
+            .all()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.text == brief)
+            .unwrap();
+        assert_eq!(accepted.cancelled, fail_worker_link);
+        let f = f.reopen();
+        let record = f.engine().session(worker).unwrap();
+        let entry = record.revision_ledger.last().unwrap();
+        let required = record.work_contract.unwrap().required_items;
+        assert_eq!(
+            required[0].label(),
+            if fail_worker_link { "A.txt" } else { "B.txt" }
+        );
+        assert!(entry.pending_contract.is_none());
+        if fail_worker_link {
+            assert_eq!(revised, Err("work_stage.revision_unknown"));
+            assert!(entry.receipt_id.is_none());
+            assert!(f.queue.pending().unwrap().is_empty());
+        } else {
+            assert_eq!(revised.unwrap().receipt_id, accepted.id);
+            let replay = f
+                .handle
+                .revise_work(&f.router, worker, brief, "switch")
+                .unwrap();
+            assert!(replay.deduplicated);
+            assert_eq!(replay.receipt_id, accepted.id);
+            assert_eq!(f.queue.pending().unwrap().len(), 1);
+        }
+    }
+}
+
+#[test]
 fn stop_during_revision_reap_invalidates_registration_and_replay() {
     for stop_session in [false, true] {
         let f = DispatchFixture::new();
@@ -1193,6 +1260,18 @@ fn revision_stop_progress_and_resume_keep_read_only_inputs_across_versions() {
     assert_eq!(status[0].state, ChildWorkState::Stopped);
     assert_eq!(before, f.queue.all().unwrap().len());
     for (id, brief, paths, names) in [
+        (
+            "hidden-folder",
+            "改为交付 .reports/B.txt",
+            vec![".reports/B.txt"],
+            vec!["B.txt"],
+        ),
+        (
+            "hidden-name",
+            "改为交付 .hidden.txt",
+            vec![".hidden.txt"],
+            vec![".hidden.txt"],
+        ),
         (
             "dot",
             "只读 A.txt，另存并只交付 ./B.txt",

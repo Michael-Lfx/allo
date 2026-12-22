@@ -12,7 +12,7 @@ use flowy_agent_core::{
 };
 
 use crate::handle::workspace_lock::normalize_target_file_key;
-use crate::verify::{BriefContract, parse_deliverable_specs};
+use crate::verify::BriefContract;
 
 fn same_target(a: &str, b: &str) -> bool {
     normalize_target_file_key(a)
@@ -208,7 +208,18 @@ pub(super) fn apply(
     }
     if !outputs.is_empty() {
         let mut brief_contract = BriefContract::from_work_contract(&contract);
-        let required = parse_deliverable_specs(outputs);
+        // These are validated concrete paths. Leading dots in a directory
+        // or hidden filename are not extension-only dispatch specifications.
+        let required = outputs
+            .iter()
+            .filter_map(|raw| {
+                let path = Path::new(raw);
+                Some(flowy_agent_core::RequiredDeliverable {
+                    filename: Some(path.file_name()?.to_str()?.to_owned()),
+                    extension: path.extension()?.to_str()?.to_ascii_lowercase(),
+                })
+            })
+            .collect::<Vec<_>>();
         if append {
             brief_contract.merge_required(&required);
         } else {

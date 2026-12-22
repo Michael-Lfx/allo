@@ -88,6 +88,7 @@ pub(super) struct RunConfigBuildInput<'a> {
     pub(super) pre_resolved_contract: Option<crate::verify::BriefContract>,
     pub(super) claim_expected_deliverables:
         &'a [flowy_agent_core::RequiredDeliverable],
+    pub(super) effective_write_paths: &'a [String],
     pub(super) effective_dep_ctx:
         &'a Option<crate::handle::work::DependencyContext>,
     pub(super) pre_staged: Option<PreStagedWorkerProviders>,
@@ -248,6 +249,7 @@ impl AgentRuntime {
             authorized_attachments,
             pre_resolved_contract,
             claim_expected_deliverables,
+            effective_write_paths,
             effective_dep_ctx,
             mut pre_staged,
             pool_task_id,
@@ -447,9 +449,7 @@ impl AgentRuntime {
                         || Some(core_session.current_task_version()),
                         |claim| claim.expected_task_version,
                     ),
-                    pending_claim.as_ref().map_or(&[][..], |claim| {
-                        claim.expected_write_paths.as_slice()
-                    }),
+                    effective_write_paths,
                 );
             if let Some(ref target_lock) = scoped_target_lock {
                 crate::handle::target_scope::revalidate_target_lock(

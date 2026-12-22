@@ -731,14 +731,19 @@ impl AgentHandle {
                                             && r.text == pending_corr.brief))
                             });
                         if let Some(receipt) = existing_receipt {
-                            if engine
-                                .mark_work_correction_enqueued(
+                            let link = if receipt.cancelled {
+                                engine.cancel_work_correction(
+                                    &rec.id,
+                                    &pending_corr.correction_id,
+                                )
+                            } else {
+                                engine.mark_work_correction_enqueued(
                                     &rec.id,
                                     &pending_corr.correction_id,
                                     &receipt.id,
                                 )
-                                .is_err()
-                            {
+                            };
+                            if link.is_err() {
                                 state.report_storage_error();
                             }
                         } else {
