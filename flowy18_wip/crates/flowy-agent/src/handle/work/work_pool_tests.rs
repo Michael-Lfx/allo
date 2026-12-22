@@ -838,7 +838,7 @@ fn revise_work_rolls_back_registered_correction_on_phase2_queue_full_and_boot_sy
         assert_eq!(
             next.expected_deliverables
                 .iter()
-                .map(|item| item.label())
+                .map(flowy_agent_core::RequiredDeliverable::label)
                 .collect::<Vec<_>>(),
             ["A.txt"]
         );

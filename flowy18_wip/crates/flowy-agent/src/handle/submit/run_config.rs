@@ -514,11 +514,12 @@ impl AgentRuntime {
                 }
                 let guarded_write = write_fence.guard(Some(guarded_write));
                 #[cfg(test)]
-                let guarded_write =
-                    match lock(&state.write_hook_observer).clone() {
-                        Some(observe) => observe(guarded_write),
-                        None => guarded_write,
-                    };
+                let observer = lock(&state.write_hook_observer).clone();
+                #[cfg(test)]
+                let guarded_write = match observer {
+                    Some(observe) => observe(guarded_write),
+                    None => guarded_write,
+                };
                 run_config.registry = scoped_write_tool_registry(
                     business_write,
                     &state.root,

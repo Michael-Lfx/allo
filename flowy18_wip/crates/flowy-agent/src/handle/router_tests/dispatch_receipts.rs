@@ -1031,7 +1031,7 @@ fn revision_replaces_appends_or_keeps_targets_without_rewriting_history() {
         let names_seen = next
             .expected_deliverables
             .iter()
-            .map(|item| item.label())
+            .map(flowy_agent_core::RequiredDeliverable::label)
             .collect::<Vec<_>>();
         assert_eq!(names_seen, names, "{brief}");
         let old = f.queue.get(&first.receipt_id).unwrap().unwrap();
@@ -1043,8 +1043,9 @@ fn revision_replaces_appends_or_keeps_targets_without_rewriting_history() {
         assert_eq!(Some(contract.revision), next.expected_task_version);
         assert_eq!(contract.required_items, next.expected_deliverables);
         if names == ["B.txt"] {
-            assert!(
-                contract.missing_deliverables(&[("B.txt", "B")]).is_empty()
+            assert_eq!(
+                contract.missing_deliverables(&[("B.txt", "B")]).len(),
+                0
             );
             assert_eq!(
                 contract.missing_deliverables(&[("A.txt", "A")]),
@@ -1332,7 +1333,7 @@ fn revision_stop_progress_and_resume_keep_read_only_inputs_across_versions() {
             receipt
                 .expected_deliverables
                 .iter()
-                .map(|item| item.label())
+                .map(flowy_agent_core::RequiredDeliverable::label)
                 .collect::<Vec<_>>(),
             names,
             "{brief}"
