@@ -704,15 +704,17 @@ fn s01_through_s12_collection_ownership_and_stale_owner_fault_detection() {
 #[test]
 fn layout_geometry_matches_responsive_breakpoints_non_overlap_margins_and_edges()
  {
-    let cases: [(f32, usize, usize, usize); 10] = [
+    let cases: [(f32, usize, usize, usize); 12] = [
         (300.0, 0, 1, 0),
         (300.0, 1, 1, 1),
-        (399.0, 2, 1, 2),
+        (359.0, 2, 1, 2),
+        (360.0, 2, 2, 1),
+        (460.0, 1, 2, 1),
         (400.0, 2, 2, 1),
         (400.0, 5, 2, 3),
-        (580.0, 5, 3, 2),
-        (760.0, 50, 4, 13),
-        (1100.0, 50, 4, 13),
+        (460.0, 5, 2, 3),
+        (760.0, 50, 2, 25),
+        (1100.0, 50, 2, 25),
         (320.0, 50, 1, 50),
         (299.0, 5, 1, 5),
     ];
@@ -770,7 +772,27 @@ fn layout_geometry_matches_responsive_breakpoints_non_overlap_margins_and_edges(
             let p0 = edge.segments[0].p0;
             assert!((p0.x - root_bottom_x).abs() < 1e-3);
             assert!((p0.y - root_bottom_y).abs() < 1e-3);
-            if child.row >= 1 {
+            let end = edge.segments.last().unwrap().p3;
+            if want_cols == 2 && count > 1 {
+                assert!(
+                    (f32::mul_add(width, -0.5, root_bottom_x)).abs() < 1e-3
+                );
+                let inner_x = if child.col == 0 {
+                    child.rect.right()
+                } else {
+                    child.rect.x
+                };
+                assert!(((inner_x - root_bottom_x).abs() - 14.0).abs() < 1e-3);
+                assert_eq!(
+                    end,
+                    CanvasPoint::new(inner_x, child.rect.center_y())
+                );
+                for seg in &edge.segments {
+                    let bounds = seg.bounds();
+                    assert!(bounds.x >= root_bottom_x - 14.0 - 1e-3);
+                    assert!(bounds.right() <= root_bottom_x + 14.0 + 1e-3);
+                }
+            } else if child.row >= 1 {
                 assert!(
                     edge.uses_side_bus,
                     "row>=1 edge must route along side bus, never across upper cards"
@@ -781,6 +803,8 @@ fn layout_geometry_matches_responsive_breakpoints_non_overlap_margins_and_edges(
                         && vertical_seg.p3.x < SIDE_MARGIN_PX,
                     "vertical bus spine must stay strictly left of all cards"
                 );
+            } else {
+                assert_eq!(end, CanvasPoint::new(root_bottom_x, child.rect.y));
             }
         }
     }
@@ -807,7 +831,7 @@ fn layout_geometry_matches_responsive_breakpoints_non_overlap_margins_and_edges(
         vis.visible_child_indices.len()
     );
     // The deepest row's edge (index 49) starts at root y=80 (above vp y=600)
-    // and ends at row 12 y=1464 (below vp y=920), so BOTH endpoints are
+    // and ends at row 24 y=2848 (below vp y=920), so BOTH endpoints are
     // off-screen, yet its bus spine crosses y=600..920 and MUST NOT be culled!
     assert!(
         vis.visible_edge_indices.contains(&49),
@@ -979,9 +1003,9 @@ fn team_canvas_v01_scales_narrow_wide_duplicate_titles_and_fileless_outcomes(
         "clicking second duplicate-title card selects work-beta-002"
     );
 
-    // 4. Narrow (399px -> 1 col) vs Wide (900px -> 4 cols) layout breakpoints.
+    // 4. Narrow (359px -> 1 col) vs Wide (900px -> 2 cols) layout breakpoints.
     let (_h_narrow, c_narrow, _, vcx_narrow) =
-        open_canvas_window(cx, 399.0, 480.0, false, TeamCanvasLabels::en_us());
+        open_canvas_window(cx, 359.0, 480.0, false, TeamCanvasLabels::en_us());
     let mut s4 = build_many_members_scene(4, 1);
     for m in &mut s4.members {
         m.state = ChildWorkState::Running;
@@ -992,7 +1016,7 @@ fn team_canvas_v01_scales_narrow_wide_duplicate_titles_and_fileless_outcomes(
     assert!(settle_frames(vcx_narrow, 8));
     c_narrow.read_with(&*vcx_narrow, |view, _| {
         let layout = view.current_layout().expect("narrow layout");
-        assert_eq!(layout.cols, 1, "399px container must stay single-column");
+        assert_eq!(layout.cols, 1, "359px container must stay single-column");
     });
 
     let (_h_wide, c_wide, _, vcx_wide) =
@@ -1003,7 +1027,7 @@ fn team_canvas_v01_scales_narrow_wide_duplicate_titles_and_fileless_outcomes(
     assert!(settle_frames(vcx_wide, 8));
     c_wide.read_with(&*vcx_wide, |view, _| {
         let layout = view.current_layout().expect("wide layout");
-        assert_eq!(layout.cols, 4, "900px container must use 4 columns");
+        assert_eq!(layout.cols, 2, "900px container must use 2 columns");
     });
 }
 
@@ -1832,3 +1856,5 @@ fn team_focus_preserve_active(cx: &mut TestAppContext) {
         }
     });
 }
+
+include!("canvas_controls_tests.rs");

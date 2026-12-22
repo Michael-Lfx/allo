@@ -10,7 +10,7 @@ use std::path::Path;
 
 const VERSION: u32 = 2;
 const MIN_SUPPORTED_VERSION: u32 = 1;
-const DRAWER_WIDTH_DEFAULT: f32 = 336.0;
+const DRAWER_WIDTH_DEFAULT: f32 = 500.0;
 const DRAWER_WIDTH_MIN: f32 = 280.0;
 const DRAWER_WIDTH_MAX: f32 = 620.0;
 
@@ -554,14 +554,14 @@ mod tests {
         fs::write(&path, r#"{"version":2,"locale":"en"}"#).unwrap();
         let legacy = Preferences::load(&dir);
         assert_eq!(legacy.dock_width, flowy_ui::DOCK_WIDTH);
-        assert_eq!(legacy.drawer_width, 336.0);
+        assert_eq!(legacy.drawer_width, 500.0);
         let mut saved = legacy;
         saved.dock_width = 300.0;
-        saved.drawer_width = 500.0;
+        saved.drawer_width = 336.0;
         saved.save(&dir);
         let reloaded = Preferences::load(&dir);
         assert_eq!(reloaded.dock_width, 300.0);
-        assert_eq!(reloaded.drawer_width, 500.0);
+        assert_eq!(reloaded.drawer_width, 336.0);
         let _ = fs::remove_dir_all(dir);
     }
 }

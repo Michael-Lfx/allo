@@ -4,9 +4,9 @@
 
 use super::scene::{ProjectedScene, TeamWorkLane, WorkKey};
 
-pub const SIDE_MARGIN_PX: f32 = 26.0;
-pub const COL_GAP_PX: f32 = 12.0;
-pub const MIN_CARD_WIDTH_PX: f32 = 168.0;
+pub const SIDE_MARGIN_PX: f32 = 12.0;
+pub const COL_GAP_PX: f32 = 28.0;
+pub const MIN_CARD_WIDTH_PX: f32 = 154.0;
 pub const MAX_CARD_WIDTH_PX: f32 = 216.0;
 pub const CARD_HEIGHT_PX: f32 = 80.0;
 pub const ROOT_WIDTH_PX: f32 = 228.0;
@@ -14,7 +14,7 @@ pub const ROOT_HEIGHT_PX: f32 = 72.0;
 pub const ROOT_TOP_PX: f32 = 8.0;
 pub const FIRST_ROW_TOP_PX: f32 = 120.0;
 pub const ROW_STEP_PX: f32 = 112.0;
-pub const BUS_SPINE_X_PX: f32 = 13.0;
+pub const BUS_SPINE_X_PX: f32 = SIDE_MARGIN_PX * 0.5;
 pub const MIN_ZOOM: f32 = 0.45;
 pub const MAX_ZOOM: f32 = 2.0;
 pub const DRAG_THRESHOLD_PX: f32 = 4.0;
@@ -322,26 +322,15 @@ pub struct TeamTreeLayout {
     pub content_bounds: CanvasRect,
 }
 
-/// Responsive column capacity per R8 `18-CANVAS-LIFECYCLE.md` §4:
-/// `clamp(floor((W - 52 + 12) / 180), 1, 4)`.
-/// `399 -> 1`, `400 -> 2`, `580 -> 3`, `760 -> 4`.
+/// Keep a single clear spine between two facing columns from 360px up.
 #[must_use]
 pub fn column_capacity(container_width: f32) -> usize {
-    let w = if container_width.is_finite() {
-        container_width.max(0.0)
+    let threshold =
+        2.0_f32.mul_add(SIDE_MARGIN_PX + MIN_CARD_WIDTH_PX, COL_GAP_PX);
+    if container_width.is_finite() && container_width < threshold {
+        1
     } else {
-        400.0
-    };
-    let raw = ((SIDE_MARGIN_PX.mul_add(-2.0, w) + COL_GAP_PX)
-        / (MIN_CARD_WIDTH_PX + COL_GAP_PX))
-        .floor();
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "clamped strictly into [1.0, 4.0]"
-    )]
-    {
-        raw.clamp(1.0, 4.0) as usize
+        2
     }
 }
 
@@ -451,6 +440,7 @@ pub fn compute_tree_layout(
             root_port,
             child,
             child.lane.unwrap_or(TeamWorkLane::Idle),
+            occupied == 2,
         );
         content_bounds = content_bounds.union(&edge.bbox);
         edges.push(edge);
@@ -468,21 +458,45 @@ pub fn compute_tree_layout(
     }
 }
 
-/// Builds a smooth Bezier connector from `root_port` to `child`'s top center.
-///
-/// - Row 0 connects directly downward with a clean vertical S-curve inside the
-///   root-to-row-0 gap `(80..120px)`.
-/// - Rows `>= 1` route through the left side bus (`BUS_SPINE_X_PX = 13px`,
-///   strictly outside the `26px` side margin) and enter the horizontal gutter
-///   `16px` above the target row, guaranteeing zero crossings over upper cards
-///   and never misrepresenting wrapped rows as parent-child edges.
+/// Paired columns share a vertical spine, turning toward the inner card
+/// edges. A single column keeps its lower connectors in the outer gutter.
 fn build_parent_edge(
     root_port: CanvasPoint,
     child: &PlacedTreeNode,
     lane: TeamWorkLane,
+    paired: bool,
 ) -> TeamEdgeGeometry {
     let target_port = CanvasPoint::new(child.rect.center_x(), child.rect.y);
-    let (segments, uses_side_bus) = if child.row == 0 {
+    let (segments, uses_side_bus) = if paired {
+        let (x, direction) = if child.col == 0 {
+            (child.rect.right(), -1.0)
+        } else {
+            (child.rect.x, 1.0)
+        };
+        let y = child.rect.center_y();
+        let radius = 8.0;
+        let start = CanvasPoint::new(root_port.x, y - radius);
+        let finish =
+            CanvasPoint::new(f32::mul_add(direction, radius, root_port.x), y);
+        let end = CanvasPoint::new(x, y);
+        let straight = |p0, p3| CubicBezierSegment {
+            p0,
+            c1: p0,
+            c2: p3,
+            p3,
+        };
+        let handle = radius * 0.552_284_8;
+        let bend = CubicBezierSegment {
+            p0: start,
+            c1: CanvasPoint::new(start.x, start.y + handle),
+            c2: CanvasPoint::new(f32::mul_add(direction, -handle, finish.x), y),
+            p3: finish,
+        };
+        (
+            vec![straight(root_port, start), bend, straight(finish, end)],
+            false,
+        )
+    } else if child.row == 0 {
         let mid_y = f32::midpoint(root_port.y, target_port.y);
         let seg = CubicBezierSegment {
             p0: root_port,

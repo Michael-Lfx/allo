@@ -7,7 +7,9 @@ use gpui::{
     LayoutId, PathBuilder, Pixels, Rgba, Size, Style, Window, point, px,
 };
 
-use super::layout::{CanvasPoint, TeamCanvasCamera, TeamEdgeGeometry};
+use super::layout::{
+    CanvasPoint, CubicBezierSegment, TeamCanvasCamera, TeamEdgeGeometry,
+};
 use super::scene::{TeamStageKind, TeamWorkLane};
 
 /// GPU-painted top-down Bezier edge layer rendering only viewport-intersecting
@@ -77,10 +79,44 @@ impl Element for TeamTreeEdgeElement {
             f32::from(bounds.origin.x),
             f32::from(bounds.origin.y),
         );
+        let mut paint =
+            |segments: &[CubicBezierSegment], stroke_w: f32, color: Rgba| {
+                let Some(first) = segments.first() else {
+                    return;
+                };
+                let mut builder = PathBuilder::stroke(px(stroke_w));
+                let start = self.camera.world_to_screen(first.p0, origin);
+                builder.move_to(point(px(start.x), px(start.y)));
+                for seg in segments {
+                    let c1 = self.camera.world_to_screen(seg.c1, origin);
+                    let c2 = self.camera.world_to_screen(seg.c2, origin);
+                    let p3 = self.camera.world_to_screen(seg.p3, origin);
+                    builder.cubic_bezier_to(
+                        point(px(p3.x), px(p3.y)),
+                        point(px(c1.x), px(c1.y)),
+                        point(px(c2.x), px(c2.y)),
+                    );
+                }
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, Hsla::from(color));
+                }
+            };
+        // Paint the shared spine once so the last member's lane cannot
+        // recolor the whole team. Keep full paths for culling and selection.
+        let paired = |edge: &TeamEdgeGeometry| {
+            !edge.uses_side_bus && edge.segments.len() == 3
+        };
+        if let Some((edge, _)) =
+            self.edges.iter().rfind(|(edge, _)| paired(edge))
+        {
+            paint(
+                &edge.segments[..1],
+                1.5 * self.camera.zoom.clamp(0.75, 1.25),
+                self.theme.control_border(),
+            );
+        }
+        self.edges.sort_by_key(|(_, selected)| *selected);
         for (edge, is_selected) in &self.edges {
-            if edge.segments.is_empty() {
-                continue;
-            }
             let (base_w, base_color) = lane_edge_style(edge.lane, self.theme);
             let stroke_w = if *is_selected {
                 (base_w + 0.9) * self.camera.zoom.clamp(0.75, 1.35)
@@ -92,23 +128,8 @@ impl Element for TeamTreeEdgeElement {
             } else {
                 base_color
             };
-            let mut builder = PathBuilder::stroke(px(stroke_w));
-            let start =
-                self.camera.world_to_screen(edge.segments[0].p0, origin);
-            builder.move_to(point(px(start.x), px(start.y)));
-            for seg in &edge.segments {
-                let c1 = self.camera.world_to_screen(seg.c1, origin);
-                let c2 = self.camera.world_to_screen(seg.c2, origin);
-                let p3 = self.camera.world_to_screen(seg.p3, origin);
-                builder.cubic_bezier_to(
-                    point(px(p3.x), px(p3.y)),
-                    point(px(c1.x), px(c1.y)),
-                    point(px(c2.x), px(c2.y)),
-                );
-            }
-            if let Ok(path) = builder.build() {
-                window.paint_path(path, Hsla::from(color));
-            }
+            let skip = usize::from(!*is_selected && paired(edge));
+            paint(&edge.segments[skip..], stroke_w, color);
         }
     }
 }

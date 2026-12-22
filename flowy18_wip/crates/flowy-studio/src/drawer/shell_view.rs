@@ -16,7 +16,7 @@ use gpui::{
 use crate::drawer::workbench::WorkbenchDrawer;
 use crate::drawer::{DRAWER_EXPANDED_MAX_W, DrawerTabId, PreviewBody};
 
-pub const DRAWER_DEFAULT_W: f32 = 336.0;
+pub const DRAWER_DEFAULT_W: f32 = 500.0;
 pub const DRAWER_MIN_W: f32 = 280.0;
 pub const DRAWER_MAX_W: f32 = 620.0;
 pub const MIN_CHAT_W: f32 = 420.0;

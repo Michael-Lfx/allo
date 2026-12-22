@@ -129,10 +129,10 @@ fn seed_multi_root_same_named_works(root: &std::path::Path) {
 }
 
 #[test]
-fn ui0a_drawer_default_width_is_336_logical_px() {
+fn ui0a_drawer_default_width_is_500_logical_px() {
     assert!(
-        (crate::drawer::DRAWER_DEFAULT_W - 336.0).abs() < f32::EPSILON,
-        "UI-0a requires default workbench drawer width 336 logical px, got {}",
+        (crate::drawer::DRAWER_DEFAULT_W - 500.0).abs() < f32::EPSILON,
+        "UI-0a requires default workbench drawer width 500 logical px, got {}",
         crate::drawer::DRAWER_DEFAULT_W
     );
 }
