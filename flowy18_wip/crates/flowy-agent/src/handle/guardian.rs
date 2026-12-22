@@ -376,8 +376,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let mut input = submission();
-        let dir = tempfile::tempdir().unwrap();
-        let path = crate::local_path::strip_verbatim_prefix(dir.path());
+        let path = crate::handle::guards::shell_review::listing_test_dir();
         let path = path.to_str().unwrap();
         if shell {
             input.text = format!("List {path}");
