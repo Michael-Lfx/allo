@@ -570,7 +570,7 @@ mod tests {
         });
         crate::test_support::draw_settled(vcx);
         assert!(scroll.offset().y > -scroll.bounds().size.height);
-        scroll.set_offset(Default::default());
+        scroll.set_offset(gpui::Point::default());
         drawer.update(vcx, |_, cx| cx.notify());
         crate::test_support::draw_settled(vcx);
         assert_eq!(scroll.offset().y, gpui::px(0.));
