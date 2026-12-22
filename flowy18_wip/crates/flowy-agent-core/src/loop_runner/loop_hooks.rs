@@ -261,7 +261,7 @@ pub(super) fn build_should_stop_hook(
             }
 
             if !awaiting_approval {
-                let (calls, outcomes) =
+                let turn =
                     latest_assistant_turn_calls_and_outcomes(ctx.new_messages);
                 let wal_seq =
                     inputs.committed_wal_seq.as_ref().map(|obs| obs());
@@ -270,8 +270,12 @@ pub(super) fn build_should_stop_hook(
                     .cycle_guard
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .record_turn_with_ledger(
-                        &calls, &outcomes, wal_seq, ledger_seq,
+                    .record_observed_turn(
+                        &turn.calls,
+                        &turn.outcomes,
+                        wal_seq,
+                        ledger_seq,
+                        turn.evidence,
                     );
             }
         }

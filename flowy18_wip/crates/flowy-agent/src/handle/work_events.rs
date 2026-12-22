@@ -38,7 +38,7 @@ pub(super) use inbox::{
 };
 pub(super) use result_settlement::{
     CommitResultInput, commit_result, commit_worker_question_result,
-    worker_failure_error_key,
+    failure_reason_key, raw_failure_text, worker_failure_error_key,
 };
 pub use text_sanitization::sanitize_user_facing_text;
 pub(super) use text_sanitization::{

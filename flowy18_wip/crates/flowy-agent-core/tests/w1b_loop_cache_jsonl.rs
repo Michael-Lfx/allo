@@ -382,6 +382,53 @@ async fn run_turn_trips_at_5th_all_error_and_user_denial_neither_increments_nor_
 }
 
 #[tokio::test]
+async fn cycle_guard_counts_duplicate_pages_after_fourteen_distinct_reads() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    let stream = rpi_agent::stream_fn(move |model, _, _| {
+        let page = counter.fetch_add(1, Ordering::SeqCst);
+        emit_tool_call_msg(
+            model.id.clone(),
+            format!("read-{page}"),
+            "read_file",
+            serde_json::json!({"page": page}),
+            Usage::zero(),
+        )
+    });
+    let tool = make_agent_tool(ToolDefinition::new(
+        "read_file",
+        "Returns the last page repeatedly after EOF",
+        serde_json::json!({"type": "object"}),
+        |args, _ctx| {
+            Box::pin(async move {
+                let page = args.arguments["page"].as_u64().unwrap().min(13);
+                ToolExecutionResult::success_text(
+                    format!("page {page}"),
+                    serde_json::json!({}),
+                )
+            })
+        },
+    ));
+    let (emitter, _events) = CollectorEmitter::new();
+    let result = run_turn(
+        TurnRequest {
+            prompt: "read pages".into(),
+            route: test_route(),
+            tools: vec![tool],
+            max_turns: Some(30),
+            committed_wal_seq: Some(Arc::new(|| 0)),
+            ..TurnRequest::default()
+        },
+        stream,
+        Arc::new(emitter),
+    )
+    .await
+    .unwrap();
+    assert!(result.error.unwrap().contains("zero-commit stall"));
+    assert_eq!(calls.load(Ordering::SeqCst), 14 + 12);
+}
+
+#[tokio::test]
 async fn run_turn_trips_at_4th_alternating_abab_round_and_12_step_zero_commit_stall()
  {
     // Part A: 4 rounds of A-B-A-B (8 turns total).

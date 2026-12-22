@@ -24,6 +24,7 @@ mod pre_tool_hook;
 mod provider_staging;
 mod readonly_shell_fence;
 mod scope_confirm_gate;
+pub(super) mod shell_review;
 mod skill_guard;
 mod skill_path_resolver;
 mod skill_shell_parser;
