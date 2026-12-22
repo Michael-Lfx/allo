@@ -194,11 +194,15 @@ pub(super) fn render_tool_approval_card(
 
 fn approval_reason_key(reason: &str) -> Option<&'static str> {
     let upper = reason.to_ascii_uppercase();
-    if upper.contains("EXTERNAL_DIR") || upper.contains("WRITE_SCOPE") {
+    if upper == "UNVERIFIED_COMMAND_CONFIRM_REQUIRED" {
+        Some("card.reason_unverified_command")
+    } else if upper.contains("EXTERNAL_DIR") || upper.contains("WRITE_SCOPE") {
         Some("card.reason_outside_project")
     } else if upper.contains("IRREVERSIBLE")
         || upper.contains("ROLLBACK")
         || upper.contains("PERMANENT_DELETE")
+        || upper.starts_with("PERMANENT DELETION OF ")
+        || upper.starts_with("DESTRUCTIVE GIT COMMAND ")
     {
         Some("card.reason_irreversible_original")
     } else if upper.contains("GUARDIAN")
@@ -216,7 +220,25 @@ mod tests {
     use super::approval_reason_key;
 
     #[test]
-    fn approval_reasons_map_to_three_plain_categories() {
+    fn unverified_command_explains_what_to_check() {
+        use flowy_i18n::{I18n, Locale};
+        let key =
+            approval_reason_key("UNVERIFIED_COMMAND_CONFIRM_REQUIRED").unwrap();
+        let mut i18n = I18n::embedded("Flowy");
+        for (locale, expected) in
+            [(Locale::ZhCn, "访问范围"), (Locale::En, "which files")]
+        {
+            i18n.set_locale(locale);
+            assert!(i18n.t(key).contains(expected));
+        }
+    }
+
+    #[test]
+    fn approval_reasons_map_to_plain_language() {
+        assert_eq!(
+            approval_reason_key("UNVERIFIED_COMMAND_CONFIRM_REQUIRED"),
+            Some("card.reason_unverified_command")
+        );
         assert_eq!(
             approval_reason_key("EXTERNAL_DIR_CONFIRM: folder"),
             Some("card.reason_outside_project")

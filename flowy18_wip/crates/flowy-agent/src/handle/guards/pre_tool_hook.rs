@@ -948,6 +948,8 @@ pub(in crate::handle) fn build_reviewed_hook(
                     return PreToolDecision::Deny { reason };
                 }
                 let policy = evaluate_shell_command(command, &cwd);
+                let locally_allowed =
+                    matches!(policy, ShellPolicyDecision::Allow);
                 let explicit = policy.requires_explicit_user();
                 let (kind,code,reason) = match policy {
                 ShellPolicyDecision::Deny { code,reason } => {
@@ -970,7 +972,16 @@ pub(in crate::handle) fn build_reviewed_hook(
                     },
                 ),
             };
-                let evidence = None;
+                let inspection = (locally_allowed && reviewer.is_some())
+                    .then(|| {
+                        super::shell_review::inspection(
+                            tool_name, command, &cwd,
+                        )
+                    })
+                    .flatten();
+                let evidence = inspection.as_deref().map(|target| {
+                    (crate::handle::guardian::SHELL_INSPECTION, target)
+                });
                 #[cfg(all(windows, target_arch = "x86_64"))]
                 let (kind, code, reason, evidence) = if tool_name
                     == "powershell"
