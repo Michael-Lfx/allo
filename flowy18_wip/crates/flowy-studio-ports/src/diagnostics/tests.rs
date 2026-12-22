@@ -13,6 +13,53 @@ use crate::trace::clip_error_tail;
 use crate::{TraceFilter, clip_label, redact_trace_text};
 
 #[test]
+fn repeated_dispatch_ids_keep_distinct_rows_and_results() {
+    let mut lines = Vec::new();
+    let mut invocations = Vec::new();
+    for round in 0..6 {
+        for id in ["call_ALPHA", "call_BETA"] {
+            lines.push(ChatLine::ToolCall {
+                name: "dispatch_work".into(),
+                target: String::new(),
+                call_id: id.into(),
+                running: false,
+            });
+            invocations.push(SessionInvocationRecord {
+                turn_index: 0,
+                tool_call_id: id.into(),
+                tool_name: "dispatch_work".into(),
+                arguments_json: "{}".into(),
+                output: Some(format!("{id}-{round}")),
+                is_error: false,
+            });
+        }
+    }
+    let mut previous_ids = Vec::new();
+    for visible in [12, 2, 0] {
+        let spans = project_diagnostic_spans(
+            "router",
+            &lines[..visible],
+            &invocations,
+            &[],
+            None,
+        );
+        assert_eq!(spans.len(), 12);
+        let mut ids = std::collections::HashSet::new();
+        for (span, record) in spans.iter().zip(&invocations) {
+            assert!(ids.insert(&span.span_id), "duplicate {}", span.span_id);
+            assert_eq!(span.tool_call_id.as_ref(), Some(&record.tool_call_id));
+            assert_eq!(span.output_payload, record.output);
+        }
+        let current_ids: Vec<_> =
+            spans.into_iter().map(|s| s.span_id).collect();
+        if !previous_ids.is_empty() {
+            assert_eq!(current_ids, previous_ids);
+        }
+        previous_ids = current_ids;
+    }
+}
+
+#[test]
 fn hostile_128kb_payloads_redact_straddling_secret_and_stay_fast_and_bounded() {
     // Place fake credentials straddling the exact 4096-byte boundary.
     let mut prefix = "a ".repeat(2044); // 4088 bytes
@@ -439,4 +486,28 @@ fn projects_llm_and_joined_tool_telemetry_in_order_and_redacts_secrets() {
     assert!(jsonl.contains("\"ttft_ms\":115"));
     assert!(!jsonl.contains("sk-live-reqsecret"));
     assert!(!jsonl.contains("sk-live-errsecret"));
+
+    // A retry with the same provider ID must not steal the first call's
+    // duration or move it past the intervening model response.
+    let mut retry = telemetry[1].clone();
+    retry.duration_ms = Some(99);
+    let mut telemetry = telemetry;
+    telemetry.push(retry);
+    let repeated = project_diagnostic_spans(
+        "router",
+        &[lines[0].clone(), lines[1].clone(), lines[1].clone()],
+        &[],
+        &telemetry,
+        None,
+    );
+    assert_eq!(repeated.len(), 4);
+    assert_eq!(
+        repeated[1].telemetry.as_ref().unwrap().duration_ms,
+        Some(18)
+    );
+    assert_eq!(repeated[2].kind, InvocationKind::LlmCall);
+    assert_eq!(
+        repeated[3].telemetry.as_ref().unwrap().duration_ms,
+        Some(99)
+    );
 }

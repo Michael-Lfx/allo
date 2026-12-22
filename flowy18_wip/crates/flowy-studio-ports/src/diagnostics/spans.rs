@@ -1,6 +1,6 @@
 //! Diagnostic invocation span projection and session collection helpers.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use flowy_agent::{
     AcceptedMessage, AgentHandle, ChatLine, InvocationTelemetryKind,
@@ -65,6 +65,26 @@ fn push_work_missing_span(
     });
 }
 
+// Providers can reuse a call ID on retries. Keep the first ID stable and
+// namespace later occurrences separately from arbitrary provider strings.
+#[derive(Default)]
+struct ToolSpanIds<'a>(HashMap<(usize, &'a str), usize>);
+
+impl<'a> ToolSpanIds<'a> {
+    fn next(&mut self, turn: usize, id: &'a str) -> String {
+        let occurrence = self.0.entry((turn, id)).or_default();
+        *occurrence += 1;
+        let turn = turn + 1;
+        if id.is_empty() {
+            format!("t{turn}-anonymous-tool-{occurrence}")
+        } else if *occurrence == 1 {
+            format!("t{turn}-tool-{id}")
+        } else {
+            format!("t{turn}-tool{occurrence}-{id}")
+        }
+    }
+}
+
 /// Pure span projection helper taking pre-fetched lines, tool invocation
 /// records, and persisted/live telemetry records (used directly by
 /// `collect_session_diagnostics` and deterministic unit tests).
@@ -79,16 +99,18 @@ pub fn project_diagnostic_spans(
     let mut spans = Vec::new();
     let mut span_tel_order: Vec<Option<usize>> = Vec::new();
     let mut turn_titles: HashMap<usize, String> = HashMap::new();
-    let mut inv_by_id: HashMap<&str, &SessionInvocationRecord> = HashMap::new();
-    for rec in invocations {
+    let mut ids = ToolSpanIds::default();
+    let mut mirrored = vec![false; invocations.len()];
+    let mut inv_by_id = HashMap::new();
+    for (index, rec) in invocations.iter().enumerate() {
         if !rec.tool_call_id.is_empty() {
-            inv_by_id.insert(rec.tool_call_id.as_str(), rec);
+            inv_by_id
+                .entry((rec.turn_index, rec.tool_call_id.as_str()))
+                .or_insert_with(VecDeque::new)
+                .push_back(index);
         }
     }
-    let mut tool_telemetry_by_id: HashMap<
-        &str,
-        (usize, &InvocationTelemetryRecord),
-    > = HashMap::new();
+    let mut tool_telemetry_by_id = HashMap::new();
     for (tel_idx, rec) in telemetry_records.iter().enumerate() {
         if rec.kind == InvocationTelemetryKind::ToolCall
             && let Some(call_id) = rec
@@ -96,11 +118,13 @@ pub fn project_diagnostic_spans(
                 .as_deref()
                 .filter(|value| !value.trim().is_empty())
         {
-            tool_telemetry_by_id.insert(call_id, (tel_idx, rec));
+            tool_telemetry_by_id
+                .entry((rec.turn_index, call_id))
+                .or_insert_with(VecDeque::new)
+                .push_back((tel_idx, rec));
         }
     }
 
-    let mut seen_call_ids: HashSet<String> = HashSet::new();
     let mut current_turn: Option<usize> = None;
     let mut current_title = String::new();
     let mut line_ix = 0;
@@ -127,17 +151,17 @@ pub fn project_diagnostic_spans(
                     }
                     _ => None,
                 };
-                let inv_rec = (!call_id.is_empty())
-                    .then(|| inv_by_id.get(call_id.as_str()).copied())
-                    .flatten();
-                let matched_tel = (!call_id.is_empty())
-                    .then(|| {
-                        tool_telemetry_by_id.get(call_id.as_str()).copied()
-                    })
-                    .flatten();
-                if !call_id.is_empty() {
-                    seen_call_ids.insert(call_id.clone());
-                }
+                let key = (turn_ix, call_id.as_str());
+                let inv_rec = inv_by_id
+                    .get_mut(&key)
+                    .and_then(VecDeque::pop_front)
+                    .map(|index| {
+                        mirrored[index] = true;
+                        &invocations[index]
+                    });
+                let matched_tel = tool_telemetry_by_id
+                    .get_mut(&key)
+                    .and_then(VecDeque::pop_front);
 
                 let raw_output = inv_rec
                     .and_then(|rec| rec.output.as_deref())
@@ -165,11 +189,7 @@ pub fn project_diagnostic_spans(
                 });
                 let status =
                     tool_span_status(is_running, is_error, matched_tel);
-                let span_id = if call_id.is_empty() {
-                    format!("t{}-tool-{}", turn_ix + 1, spans.len() + 1)
-                } else {
-                    format!("t{}-tool-{call_id}", turn_ix + 1)
-                };
+                let span_id = ids.next(turn_ix, call_id);
 
                 let summary = summarize_tool_span(
                     target,
@@ -328,17 +348,13 @@ pub fn project_diagnostic_spans(
 
     // Append any in-memory engine invocation records not already mirrored in
     // projected lines so raw args/results are never lost.
-    for rec in invocations {
-        if !rec.tool_call_id.is_empty()
-            && seen_call_ids.contains(&rec.tool_call_id)
-        {
+    for (rec, mirrored) in invocations.iter().zip(mirrored) {
+        if mirrored {
             continue;
         }
-        let matched_tel = (!rec.tool_call_id.is_empty())
-            .then(|| {
-                tool_telemetry_by_id.get(rec.tool_call_id.as_str()).copied()
-            })
-            .flatten();
+        let matched_tel = tool_telemetry_by_id
+            .get_mut(&(rec.turn_index, rec.tool_call_id.as_str()))
+            .and_then(VecDeque::pop_front);
         let raw_output = rec.output.as_deref();
         let is_running = raw_output.is_none();
         let status = tool_span_status(is_running, rec.is_error, matched_tel);
@@ -351,11 +367,7 @@ pub fn project_diagnostic_spans(
                 .clone()
                 .unwrap_or_else(|| "tool_error".to_owned())
         });
-        let span_id = if rec.tool_call_id.is_empty() {
-            format!("t{}-inv-{}", rec.turn_index + 1, spans.len() + 1)
-        } else {
-            format!("t{}-tool-{}", rec.turn_index + 1, rec.tool_call_id)
-        };
+        let span_id = ids.next(rec.turn_index, &rec.tool_call_id);
         let title = turn_titles
             .get(&rec.turn_index)
             .cloned()
