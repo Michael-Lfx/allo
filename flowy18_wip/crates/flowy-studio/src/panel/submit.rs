@@ -211,7 +211,42 @@ impl StudioPanel {
         Ok(new_router_id)
     }
 
+    fn query_goal_progress(&mut self, cx: &mut Context<'_, Self>) {
+        let agent = self.agent.clone();
+        let root = agent.active_session_id();
+        let generation = agent.context_generation();
+        let epoch = agent.service_epoch();
+        let sequence = self.progress_sequence;
+        let workspace = self.draft_workspace();
+        self.set_prompt_text("", cx);
+        let job = cx.background_executor().spawn(async move {
+            let result = agent.goal_progress(workspace.as_ref());
+            (workspace, result)
+        });
+        cx.spawn(async move |weak, cx| {
+            let (workspace, (notice, wake)) = job.await;
+            let _ = weak.update(cx, |panel, cx| {
+                if panel.progress_sequence != sequence
+                    || panel.agent.service_epoch() != epoch
+                    || panel.agent.context_generation() != generation
+                    || panel.agent.active_session_id() != root
+                    || panel.draft_workspace() != workspace
+                {
+                    return;
+                }
+                panel.emit_notice(Some(notice), cx);
+                if let Some(wake) = wake {
+                    cx.background_executor()
+                        .spawn(async move { wake() })
+                        .detach();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn send_prompt(&mut self, cx: &mut Context<'_, Self>) {
+        self.progress_sequence = self.progress_sequence.wrapping_add(1);
         if self.submission_pending {
             return;
         }
@@ -265,16 +300,7 @@ impl StudioPanel {
             cx,
         );
         match plan {
-            PromptSubmissionPlan::GoalProgress => {
-                let (notice, wake) = self.agent.goal_progress();
-                self.set_prompt_text("", cx);
-                self.emit_notice(Some(notice), cx);
-                if let Some(wake) = wake {
-                    cx.background_executor()
-                        .spawn(async move { wake() })
-                        .detach();
-                }
-            }
+            PromptSubmissionPlan::GoalProgress => self.query_goal_progress(cx),
             PromptSubmissionPlan::Reject(notice) => {
                 let effective = if is_work_revision
                     && notice == "notice.prompt_empty"

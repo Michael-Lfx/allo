@@ -645,7 +645,15 @@ fn start_goal(
     followup: FollowupCase,
     root_only: bool,
 ) -> (SameSpaceGoalRun, ReleaseOnDrop, String, String) {
-    let mut run = SameSpaceGoalRun::start(tag, wake, followup);
+    let run = SameSpaceGoalRun::start(tag, wake, followup);
+    begin_goal(run, wake, root_only)
+}
+
+fn begin_goal(
+    mut run: SameSpaceGoalRun,
+    wake: WakeMode,
+    root_only: bool,
+) -> (SameSpaceGoalRun, ReleaseOnDrop, String, String) {
     if root_only {
         run.workspace = AgentWorkspace::for_root(run.workspace.root);
         run.expected_scope = project_scope_key(
@@ -710,7 +718,7 @@ fn run_same_space_case(tag: &str, wake: WakeMode, followup: FollowupCase) {
     if followup != FollowupCase::None {
         run.handle
             .set_workspace_for_new_sessions(Some(run.workspace.clone()));
-        let (notice, wakeup) = run.handle.goal_progress();
+        let (notice, wakeup) = run.handle.goal_progress(Some(&run.workspace));
         assert_eq!(notice, "notice.goal_check");
         assert!(wakeup.is_none());
     }
@@ -757,9 +765,9 @@ fn repeated_local_queries_do_not_consume_or_duplicate_continuations() {
             .set_workspace_for_new_sessions(Some(run.workspace.clone()));
         let before = run.goal();
         let turns = run.record().messages.len();
-        let (notice, wakeup) = run.handle.goal_progress();
+        let (notice, wakeup) = run.handle.goal_progress(Some(&run.workspace));
         assert_eq!(notice, "notice.goal_active");
-        let (_, duplicate) = run.handle.goal_progress();
+        let (_, duplicate) = run.handle.goal_progress(Some(&run.workspace));
         assert_eq!(run.record().messages.len(), turns);
         assert_eq!(run.goal(), before);
         wakeup.unwrap()();
@@ -781,7 +789,20 @@ fn repeated_local_queries_do_not_consume_or_duplicate_continuations() {
             FollowupCase::None,
             &first,
         );
-        let (notice, wakeup) = run.handle.goal_progress();
+        let (notice, wakeup) = run.handle.goal_progress(Some(&run.workspace));
+        assert_eq!(notice, "notice.goal_done");
+        assert!(wakeup.is_none());
+        assert_eq!(run.goal(), done);
+        run.submit_in_same_space(FOLLOWUP_SUB, "谢谢");
+        wait_until(
+            LIMIT,
+            || {
+                run.router_idle()
+                    && run.has_outcome(&submission_id(FOLLOWUP_SUB))
+            },
+            "acknowledgment settled",
+        );
+        let (notice, wakeup) = run.handle.goal_progress(Some(&run.workspace));
         assert_eq!(notice, "notice.goal_done");
         assert!(wakeup.is_none());
         assert_eq!(run.goal(), done);
@@ -790,30 +811,58 @@ fn repeated_local_queries_do_not_consume_or_duplicate_continuations() {
 
 #[test]
 fn local_query_respects_scope_revocation_fold_and_budget() {
-    for case in ["switch", "revoked", "fold", "deferred", "budget"] {
+    for case in [
+        "switch",
+        "revoked",
+        "fold",
+        "deferred",
+        "permission",
+        "budget",
+    ] {
         let (run, _release, _, _) =
             start_goal(case, WakeMode::Explicit, FollowupCase::None, false);
         run.handle
             .set_workspace_for_new_sessions(Some(run.workspace.clone()));
-        let (_, wakeup) = run.handle.goal_progress();
+        let (_, wakeup) = run.handle.goal_progress(Some(&run.workspace));
         match case {
             "switch" => {
                 run.handle.set_workspace_for_new_sessions(None);
-                assert_eq!(run.handle.goal_progress().0, "notice.goal_none");
+                assert_eq!(
+                    run.handle.goal_progress(None).0,
+                    "notice.goal_none"
+                );
             }
             "revoked" => {
                 std::fs::rename(&run.workspace.root, run.root.join("moved"))
                     .unwrap();
-                assert_eq!(run.handle.goal_progress().0, "notice.goal_check");
+                assert_eq!(
+                    run.handle.goal_progress(Some(&run.workspace)).0,
+                    "notice.goal_check"
+                );
+            }
+            "permission" => {
+                run.handle
+                    .set_session_permission_mode(
+                        &run.router,
+                        flowy_agent_core::PermissionMode::Auto,
+                    )
+                    .unwrap();
             }
             "deferred" => {
                 run.handle
                     .accept_deferred_router(&run.router, STOP_INSTRUCTION)
                     .unwrap();
+                let (notice, retry) =
+                    run.handle.goal_progress(Some(&run.workspace));
+                assert_eq!(notice, "notice.goal_check");
+                assert!(retry.is_none());
             }
             "fold" => {
                 run.handle.request_fold_section(&run.router).unwrap();
-                assert_eq!(run.handle.goal_progress().0, "notice.goal_check");
+                assert_eq!(
+                    run.handle.goal_progress(Some(&run.workspace)).0,
+                    "notice.goal_check"
+                );
             }
             _ => {
                 let engine = lock(&run.handle.inner.engine).clone().unwrap();
@@ -823,7 +872,8 @@ fn local_query_respects_scope_revocation_fold_and_budget() {
                         true
                     })
                     .unwrap();
-                let (notice, retry) = run.handle.goal_progress();
+                let (notice, retry) =
+                    run.handle.goal_progress(Some(&run.workspace));
                 assert_eq!(notice, "notice.goal_check");
                 retry.unwrap()();
             }
@@ -834,6 +884,63 @@ fn local_query_respects_scope_revocation_fold_and_budget() {
         assert_eq!(run.goal().continuations_used, 0, "{case}");
         assert_eq!(run.receipts().len(), 1, "{case}");
     }
+}
+
+#[test]
+fn fresh_query_on_project_router_respects_changed_draft() {
+    let mut run = SameSpaceGoalRun::start(
+        "807-project",
+        WakeMode::Explicit,
+        FollowupCase::None,
+    );
+    run.router = run
+        .handle
+        .create_router_project_session(run.workspace.clone())
+        .unwrap();
+    run.handle.select_session(&run.router).unwrap();
+    let (run, _release, _, _) = begin_goal(run, WakeMode::Explicit, false);
+    let (notice, wakeup) = run.handle.goal_progress(Some(&run.workspace));
+    assert_eq!(notice, "notice.goal_active");
+    let other = run.root.join("project-beta");
+    flowy_core::fs::create_dir_all(&other).unwrap();
+    let other = AgentWorkspace::for_root(other);
+    run.handle
+        .set_workspace_for_new_sessions(Some(other.clone()));
+    let (notice, retry) = run.handle.goal_progress(Some(&other));
+    assert_eq!(notice, "notice.goal_none");
+    assert!(retry.is_none());
+    wakeup.unwrap()();
+    assert!(run.continuation_prompts().is_empty());
+    assert_eq!(run.goal().continuations_used, 0);
+}
+
+#[test]
+fn historic_dead_prompt_cannot_preempt_a_new_goal() {
+    let run = SameSpaceGoalRun::start(
+        "807-dead",
+        WakeMode::Explicit,
+        FollowupCase::None,
+    );
+    let queue = AcceptanceQueue::new(run.store_dir());
+    let old = queue
+        .accept_strict(&run.router, STOP_INSTRUCTION, None, 1)
+        .unwrap();
+    queue.take(&old.id, "old-attempt", 2, 100).unwrap().unwrap();
+    assert!(queue.give_up(&old.id, "old-attempt", 3).unwrap());
+    let (run, _release, worker, first) =
+        begin_goal(run, WakeMode::Explicit, false);
+    run.handle
+        .set_workspace_for_new_sessions(Some(run.workspace.clone()));
+    let (notice, wakeup) = run.handle.goal_progress(Some(&run.workspace));
+    assert_eq!(notice, "notice.goal_active");
+    wakeup.unwrap()();
+    drive_goal_to_settlement(
+        &run,
+        WakeMode::Explicit,
+        FollowupCase::None,
+        &first,
+    );
+    assert_settled_goal_state(&run, &worker, FollowupCase::None, &first);
 }
 
 #[test]

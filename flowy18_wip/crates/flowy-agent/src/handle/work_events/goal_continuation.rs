@@ -471,10 +471,6 @@ fn goal_scope(
         .messages
         .iter()
         .position(|msg| msg.id == origin && is_visible_user_prompt(msg))?;
-    if later_user_message(record, origin) || record.status == TurnState::Stopped
-    {
-        return None;
-    }
     if let Some(boundary) =
         space_state::resolve_outbound_fold_boundary(root, &record.id).ok()?
     {
@@ -499,13 +495,57 @@ fn goal_scope(
     Some(scope)
 }
 
+fn interrupted(
+    record: &SessionRecord,
+    goal: &OpenGoal,
+    receipts: &[AcceptedMessage],
+) -> bool {
+    record.status == TurnState::Stopped
+        || !record.pending_router_followups.is_empty()
+        || later_user_message(record, &goal.origin_message_id)
+        || receipts.iter().any(|receipt| {
+            if !receipt.strict_target
+                || receipt.session_hint.as_ref() != Some(&record.id)
+                || receipt.completed_at_ms.is_some()
+                || receipt.cancelled
+            {
+                return false;
+            }
+            // A deferred Router prompt can contain a stop before it enters
+            // the FIFO. Only a terminal, unambiguous failure demonstrably
+            // older than the first dispatch can be ignored.
+            if !receipt.dead
+                || receipt.quarantined
+                || receipt.needs_verification
+                || !receipt.pending_effects.is_empty()
+            {
+                return true;
+            }
+            let first = goal
+                .steps
+                .first()
+                .and_then(|step| step.receipt_id.as_ref())
+                .and_then(|id| receipts.iter().find(|r| &r.id == id));
+            first.is_none_or(|r| {
+                receipt.created_at_ms >= r.created_at_ms
+                    || receipt
+                        .taken_at_ms
+                        .is_none_or(|at| at >= r.created_at_ms)
+            })
+        })
+}
+
 fn dispatch_scope(
     root: &std::path::Path,
     record: &SessionRecord,
     goal: &OpenGoal,
     workers: &[SessionRecord],
+    receipts: &[AcceptedMessage],
 ) -> Option<flowy_agent_core::TurnScope> {
     use crate::handle::router::space_state;
+    if interrupted(record, goal, receipts) {
+        return None;
+    }
     let scope = goal_scope(root, record, goal)?;
     let outbound = space_state::outbound_scope_for_origin(
         &scope.origin,
@@ -631,16 +671,6 @@ fn drive_selected_goal(
     else {
         return;
     };
-    // A cold-start Router prompt can already contain a stop instruction
-    // before the host has transferred it to the live follow-up FIFO.
-    if receipts.iter().any(|receipt| {
-        receipt.strict_target
-            && receipt.session_hint.as_deref() == Some(router_id)
-            && receipt.completed_at_ms.is_none()
-            && !receipt.cancelled
-    }) {
-        return;
-    }
     let workers = engine.child_sessions(router_id);
     if engine
         .update_open_goals(router_id, |record| {
@@ -679,9 +709,13 @@ fn drive_selected_goal(
         let submitted =
             engine.submitted_session(submission).as_deref() == Some(router_id);
         if !submitted {
-            let Some(scope) =
-                dispatch_scope(&harness.state.root, &record, goal, &workers)
-            else {
+            let Some(scope) = dispatch_scope(
+                &harness.state.root,
+                &record,
+                goal,
+                &workers,
+                &receipts,
+            ) else {
                 let blocked = engine.update_open_goals(router_id, |current| {
                     let Some(entry) =
                         current.open_goals.iter_mut().find(|g| *g == goal)

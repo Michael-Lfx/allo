@@ -11,14 +11,29 @@ fn exact_progress_command_stays_local(cx: &mut TestAppContext) {
         let sid = panel.agent.create_router_session().unwrap();
         panel.open_session(&sid, cx);
         panel.catalog_loading = true;
+        panel.fill_prompt("/progress", cx);
+        panel.send_prompt(cx);
+        assert_eq!(panel.notice, None);
+        panel.emit_notice(Some("notice.prompt_empty"), cx);
+        panel.agent.clear_active().unwrap();
+    });
+    cx.run_until_parked();
+    panel.update(cx, |panel, cx| {
+        assert_eq!(panel.notice, Some("notice.prompt_empty"));
+        let sid = panel.agent.create_router_session().unwrap();
+        panel.open_session(&sid, cx);
+        panel.catalog_loading = true;
         for _ in 0..2 {
             panel.fill_prompt("/progress", cx);
             panel.send_prompt(cx);
-            assert_eq!(panel.notice, Some("notice.goal_none"));
             assert!(!panel.submission_pending);
             assert!(panel.prompt_text(cx).is_empty());
             assert!(panel.agent.pending_acceptances().is_empty());
         }
+    });
+    cx.run_until_parked();
+    panel.update(cx, |panel, cx| {
+        assert_eq!(panel.notice, Some("notice.goal_none"));
         panel.fill_prompt("/progress 先别发", cx);
         panel.send_prompt(cx);
         assert_eq!(panel.pending_receipts.len(), 1);

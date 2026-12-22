@@ -1,9 +1,11 @@
 //! A local command never creates a user turn. The returned wake can run on
 //! a background executor after the host has displayed the snapshot.
-use crate::handle::{AgentHandle, AgentUpdate, ChatLine, HostState, lock};
+use crate::handle::{
+    AgentHandle, AgentUpdate, AgentWorkspace, ChatLine, HostState, lock,
+};
 use flowy_agent_core::{GoalPhase, SessionOrigin, SessionRole, TurnScope};
 
-use super::{drive_selected_goal, goal_scope};
+use super::{drive_selected_goal, goal_scope, interrupted};
 
 const CHECK: &str = "notice.goal_check";
 const NONE: &str = "notice.goal_none";
@@ -16,10 +18,11 @@ pub(super) struct ProgressTarget {
 }
 
 impl AgentHandle {
-    /// Read the latest goal in the active space. Run the optional callback
-    /// off the UI thread. A stale callback cannot select another goal.
+    /// Read the latest goal for the same workspace as an ordinary submission.
+    /// Run both the query and its optional wake on a background executor.
     pub fn goal_progress(
         &self,
+        workspace: Option<&AgentWorkspace>,
     ) -> (&'static str, Option<impl FnOnce() + Send + 'static + use<>>) {
         let generation = self.context_generation();
         let Some(router) = self.active_session_id() else {
@@ -37,23 +40,23 @@ impl AgentHandle {
         if record.open_goals.is_empty() {
             return (NONE, None);
         }
-        // The primary Router stays Home while Studio binds a project
-        // directory without a legacy project id. Match submission scope,
-        // including that root-only case, rather than a presentation filter.
-        let draft = lock(&self.inner.state.workspace_for_new_sessions).clone();
-        let workspace = draft.or_else(|| self.active_workspace());
-        let key = match (&record.origin, workspace) {
-            (SessionOrigin::Home, Some(ws)) => {
-                crate::turn_context_scope_key(&TurnScope::project(
-                    (!ws.project_id.trim().is_empty()).then_some(ws.project_id),
-                    ws.root,
-                ))
-            }
-            _ => self.active_context_scope_key(),
-        };
-        let Some(scope) = key else {
+        let turn = workspace.map_or_else(TurnScope::home, |ws| {
+            TurnScope::project(
+                (!ws.project_id.trim().is_empty())
+                    .then(|| ws.project_id.clone()),
+                ws.root.clone(),
+            )
+        });
+        let Some(scope) = crate::turn_context_scope_key(&turn) else {
             return (CHECK, None);
         };
+        // A project-bound Router cannot speak for another project even
+        // while Studio keeps the same active root across draft changes.
+        if record.origin != SessionOrigin::Home
+            && self.active_context_scope_key().as_ref() != Some(&scope)
+        {
+            return (NONE, None);
+        }
         let Some(goal) = record.open_goals.iter().rev().find(|goal| {
             record
                 .submission_scopes
@@ -65,7 +68,6 @@ impl AgentHandle {
             return (NONE, None);
         };
         if generation != self.context_generation()
-            || !record.pending_router_followups.is_empty()
             || goal_scope(&self.inner.state.root, &record, goal).is_none()
         {
             return (CHECK, None);
@@ -74,6 +76,15 @@ impl AgentHandle {
             GoalPhase::Blocked => return (CHECK, None),
             GoalPhase::Done => return ("notice.goal_done", None),
             GoalPhase::Active => {}
+        }
+        let Ok(receipts) = flowy_agent_core::AcceptanceQueue::new(
+            self.inner.state.root.clone(),
+        )
+        .all() else {
+            return (CHECK, None);
+        };
+        if interrupted(&record, goal, &receipts) {
+            return (CHECK, None);
         }
         let notice = if goal.continuations_used >= goal.budget {
             CHECK

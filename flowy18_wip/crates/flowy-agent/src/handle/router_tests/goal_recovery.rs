@@ -270,7 +270,7 @@ fn verified_steps_survive_terminal_history_compaction() {
     let run = after_compaction(true);
     run.bind_scope(TurnScope::home());
     run.handle.select_session(&run.router).unwrap();
-    let (_, wake) = run.handle.goal_progress();
+    let (_, wake) = run.handle.goal_progress(None);
     if let Some(wake) = wake {
         wake();
     }
@@ -280,7 +280,7 @@ fn verified_steps_survive_terminal_history_compaction() {
     assert_eq!(goal.steps[0].failure_sig.as_deref(), Some(""));
     assert_eq!(goal.steps[1].failure_sig.as_deref(), Some(""));
     assert_eq!(goal.continuations_used, 1);
-    let (notice, wake) = run.handle.goal_progress();
+    let (notice, wake) = run.handle.goal_progress(None);
     assert_eq!(notice, "notice.goal_done");
     assert!(wake.is_none());
     run.schedule();
