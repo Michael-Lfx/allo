@@ -490,7 +490,7 @@ impl WorkbenchDrawer {
                         )
                     }),
             )
-            .child(steps_col)
+            .children(steps_col)
             .children(messages)
             .into_any_element()
     }

@@ -33,7 +33,7 @@ impl WorkbenchDrawer {
         is_running: bool,
         window: &mut Window,
         cx: &Context<'_, Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let status = if is_running {
             TurnStatus::Running
         } else {
@@ -41,18 +41,26 @@ impl WorkbenchDrawer {
         };
         let mut turns = collect_step_turns(lines, &status);
         if turns.is_empty() {
-            return div()
-                .w_full()
-                .px(self.theme.space(10.))
-                .py(self.theme.space(12.))
-                .rounded(self.theme.radius_card())
-                .bg(self.theme.soft().opacity(0.45))
-                .font(theme::ui_font())
-                .text_size(self.theme.helper_size())
-                .text_color(self.theme.muted())
-                .whitespace_normal()
-                .child(crate::selectable::label(self.t("drawer.work_no_steps")))
-                .into_any_element();
+            if !is_running {
+                return None;
+            }
+            return Some(
+                div()
+                    .debug_selector(|| "drawer-steps-waiting".to_owned())
+                    .w_full()
+                    .px(self.theme.space(10.))
+                    .py(self.theme.space(12.))
+                    .rounded(self.theme.radius_card())
+                    .bg(self.theme.soft().opacity(0.45))
+                    .font(theme::ui_font())
+                    .text_size(self.theme.helper_size())
+                    .text_color(self.theme.muted())
+                    .whitespace_normal()
+                    .child(crate::selectable::label(
+                        self.t("drawer.work_no_steps"),
+                    ))
+                    .into_any_element(),
+            );
         }
 
         let total_steps: usize = turns.iter().map(|t| t.steps.len()).sum();
@@ -117,7 +125,7 @@ impl WorkbenchDrawer {
                     session_id, turn, expanded, window, cx,
                 ));
         }
-        root.into_any_element()
+        Some(root.into_any_element())
     }
 
     fn render_step_turn_card(

@@ -1481,6 +1481,7 @@ fn preview_fingerprint_reloads_on_disk_edit_and_detects_deletion(
 // --- Wave 2 Regression Test 5: 2-Level Nested Collapsible Reveal ---
 
 struct StepsCollapsibleHarness {
+    running: bool,
     panel: gpui::Entity<StudioPanel>,
     session_id: String,
     lines: Vec<ChatLine>,
@@ -1497,12 +1498,12 @@ impl gpui::Render for StepsCollapsibleHarness {
             drawer.structured_steps_view(
                 &self.session_id,
                 &self.lines,
-                false,
+                self.running,
                 window,
                 cx,
             )
         });
-        gpui::div().size_full().child(body)
+        gpui::div().size_full().children(body)
     }
 }
 
@@ -1564,13 +1565,27 @@ fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settl
         });
         cx.observe(&panel, |_, _, cx| cx.notify()).detach();
         StepsCollapsibleHarness {
+            running: true,
             panel,
             session_id: sid_clone,
-            lines,
+            lines: Vec::new(),
         }
     });
     let panel = cx.read_entity(&harness, |h, _| h.panel.clone());
     cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(720.)));
+    draw_settled(cx);
+
+    assert!(cx.debug_bounds("drawer-steps-waiting").is_some());
+    harness.update(cx, |h, cx| {
+        h.running = false;
+        cx.notify();
+    });
+    draw_settled(cx);
+    assert!(cx.debug_bounds("drawer-steps-waiting").is_none());
+    harness.update(cx, |h, cx| {
+        h.lines = lines;
+        cx.notify();
+    });
     draw_settled(cx);
 
     // Historical turn 0 starts collapsed & settled -> strictly O(1) lazy skip.
@@ -1732,6 +1747,7 @@ fn twenty_historical_step_turns_render_lazily_and_reset_clears_closing_guards(
         });
         cx.observe(&panel, |_, _, cx| cx.notify()).detach();
         StepsCollapsibleHarness {
+            running: false,
             panel,
             session_id: sid_clone,
             lines,
@@ -1842,6 +1858,7 @@ fn historical_turn_and_step_item_preserve_spring_glide_across_lazy_unmount(
         });
         cx.observe(&panel, |_, _, cx| cx.notify()).detach();
         StepsCollapsibleHarness {
+            running: false,
             panel,
             session_id: sid_clone,
             lines,
