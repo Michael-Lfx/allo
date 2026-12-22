@@ -92,7 +92,7 @@ fn team_session_deep_scroll_clamps_after_reflow_and_scene_shrink(
         );
     });
     canvas.read_with(&*vcx, |view, _| {
-        assert_eq!(view.current_layout().unwrap().cols, 1);
+        assert_eq!(view.current_layout().expect("mounted team layout").cols, 1);
         assert!(view.camera().pan_y < -2000.);
     });
     harness.update(vcx, |h, cx| {
@@ -101,7 +101,7 @@ fn team_session_deep_scroll_clamps_after_reflow_and_scene_shrink(
     });
     assert!(settle_frames(vcx, 8));
     canvas.read_with(&*vcx, |view, _| {
-        assert_eq!(view.current_layout().unwrap().cols, 2);
+        assert_eq!(view.current_layout().expect("mounted team layout").cols, 2);
         assert!(view.camera().user_adjusted && view.camera().pan_y < 0.);
         assert!(view.last_cull_stats().rendered_nodes > 0);
     });
@@ -159,9 +159,17 @@ fn team_session_narrow_mixed_controls_and_locate_keep_cards_readable(
 }
 
 #[gpui::test]
-fn team_session_running_member_precedes_queued_backlog(cx: &mut TestAppContext) {
-    let (_h, canvas, _, vcx) =
-        open_canvas_window_in_mode(cx, 500., 480., false, TeamCanvasLabels::zh_cn(), true);
+fn team_session_running_member_precedes_queued_backlog(
+    cx: &mut TestAppContext,
+) {
+    let (_h, canvas, _, vcx) = open_canvas_window_in_mode(
+        cx,
+        500.,
+        480.,
+        false,
+        TeamCanvasLabels::zh_cn(),
+        true,
+    );
     let mut scene = build_many_members_scene(17, 1);
     for member in &mut scene.members {
         member.state = ChildWorkState::Queued;
@@ -171,6 +179,9 @@ fn team_session_running_member_precedes_queued_backlog(cx: &mut TestAppContext) 
     let first = TeamNodeId::Member(scene.members[16].key.clone());
     canvas.update(vcx, |view, cx| {
         view.sync_scene(scene, cx);
-        assert_eq!(view.current_layout().unwrap().children[0].id, first);
+        assert_eq!(
+            view.current_layout().expect("mounted team layout").children[0].id,
+            first
+        );
     });
 }
