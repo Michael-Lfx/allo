@@ -431,7 +431,7 @@ impl ComposerView {
             } else {
                 self.composer_card_shadow(editor_focused)
             })
-            .when(chat, |card| card.occlude())
+            .when(chat, InteractiveElement::occlude)
             .drag_over::<ExternalPaths>(move |style, _, _, _| {
                 style.border_color(drag_ring).bg(drag_bg)
             })
