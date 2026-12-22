@@ -2947,6 +2947,125 @@ fn del01_wait_for_result(handle: &AgentHandle, router: &str, revision: u32) {
     );
 }
 
+#[test]
+fn retarget_home_and_project_reject_old_writes_and_settle_only_b() {
+    const FIRST: &str = "更新并交付 A.txt";
+    const NEXT: &str = "只读 A.txt，禁止再写 A.txt，另存并只交付 B.txt";
+    for project in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let step = AtomicUsize::new(0);
+        let server = RouterMockServer::start(
+            PromptGate::new(),
+            Arc::new(move |req, _| {
+                if is_router_req(req) {
+                    return if req.last_tool_result.is_none()
+                        && req.last_user == FIRST
+                    {
+                        MockReply::ToolCalls(vec![(
+                            "first".into(),
+                            "dispatch_work".into(),
+                            json!({"brief": FIRST, "expected_files": ["A.txt"], "mode":"read_write", "request_id":"first"}),
+                        )])
+                    } else {
+                        MockReply::Text("收到".into())
+                    };
+                }
+                if req.last_tool_result.is_none() {
+                    step.store(0, Ordering::SeqCst);
+                }
+                let n = step.fetch_add(1, Ordering::SeqCst);
+                let revised = req.last_user.contains("只读");
+                let name = if revised { "B.txt" } else { "A.txt" };
+                let write = |name: &str, value: &str| {
+                    let path = Path::new(req.turn_output_dir().unwrap_or("."))
+                        .join(name);
+                    MockReply::ToolCalls(vec![(
+                        format!("write-{revised}-{n}"),
+                        "write_file".into(),
+                        json!({"path":path, "content":value}),
+                    )])
+                };
+                if revised && n == 0 {
+                    return write("A.txt", "wrong");
+                }
+                if n == usize::from(revised) {
+                    return write(
+                        name,
+                        if revised { "new" } else { "original" },
+                    );
+                }
+                if !project && n == usize::from(revised) + 1 {
+                    return MockReply::ToolCalls(vec![(
+                        format!("publish-{revised}"),
+                        "publish_file".into(),
+                        json!({"path":name,"delivery_key":name,"display_name":name}),
+                    )]);
+                }
+                MockReply::Text("本轮完成".into())
+            }),
+        );
+        let handle =
+            AgentHandle::with_config(root.path().to_owned(), server.config());
+        handle.set_autonomous_drain(true);
+        let router = if project {
+            handle
+                .create_router_project_session(AgentWorkspace {
+                    project_id: "retarget".into(),
+                    root: workspace.path().to_owned(),
+                })
+                .unwrap()
+        } else {
+            handle.create_router_session().unwrap()
+        };
+        handle.submit_router_message(&router, 80701, FIRST).unwrap();
+        del01_wait_for_result(&handle, &router, 1);
+        let worker = handle.child_works(&router)[0].work_id.clone();
+        let engine = lock(&handle.inner.engine).clone().unwrap();
+        let original = engine.session(&worker).unwrap().submission_outcomes;
+        let revised = handle
+            .revise_work(&router, &worker, NEXT, "retarget")
+            .unwrap();
+        del01_wait_for_result(&handle, &router, 2);
+        let session = engine.session(&worker).unwrap();
+        let receipt = handle.receipt_by_id(&revised.receipt_id).unwrap();
+        let submission = receipt.submission_id.unwrap();
+        assert_eq!(
+            session.submission_outcomes[&submission],
+            SubmissionOutcome::Completed,
+            "project={project}"
+        );
+        for (id, result) in original {
+            assert_eq!(session.submission_outcomes[&id], result);
+        }
+        assert!(session.messages.iter().flat_map(|m| &m.content).any(|block|
+            matches!(block,ContentBlock::ToolResult{tool_call_id, is_error: Some(true), ..} if tool_call_id == "write-true-0")));
+        assert_eq!(
+            session.work_contract.unwrap().required_items,
+            receipt.expected_deliverables
+        );
+        if project {
+            assert_eq!(
+                std::fs::read_to_string(workspace.path().join("A.txt"))
+                    .unwrap(),
+                "original"
+            );
+            assert_eq!(
+                std::fs::read_to_string(workspace.path().join("B.txt"))
+                    .unwrap(),
+                "new"
+            );
+        } else {
+            let commit = session
+                .delivery_commits
+                .iter()
+                .find(|commit| commit.submission_id == submission)
+                .unwrap();
+            assert_eq!(commit.artifact_ids.len(), 1);
+        }
+    }
+}
+
 fn del01_settled_worker(
     handle: &AgentHandle,
     router: &str,

@@ -338,6 +338,9 @@ pub(super) struct HostState {
     /// Latest registered task version per Worker (`work_id` -> `version`)
     /// consulted by `PreToolHook` before mutating tools run. Strict leaf lock.
     pub(super) worker_task_versions: Mutex<HashMap<String, u32>>,
+    /// The generation prevents a late monitor from revoking a newer turn.
+    pub(super) write_fences:
+        Mutex<HashMap<String, (u64, flowy_agent_core::tools::WriteFence)>>,
     /// Worker `(session_id, submission_id)` runs invalidated by predecessor
     /// revision before commit; consumed post-turn to re-queue cleanly without
     /// surfacing `DeliveryFailed` or emitting stale Worker events.
@@ -550,6 +553,7 @@ impl HostState {
             drain_sleep_until_ms: AtomicU64::new(0),
             drain_cancel: CancelToken::new(),
             worker_task_versions: Mutex::new(HashMap::new()),
+            write_fences: Mutex::new(HashMap::new()),
             dependency_requeues: Mutex::new(std::collections::HashSet::new()),
             dependency_requeue_sessions: Mutex::new(
                 std::collections::HashSet::new(),

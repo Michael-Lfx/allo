@@ -1755,7 +1755,7 @@
   "work_stage.submit_revision": "Submit revision",
   "work_stage.submit_revision_hint": "Submitting a revision may cancel the current run and reschedule it; your draft is kept until accepted.",
   "work_stage.revision_submitting": "Submitting revision…",
-  "work_stage.revision_accepted": "Revision accepted",
+  "work_stage.revision_accepted": "Revision accepted. The previous run can no longer write or edit text files.",
   "work_stage.revision_running": "Revision running",
   "work_stage.revision_failed": "Revision failed; your draft is kept for retry.",
   "work_stage.revision_unknown": "Revision outcome unknown; inspect existing receipts before retrying.",

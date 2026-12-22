@@ -103,6 +103,7 @@ pub(super) struct RunConfigBuildInput<'a> {
 }
 
 pub(super) struct BuiltRunConfig {
+    pub(super) write_fence: flowy_agent_core::tools::WriteFence,
     pub(super) run_config: EngineConfig,
     pub(super) dependency_staging_output: Option<PathBuf>,
     pub(super) staged_intents_for_turn:
@@ -258,6 +259,7 @@ impl AgentRuntime {
         let state = &self.state;
         let write_permit = Arc::clone(&authorized_attachments.write_permit);
         let mut run_config = engine_config(config, &cwd, &state.root);
+        let write_fence = flowy_agent_core::tools::WriteFence::default();
         if core_session.role != SessionRole::Worker {
             run_config.folded_through_user_message_id =
                 router::space_state::resolve_outbound_fold_boundary(
@@ -436,6 +438,12 @@ impl AgentRuntime {
             worker_prompt_mode = Some(WorkerPromptMode::ReadOnlyInspect);
         } else {
             let scoped_target_lock = core_session.scoped_target_lock.clone();
+            let revision_scope =
+                crate::handle::work::revision_targets::WriteScope::for_turn(
+                    core_session,
+                    &cwd,
+                    output_submission,
+                );
             if let Some(ref target_lock) = scoped_target_lock {
                 crate::handle::target_scope::revalidate_target_lock(
                     target_lock,
@@ -486,14 +494,17 @@ impl AgentRuntime {
                         map_capability_err("project.folder_unavailable")
                     })?;
                 let ws_root = business_write.workspace_root().to_path_buf();
-                let guarded_write =
-                    Some(crate::handle::work::build_permitted_write_hook(
+                let mut guarded_write =
+                    crate::handle::work::build_permitted_write_hook(
                         Arc::clone(&live_runtime_store),
                         pool_task_id.clone(),
                         ws_root.clone(),
                         Some(irreversible_bypass),
                         Arc::clone(&write_permit),
-                    ));
+                    );
+                if let Some(scope) = revision_scope.as_ref() {
+                    guarded_write = scope.restrict(guarded_write);
+                }
                 run_config.registry = scoped_write_tool_registry(
                     business_write,
                     &state.root,
@@ -501,7 +512,7 @@ impl AgentRuntime {
                     Arc::clone(&self.skills.catalog),
                     active_skills,
                     authorized_attachments,
-                    guarded_write,
+                    Some(write_fence.guard(Some(guarded_write))),
                 );
                 work_slot_lease = Some(lease);
                 ws_root
@@ -527,7 +538,7 @@ impl AgentRuntime {
                     Arc::clone(&self.skills.catalog),
                     active_skills,
                     authorized_attachments,
-                    guarded_write,
+                    Some(write_fence.guard(guarded_write)),
                 );
                 direct_business_write = Some(cap);
                 ws_root
@@ -830,6 +841,19 @@ impl AgentRuntime {
                     ),
                 ),
             ));
+            if let Some(scope) = revision_scope
+                && let Some(review) = run_config.pre_tool_hook.take()
+            {
+                // Deny forbidden writes before the approval policy can offer
+                // to expand the scope or consume a previously issued grant.
+                run_config.registry.add_guard(scope.clone().tool_guard());
+                run_config.pre_tool_hook = Some(Arc::new(move |call_id, name, args| {
+                    if let Some(reason) = scope.check(name, args) {
+                        return flowy_agent_core::PreToolDecision::Deny { reason };
+                    }
+                    review(call_id, name, args)
+                }));
+            }
         }
         if core_session.role == SessionRole::Worker
             && let Some(dep_ctx) = effective_dep_ctx.as_ref()
@@ -898,6 +922,7 @@ impl AgentRuntime {
             );
         }
         Ok(RunConfigOutcome::Ready(Box::new(BuiltRunConfig {
+            write_fence,
             run_config,
             dependency_staging_output,
             staged_intents_for_turn,

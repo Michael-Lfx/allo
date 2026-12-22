@@ -1,12 +1,12 @@
 //! Built-in `write_file` and `edit_file` tools using crash-durable atomic
-//! replacement (`flowy_core::persistence::atomic_write_durable`) and immediate
+//! replacement (`flowy_core::persistence::atomic_write_durable_guarded`) and immediate
 //! handle release so Windows apps such as Excel are never locked out.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use flowy_core::persistence::{
-    atomic_write_durable, ensure_no_symlink_components,
+    ReplaceError, atomic_write_durable_guarded, ensure_no_symlink_components,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -17,7 +17,9 @@ use crate::tools::builtin::{
 };
 use crate::tools::file_read::sensitive_credential_path_reason;
 use crate::tools::registry::ToolDefinition;
-use crate::types::{ToolCallArgs, ToolExecutionResult, ToolRunContext};
+use crate::types::{
+    CancelToken, ToolCallArgs, ToolExecutionResult, ToolRunContext,
+};
 
 /// Maximum file bytes allowed for in-memory `edit_file`.
 const MAX_EDIT_FILE_BYTES: u64 = 10 * 1024 * 1024;
@@ -107,6 +109,7 @@ async fn execute_write_file(
         path.clone(),
         parsed.content.into_bytes(),
         guarded_write,
+        run_ctx.signal,
     )
     .await
     {
@@ -226,6 +229,7 @@ async fn execute_edit_file(
         path.clone(),
         updated.into_bytes(),
         guarded_write,
+        run_ctx.signal,
     )
     .await
     {
@@ -375,8 +379,12 @@ async fn persist_atomically_with_backup(
     path: PathBuf,
     bytes: Vec<u8>,
     guarded_write: Option<GuardedWriteHook>,
+    signal: CancelToken,
 ) -> Result<(), (&'static str, String)> {
     tokio::task::spawn_blocking(move || {
+        if signal.is_cancelled() {
+            return Err(("CANCELLED", "write cancelled before backup".into()));
+        }
         let token = match guarded_write {
             Some(begin) => match begin(&path) {
                 Ok(token) => Some(token),
@@ -384,7 +392,20 @@ async fn persist_atomically_with_backup(
             },
             None => None,
         };
-        if let Err(err) = atomic_write_durable(&path, &bytes) {
+        let mut cancelled = false;
+        let result = atomic_write_durable_guarded(&path, &bytes, || {
+            let fence = token.as_ref().and_then(|token| token.write_fence());
+            let permit = fence.and_then(super::WriteFence::permit);
+            if signal.is_cancelled() || (fence.is_some() && permit.is_none()) {
+                cancelled = true;
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "write cancelled before replacement",
+                ));
+            }
+            Ok(permit)
+        });
+        if let Err(ReplaceError::NotReplaced(err)) = result {
             let msg = format!("cannot write {}: {err}", path.display());
             if let Some(token) = token
                 && let Err(abort_err) = token.abort(&msg)
@@ -397,12 +418,19 @@ async fn persist_atomically_with_backup(
                     "write failed and post-write abort was rejected; preserving prepared WAL entry"
                 );
             }
-            return Err(("WRITE_FAILED", msg));
+            return Err((if cancelled { "CANCELLED" } else { "WRITE_FAILED" }, msg));
         }
+        // Rename won. Record exactly our bytes even if cancellation or a
+        // subsequent user save arrived before the WAL commit.
         if let Some(token) = token
             && let Err(reason) = token.commit(&bytes)
         {
             return Err(("WAL_COMMIT_FAILED", reason));
+        }
+        if let Err(ReplaceError::DirectorySync(err)) = result {
+            return Err(("WRITE_FAILED", format!(
+                "replaced {} but directory sync failed: {err}", path.display()
+            )));
         }
         Ok(())
     })
@@ -412,6 +440,8 @@ async fn persist_atomically_with_backup(
 
 #[cfg(test)]
 mod tests {
+    mod fence;
+
     use std::fs::OpenOptions;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};

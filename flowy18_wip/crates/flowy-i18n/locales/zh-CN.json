@@ -1755,7 +1755,7 @@
   "work_stage.submit_revision": "提交修订",
   "work_stage.submit_revision_hint": "提交修订可能取消当前工单执行并重新安排，原稿保留至确认受理。",
   "work_stage.revision_submitting": "修订提交中…",
-  "work_stage.revision_accepted": "修订已受理",
+  "work_stage.revision_accepted": "修订已受理，上一轮的文本文件写入已停止。",
   "work_stage.revision_running": "修订执行中",
   "work_stage.revision_failed": "修订提交失败，已保留原稿，可直接重试。",
   "work_stage.revision_unknown": "修订结果待核对，请先核对现有回执，切勿自动重发。",

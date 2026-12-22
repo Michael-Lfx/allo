@@ -525,7 +525,10 @@ impl WorkRevisionLedger {
             if work_summary
                 .as_ref()
                 .is_some_and(|w| w.state == ChildWorkState::Stopped)
-                && !matches!(entry.phase, WorkRevisionPhase::Idle)
+                // A stopped previous attempt can still be visible while a
+                // revision is being submitted. Only an explicit user stop
+                // invalidates the in-flight callback via mark_stopped.
+                && matches!(entry.phase, WorkRevisionPhase::Running { .. })
             {
                 entry.generation = entry.generation.saturating_add(1);
                 entry.req_id.clear();

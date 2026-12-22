@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use flowy_agent_core::{
-    CorrectionStatus, DispatchOrigin, DispatchRecord, PromptSubmission,
+    DispatchOrigin, DispatchRecord, PromptSubmission,
     SubmissionAttribution,
 };
 
@@ -192,16 +192,30 @@ impl AgentRuntime {
                     },
                 );
             }
+            let latest_receipt = self.latest_worker_receipt(worker_id);
+            let mut correction = flowy_agent_core::CorrectionRecord {
+                correction_id: corr_id.clone(),
+                brief: brief.to_owned(),
+                origin_message_id: origin_message_id.clone(),
+                fingerprint: fingerprint.clone(),
+                created_at_ms: now,
+                ..Default::default()
+            };
+            let contract = super::revision_targets::apply(
+                &worker,
+                latest_receipt.as_ref(),
+                &mut correction,
+            );
+            // No new version may be observed until the old attempt has lost
+            // its final-replace permit. Registration failure cannot restore it.
+            if let Some((_, fence)) = lock(&self.state.write_fences).get(worker_id) {
+                fence.revoke();
+            }
             // Persist `CorrectionRecord` BEFORE cancelling prior receipts or active
             // turns, closing the cancel-to-enqueue crash window deterministically.
             let target_version = engine
-                .register_work_correction(
-                    worker_id,
-                    &corr_id,
-                    brief,
-                    origin_message_id.clone(),
-                    &fingerprint,
-                    now,
+                .register_correction_with_contract(
+                    worker_id, correction, contract,
                 )
                 .map_err(|_| {
                     self.state.report_storage_error();
@@ -209,11 +223,19 @@ impl AgentRuntime {
                 })?;
             lock(&self.state.worker_task_versions)
                 .insert(worker_id.to_owned(), target_version);
+            // A late approval must not resume the previous attempt while the
+            // dispatch lock is released to reap it.
+            self.state.approvals.clear_on_turn_boundary(
+                worker_id,
+                crate::handle::approval_gate::TurnBoundaryPolicy {
+                    clear_denials: true,
+                    preserve_pending_approvals: false,
+                },
+            );
             // Capture the worker's latest active receipt submission BEFORE
             // `cancel_receipts_for_sessions` marks it cancelled so cold-restart
             // revisions preserve active turn scope while plain continuations
             // never resurrect an earlier turn's attachments or skills.
-            let latest_receipt = self.latest_worker_receipt(worker_id);
             let dependency = latest_receipt.as_ref().map_or_else(
                 || worker.dependency.clone(),
                 |receipt| super::effective_receipt_dependency(&engine, receipt),
@@ -238,6 +260,17 @@ impl AgentRuntime {
                 );
             let (_cancel_outcome, reap_wait) =
                 self.cancel_session_locked(worker_id)?;
+            if !worker.pending_cards.is_empty()
+                || worker.status == TurnState::WaitingForUser
+            {
+                engine
+                    .clear_pending_cards(worker_id, TurnState::Stopped)
+                    .map_err(|_| "notice.session_storage_failed")?;
+                if let Some(live) = lock(&self.state.live).get_mut(worker_id) {
+                    live.status = TurnStatus::Stopped;
+                    live.updated_at = now_ms();
+                }
+            }
             self.state.push_update(AgentUpdate::Session {
                 id: root_session_id.to_owned(),
             });
@@ -288,20 +321,9 @@ impl AgentRuntime {
                 return Ok(dedup);
             }
             if worker.current_task_version() > target_version {
-                return Ok(DispatchWorkResult {
-                    work_id: worker_id.to_owned(),
-                    receipt_id: worker
-                        .revision_ledger
-                        .iter()
-                        .rfind(|c| {
-                            c.status == CorrectionStatus::ReceiptEnqueued
-                        })
-                        .and_then(|c| c.receipt_id.clone())
-                        .unwrap_or_default(),
-                    status: "queued".to_owned(),
-                    access_mode: worker_mode,
-                    deduplicated: false,
-                });
+                // The newer correction owns its receipt. This superseded
+                // request was never accepted and must not clear a newer draft.
+                return Err("notice.agent_busy");
             }
             crate::handle::queue::ensure_work_effects_settled(
                 &self.state.root,
@@ -350,7 +372,11 @@ impl AgentRuntime {
                     .session(worker_id)
                     .and_then(|record| record.work_contract)
                     .map_or_default(|contract| contract.required_items),
-                expected_write_paths: Vec::new(),
+                expected_write_paths: worker
+                    .revision_ledger
+                    .last()
+                    .and_then(|entry| entry.write_paths.clone())
+                    .unwrap_or_default(),
                 dependency,
             };
             let inherited_submission = if latest_receipt_is_plain {

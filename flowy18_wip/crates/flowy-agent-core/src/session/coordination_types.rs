@@ -320,6 +320,12 @@ pub struct CorrectionRecord {
     pub correction_id: String,
     pub brief: String,
     pub target_version: u32,
+    /// Relative workspace paths. A missing list preserves legacy behavior,
+    /// while an explicitly empty list disallows all writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_paths: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_only_inputs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_message_id: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]

@@ -241,8 +241,14 @@ impl AgentRuntime {
             }
             if !skip_contract_evolve && !claim_expected_deliverables.is_empty()
             {
-                if core_session.work_contract.is_none()
-                    && !had_pre_resolved_contract
+                if core_session.revision_ledger.last().is_some_and(|entry| {
+                    entry.write_paths.is_some()
+                        && Some(entry.target_version)
+                            == pending_claim
+                                .as_ref()
+                                .and_then(|claim| claim.expected_task_version)
+                }) || (core_session.work_contract.is_none()
+                    && !had_pre_resolved_contract)
                 {
                     contract.replace_required(claim_expected_deliverables);
                 } else {

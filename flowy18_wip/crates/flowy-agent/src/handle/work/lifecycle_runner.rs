@@ -274,6 +274,9 @@ impl AgentRuntime {
         &self,
         id: &str,
     ) -> Result<(CancelOutcome, Option<ReapTarget>), &'static str> {
+        if let Some((_, fence)) = lock(&self.state.write_fences).get(id) {
+            fence.revoke();
+        }
         let engine = lock(&self.engine).clone();
         let (live_busy, live_stopping) =
             lock(&self.state.live)

@@ -337,6 +337,7 @@ impl AgentRuntime {
             effective_write_paths,
         );
         let BuiltRunConfig {
+            write_fence,
             mut run_config,
             dependency_staging_output,
             staged_intents_for_turn,
@@ -626,6 +627,7 @@ impl AgentRuntime {
             let Some(session) = live.get_mut(&id) else {
                 drop(live);
                 state.clear_deferred_terminal_status(&id);
+                write_fence.revoke();
                 drop(turn);
                 let _ = engine.request_cancel(&id);
                 if let Some(claim) = pending_claim {
@@ -651,6 +653,11 @@ impl AgentRuntime {
             drop(live);
             title
         };
+        if let Some((_, previous)) = lock(&state.write_fences)
+            .insert(id.clone(), (turn_generation, write_fence))
+        {
+            previous.revoke();
+        }
         if let (Some(expected_digest), Some(sub_val)) =
             (direct_user_raw_digest, submission)
             && !skip_push_user_line

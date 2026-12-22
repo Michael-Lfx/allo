@@ -778,7 +778,10 @@ impl AgentHandle {
                                             .map_or_default(|contract| {
                                                 contract.required_items.clone()
                                             }),
-                                        expected_write_paths: Vec::new(),
+                                        expected_write_paths: pending_corr
+                                            .write_paths
+                                            .clone()
+                                            .unwrap_or_default(),
                                         dependency,
                                     },
                                     now_ms(),

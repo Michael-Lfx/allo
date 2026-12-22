@@ -15,6 +15,9 @@ pub mod sandbox;
 pub mod search;
 pub mod shell_policy;
 mod todo_list;
+mod write_fence;
+
+pub use write_fence::WriteFence;
 
 pub use adapter::RegistryTool;
 pub use builtin::{

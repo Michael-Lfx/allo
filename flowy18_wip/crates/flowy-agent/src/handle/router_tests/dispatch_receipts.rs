@@ -987,3 +987,116 @@ fn member_focus_safe_reuse_scope() {
     assert_eq!(f.handle.child_works(&other).len(), 0);
     assert_eq!(f.handle.child_works(&f.router).len(), 2);
 }
+
+#[test]
+fn revision_replaces_appends_or_keeps_targets_without_rewriting_history() {
+    for (brief, paths, names) in [
+        (
+            "只读 A.txt，禁止再写 A.txt，另存并只交付 B.txt",
+            vec!["B.txt"],
+            vec!["B.txt"],
+        ),
+        (
+            "追加交付 B.txt",
+            vec!["A.txt", "B.txt"],
+            vec!["A.txt", "B.txt"],
+        ),
+        ("只改格式", vec!["A.txt"], vec!["A.txt"]),
+        (
+            "只读 A.txt，另存并只交付 out/A.txt",
+            vec!["out/A.txt"],
+            vec!["A.txt"],
+        ),
+    ] {
+        let f = DispatchFixture::new();
+        let first = f
+            .send(DispatchWorkRequest {
+                brief: "更新并交付 A.txt".into(),
+                expected_files: vec!["A.txt".into()],
+                ..request(1, true)
+            })
+            .unwrap();
+        f.fail(&first, 1);
+        let previous = f.queue.get(&first.receipt_id).unwrap().unwrap();
+        let revise = || {
+            f.handle
+                .revise_work(&f.router, &first.work_id, brief, "rev")
+                .unwrap()
+        };
+        let revised = revise();
+        assert_eq!(revise().receipt_id, revised.receipt_id);
+        let f = f.reopen();
+        let next = f.queue.get(&revised.receipt_id).unwrap().unwrap();
+        assert_eq!(next.expected_write_paths, paths, "{brief}");
+        let names_seen = next
+            .expected_deliverables
+            .iter()
+            .map(|item| item.label())
+            .collect::<Vec<_>>();
+        assert_eq!(names_seen, names, "{brief}");
+        let old = f.queue.get(&first.receipt_id).unwrap().unwrap();
+        assert_eq!(old.expected_deliverables, previous.expected_deliverables);
+        assert_eq!(old.expected_write_paths, previous.expected_write_paths);
+        assert_eq!(old.expected_task_version, previous.expected_task_version);
+        let worker = f.engine().session(&first.work_id).unwrap();
+        let contract = worker.work_contract.unwrap();
+        assert_eq!(Some(contract.revision), next.expected_task_version);
+        assert_eq!(contract.required_items, next.expected_deliverables);
+        if names == ["B.txt"] {
+            assert!(
+                contract.missing_deliverables(&[("B.txt", "B")]).is_empty()
+            );
+            assert_eq!(
+                contract.missing_deliverables(&[("A.txt", "A")]),
+                ["B.txt"]
+            );
+        }
+    }
+}
+
+#[test]
+fn revision_cannot_reuse_a_grant_or_expand_a_confirmed_target_to_b() {
+    let f = DispatchFixture::new();
+    let first = f.send(DispatchWorkRequest {
+        brief: "更新并交付 A.txt".into(),
+        expected_files: vec!["A.txt".into()],
+        ..request(1, true)
+    }).unwrap();
+    let worker = &first.work_id;
+    let engine = f.engine();
+    let cwd = f.root.path();
+    engine.set_scoped_target_lock(worker, Some(flowy_agent_core::ScopedFileEditLock {
+        rel_path: "A.txt".into(),
+        expected_sha256: crate::delivery::hash_bytes(b"original"),
+        workspace_root: cwd.to_owned(),
+        project_id: None,
+        card_id: None,
+        origin_message_id: None,
+    })).unwrap();
+    engine.park_pending_card(worker, flowy_agent_core::PendingCard::ToolApproval {
+        card_id: "grant-a".into(), created_at_ms: 1, tool_name: "write_file".into(),
+        target_summary: "A.txt".into(), args_hash: "old".into(),
+        risk_reason: "overwrite".into(), command_preview: "A.txt".into(),
+    }, None).unwrap();
+    let fence = flowy_agent_core::tools::WriteFence::default();
+    lock(&f.handle.inner.state.write_fences).insert(worker.clone(), (1, fence.clone()));
+    let revised = f.handle.revise_work(&f.router, worker, "只读 ./A.txt，另存并只交付 B.txt", "change").unwrap();
+    assert!(fence.is_revoked());
+    assert_eq!(f.handle.apply_card_action(CardAction::ResolveCard {
+        session_id: worker.clone(), card_id: "grant-a".into(),
+        selection: CardSelection::ApproveTool { args_hash: "old".into() },
+    }), Err("notice.card_not_found"));
+    let mut record = engine.session(worker).unwrap();
+    let scope = |record: &SessionRecord| work::revision_targets::WriteScope::for_turn(record, cwd, None).unwrap();
+    let blocked = scope(&record).restrict(Arc::new(|_| panic!("no write is authorized")));
+    for path in ["A.txt", "./A.txt", "old/A.txt", "B.txt", "./B.txt", "old/B.txt"] {
+        assert!(blocked(&cwd.join(path)).is_err(), "{path}");
+    }
+    assert_eq!(f.queue.get(&revised.receipt_id).unwrap().unwrap().expected_deliverables[0].label(), "B.txt");
+    record.scoped_target_lock = None;
+    let allowed = scope(&record).restrict(Arc::new(|_| Err("backup".into())));
+    for path in ["A.txt", "./A.txt", "old/B.txt", "folder/../B.txt"] {
+        assert!(allowed(&cwd.join(path)).err().unwrap().contains("WRITE_SCOPE_RESTRICTED"), "{path}");
+    }
+    assert_eq!(allowed(&cwd.join("./B.txt")).err().unwrap(), "backup");
+}

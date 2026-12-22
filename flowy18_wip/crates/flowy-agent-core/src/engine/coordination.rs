@@ -1307,6 +1307,28 @@ impl Engine {
         fingerprint: &str,
         now_ms: u64,
     ) -> std::io::Result<u32> {
+        self.register_correction_with_contract(
+            worker_id,
+            crate::CorrectionRecord {
+                correction_id: correction_id.to_owned(),
+                brief: brief.to_owned(),
+                origin_message_id,
+                fingerprint: fingerprint.to_owned(),
+                created_at_ms: now_ms,
+                ..Default::default()
+            },
+            None,
+        )
+    }
+
+    /// Persist the new contract and the associated write scope in the same
+    /// session update. A crash must never pair a new version with old targets.
+    pub fn register_correction_with_contract(
+        &self,
+        worker_id: &str,
+        mut correction: crate::CorrectionRecord,
+        contract: Option<crate::WorkContract>,
+    ) -> std::io::Result<u32> {
         let mut inner = self.lock_inner();
         let record = inner.index.get_mut(worker_id).ok_or_else(|| {
             std::io::Error::new(
@@ -1329,16 +1351,14 @@ impl Engine {
                 entry.status = crate::CorrectionStatus::Superseded;
             }
         }
-        record.revision_ledger.push(crate::CorrectionRecord {
-            correction_id: correction_id.to_owned(),
-            brief: brief.to_owned(),
-            target_version,
-            origin_message_id,
-            fingerprint: fingerprint.to_owned(),
-            status: crate::CorrectionStatus::Registered,
-            receipt_id: None,
-            created_at_ms: now_ms,
-        });
+        correction.target_version = target_version;
+        correction.status = crate::CorrectionStatus::Registered;
+        correction.receipt_id = None;
+        let now_ms = correction.created_at_ms;
+        record.revision_ledger.push(correction);
+        if let Some(contract) = contract {
+            record.work_contract = Some(contract);
+        }
         record.active_task_version = Some(target_version);
         if let Some(ref mut wc) = record.work_contract {
             wc.revision = target_version;

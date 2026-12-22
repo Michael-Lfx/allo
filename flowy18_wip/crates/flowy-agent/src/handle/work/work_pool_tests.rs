@@ -773,6 +773,9 @@ fn revise_work_rolls_back_registered_correction_on_phase2_queue_full_and_boot_sy
         );
         let pool_for_hook = Arc::clone(&handle.inner.state.work_pool);
         let ws_for_hook = ws;
+        let fence = flowy_agent_core::tools::WriteFence::default();
+        crate::handle::lock(&handle.inner.state.write_fences)
+            .insert(worker_id.clone(), (1, fence.clone()));
         handle.set_before_revise_enqueue_hook(Some(Arc::new(move |_, _| {
             for i in 1..=DEFAULT_MAX_QUEUED_WORK {
                 pool_for_hook
@@ -795,6 +798,7 @@ fn revise_work_rolls_back_registered_correction_on_phase2_queue_full_and_boot_sy
             )
             .expect_err("phase 2 queue full must reject");
         assert_eq!(err, "WORK_QUEUE_FULL");
+        assert!(fence.is_revoked(), "queue failure must never restore a revoked attempt");
         handle.set_before_revise_enqueue_hook(None);
         drop(handle);
 
@@ -845,7 +849,7 @@ fn revise_work_rolls_back_registered_correction_on_phase2_queue_full_and_boot_sy
             handle.revise_work(
                 &router_id,
                 &worker_id,
-                "recovered revision b",
+                "只读 A.txt，另存并只交付 B.txt",
                 "req-crash-b",
             ),
             Err("SIMULATED_CRASH")
@@ -861,10 +865,12 @@ fn revise_work_rolls_back_registered_correction_on_phase2_queue_full_and_boot_sy
             .all()
             .unwrap()
             .into_iter()
-            .find(|r| r.text == "recovered revision b")
+            .find(|r| r.text == "只读 A.txt，另存并只交付 B.txt")
             .expect(
                 "crash-interrupted revision must recover into AcceptanceQueue",
             );
+        assert_eq!(recovered.expected_write_paths, ["B.txt"]);
+        assert_eq!(recovered.expected_deliverables[0].label(), "B.txt");
         assert_eq!(
             reopened
                 .inner
