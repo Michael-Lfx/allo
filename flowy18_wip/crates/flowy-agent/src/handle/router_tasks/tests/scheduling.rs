@@ -18,10 +18,19 @@ impl Batch {
         Self::run(count, chained, false)
     }
     fn run(count: usize, chained: bool, poll: bool) -> Self {
+        Self::with_gate(count, chained, poll, None)
+    }
+    fn with_gate(
+        count: usize,
+        chained: bool,
+        poll: bool,
+        gate: Option<Arc<PromptGate>>,
+    ) -> Self {
+        let gated = gate.is_some();
         let dir = temp_dir("scheduled-read");
         let server = RouterMockServer::start(
-            PromptGate::new(),
-            Arc::new(move |req, _| {
+            gate.unwrap_or_else(PromptGate::new),
+            Arc::new(move |req, gate| {
                 if is_router_req(req)
                     && req.last_user.contains("S4_PLAN")
                     && req.last_tool_result.is_none()
@@ -53,6 +62,12 @@ impl Batch {
                         "query_work_status".into(),
                         json!({"include_full_text":true}),
                     )]);
+                }
+                if gated
+                    && !is_router_req(req)
+                    && req.last_user.contains("S4_ITEM_")
+                {
+                    gate.enter_and_wait(&gate.arrived_count().to_string());
                 }
                 MockReply::Text("Analysis complete".into())
             }),
@@ -247,3 +262,5 @@ fn s4_orphan_reservation_does_not_create_a_second_worker() {
     assert_eq!(db.assignment(&scope, &row.assignment_id).unwrap(), reserved);
     assert_eq!(activity(&b.host, &b.root, &b.server).workers, 1);
 }
+
+mod recovery;
