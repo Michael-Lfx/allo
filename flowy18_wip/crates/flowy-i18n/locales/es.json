@@ -923,6 +923,8 @@
   "chat.error_retry_network": "External data is temporarily unavailable — please try again",
   "chat.error_retry_timeout": "Request timed out — retry or narrow the scope",
   "chat.error_retry_generic": "Task interrupted — please try again",
+  "chat.error_stalled": "La tarea se detuvo tras varios pasos sin avances. Comprueba los archivos necesarios o vuelve a adjuntarlos.",
+  "chat.error_cycle": "La tarea se detuvo por llamadas repetidas a herramientas o errores consecutivos. Revisa el historial.",
   "chat.error_turn_limit_reached": "Se detuvo tras alcanzar el límite de pasos de herramientas antes de completar la respuesta final.",
   "a11y.task_action_titled": "{action} · {title}",
   "a11y.task_action_numbered": "{action} · {title} (#{index})",

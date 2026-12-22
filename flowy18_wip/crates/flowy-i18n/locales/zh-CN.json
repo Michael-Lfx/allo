@@ -923,6 +923,8 @@
   "chat.error_retry_network": "外部数据暂时取不到，可以重试",
   "chat.error_retry_timeout": "请求超时，可以重试或缩小范围",
   "chat.error_retry_generic": "任务处理中断，可以重试",
+  "chat.error_stalled": "连续多步没有新进展，任务已停止。若任务需要文件，请确认附件可用或重新添加后再试。",
+  "chat.error_cycle": "任务因反复调用工具或连续出错而停止。请检查执行记录后再试。",
   "chat.error_turn_limit_reached": "在完成最终回复前已达到工具调用步数上限，任务已停止。",
   "a11y.task_action_titled": "{action} · {title}",
   "a11y.task_action_numbered": "{action} · {title} (#{index})",

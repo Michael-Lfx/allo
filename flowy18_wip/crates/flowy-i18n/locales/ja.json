@@ -923,6 +923,8 @@
   "chat.error_retry_network": "外部データを一時的に取得できません。再試行してください",
   "chat.error_retry_timeout": "リクエストがタイムアウトしました。再試行または範囲を絞ってください",
   "chat.error_retry_generic": "タスクの処理が中断されました。再試行してください",
+  "chat.error_stalled": "数ステップ進展がなかったため停止しました。必要な添付ファイルを確認するか、再度添付してください。",
+  "chat.error_cycle": "ツールの呼び出しの繰り返しや連続したエラーにより停止しました。実行履歴を確認してください。",
   "chat.error_turn_limit_reached": "最終回答を完了する前にツール呼び出しの上限に達したため停止しました。",
   "a11y.task_action_titled": "{action} · {title}",
   "a11y.task_action_numbered": "{action} · {title} (#{index})",

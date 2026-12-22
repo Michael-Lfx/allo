@@ -923,6 +923,8 @@
   "chat.error_retry_network": "External data is temporarily unavailable — please try again",
   "chat.error_retry_timeout": "Request timed out — retry or narrow the scope",
   "chat.error_retry_generic": "Task interrupted — please try again",
+  "chat.error_stalled": "कई चरणों में प्रगति न होने पर काम रुक गया। ज़रूरी फ़ाइलें जाँचें या फिर से संलग्न करें।",
+  "chat.error_cycle": "बार-बार टूल चलने या लगातार त्रुटियों के कारण काम रुक गया। गतिविधि लॉग देखें।",
   "chat.error_turn_limit_reached": "अंतिम उत्तर पूरा होने से पहले टूल-चरण सीमा तक पहुँचने के कारण रुक गया।",
   "a11y.task_action_titled": "{action} · {title}",
   "a11y.task_action_numbered": "{action} · {title} (#{index})",

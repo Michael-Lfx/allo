@@ -201,7 +201,7 @@ impl AgentRuntime {
             } else {
                 RouterTurnSubmissionContext::default()
             };
-            let propagated_context = RouterTurnSubmissionContext {
+            let mut propagated_context = RouterTurnSubmissionContext {
                 inherited_skills: normalize_skill_invocations(
                     if req.inherited_skills.is_empty() {
                         &fallback_submission_ctx.inherited_skills
@@ -221,6 +221,22 @@ impl AgentRuntime {
                     req.authorized_attachments.clone()
                 },
             };
+            if propagated_context.authorized_attachments.is_empty()
+                && propagated_context.context_references.is_empty()
+                && req.automation_turn_scope.is_none()
+                && req.target_object_ids.is_empty()
+                && let Some(origin) = origin_message_id.as_deref()
+            {
+                propagated_context.authorized_attachments =
+                    super::retry_attachments::recover(
+                        &self.state.root,
+                        &engine,
+                        &parent,
+                        origin,
+                        &effective_scope,
+                        &req,
+                    )?;
+            }
             let expected_deliverables = match intent {
                 DispatchIntent::Standard => {
                     if req.automation_turn_scope.is_some()

@@ -466,6 +466,12 @@ fn dispatch_work_tool_impl(
                             "TARGET_LOCK_CONFLICTS_WITH_EXPECTED_FILES: passing a `file:...` target_object_id locks the Worker strictly to in-place editing that single file and blocks creating different expected_files. Omit `target_object_ids` when reading a source file to create new expected_files.",
                         )
                     }
+                    Ok(Err(code)) if code == "RETRY_ATTACHMENT_UNAVAILABLE" => {
+                        ToolExecutionResult::error(
+                            code,
+                            "The original attachment is inaccessible or ambiguous. Ask the user to attach it again. Do not search other directories or retry dispatch.",
+                        )
+                    }
                     Ok(Err(code)) if code == "WORK_QUEUE_FULL" => {
                         ToolExecutionResult::error(
                             code,
