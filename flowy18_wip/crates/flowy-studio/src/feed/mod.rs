@@ -1035,6 +1035,10 @@ impl Render for ChatFeed {
             focus.focus(window, cx);
         }
         let weak = cx.weak_entity();
+        // Extend only the scroll viewport under the composer. Its flex slot
+        // still tracks the live editor, attachments and any intervening cards.
+        let overlap = px(24.);
+        let canvas = self.theme.canvas();
         let scroll_host = flowy_ui::scroll_list_host(
             SharedString::from(format!("chat-feed-{}", self.session)),
             &self.list,
@@ -1076,7 +1080,8 @@ impl Render for ChatFeed {
                 })
                 .unwrap_or_else(|_| div().into_any_element())
             })
-            .size_full(),
+            .size_full()
+            .pb(overlap + px(12.)),
         );
         let top = self.list.logical_scroll_top();
         let scroll_changed = self.last_seen_scroll_top != Some(top);
@@ -1177,7 +1182,7 @@ impl Render for ChatFeed {
         );
         let floating_pills = reading_anchor::render_floating_reading_pills(
             reading_state.unread_turns,
-            self.window_has_newer,
+            self.window_has_newer || !reading_state.follow_bottom,
             reading_state.quote_return.is_some(),
             self.theme,
             &self.i18n,
@@ -1198,7 +1203,28 @@ impl Render for ChatFeed {
             .min_w_0()
             .min_h_0()
             .size_full()
-            .child(scroll_host)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .bottom(-overlap)
+                    .child(scroll_host),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(-overlap)
+                    .h(overlap + px(12.))
+                    .bg(gpui::linear_gradient(
+                        180.,
+                        gpui::linear_color_stop(canvas.opacity(0.), 0.),
+                        gpui::linear_color_stop(canvas, 1.),
+                    )),
+            )
             .children(older_banner)
             .children(floating_pills);
         let pending_fold_banner = (self.fold_session == self.session

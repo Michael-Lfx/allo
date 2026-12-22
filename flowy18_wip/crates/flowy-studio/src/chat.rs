@@ -190,6 +190,7 @@ fn bg_tasks_dock_slot(
     on_toggle_bg_tasks: ToggleBgTasksHandler,
 ) -> impl IntoElement + use<> {
     let scale = crate::motion::travel_scale(theme.motion_policy());
+    let has_pill = pill.is_some();
     let left = div()
         .flex()
         .items_center()
@@ -209,7 +210,7 @@ fn bg_tasks_dock_slot(
         .flex_1()
         .min_w_0()
         .max_w(px(crate::STAGE_MAX_W))
-        .min_h(px(28.))
+        .when(has_pill, |row| row.min_h(px(28.)))
         .px(theme.space(32.))
         .flex()
         .items_center()
@@ -219,6 +220,7 @@ fn bg_tasks_dock_slot(
         .child(working);
     div()
         .id("bg-tasks-slot")
+        .bg(theme.canvas())
         .w_full()
         .flex()
         .justify_center()

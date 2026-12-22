@@ -5741,7 +5741,11 @@ fn composer_redraw_reuses_feed_until_content_or_bounds_change(
                 .size_full()
                 .child(crate::chat::chat_feed(self.feed.clone()))
                 .child(
-                    div().flex_none().h(self.height).child(self.draft.clone()),
+                    div()
+                        .debug_selector(|| "test-composer".to_owned())
+                        .flex_none()
+                        .h(self.height)
+                        .child(self.draft.clone()),
                 )
         }
     }
@@ -5796,4 +5800,40 @@ fn composer_redraw_reuses_feed_until_content_or_bounds_change(
         c.notify();
     });
     assert!(draw(cx) > updated);
+    feed.update(cx, |f, c| {
+        f.sync_rows(
+            Some("chat".into()),
+            (0..100).map(|i| user_line(format!("Row {i}"))).collect(),
+            c,
+        );
+        f.jump_to_latest(c);
+    });
+    for height in [96., 180.] {
+        host.update(cx, |h, c| {
+            h.height = px(height);
+            c.notify();
+        });
+        draw(cx);
+        let edge = cx.debug_bounds("test-composer").unwrap().top();
+        let viewport = cx.read_entity(&feed, |f, _| f.list.viewport_bounds());
+        assert!(viewport.bottom() > edge);
+        assert!(cx.debug_bounds("chat-user-bubble").unwrap().bottom() < edge);
+    }
+    feed.update(cx, |f, c| {
+        f.list.scroll_to(ListOffset {
+            item_ix: 20,
+            offset_in_item: px(0.),
+        });
+        c.notify();
+    });
+    for height in [96., 180.] {
+        host.update(cx, |h, c| {
+            h.height = px(height);
+            c.notify();
+        });
+        draw(cx);
+        let edge = cx.debug_bounds("test-composer").unwrap().top();
+        let jump = cx.debug_bounds("chat-jump-latest-pill").unwrap();
+        assert_eq!(edge - jump.bottom(), px(16.));
+    }
 }
