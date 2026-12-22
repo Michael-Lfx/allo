@@ -1,5 +1,9 @@
 //! Role-scoped `EngineConfig`, `ToolRegistry`, provider mounting, and `PreToolHook` construction.
 
+mod read_delegate;
+#[cfg(test)]
+mod read_delegate_tests;
+
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -219,6 +223,7 @@ impl AgentRuntime {
         self: &Arc<Self>,
         input: RunConfigBuildInput<'_>,
     ) -> Result<RunConfigOutcome, &'static str> {
+        let delegate = read_delegate::prepare(self, &input);
         let RunConfigBuildInput {
             engine,
             config,
@@ -893,6 +898,23 @@ impl AgentRuntime {
             );
         }
         if let Some(mode) = worker_prompt_mode {
+            if let Some(tool) = delegate
+                && matches!(
+                    mode,
+                    WorkerPromptMode::ProjectWorkspace
+                        | WorkerPromptMode::ReadOnlyInspect
+                )
+                && run_config.registry.get("read_file").is_some_and(|reader| {
+                    reader.is_read_only()
+                        && matches!(
+                            reader.source(),
+                            flowy_agent_core::ToolSource::Builtin
+                        )
+                })
+                && run_config.registry.get(&tool.name).is_none()
+            {
+                run_config.registry.register(tool);
+            }
             let advertised_tools: BTreeSet<String> = run_config
                 .registry
                 .definitions()

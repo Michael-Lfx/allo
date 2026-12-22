@@ -914,6 +914,7 @@ impl AgentRuntime {
             let hb_queue = AcceptanceQueue::new(state.root.clone());
             let hb_receipt = claimed.id.clone();
             let hb_attempt = attempt_id.clone();
+            let read_lease = state.work_read_lease(&hb_attempt);
             let interval_ms = (lease_ms / 3).max(20);
             self.runtime.spawn(async move {
                 // The first tick fires at once, so the lease is renewed right
@@ -927,12 +928,16 @@ impl AgentRuntime {
                     tokio::select! {
                         () = heartbeat_cancel.cancelled() => break,
                         _ = ticker.tick() => {
-                            match hb_queue.renew_lease(
+                            let renewed = hb_queue.renew_lease(
                                 &hb_receipt,
                                 &hb_attempt,
                                 now_ms(),
                                 lease_ms,
-                            ) {
+                            );
+                            crate::handle::HostState::observe_work_read_renewal(
+                                read_lease.as_deref(), &renewed,
+                            );
+                            match renewed {
                                 Ok(true) => {}
                                 Ok(false) => break,
                                 Err(error) => {

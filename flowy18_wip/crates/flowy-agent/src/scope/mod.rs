@@ -31,6 +31,7 @@ pub use action_policy::{
     TargetPlatform, evaluate_action_policy,
 };
 pub use handle_guard::{PinMode, PinnedMemberInfo, TaskScopeGuard, WriteActor};
+pub(crate) use member_probe::member_identity;
 pub use ticket_gate::{
     ApprovalTicketSpec, MemberFingerprint, MemberLockTable, OrderedMemberLocks,
     PendingApprovalBundle, PreparedExecutionLease, confirm_and_prepare,

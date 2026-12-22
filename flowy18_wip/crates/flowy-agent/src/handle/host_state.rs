@@ -261,7 +261,22 @@ pub(super) fn is_overbroad_external_root(path: &Path) -> bool {
     false
 }
 
+/// Runtime-only opt-in. No claim, account or budget survives a restart.
+pub(super) struct WorkReadDelegation {
+    pub(super) permits: Arc<tokio::sync::Semaphore>,
+    pub(super) reads: AtomicU64,
+    #[cfg(test)]
+    pub(super) before_read: OnceLock<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    pub(super) first_verified_reads: OnceLock<Arc<AtomicUsize>>,
+    pub(super) meter: Arc<flowy_agent_core::transport::read_delegate::Meter>,
+    pub(super) service_epoch: u64,
+    pub(super) route_revision: u64,
+    pub(super) leases: Mutex<HashMap<String, std::sync::Weak<CancelToken>>>,
+}
+
 pub(super) struct HostState {
+    pub(super) read_delegation: Mutex<Option<Arc<WorkReadDelegation>>>,
     pub(super) guardian: super::guardian::Guardian,
     pub(super) external_tickets:
         Mutex<HashMap<String, (String, String, String)>>,
@@ -559,6 +574,7 @@ impl HostState {
             #[cfg(test)]
             rollback_reserve_override_bytes: AtomicU64::new(0),
             autonomous_drain: AtomicBool::new(false),
+            read_delegation: Mutex::new(None),
             shutdown_requested: AtomicBool::new(false),
             drain_wakeup_scheduled: AtomicBool::new(false),
             drain_sleep_until_ms: AtomicU64::new(0),
