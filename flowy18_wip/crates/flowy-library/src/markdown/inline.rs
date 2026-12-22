@@ -95,7 +95,13 @@ pub(super) fn table_col_widths(
             };
             buf.clear();
             plain_text(content, &mut buf);
-            let width = text_display_width(&buf);
+            // Reserve both sides of each inline code label in the column estimate.
+            let padding = content
+                .iter()
+                .filter(|node| matches!(node, OwnedNode::InlineCode(_)))
+                .count()
+                * 2;
+            let width = text_display_width(&buf) + padding;
             if col_idx >= max_units.len() {
                 max_units.resize(col_idx + 1, 0);
             }
@@ -306,26 +312,38 @@ pub(super) fn append_text(
     id: usize,
     interactive: bool,
     scope: Option<&super::runs::Scope>,
+    theme: flowy_ui::ResolvedTheme,
 ) -> Div {
     if text.is_empty() {
         return parent;
     }
     let text = std::mem::take(text);
     let runs = std::mem::take(runs);
-    let highlights = text_runs_to_highlights(runs);
-    let selectable = if let Some(scope) = scope {
+    let selectable = if runs.iter().any(|run| run.background_color.is_some())
+        && super::runs::pieces(&text).len() == 1
+    {
+        super::runs::InlineFlow {
+            id,
+            scope: scope.cloned(),
+            theme,
+            text: text.clone(),
+            runs,
+        }
+        .into_any_element()
+    } else if let Some(scope) = scope {
         super::runs::Run {
             scope: scope.clone(),
             id,
             text: text.clone(),
-            styles: highlights,
+            styles: text_runs_to_highlights(runs),
         }
         .into_any_element()
     } else {
         SelectableText::new(("markdown-text", id), text.clone())
-            .highlights(highlights)
+            .highlights(text_runs_to_highlights(runs))
             .into_any_element()
     };
+    let wrapper = div().max_w_full().min_w_0().cursor_text();
     if interactive {
         let aria_label = if text.contains('\u{200B}') {
             text.replace('\u{200B}', "")
@@ -333,16 +351,14 @@ pub(super) fn append_text(
             text
         };
         parent.child(
-            div()
+            wrapper
                 .id(("markdown-text-wrap", id))
                 .role(gpui::Role::Label)
                 .aria_label(aria_label)
-                .max_w_full()
-                .min_w_0()
                 .child(selectable),
         )
     } else {
-        parent.child(div().max_w_full().min_w_0().child(selectable))
+        parent.child(wrapper.child(selectable))
     }
 }
 

@@ -21,6 +21,8 @@ pub struct FoldMeta {
 pub struct Projection {
     pub source_rows: Vec<usize>,
     pub folds: HashMap<usize, Fold>,
+    /// Display rows of questions whose progress is shown by a fold control.
+    pub questions_with_steps: HashSet<usize>,
     pub fold_meta: HashMap<usize, FoldMeta>,
     pub hidden: HashMap<usize, usize>,
     /// Display row indices of opening acknowledgements placed above a fold pill.
@@ -216,6 +218,7 @@ impl Projection {
                 }
             };
 
+            result.questions_with_steps.insert(result.source_rows.len());
             result.push(start, streaming);
             let mut deferred_folded = Vec::new();
             for source in start + 1..marker {

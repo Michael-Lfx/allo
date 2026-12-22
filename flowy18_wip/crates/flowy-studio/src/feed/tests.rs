@@ -130,6 +130,52 @@ fn durable_artifact_anchor_resolves_the_projected_row_in_long_history(
 }
 
 #[gpui::test]
+fn processing_yields_only_to_steps_in_the_same_turn(cx: &mut TestAppContext) {
+    let (feed, cx) = cx.add_window_view(|_, cx| {
+        let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
+        ChatFeed::new(ui, I18n::embedded("Flowy"), Some("steps".into()), cx)
+    });
+    let mut history = ChatHistory {
+        rows: vec![
+            user_line("previous"),
+            ChatLine::Tool {
+                text: "old detail".into(),
+            },
+            assistant_line("done"),
+            user_line("current"),
+        ],
+        question_statuses: vec![QuestionTurnStatus {
+            origin_key: "turn:1".into(),
+            turn_index: 1,
+            phase: flowy_agent::QuestionTurnPhase::Processing,
+            goal: None,
+            stage_hint: None,
+            work_id: None,
+            card_id: None,
+        }],
+        status: TurnStatus::Running,
+        ..ChatHistory::default()
+    };
+    feed.update(cx, |feed, cx| {
+        feed.sync_history(Some("steps".into()), history.clone(), cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("chat-question-status").is_some());
+
+    // Keep the question status unchanged as the first step arrives.
+    history.rows.push(ChatLine::Tool {
+        text: "detail".into(),
+    });
+    feed.update(cx, |feed, cx| {
+        feed.sync_history(Some("steps".into()), history, cx);
+        assert!(feed.projection.fold_meta[&4].live);
+        assert_eq!(feed.projection.fold_meta[&4].step_count, 1);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("chat-question-status").is_none());
+}
+
+#[gpui::test]
 fn folding_a_read_detail_returns_to_its_turn_control(cx: &mut TestAppContext) {
     let (feed, cx) = cx.add_window_view(|_, cx| {
         let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
@@ -335,8 +381,9 @@ fn streaming_multiline_prepend_and_presentation_changes_keep_row_identity(
                 offset_in_item: px(3.),
             });
             let mut rows = feed.lines.clone();
+            assert_eq!(feed.cleaned_replies[1].get(), Some(&None));
             rows[1] = assistant_line(format!(
-                "First line\nSecond line\n{}",
+                "[WorkEventBatch]First line\nSecond line\n{}",
                 "streamed words ".repeat(220)
             ));
             rows[2] = ChatLine::ToolCall {
@@ -347,6 +394,7 @@ fn streaming_multiline_prepend_and_presentation_changes_keep_row_identity(
             };
             feed.sync_rows(Some("first".into()), rows, cx);
             assert_eq!(feed.row_ids, original_ids);
+            assert!(feed.cleaned_replies[1].get().is_none());
             assert_eq!(feed.list.logical_scroll_top().item_ix, 1);
             assert_eq!(feed.list.logical_scroll_top().offset_in_item, px(3.));
         });
@@ -375,11 +423,15 @@ fn streaming_multiline_prepend_and_presentation_changes_keep_row_identity(
             );
             feed.sync_rows(Some("first".into()), rows, cx);
             assert_eq!(&feed.row_ids[1..], original_ids.as_slice());
+            assert!(feed.cleaned_replies[2].get().is_some_and(|text| {
+                text.as_deref().is_some_and(|s| s.starts_with("First line"))
+            }));
             assert_eq!(feed.list.logical_scroll_top().item_ix, 2);
             assert_eq!(feed.list.logical_scroll_top().offset_in_item, px(3.));
             let mut i18n = I18n::embedded("Flowy");
             i18n.set_locale(flowy_i18n::Locale::Ar);
             feed.sync_i18n(i18n, cx);
+            assert!(feed.cleaned_replies[2].get().is_none());
             feed.theme = ResolvedTheme::resolve(
                 theme::ThemeOptions {
                     mode: theme::ThemeMode::Dark,
@@ -1008,9 +1060,15 @@ fn dot_bubbles_omit_legacy_header_and_restrict_actions_to_final_reply(
             ack_b.bottom() < final_b.origin.y,
             "ack bubble precedes final bubble (dark={dark})"
         );
-        assert!(
-            copy_b.origin.y >= final_b.bottom(),
-            "action button renders beneath final bubble (dark={dark})"
+        assert_eq!(
+            copy_b.origin.x + gpui::px(7.),
+            final_b.origin.x,
+            "copy glyph aligns with reply text (dark={dark})"
+        );
+        assert_eq!(
+            copy_b.origin.y - final_b.bottom(),
+            gpui::px(1.),
+            "action button sits just below the reply (dark={dark})"
         );
         assert!(
             cx.debug_bounds("chat-quote-reply").is_some(),
@@ -2866,17 +2924,23 @@ fn s2_t1_ux01_ux02_status_identity_switch_reopen_and_legacy_history(
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(cx.debug_bounds("chat-final-bubble").is_none());
     assert!(cx.debug_bounds("chat-ack-bubble").is_none());
-    assert!(cx.debug_bounds("chat-turn-fold").is_some());
-
-    // Expand fold while pre-tool process prose streams -> still never flashes final/ack!
-    feed.update(cx, |feed, cx| {
-        if let Some((&key, _)) = feed.projection.folds.iter().next() {
-            feed.set_turn_expanded(feed.projection.folds[&key].key, true, cx);
-        }
-    });
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(cx.debug_bounds("chat-final-bubble").is_none());
-    assert!(cx.debug_bounds("chat-ack-bubble").is_none());
+    assert!(cx.debug_bounds("chat-question-status").is_none());
+    // Opening and closing live steps must never restore the placeholder.
+    for expanded in [true, false] {
+        let fold = cx.debug_bounds("chat-turn-fold").unwrap();
+        cx.simulate_click(fold.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        feed.update(cx, |feed, _| {
+            assert_eq!(
+                feed.projection.folds.values().next().unwrap().expanded,
+                expanded
+            );
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("chat-question-status").is_none());
+        assert!(cx.debug_bounds("chat-final-bubble").is_none());
+        assert!(cx.debug_bounds("chat-ack-bubble").is_none());
+    }
 
     // Release dispatch gate -> Worker is created & running under SAME origin_key!
     {
@@ -4569,12 +4633,9 @@ fn feed_error_alert_fold_verify_and_working_indicator_emit_inspect_and_copy_reda
     vcx.simulate_click(inspect_err_btn.center(), gpui::Modifiers::none());
     vcx.run_until_parked();
 
-    // 2. Folded turn capsule sibling inspect button emits Turn(0).
-    let fold_inspect_btn = vcx
-        .debug_bounds("chat-turn-fold-inspect")
-        .expect("chat-turn-fold-inspect rendered");
-    vcx.simulate_click(fold_inspect_btn.center(), gpui::Modifiers::none());
-    vcx.run_until_parked();
+    // The summary only toggles inline details.
+    assert!(vcx.debug_bounds("chat-turn-fold").is_some());
+    assert!(vcx.debug_bounds("chat-turn-fold-inspect").is_none());
 
     // 3. Failed verification card inspect button emits VerificationReport("rep-fail-9").
     let verify_inspect_btn = vcx
@@ -4594,12 +4655,6 @@ fn feed_error_alert_fold_verify_and_working_indicator_emit_inspect_and_copy_reda
                 focus: Some(crate::ports::InspectFocus::ToolCallId(
                     "call-err-2".into(),
                 )),
-            },
-            crate::ports::InspectRequest::Diagnostics {
-                session_id: None,
-                sub_view: crate::ports::DiagnosticsSubView::Calls,
-                filter: None,
-                focus: Some(crate::ports::InspectFocus::Turn(0)),
             },
             crate::ports::InspectRequest::Diagnostics {
                 session_id: None,
@@ -5738,7 +5793,11 @@ fn composer_redraw_reuses_feed_until_content_or_bounds_change(
                 .size_full()
                 .child(crate::chat::chat_feed(self.feed.clone()))
                 .child(
-                    div().flex_none().h(self.height).child(self.draft.clone()),
+                    div()
+                        .debug_selector(|| "test-composer".to_owned())
+                        .flex_none()
+                        .h(self.height)
+                        .child(self.draft.clone()),
                 )
         }
     }
@@ -5793,4 +5852,40 @@ fn composer_redraw_reuses_feed_until_content_or_bounds_change(
         c.notify();
     });
     assert!(draw(cx) > updated);
+    feed.update(cx, |f, c| {
+        f.sync_rows(
+            Some("chat".into()),
+            (0..100).map(|i| user_line(format!("Row {i}"))).collect(),
+            c,
+        );
+        f.jump_to_latest(c);
+    });
+    for height in [96., 180.] {
+        host.update(cx, |h, c| {
+            h.height = px(height);
+            c.notify();
+        });
+        draw(cx);
+        let edge = cx.debug_bounds("test-composer").unwrap().top();
+        let viewport = cx.read_entity(&feed, |f, _| f.list.viewport_bounds());
+        assert!(viewport.bottom() > edge);
+        assert!(cx.debug_bounds("chat-user-bubble").unwrap().bottom() < edge);
+    }
+    feed.update(cx, |f, c| {
+        f.list.scroll_to(ListOffset {
+            item_ix: 20,
+            offset_in_item: px(0.),
+        });
+        c.notify();
+    });
+    for height in [96., 180.] {
+        host.update(cx, |h, c| {
+            h.height = px(height);
+            c.notify();
+        });
+        draw(cx);
+        let edge = cx.debug_bounds("test-composer").unwrap().top();
+        let jump = cx.debug_bounds("chat-jump-latest-pill").unwrap();
+        assert_eq!(edge - jump.bottom(), px(16.));
+    }
 }

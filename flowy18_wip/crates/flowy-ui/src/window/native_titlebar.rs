@@ -109,7 +109,7 @@ mod tests {
 
     #[test]
     fn rgba_to_win32_colorref_packs_bbggrr_for_theme_and_edge_cases() {
-        // Light canvas #f8f8f7 -> 0x00f7f8f8
+        // Light canvas #fefefe -> 0x00fefefe
         let light = ResolvedTheme::resolve(
             ThemeOptions {
                 mode: ThemeMode::Light,
@@ -117,7 +117,7 @@ mod tests {
             },
             false,
         );
-        assert_eq!(rgba_to_win32_colorref(light.canvas()), 0x00f7_f8f8);
+        assert_eq!(rgba_to_win32_colorref(light.canvas()), 0x00fe_fefe);
         assert_eq!(rgba_to_win32_colorref(light.ink()), 0x001c_1c1c);
 
         // Dark canvas #1c1c1a -> 0x001a1c1c; dark ink #f4f3ef -> 0x00eff3f4

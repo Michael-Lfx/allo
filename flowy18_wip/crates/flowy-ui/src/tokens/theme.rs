@@ -155,7 +155,7 @@ impl ResolvedTheme {
         self.body_size() * 4.
     }
     pub fn canvas(self) -> Rgba {
-        rgb(if self.dark { 0x001c_1c1a } else { 0x00f8_f8f7 })
+        rgb(if self.dark { 0x001c_1c1a } else { 0x00fe_fefe })
     }
     pub fn library_ink(self) -> Rgba {
         rgb(if self.dark { 0x00f4_f3ef } else { 0x001a_1a1a })
@@ -216,11 +216,19 @@ impl ResolvedTheme {
     pub fn user_bubble(self) -> Rgba {
         rgb(if self.dark { 0x0024_394e } else { 0x00e8_f3fe })
     }
+    /// Reading color for conversation text on the canvas and user bubbles.
+    pub fn message_ink(self) -> Rgba {
+        if self.dark {
+            self.ink()
+        } else {
+            rgb(0x000a_0a0a)
+        }
+    }
     pub fn ink(self) -> Rgba {
         rgb(if self.dark { 0x00f4_f3ef } else { 0x001c_1c1c })
     }
     pub fn muted(self) -> Rgba {
-        rgb(if self.dark { 0x00a8_a49c } else { 0x006b_6861 })
+        rgb(if self.dark { 0x00a8_a49c } else { 0x0052_504b })
     }
     /// Unselected library tabs. Lighter and cooler than `muted`.
     pub fn tab_idle(self) -> Rgba {

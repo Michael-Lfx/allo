@@ -64,6 +64,8 @@ pub use window_controller::{
 
 pub struct ChatFeed {
     pub(in crate::feed) lines: Vec<ChatLine>,
+    // Initialized only for rendered replies. None means the original text was clean.
+    cleaned_replies: Vec<std::cell::OnceCell<Option<String>>>,
     session: String,
     pub(in crate::feed) session_lru: VecDeque<String>,
     pub(in crate::feed) reading_states:
@@ -174,6 +176,7 @@ impl ChatFeed {
         });
         Self {
             lines: Vec::new(),
+            cleaned_replies: Vec::new(),
             row_ids: Vec::new(),
             next_row_id: 0,
             row_focus: HashMap::new(),
@@ -918,6 +921,7 @@ impl ChatFeed {
 
     pub(crate) fn sync_i18n(&mut self, i18n: I18n, cx: &mut Context<'_, Self>) {
         self.i18n = i18n;
+        self.cleaned_replies.fill_with(Default::default);
         self.fold_labels =
             section_fold::FoldSectionLabels::from_i18n(&self.i18n);
         self.list.remeasure_items(0..self.lines.len());
@@ -1031,6 +1035,10 @@ impl Render for ChatFeed {
             focus.focus(window, cx);
         }
         let weak = cx.weak_entity();
+        // Extend only the scroll viewport under the composer. Its flex slot
+        // still tracks the live editor, attachments and any intervening cards.
+        let overlap = px(24.);
+        let canvas = self.theme.canvas();
         let scroll_host = flowy_ui::scroll_list_host(
             SharedString::from(format!("chat-feed-{}", self.session)),
             &self.list,
@@ -1072,7 +1080,8 @@ impl Render for ChatFeed {
                 })
                 .unwrap_or_else(|_| div().into_any_element())
             })
-            .size_full(),
+            .size_full()
+            .pb(overlap + px(12.)),
         );
         let top = self.list.logical_scroll_top();
         let scroll_changed = self.last_seen_scroll_top != Some(top);
@@ -1173,7 +1182,7 @@ impl Render for ChatFeed {
         );
         let floating_pills = reading_anchor::render_floating_reading_pills(
             reading_state.unread_turns,
-            self.window_has_newer,
+            self.window_has_newer || !reading_state.follow_bottom,
             reading_state.quote_return.is_some(),
             self.theme,
             &self.i18n,
@@ -1194,7 +1203,28 @@ impl Render for ChatFeed {
             .min_w_0()
             .min_h_0()
             .size_full()
-            .child(scroll_host)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .bottom(-overlap)
+                    .child(scroll_host),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(-overlap)
+                    .h(overlap + px(12.))
+                    .bg(gpui::linear_gradient(
+                        180.,
+                        gpui::linear_color_stop(canvas.opacity(0.), 0.),
+                        gpui::linear_color_stop(canvas, 1.),
+                    )),
+            )
             .children(older_banner)
             .children(floating_pills);
         let pending_fold_banner = (self.fold_session == self.session

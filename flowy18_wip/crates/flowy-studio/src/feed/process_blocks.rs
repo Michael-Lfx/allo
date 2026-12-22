@@ -601,6 +601,48 @@ impl ChatFeed {
         block.into_any_element()
     }
 
+    pub(super) fn progress_title(
+        &self,
+        row_id: u64,
+        summary_text: String,
+        is_live: bool,
+        cx: &gpui::App,
+    ) -> gpui::Div {
+        let policy = self.effective_motion_policy(cx);
+        let leading_indicator = if is_live {
+            crate::motion::live_dot(
+                ("turn-fold-live-dot", row_id),
+                self.theme.status_active(),
+                policy,
+            )
+        } else {
+            theme::icons::check()
+                .size(px(12.))
+                .text_color(self.theme.status_verified())
+                .into_any_element()
+        };
+
+        div()
+            .h(px(26.))
+            .pl(self.theme.space(2.))
+            .flex()
+            .items_center()
+            .gap(self.theme.space(6.))
+            .child(leading_indicator)
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if is_live {
+                        self.theme.ink()
+                    } else {
+                        self.theme.muted()
+                    })
+                    .child(summary_text),
+            )
+    }
+
     pub(super) fn turn_fold_capsule(
         &self,
         index: usize,
@@ -641,61 +683,26 @@ impl ChatFeed {
                 )
             });
 
-        let leading_indicator = if is_live {
-            crate::motion::live_dot(
-                ("turn-fold-live-dot", row_id),
-                self.theme.status_active(),
-                policy,
-            )
-        } else {
-            theme::icons::check()
-                .size(px(12.))
-                .text_color(self.theme.status_verified())
-                .into_any_element()
-        };
-
         // A plain button keeps the standard invoke path (pointer, keyboard and
         // UIA click all land on the same handler); an expanded a11y state would
         // turn the node into a menu button whose invoke is never delivered.
-        let capsule = theme::interactive(
+        let fold_button = theme::interactive(
             ("turn-fold", row_id),
             accessible_title,
             &self.theme,
         )
         .debug_selector(|| "chat-turn-fold".to_owned())
         .max_w_full()
-        .px(self.theme.space(10.))
-        .py(px(5.))
-        .rounded(self.theme.radius_pill())
-        .border_1()
-        .border_color(if is_live {
-            self.theme.status_active().opacity(0.35)
-        } else {
-            self.theme.control_border()
-        })
-        .bg(if is_live {
-            self.theme.status_active_bg()
-        } else {
-            self.theme.output_soft().opacity(0.55)
-        })
+        .min_w_0()
+        .h(px(26.))
+        .pr(self.theme.space(2.))
+        .rounded(self.theme.radius_control())
         .flex()
         .items_center()
         .gap(self.theme.space(6.))
         .cursor_pointer()
         .hover(|style| style.bg(self.theme.output_soft()))
-        .child(leading_indicator)
-        .child(
-            div()
-                .flex_none()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if is_live {
-                    self.theme.ink()
-                } else {
-                    self.theme.muted()
-                })
-                .child(summary_text),
-        )
+        .child(self.progress_title(row_id, summary_text, is_live, cx))
         .when_some(active_glimpse, |row, glimpse| {
             row.child(
                 div()
@@ -722,56 +729,13 @@ impl ChatFeed {
             feed.set_turn_expanded(fold.key, show, cx);
         }));
 
-        let turn_ix = self.turn_index_for_row(index);
-        let inspect_label = self.t("chat.inspect_in_drawer");
-        let inspect_btn = theme::interactive(
-            ("turn-fold-inspect", row_id),
-            inspect_label.clone(),
-            &self.theme,
-        )
-        .debug_selector(|| "chat-turn-fold-inspect".to_owned())
-        .flex_none()
-        .px(px(8.))
-        .py(px(4.))
-        .rounded(self.theme.radius_control())
-        .cursor_pointer()
-        .hover(|style| {
-            style
-                .bg(self.theme.output_soft())
-                .text_color(self.theme.ink())
-        })
-        .flex()
-        .items_center()
-        .gap(px(3.))
-        .text_xs()
-        .text_color(self.theme.muted())
-        .child(inspect_label)
-        .child(theme::icons::chevron_right().size(px(11.)))
-        .on_click(cx.listener(move |_, _, _, cx| {
-            cx.emit(crate::ports::InspectRequest::Diagnostics {
-                session_id: None,
-                sub_view: crate::ports::DiagnosticsSubView::Calls,
-                filter: None,
-                focus: Some(crate::ports::InspectFocus::Turn(turn_ix)),
-            });
-        }));
-
         div()
             .w_full()
             .flex()
             .flex_col()
             .items_start()
             .gap(self.theme.space(6.))
-            .child(
-                div()
-                    .max_w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(capsule)
-                    .child(inspect_btn),
-            )
+            .child(fold_button)
             .when(fold.expanded, |col| {
                 let body = div()
                     .w_full()

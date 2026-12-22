@@ -391,21 +391,47 @@ impl ComposerView {
                 self.thumbnails
                     .update(cx, |cache, cx| cache.request_thumbnail(p, cx))
             });
+        let chat = self.state.surface_mode == ComposerSurfaceMode::ActiveChat;
         let card = div()
             .id("composer-card")
             .debug_selector(|| "composer-card".to_owned())
             .flex_1()
             .min_w_0()
             .max_w(px(COMPOSER_STAGE_MAX_W))
-            .rounded(self.theme.radius_composer())
+            .rounded(if chat {
+                self.theme.radius_composer() + px(2.)
+            } else {
+                self.theme.radius_composer()
+            })
             .border_1()
-            .border_color(if editor_focused {
+            .border_color(if chat {
+                if editor_focused {
+                    self.theme.control_border()
+                } else {
+                    self.theme.control_border().opacity(0.65)
+                }
+            } else if editor_focused {
                 self.theme.focus_ring()
             } else {
                 self.theme.control_border()
             })
             .bg(self.theme.card())
-            .shadow(self.composer_card_shadow(editor_focused))
+            .shadow(if chat {
+                vec![BoxShadow {
+                    color: self
+                        .theme
+                        .ink()
+                        .opacity(if self.theme.dark { 0.18 } else { 0.06 })
+                        .into(),
+                    offset: point(px(0.), px(3.)),
+                    blur_radius: px(18.),
+                    spread_radius: px(-3.),
+                    inset: false,
+                }]
+            } else {
+                self.composer_card_shadow(editor_focused)
+            })
+            .when(chat, InteractiveElement::occlude)
             .drag_over::<ExternalPaths>(move |style, _, _, _| {
                 style.border_color(drag_ring).bg(drag_bg)
             })

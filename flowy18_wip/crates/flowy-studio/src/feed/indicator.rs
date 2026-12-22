@@ -169,6 +169,7 @@ impl Render for WorkingIndicator {
             self.visible,
             |element| {
                 element
+                    .min_h(gpui::px(28.))
                     .flex()
                     .items_center()
                     .gap(self.theme.space(8.))
