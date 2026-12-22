@@ -100,6 +100,8 @@ pub(super) struct Material {
     path: PathBuf,
     stamp: Stamp,
     digest: ContentDigest,
+    #[cfg(test)]
+    pub(super) reads: Arc<AtomicUsize>,
 }
 
 impl Material {
@@ -147,10 +149,14 @@ impl Material {
             path,
             stamp,
             digest: ContentDigest::from_bytes(text.as_bytes()),
+            #[cfg(test)]
+            reads: Arc::default(),
         })
     }
 
     fn read_current(&self) -> Option<String> {
+        #[cfg(test)]
+        self.reads.fetch_add(1, Ordering::SeqCst);
         let (_, text) =
             read_file(self.path.to_str()?, &self.path, Some(&self.stamp))?;
         (ContentDigest::from_bytes(text.as_bytes()) == self.digest)
@@ -281,8 +287,12 @@ impl Section {
                 }
             }
             let text = section.read_lines()?;
-            (section.material.current() && allowed() && !cancel.is_cancelled())
-                .then_some(text)
+            (!cancel.is_cancelled()
+                && allowed()
+                && section.material.current()
+                && allowed()
+                && !cancel.is_cancelled())
+            .then_some(text)
         })
         .await
         .ok()??;

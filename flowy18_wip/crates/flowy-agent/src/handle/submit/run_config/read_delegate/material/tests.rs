@@ -207,6 +207,32 @@ async fn material_stops_on_revocation_before_read_and_before_return() {
 }
 
 #[tokio::test]
+async fn material_checks_authority_before_reopening_after_read_lines() {
+    for revoke in [true, false] {
+        let (dir, material) = fixture();
+        let section = material.section(2, 2, Check::Words).unwrap();
+        let reads = Arc::clone(&material.reads);
+        let before = reads.load(Ordering::SeqCst);
+        let path = dir.path().join("hidden_name.md");
+        let registry = section.registry(Arc::new(move || {
+            if reads.load(Ordering::SeqCst) == before {
+                return true;
+            }
+            if revoke {
+                return false;
+            }
+            fs::write(&path, SOURCE.replace("TOP", "NEW")).unwrap();
+            true
+        }));
+        assert!(read(&registry, json!({})).await.is_error());
+        if revoke {
+            assert_eq!(material.reads.load(Ordering::SeqCst), before + 1);
+        }
+        assert!(section.verified(r#"{"count":2}"#).is_none());
+    }
+}
+
+#[tokio::test]
 async fn material_does_not_read_a_new_file_under_the_original_name() {
     let (dir, material) = fixture();
     let section = material.section(2, 2, Check::Words).unwrap();

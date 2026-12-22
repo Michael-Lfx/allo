@@ -263,3 +263,56 @@ fn stopping_a_parent_cancels_every_inflight_and_queued_sibling() {
         ));
     }
 }
+
+#[test]
+fn verified_sibling_is_not_reread_after_revocation_or_parent_stop() {
+    for cancel in [false, true] {
+        let run = Fixture::start(2, 1024, |req, gate| {
+            if is_child(req) {
+                if req
+                    .last_tool_result
+                    .as_deref()
+                    .is_some_and(|text| text.contains("red-1-2"))
+                {
+                    gate.enter_and_wait("second-result");
+                }
+                return child_reply(req);
+            }
+            ask_once(req, json!([task(1), task(2)]))
+        });
+        let grant =
+            crate::handle::lock(&run.handle.inner.state.read_delegation)
+                .clone()
+                .unwrap();
+        let router = run.submit(1, 1, 2);
+        run.gate.wait_for_key("second-result", WAIT);
+        wait_until(
+            WAIT,
+            || grant.first_verified_reads.get().is_some(),
+            "first file verified while the second reply is pending",
+        );
+        let reads = grant.first_verified_reads.get().unwrap();
+        let before = reads.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(before > 0);
+        let worker = run.worker(&router);
+        if cancel {
+            run.handle.cancel_work(&router, &worker).unwrap();
+        } else {
+            run.handle.set_work_read_delegation_limit(0);
+        }
+        run.gate.release("second-result");
+        wait_idle(&run.handle, &worker, "batch exited");
+        assert_eq!(
+            reads.load(std::sync::atomic::Ordering::SeqCst),
+            before,
+            "cancel={cancel}"
+        );
+        if cancel {
+            run.settled(&router, ChildWorkState::Stopped);
+        } else {
+            let calls = run.handle.session_invocation_records(&worker);
+            assert_eq!(calls.len(), 1);
+            assert!(calls[0].is_error);
+        }
+    }
+}

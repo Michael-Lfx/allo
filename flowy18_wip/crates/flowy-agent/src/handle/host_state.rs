@@ -267,6 +267,8 @@ pub(super) struct WorkReadDelegation {
     pub(super) reads: AtomicU64,
     #[cfg(test)]
     pub(super) before_read: OnceLock<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    pub(super) first_verified_reads: OnceLock<Arc<AtomicUsize>>,
     pub(super) meter: Arc<flowy_agent_core::transport::read_delegate::Meter>,
     pub(super) service_epoch: u64,
     pub(super) route_revision: u64,

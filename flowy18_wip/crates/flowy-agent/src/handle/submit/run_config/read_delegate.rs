@@ -67,6 +67,8 @@ impl AgentHandle {
                 reads: std::sync::atomic::AtomicU64::new(0),
                 #[cfg(test)]
                 before_read: std::sync::OnceLock::new(),
+                #[cfg(test)]
+                first_verified_reads: std::sync::OnceLock::new(),
                 service_epoch: self.inner.service_epoch(),
                 route_revision: self.inner.route_revision(),
                 leases: Mutex::default(),
@@ -248,17 +250,25 @@ impl Parent {
                 .collect::<Vec<_>>()
         });
         let mut results = results;
+        let can_finish = || {
+            !ctx.signal.is_cancelled()
+                && self.auth.valid()
+                && Instant::now() < self.deadline
+        };
         for (task, item) in batch.tasks.iter().zip(&mut results) {
-            if item["status"] == "verified"
-                && !self.sources[task.source - 1].current()
-            {
+            if item["status"] != "verified" {
+                continue;
+            }
+            // A sibling may have held the batch open after verification.
+            // current() reopens the file, so check before each read.
+            if !can_finish() {
+                return rejected();
+            }
+            if !self.sources[task.source - 1].current() {
                 *item = unavailable(task.source);
             }
         }
-        if ctx.signal.is_cancelled()
-            || !self.auth.valid()
-            || Instant::now() >= self.deadline
-        {
+        if !can_finish() {
             return rejected();
         }
         let value = json!({"results":results});
@@ -329,6 +339,11 @@ impl Parent {
         );
         if Instant::now() >= deadline {
             return Some(json!({"source":source,"status":"timeout"}));
+        }
+        #[cfg(test)]
+        if answer.is_some() {
+            let _ =
+                self.auth.grant.first_verified_reads.set(file.reads.clone());
         }
         answer.map(|evidence|json!({"source":source,"status":"verified","evidence":evidence}))
     }
