@@ -834,7 +834,7 @@ fn revise_work_rolls_back_registered_correction_on_phase2_queue_full_and_boot_sy
             )
             .unwrap();
         let next = reopened.receipt_by_id(&format.receipt_id).unwrap();
-        assert!(next.expected_write_paths.is_empty());
+        assert_eq!(next.expected_write_paths.len(), 0);
         assert_eq!(
             next.expected_deliverables
                 .iter()

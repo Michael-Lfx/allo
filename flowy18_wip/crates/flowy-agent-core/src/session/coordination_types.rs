@@ -325,7 +325,7 @@ pub struct CorrectionRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write_paths: Option<Vec<String>>,
     /// Original relative delivery paths if different from the writable set.
-    /// RequiredDeliverable retains only the display filename and extension.
+    /// `RequiredDeliverable` retains only the display filename and extension.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delivery_paths: Vec<String>,
     /// A stopped registration must not be retried with its old request ID.

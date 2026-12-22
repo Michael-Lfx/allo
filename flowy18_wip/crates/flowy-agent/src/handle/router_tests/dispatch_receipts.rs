@@ -1107,7 +1107,7 @@ fn revision_link_failure_cannot_activate_b_but_router_index_failure_is_recoverab
         if fail_worker_link {
             assert_eq!(revised, Err("work_stage.revision_unknown"));
             assert!(entry.receipt_id.is_none());
-            assert!(f.queue.pending().unwrap().is_empty());
+            assert_eq!(f.queue.pending().unwrap().len(), 0);
         } else {
             assert_eq!(revised.unwrap().receipt_id, accepted.id);
             let replay = f

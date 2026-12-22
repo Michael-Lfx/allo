@@ -168,7 +168,7 @@ async fn race(at: Stage) {
     if at == Stage::TempReady {
         assert_eq!(temporary_files(&ws), vec![b"attempt".to_vec()]);
     } else {
-        assert!(temporary_files(&ws).is_empty());
+        assert_eq!(temporary_files(&ws).len(), 0);
     }
     fence.revoke();
     assert_eq!(
@@ -190,7 +190,7 @@ async fn race(at: Stage) {
             "{result:?}"
         );
     }
-    assert!(temporary_files(&ws).is_empty());
+    assert_eq!(temporary_files(&ws).len(), 0);
     let expected = if published { "user edit" } else { "original" };
     assert_eq!(std::fs::read_to_string(&file).unwrap(), expected);
     drop(store);
@@ -220,7 +220,7 @@ async fn race(at: Stage) {
         assert_eq!(cas.quota_snapshot().unwrap().used_rollback_bytes, 0);
     }
     assert_eq!(std::fs::read_to_string(&file).unwrap(), expected);
-    assert!(temporary_files(&ws).is_empty());
+    assert_eq!(temporary_files(&ws).len(), 0);
 }
 
 #[tokio::test]
@@ -317,5 +317,5 @@ async fn old_registry_copy_cannot_write_after_revocation_or_new_attempt() {
         .await;
     assert!(late.is_error(), "{late:?}");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "fresh");
-    assert!(temporary_files(&dir.0).is_empty());
+    assert_eq!(temporary_files(&dir.0).len(), 0);
 }

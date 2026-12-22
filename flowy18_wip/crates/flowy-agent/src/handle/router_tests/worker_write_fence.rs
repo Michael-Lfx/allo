@@ -177,11 +177,11 @@ fn exercise(stop: Stop, pause: Pause) {
             selection: CardSelection::ApproveScope { ticket_id },
         };
         assert_eq!(std::fs::read(&file).unwrap(), b"original");
-        assert!(store.list_mutation_wal(&task).unwrap().is_empty());
+        assert_eq!(store.list_mutation_wal(&task).unwrap().len(), 0);
         if pause == Pause::BeforeApproval {
             stop_worker(&handle, &router, worker, stop);
             assert!(handle.apply_card_action(approve).is_err());
-            assert!(handle.session_pending_cards(worker).is_empty());
+            assert_eq!(handle.session_pending_cards(worker).len(), 0);
             assert_eq!(std::fs::read(&file).unwrap(), b"original");
             return;
         }
