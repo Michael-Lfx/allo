@@ -335,8 +335,9 @@ fn streaming_multiline_prepend_and_presentation_changes_keep_row_identity(
                 offset_in_item: px(3.),
             });
             let mut rows = feed.lines.clone();
+            assert_eq!(feed.cleaned_replies[1].get(), Some(&None));
             rows[1] = assistant_line(format!(
-                "First line\nSecond line\n{}",
+                "[WorkEventBatch]First line\nSecond line\n{}",
                 "streamed words ".repeat(220)
             ));
             rows[2] = ChatLine::ToolCall {
@@ -347,6 +348,7 @@ fn streaming_multiline_prepend_and_presentation_changes_keep_row_identity(
             };
             feed.sync_rows(Some("first".into()), rows, cx);
             assert_eq!(feed.row_ids, original_ids);
+            assert!(feed.cleaned_replies[1].get().is_none());
             assert_eq!(feed.list.logical_scroll_top().item_ix, 1);
             assert_eq!(feed.list.logical_scroll_top().offset_in_item, px(3.));
         });
@@ -375,11 +377,15 @@ fn streaming_multiline_prepend_and_presentation_changes_keep_row_identity(
             );
             feed.sync_rows(Some("first".into()), rows, cx);
             assert_eq!(&feed.row_ids[1..], original_ids.as_slice());
+            assert!(feed.cleaned_replies[2].get().is_some_and(|text| {
+                text.as_deref().is_some_and(|s| s.starts_with("First line"))
+            }));
             assert_eq!(feed.list.logical_scroll_top().item_ix, 2);
             assert_eq!(feed.list.logical_scroll_top().offset_in_item, px(3.));
             let mut i18n = I18n::embedded("Flowy");
             i18n.set_locale(flowy_i18n::Locale::Ar);
             feed.sync_i18n(i18n, cx);
+            assert!(feed.cleaned_replies[2].get().is_none());
             feed.theme = ResolvedTheme::resolve(
                 theme::ThemeOptions {
                     mode: theme::ThemeMode::Dark,

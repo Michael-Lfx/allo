@@ -261,13 +261,18 @@ impl ChatFeed {
             && self.lines[index + 1..]
                 .iter()
                 .all(|l| !matches!(l, ChatLine::User { .. }));
-        let cleaned;
         let display_text =
             if is_process || matches!(line, ChatLine::ArtifactText { .. }) {
                 text
             } else {
-                cleaned = sanitize_user_facing_bubble(text, &|k| self.t(k));
-                cleaned.as_str()
+                self.cleaned_replies[index]
+                    .get_or_init(|| {
+                        let cleaned =
+                            sanitize_user_facing_bubble(text, &|k| self.t(k));
+                        (cleaned != text).then_some(cleaned)
+                    })
+                    .as_deref()
+                    .unwrap_or(text)
             };
         if display_text.trim().is_empty() && (!is_process || is_streaming) {
             return div()
@@ -325,9 +330,6 @@ impl ChatFeed {
         let hover_group = SharedString::from(format!("msg-hover-{row_id}"));
         let show_actions =
             !is_streaming && !turn_is_live && !display_text.trim().is_empty();
-        let quote_payload = QuoteMessage::from_active_quote(
-            build_quote_from_assistant_line(display_text, assistant_message_id),
-        );
         div()
             .id(("chat-assistant", row_id))
             .when(show_actions, |row| row.group(hover_group.clone()))
@@ -349,6 +351,12 @@ impl ChatFeed {
                 cx,
             ))
             .when(show_actions, |col| {
+                let quote_payload = QuoteMessage::from_active_quote(
+                    build_quote_from_assistant_line(
+                        display_text,
+                        assistant_message_id,
+                    ),
+                );
                 col.child(self.bubble_action_bar(
                     row_id,
                     hover_group,

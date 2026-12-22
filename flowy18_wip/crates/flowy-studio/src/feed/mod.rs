@@ -64,6 +64,8 @@ pub use window_controller::{
 
 pub struct ChatFeed {
     pub(in crate::feed) lines: Vec<ChatLine>,
+    // Initialized only for rendered replies. None means the original text was clean.
+    cleaned_replies: Vec<std::cell::OnceCell<Option<String>>>,
     session: String,
     pub(in crate::feed) session_lru: VecDeque<String>,
     pub(in crate::feed) reading_states:
@@ -174,6 +176,7 @@ impl ChatFeed {
         });
         Self {
             lines: Vec::new(),
+            cleaned_replies: Vec::new(),
             row_ids: Vec::new(),
             next_row_id: 0,
             row_focus: HashMap::new(),
@@ -918,6 +921,7 @@ impl ChatFeed {
 
     pub(crate) fn sync_i18n(&mut self, i18n: I18n, cx: &mut Context<'_, Self>) {
         self.i18n = i18n;
+        self.cleaned_replies.fill_with(Default::default);
         self.fold_labels =
             section_fold::FoldSectionLabels::from_i18n(&self.i18n);
         self.list.remeasure_items(0..self.lines.len());

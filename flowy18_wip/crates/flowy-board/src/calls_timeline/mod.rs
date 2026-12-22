@@ -81,11 +81,10 @@ pub fn render_calls_timeline(
     let all_count = props.spans.len();
     let warn_count =
         props.spans.iter().filter(|s| s.is_warn_or_error()).count();
-    let filtered: Vec<&InvocationSpan> = props
-        .spans
-        .iter()
-        .filter(|span| span.matches_filter(props.trace_filter))
-        .collect();
+    let total_filtered = match props.trace_filter {
+        TraceFilter::All => all_count,
+        TraceFilter::WarnAndError => warn_count,
+    };
 
     let mut root = div().w_full().flex().flex_col().gap(palette.space(8.));
 
@@ -160,7 +159,7 @@ pub fn render_calls_timeline(
         );
     }
 
-    if filtered.is_empty() {
+    if total_filtered == 0 {
         let empty_key = match props.trace_filter {
             TraceFilter::WarnAndError => "diag.empty_warn",
             TraceFilter::All => "trace.empty",
@@ -189,22 +188,26 @@ pub fn render_calls_timeline(
 
     // Group filtered spans by turn_index in chronological order, keeping
     // the latest tail capped cleanly in modal view.
-    let total_filtered = filtered.len();
     let slice_start = if props.in_modal {
         total_filtered.saturating_sub(MAX_MODAL_TIMELINE_SPANS)
     } else {
         0
     };
-    let mut by_turn: BTreeMap<usize, (String, Vec<&InvocationSpan>)> =
+    let mut by_turn: BTreeMap<usize, (&str, Vec<&InvocationSpan>)> =
         BTreeMap::new();
-    for span in &filtered[slice_start..] {
+    for span in props
+        .spans
+        .iter()
+        .filter(|span| span.matches_filter(props.trace_filter))
+        .skip(slice_start)
+    {
         let entry = by_turn
             .entry(span.turn_index)
-            .or_insert_with(|| (span.turn_title.clone(), Vec::new()));
+            .or_insert_with(|| (span.turn_title.as_str(), Vec::new()));
         if entry.0.is_empty() && !span.turn_title.is_empty() {
-            entry.0.clone_from(&span.turn_title);
+            entry.0 = &span.turn_title;
         }
-        entry.1.push(*span);
+        entry.1.push(span);
     }
 
     let latest_turn = by_turn.keys().next_back().copied().unwrap_or(0);
@@ -216,7 +219,7 @@ pub fn render_calls_timeline(
         root = root.child(render_turn_section(
             props,
             turn_ix,
-            &turn_title,
+            turn_title,
             &turn_spans,
             expanded,
             policy,

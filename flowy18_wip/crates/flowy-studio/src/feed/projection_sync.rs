@@ -625,6 +625,7 @@ impl ChatFeed {
             // Evict ALL heavy resources for the outgoing session so cycling
             // 100+ sessions keeps rows, FocusHandles, and Entity<f32> bounded.
             self.lines.clear();
+            self.cleaned_replies.clear();
             self.row_ids.clear();
             self.row_focus.clear();
             self.expanded_rows.clear();
@@ -894,6 +895,12 @@ impl ChatFeed {
             self.last_seen_scroll_top = Some(restored);
         }
         self.list.remeasure_items(prefix..new_end);
+        // Streaming updates can retain the row ID while replacing its text.
+        // Keep only the equal prefix and suffix, including on history prepend.
+        self.cleaned_replies.splice(
+            prefix..old_end,
+            (prefix..new_end).map(|_| std::cell::OnceCell::new()),
+        );
         self.row_ids = ids;
         self.lines = lines;
         self.rebuild_user_turn_ordinals();
