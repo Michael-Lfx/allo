@@ -628,7 +628,7 @@
   "deliverables.open_external": "開啟檔案",
   "deliverables.empty": "尚無交付物",
   "chat.steps_live_summary": "處理中 · 共 {count} 步",
-  "chat.steps_done_summary": "已完成 {count} 步過程",
+  "chat.steps_done_summary": "已完成 {count} 步",
   "studio.space_default_sub": "預設工作區",
   "studio.deliverables_count": "檔案 ({count})",
   "studio.view_deliverables": "查看檔案",

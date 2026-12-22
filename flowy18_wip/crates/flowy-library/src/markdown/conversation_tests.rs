@@ -48,6 +48,49 @@ fn draw(cx: &mut gpui::VisualTestContext) {
 }
 
 #[gpui::test]
+fn inline_code_highlight_skips_headings(cx: &mut gpui::TestAppContext) {
+    for streaming in [true, false] {
+        for (source, highlighted) in [
+            ("## Future 与 `.await`\n\n", false),
+            ("### `.await` 的语义\n\n", false),
+            ("调用 `.await`\n\n", true),
+        ] {
+            let (_, cx) = cx.add_window_view(|_, _| Conversation {
+                i18n: I18n::embedded("Flowy"),
+                scroll: ScrollHandle::new(),
+                source: source.into(),
+                streaming,
+            });
+            draw(cx);
+            draw(cx);
+            assert_eq!(
+                cx.debug_bounds("markdown-inline-code").is_some(),
+                highlighted,
+                "{source:?}, streaming={streaming}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn chat_table_inline_code_stays_inside_cell(cx: &mut gpui::TestAppContext) {
+    for streaming in [true, false] {
+        let (_, cx) = cx.add_window_view(|_, _| Conversation {
+            i18n: I18n::embedded("Flowy"),
+            scroll: ScrollHandle::new(),
+            source: "| 方案 |\n|---|\n| `tokio` 多线程 |\n".into(),
+            streaming,
+        });
+        draw(cx);
+        draw(cx);
+        let cell = cx.debug_bounds("markdown-cell-1-0").expect("data cell");
+        let code = cx.debug_bounds("markdown-inline-code").expect("code label");
+        assert!(code.left() > cell.left() && code.right() < cell.right());
+        assert!(code.top() > cell.top() && code.bottom() < cell.bottom());
+    }
+}
+
+#[gpui::test]
 fn markdown_real_table_drag_across_groups(cx: &mut gpui::TestAppContext) {
     use std::fmt::Write as _;
     let mut source = "| name |\n|---|\n".to_owned();

@@ -245,7 +245,7 @@ impl WorkbenchDrawer {
     /// Unified right-hand workbench drawer: pinned Hub (`Deliverables`) plus
     /// dynamic `Steps`, `FilePreview`, and single-slot `WorkInspector` tabs.
     pub fn render_drawer(
-        &self,
+        &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
@@ -261,6 +261,10 @@ impl WorkbenchDrawer {
 
         let showing_team = self.team.open
             && self.drawer_deck.active() == &DrawerTabId::Deliverables;
+        let showing_calls = self.drawer_deck.active()
+            == &DrawerTabId::Diagnostics
+            && self.diagnostics_drawer.sub_view
+                == crate::ports::DiagnosticsSubView::Calls;
         let raw_body = match self.drawer_deck.active() {
             DrawerTabId::Deliverables if showing_team => self.team_view(cx),
             DrawerTabId::Deliverables => self.workbench_hub_view(window, cx),
@@ -359,6 +363,11 @@ impl WorkbenchDrawer {
                             .into_any_element()
                     } else {
                         theme::scroll_area("drawer-scroll", &self.theme)
+                            .when(showing_calls, |area| {
+                                area.track_scroll(
+                                    &self.diagnostics_drawer.calls_scroll,
+                                )
+                            })
                             .a11y_label(
                                 self.t("a11y.scroll_deliverables_drawer"),
                             )

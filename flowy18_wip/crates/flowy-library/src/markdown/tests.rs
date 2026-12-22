@@ -522,6 +522,22 @@ fn markdown_fallback_keeps_original_text_selectable(
 }
 
 #[gpui::test]
+fn inline_code_keeps_prose_selection_contiguous(cx: &mut gpui::TestAppContext) {
+    for dark in [false, true] {
+        let (_, cx) = cx.add_window_view(|_, _| NarrowCodeHarness {
+            source: "A`tokio`B`!Send`C".into(),
+            streaming: dark,
+            theme: ResolvedTheme::resolve(ThemeOptions::default(), dark),
+            i18n: I18n::embedded("Flowy"),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let label =
+            cx.debug_bounds("markdown-inline-code").expect("code label");
+        assert_eq!(drag_from_start(cx, label.center().y), "AtokioB!SendC");
+    }
+}
+
+#[gpui::test]
 fn markdown_drag_spans_paragraph_list_and_code(cx: &mut gpui::TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| NarrowCodeHarness {
         source: "alpha\n\n- beta\n\n```\ngamma\n```\n\ndelta".into(),

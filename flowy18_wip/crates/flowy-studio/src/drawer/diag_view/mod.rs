@@ -30,9 +30,9 @@ use crate::ports::{DiagnosticsSubView, InvocationSpan};
 impl WorkbenchDrawer {
     /// Single-slot Diagnostics tab view inside the right-hand drawer.
     pub fn diagnostics_tab_view(
-        &self,
-        _window: &mut Window,
-        cx: &Context<'_, Self>,
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let session_id = self
             .drawer_diagnostics_session_id()
@@ -153,7 +153,31 @@ impl WorkbenchDrawer {
                                 }
                             });
                     });
+                // Only consume the request once the requested header can be laid out.
+                let turn_anchor = self
+                    .diagnostics_drawer
+                    .pending_turn
+                    .filter(|turn| {
+                        spans.iter().any(|s| {
+                            s.turn_index == *turn
+                                && s.matches_filter(self.host.trace_filter)
+                        })
+                    })
+                    .map(|turn| {
+                        self.diagnostics_drawer.pending_turn = None;
+                        self.diagnostics_drawer.expanded_turns.insert(turn);
+                        let anchor = gpui::ScrollAnchor::for_handle(
+                            self.diagnostics_drawer.calls_scroll.clone(),
+                        );
+                        anchor.scroll_to(window, cx);
+                        let drawer = cx.entity().downgrade();
+                        window.on_next_frame(move |_, cx| {
+                            let _ = drawer.update(cx, |_, cx| cx.notify());
+                        });
+                        (turn, anchor)
+                    });
                 let props = CallsTimelineProps {
+                    turn_anchor,
                     theme: self.theme,
                     i18n: &self.i18n,
                     session_id: &session_id,

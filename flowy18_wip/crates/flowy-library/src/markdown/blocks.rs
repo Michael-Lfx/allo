@@ -66,6 +66,13 @@ impl<'a> Renderer<'a> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProseKind {
+    Body,
+    Heading,
+    TableCell,
+}
+
 impl Renderer<'_> {
     fn body_font(&self) -> Font {
         theme::ui_font_for_locale(self.labels.locale)
@@ -118,11 +125,6 @@ impl Renderer<'_> {
         }
     }
 
-    fn prose(&self, nodes: &[OwnedNode], body_font: &Font, color: Rgba) -> Div {
-        let mut skip_task = false;
-        self.prose_inner(nodes, body_font, color, &mut skip_task, false)
-    }
-
     fn table_cell_prose(
         &self,
         nodes: &[OwnedNode],
@@ -130,7 +132,13 @@ impl Renderer<'_> {
         color: Rgba,
     ) -> Div {
         let mut skip_task = false;
-        self.prose_inner(nodes, body_font, color, &mut skip_task, true)
+        self.prose_inner(
+            nodes,
+            body_font,
+            color,
+            &mut skip_task,
+            ProseKind::TableCell,
+        )
     }
 
     fn prose_inner(
@@ -139,8 +147,9 @@ impl Renderer<'_> {
         body_font: &Font,
         color: Rgba,
         skip_task: &mut bool,
-        break_long_urls: bool,
+        kind: ProseKind,
     ) -> Div {
+        let break_long_urls = kind == ProseKind::TableCell;
         let mut parts = Vec::new();
         inline_inner(nodes, Style::default(), true, skip_task, &mut parts);
         let mut result = div().min_w_0().whitespace_normal().flex().flex_wrap();
@@ -154,7 +163,8 @@ impl Renderer<'_> {
                     } else {
                         Cow::Borrowed(content)
                     };
-                    let mut face = if style.code {
+                    let inline_code = style.code && kind != ProseKind::Heading;
+                    let mut face = if inline_code {
                         let mut mono = theme::mono_font();
                         mono.fallbacks.clone_from(&body_font.fallbacks);
                         mono
@@ -171,11 +181,15 @@ impl Renderer<'_> {
                         len: display.len(),
                         font: face,
                         color: Hsla::from(color),
-                        background_color: style.code.then(|| {
-                            if self.scope.is_none() || !self.theme.dark {
-                                return Hsla::from(self.theme.output_soft());
-                            }
-                            Hsla::from(self.theme.ink().opacity(0.08))
+                        background_color: inline_code.then(|| {
+                            self.theme
+                                .ink()
+                                .opacity(if self.theme.dark {
+                                    0.12
+                                } else {
+                                    0.08
+                                })
+                                .into()
                         }),
                         strikethrough: style.strikethrough.then(|| {
                             StrikethroughStyle {
@@ -213,6 +227,7 @@ impl Renderer<'_> {
                         self.control(),
                         self.interactive,
                         self.scope.as_ref(),
+                        self.theme,
                     );
                     let display_len = display_label.len();
                     let styled = StyledText::new(display_label.into_owned())
@@ -245,6 +260,7 @@ impl Renderer<'_> {
                         self.control(),
                         self.interactive,
                         self.scope.as_ref(),
+                        self.theme,
                     );
                     result = result.child(div().w_full().h(px(0.)));
                 }
@@ -257,6 +273,7 @@ impl Renderer<'_> {
             self.control(),
             self.interactive,
             self.scope.as_ref(),
+            self.theme,
         )
     }
 
@@ -298,7 +315,7 @@ impl Renderer<'_> {
                     &body_font,
                     self.theme.ink(),
                     &mut skip_task,
-                    false,
+                    ProseKind::Body,
                 ));
             }
             result = result.child(self.block_inner(node, &mut skip_task));
@@ -310,7 +327,7 @@ impl Renderer<'_> {
                 &body_font,
                 self.theme.ink(),
                 &mut skip_task,
-                false,
+                ProseKind::Body,
             ));
         }
         result
@@ -410,14 +427,20 @@ impl Renderer<'_> {
                     &body_font,
                     self.theme.ink(),
                     skip_task,
-                    false,
+                    ProseKind::Body,
                 )
                 .into_any_element()
             }
             OwnedTag::Heading { level } => {
                 let heading_font = self.body_font().bold();
                 let heading = self
-                    .prose(children, &heading_font, self.theme.ink())
+                    .prose_inner(
+                        children,
+                        &heading_font,
+                        self.theme.ink(),
+                        &mut false,
+                        ProseKind::Heading,
+                    )
                     .text_size(px(if self.scope.is_some() {
                         [22., 20., 18., 16., 15., 14.][*level as usize - 1]
                     } else if *level as u8 <= 2 {
@@ -473,6 +496,7 @@ impl Renderer<'_> {
                             );
                             div()
                                 .flex_none()
+                                .cursor_text()
                                 .child(if let Some(scope) = &self.scope {
                                     super::runs::Run {
                                         scope: scope.clone(),
@@ -540,6 +564,7 @@ impl Renderer<'_> {
                                 .child(
                                     div()
                                         .text_xs()
+                                        .cursor_text()
                                         .text_color(self.theme.muted())
                                         .child(SelectableText::new(
                                             ("markdown-lang", self.control()),
@@ -575,6 +600,7 @@ impl Renderer<'_> {
                             .into_any_element()
                         };
                         let code_el = div()
+                            .cursor_text()
                             .w_full()
                             .min_w_0()
                             .max_w_full()

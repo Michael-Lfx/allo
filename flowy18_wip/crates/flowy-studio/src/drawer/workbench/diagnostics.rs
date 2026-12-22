@@ -37,6 +37,8 @@ pub struct DiagnosticsDrawerState {
     closing_span_task: Option<Task<()>>,
     pub expanded_ctx_cats: HashSet<String>,
     pub focused_span_id: Option<String>,
+    pub(in crate::drawer) pending_turn: Option<usize>,
+    pub(in crate::drawer) calls_scroll: gpui::ScrollHandle,
     pub copied_key: Option<(String, u64)>,
     copy_epoch: u64,
     copy_task: Option<Task<()>>,
@@ -59,6 +61,8 @@ impl Default for DiagnosticsDrawerState {
             closing_span_task: None,
             expanded_ctx_cats: HashSet::new(),
             focused_span_id: None,
+            pending_turn: None,
+            calls_scroll: gpui::ScrollHandle::new(),
             copied_key: None,
             copy_epoch: 0,
             copy_task: None,
@@ -68,7 +72,7 @@ impl Default for DiagnosticsDrawerState {
 }
 
 impl DiagnosticsDrawerState {
-    /// Resets all 15 diagnostics drawer state fields back to defaults on
+    /// Resets all diagnostics drawer state fields back to defaults on
     /// drawer close or session switch.
     pub fn reset(&mut self) {
         *self = Self::default();
@@ -77,6 +81,7 @@ impl DiagnosticsDrawerState {
     /// Clears session-pinned focus when the Diagnostics tab is closed.
     pub fn on_tab_closed(&mut self) {
         self.session_id = None;
+        self.pending_turn = None;
         self.focused_span_id = None;
     }
 
@@ -85,6 +90,13 @@ impl DiagnosticsDrawerState {
         spans: Option<&[InvocationSpan]>,
         focus: Option<InspectFocus>,
     ) {
+        self.pending_turn = None;
+        if let Some(InspectFocus::Turn(turn)) = &focus {
+            if spans.is_some() {
+                self.toggle_turn_state(*turn, false);
+            }
+            self.pending_turn = Some(*turn);
+        }
         let Some(spans) = spans else {
             self.focused_span_id = None;
             return;
@@ -124,7 +136,6 @@ impl DiagnosticsDrawerState {
                         .find(|s| matches!(s.status, InvocationStatus::Error))
                 }),
             InspectFocus::Turn(turn_ix) => {
-                self.expanded_turns.insert(turn_ix);
                 spans.iter().find(|s| s.turn_index == turn_ix)
             }
         };
@@ -144,6 +155,9 @@ impl DiagnosticsDrawerState {
         was_expanded: bool,
     ) -> bool {
         if was_expanded {
+            if self.pending_turn == Some(turn_ix) {
+                self.pending_turn = None;
+            }
             if self.expanded_turns.is_empty() {
                 self.expanded_turns.insert(usize::MAX);
             }
@@ -489,6 +503,79 @@ mod tests {
             report_id: report_id.map(str::to_owned),
             telemetry: None,
         }
+    }
+
+    #[gpui::test]
+    fn turn_anchor_scrolls_to_requested_header_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root = crate::test_support::temp_test_path("turn-anchor");
+        let (panel, vcx) = cx.add_window_view(|window, cx| {
+            let ui = flowy_ui::UiContext::new(
+                flowy_ui::ThemeOptions::default(),
+                false,
+                cx,
+            );
+            crate::panel::StudioPanel::new(
+                crate::test_support::test_studio_config(root.clone()),
+                ui,
+                window,
+                cx,
+            )
+        });
+        let sid = panel.update(vcx, |panel, cx| {
+            let sid = panel.agent.create_session().expect("create session");
+            panel.open_session(&sid, cx);
+            panel.handle_inspect(
+                crate::ports::InspectRequest::Diagnostics {
+                    session_id: Some(sid.clone()),
+                    sub_view: DiagnosticsSubView::Calls,
+                    filter: Some(crate::ports::TraceFilter::All),
+                    focus: Some(InspectFocus::Turn(60)),
+                },
+                cx,
+            );
+            sid
+        });
+        crate::test_support::draw_settled(vcx);
+        let drawer = panel.update(vcx, |panel, cx| {
+            let rows = (0..80)
+                .map(|ix| {
+                    sample_span(
+                        &format!("span-{ix}"),
+                        ix,
+                        InvocationKind::LlmCall,
+                        InvocationStatus::Ok,
+                        None,
+                        None,
+                    )
+                })
+                .collect();
+            panel.diagnostics_cache.cached_diagnostics =
+                Some((sid, std::sync::Arc::new(rows)));
+            panel.sync_drawer_host_quiet(cx);
+            panel.drawer.update(cx, |_, cx| cx.notify());
+            panel.drawer.clone()
+        });
+        crate::test_support::draw_settled(vcx);
+        let scroll = drawer.update(vcx, |drawer, cx| {
+            let state = &drawer.diagnostics_drawer;
+            assert!(state.expanded_turns.contains(&60));
+            assert!(state.pending_turn.is_none());
+            let scroll = state.calls_scroll.clone();
+            assert!(scroll.offset().y < -scroll.bounds().size.height);
+            drawer.apply_diagnostics_focus(Some(InspectFocus::Turn(1)));
+            cx.notify();
+            scroll
+        });
+        crate::test_support::draw_settled(vcx);
+        assert!(scroll.offset().y > -scroll.bounds().size.height);
+        scroll.set_offset(Default::default());
+        drawer.update(vcx, |_, cx| cx.notify());
+        crate::test_support::draw_settled(vcx);
+        assert_eq!(scroll.offset().y, gpui::px(0.));
+        drop(panel);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

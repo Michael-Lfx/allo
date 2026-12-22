@@ -48,6 +48,7 @@ pub struct CallsTimelineProps<'a> {
     pub closing_turn: Option<usize>,
     pub expanded_spans: &'a HashSet<String>,
     pub closing_span: Option<&'a str>,
+    pub turn_anchor: Option<(usize, gpui::ScrollAnchor)>,
     pub focused_span_id: Option<&'a str>,
     pub copied_span_id: Option<&'a str>,
     pub on_action: CallsTimelineActionHandler,
@@ -304,6 +305,13 @@ fn render_turn_section(
         SharedString::from(format!("{scope_prefix}-turn-{turn_ix}")),
         SharedString::from(format!("{heading} | {count_label}")),
         &palette,
+    )
+    .anchor_scroll(
+        props
+            .turn_anchor
+            .as_ref()
+            .filter(|(turn, _)| *turn == turn_ix)
+            .map(|(_, anchor)| anchor.clone()),
     )
     .w_full()
     .px(px(6.))

@@ -1008,9 +1008,15 @@ fn dot_bubbles_omit_legacy_header_and_restrict_actions_to_final_reply(
             ack_b.bottom() < final_b.origin.y,
             "ack bubble precedes final bubble (dark={dark})"
         );
-        assert!(
-            copy_b.origin.y >= final_b.bottom(),
-            "action button renders beneath final bubble (dark={dark})"
+        assert_eq!(
+            copy_b.origin.x + gpui::px(7.),
+            final_b.origin.x,
+            "copy glyph aligns with reply text (dark={dark})"
+        );
+        assert_eq!(
+            copy_b.origin.y - final_b.bottom(),
+            gpui::px(1.),
+            "action button sits just below the reply (dark={dark})"
         );
         assert!(
             cx.debug_bounds("chat-quote-reply").is_some(),
@@ -4569,12 +4575,9 @@ fn feed_error_alert_fold_verify_and_working_indicator_emit_inspect_and_copy_reda
     vcx.simulate_click(inspect_err_btn.center(), gpui::Modifiers::none());
     vcx.run_until_parked();
 
-    // 2. Folded turn capsule sibling inspect button emits Turn(0).
-    let fold_inspect_btn = vcx
-        .debug_bounds("chat-turn-fold-inspect")
-        .expect("chat-turn-fold-inspect rendered");
-    vcx.simulate_click(fold_inspect_btn.center(), gpui::Modifiers::none());
-    vcx.run_until_parked();
+    // The summary only toggles inline details.
+    assert!(vcx.debug_bounds("chat-turn-fold").is_some());
+    assert!(vcx.debug_bounds("chat-turn-fold-inspect").is_none());
 
     // 3. Failed verification card inspect button emits VerificationReport("rep-fail-9").
     let verify_inspect_btn = vcx
@@ -4594,12 +4597,6 @@ fn feed_error_alert_fold_verify_and_working_indicator_emit_inspect_and_copy_reda
                 focus: Some(crate::ports::InspectFocus::ToolCallId(
                     "call-err-2".into(),
                 )),
-            },
-            crate::ports::InspectRequest::Diagnostics {
-                session_id: None,
-                sub_view: crate::ports::DiagnosticsSubView::Calls,
-                filter: None,
-                focus: Some(crate::ports::InspectFocus::Turn(0)),
             },
             crate::ports::InspectRequest::Diagnostics {
                 session_id: None,
