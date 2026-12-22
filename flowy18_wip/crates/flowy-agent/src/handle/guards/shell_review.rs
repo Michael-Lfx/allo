@@ -56,13 +56,47 @@ pub(in crate::handle) fn inspection(
 }
 
 #[cfg(test)]
+pub(in crate::handle) fn listing_test_dir() -> std::path::PathBuf {
+    // The positive case needs a real directory that is a single shell word.
+    // Windows TEMP may contain an 8.3 alias (RUNNER~1) or whitespace.
+    #[cfg(windows)]
+    let dir = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    #[cfg(not(windows))]
+    let dir = std::path::PathBuf::from("/usr");
+    assert!(dir.is_absolute() && flowy_core::fs::is_dir(&dir));
+    dir
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn unsupported_directory_names_are_rejected() {
+        let parent = tempfile::tempdir().unwrap();
+        for name in ["RUNNER~1", "runner name"] {
+            let dir = parent.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            let path = crate::local_path::strip_verbatim_prefix(&dir);
+            let path = path.to_str().unwrap();
+            let cmd = format!(
+                "foreach ($p in @('{path}')) {{ Get-ChildItem -LiteralPath $p }}"
+            );
+            assert!(
+                inspection(
+                    "powershell",
+                    &cmd,
+                    parent.path(),
+                    &format!("List {path}")
+                )
+                .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn only_bound_directory_listings_get_a_redacted_summary() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = crate::local_path::strip_verbatim_prefix(dir.path());
+        let path = listing_test_dir();
         let path = path.to_str().unwrap();
         let user = format!("List {path}");
         let cmd = format!(
@@ -92,7 +126,7 @@ mod tests {
             inspection(
                 "bash",
                 "for f in *.csv; do wc -l $f; done",
-                dir.path(),
+                Path::new(path),
                 &user
             )
             .is_none()
