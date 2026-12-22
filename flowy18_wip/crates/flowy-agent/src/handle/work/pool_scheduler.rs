@@ -24,7 +24,7 @@ fn revision_replay(
         entry.receipt_id.as_ref() == Some(&result.receipt_id)
             && entry.target_version != worker.current_task_version()
     }) {
-        result.status = "superseded".to_owned();
+        "superseded".clone_into(&mut result.status);
     }
     result
 }

@@ -654,10 +654,13 @@ impl AgentRuntime {
             drop(live);
             title
         };
-        if let Some((_, previous)) = lock(&state.write_fences)
-            .insert(id.clone(), (turn_generation, write_fence))
         {
-            previous.revoke();
+            let mut fences = lock(&state.write_fences);
+            if let Some((_, previous)) =
+                fences.insert(id.clone(), (turn_generation, write_fence))
+            {
+                previous.revoke();
+            }
         }
         if let (Some(expected_digest), Some(sub_val)) =
             (direct_user_raw_digest, submission)

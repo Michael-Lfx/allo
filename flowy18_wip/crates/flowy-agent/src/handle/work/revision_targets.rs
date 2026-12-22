@@ -38,19 +38,18 @@ struct FileDirectives {
 fn path_argument(text: &str) -> Option<(String, &str)> {
     let text =
         text.trim_start_matches(|c: char| c.is_whitespace() || c == '：');
-    let (name, rest) = match text.chars().next()? {
-        start @ ('\'' | '"' | '`' | '“' | '「') => {
-            let end = match start {
-                '“' => '”',
-                '「' => '」',
-                _ => start,
-            };
-            text[start.len_utf8()..].split_once(end)?
-        }
-        _ => {
-            let pos = text.find(char::is_whitespace).unwrap_or(text.len());
-            text.split_at(pos)
-        }
+    let (name, rest) = if let start @ ('\'' | '"' | '`' | '“' | '「') =
+        text.chars().next()?
+    {
+        let end = match start {
+            '“' => '”',
+            '「' => '」',
+            _ => start,
+        };
+        text[start.len_utf8()..].split_once(end)?
+    } else {
+        let pos = text.find(char::is_whitespace).unwrap_or(text.len());
+        text.split_at(pos)
     };
     let path = name.strip_suffix('.').unwrap_or(name).replace('\\', "/");
     let path = path.trim_start_matches("./");
