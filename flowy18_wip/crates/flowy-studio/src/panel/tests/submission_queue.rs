@@ -5,6 +5,38 @@ use gpui::{AppContext, TestAppContext};
 use std::sync::atomic::Ordering;
 
 #[gpui::test]
+fn exact_progress_command_stays_local(cx: &mut TestAppContext) {
+    let (panel, root) = submission_panel(cx, "progress-command");
+    panel.update(cx, |panel, cx| {
+        let sid = panel.agent.create_router_session().unwrap();
+        panel.open_session(&sid, cx);
+        panel.catalog_loading = true;
+        for _ in 0..2 {
+            panel.fill_prompt("/progress", cx);
+            panel.send_prompt(cx);
+            assert_eq!(panel.notice, Some("notice.goal_none"));
+            assert!(!panel.submission_pending);
+            assert!(panel.prompt_text(cx).is_empty());
+            assert!(panel.agent.pending_acceptances().is_empty());
+        }
+        panel.fill_prompt("/progress 先别发", cx);
+        panel.send_prompt(cx);
+        assert_eq!(panel.pending_receipts.len(), 1);
+        assert_eq!(panel.pending_receipts[0].text, "/progress 先别发");
+        panel.set_active_quote(
+            crate::quote::QuoteRole::User,
+            "先暂停，等我确认",
+            cx,
+        );
+        panel.fill_prompt("/progress", cx);
+        panel.send_prompt(cx);
+        assert_eq!(panel.pending_receipts.len(), 2);
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
 fn repeated_send_while_submitting_persists_one_user_message(
     cx: &mut TestAppContext,
 ) {

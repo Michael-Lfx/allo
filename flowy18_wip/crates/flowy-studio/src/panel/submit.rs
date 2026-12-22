@@ -265,6 +265,16 @@ impl StudioPanel {
             cx,
         );
         match plan {
+            PromptSubmissionPlan::GoalProgress => {
+                let (notice, wake) = self.agent.goal_progress();
+                self.set_prompt_text("", cx);
+                self.emit_notice(Some(notice), cx);
+                if let Some(wake) = wake {
+                    cx.background_executor()
+                        .spawn(async move { wake() })
+                        .detach();
+                }
+            }
             PromptSubmissionPlan::Reject(notice) => {
                 let effective = if is_work_revision
                     && notice == "notice.prompt_empty"
