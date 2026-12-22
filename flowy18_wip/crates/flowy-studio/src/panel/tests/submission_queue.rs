@@ -27,8 +27,8 @@ fn exact_progress_command_stays_local(cx: &mut TestAppContext) {
             panel.fill_prompt("/progress", cx);
             panel.send_prompt(cx);
             assert!(!panel.submission_pending);
-            assert!(panel.prompt_text(cx).is_empty());
-            assert!(panel.agent.pending_acceptances().is_empty());
+            assert_eq!(panel.prompt_text(cx), "");
+            assert_eq!(panel.agent.pending_acceptances().len(), 0);
         }
     });
     cx.run_until_parked();
