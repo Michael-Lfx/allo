@@ -312,7 +312,7 @@ pub(super) fn append_text(
     id: usize,
     interactive: bool,
     scope: Option<&super::runs::Scope>,
-    theme: &flowy_ui::ResolvedTheme,
+    theme: flowy_ui::ResolvedTheme,
 ) -> Div {
     if text.is_empty() {
         return parent;
@@ -325,7 +325,7 @@ pub(super) fn append_text(
         super::runs::InlineFlow {
             id,
             scope: scope.cloned(),
-            theme: *theme,
+            theme,
             text: text.clone(),
             runs,
         }

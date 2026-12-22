@@ -235,7 +235,7 @@ impl Renderer<'_> {
                         self.control(),
                         self.interactive,
                         self.scope.as_ref(),
-                        self.theme,
+                        *self.theme,
                     );
                     let display_len = display_label.len();
                     let styled = StyledText::new(display_label.into_owned())
@@ -268,7 +268,7 @@ impl Renderer<'_> {
                         self.control(),
                         self.interactive,
                         self.scope.as_ref(),
-                        self.theme,
+                        *self.theme,
                     );
                     result = result.child(div().w_full().h(px(0.)));
                 }
@@ -281,7 +281,7 @@ impl Renderer<'_> {
             self.control(),
             self.interactive,
             self.scope.as_ref(),
-            self.theme,
+            *self.theme,
         )
     }
 

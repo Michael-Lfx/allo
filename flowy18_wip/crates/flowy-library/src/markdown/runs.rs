@@ -324,8 +324,7 @@ pub(super) struct InlineFlow {
 impl RenderOnce for InlineFlow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let start = self.scope.as_ref().map_or(0, |scope| scope.start);
-        let selected =
-            self.scope.map(|scope| scope.selected).unwrap_or_default();
+        let selected = self.scope.map_or_default(|scope| scope.selected);
         let state = participant(self.id, selected, window, cx);
         let handle = state.read(cx).handle.clone();
         let mut body = div()
