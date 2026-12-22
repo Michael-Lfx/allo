@@ -297,6 +297,14 @@ impl ResolvedTheme {
     pub fn soft(self) -> Rgba {
         rgb(if self.dark { 0x0034_3432 } else { 0x00ef_eee9 })
     }
+    /// Subtle surfaces in streamed and completed output.
+    pub fn output_soft(self) -> Rgba {
+        if self.dark {
+            self.soft()
+        } else {
+            rgb(0x00f2_f2f2)
+        }
+    }
     pub fn composer(self) -> Rgba {
         rgb(if self.dark { 0x0034_3432 } else { 0x002c_2c2a })
     }

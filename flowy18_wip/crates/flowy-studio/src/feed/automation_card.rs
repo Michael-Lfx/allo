@@ -141,7 +141,7 @@ impl ChatFeed {
         .items_center()
         .gap(self.theme.space(8.))
         .cursor_pointer()
-        .hover(|style| style.bg(self.theme.soft()))
+        .hover(|style| style.bg(self.theme.output_soft()))
         .child(
             theme::icons::clock()
                 .size(px(14.))
@@ -345,7 +345,7 @@ impl ChatFeed {
                             .px(self.theme.space(10.))
                             .py(self.theme.space(8.))
                             .rounded(self.theme.radius_control())
-                            .bg(self.theme.soft())
+                            .bg(self.theme.output_soft())
                             .flex()
                             .flex_col()
                             .gap(px(4.))

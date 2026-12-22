@@ -376,12 +376,12 @@ pub(in crate::feed) fn render_section_bar(
             .rounded(resolved.radius_control())
             .border_1()
             .border_color(resolved.hairline())
-            .bg(resolved.soft().opacity(0.45))
+            .bg(resolved.output_soft().opacity(0.45))
             .flex()
             .items_center()
             .gap(resolved.space(8.))
             .cursor_pointer()
-            .hover(|style| style.bg(resolved.soft()))
+            .hover(|style| style.bg(resolved.output_soft()))
             .child(div().flex_none().text_color(resolved.muted()).child(
                 if bar.expanded {
                     theme::icons::chevron_down().size(px(12.))
@@ -443,7 +443,7 @@ pub(in crate::feed) fn render_pending_fold_banner(
                 .rounded(resolved.radius_pill())
                 .border_1()
                 .border_color(resolved.hairline())
-                .bg(resolved.soft().opacity(0.55))
+                .bg(resolved.output_soft().opacity(0.55))
                 .text_xs()
                 .text_color(resolved.muted())
                 .child(SharedString::from(labels.pending.clone())),

@@ -80,7 +80,7 @@ fn pill_btn(
     sel: String,
     t: theme::ResolvedTheme,
 ) -> theme::InteractiveDiv {
-    let (hbg, hbd) = (t.soft(), t.focus_ring());
+    let (hbg, hbd) = (t.output_soft(), t.focus_ring());
     theme::interactive(id, label, &t)
         .debug_selector(move || sel)
         .px(px(8.))

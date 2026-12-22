@@ -38,7 +38,7 @@ impl ChatFeed {
     ) -> impl IntoElement {
         let is_copied = self.copied_row.is_some_and(|(id, _)| id == row_id);
         let (soft, ink, verified, muted) = (
-            self.theme.soft(),
+            self.theme.output_soft(),
             self.theme.ink(),
             self.theme.status_verified(),
             self.theme.muted(),
