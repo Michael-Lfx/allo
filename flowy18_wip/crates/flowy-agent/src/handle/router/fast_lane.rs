@@ -122,7 +122,11 @@ pub(in crate::handle) fn router_tool_registry_for_scope(
     inspect_scope: RouterInspectScope,
 ) -> ToolRegistry {
     let registry = ToolRegistry::new();
+    // This registry belongs to one submission. A text plan may poll its
+    // members before any file exists; polling must not paste a missing file.
+    let text_plan = Arc::new(std::sync::atomic::AtomicBool::new(false));
     registry.register(query_work_status_tool(
+        Arc::clone(&text_plan),
         Weak::clone(&harness),
         router_id.clone(),
         is_announcement,
@@ -146,6 +150,7 @@ pub(in crate::handle) fn router_tool_registry_for_scope(
         inspect_scope.clone(),
     ));
     registry.register(super::schedule_plan::tool(
+        text_plan,
         Weak::clone(&harness),
         router_id.clone(),
         plan_submission

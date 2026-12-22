@@ -27,6 +27,7 @@ struct Step {
 }
 
 pub(super) fn tool(
+    text_plan: Arc<std::sync::atomic::AtomicBool>,
     host: Weak<AgentRuntime>,
     root: String,
     binding: Option<(String, TurnScope)>,
@@ -59,8 +60,19 @@ pub(super) fn tool(
             let host = host.clone();
             let root = root.clone();
             let binding = binding.clone();
+            let text_plan = Arc::clone(&text_plan);
             Box::pin(async move {
-                schedule(&host, &root, binding.as_ref(), &ctx, args.arguments)
+                let result = schedule(
+                    &host,
+                    &root,
+                    binding.as_ref(),
+                    &ctx,
+                    args.arguments,
+                );
+                if !result.is_error() {
+                    text_plan.store(true, std::sync::atomic::Ordering::Release);
+                }
+                result
             })
         },
     ))

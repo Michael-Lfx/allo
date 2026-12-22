@@ -15,6 +15,9 @@ impl Batch {
         Self::plan(count, false)
     }
     fn plan(count: usize, chained: bool) -> Self {
+        Self::run(count, chained, false)
+    }
+    fn run(count: usize, chained: bool, poll: bool) -> Self {
         let dir = temp_dir("scheduled-read");
         let server = RouterMockServer::start(
             PromptGate::new(),
@@ -36,6 +39,19 @@ impl Batch {
                         "s4-call".into(),
                         "schedule_plan".into(),
                         json!({"items":items}),
+                    )]);
+                }
+                if poll
+                    && is_router_req(req)
+                    && req
+                        .last_tool_result
+                        .as_ref()
+                        .is_some_and(|r| r.contains("\"scheduled\""))
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "s4-poll".into(),
+                        "query_work_status".into(),
+                        json!({"include_full_text":true}),
                     )]);
                 }
                 MockReply::Text("Analysis complete".into())
@@ -105,6 +121,27 @@ impl Batch {
             );
         }
     }
+}
+
+#[test]
+fn s4_plan_status_poll_never_injects_missing_file() {
+    let b = Batch::run(2, false, true);
+    let engine = lock(&b.host.inner.engine).clone().unwrap();
+    let rec = engine.session(&b.root).unwrap();
+    assert!(
+        b.server.recorded().iter().any(|r| {
+            r.last_tool_result.as_ref().is_some_and(|raw| {
+                serde_json::from_str::<serde_json::Value>(raw).is_ok_and(|v| {
+                    v["works"].is_array() && v.get("pasted_to_chat").is_none()
+                })
+            })
+        }),
+        "polling must return work status"
+    );
+    assert!(
+        rec.question_results.is_empty(),
+        "polling a text plan must not paste a missing report"
+    );
 }
 
 #[test]
