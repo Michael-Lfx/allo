@@ -25,6 +25,7 @@ mod managed_plan;
 mod ownership_guard;
 #[cfg(test)]
 mod r07_fold_loopback_tests;
+mod retry_attachments;
 #[cfg(test)]
 mod router_tests;
 pub(super) mod space_state;

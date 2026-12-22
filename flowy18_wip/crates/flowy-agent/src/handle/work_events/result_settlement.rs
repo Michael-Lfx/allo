@@ -514,10 +514,19 @@ pub(in crate::handle) fn worker_failure_error_key(
         return "chat.status_error";
     };
     let raw = raw_failure_text(&rec, submission_id);
-    if raw.to_ascii_lowercase().contains("max_tool_turns_reached") {
-        "chat.error_turn_limit_reached"
+    failure_reason_key(&raw).unwrap_or("chat.status_error")
+}
+
+pub(in crate::handle) fn failure_reason_key(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.starts_with("cycle_guard_tripped: zero-commit stall") {
+        Some("chat.error_stalled")
+    } else if lower.starts_with("cycle_guard_tripped:") {
+        Some("chat.error_cycle")
+    } else if lower.contains("max_tool_turns_reached") {
+        Some("chat.error_turn_limit_reached")
     } else {
-        "chat.status_error"
+        None
     }
 }
 
@@ -582,7 +591,7 @@ pub(super) fn failure_evidence_line(
     )
 }
 
-fn raw_failure_text(
+pub(in crate::handle) fn raw_failure_text(
     rec: &SessionRecord,
     submission_id: Option<&str>,
 ) -> String {

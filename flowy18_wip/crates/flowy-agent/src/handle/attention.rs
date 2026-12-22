@@ -228,6 +228,22 @@ pub(super) fn default_origin_message_id(rec: &SessionRecord) -> Option<String> {
         })
 }
 
+// Preserve receipt fingerprints and retry decisions. Only localize the display copy.
+fn failure_copy(
+    rec: &SessionRecord,
+    submission: Option<&str>,
+    reason: String,
+) -> String {
+    let key = if reason.trim() == "chat.status_error" {
+        super::work_events::failure_reason_key(
+            &super::work_events::raw_failure_text(rec, submission),
+        )
+    } else {
+        super::work_events::failure_reason_key(&reason)
+    };
+    key.map_or(reason, str::to_owned)
+}
+
 fn clean_session_title(
     rec: &SessionRecord,
     live: Option<LiveAttnView<'_>>,
@@ -780,7 +796,11 @@ fn collect_session_record_attentions(
                 origin_message_id,
                 submission_id: r.submission_id.clone(),
                 task_version: task_ver,
-                reason,
+                reason: if item_kind == AttentionKind::Failed {
+                    failure_copy(rec, r.submission_id.as_deref(), reason)
+                } else {
+                    reason
+                },
                 known_results: known_results.clone(),
                 missing_items: missing,
                 capabilities,
@@ -895,7 +915,7 @@ fn collect_session_record_attentions(
                     origin_message_id: origin_default.clone(),
                     submission_id: latest_sub.clone(),
                     task_version: task_ver,
-                    reason: msg,
+                    reason: failure_copy(rec, latest_sub.as_deref(), msg),
                     known_results: known_results.clone(),
                     missing_items: partial_missing.clone(),
                     capabilities: AttentionCapabilities {
@@ -1876,6 +1896,27 @@ impl AgentHandle {
 #[cfg(test)]
 mod tests {
     use super::deterministic_retry_hint;
+
+    #[test]
+    fn stalled_receipt_uses_its_own_failure_detail() {
+        let mut rec = super::SessionRecord::default();
+        rec.submission_outcomes.insert("a".into(), super::SubmissionOutcome::Failed {
+            message: "CYCLE_GUARD_TRIPPED: zero-commit stall watchdog tripped after 10/10 steps at committed_wal_seq=0".into(),
+        });
+        let reason = |id| {
+            super::failure_copy(&rec, Some(id), "chat.status_error".into())
+        };
+        assert_eq!(reason("a"), "chat.error_stalled");
+        assert_eq!(reason("b"), "chat.status_error");
+        assert_eq!(
+            super::failure_copy(
+                &rec,
+                None,
+                "CYCLE_GUARD_TRIPPED: identical calls".into()
+            ),
+            "chat.error_cycle"
+        );
+    }
 
     #[test]
     fn a_cycle_guard_stop_can_continue_from_the_book() {

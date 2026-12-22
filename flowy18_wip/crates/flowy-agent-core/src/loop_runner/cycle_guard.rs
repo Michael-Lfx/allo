@@ -4,7 +4,7 @@
 //! `result`），按 `max_turns` 动态缩放同参、连续全错、A-B-A-B 往复与零提交
 //! WAL 停滞阈值，并对用户拒审/取消中性错误保持计数不变。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rpi_agent::AgentMessage;
 use rpi_ai::types::{Content, ToolResultMessage};
@@ -235,6 +235,7 @@ pub struct CycleGuard {
     last_committed_wal_seq: Option<u64>,
     last_ledger_seq: Option<u64>,
     zero_commit_steps: usize,
+    read_evidence: HashSet<String>,
 }
 
 impl CycleGuard {
@@ -253,6 +254,7 @@ impl CycleGuard {
             last_committed_wal_seq: None,
             last_ledger_seq: None,
             zero_commit_steps: 0,
+            read_evidence: HashSet::new(),
         }
     }
 
@@ -305,6 +307,23 @@ impl CycleGuard {
         self.record_turn_with_ledger(calls, outcomes, committed_wal_seq, None)
     }
 
+    // A new, non-empty read can exempt this turn from the stall counter.
+    // Never clear earlier stalls or change the args-only cycle signatures.
+    pub(super) fn record_observed_turn(
+        &mut self,
+        calls: &[(String, serde_json::Value)],
+        outcomes: &[Option<ToolOutcomeClass>],
+        wal: Option<u64>,
+        ledger: Option<u64>,
+        evidence: Vec<String>,
+    ) -> Option<CycleTrip> {
+        let mut fresh = false;
+        for digest in evidence {
+            fresh |= self.read_evidence.insert(digest);
+        }
+        self.record_step(calls, outcomes, wal, ledger, fresh)
+    }
+
     /// Same as [`Self::record_turn_aligned`], plus a second monotonic clock.
     /// Either clock moving forward resets the zero-commit stall. A successful
     /// read or directory listing resets neither.
@@ -314,6 +333,17 @@ impl CycleGuard {
         outcomes: &[Option<ToolOutcomeClass>],
         committed_wal_seq: Option<u64>,
         ledger_seq: Option<u64>,
+    ) -> Option<CycleTrip> {
+        self.record_step(calls, outcomes, committed_wal_seq, ledger_seq, false)
+    }
+
+    fn record_step(
+        &mut self,
+        calls: &[(String, serde_json::Value)],
+        outcomes: &[Option<ToolOutcomeClass>],
+        committed_wal_seq: Option<u64>,
+        ledger_seq: Option<u64>,
+        fresh_read: bool,
     ) -> Option<CycleTrip> {
         if calls.is_empty() {
             return None;
@@ -408,7 +438,7 @@ impl CycleGuard {
                 seq_advanced(&mut self.last_ledger_seq, ledger_seq);
             if wal_moved || ledger_moved {
                 self.zero_commit_steps = 0;
-            } else {
+            } else if !fresh_read {
                 self.zero_commit_steps =
                     self.zero_commit_steps.saturating_add(1);
             }
@@ -469,21 +499,25 @@ fn detect_alternating_cycle(
     matches.then(|| (sig_a.clone(), sig_b.clone()))
 }
 
+#[derive(Default)]
+pub(super) struct ObservedTurn {
+    pub(super) calls: Vec<(String, serde_json::Value)>,
+    pub(super) outcomes: Vec<Option<ToolOutcomeClass>>,
+    pub(super) evidence: Vec<String>,
+}
+
 pub(super) fn latest_assistant_turn_calls_and_outcomes(
     new_messages: &[AgentMessage],
-) -> (
-    Vec<(String, serde_json::Value)>,
-    Vec<Option<ToolOutcomeClass>>,
-) {
+) -> ObservedTurn {
     let Some(last_assistant_idx) = new_messages
         .iter()
         .rposition(|msg| matches!(msg, AgentMessage::Assistant(_)))
     else {
-        return (Vec::new(), Vec::new());
+        return ObservedTurn::default();
     };
     let AgentMessage::Assistant(assistant) = &new_messages[last_assistant_idx]
     else {
-        return (Vec::new(), Vec::new());
+        return ObservedTurn::default();
     };
     let mut call_ids = Vec::new();
     let mut calls = Vec::new();
@@ -494,23 +528,47 @@ pub(super) fn latest_assistant_turn_calls_and_outcomes(
         }
     }
     if calls.is_empty() {
-        return (Vec::new(), Vec::new());
+        return ObservedTurn::default();
     }
+    let mut evidence = Vec::new();
     let mut outcomes_by_id: HashMap<&str, ToolOutcomeClass> = HashMap::new();
     for msg in &new_messages[last_assistant_idx + 1..] {
         if let AgentMessage::ToolResult(result) = msg {
             let raw = tool_result_plain_text(result);
-            outcomes_by_id.insert(
-                result.tool_call_id.as_str(),
-                classify_tool_result(&result.tool_name, result.is_error, &raw),
-            );
+            let outcome =
+                classify_tool_result(&result.tool_name, result.is_error, &raw);
+            if call_ids.contains(&result.tool_call_id.as_str())
+                && let Some(digest) =
+                    read_digest(&result.tool_name, outcome, &raw)
+            {
+                evidence.push(digest);
+            }
+            outcomes_by_id.insert(result.tool_call_id.as_str(), outcome);
         }
     }
     let outcomes = call_ids
         .into_iter()
         .map(|id| outcomes_by_id.get(id).copied())
         .collect();
-    (calls, outcomes)
+    ObservedTurn {
+        calls,
+        outcomes,
+        evidence,
+    }
+}
+
+fn read_digest(
+    tool: &str,
+    outcome: ToolOutcomeClass,
+    raw: &str,
+) -> Option<String> {
+    let text = raw.trim();
+    (outcome == ToolOutcomeClass::Success
+        && matches!(tool, "read_file" | "grep" | "glob")
+        && !matches!(text, "" | "[]" | "{}" | "null")
+        && !text.starts_with("no files match")
+        && !text.starts_with("no matches"))
+    .then(|| sha256_hex(text.as_bytes()))
 }
 
 pub(super) fn tool_result_plain_text(result: &ToolResultMessage) -> String {
@@ -544,6 +602,46 @@ mod tests {
 
     fn listing(n: u64) -> Vec<(String, serde_json::Value)> {
         vec![("powershell".to_owned(), serde_json::json!({ "n": n }))]
+    }
+
+    #[test]
+    fn novel_read_results_spare_steps_but_repeats_still_trip() {
+        let mut guard = guard();
+        guard.seed_wal_seq(0);
+        let success = ToolOutcomeClass::Success;
+        for (n, text) in ["one", "two", "three", "four", "four", "four", "four"]
+            .iter()
+            .enumerate()
+        {
+            let calls =
+                [("read_file".to_owned(), serde_json::json!({"offset": n}))];
+            let evidence = super::read_digest("read_file", success, text)
+                .into_iter()
+                .collect();
+            let trip = guard.record_observed_turn(
+                &calls,
+                &[Some(success)],
+                Some(0),
+                None,
+                evidence,
+            );
+            assert_eq!(
+                matches!(trip, Some(CycleTrip::ZeroCommitStall { .. })),
+                n == 6
+            );
+        }
+        assert!(
+            super::read_digest("glob", success, "no files match **/*")
+                .is_none()
+        );
+        assert!(super::read_digest("grep", success, "  ").is_none());
+        assert!(
+            super::read_digest("powershell", success, "elapsed: 20").is_none()
+        );
+        assert!(
+            super::read_digest("read_file", ToolOutcomeClass::Error, "denied")
+                .is_none()
+        );
     }
 
     #[test]
