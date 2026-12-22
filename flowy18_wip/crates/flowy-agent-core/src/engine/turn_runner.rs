@@ -367,7 +367,7 @@ impl Engine {
         );
         let (prepared, saved) = {
             let mut inner = self.lock_inner();
-            let config = config.unwrap_or_else(|| inner.config.clone());
+            let mut config = config.unwrap_or_else(|| inner.config.clone());
             if needs_credential && config.api_key.is_none() {
                 return Err(RunError::NoCredential);
             }
@@ -482,6 +482,11 @@ impl Engine {
                     record.active_task_version = Some(evolved);
                 }
                 record.work_contract = Some(contract.clone());
+            } else {
+                // Preserve the contract actually admitted for this attempt.
+                // A later correction may replace the session contract before
+                // the previous ticket finishes committing its real results.
+                config.work_contract.clone_from(&record.work_contract);
             }
             if let Some(sub_id) = submission_id.as_deref() {
                 let queued_scope = record
@@ -934,7 +939,9 @@ impl Engine {
                         match effective_outcome {
                             LoopOutcome::Completed => {
                                 let missing = missing_required_for_submission(
-                                    record, sub_id,
+                                    record,
+                                    sub_id,
+                                    config.work_contract.as_ref(),
                                 );
                                 let outcome_entry = if missing.is_empty() {
                                     SubmissionOutcome::Completed
@@ -1232,8 +1239,9 @@ fn attach_artifact_receipts(
 fn missing_required_for_submission(
     record: &SessionRecord,
     submission_id: &str,
+    contract: Option<&crate::WorkContract>,
 ) -> Vec<String> {
-    let Some(contract) = record.work_contract.as_ref() else {
+    let Some(contract) = contract else {
         return Vec::new();
     };
     if contract.required_items.is_empty() {

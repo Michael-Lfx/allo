@@ -22,7 +22,23 @@ impl AgentRuntime {
             let _dispatch = lock(&self.state.dispatch);
             match target {
                 TaskTarget::Session(session_id) => {
-                    self.cancel_session_locked(&session_id)?
+                    let stopped_registration = lock(&self.engine)
+                        .as_ref()
+                        .map(|engine| {
+                            engine.stop_pending_correction(&session_id)
+                        })
+                        .transpose()
+                        .map_err(|_| "notice.session_storage_failed")?
+                        .unwrap_or(false);
+                    let (outcome, wait) =
+                        self.cancel_session_locked(&session_id)?;
+                    if stopped_registration
+                        && outcome == CancelOutcome::AlreadySettled
+                    {
+                        (CancelOutcome::Cancelled, wait)
+                    } else {
+                        (outcome, wait)
+                    }
                 }
                 TaskTarget::Receipt(receipt_id) => {
                     self.cancel_receipt_locked(&receipt_id)?
@@ -52,7 +68,11 @@ impl AgentRuntime {
                 lock(&self.engine).clone().ok_or("notice.agent_failed")?;
             let worker =
                 verify_child_ownership(&engine, root_session_id, worker_id)?;
-            if !engine.is_active(worker_id)
+            let stopped_registration = engine
+                .stop_pending_correction(worker_id)
+                .map_err(|_| "notice.session_storage_failed")?;
+            if !stopped_registration
+                && !engine.is_active(worker_id)
                 && lock(&self.state.live)
                     .get(worker_id)
                     .is_some_and(|s| s.status.is_busy())
@@ -81,6 +101,19 @@ impl AgentRuntime {
                 );
             let (session_outcome, reap_wait) =
                 self.cancel_session_locked(worker_id)?;
+            for id in &cancelled_receipt_ids {
+                if id.starts_with("assignment-accepted-") {
+                    let receipt = AcceptanceQueue::new(self.state.root.clone())
+                        .get(id)
+                        .map_err(|_| "notice.session_storage_failed")?
+                        .ok_or("notice.session_storage_failed")?;
+                    crate::handle::router_tasks::settlement::settle(
+                        &self.state,
+                        &engine,
+                        &receipt,
+                    )?;
+                }
+            }
             if session_outcome == CancelOutcome::FinalizingNotCancellable {
                 let committed_artifact_ids: Vec<String> = engine
                     .session(worker_id)
@@ -102,7 +135,8 @@ impl AgentRuntime {
                 == CancelOutcome::AlreadySettled
                 || (session_outcome == CancelOutcome::Cancelled
                     && reap_wait.is_none()))
-                && (!cancelled_receipt_ids.is_empty()
+                && (stopped_registration
+                    || !cancelled_receipt_ids.is_empty()
                     || !worker.pending_cards.is_empty()
                     || worker.status == TurnState::WaitingForUser
                     || lock(&self.state.live).get(worker_id).is_some_and(|s| {
@@ -274,6 +308,9 @@ impl AgentRuntime {
         &self,
         id: &str,
     ) -> Result<(CancelOutcome, Option<ReapTarget>), &'static str> {
+        if let Some((_, fence)) = lock(&self.state.write_fences).get(id) {
+            fence.revoke();
+        }
         let engine = lock(&self.engine).clone();
         let (live_busy, live_stopping) =
             lock(&self.state.live)

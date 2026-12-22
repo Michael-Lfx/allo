@@ -110,6 +110,13 @@ pub(in crate::handle) fn spawn_turn_settlement<F>(
             turn_generation,
         };
         let outcome = turn.await;
+        {
+            let mut fences = lock(&state.write_fences);
+            if fences.get(&id).is_some_and(|(generation, _)| *generation == turn_generation)
+                && let Some((_, fence)) = fences.remove(&id) {
+                fence.revoke();
+            }
+        }
         if let Some(signal) = turn_done_signal {
             signal.cancel();
         }

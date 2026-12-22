@@ -16,6 +16,7 @@ pub(super) use self::mutation_guard::build_guarded_write_hook;
 mod pool_scheduler;
 mod resume_planner;
 mod revision_reconcile;
+pub(super) mod revision_targets;
 mod runtime_maintenance;
 mod shutdown_controls;
 mod work_pool;

@@ -987,3 +987,477 @@ fn member_focus_safe_reuse_scope() {
     assert_eq!(f.handle.child_works(&other).len(), 0);
     assert_eq!(f.handle.child_works(&f.router).len(), 2);
 }
+
+#[test]
+fn revision_replaces_appends_or_keeps_targets_without_rewriting_history() {
+    for (brief, paths, names) in [
+        (
+            "只读 A.txt，禁止再写 A.txt，另存并只交付 B.txt",
+            vec!["B.txt"],
+            vec!["B.txt"],
+        ),
+        (
+            "追加交付 B.txt",
+            vec!["A.txt", "B.txt"],
+            vec!["A.txt", "B.txt"],
+        ),
+        ("只改格式", vec!["A.txt"], vec!["A.txt"]),
+        (
+            "只读 A.txt，另存并只交付 out/A.txt",
+            vec!["out/A.txt"],
+            vec!["A.txt"],
+        ),
+    ] {
+        let f = DispatchFixture::new();
+        let first = f
+            .send(DispatchWorkRequest {
+                brief: "更新并交付 A.txt".into(),
+                expected_files: vec!["A.txt".into()],
+                ..request(1, true)
+            })
+            .unwrap();
+        f.fail(&first, 1);
+        let previous = f.queue.get(&first.receipt_id).unwrap().unwrap();
+        let revise = || {
+            f.handle
+                .revise_work(&f.router, &first.work_id, brief, "rev")
+                .unwrap()
+        };
+        let revised = revise();
+        assert_eq!(revise().receipt_id, revised.receipt_id);
+        let f = f.reopen();
+        let next = f.queue.get(&revised.receipt_id).unwrap().unwrap();
+        assert_eq!(next.expected_write_paths, paths, "{brief}");
+        let names_seen = next
+            .expected_deliverables
+            .iter()
+            .map(flowy_agent_core::RequiredDeliverable::label)
+            .collect::<Vec<_>>();
+        assert_eq!(names_seen, names, "{brief}");
+        let old = f.queue.get(&first.receipt_id).unwrap().unwrap();
+        assert_eq!(old.expected_deliverables, previous.expected_deliverables);
+        assert_eq!(old.expected_write_paths, previous.expected_write_paths);
+        assert_eq!(old.expected_task_version, previous.expected_task_version);
+        let worker = f.engine().session(&first.work_id).unwrap();
+        let contract = worker.work_contract.unwrap();
+        assert_eq!(Some(contract.revision), next.expected_task_version);
+        assert_eq!(contract.required_items, next.expected_deliverables);
+        if names == ["B.txt"] {
+            assert_eq!(
+                contract.missing_deliverables(&[("B.txt", "B")]).len(),
+                0
+            );
+            assert_eq!(
+                contract.missing_deliverables(&[("A.txt", "A")]),
+                ["B.txt"]
+            );
+        }
+    }
+}
+
+#[test]
+fn revision_link_failure_cannot_activate_b_but_router_index_failure_is_recoverable()
+ {
+    for fail_worker_link in [true, false] {
+        let f = DispatchFixture::new();
+        let first = f
+            .send(DispatchWorkRequest {
+                brief: "更新并交付 A.txt".into(),
+                expected_files: vec!["A.txt".into()],
+                ..request(1, true)
+            })
+            .unwrap();
+        f.fail(&first, 1);
+        let worker = &first.work_id;
+        let target = if fail_worker_link { worker } else { &f.router };
+        let path = flowy_agent_core::SessionIndex::session_log_path(
+            f.root.path(),
+            target,
+        );
+        let blocked = path.clone();
+        let backup = f.root.path().join("backup");
+        let saved = backup.clone();
+        f.handle
+            .set_before_revise_enqueue_hook(Some(Arc::new(move |_, _| {
+                std::fs::rename(&blocked, &saved).unwrap();
+                std::fs::create_dir(&blocked).unwrap();
+                Ok(())
+            })));
+        let brief = "只读 A.txt，另存并只交付 B.txt";
+        let revised = f.handle.revise_work(&f.router, worker, brief, "switch");
+        f.handle.set_before_revise_enqueue_hook(None);
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&backup, &path).unwrap();
+        let accepted = f
+            .queue
+            .all()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.text == brief)
+            .unwrap();
+        assert_eq!(accepted.cancelled, fail_worker_link);
+        let f = f.reopen();
+        let record = f.engine().session(worker).unwrap();
+        let entry = record.revision_ledger.last().unwrap();
+        let required = record.work_contract.unwrap().required_items;
+        assert_eq!(
+            required[0].label(),
+            if fail_worker_link { "A.txt" } else { "B.txt" }
+        );
+        assert!(entry.pending_contract.is_none());
+        if fail_worker_link {
+            assert_eq!(revised, Err("work_stage.revision_unknown"));
+            assert!(entry.receipt_id.is_none());
+            assert_eq!(f.queue.pending().unwrap().len(), 0);
+        } else {
+            assert_eq!(revised.unwrap().receipt_id, accepted.id);
+            let replay = f
+                .handle
+                .revise_work(&f.router, worker, brief, "switch")
+                .unwrap();
+            assert!(replay.deduplicated);
+            assert_eq!(replay.receipt_id, accepted.id);
+            assert_eq!(f.queue.pending().unwrap().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn stop_during_revision_reap_invalidates_registration_and_replay() {
+    for stop_session in [false, true] {
+        let f = DispatchFixture::new();
+        let worker = f.send(request(1, true)).unwrap().work_id;
+        let handle = f.handle.clone();
+        let router = f.router.clone();
+        let brief = "只读 A.txt，另存并只交付 B.txt";
+        f.handle.set_before_revise_enqueue_hook(Some(Arc::new(
+            move |id, key| {
+                assert_eq!(
+                    handle.revise_work(&router, id, brief, key),
+                    Err("notice.agent_busy")
+                );
+                if stop_session {
+                    assert_eq!(
+                        handle
+                            .cancel_task(TaskTarget::Session(id.to_owned()))
+                            .unwrap(),
+                        CancelOutcome::Cancelled
+                    );
+                } else {
+                    assert_eq!(
+                        handle.cancel_work(&router, id).unwrap().outcome,
+                        "cancelled"
+                    );
+                }
+                Ok(())
+            },
+        )));
+        assert_eq!(
+            f.handle.revise_work(&f.router, &worker, brief, "stopped"),
+            Err("notice.agent_busy")
+        );
+        f.handle.set_before_revise_enqueue_hook(None);
+        let f = f.reopen();
+        let record = f.engine().session(&worker).unwrap();
+        assert_eq!(record.revision_ledger.len(), 1);
+        let registered = &record.revision_ledger[0];
+        assert!(
+            registered.cancelled_by_user && registered.receipt_id.is_none()
+        );
+        assert_eq!(
+            f.handle.revise_work(&f.router, &worker, brief, "stopped"),
+            Err("notice.target_card_resolved_hint")
+        );
+        assert!(!f.queue.all().unwrap().iter().any(|r| r.text == brief));
+    }
+}
+
+#[test]
+fn revision_write_and_publish_paths_are_checked_independently() {
+    let f = DispatchFixture::new();
+    let worker = f.send(request(1, true)).unwrap().work_id;
+    f.handle
+        .revise_work(
+            &f.router,
+            &worker,
+            "只读 A.txt，只允许写入 stage/result.txt，只交付 out/result.txt",
+            "paths",
+        )
+        .unwrap();
+    let f = f.reopen();
+    let record = f.engine().session(&worker).unwrap();
+    let scope = work::revision_targets::WriteScope::for_turn(
+        &record,
+        f.root.path(),
+        None,
+    )
+    .unwrap();
+    for (name, path, allowed) in [
+        ("write_file", "stage/result.txt", true),
+        ("edit_file", "out/result.txt", false),
+        ("publish_file", "stage/result.txt", false),
+        ("publish_file", "out/result.txt", true),
+        ("publish_file", "result.txt", false),
+    ] {
+        assert_eq!(
+            scope
+                .check(name, &serde_json::json!({"path":path}))
+                .is_none(),
+            allowed,
+            "{name} {path}"
+        );
+    }
+    // Ordinary reuse has no version pin. A planned assignment pins its own
+    // revision. Neither can revive stage/result.txt or the read-only A.
+    for pin in [None, Some(record.current_task_version() + 1)] {
+        let fresh = work::revision_targets::WriteScope::for_receipt(
+            &record,
+            f.root.path(),
+            None,
+            pin,
+            &["A.txt".into(), "C.txt".into()],
+        )
+        .unwrap();
+        for path in ["A.txt", "stage/result.txt", "out/result.txt", "C.txt"] {
+            assert_eq!(
+                fresh
+                    .check("write_file", &serde_json::json!({"path":path}))
+                    .is_none(),
+                path == "C.txt"
+            );
+        }
+    }
+}
+
+#[test]
+fn revision_stop_progress_and_resume_keep_read_only_inputs_across_versions() {
+    let f = DispatchFixture::new();
+    let worker = f
+        .send(DispatchWorkRequest {
+            brief: "更新并交付 A.txt".into(),
+            expected_files: vec!["A.txt".into()],
+            ..request(1, true)
+        })
+        .unwrap()
+        .work_id;
+    let first = f
+        .handle
+        .revise_work(
+            &f.router,
+            &worker,
+            "只读 A.txt 另存为 out/A.txt",
+            "redirect",
+        )
+        .unwrap();
+    let stop = f.handle.cancel_work(&f.router, &worker).unwrap();
+    assert!(stop.cancelled_receipt_ids.contains(&first.receipt_id));
+    assert_eq!(
+        f.handle.child_works(&f.router)[0].state,
+        ChildWorkState::Stopped
+    );
+    let f = f.reopen();
+    let before = f.queue.all().unwrap().len();
+    let status = f.handle.child_works(&f.router);
+    assert_eq!(status[0].state, ChildWorkState::Stopped);
+    assert_eq!(before, f.queue.all().unwrap().len());
+    for (id, brief, paths, names) in [
+        (
+            "hidden-folder",
+            "改为交付 .reports/B.txt",
+            vec![".reports/B.txt"],
+            vec!["B.txt"],
+        ),
+        (
+            "hidden-name",
+            "改为交付 .hidden.txt",
+            vec![".hidden.txt"],
+            vec![".hidden.txt"],
+        ),
+        (
+            "dot",
+            "只读 A.txt，另存并只交付 ./B.txt",
+            vec!["B.txt"],
+            vec!["B.txt"],
+        ),
+        (
+            "windows",
+            r"只读 A.txt，另存并只交付 .\B.txt",
+            vec!["B.txt"],
+            vec!["B.txt"],
+        ),
+        (
+            "back",
+            "只读 A.txt 另存为 out/A.txt",
+            vec!["out/A.txt"],
+            vec!["A.txt"],
+        ),
+        ("format", "只改格式", vec!["out/A.txt"], vec!["A.txt"]),
+        (
+            "plain",
+            "把 A.txt 改为粗体",
+            vec!["out/A.txt"],
+            vec!["A.txt"],
+        ),
+        (
+            "negative",
+            "不要改为 B.txt",
+            vec!["out/A.txt"],
+            vec!["A.txt"],
+        ),
+        (
+            "quoted",
+            "改为交付 `销售 报告.xlsx`",
+            vec!["销售 报告.xlsx"],
+            vec!["销售 报告.xlsx"],
+        ),
+        (
+            "blocked",
+            "禁止再写 `销售 报告.xlsx`",
+            vec![],
+            vec!["销售 报告.xlsx"],
+        ),
+        ("retry", "只改格式", vec![], vec!["销售 报告.xlsx"]),
+        ("next", "另存并只交付 B.txt", vec!["B.txt"], vec!["B.txt"]),
+    ] {
+        let revised =
+            f.handle.revise_work(&f.router, &worker, brief, id).unwrap();
+        let record = f.engine().session(&worker).unwrap();
+        let entry = record.revision_ledger.last().unwrap();
+        let receipt = f.queue.get(&revised.receipt_id).unwrap().unwrap();
+        assert!(entry.read_only_inputs.iter().any(|input| input == "A.txt"));
+        assert_eq!(entry.target_version, record.current_task_version());
+        assert_eq!(Some(entry.target_version), receipt.expected_task_version);
+        assert_eq!(entry.write_paths.as_ref().unwrap(), &paths, "{brief}");
+        assert_eq!(receipt.expected_write_paths, paths);
+        assert_eq!(
+            receipt
+                .expected_deliverables
+                .iter()
+                .map(flowy_agent_core::RequiredDeliverable::label)
+                .collect::<Vec<_>>(),
+            names,
+            "{brief}"
+        );
+        let scope = work::revision_targets::WriteScope::for_turn(
+            &record,
+            f.root.path(),
+            None,
+        )
+        .unwrap();
+        assert!(
+            scope
+                .check("write_file", &serde_json::json!({ "path":"./A.txt" }))
+                .is_some()
+        );
+        if paths.is_empty() {
+            assert!(
+                scope
+                    .check("edit_file", &serde_json::json!({ "path":"B.txt" }))
+                    .is_some()
+            );
+        }
+    }
+}
+
+#[test]
+fn revision_cannot_reuse_a_grant_or_expand_a_confirmed_target_to_b() {
+    let f = DispatchFixture::new();
+    let first = f
+        .send(DispatchWorkRequest {
+            brief: "更新并交付 A.txt".into(),
+            expected_files: vec!["A.txt".into()],
+            ..request(1, true)
+        })
+        .unwrap();
+    let worker = &first.work_id;
+    let engine = f.engine();
+    let cwd = f.root.path();
+    engine
+        .set_scoped_target_lock(
+            worker,
+            Some(flowy_agent_core::ScopedFileEditLock {
+                rel_path: "A.txt".into(),
+                expected_sha256: crate::delivery::hash_bytes(b"original"),
+                workspace_root: cwd.to_owned(),
+                project_id: None,
+                card_id: None,
+                origin_message_id: None,
+            }),
+        )
+        .unwrap();
+    engine
+        .park_pending_card(
+            worker,
+            flowy_agent_core::PendingCard::ToolApproval {
+                card_id: "grant-a".into(),
+                created_at_ms: 1,
+                tool_name: "write_file".into(),
+                target_summary: "A.txt".into(),
+                args_hash: "old".into(),
+                risk_reason: "overwrite".into(),
+                command_preview: "A.txt".into(),
+            },
+            None,
+        )
+        .unwrap();
+    let fence = flowy_agent_core::tools::WriteFence::default();
+    lock(&f.handle.inner.state.write_fences)
+        .insert(worker.clone(), (1, fence.clone()));
+    let revised = f
+        .handle
+        .revise_work(
+            &f.router,
+            worker,
+            "只读 ./A.txt，另存并只交付 B.txt",
+            "change",
+        )
+        .unwrap();
+    assert!(fence.is_revoked());
+    assert_eq!(
+        f.handle.apply_card_action(CardAction::ResolveCard {
+            session_id: worker.clone(),
+            card_id: "grant-a".into(),
+            selection: CardSelection::ApproveTool {
+                args_hash: "old".into()
+            },
+        }),
+        Err("notice.card_not_found")
+    );
+    let mut record = engine.session(worker).unwrap();
+    let scope = |record: &SessionRecord| {
+        work::revision_targets::WriteScope::for_turn(record, cwd, None).unwrap()
+    };
+    let blocked =
+        scope(&record).restrict(Arc::new(|_| panic!("no write is authorized")));
+    for path in [
+        "A.txt",
+        "./A.txt",
+        "old/A.txt",
+        "B.txt",
+        "./B.txt",
+        "old/B.txt",
+    ] {
+        assert!(blocked(&cwd.join(path)).is_err(), "{path}");
+    }
+    assert_eq!(
+        f.queue
+            .get(&revised.receipt_id)
+            .unwrap()
+            .unwrap()
+            .expected_deliverables[0]
+            .label(),
+        "B.txt"
+    );
+    record.scoped_target_lock = None;
+    let allowed = scope(&record).restrict(Arc::new(|_| Err("backup".into())));
+    for path in ["A.txt", "./A.txt", "old/B.txt", "folder/../B.txt"] {
+        assert!(
+            allowed(&cwd.join(path))
+                .err()
+                .unwrap()
+                .contains("WRITE_SCOPE_RESTRICTED"),
+            "{path}"
+        );
+    }
+    assert_eq!(allowed(&cwd.join("./B.txt")).err().unwrap(), "backup");
+}

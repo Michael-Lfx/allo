@@ -731,14 +731,19 @@ impl AgentHandle {
                                             && r.text == pending_corr.brief))
                             });
                         if let Some(receipt) = existing_receipt {
-                            if engine
-                                .mark_work_correction_enqueued(
+                            let link = if receipt.cancelled {
+                                engine.cancel_work_correction(
+                                    &rec.id,
+                                    &pending_corr.correction_id,
+                                )
+                            } else {
+                                engine.mark_work_correction_enqueued(
                                     &rec.id,
                                     &pending_corr.correction_id,
                                     &receipt.id,
                                 )
-                                .is_err()
-                            {
+                            };
+                            if link.is_err() {
                                 state.report_storage_error();
                             }
                         } else {
@@ -772,13 +777,17 @@ impl AgentHandle {
                                         expected_task_version: Some(
                                             pending_corr.target_version,
                                         ),
-                                        expected_deliverables: rec
-                                            .work_contract
+                                        expected_deliverables: pending_corr
+                                            .pending_contract
                                             .as_ref()
+                                            .or(rec.work_contract.as_ref())
                                             .map_or_default(|contract| {
                                                 contract.required_items.clone()
                                             }),
-                                        expected_write_paths: Vec::new(),
+                                        expected_write_paths: pending_corr
+                                            .write_paths
+                                            .clone()
+                                            .unwrap_or_default(),
                                         dependency,
                                     },
                                     now_ms(),

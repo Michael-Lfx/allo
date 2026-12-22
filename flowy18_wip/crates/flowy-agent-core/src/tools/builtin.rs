@@ -31,6 +31,11 @@ pub type PostWriteCommitHook =
 /// Implementations hold any cross-process shared writer lock directly on the
 /// blocking write frame so completion or panic unwind always releases it.
 pub trait PreparedWriteToken: Send {
+    /// Attempt whose revocation must serialize with the final file replacement.
+    fn write_fence(&self) -> Option<&super::WriteFence> {
+        None
+    }
+
     /// Commits the final written bytes' digest into the host WAL.
     fn commit(self: Box<Self>, written_bytes: &[u8]) -> Result<(), String>;
     /// Safely aborts an unmutated prepared WAL entry after a disk write error.

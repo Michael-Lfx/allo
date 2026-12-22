@@ -26,3 +26,4 @@ mod qinghe_e2e_and_coupling;
 mod stage_durability_and_recovery;
 mod submissions_vision_and_followups;
 mod timeline_projection_and_restore;
+mod worker_write_fence;

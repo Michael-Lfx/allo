@@ -57,7 +57,7 @@ pub fn windows_extended_path(path: &Path) -> PathBuf {
 /// Returns an [`io::Error`] if the directory cannot be created or the file
 /// cannot be replaced.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_via_temp(path, bytes, Publish::Replace)
+    write_via_temp(path, bytes, Publish::Replace, || Ok(()))
 }
 
 /// Rejects symlinks on `path` and on any existing non-system ancestor directory.
@@ -163,8 +163,41 @@ fn is_root_or_empty_ancestor(path: &Path) -> bool {
 /// directory is a symlink, or any underlying [`io::Error`] from metadata check,
 /// directory creation, write, flush, or rename.
 pub fn atomic_write_durable(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    ensure_no_symlink_components(path)?;
-    write_via_temp(path, bytes, Publish::DurableReplace)
+    atomic_write_durable_guarded(path, bytes, || Ok(())).map_err(|e| match e {
+        ReplaceError::NotReplaced(err) | ReplaceError::DirectorySync(err) => {
+            err
+        }
+    })
+}
+
+/// A failure after rename must not be recorded as an aborted mutation.
+#[derive(Debug)]
+pub enum ReplaceError {
+    NotReplaced(io::Error),
+    DirectorySync(io::Error),
+}
+
+/// As [`atomic_write_durable`], acquiring a permit after closing the flushed
+/// temporary file and holding it across the rename only.
+///
+/// # Errors
+/// Denial leaves the target untouched and follows normal temporary cleanup.
+/// A directory sync failure is reported separately once the target is visible.
+pub fn atomic_write_durable_guarded<G>(
+    path: &Path,
+    bytes: &[u8],
+    acquire: impl FnOnce() -> io::Result<G>,
+) -> Result<(), ReplaceError> {
+    ensure_no_symlink_components(path).map_err(ReplaceError::NotReplaced)?;
+    let mut replaced = false;
+    write_via_temp(path, bytes, Publish::DurableReplace(&mut replaced), acquire)
+        .map_err(|err| {
+            if replaced {
+                ReplaceError::DirectorySync(err)
+            } else {
+                ReplaceError::NotReplaced(err)
+            }
+        })
 }
 
 /// A visible target must not be treated as an aborted write by WAL callers.
@@ -193,13 +226,12 @@ fn create_with_cleanup(
 ) -> Result<(), CreateError> {
     ensure_no_symlink_components(path).map_err(CreateError::NotCreated)?;
     let mut stage = CreateStage::BeforeLink;
-    write_via_temp(path, bytes, Publish::Create(&mut stage, cleanup)).map_err(
-        |err| match stage {
+    write_via_temp(path, bytes, Publish::Create(&mut stage, cleanup), || Ok(()))
+        .map_err(|err| match stage {
             CreateStage::BeforeLink => CreateError::NotCreated(err),
             CreateStage::Linked => CreateError::Cleanup(err),
             CreateStage::Unlinked => CreateError::DirectorySync(err),
-        },
-    )
+        })
 }
 
 enum CreateStage {
@@ -209,14 +241,15 @@ enum CreateStage {
 }
 enum Publish<'a> {
     Replace,
-    DurableReplace,
+    DurableReplace(&'a mut bool),
     Create(&'a mut CreateStage, fn(&Path) -> io::Result<()>),
 }
 
-fn write_via_temp(
+fn write_via_temp<G>(
     path: &Path,
     bytes: &[u8],
     publish: Publish<'_>,
+    acquire: impl FnOnce() -> io::Result<G>,
 ) -> io::Result<()> {
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -268,7 +301,11 @@ fn write_via_temp(
             cleanup(&temporary_os)?;
             *stage = CreateStage::Unlinked;
         } else {
+            let _permit = acquire()?;
             fs::rename(&temporary_os, &target_os)?;
+            if let Publish::DurableReplace(replaced) = publish {
+                *replaced = true;
+            }
         }
         #[cfg(unix)]
         if durable {
@@ -351,6 +388,33 @@ mod tests {
         atomic_write(&path, b"second").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "second");
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn replacement_permit_lives_across_rename_and_denial_cleans_temp() {
+        struct Permit<'a>(&'a Path);
+        impl Drop for Permit<'_> {
+            fn drop(&mut self) {
+                assert_eq!(fs::read(self.0).unwrap(), b"published");
+            }
+        }
+        let dir = scratch_path("guarded");
+        let path = dir.join("target");
+        atomic_write_durable(&path, b"original").unwrap();
+        let denied = atomic_write_durable_guarded(&path, b"denied", || {
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+            Err::<(), _>(io::Error::other("revoked"))
+        });
+        assert!(matches!(denied, Err(ReplaceError::NotReplaced(_))));
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        atomic_write_durable_guarded(&path, b"published", || {
+            assert_eq!(fs::read(&path).unwrap(), b"original");
+            Ok(Permit(&path))
+        })
+        .unwrap();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

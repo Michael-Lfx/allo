@@ -325,18 +325,19 @@ impl AgentRuntime {
             .map(|claim| claim.receipt_id.clone())
             .or_else(|| submission.map(|s| format!("submission-{s:032x}")))
             .unwrap_or_else(|| format!("turn-{turn_id}"));
-        let effective_write_paths: &[String] = pending_claim
+        let effective_write_paths = pending_claim
             .as_ref()
             .filter(|claim| !claim.expected_write_paths.is_empty())
-            .map_or(resumed_scoped_write_targets.as_slice(), |claim| {
-                claim.expected_write_paths.as_slice()
+            .map_or(resumed_scoped_write_targets, |claim| {
+                claim.expected_write_paths.clone()
             });
         let workspace_lock_scope = self.workspace_lock_scope_for_session(
             &id,
             &cwd,
-            effective_write_paths,
+            &effective_write_paths,
         );
         let BuiltRunConfig {
+            write_fence,
             mut run_config,
             dependency_staging_output,
             staged_intents_for_turn,
@@ -377,6 +378,7 @@ impl AgentRuntime {
             authorized_attachments,
             pre_resolved_contract,
             claim_expected_deliverables: &claim_expected_deliverables,
+            effective_write_paths: &effective_write_paths,
             effective_dep_ctx: &effective_dep_ctx,
             pre_staged,
             pool_task_id: pool_task_id.clone(),
@@ -626,6 +628,7 @@ impl AgentRuntime {
             let Some(session) = live.get_mut(&id) else {
                 drop(live);
                 state.clear_deferred_terminal_status(&id);
+                write_fence.revoke();
                 drop(turn);
                 let _ = engine.request_cancel(&id);
                 if let Some(claim) = pending_claim {
@@ -651,6 +654,14 @@ impl AgentRuntime {
             drop(live);
             title
         };
+        {
+            let mut fences = lock(&state.write_fences);
+            if let Some((_, previous)) =
+                fences.insert(id.clone(), (turn_generation, write_fence))
+            {
+                previous.revoke();
+            }
+        }
         if let (Some(expected_digest), Some(sub_val)) =
             (direct_user_raw_digest, submission)
             && !skip_push_user_line
@@ -678,9 +689,7 @@ impl AgentRuntime {
         if persist_index(state).is_err() {
             state.report_storage_error();
         }
-        let expected_write_paths_for_post = pending_claim
-            .as_ref()
-            .map_or_else(Vec::new, |claim| claim.expected_write_paths.clone());
+        let expected_write_paths_for_post = effective_write_paths;
         let turn_done_signal = if let Some(claim) = pending_claim {
             let hb = claim.heartbeat_cancel.clone();
             let receipt_id = claim.receipt_id.clone();

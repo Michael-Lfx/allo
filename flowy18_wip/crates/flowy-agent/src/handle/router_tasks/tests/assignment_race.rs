@@ -371,6 +371,32 @@ fn edits_and_revocation_before_or_after_lease_binding_prevent_start() {
 }
 
 #[test]
+fn ordinary_revision_cannot_drop_assignment_but_explicit_stop_still_works() {
+    let p = Plan::new();
+    let row = p.dispatch().unwrap();
+    let work = row.work_id.as_deref().unwrap();
+    let revise = |host: &AgentHandle| {
+        host.revise_work(
+            &p.root,
+            work,
+            "只读 A.txt，另存并只交付 B.txt",
+            "revision",
+        )
+    };
+    assert_eq!(revise(&p.host), Err("ASSIGNMENT_CONFLICT"));
+    assert_eq!(p.read(), row);
+    assert!(!p.receipt().cancelled);
+    let stop = p.host.cancel_work(&p.root, work).unwrap();
+    assert_eq!(stop.cancelled_receipt_ids, [p.receipt().id]);
+    assert!(p.receipt().cancelled && p.receipt().assignment_acknowledged);
+    assert_eq!(p.read().phase, AssignmentPhase::Cancelled);
+    assert_eq!(revise(&p.host), Err("ASSIGNMENT_CONFLICT"));
+    let p = p.restart();
+    assert!(p.host.run_accepted_once().unwrap().is_none());
+    assert_eq!(posts(&p.server), 0);
+}
+
+#[test]
 fn cancelling_queued_receipt_revokes_assignment_across_restart() {
     let p = Plan::new();
     cancel_unstarted(p, false);

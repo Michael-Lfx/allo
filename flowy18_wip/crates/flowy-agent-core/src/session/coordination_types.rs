@@ -320,6 +320,23 @@ pub struct CorrectionRecord {
     pub correction_id: String,
     pub brief: String,
     pub target_version: u32,
+    /// Relative workspace paths. A missing list preserves legacy behavior,
+    /// while an explicitly empty list disallows all writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_paths: Option<Vec<String>>,
+    /// Original relative delivery paths if different from the writable set.
+    /// `RequiredDeliverable` retains only the display filename and extension.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivery_paths: Vec<String>,
+    /// A stopped registration must not be retried with its old request ID.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled_by_user: bool,
+    /// Candidate only. Activated by the durable receipt link, discarded if
+    /// registration is rejected or explicitly stopped before enqueue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_contract: Option<crate::WorkContract>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_only_inputs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_message_id: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]

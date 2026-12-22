@@ -693,7 +693,6 @@ pub(super) fn classify_target_files_write_scope(
 
 /// Fail-closed write-scope enforcement for turns holding a fine-grained
 /// [`crate::handle::workspace_lock::WorkspaceLockScope::TargetFiles`] lease.
-#[cfg(test)]
 pub(in crate::handle) fn check_target_files_write_scope(
     root: &Path,
     allowed_targets: &BTreeSet<String>,

@@ -466,7 +466,15 @@ impl WorkRevisionLedger {
             Ok(res) => {
                 let is_running =
                     matches!(res.status.as_str(), "running" | "verifying");
-                entry.phase = if is_running {
+                entry.phase = if res.deduplicated
+                    && !matches!(
+                        res.status.as_str(),
+                        "running" | "verifying" | "queued" | "retrying"
+                    ) {
+                    // Replaying a terminal or superseded receipt cannot
+                    // confirm that the current run has stopped writing.
+                    WorkRevisionPhase::Idle
+                } else if is_running {
                     WorkRevisionPhase::Running {
                         req_id: req_id.to_owned(),
                         receipt_id: res.receipt_id.clone(),
@@ -490,6 +498,13 @@ impl WorkRevisionLedger {
                 RevisionSettleDecision::Unknown { reason_key: code }
             }
             Err(code) => {
+                let code = match code {
+                    "ASSIGNMENT_CONFLICT" => {
+                        "work_stage.revision_assignment_conflict"
+                    }
+                    "WORK_QUEUE_FULL" => "work_stage.revision_queue_full",
+                    _ => code,
+                };
                 entry.phase = WorkRevisionPhase::Failed {
                     req_id: req_id.to_owned(),
                     reason_key: code,
@@ -525,7 +540,10 @@ impl WorkRevisionLedger {
             if work_summary
                 .as_ref()
                 .is_some_and(|w| w.state == ChildWorkState::Stopped)
-                && !matches!(entry.phase, WorkRevisionPhase::Idle)
+                // A stopped previous attempt can still be visible while a
+                // revision is being submitted. Only an explicit user stop
+                // invalidates the in-flight callback via mark_stopped.
+                && matches!(entry.phase, WorkRevisionPhase::Running { .. })
             {
                 entry.generation = entry.generation.saturating_add(1);
                 entry.req_id.clear();
