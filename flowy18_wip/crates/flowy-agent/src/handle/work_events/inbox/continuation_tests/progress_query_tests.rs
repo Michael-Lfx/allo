@@ -340,15 +340,13 @@ impl SameSpaceGoalRun {
                     }
                     ContentBlock::ToolResult {
                         content, is_error, ..
-                    } => {
-                        if is_status_tool_source(&msg.source) {
-                            assert_eq!(*is_error, Some(false));
-                            let body: String = content
-                                .iter()
-                                .filter_map(ContentBlock::as_text)
-                                .collect();
-                            status_results.push(body);
-                        }
+                    } if is_status_tool_source(&msg.source) => {
+                        assert_eq!(*is_error, Some(false));
+                        let body: String = content
+                            .iter()
+                            .filter_map(ContentBlock::as_text)
+                            .collect();
+                        status_results.push(body);
                     }
                     _ => {}
                 }
@@ -364,9 +362,9 @@ impl SameSpaceGoalRun {
             );
         } else {
             assert!(tool_calls.is_empty(), "unexpected tools: {tool_calls:?}");
-            assert!(status_results.is_empty());
+            assert_eq!(status_results.len(), 0);
         }
-        assert!(record.pending_cards.is_empty());
+        assert_eq!(record.pending_cards.len(), 0);
     }
 
     fn inbox_settled(&self) -> bool {
@@ -625,7 +623,7 @@ fn assert_settled_goal_state(
         assert_eq!(settled_goal.steps[0].task_version, Some(1));
         assert_eq!(settled_goal.steps[0].failure_sig.as_deref(), Some(""));
         assert_eq!(settled_goal.continued_through_receipt_id, None);
-        assert!(continuations.is_empty());
+        assert_eq!(continuations.len(), 0);
         assert_eq!(run.worker_prompts(), [FIRST_STEP]);
         assert_eq!(run.receipts().len(), 1);
         assert!(run.record().question_results.iter().any(|res| {
@@ -634,7 +632,7 @@ fn assert_settled_goal_state(
                 && res.body == FIRST_EVIDENCE
                 && !res.is_error
         }));
-        assert!(run.worker_record(worker_id).revision_ledger.is_empty());
+        assert_eq!(run.worker_record(worker_id).revision_ledger.len(), 0);
     }
     settled_goal
 }
@@ -696,7 +694,7 @@ fn begin_goal(
         let after_step_one = run.record();
         assert_eq!(after_step_one.open_goals[0].phase, GoalPhase::Active);
         assert_eq!(after_step_one.open_goals[0].continuations_used, 0);
-        assert!(run.continuation_prompts().is_empty());
+        assert_eq!(run.continuation_prompts().len(), 0);
         assert!(after_step_one.question_results.iter().any(|res| {
             res.receipt_id.as_deref() == Some(first_receipt.as_str())
                 && res.contract_revision == 1
@@ -910,7 +908,7 @@ fn fresh_query_on_project_router_respects_changed_draft() {
     assert_eq!(notice, "notice.goal_none");
     assert!(retry.is_none());
     wakeup.unwrap()();
-    assert!(run.continuation_prompts().is_empty());
+    assert_eq!(run.continuation_prompts().len(), 0);
     assert_eq!(run.goal().continuations_used, 0);
 }
 
