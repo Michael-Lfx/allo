@@ -325,6 +325,8 @@ function buildPlanOutputs(affectedSet, { fullMatrix, reason, directSeeds = [] })
       run_windows_core: String(fullMatrix || winCoreClippy.length > 0),
       windows_core_non_agent_crates: winCoreNonAgent.join(" "),
       windows_core_has_agent: String(fullMatrix || winCoreHasAgent),
+      // Inline Rust tests can live anywhere in src (e.g. Guardian in #833).
+      windows_core_full_agent: String(fullMatrix || directSeeds.includes("flowy-agent")),
       windows_core_clippy_crates: winCoreClippy.join(" "),
       run_windows_ui_foundation: String(fullMatrix || winUiFoundClippy.length > 0),
       windows_ui_foundation_non_auto_crates: winUiFoundNonAuto.join(" "),
@@ -604,6 +606,18 @@ export function selfTest(manifestPath) {
     assert.equal(rAgent.affectedCrates.includes("flowy-library"), false);
     assert.equal(rAgent.outputs.run_sandbox, "false");
     assert.equal(rAgent.outputs.windows_core_has_agent, "true");
+    assert.equal(rAgent.outputs.windows_core_full_agent, "true");
+    for (const path of ["src/handle/guardian.rs", "tests/new_integration.rs"]) {
+      const pr = decide({
+        eventName: "pull_request",
+        event: prEvent,
+        headSha: HEAD,
+        run: fakeGit([`flowy18_wip/crates/flowy-agent/${path}`]),
+        dag,
+      });
+      assert.equal(pr.fullMatrix, false);
+      assert.deepEqual(pr.outputs, rAgent.outputs);
+    }
 
     const rMemory = planFromPaths(["flowy18_wip/crates/flowy-memory/src/lib.rs"], dag);
     assert.equal(rMemory.fullMatrix, false);
@@ -616,6 +630,8 @@ export function selfTest(manifestPath) {
     assert.equal(rMemory.outputs.run_sandbox, "false");
     assert.equal(rMemory.outputs.run_linux_core, "true");
     assert.equal(rMemory.outputs.run_windows_core, "true");
+    assert.equal(rMemory.outputs.windows_core_has_agent, "true");
+    assert.equal(rMemory.outputs.windows_core_full_agent, "false");
     assert.ok(rMemory.outputs.linux_core_non_auto_crates.split(" ").includes("flowy-memory"));
     assert.ok(rMemory.outputs.windows_core_non_agent_crates.split(" ").includes("flowy-memory"));
     assert.ok(rMemory.outputs.windows_core_clippy_crates.split(" ").includes("flowy-memory"));
