@@ -142,7 +142,16 @@ fn hot_queries_use_indexes_with_zero_full_table_scan_at_10k_rows() {
         (
             "list_ready_intake",
             "SELECT receipt_id FROM unified_intake
-             WHERE status = 'queued' AND kind = 'work' AND available_at_ms <= 99999
+             WHERE status = 'queued'
+               AND kind = 'work'
+               AND available_at_ms <= 99999
+               AND NOT EXISTS (
+                   SELECT 1 FROM session_control_state c
+                   WHERE c.root_session_id = unified_intake.root_session_id
+                     AND c.scope_key = unified_intake.scope_key
+                     AND (unified_intake.stop_epoch < c.stop_epoch
+                          OR unified_intake.auth_epoch < c.auth_epoch)
+               )
              ORDER BY priority DESC, created_at_ms ASC, receipt_id ASC
              LIMIT 16",
             "idx_unified_intake_ready",
@@ -203,8 +212,10 @@ fn hot_queries_use_indexes_with_zero_full_table_scan_at_10k_rows() {
             "{name} expected index {expected_index}, got: {plan}"
         );
         assert!(
-            !plan.contains("SCAN unified_intake"),
-            "{name} must not full-scan unified_intake: {plan}"
+            !plan.contains("SCAN unified_intake")
+                && !plan.contains("SCAN session_control_state")
+                && !plan.contains("SCAN c"),
+            "{name} must not full-scan unified_intake or session_control_state: {plan}"
         );
         if forbid_temp_btree {
             assert!(

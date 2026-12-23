@@ -654,7 +654,7 @@ impl AgentHandle {
         // Deterministically clean up any empty Worker left behind by a crash
         // between worker creation and `accept_strict` receipt enqueue, and
         // ensure durable `pending_router_followups` are projected cleanly.
-        {
+        if !*lock(&state.load_failed) {
             let all_receipts = AcceptanceQueue::new(state.root.clone())
                 .all()
                 .unwrap_or_default();
