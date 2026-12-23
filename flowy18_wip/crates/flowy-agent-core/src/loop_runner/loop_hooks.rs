@@ -275,7 +275,7 @@ pub(super) fn build_should_stop_hook(
                         &turn.outcomes,
                         wal_seq,
                         ledger_seq,
-                        turn.evidence,
+                        &turn.evidence,
                     );
             }
         }

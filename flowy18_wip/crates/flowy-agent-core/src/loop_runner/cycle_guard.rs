@@ -4,7 +4,12 @@
 //! `result`），按 `max_turns` 动态缩放同参、连续全错、A-B-A-B 往复与零提交
 //! WAL 停滞阈值，并对用户拒审/取消中性错误保持计数不变。
 
-use std::collections::{HashMap, HashSet};
+mod progress;
+#[cfg(test)]
+mod progress_tests;
+
+use progress::{Progress, read_digest};
+use std::collections::HashMap;
 
 use rpi_agent::AgentMessage;
 use rpi_ai::types::{Content, ToolResultMessage};
@@ -235,7 +240,8 @@ pub struct CycleGuard {
     last_committed_wal_seq: Option<u64>,
     last_ledger_seq: Option<u64>,
     zero_commit_steps: usize,
-    read_evidence: HashSet<String>,
+    // Keep per-check history off the async turn runner's stack.
+    progress: Box<Progress>,
 }
 
 impl CycleGuard {
@@ -254,7 +260,7 @@ impl CycleGuard {
             last_committed_wal_seq: None,
             last_ledger_seq: None,
             zero_commit_steps: 0,
-            read_evidence: HashSet::new(),
+            progress: Box::default(),
         }
     }
 
@@ -307,23 +313,6 @@ impl CycleGuard {
         self.record_turn_with_ledger(calls, outcomes, committed_wal_seq, None)
     }
 
-    // A new, non-empty read can exempt this turn from the stall counter.
-    // Never clear earlier stalls or change the args-only cycle signatures.
-    pub(super) fn record_observed_turn(
-        &mut self,
-        calls: &[(String, serde_json::Value)],
-        outcomes: &[Option<ToolOutcomeClass>],
-        wal: Option<u64>,
-        ledger: Option<u64>,
-        evidence: Vec<String>,
-    ) -> Option<CycleTrip> {
-        let mut fresh = false;
-        for digest in evidence {
-            fresh |= self.read_evidence.insert(digest);
-        }
-        self.record_step(calls, outcomes, wal, ledger, fresh)
-    }
-
     /// Same as [`Self::record_turn_aligned`], plus a second monotonic clock.
     /// Either clock moving forward resets the zero-commit stall. A successful
     /// read or directory listing resets neither.
@@ -334,16 +323,22 @@ impl CycleGuard {
         committed_wal_seq: Option<u64>,
         ledger_seq: Option<u64>,
     ) -> Option<CycleTrip> {
-        self.record_step(calls, outcomes, committed_wal_seq, ledger_seq, false)
+        self.record_observed_turn(
+            calls,
+            outcomes,
+            committed_wal_seq,
+            ledger_seq,
+            &[],
+        )
     }
 
-    fn record_step(
+    pub(super) fn record_observed_turn(
         &mut self,
         calls: &[(String, serde_json::Value)],
         outcomes: &[Option<ToolOutcomeClass>],
         committed_wal_seq: Option<u64>,
         ledger_seq: Option<u64>,
-        fresh_read: bool,
+        evidence: &[Option<String>],
     ) -> Option<CycleTrip> {
         if calls.is_empty() {
             return None;
@@ -382,6 +377,12 @@ impl CycleGuard {
             }
         }
 
+        let wal_moved =
+            seq_advanced(&mut self.last_committed_wal_seq, committed_wal_seq);
+        let ledger_moved = seq_advanced(&mut self.last_ledger_seq, ledger_seq);
+        let committed = wal_moved || ledger_moved;
+        self.progress.begin_turn(committed);
+        let mut fresh_read = false;
         let mut call_sigs = Vec::with_capacity(calls.len());
         let mut first_identical_trip: Option<CycleTrip> = None;
         for (idx, (tool_name, args)) in calls.iter().enumerate() {
@@ -391,6 +392,19 @@ impl CycleGuard {
                 continue;
             }
             let sig = args_only_call_signature(tool_name, args);
+            if let Some(Some(digest)) = evidence.get(idx) {
+                let (verified, fresh) = self.progress.observe(
+                    &sig,
+                    tool_name,
+                    digest,
+                    self.thresholds.zero_commit_stall_steps,
+                );
+                fresh_read |= fresh;
+                if verified {
+                    self.call_counts.remove(&sig);
+                    self.turn_signatures.clear();
+                }
+            }
             let count = self.call_counts.entry(sig.clone()).or_insert(0);
             *count = count.saturating_add(1);
             if *count >= self.thresholds.identical_call_limit
@@ -430,13 +444,7 @@ impl CycleGuard {
         }
 
         if committed_wal_seq.is_some() || ledger_seq.is_some() {
-            let wal_moved = seq_advanced(
-                &mut self.last_committed_wal_seq,
-                committed_wal_seq,
-            );
-            let ledger_moved =
-                seq_advanced(&mut self.last_ledger_seq, ledger_seq);
-            if wal_moved || ledger_moved {
+            if committed {
                 self.zero_commit_steps = 0;
             } else if !fresh_read {
                 self.zero_commit_steps =
@@ -503,7 +511,7 @@ fn detect_alternating_cycle(
 pub(super) struct ObservedTurn {
     pub(super) calls: Vec<(String, serde_json::Value)>,
     pub(super) outcomes: Vec<Option<ToolOutcomeClass>>,
-    pub(super) evidence: Vec<String>,
+    pub(super) evidence: Vec<Option<String>>,
 }
 
 pub(super) fn latest_assistant_turn_calls_and_outcomes(
@@ -530,45 +538,36 @@ pub(super) fn latest_assistant_turn_calls_and_outcomes(
     if calls.is_empty() {
         return ObservedTurn::default();
     }
-    let mut evidence = Vec::new();
-    let mut outcomes_by_id: HashMap<&str, ToolOutcomeClass> = HashMap::new();
+    let mut results = HashMap::new();
     for msg in &new_messages[last_assistant_idx + 1..] {
         if let AgentMessage::ToolResult(result) = msg {
+            results.insert(result.tool_call_id.as_str(), result);
+        }
+    }
+    // Keep evidence aligned even for reordered or missing parallel results.
+    let (outcomes, evidence) = call_ids
+        .into_iter()
+        .zip(&calls)
+        .map(|(id, (tool, _))| {
+            let Some(result) = results.get(id) else {
+                return (None, None);
+            };
             let raw = tool_result_plain_text(result);
             let outcome =
                 classify_tool_result(&result.tool_name, result.is_error, &raw);
-            if call_ids.contains(&result.tool_call_id.as_str())
-                && let Some(digest) =
-                    read_digest(&result.tool_name, outcome, &raw)
-            {
-                evidence.push(digest);
-            }
-            outcomes_by_id.insert(result.tool_call_id.as_str(), outcome);
-        }
-    }
-    let outcomes = call_ids
-        .into_iter()
-        .map(|id| outcomes_by_id.get(id).copied())
-        .collect();
+            let digest = if tool == &result.tool_name {
+                read_digest(tool, outcome, &raw)
+            } else {
+                None
+            };
+            (Some(outcome), digest)
+        })
+        .unzip();
     ObservedTurn {
         calls,
         outcomes,
         evidence,
     }
-}
-
-fn read_digest(
-    tool: &str,
-    outcome: ToolOutcomeClass,
-    raw: &str,
-) -> Option<String> {
-    let text = raw.trim();
-    (outcome == ToolOutcomeClass::Success
-        && matches!(tool, "read_file" | "grep" | "glob")
-        && !matches!(text, "" | "[]" | "{}" | "null")
-        && !text.starts_with("no files match")
-        && !text.starts_with("no matches"))
-    .then(|| sha256_hex(text.as_bytes()))
 }
 
 pub(super) fn tool_result_plain_text(result: &ToolResultMessage) -> String {
@@ -615,15 +614,13 @@ mod tests {
         {
             let calls =
                 [("read_file".to_owned(), serde_json::json!({"offset": n}))];
-            let evidence = super::read_digest("read_file", success, text)
-                .into_iter()
-                .collect();
+            let evidence = super::read_digest("read_file", success, text);
             let trip = guard.record_observed_turn(
                 &calls,
                 &[Some(success)],
                 Some(0),
                 None,
-                evidence,
+                &[evidence],
             );
             assert_eq!(
                 matches!(trip, Some(CycleTrip::ZeroCommitStall { .. })),
