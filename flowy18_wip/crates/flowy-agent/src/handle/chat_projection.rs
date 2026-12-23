@@ -23,6 +23,20 @@ use super::{
     observer, work_events,
 };
 
+/// Old histories without IDs used ordered results. Identified replies must
+/// never consume a sibling's pending call, including duplicate receipts.
+pub(super) fn take_tool_name<T: AsRef<str>>(
+    pending: &mut VecDeque<(T, T)>,
+    id: &str,
+) -> Option<T> {
+    let index = if id.is_empty() {
+        0
+    } else {
+        pending.iter().position(|(key, _)| key.as_ref() == id)?
+    };
+    pending.remove(index).map(|(_, name)| name)
+}
+
 impl AgentHandle {
     pub fn chat_history(&self) -> ChatHistory {
         let Some(active_id) = lock(&self.inner.state.active).clone() else {
@@ -680,7 +694,7 @@ impl AgentHandle {
         }
         let mut current_turn: Option<usize> = None;
         let mut user_cursor = 0_usize;
-        let mut pending_tools: VecDeque<&str> = VecDeque::new();
+        let mut pending_tools: VecDeque<(&str, &str)> = VecDeque::new();
         for (idx, line) in rows.iter().enumerate() {
             while user_cursor < user_positions.len()
                 && user_positions[user_cursor] <= idx
@@ -690,14 +704,15 @@ impl AgentHandle {
                 user_cursor += 1;
             }
             match line {
-                ChatLine::ToolCall { name, .. } => {
-                    pending_tools.push_back(name.as_str());
+                ChatLine::ToolCall { name, call_id, .. } => {
+                    pending_tools.push_back((call_id, name));
                 }
                 ChatLine::ToolResult {
                     text,
                     is_error: false,
+                    call_id,
                 } => {
-                    let prev_tool = pending_tools.pop_front();
+                    let prev_tool = take_tool_name(&mut pending_tools, call_id);
                     if let Some(turn) = current_turn
                         && (text.contains("work_id") || text.contains("\\u"))
                         && let Ok(val) =
@@ -729,8 +744,12 @@ impl AgentHandle {
                         }
                     }
                 }
-                ChatLine::ToolResult { is_error: true, .. } => {
-                    let _ = pending_tools.pop_front();
+                ChatLine::ToolResult {
+                    is_error: true,
+                    call_id,
+                    ..
+                } => {
+                    let _ = take_tool_name(&mut pending_tools, call_id);
                 }
                 _ => {}
             }
@@ -978,7 +997,7 @@ pub(super) fn classify_single_turn(
         roles.push(role);
     }
 
-    if let Some(qs) = build_question_turn_status(&QuestionStatusInput {
+    let status_input = QuestionStatusInput {
         origin_key,
         turn_index: input.global_turn,
         is_pending_followup: input.is_pending_followup,
@@ -986,7 +1005,21 @@ pub(super) fn classify_single_turn(
         works: input.turn_works,
         cards: input.turn_cards,
         results: input.turn_results,
-    }) {
+    };
+    if input.turn_works.len() > 1 && !input.is_pending_followup {
+        // A turn-wide phase must never navigate to an arbitrary sibling.
+        // Approval cards remain independently anchored to their own targets.
+        for work in input.turn_works {
+            if let Some(qs) = build_question_turn_status(&QuestionStatusInput {
+                works: std::slice::from_ref(work),
+                cards: &[],
+                origin_key: status_input.origin_key.clone(),
+                ..status_input
+            }) {
+                statuses.push(qs);
+            }
+        }
+    } else if let Some(qs) = build_question_turn_status(&status_input) {
         statuses.push(qs);
     }
 }

@@ -8,6 +8,54 @@ use std::path::PathBuf;
 #[test]
 #[ignore = "opens the desktop and captures synthetic waiting states"]
 fn waiting_native_replay() {
+    replay(false);
+}
+
+#[test]
+#[ignore = "native travel and document progress replay"]
+fn progress_native_replay() {
+    replay(true);
+}
+
+fn progress_rows(index: usize) -> Vec<ChatLine> {
+    let travel = index < 3;
+    let mut rows = vec![ChatLine::User {
+        text: if travel {
+            "帮我安排云南七日游"
+        } else {
+            "汇总两份销售报表"
+        }
+        .into(),
+        message_id: None,
+        submission: None,
+    }];
+    for (i, target) in ["sales.xlsx", "sales.xlsx", "sales.xlsx", "orders.xlsx"]
+        .iter()
+        .enumerate()
+    {
+        let running = index.is_multiple_of(3) && i == 3;
+        rows.push(ChatLine::ToolCall {
+            name: if travel { "web_search" } else { "read_file" }.into(),
+            call_id: i.to_string(),
+            running,
+            target: if travel {
+                String::new()
+            } else {
+                (*target).into()
+            },
+        });
+        if !running {
+            rows.push(ChatLine::ToolResult {
+                call_id: i.to_string(),
+                is_error: false,
+                text: if travel { r#"{"status":"parsed","results":[{"url":"https://example.org/rail","title":"Train schedules"},{"url":"https://example.org/travel","title":"Yunnan travel guide"}]}"# } else { "private" }.into(),
+            });
+        }
+    }
+    rows
+}
+
+fn replay(progress: bool) {
     let path = PathBuf::from(std::env::var_os("FLOWY_CHAT_CAPTURE").unwrap());
     assert!(flowy_core::fs::is_dir(&path));
     let root = crate::test_support::temp_test_path("waiting-replay");
@@ -62,7 +110,7 @@ fn waiting_native_replay() {
         cx.spawn(async move |cx| {
             let window_handle: gpui::AnyWindowHandle = handle.into();
             let mut samples = [Vec::new(), Vec::new()];
-            for round in 0..10 {
+            for round in 0..if progress { 1 } else { 10 } {
                 for (index, action) in [
                     "sending",
                     "thinking",
@@ -79,6 +127,9 @@ fn waiting_native_replay() {
                         cx.background_executor()
                             .timer(crate::motion::FAST)
                             .await;
+                    }
+                    if progress && index == 6 {
+                        break;
                     }
                     let start = std::time::Instant::now();
                     handle
@@ -118,10 +169,32 @@ fn waiting_native_replay() {
                                 });
                                 h.streaming = Some(1);
                             }
+                            if progress {
+                                h.rows = progress_rows(index);
+                                h.streaming = None;
+                                panel.submission_pending = false;
+                                panel.status = if index % 3 == 0 {
+                                    TurnStatus::Running
+                                } else {
+                                    TurnStatus::Completed
+                                };
+                                h.status = panel.status.clone();
+                            }
                             panel.feed.update(cx, |feed, cx| {
                                 feed.sync_history(Some(sid), h, cx);
+                                if progress {
+                                    feed.test_set_turn_expanded(
+                                        1,
+                                        index % 3 == 2,
+                                        cx,
+                                    );
+                                }
                             });
                             panel.refresh_working(cx);
+                            if progress {
+                                cx.notify();
+                                return;
+                            }
                             assert_eq!(
                                 panel.working.read(cx).is_visible(),
                                 index != 5
@@ -139,6 +212,16 @@ fn waiting_native_replay() {
                             cx.notify();
                         })
                         .unwrap();
+                    if progress {
+                        window_handle
+                            .update(cx, |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                            })
+                            .unwrap();
+                        cx.background_executor()
+                            .timer(crate::motion::AUTO_HEIGHT)
+                            .await;
+                    }
                     window_handle
                         .update(cx, |_, window, cx| {
                             window.draw(cx).clear(cx);
@@ -162,7 +245,7 @@ fn waiting_native_replay() {
                         .unwrap();
                 }
             }
-            for mut sample in samples {
+            for mut sample in samples.into_iter().filter(|s| s.len() == 10) {
                 sample.sort_unstable();
                 eprintln!(
                     "waiting replay median {} us, max {} us",

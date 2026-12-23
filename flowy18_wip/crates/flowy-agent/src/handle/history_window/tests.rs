@@ -59,6 +59,7 @@ fn make_turn_lines(
             running: false,
         },
         ChatLine::ToolResult {
+            call_id: String::new(),
             text: format!("ok-{t}"),
             is_error: false,
         },
@@ -526,6 +527,7 @@ fn h03_last_twenty_turns_keep_global_indices_and_child_cards_and_followups() {
                 running: false,
             });
             rebuilt.push(ChatLine::ToolResult {
+                call_id: String::new(),
                 text: json!({"work_id":"w-0","receipt_id":"rc-0"}).to_string(),
                 is_error: false,
             });
@@ -555,6 +557,7 @@ fn h03_last_twenty_turns_keep_global_indices_and_child_cards_and_followups() {
                 running: false,
             });
             rebuilt.push(ChatLine::ToolResult {
+                call_id: String::new(),
                 text: json!({"work_id":"w-95","receipt_id":"rc-95"})
                     .to_string(),
                 is_error: false,
@@ -1112,6 +1115,7 @@ fn r3_r8_r9_r10_path_lookup_qsum_window_bounds_and_cache() {
                 running: false,
             });
             rebuilt.push(ChatLine::ToolResult {
+                call_id: String::new(),
                 text: json!({"work_id":"w-20","receipt_id":"rc-20"})
                     .to_string(),
                 is_error: false,
@@ -1125,6 +1129,7 @@ fn r3_r8_r9_r10_path_lookup_qsum_window_bounds_and_cache() {
                 running: false,
             });
             rebuilt.push(ChatLine::ToolResult {
+                call_id: String::new(),
                 text: json!({"work_id":"w-30","receipt_id":"rc-30"})
                     .to_string(),
                 is_error: false,

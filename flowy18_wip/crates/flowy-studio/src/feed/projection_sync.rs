@@ -383,11 +383,14 @@ impl ChatFeed {
         is_paging_or_jump: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        let next_statuses: HashMap<usize, QuestionTurnStatus> = history
-            .question_statuses
-            .iter()
-            .map(|qs| (qs.turn_index, qs.clone()))
-            .collect();
+        let mut next_statuses: HashMap<usize, Vec<QuestionTurnStatus>> =
+            HashMap::new();
+        for status in &history.question_statuses {
+            next_statuses
+                .entry(status.turn_index)
+                .or_default()
+                .push(status.clone());
+        }
         let mut changed_status_turns = Vec::new();
         for (turn, prev) in &self.turn_question_statuses {
             if next_statuses.get(turn) != Some(prev) {
@@ -450,6 +453,15 @@ impl ChatFeed {
             self.window_first_turn,
             self.expanded_turn_keys.get(name),
         );
+        // Flat legacy histories use individual list rows as reading anchors.
+        let legacy_expanded = local_expanded.as_ref().map(|keys| {
+            keys.iter()
+                .copied()
+                .filter(|&ix| {
+                    matches!(self.history.rows[ix], ChatLine::Tool { .. })
+                })
+                .collect()
+        });
         let mut projection = Projection::build_live_with_roles(
             &self.history.rows,
             &self.history.roles,
@@ -458,8 +470,15 @@ impl ChatFeed {
                 .filter(|_| matches!(self.history.status, TurnStatus::Running)),
             !self.history.status.is_busy() || self.window_has_newer,
             self.history.pending_user_rows,
-            local_expanded.as_ref(),
+            legacy_expanded.as_ref(),
         );
+        // The public timeline lives inside the anchor. Never expand raw
+        // reasoning, tool parameters or result payloads into the message feed.
+        if let Some(expanded) = local_expanded {
+            for fold in projection.folds.values_mut() {
+                fold.expanded = expanded.contains(&fold.key);
+            }
+        }
         if self.suppress_trailing_stopped
             && !self.window_has_newer
             && matches!(self.history.status, TurnStatus::Stopped)

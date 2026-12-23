@@ -242,10 +242,12 @@ fn redact_before_clip_blocks_tail_and_head_boundary_secret_leaks() {
             running: false,
         },
         ChatLine::ToolResult {
+            call_id: String::new(),
             text: "ok".into(),
             is_error: false,
         },
         ChatLine::ToolResult {
+            call_id: String::new(),
             text: long_error_line.clone(),
             is_error: true,
         },
@@ -357,6 +359,7 @@ fn projects_llm_and_joined_tool_telemetry_in_order_and_redacts_secrets() {
             running: false,
         },
         ChatLine::ToolResult {
+            call_id: String::new(),
             text: "rows=42".to_owned(),
             is_error: false,
         },

@@ -77,10 +77,12 @@ fn durable_artifact_anchor_resolves_the_projected_row_in_long_history(
     rows.extend([
         user_line("make report"),
         ChatLine::ToolResult {
+            call_id: String::new(),
             text: "write".into(),
             is_error: false,
         },
         ChatLine::ToolResult {
+            call_id: String::new(),
             text: "publish".into(),
             is_error: false,
         },
@@ -971,6 +973,7 @@ fn dot_bubbles_omit_legacy_header_and_restrict_actions_to_final_reply(
             running: false,
         },
         ChatLine::ToolResult {
+            call_id: String::new(),
             text: "ok".into(),
             is_error: false,
         },
@@ -1122,6 +1125,7 @@ fn hover_bar_keeps_fixed_height_and_emits_quote_for_user_and_final_assistant(
                         running: false,
                     },
                     ChatLine::ToolResult {
+                        call_id: String::new(),
                         text: "ok".into(),
                         is_error: false,
                     },
@@ -1237,6 +1241,7 @@ fn dot_bubbles_bound_wide_content_inside_narrow_viewport(
                         running: false,
                     },
                     ChatLine::ToolResult {
+                        call_id: String::new(),
                         text: "ok".into(),
                         is_error: false,
                     },
@@ -1590,6 +1595,7 @@ fn line_affects_deliverables_cache_matches_only_deliverable_and_error_rows() {
         running: true,
     }));
     assert!(!line_affects_deliverables_cache(&ChatLine::ToolResult {
+        call_id: String::new(),
         text: "ok".into(),
         is_error: false,
     }));
@@ -1599,6 +1605,7 @@ fn line_affects_deliverables_cache_matches_only_deliverable_and_error_rows() {
 
     assert!(line_affects_deliverables_cache(&user_line("next")));
     assert!(line_affects_deliverables_cache(&ChatLine::ToolResult {
+        call_id: String::new(),
         text: "failed".into(),
         is_error: true,
     }));
@@ -1834,6 +1841,7 @@ fn stage5_feed_frames_stay_monotonic_and_copy_clean_in_zh_and_en(
             running: false,
         };
         frame2.push(ChatLine::ToolResult {
+            call_id: String::new(),
             text: "ok".into(),
             is_error: false,
         });
@@ -4114,7 +4122,7 @@ fn s2_t3a_auto_announce_and_recovered_tool_errors_never_flash_alert_in_zh_and_en
     assert!(
         !h1.rows.iter().any(|r| matches!(
             r,
-            ChatLine::ToolResult { text, is_error: true } if text.contains("should-fail-internal") || text.contains("UNKNOWN_TOOL")
+            ChatLine::ToolResult { text, is_error: true, .. } if text.contains("should-fail-internal") || text.contains("UNKNOWN_TOOL")
         )),
         "auto-announce internal tool error must not leak into ChatHistory: {:?}",
         h1.rows
@@ -4216,6 +4224,7 @@ fn s2_t3a_auto_announce_and_recovered_tool_errors_never_flash_alert_in_zh_and_en
             rows: vec![
                 user_line("retry flow"),
                 ChatLine::ToolResult {
+                    call_id: String::new(),
                     text: "UNKNOWN_TOOL: dispatch_work at C:\\Users\\demo\\sessions\\workspaces\\w-123".into(),
                     is_error: true,
                 },
@@ -4284,6 +4293,7 @@ fn s2_t3a_auto_announce_and_recovered_tool_errors_never_flash_alert_in_zh_and_en
             rows: vec![
                 user_line("legacy call"),
                 ChatLine::ToolResult {
+                    call_id: String::new(),
                     text: "network unreachable".into(),
                     is_error: true,
                 },
@@ -4312,7 +4322,7 @@ fn s2_t3a_auto_announce_and_recovered_tool_errors_never_flash_alert_in_zh_and_en
     assert!(
         !reopened_history.rows.iter().any(|r| matches!(
             r,
-            ChatLine::ToolResult { text, is_error: true } if text.contains("should-fail-internal")
+            ChatLine::ToolResult { text, is_error: true, .. } if text.contains("should-fail-internal")
         )),
         "reopened history stays free of [WorkEventBatch] internal errors"
     );
@@ -4445,6 +4455,7 @@ fn s2_t3a_colloquial_process_and_preserved_reply_surface_zh_and_en(
                 running: false,
             },
             ChatLine::ToolResult {
+                call_id: String::new(),
                 text: "UNKNOWN_TOOL: glob at C:\\Users\\demo".into(),
                 is_error: true,
             },
@@ -4569,6 +4580,7 @@ fn feed_error_alert_fold_verify_and_working_indicator_emit_inspect_and_copy_reda
                         running: false,
                     },
                     ChatLine::ToolResult {
+                        call_id: String::new(),
                         text: "loaded pricing".into(),
                         is_error: false,
                     },
@@ -4579,6 +4591,7 @@ fn feed_error_alert_fold_verify_and_working_indicator_emit_inspect_and_copy_reda
                         running: false,
                     },
                     ChatLine::ToolResult {
+                        call_id: String::new(),
                         text: "exit 124 Bearer sk-live-feedsecret999".into(),
                         is_error: true,
                     },

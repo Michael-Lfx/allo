@@ -350,6 +350,7 @@ fn restoring_rich_history_preserves_rows_without_replaying_them_twice() {
             running: false,
         });
         lines.push(ChatLine::ToolResult {
+            call_id: String::new(),
             text: format!("result {i}"),
             is_error: i % 2 == 0,
         });

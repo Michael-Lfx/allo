@@ -146,7 +146,7 @@ pub fn collect_step_turns(
                         },
                     });
                 }
-                ChatLine::ToolResult { text, is_error } => {
+                ChatLine::ToolResult { text, is_error, .. } => {
                     last_status = None;
                     if *is_error {
                         has_error = true;
@@ -311,6 +311,7 @@ mod tests {
                 running: true,
             },
             ChatLine::ToolResult {
+                call_id: String::new(),
                 text: "ok".into(),
                 is_error: false,
             },

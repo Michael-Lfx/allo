@@ -54,6 +54,8 @@ pub enum ChatLine {
         running: bool,
     },
     ToolResult {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        call_id: String,
         text: String,
         #[serde(default)]
         is_error: bool,
@@ -602,6 +604,7 @@ impl ChatProjection {
             }
         }
         self.lines.push(ChatLine::ToolResult {
+            call_id: call_id.to_owned(),
             text: text.into(),
             is_error,
         });
@@ -751,8 +754,10 @@ pub fn estimate_line_bytes(line: &ChatLine) -> usize {
         ChatLine::ArtifactText { text }
         | ChatLine::Reasoning { text, .. }
         | ChatLine::Tool { text }
-        | ChatLine::ToolResult { text, .. }
         | ChatLine::Status { text } => BASE + text.len(),
+        ChatLine::ToolResult { text, call_id, .. } => {
+            BASE + text.len() + call_id.len()
+        }
         ChatLine::ToolCall {
             name,
             target,
@@ -978,6 +983,7 @@ mod tests {
         assert_eq!(
             projection.lines[1],
             ChatLine::ToolResult {
+                call_id: "call-1".into(),
                 text: "contents".into(),
                 is_error: false
             }

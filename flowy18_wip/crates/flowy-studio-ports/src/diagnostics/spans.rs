@@ -145,7 +145,7 @@ pub fn project_diagnostic_spans(
                 running,
             } => {
                 let paired_line_result = match lines.get(line_ix + 1) {
-                    Some(ChatLine::ToolResult { text, is_error }) => {
+                    Some(ChatLine::ToolResult { text, is_error, .. }) => {
                         line_ix += 1;
                         Some((text.as_str(), *is_error))
                     }
@@ -218,7 +218,7 @@ pub fn project_diagnostic_spans(
                 });
                 span_tel_order.push(matched_tel.map(|(ord, _)| ord));
             }
-            ChatLine::ToolResult { text, is_error } if *is_error => {
+            ChatLine::ToolResult { text, is_error, .. } if *is_error => {
                 let redacted = redact_diagnostic_payload(text);
                 let summary = redact_then_clip_error_tail(text, &redacted, 120);
                 spans.push(InvocationSpan {

@@ -107,7 +107,29 @@ impl ChatFeed {
         cx: &Context<'_, Self>,
     ) -> Option<gpui::AnyElement> {
         let turn = self.user_turn_ordinals.get(&index)?;
-        let qs = self.turn_question_statuses.get(turn)?;
+        let statuses = self.turn_question_statuses.get(turn)?;
+        let badges: Vec<_> = statuses
+            .iter()
+            .filter_map(|qs| self.child_badge(index, row_id, qs, cx))
+            .collect();
+        (!badges.is_empty()).then(|| {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .children(badges)
+                .into_any_element()
+        })
+    }
+
+    fn child_badge(
+        &self,
+        index: usize,
+        row_id: u64,
+        qs: &flowy_agent::QuestionTurnStatus,
+        cx: &Context<'_, Self>,
+    ) -> Option<gpui::AnyElement> {
         if let Some(expected_id) = qs.origin_key.strip_prefix("msg:")
             && let Some(flowy_agent::ChatLine::User {
                 message_id: Some(actual_id),
@@ -220,7 +242,17 @@ impl ChatFeed {
                 self.theme.output_soft().opacity(0.55),
             ),
         };
-        let id = ("chat-question-status", row_id);
+        let target = qs.work_id.as_ref().filter(|id| !id.trim().is_empty());
+        let status_label =
+            if target.is_none() && qs.goal.is_some() && qs.card_id.is_none() {
+                format!("{status_label} · {}", self.t("model.unavailable"))
+            } else {
+                status_label
+            };
+        let id = gpui::SharedString::from(format!(
+            "chat-question-status-{row_id}-{}",
+            target.map_or("", String::as_str)
+        ));
         let content = div()
             .min_w_0()
             .px(self.theme.space(10.))
@@ -240,9 +272,12 @@ impl ChatFeed {
                     .text_color(qs_fg)
                     .child(status_label.clone()),
             );
-        let badge = if let Some(work_id) =
-            qs.work_id.as_ref().filter(|id| !id.trim().is_empty())
-        {
+        #[cfg(test)]
+        let content = content.debug_selector({
+            let name = format!("child-{}", target.map_or("", String::as_str));
+            move || name
+        });
+        let badge = if let Some(work_id) = target {
             let work_id = work_id.clone();
             flowy_ui::interactive(id, status_label, &self.theme)
                 .debug_selector(|| "chat-question-status".to_owned())
@@ -363,6 +398,26 @@ mod tests {
                 events.take().as_slice(),
                 [crate::ports::InspectRequest::Work { work_id }] if work_id == "child-story"
             ));
+        }
+        history.question_statuses[0].phase = QuestionTurnPhase::Failed;
+        let mut sibling = history.question_statuses[0].clone();
+        sibling.work_id = Some("second".into());
+        sibling.phase = QuestionTurnPhase::Completed;
+        history.question_statuses.push(sibling);
+        feed.update(cx, |feed, cx| {
+            feed.sync_history(Some("root".into()), history, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        for (expected, selector) in [
+            ("child-story", "child-child-story"),
+            ("second", "child-second"),
+        ] {
+            let badge = cx.debug_bounds(selector).unwrap();
+            cx.simulate_click(badge.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(
+                matches!(events.take().as_slice(),[crate::ports::InspectRequest::Work{work_id}] if work_id==expected)
+            );
         }
     }
 }

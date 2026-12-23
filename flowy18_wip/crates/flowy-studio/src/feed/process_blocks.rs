@@ -5,6 +5,8 @@ use flowy_ui::prelude::*;
 use gpui::{Context, FontWeight, SharedString, div, prelude::*, px};
 
 use super::ChatFeed;
+use crate::history::progress::State;
+mod timeline;
 
 pub fn tool_result_display_label(
     text: &str,
@@ -391,7 +393,13 @@ impl ChatFeed {
             let copied = self.copied_row.is_some_and(|(id, _)| id == row_id);
             let copy_payload = crate::ports::redact_diagnostic_payload(text);
             let turn_ix = self.turn_index_for_row(index);
-            let call_id = self.tool_call_id_for_error_row(index);
+            let call_id =
+                match self.lines.get(index) {
+                    Some(flowy_agent::ChatLine::ToolResult {
+                        call_id, ..
+                    }) if !call_id.is_empty() => Some(call_id.clone()),
+                    _ => self.tool_call_id_for_error_row(index),
+                };
             let focus = call_id.map_or(
                 crate::ports::InspectFocus::Turn(turn_ix),
                 crate::ports::InspectFocus::ToolCallId,
@@ -601,21 +609,35 @@ impl ChatFeed {
         block.into_any_element()
     }
 
-    fn progress_title(&self, summary_text: String, is_live: bool) -> gpui::Div {
-        let leading_indicator = if is_live {
-            div()
-                .size(px(6.))
-                .rounded_full()
-                .bg(self.theme.status_active())
-                .into_any_element()
-        } else {
-            theme::icons::check()
-                .size(px(12.))
-                .text_color(self.theme.status_verified())
-                .into_any_element()
-        };
+    fn progress_title(&self, summary_text: String, state: State) -> gpui::Div {
+        let is_live = state == State::Active;
+        let leading_indicator =
+            if matches!(state, State::Waiting | State::Failed) {
+                theme::icons::circle_alert()
+                    .size(px(13.))
+                    .text_color(self.theme.status_attention())
+                    .into_any_element()
+            } else if state == State::Unknown {
+                theme::icons::list_check()
+                    .size(px(12.))
+                    .text_color(self.theme.muted())
+                    .into_any_element()
+            } else if is_live {
+                div()
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(self.theme.status_active())
+                    .into_any_element()
+            } else {
+                theme::icons::check()
+                    .size(px(12.))
+                    .text_color(self.theme.status_verified())
+                    .into_any_element()
+            };
 
         div()
+            .max_w_full()
+            .min_w_0()
             .h(px(26.))
             .pl(self.theme.space(2.))
             .flex()
@@ -624,7 +646,8 @@ impl ChatFeed {
             .child(leading_indicator)
             .child(
                 div()
-                    .flex_none()
+                    .min_w_0()
+                    .truncate()
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if is_live {
@@ -640,8 +663,7 @@ impl ChatFeed {
         &self,
         index: usize,
         fold: crate::history::Fold,
-        line: &flowy_agent::ChatLine,
-        cx: &mut Context<'_, Self>,
+        cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
         let row_id = self.row_ids[index];
         let meta = self.projection.fold_meta.get(&index);
@@ -652,20 +674,12 @@ impl ChatFeed {
         };
         let accessible_title = self.t(key);
         let show = !fold.expanded;
-        let is_live = meta.is_some_and(|m| m.live);
         let policy = self.effective_motion_policy(cx);
-
-        let summary_text = meta.map_or_else(
-            || accessible_title.clone(),
-            |m| {
-                let count = m.step_count.max(1).to_string();
-                if m.live {
-                    self.tf("chat.steps_live_summary", &[("count", &count)])
-                } else {
-                    self.tf("chat.steps_done_summary", &[("count", &count)])
-                }
-            },
+        let (summary_text, state) = meta.map_or_else(
+            || (accessible_title.clone(), State::Unknown),
+            |m| self.progress_summary(m),
         );
+        let accessible_title = format!("{summary_text} · {accessible_title}");
         // A plain button keeps the standard invoke path (pointer, keyboard and
         // UIA click all land on the same handler); an expanded a11y state would
         // turn the node into a menu button whose invoke is never delivered.
@@ -685,7 +699,7 @@ impl ChatFeed {
         .gap(self.theme.space(6.))
         .cursor_pointer()
         .hover(|style| style.bg(self.theme.output_soft()))
-        .child(self.progress_title(summary_text, is_live))
+        .child(self.progress_title(summary_text, state))
         .child(div().flex_none().text_color(self.theme.muted()).child(
             if fold.expanded {
                 theme::icons::chevron_down().size(px(12.))
@@ -704,14 +718,20 @@ impl ChatFeed {
             .items_start()
             .gap(self.theme.space(6.))
             .child(fold_button)
-            .when(fold.expanded, |col| {
-                let body = div()
-                    .w_full()
-                    .ml(px(8.))
-                    .pl(self.theme.space(12.))
-                    .border_l_1()
-                    .border_color(self.theme.hairline())
-                    .child(self.chat_line(index, line, cx));
+            .when_some(meta.filter(|_| fold.expanded), |col, meta| {
+                let body = if let flowy_agent::ChatLine::Tool { text } =
+                    &self.lines[index]
+                {
+                    div().w_full().child(self.tool_output_block(
+                        index,
+                        text,
+                        false,
+                        "chat-tool-legacy",
+                        cx,
+                    ))
+                } else {
+                    self.progress_details(index, meta, cx)
+                };
                 col.child(crate::motion::auto_height_reveal(
                     ("turn-fold-reveal", row_id),
                     0.0,

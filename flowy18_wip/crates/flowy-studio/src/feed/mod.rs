@@ -104,7 +104,7 @@ pub struct ChatFeed {
     pub(in crate::feed) turn_attentions:
         HashMap<usize, Vec<flowy_agent::AttentionItem>>,
     pub(in crate::feed) turn_question_statuses:
-        HashMap<usize, QuestionTurnStatus>,
+        HashMap<usize, Vec<QuestionTurnStatus>>,
     pub(in crate::feed) user_turn_ordinals: HashMap<usize, usize>,
     history: ChatHistory,
     suppress_trailing_stopped: bool,
@@ -634,7 +634,7 @@ impl ChatFeed {
     #[cfg(test)]
     pub(crate) const fn test_turn_question_statuses(
         &self,
-    ) -> &HashMap<usize, QuestionTurnStatus> {
+    ) -> &HashMap<usize, Vec<QuestionTurnStatus>> {
         &self.turn_question_statuses
     }
 

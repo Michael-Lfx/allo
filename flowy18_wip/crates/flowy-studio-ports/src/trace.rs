@@ -83,7 +83,7 @@ pub fn collect_session_traces(
                         ),
                     );
                 }
-                ChatLine::ToolResult { text, is_error } if *is_error => {
+                ChatLine::ToolResult { text, is_error, .. } if *is_error => {
                     push(
                         TraceLevel::Error,
                         "tool_error",

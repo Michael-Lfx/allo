@@ -113,7 +113,7 @@ fn main() {
             } => println!(
                 "[{index}] tool_call: {name} target={target} running={running}"
             ),
-            ChatLine::ToolResult { text, is_error } => {
+            ChatLine::ToolResult { text, is_error, .. } => {
                 println!("[{index}] tool_result: error={is_error} {text}");
             }
             ChatLine::Status { text } => println!("[{index}] status: {text}"),

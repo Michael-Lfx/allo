@@ -546,6 +546,7 @@ fn chat_history_multi_router_and_active_workers_zero_clone_benchmark() {
             running: false,
         });
         router_lines.push(ChatLine::ToolResult {
+            call_id: String::new(),
             text: json!({ "work_id": format!("w-active-{worker}") })
                 .to_string(),
             is_error: false,
@@ -679,11 +680,13 @@ fn collect_work_dispatch_turns_pairs_batched_tools_and_resets_across_turns() {
             running: false,
         },
         ChatLine::ToolResult {
-            text: r#"{"work_id":"w-batch"}"#.into(),
+            call_id: "c-batch-2".into(),
+            text: r#"{"root_session_id":"r-1","works":[]}"#.into(),
             is_error: false,
         },
         ChatLine::ToolResult {
-            text: r#"{"root_session_id":"r-1","works":[]}"#.into(),
+            call_id: "c-batch-1".into(),
+            text: r#"{"work_id":"w-batch"}"#.into(),
             is_error: false,
         },
         // Turn 2: non-dispatch tool must not inherit Turn 0's orphaned `dispatch_work`.
@@ -699,6 +702,7 @@ fn collect_work_dispatch_turns_pairs_batched_tools_and_resets_across_turns() {
             running: false,
         },
         ChatLine::ToolResult {
+            call_id: String::new(),
             text: r#"{"work_id":"w-stale"}"#.into(),
             is_error: false,
         },
@@ -715,6 +719,7 @@ fn collect_work_dispatch_turns_pairs_batched_tools_and_resets_across_turns() {
             running: false,
         },
         ChatLine::ToolResult {
+            call_id: String::new(),
             text: r#"{"work_id":"w-revise","receipt_id":"rcpt-1"}"#.into(),
             is_error: false,
         },
@@ -737,10 +742,12 @@ fn collect_work_dispatch_turns_pairs_batched_tools_and_resets_across_turns() {
             running: false,
         },
         ChatLine::ToolResult {
+            call_id: String::new(),
             text: r#"{"work_id":"w-revise","receipt_id":"rcpt-1"}"#.into(),
             is_error: false,
         },
         ChatLine::ToolResult {
+            call_id: String::new(),
             text: r#"{"work_id":"w-revise","receipt_id":"rcpt-2"}"#.into(),
             is_error: false,
         },
@@ -783,6 +790,7 @@ fn extract_session_preview_skips_mid_turn_tool_preambles() {
             running: false,
         },
         ChatLine::ToolResult {
+            call_id: String::new(),
             text: "{\"work_id\":\"w1\"}".into(),
             is_error: false,
         },
