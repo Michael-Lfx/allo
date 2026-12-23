@@ -5871,8 +5871,38 @@ fn composer_redraw_reuses_feed_until_content_or_bounds_change(
         draw(cx);
         let edge = cx.debug_bounds("test-composer").unwrap().top();
         let viewport = cx.read_entity(&feed, |f, _| f.list.viewport_bounds());
-        assert!(viewport.bottom() > edge);
+        assert_eq!(viewport.bottom(), edge);
         assert!(cx.debug_bounds("chat-user-bubble").unwrap().bottom() < edge);
+    }
+    feed.update(cx, |f, c| {
+        let mut rows: Vec<_> =
+            (0..100).map(|i| user_line(format!("Row {i}"))).collect();
+        rows.extend([
+            ChatLine::Tool {
+                text: "done".into(),
+            },
+            assistant_line("Finished"),
+        ]);
+        f.sync_history(
+            Some("chat".into()),
+            ChatHistory {
+                rows,
+                status: TurnStatus::Completed,
+                ..ChatHistory::default()
+            },
+            c,
+        );
+        f.jump_to_latest(c);
+    });
+    for height in [96., 180.] {
+        host.update(cx, |h, c| {
+            h.height = px(height);
+            c.notify();
+        });
+        draw(cx);
+        let edge = cx.debug_bounds("test-composer").unwrap().top();
+        let steps = cx.debug_bounds("chat-turn-fold").unwrap();
+        assert!(steps.bottom() <= edge - px(12.));
     }
     feed.update(cx, |f, c| {
         f.list.scroll_to(ListOffset {

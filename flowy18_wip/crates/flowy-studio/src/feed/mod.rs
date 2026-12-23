@@ -1038,9 +1038,9 @@ impl Render for ChatFeed {
             focus.focus(window, cx);
         }
         let weak = cx.weak_entity();
-        // Extend only the scroll viewport under the composer. Its flex slot
-        // still tracks the live editor, attachments and any intervening cards.
-        let overlap = px(24.);
+        // Keep the viewport inside its flex slot. The tail needs room for
+        // the streaming glide even when the composer grows.
+        let tail_padding = px(36.);
         let canvas = self.theme.canvas();
         let follow = self
             .streaming_reply()
@@ -1098,7 +1098,7 @@ impl Render for ChatFeed {
                 .unwrap_or_else(|_| div().into_any_element())
             })
             .size_full()
-            .pb(overlap + px(12.)),
+            .pb(tail_padding),
         );
         let top = self.list.logical_scroll_top();
         let scroll_changed = self.last_seen_scroll_top != Some(top);
@@ -1230,22 +1230,14 @@ impl Render for ChatFeed {
             .min_w_0()
             .min_h_0()
             .size_full()
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .bottom(-overlap)
-                    .child(scroll_host),
-            )
+            .child(scroll_host)
             .child(
                 div()
                     .absolute()
                     .left_0()
                     .right_0()
-                    .bottom(-overlap)
-                    .h(overlap + px(12.))
+                    .bottom_0()
+                    .h(px(12.))
                     .bg(gpui::linear_gradient(
                         180.,
                         gpui::linear_color_stop(canvas.opacity(0.), 0.),
