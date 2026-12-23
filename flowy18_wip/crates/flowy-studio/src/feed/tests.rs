@@ -1126,6 +1126,9 @@ fn hover_bar_keeps_fixed_height_and_emits_quote_for_user_and_final_assistant(
                         is_error: false,
                     },
                     assistant_line("已完成最新汇总结论。"),
+                    ChatLine::Artifact {
+                        artifact_id: "report".into(),
+                    },
                 ],
                 streaming: None,
                 status: TurnStatus::Completed,
@@ -1154,6 +1157,10 @@ fn hover_bar_keeps_fixed_height_and_emits_quote_for_user_and_final_assistant(
     let final_bubble = cx
         .debug_bounds("chat-final-bubble")
         .expect("final bubble rendered");
+
+    let attachment = cx.debug_bounds("chat-artifact-preview").unwrap();
+    assert!(final_bubble.bottom() <= attachment.top());
+    assert!(attachment.bottom() <= final_bar_before.top());
 
     // Moving pointer onto the final bubble preserves exact fixed bar height and emits Quote on click.
     cx.simulate_mouse_move(
@@ -5871,8 +5878,38 @@ fn composer_redraw_reuses_feed_until_content_or_bounds_change(
         draw(cx);
         let edge = cx.debug_bounds("test-composer").unwrap().top();
         let viewport = cx.read_entity(&feed, |f, _| f.list.viewport_bounds());
-        assert!(viewport.bottom() > edge);
+        assert_eq!(viewport.bottom(), edge);
         assert!(cx.debug_bounds("chat-user-bubble").unwrap().bottom() < edge);
+    }
+    feed.update(cx, |f, c| {
+        let mut rows: Vec<_> =
+            (0..100).map(|i| user_line(format!("Row {i}"))).collect();
+        rows.extend([
+            ChatLine::Tool {
+                text: "done".into(),
+            },
+            assistant_line("Finished"),
+        ]);
+        f.sync_history(
+            Some("chat".into()),
+            ChatHistory {
+                rows,
+                status: TurnStatus::Completed,
+                ..ChatHistory::default()
+            },
+            c,
+        );
+        f.jump_to_latest(c);
+    });
+    for height in [96., 180.] {
+        host.update(cx, |h, c| {
+            h.height = px(height);
+            c.notify();
+        });
+        draw(cx);
+        let edge = cx.debug_bounds("test-composer").unwrap().top();
+        let steps = cx.debug_bounds("chat-turn-fold").unwrap();
+        assert!(steps.bottom() <= edge - px(12.));
     }
     feed.update(cx, |f, c| {
         f.list.scroll_to(ListOffset {

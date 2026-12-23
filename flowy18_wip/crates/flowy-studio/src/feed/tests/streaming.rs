@@ -242,8 +242,9 @@ fn streaming_selection_pins_visible_lines_across_completion(
     let feed = cx.read_entity(&reader, |r, _| r.0.clone());
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let bounds = cx.debug_bounds("chat-final-bubble").unwrap();
-    let start = point(bounds.left() + px(3.), px(120.));
-    let end = point(bounds.left() + px(140.), px(186.));
+    // Start inside a visible line, clear of the blank paragraph separator.
+    let start = point(bounds.left() + px(3.), px(96.));
+    let end = point(bounds.left() + px(140.), px(162.));
     let mods = Modifiers::default();
     cx.simulate_mouse_down(start, MouseButton::Left, mods);
     cx.simulate_mouse_move(end, Some(MouseButton::Left), mods);
