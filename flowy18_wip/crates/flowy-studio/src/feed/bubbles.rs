@@ -196,7 +196,7 @@ impl ChatFeed {
         cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
         if let Some(fold) = self.projection.folds.get(&index).copied() {
-            return self.turn_fold_capsule(index, fold, line, cx);
+            return self.turn_fold_capsule(index, fold, cx);
         }
         let is_nested = self.projection.process_rows.contains(&index)
             || matches!(
@@ -284,6 +284,14 @@ impl ChatFeed {
     /// The stream cursor may disappear between packets. Only inspect the
     /// current turn, excluding queued follow-ups and private process rows.
     pub(crate) fn foreground_wait(&self, action: Option<&str>) -> bool {
+        if self
+            .projection
+            .fold_meta
+            .values()
+            .any(|m| m.live && m.progress.owns_action())
+        {
+            return false;
+        }
         if self.window_has_newer || self.streaming_reply().is_some() {
             return false;
         }
@@ -298,11 +306,13 @@ impl ChatFeed {
                         .user_turn_ordinals
                         .get(&index)
                         .and_then(|turn| self.turn_question_statuses.get(turn));
-                    return phase.is_none_or(|q| {
-                        matches!(
-                            q.phase,
-                            flowy_agent::QuestionTurnPhase::Processing
-                        )
+                    return phase.is_none_or(|statuses| {
+                        statuses.iter().all(|q| {
+                            matches!(
+                                q.phase,
+                                flowy_agent::QuestionTurnPhase::Processing
+                            )
+                        })
                     });
                 }
                 ChatLine::Assistant { text, .. }
@@ -595,7 +605,7 @@ impl ChatFeed {
             ChatLine::Tool { text } => self
                 .tool_output_block(index, text, false, "chat-tool-legacy", cx)
                 .into_any_element(),
-            ChatLine::ToolResult { text, is_error } => {
+            ChatLine::ToolResult { text, is_error, .. } => {
                 let label = if *is_error {
                     crate::pending_card::sanitize_public_error_summary(
                         text,

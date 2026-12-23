@@ -118,6 +118,7 @@ impl ChatFeed {
         };
         let origin_pills = self.origin_attention_pills(index, row_id, cx);
 
+        let status = self.question_status_badge(index, row_id, &clean, cx);
         let card = div()
             .debug_selector(|| "chat-user-bubble".to_owned())
             .flex_shrink(1.)
@@ -195,10 +196,7 @@ impl ChatFeed {
                 true,
                 cx,
             ))
-            .when_some(
-                self.question_status_badge(index, row_id, cx),
-                gpui::ParentElement::child,
-            )
+            .when_some(status, gpui::ParentElement::child)
             .into_any_element()
     }
 

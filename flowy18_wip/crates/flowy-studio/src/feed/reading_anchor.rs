@@ -161,7 +161,7 @@ pub fn line_content_fingerprint(line: &ChatLine) -> (u64, u64) {
             mix(b"c", call_id);
             running.hash(&mut h1);
         }
-        ChatLine::ToolResult { text, is_error } => {
+        ChatLine::ToolResult { text, is_error, .. } => {
             mix(b"tx", text);
             is_error.hash(&mut h1);
         }

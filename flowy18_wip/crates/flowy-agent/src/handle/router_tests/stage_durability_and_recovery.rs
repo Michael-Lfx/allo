@@ -473,7 +473,7 @@ fn stage2_card_suspension_red_error_suppression_single_batch_dedup_and_crash_res
         .filter(|l| {
             matches!(
                 l,
-                ChatLine::ToolResult { text, is_error: true }
+                ChatLine::ToolResult { text, is_error: true, .. }
                     if text.contains("USER_CHOICE_REQUIRED")
                         || text.contains("TOOL_APPROVAL_REQUIRED")
             )
@@ -589,7 +589,7 @@ fn stage2_card_suspension_red_error_suppression_single_batch_dedup_and_crash_res
     assert_eq!(
         rebuilt_lines
             .iter()
-            .filter(|l| matches!(l, ChatLine::ToolResult { text, is_error: true } if text.contains("USER_CHOICE_REQUIRED")))
+            .filter(|l| matches!(l, ChatLine::ToolResult { text, is_error: true, .. } if text.contains("USER_CHOICE_REQUIRED")))
             .count(),
         0
     );
@@ -604,7 +604,7 @@ fn stage2_card_suspension_red_error_suppression_single_batch_dedup_and_crash_res
     assert!(
         after_err_lines.iter().any(|l| matches!(
             l,
-            ChatLine::ToolResult { text, is_error: true }
+            ChatLine::ToolResult { text, is_error: true, .. }
                 if text.contains("INVALID_ARGS")
         )),
         "real tool errors must remain visible: {after_err_lines:?}"

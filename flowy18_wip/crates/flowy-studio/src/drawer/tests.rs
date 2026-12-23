@@ -390,6 +390,7 @@ fn collect_step_turns_groups_by_user_pairs_tools_and_flags_errors() {
             running: true,
         },
         ChatLine::ToolResult {
+            call_id: String::new(),
             text: "rows: 10".into(),
             is_error: false,
         },
@@ -1529,6 +1530,7 @@ fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settl
             running: false,
         },
         ChatLine::ToolResult {
+            call_id: String::new(),
             text: "first output".into(),
             is_error: false,
         },
@@ -1544,6 +1546,7 @@ fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settl
             running: false,
         },
         ChatLine::ToolResult {
+            call_id: String::new(),
             text: "detailed second-turn tool output payload".into(),
             is_error: false,
         },
@@ -1821,6 +1824,7 @@ fn historical_turn_and_step_item_preserve_spring_glide_across_lazy_unmount(
             running: false,
         },
         ChatLine::ToolResult {
+            call_id: String::new(),
             text: "historical turn tool output payload".into(),
             is_error: false,
         },
@@ -1836,6 +1840,7 @@ fn historical_turn_and_step_item_preserve_spring_glide_across_lazy_unmount(
             running: false,
         },
         ChatLine::ToolResult {
+            call_id: String::new(),
             text: "latest turn detailed tool output payload for nested glide"
                 .into(),
             is_error: false,
@@ -2331,6 +2336,7 @@ fn bench_history_rows(turn_count: usize) -> Vec<ChatLine> {
             running: false,
         });
         rows.push(ChatLine::ToolResult {
+            call_id: String::new(),
             text: format!("loaded 120 rows from data_{t}.csv"),
             is_error: false,
         });

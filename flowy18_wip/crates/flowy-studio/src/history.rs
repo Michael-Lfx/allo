@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use flowy_agent::{ChatLine, ChatLineRole};
 
+pub mod progress;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fold {
     /// Source index of the first collapsible row.
@@ -12,6 +14,7 @@ pub struct Fold {
 /// Aggregated summary metadata for a collapsed or expandable turn process block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoldMeta {
+    pub(crate) progress: progress::Progress,
     pub step_count: usize,
     pub live: bool,
     pub active_step: Option<String>,
@@ -320,6 +323,7 @@ fn summarize_turn_process(
     let live = turn_still_running;
     let mut active_step: Option<String> = None;
 
+    let progress = progress::Progress::project(&lines[range.clone()], live);
     for source in range {
         let line = &lines[source];
         let role = roles.get(source).copied().unwrap_or(ChatLineRole::Legacy);
@@ -361,6 +365,7 @@ fn summarize_turn_process(
         fallback_results.max(1)
     };
     FoldMeta {
+        progress,
         step_count,
         live,
         active_step,
@@ -401,14 +406,17 @@ mod tests {
                 submission: None,
             },
             ChatLine::ToolResult {
+                call_id: String::new(),
                 text: "ok".into(),
                 is_error: false,
             },
             ChatLine::ToolResult {
+                call_id: String::new(),
                 text: "error".into(),
                 is_error: true,
             },
             ChatLine::ToolResult {
+                call_id: String::new(),
                 text: "more".into(),
                 is_error: false,
             },
@@ -463,6 +471,7 @@ mod tests {
                 submission: None,
             },
             ChatLine::ToolResult {
+                call_id: String::new(),
                 text: "saved".into(),
                 is_error: false,
             },
@@ -498,10 +507,12 @@ mod tests {
                 submission: None,
             },
             ChatLine::ToolResult {
+                call_id: String::new(),
                 text: "generated".into(),
                 is_error: false,
             },
             ChatLine::ToolResult {
+                call_id: String::new(),
                 text: "published".into(),
                 is_error: false,
             },
@@ -539,6 +550,7 @@ mod tests {
                 running: false,
             },
             ChatLine::ToolResult {
+                call_id: String::new(),
                 text: "created 3 slides".into(),
                 is_error: false,
             },
@@ -549,6 +561,7 @@ mod tests {
                 running: true,
             },
             ChatLine::ToolResult {
+                call_id: String::new(),
                 text: "warning error".into(),
                 is_error: true,
             },
@@ -626,6 +639,7 @@ mod tests {
                 running: false,
             },
             ChatLine::ToolResult {
+                call_id: String::new(),
                 text: "{\"work_id\":\"w1\"}".into(),
                 is_error: false,
             },
@@ -640,6 +654,7 @@ mod tests {
                 running: false,
             },
             ChatLine::ToolResult {
+                call_id: String::new(),
                 text: "running".into(),
                 is_error: false,
             },
@@ -704,6 +719,7 @@ mod tests {
                 running: false,
             },
             ChatLine::ToolResult {
+                call_id: String::new(),
                 text: "{\"work_id\":\"w1\"}".into(),
                 is_error: false,
             },
@@ -761,6 +777,7 @@ mod tests {
                 running: false,
             },
             ChatLine::ToolResult {
+                call_id: String::new(),
                 text: "{\"work_id\":\"w2\"}".into(),
                 is_error: false,
             },
@@ -792,6 +809,7 @@ mod tests {
                 running: false,
             },
             ChatLine::ToolResult {
+                call_id: String::new(),
                 text: "first step".into(),
                 is_error: false,
             },
@@ -868,6 +886,7 @@ mod tests {
                 running: false,
             },
             ChatLine::ToolResult {
+                call_id: String::new(),
                 text: "ok".into(),
                 is_error: false,
             },
@@ -918,6 +937,7 @@ mod tests {
                 running: false,
             },
             ChatLine::ToolResult {
+                call_id: String::new(),
                 text: "ok".into(),
                 is_error: false,
             },
@@ -984,6 +1004,7 @@ mod tests {
                 running: false,
             },
             ChatLine::ToolResult {
+                call_id: String::new(),
                 text: "ok".into(),
                 is_error: false,
             },

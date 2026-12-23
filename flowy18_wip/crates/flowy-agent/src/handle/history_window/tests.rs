@@ -59,6 +59,7 @@ fn make_turn_lines(
             running: false,
         },
         ChatLine::ToolResult {
+            call_id: String::new(),
             text: format!("ok-{t}"),
             is_error: false,
         },
@@ -526,6 +527,7 @@ fn h03_last_twenty_turns_keep_global_indices_and_child_cards_and_followups() {
                 running: false,
             });
             rebuilt.push(ChatLine::ToolResult {
+                call_id: String::new(),
                 text: json!({"work_id":"w-0","receipt_id":"rc-0"}).to_string(),
                 is_error: false,
             });
@@ -555,6 +557,7 @@ fn h03_last_twenty_turns_keep_global_indices_and_child_cards_and_followups() {
                 running: false,
             });
             rebuilt.push(ChatLine::ToolResult {
+                call_id: String::new(),
                 text: json!({"work_id":"w-95","receipt_id":"rc-95"})
                     .to_string(),
                 is_error: false,
@@ -569,6 +572,18 @@ fn h03_last_twenty_turns_keep_global_indices_and_child_cards_and_followups() {
     // Add child worker w-95 emitting a duplicate of `art-dup-early` (must NOT
     // re-appear in 80..100!) and a fresh artifact `art-w95`, plus a Verification.
     let mut rec = engine.session("r-h03").unwrap();
+    rec.dispatch_requests.insert(
+        "dc-95".into(),
+        DispatchRecord {
+            request_id: "dc-95".into(),
+            fingerprint: "fp-95".into(),
+            worker_id: "w-95".into(),
+            receipt_id: "rc-95".into(),
+            origin_message_id: Some("u-000095".into()),
+            dispatch_identity: None,
+            created_at_ms: 100,
+        },
+    );
     rec.card_origins.insert("card-t0".into(), "u-000000".into());
     rec.card_origins
         .insert("card-t95".into(), "u-000095".into());
@@ -759,6 +774,63 @@ fn h03_last_twenty_turns_keep_global_indices_and_child_cards_and_followups() {
     }
     assert_eq!(rows, full.rows);
     assert_eq!(roles, full.roles);
+
+    // Only the Worker changes. A Router poll must still deliver both events.
+    let mut poll = req("r-h03", ChatHistoryDirection::Latest, 20);
+    lock(&handle.inner.state.live)
+        .get_mut("w-95")
+        .unwrap()
+        .projection
+        .push_tool_call("web_search", "private", "search");
+    let started = handle.chat_history_window(&poll);
+    assert_eq!(started.child_activity["w-95"].started_ms, Some(100));
+    assert!(matches!(
+        started.child_activity["w-95"].rows.as_ref(),
+        [ChatLine::ToolCall { running: true, .. }]
+    ));
+    lock(&handle.inner.state.live)
+        .get_mut("w-95")
+        .unwrap()
+        .projection
+        .finish_tool_call(
+            "search",
+            r#"{"status":"parsed","results":[{"url":"https://example.org"}]}"#,
+            false,
+        );
+    poll.known_revision = Some(started.revision);
+    let finished = handle.chat_history_window(&poll);
+    assert_ne!(started.revision, finished.revision);
+    assert_eq!(finished.history.rows, started.history.rows);
+    assert!(
+        matches!(finished.child_activity["w-95"].rows.last(),Some(ChatLine::ToolResult{text,..}) if text.contains("example.org"))
+    );
+
+    let mut rec = engine.session("r-h03").unwrap();
+    rec.pending_cards.clear();
+    let result = QuestionResultRecord {
+        worker_id: "w-95".into(),
+        origin_message_id: Some("u-000095".into()),
+        receipt_id: Some("rc-95".into()),
+        result_key: "result-95".into(),
+        body: "Three routes found".into(),
+        contract_revision: 1,
+        delivered_to_chat: true,
+        updated_at_ms: 4200,
+        ..Default::default()
+    };
+    rec.question_results.push(result.clone());
+    rec.question_results.push(QuestionResultRecord {
+        receipt_id: Some("different".into()),
+        body: "Wrong receipt".into(),
+        updated_at_ms: 4300,
+        result_key: "different".into(),
+        ..result
+    });
+    engine.insert_session(rec).unwrap();
+    let settled = handle.chat_history_window(&poll);
+    let info = &settled.child_activity["w-95"];
+    assert_eq!(info.ended_ms, Some(4200));
+    assert_eq!(info.conclusion.as_deref(), Some("Three routes found"));
 
     drop(handle);
     let _ = std::fs::remove_dir_all(root);
@@ -1112,6 +1184,7 @@ fn r3_r8_r9_r10_path_lookup_qsum_window_bounds_and_cache() {
                 running: false,
             });
             rebuilt.push(ChatLine::ToolResult {
+                call_id: String::new(),
                 text: json!({"work_id":"w-20","receipt_id":"rc-20"})
                     .to_string(),
                 is_error: false,
@@ -1125,6 +1198,7 @@ fn r3_r8_r9_r10_path_lookup_qsum_window_bounds_and_cache() {
                 running: false,
             });
             rebuilt.push(ChatLine::ToolResult {
+                call_id: String::new(),
                 text: json!({"work_id":"w-30","receipt_id":"rc-30"})
                     .to_string(),
                 is_error: false,

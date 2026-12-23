@@ -477,6 +477,7 @@ pub(super) fn project_messages_with_legacy(
                         let errored = is_error.unwrap_or(false)
                             && !is_suspension_control_signal(&text);
                         lines.push(ChatLine::ToolResult {
+                            call_id: tool_call_id.clone(),
                             text: tool_result_display_text(
                                 tool_name.unwrap_or_default(),
                                 &text,
@@ -591,6 +592,7 @@ pub(super) fn project_messages_with_legacy(
                             let errored = is_error.unwrap_or(false)
                                 && !is_suspension_control_signal(&text);
                             lines.push(ChatLine::ToolResult {
+                                call_id: tool_call_id.clone(),
                                 text: tool_result_display_text(
                                     tool_name, &text,
                                 ),

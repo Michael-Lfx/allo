@@ -332,6 +332,7 @@ fn build_realistic_session_payload(
             submission: None,
         });
         lines.push(ChatLine::ToolResult {
+            call_id: String::new(),
             text: tool_output,
             is_error: false,
         });

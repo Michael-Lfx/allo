@@ -266,6 +266,10 @@ fn sc03c_gap_preserves_sibling_state_and_priority() {
             history.question_statuses[0].phase,
             QuestionTurnPhase::Queued
         );
+        assert_eq!(
+            history.question_statuses[0].work_id.as_deref(),
+            Some(peer.work_id.as_str())
+        );
     }
     let complete = finish(&handle, &router, &peer, SECOND, "已核算合计 17。");
     assert_eq!(complete.missing_items.len(), 0);
@@ -281,7 +285,12 @@ fn sc03c_gap_preserves_sibling_state_and_priority() {
             .unwrap(),
     );
     for history in histories(&handle, &router) {
-        assert_eq!(history.question_statuses.len(), 0);
+        // Only the independent peer completed. The partial work must never
+        // receive its sibling's success badge, including in windowed history.
+        assert_eq!(history.question_statuses.len(), 1);
+        let status = &history.question_statuses[0];
+        assert_eq!(status.work_id.as_deref(), Some(peer.work_id.as_str()));
+        assert_eq!(status.phase, QuestionTurnPhase::Completed);
     }
 }
 

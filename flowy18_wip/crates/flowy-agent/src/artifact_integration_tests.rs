@@ -2482,7 +2482,7 @@ fn pre_tool_ask_persists_across_restart_blocks_hash_mismatch_unblocks_session_b_
         reopened.session_lines(&session_c).iter().any(|line| {
             matches!(
                 line,
-                ChatLine::ToolResult { text, is_error: true }
+                ChatLine::ToolResult { text, is_error: true, .. }
                     if text.contains("USER_DENIED")
             )
         }),

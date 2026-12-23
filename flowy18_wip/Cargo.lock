@@ -3140,6 +3140,7 @@ dependencies = [
  "open",
  "serde_json",
  "tracing",
+ "url",
 ]
 
 [[package]]

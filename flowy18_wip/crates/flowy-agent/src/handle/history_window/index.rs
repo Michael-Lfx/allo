@@ -12,7 +12,7 @@ use flowy_agent_core::types::Role;
 
 use super::ChatHistoryRowKind;
 use crate::handle::chat_projection::{
-    WorkDispatchTurns, verification_dedup_key,
+    WorkDispatchTurns, take_tool_name, verification_dedup_key,
 };
 use crate::handle::work_events;
 use crate::projection::{ChatLine, ChatProjection, estimate_line_bytes};
@@ -61,7 +61,7 @@ pub(super) struct HistoryBoundaryIndex {
     /// Incremental dispatch mapping matching `collect_work_dispatch_turns`.
     pub(super) work_turns: WorkDispatchTurns,
     /// Per-current-turn pending tool call names (matching `collect_work_dispatch_turns`).
-    pending_tool_names: VecDeque<String>,
+    pending_tool_names: VecDeque<(String, String)>,
     /// Count of `Assistant` (excluding intermediate process rows after the last
     /// tool/reasoning is tracked per turn below) + `AutomationResult` rows in
     /// `projection.lines`.
@@ -277,8 +277,14 @@ impl HistoryBoundaryIndex {
         }
 
         match line {
-            ChatLine::ToolCall { name, running, .. } => {
-                self.pending_tool_names.push_back(name.clone());
+            ChatLine::ToolCall {
+                name,
+                running,
+                call_id,
+                ..
+            } => {
+                self.pending_tool_names
+                    .push_back((call_id.clone(), name.clone()));
                 if *running {
                     self.running_tool_rows.push(ix);
                     self.running_tool_count = self.running_tool_rows.len();
@@ -287,8 +293,10 @@ impl HistoryBoundaryIndex {
             ChatLine::ToolResult {
                 text,
                 is_error: false,
+                call_id,
             } => {
-                let prev_tool = self.pending_tool_names.pop_front();
+                let prev_tool =
+                    take_tool_name(&mut self.pending_tool_names, call_id);
                 if let Some(turn) = self.turn_starts.len().checked_sub(1) {
                     record_work_dispatch(
                         &mut self.work_turns,
@@ -298,8 +306,12 @@ impl HistoryBoundaryIndex {
                     );
                 }
             }
-            ChatLine::ToolResult { is_error: true, .. } => {
-                let _ = self.pending_tool_names.pop_front();
+            ChatLine::ToolResult {
+                is_error: true,
+                call_id,
+                ..
+            } => {
+                let _ = take_tool_name(&mut self.pending_tool_names, call_id);
                 self.deliverable_rows.push(ix);
                 summary_changed = true;
             }
@@ -612,7 +624,12 @@ fn hash_line_header(h: &mut impl Hasher, line: &ChatLine) {
             name.hash(h);
             call_id.hash(h);
         }
-        ChatLine::ToolResult { text, is_error } => {
+        ChatLine::ToolResult {
+            text,
+            is_error,
+            call_id,
+        } => {
+            call_id.hash(h);
             is_error.hash(h);
             text.len().hash(h);
         }

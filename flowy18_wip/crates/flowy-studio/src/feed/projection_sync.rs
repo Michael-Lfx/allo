@@ -303,6 +303,7 @@ impl ChatFeed {
         self.sync_history_inner(
             Some(window.session_id),
             window.history,
+            window.child_activity,
             is_paging_or_jump,
             cx,
         );
@@ -373,22 +374,30 @@ impl ChatFeed {
         self.global_verifications = None;
         self.window_total_source_lines = None;
         self.global_deliverables_lines = None;
-        self.sync_history_inner(session, history, false, cx);
+        self.sync_history_inner(session, history, HashMap::new(), false, cx);
     }
 
-    fn sync_history_inner(
+    pub(crate) fn sync_history_inner(
         &mut self,
         session: Option<String>,
         history: ChatHistory,
+        activity: HashMap<String, flowy_agent::ChildActivitySnapshot>,
         is_paging_or_jump: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        let next_statuses: HashMap<usize, QuestionTurnStatus> = history
-            .question_statuses
-            .iter()
-            .map(|qs| (qs.turn_index, qs.clone()))
-            .collect();
-        let mut changed_status_turns = Vec::new();
+        let mut next_statuses: HashMap<usize, Vec<QuestionTurnStatus>> =
+            HashMap::new();
+        for status in &history.question_statuses {
+            next_statuses
+                .entry(status.turn_index)
+                .or_default()
+                .push(status.clone());
+        }
+        if session.as_deref() != Some(self.session.as_str()) {
+            self.child_activity.clear();
+        }
+        let mut changed_status_turns =
+            self.sync_child_activity(&history.question_statuses, activity, cx);
         for (turn, prev) in &self.turn_question_statuses {
             if next_statuses.get(turn) != Some(prev) {
                 changed_status_turns.push(*turn);
@@ -450,6 +459,15 @@ impl ChatFeed {
             self.window_first_turn,
             self.expanded_turn_keys.get(name),
         );
+        // Flat legacy histories use individual list rows as reading anchors.
+        let legacy_expanded = local_expanded.as_ref().map(|keys| {
+            keys.iter()
+                .copied()
+                .filter(|&ix| {
+                    matches!(self.history.rows[ix], ChatLine::Tool { .. })
+                })
+                .collect()
+        });
         let mut projection = Projection::build_live_with_roles(
             &self.history.rows,
             &self.history.roles,
@@ -458,8 +476,15 @@ impl ChatFeed {
                 .filter(|_| matches!(self.history.status, TurnStatus::Running)),
             !self.history.status.is_busy() || self.window_has_newer,
             self.history.pending_user_rows,
-            local_expanded.as_ref(),
+            legacy_expanded.as_ref(),
         );
+        // The public timeline lives inside the anchor. Never expand raw
+        // reasoning, tool parameters or result payloads into the message feed.
+        if let Some(expanded) = local_expanded {
+            for fold in projection.folds.values_mut() {
+                fold.expanded = expanded.contains(&fold.key);
+            }
+        }
         if self.suppress_trailing_stopped
             && !self.window_has_newer
             && matches!(self.history.status, TurnStatus::Stopped)

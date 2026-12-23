@@ -597,6 +597,10 @@ impl ResolvedTheme {
     pub fn file_kind_other(self) -> Rgba {
         self.muted()
     }
+    /// Active paths and glyphs on the conversation task tree.
+    pub fn task_branch(self) -> Rgba {
+        rgb(if self.dark { 0x0094_a6ff } else { 0x0054_62f5 })
+    }
     /// Primary botanical chart series (`Bluebell`) for running Work nodes and trend lines.
     pub fn viz_blue(self) -> Rgba {
         rgb(if self.dark { 0x007e_a2d9 } else { 0x0069_8cc7 })
