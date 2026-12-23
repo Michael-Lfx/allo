@@ -1439,8 +1439,14 @@ fn fix03_dual_window_concurrent_first_send_and_cold_start_drain_create_single_pr
     let (h1, r1) = t1.join().unwrap();
     let (h2, r2) = t2.join().unwrap();
     let winning_id = match (&r1, &r2) {
-        (Ok(id), Err("notice.agent_busy"))
-        | (Err("notice.agent_busy"), Ok(id)) => id.clone(),
+        (
+            Ok(id),
+            Err("notice.agent_busy" | "notice.session_storage_failed"),
+        )
+        | (
+            Err("notice.agent_busy" | "notice.session_storage_failed"),
+            Ok(id),
+        ) => id.clone(),
         (Ok(a), Ok(b)) => {
             assert_eq!(a, b, "concurrent windows must never bind two routers");
             a.clone()
@@ -1478,6 +1484,23 @@ fn fix03_dual_window_concurrent_first_send_and_cold_start_drain_create_single_pr
 
     let w1 = AgentHandle::with_config(dir2.clone(), LlmConfig::default());
     let w2 = AgentHandle::with_config(dir2.clone(), LlmConfig::default());
+    // Under single execution host authority, the unauthorized second handle
+    // fails closed instead of accepting or draining cold-start drafts.
+    assert_eq!(
+        w2.accept_cold_start_draft_submission(
+            flowy_agent_core::PromptSubmission {
+                text: "cold win 2 denied".into(),
+                ..flowy_agent_core::PromptSubmission::default()
+            },
+            SessionOrigin::Project { project_id: None },
+            Some(AgentWorkspace::for_root(p_b.clone())),
+            SessionRole::Router,
+        ),
+        Err("notice.session_storage_failed")
+    );
+    assert!(w2.run_accepted_once().is_err());
+    drop(w2);
+
     let _rcpt1 = w1
         .accept_cold_start_draft_submission(
             flowy_agent_core::PromptSubmission {
@@ -1489,7 +1512,7 @@ fn fix03_dual_window_concurrent_first_send_and_cold_start_drain_create_single_pr
             SessionRole::Router,
         )
         .expect("accept win 1 draft");
-    let _rcpt2 = w2
+    let _rcpt2 = w1
         .accept_cold_start_draft_submission(
             flowy_agent_core::PromptSubmission {
                 text: "cold win 2".into(),
@@ -1501,6 +1524,7 @@ fn fix03_dual_window_concurrent_first_send_and_cold_start_drain_create_single_pr
         )
         .expect("accept win 2 draft");
 
+    let w1_b = w1.clone();
     let bar2 = Arc::new(Barrier::new(2));
     let bar2_a = Arc::clone(&bar2);
     let d1 = std::thread::spawn(move || {
@@ -1511,17 +1535,17 @@ fn fix03_dual_window_concurrent_first_send_and_cold_start_drain_create_single_pr
     let bar2_b = Arc::clone(&bar2);
     let d2 = std::thread::spawn(move || {
         bar2_b.wait();
-        let res = w2.run_accepted_once();
-        (w2, res)
+        let res = w1_b.run_accepted_once();
+        (w1_b, res)
     });
     let (w1, dr1) = d1.join().unwrap();
-    let (w2, dr2) = d2.join().unwrap();
+    let (w1_b, dr2) = d2.join().unwrap();
     assert!(
         dr1.is_ok() && dr2.is_ok(),
         "concurrent cold-start drain must either claim cleanly or release busy without burying: {dr1:?} / {dr2:?}"
     );
     drop(w1);
-    drop(w2);
+    drop(w1_b);
 
     let check = AgentHandle::with_config(dir2.clone(), LlmConfig::default());
     assert_eq!(
@@ -1601,12 +1625,19 @@ fn fix03_cross_window_archived_root_project_switch_and_same_name_never_reactivat
     flowy_core::fs::create_dir_all(&proj_a).unwrap();
     flowy_core::fs::create_dir_all(&proj_b).unwrap();
 
-    // Window A creates & binds primary Router r1, then Window B opens and sees r1.
+    // Window A creates & binds primary Router r1, then hands off execution
+    // authority so Window B opens with stale live state of r1 before Window A
+    // archives r1 on disk.
     let win_a = AgentHandle::with_config(dir.clone(), LlmConfig::default());
     let r1 = win_a
         .ensure_primary_router_session()
         .expect("bind primary router r1");
     win_a.rename_session(&r1, "Shared Topic").expect("name r1");
+    win_a
+        .inner
+        .state
+        .work_pool
+        .release_execution_authority_on_drop();
     let win_b = AgentHandle::with_config(dir.clone(), LlmConfig::default());
     assert_eq!(win_b.primary_router_id(), Some(r1.clone()));
 
@@ -1969,11 +2000,14 @@ fn fix03_rollback_disk_probe_detects_append_message_from_other_handle() {
     // A second independent handle sharing the same store commits the first
     // user turn. Only its JSONL log (`append_message` + metadata patch) is
     // visible to the first handle, whose in-memory engine/live state is empty.
-    // Release the transaction lease here to simulate a writer that entered
-    // the store outside the lease (the production path is serialized by the
-    // separate concurrency regression below); this test isolates the disk
-    // activity probe and rollback refusal.
+    // Release both the transaction lease and execution authority here to simulate
+    // a replacement host that took over the store before h1's stale rollback
+    // runs; this test isolates the disk activity probe and rollback refusal.
     drop(prepared.space_lease.take());
+    h1.inner
+        .state
+        .work_pool
+        .release_execution_authority_on_drop();
     let h2 = AgentHandle::with_config(dir.clone(), LlmConfig::default());
     let ctx_gen = h2.context_generation();
     h2.submit_primary_router_chat_if_active(
@@ -2028,6 +2062,8 @@ fn fix03_rollback_disk_probe_detects_append_message_from_other_handle() {
                 .any(|line| { matches!(line, ChatLine::User { .. }) }),
         "committed cross-handle history must remain readable"
     );
+    drop(h2);
+    drop(h1);
     let reloaded = AgentHandle::with_config(dir.clone(), LlmConfig::default());
     assert!(
         reloaded.session_lines(&rid).iter().any(|line| {
@@ -2040,8 +2076,6 @@ fn fix03_rollback_disk_probe_detects_append_message_from_other_handle() {
         "reopened store must still contain the other handle's committed turn"
     );
     drop(reloaded);
-    drop(h2);
-    drop(h1);
     let _ = flowy_core::fs::remove_dir_all(&dir);
 }
 
@@ -2050,8 +2084,6 @@ fn fix03_primary_transaction_lease_serializes_cross_handle_commit_and_rollback()
 {
     let dir = unique_temp_dir("fix03-primary-tx-lease");
     let h1 = AgentHandle::with_config(dir.clone(), LlmConfig::default());
-    // The second window already exists before h1 starts creating/binding R.
-    let h2 = AgentHandle::with_config(dir.clone(), LlmConfig::default());
     let eng = lock(&h1.inner.engine).clone().expect("engine ready");
     let prepared = {
         let dispatch = lock(&h1.inner.state.dispatch);
@@ -2068,6 +2100,13 @@ fn fix03_primary_transaction_lease_serializes_cross_handle_commit_and_rollback()
         prepared.space_lease.is_some(),
         "prepared fresh Router must carry the cross-process transaction lease"
     );
+    // Hand off execution authority while keeping `prepared.space_lease` held so
+    // the successor host exercises `router_space.lock` serialization directly.
+    h1.inner
+        .state
+        .work_pool
+        .release_execution_authority_on_drop();
+    let h2 = AgentHandle::with_config(dir.clone(), LlmConfig::default());
 
     let (started_tx, started_rx) = std::sync::mpsc::channel();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -2126,6 +2165,7 @@ fn fix03_primary_transaction_lease_serializes_cross_handle_commit_and_rollback()
         "lease-serialized message persisted",
     );
     drop(h2);
+    drop(h1);
     let reloaded = AgentHandle::with_config(dir.clone(), LlmConfig::default());
     let sessions = reloaded.list_sessions();
     assert_eq!(sessions.len(), 1, "exactly one primary Router remains");
@@ -2139,7 +2179,6 @@ fn fix03_primary_transaction_lease_serializes_cross_handle_commit_and_rollback()
         "message committed after rollback must survive reload; rid={rid}, committed_id={committed_id}"
     );
     drop(reloaded);
-    drop(h1);
     let _ = flowy_core::fs::remove_dir_all(&dir);
 }
 
