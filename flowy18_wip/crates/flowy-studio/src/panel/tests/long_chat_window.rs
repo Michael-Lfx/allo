@@ -2092,7 +2092,10 @@ fn h1_pr8_old_page_save_return_attachment_bg_qa_forget_followup(
         ScopedReadOutcome::Fresh { value: None, .. }
     ));
 
+    panel.update(&mut vcx, |p, _| p.agent.prepare_shutdown());
     drop(panel);
+    drop(vcx);
+    super::close_test_windows(cx);
     drop(memory);
     let memory2 = MemoryService::open(MemoryService::default_db_path(&root))
         .expect("reopen memory service");

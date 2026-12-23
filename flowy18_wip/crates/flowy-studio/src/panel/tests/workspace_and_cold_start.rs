@@ -1198,6 +1198,7 @@ fn pr4_legacy_background_task_unifies_survives_restart_and_exits_when_settled(
 
     // 2. Simulate crash / cold restart over the same store root.
     drop(panel1);
+    super::close_test_windows(cx);
     let panel2 = open_studio(cx);
     panel2.update(cx, |panel, cx| {
         let snap = &panel.popover_works;
