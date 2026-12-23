@@ -131,7 +131,9 @@ fn durable_artifact_anchor_resolves_the_projected_row_in_long_history(
 }
 
 #[gpui::test]
-fn processing_yields_only_to_steps_in_the_same_turn(cx: &mut TestAppContext) {
+fn foreground_wait_belongs_to_panel_with_or_without_steps(
+    cx: &mut TestAppContext,
+) {
     let (feed, cx) = cx.add_window_view(|_, cx| {
         let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
         ChatFeed::new(ui, I18n::embedded("Flowy"), Some("steps".into()), cx)
@@ -161,7 +163,7 @@ fn processing_yields_only_to_steps_in_the_same_turn(cx: &mut TestAppContext) {
         feed.sync_history(Some("steps".into()), history.clone(), cx);
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(cx.debug_bounds("chat-question-status").is_some());
+    assert!(cx.debug_bounds("chat-question-status").is_none());
 
     // Keep the question status unchanged as the first step arrives.
     history.rows.push(ChatLine::Tool {
@@ -2872,7 +2874,7 @@ fn s2_t1_ux01_ux02_status_identity_switch_reopen_and_legacy_history(
         ChatFeed::new(ui, I18n::embedded("Flowy"), Some(rid_a.clone()), cx)
     });
 
-    // 1) Frame 1 right after submit (before first delta): Processing badge active immediately.
+    // 1) Frame 1 right after submit (before first delta): Processing is owned by the panel.
     handle
         .submit_router_message(&rid_a, 62001, "帮我查一下深圳今天的天气")
         .unwrap();
@@ -2888,8 +2890,8 @@ fn s2_t1_ux01_ux02_status_identity_switch_reopen_and_legacy_history(
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        cx.debug_bounds("chat-question-status").is_some(),
-        "question status must appear immediately after submit"
+        cx.debug_bounds("chat-question-status").is_none(),
+        "foreground processing must not duplicate the panel status"
     );
 
     // Wait pre-tool delta while dispatch_gate is still locked.

@@ -216,7 +216,7 @@ fn bg_tasks_dock_slot(
         .items_center()
         .justify_between()
         .gap(theme.space(8.))
-        .child(left)
+        .when(has_pill, |row| row.child(left))
         .child(working);
     div()
         .id("bg-tasks-slot")

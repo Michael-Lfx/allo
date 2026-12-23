@@ -601,20 +601,13 @@ impl ChatFeed {
         block.into_any_element()
     }
 
-    pub(super) fn progress_title(
-        &self,
-        row_id: u64,
-        summary_text: String,
-        is_live: bool,
-        cx: &gpui::App,
-    ) -> gpui::Div {
-        let policy = self.effective_motion_policy(cx);
+    fn progress_title(&self, summary_text: String, is_live: bool) -> gpui::Div {
         let leading_indicator = if is_live {
-            crate::motion::live_dot(
-                ("turn-fold-live-dot", row_id),
-                self.theme.status_active(),
-                policy,
-            )
+            div()
+                .size(px(6.))
+                .rounded_full()
+                .bg(self.theme.status_active())
+                .into_any_element()
         } else {
             theme::icons::check()
                 .size(px(12.))
@@ -673,16 +666,6 @@ impl ChatFeed {
                 }
             },
         );
-        let active_glimpse = meta
-            .filter(|_| !fold.expanded)
-            .and_then(|m| m.active_step.as_deref())
-            .and_then(|raw| {
-                crate::pending_card::sanitize_public_progress_segment(
-                    raw,
-                    &|k| self.t(k),
-                )
-            });
-
         // A plain button keeps the standard invoke path (pointer, keyboard and
         // UIA click all land on the same handler); an expanded a11y state would
         // turn the node into a menu button whose invoke is never delivered.
@@ -702,22 +685,7 @@ impl ChatFeed {
         .gap(self.theme.space(6.))
         .cursor_pointer()
         .hover(|style| style.bg(self.theme.output_soft()))
-        .child(self.progress_title(row_id, summary_text, is_live, cx))
-        .when_some(active_glimpse, |row, glimpse| {
-            row.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .truncate()
-                    .text_xs()
-                    .text_color(self.theme.muted().opacity(0.8))
-                    .child(crate::selectable::label(format!(
-                        "\u{00b7} {glimpse}"
-                    ))),
-            )
-        })
+        .child(self.progress_title(summary_text, is_live))
         .child(div().flex_none().text_color(self.theme.muted()).child(
             if fold.expanded {
                 theme::icons::chevron_down().size(px(12.))

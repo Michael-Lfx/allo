@@ -13,10 +13,11 @@ mod scope_confirm_card;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub use flowy_studio_ports::sanitize::localize_heartbeat_action;
 pub use flowy_studio_ports::sanitize::{
-    format_heartbeat_line_localized, localize_heartbeat_action,
-    public_tool_stage_key, sanitize_public_error_summary,
-    sanitize_public_progress_segment,
+    format_heartbeat_line_localized, public_tool_stage_key,
+    sanitize_public_error_summary, sanitize_public_progress_segment,
 };
 pub use handoff::StopHandoffView;
 pub use handoff::stop_handoff_has_details;

@@ -104,7 +104,6 @@ impl ChatFeed {
         &self,
         index: usize,
         row_id: u64,
-        cx: &gpui::App,
     ) -> Option<gpui::AnyElement> {
         let turn = self.user_turn_ordinals.get(&index)?;
         let qs = self.turn_question_statuses.get(turn)?;
@@ -119,30 +118,9 @@ impl ChatFeed {
         }
         let status_label = {
             let phase_text = match qs.phase {
-                QuestionTurnPhase::Processing => {
-                    if self.projection.questions_with_steps.contains(&index) {
-                        return None;
-                    }
-                    let label = self.t("chat.question_processing");
-                    return Some(
-                        div()
-                            .w_full()
-                            .pt(self.theme.space(8.))
-                            .child(
-                                div()
-                                    .id(("chat-question-status", row_id))
-                                    .debug_selector(|| {
-                                        "chat-question-status".to_owned()
-                                    })
-                                    .role(gpui::Role::Status)
-                                    .aria_label(label.clone())
-                                    .child(self.progress_title(
-                                        row_id, label, true, cx,
-                                    )),
-                            )
-                            .into_any_element(),
-                    );
-                }
+                // The panel owns foreground feedback, including the first
+                // frame before the user row exists. Keep child task badges here.
+                QuestionTurnPhase::Processing => return None,
                 QuestionTurnPhase::Queued => self.t("chat.bg_work_queued"),
                 QuestionTurnPhase::Running => qs
                     .stage_hint

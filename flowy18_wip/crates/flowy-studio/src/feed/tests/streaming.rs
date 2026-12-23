@@ -272,3 +272,35 @@ fn streaming_selection_pins_visible_lines_across_completion(
         );
     }
 }
+
+#[gpui::test]
+fn foreground_wait_does_not_flash_between_packets_or_on_queued_followups(
+    cx: &mut TestAppContext,
+) {
+    let (feed, cx) = cx.add_window_view(|_, cx| {
+        let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
+        ChatFeed::new(ui, I18n::embedded("Flowy"), Some("wait".into()), cx)
+    });
+    for (text, cursor, queued, waiting) in [
+        ("  ", Some(1), false, true),
+        ("Hello", Some(1), false, false),
+        ("Hello", None, false, false),
+        ("Hello", None, true, false),
+    ] {
+        let mut h = snapshot(text, TurnStatus::Running);
+        h.streaming = cursor;
+        if queued {
+            h.rows.push(user_line("next"));
+            h.pending_user_rows = 1;
+        }
+        feed.update(cx, |f, cx| {
+            f.sync_history(Some("wait".into()), h, cx);
+            assert_eq!(f.foreground_wait(Some("chat.thinking")), waiting);
+            assert_eq!(f.foreground_wait(None), waiting);
+            assert_eq!(
+                f.foreground_wait(Some("chat.reading_file")),
+                waiting || cursor.is_none()
+            );
+        });
+    }
+}

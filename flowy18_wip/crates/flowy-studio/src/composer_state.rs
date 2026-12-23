@@ -248,34 +248,92 @@ pub fn status_error_label(message: &str, t: &dyn Fn(&str) -> String) -> String {
     }
 }
 
-/// Formats localized working-indicator text for `status` (including elapsed
-/// duration and live heartbeat action on `TurnStatus::Running`).
+/// Only translate known events. A heartbeat may contain paths, command
+/// arguments or provider diagnostics after the tool name.
 #[must_use]
-pub fn format_working_label(
-    agent: &AgentHandle,
-    status: &TurnStatus,
-    i18n: &I18n,
-) -> String {
+pub fn wait_action(action: &str) -> Option<&'static str> {
+    let name = action.split(':').next()?.trim();
+    match name {
+        "thinking" | "reasoning" => Some("chat.thinking"),
+        "writing" => Some("chat.reply_writing"),
+        "saving_files" => Some("chat.status_saving_files"),
+        "waiting_for_user" => Some("chat.status_waiting_for_user"),
+        "stopping" => Some("chat.status_stopping"),
+        "read_file" => Some("chat.reading_file"),
+        "evaluating tool evidence" => Some("chat.question_processing"),
+        _ if name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => {
+            crate::pending_card::public_tool_stage_key(name)
+        }
+        _ => None,
+    }
+}
+
+#[must_use]
+pub fn wait_duration(elapsed: Option<u64>, i18n: &I18n) -> Option<String> {
+    elapsed
+        .filter(|&s| s >= 10)
+        .map(|s| i18n.tf("chat.duration_secs", &[("n", &s.to_string())]))
+}
+
+#[must_use]
+pub fn format_working_label(status: &TurnStatus, i18n: &I18n) -> String {
     match status {
         TurnStatus::Error { message } => {
             status_error_label(message, &|key: &str| i18n.t(key))
         }
-        TurnStatus::Running => {
-            let secs = agent.working_elapsed_secs().unwrap_or(1).max(1);
-            let duration =
-                i18n.tf("chat.duration_secs", &[("n", &secs.to_string())]);
-            if let Some(session_id) = agent.active_session_id()
-                && let Some(heartbeat) = agent.session_heartbeat(&session_id)
-                && let Some(label) =
-                    crate::pending_card::localize_heartbeat_action(
-                        &heartbeat,
-                        &|key: &str| i18n.t(key),
-                    )
-            {
-                return format!("{label} \u{00b7} {duration}");
-            }
-            i18n.tf("chat.working_for", &[("duration", &duration)])
-        }
         other => i18n.t(other.key()),
+    }
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+    use flowy_i18n::Locale;
+
+    #[test]
+    fn wait_labels_use_only_known_actions_and_real_elapsed_time() {
+        let mut labels = I18n::embedded("Flowy");
+        for (locale, sending, read, web, duration) in [
+            (
+                Locale::ZhCn,
+                "正在发送",
+                "正在阅读文件",
+                "正在检索网页",
+                "10 秒",
+            ),
+            (
+                Locale::En,
+                "Sending",
+                "Reading file",
+                "Searching the web",
+                "10s",
+            ),
+        ] {
+            labels.set_locale(locale);
+            assert_eq!(labels.t("chat.sending"), sending);
+            assert_eq!(
+                labels.t(wait_action("read_file: /private/user.txt").unwrap()),
+                read
+            );
+            assert_eq!(
+                labels.t(wait_action("web_search: secret").unwrap()),
+                web
+            );
+            assert_eq!(wait_duration(None, &labels), None);
+            assert_eq!(wait_duration(Some(9), &labels), None);
+            assert_eq!(
+                wait_duration(Some(10), &labels).as_deref(),
+                Some(duration)
+            );
+        }
+        for raw in [
+            "",
+            "timeout: hidden",
+            "unknown: https://example.org",
+            "run --token x",
+            "http://private",
+        ] {
+            assert_eq!(wait_action(raw), None);
+        }
     }
 }

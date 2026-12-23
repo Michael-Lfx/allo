@@ -48,7 +48,13 @@ impl StudioPanel {
                         panel.process_agent_updates(updates, cx);
                     }
                     panel.sync_dialogue_memory_context(false, cx);
-                    let elapsed = panel.agent.working_elapsed_secs();
+                    let elapsed = matches!(
+                        panel.status,
+                        flowy_agent::TurnStatus::Running
+                    )
+                    .then(|| panel.agent.working_elapsed_secs())
+                    .flatten()
+                    .filter(|&s| s >= 10);
                     if panel.last_elapsed != elapsed {
                         panel.last_elapsed = elapsed;
                         panel.refresh_working(cx);
@@ -644,26 +650,51 @@ impl StudioPanel {
         let retrying_delivery = self.work_actions.read(cx).retrying_delivery();
         let retrying_current = retrying_delivery
             .is_some_and(|session| active_session.as_deref() == Some(session));
-        let label = if self.submission_pending {
-            self.t("chat.status_running")
-        } else if retrying_current {
+        // Queueing another prompt never replaces the active turn or its
+        // confirmation card. A fast reply also wins over dispatch settlement.
+        let running = matches!(self.status, flowy_agent::TurnStatus::Running);
+        let sending = self.submission_pending
+            && !self.status.is_busy()
+            && !matches!(self.status, flowy_agent::TurnStatus::WaitingForUser);
+        let mut elapsed = None;
+        let label = if retrying_current {
             self.t("chat.status_saving_files")
-        } else {
+        } else if sending {
+            self.t("chat.sending")
+        } else if running {
+            let feed = self.feed.read(cx);
+            let heartbeat = active_session
+                .as_deref()
+                .and_then(|sid| self.agent.session_heartbeat(sid));
+            let action = heartbeat.as_ref().map_or_else(
+                || feed.active_tool_stage(),
+                |hb| crate::composer_state::wait_action(&hb.current_action),
+            );
+            if feed.foreground_wait(action) {
+                if action != Some("chat.status_waiting_for_user") {
+                    elapsed = crate::composer_state::wait_duration(
+                        self.agent.working_elapsed_secs(),
+                        &self.i18n,
+                    );
+                }
+                self.t(action.unwrap_or("chat.question_processing"))
+            } else {
+                String::new()
+            }
+        } else if working_line_visible(&self.status) {
             self.working_label(&self.status)
+        } else {
+            String::new()
         };
-        let error = !self.submission_pending
+        let visible = !label.is_empty();
+        let error = !sending
             && !retrying_current
             && matches!(
                 self.status,
                 flowy_agent::TurnStatus::Error { .. }
                     | flowy_agent::TurnStatus::DeliveryFailed
             );
-        let visible = self.submission_pending
-            || retrying_current
-            || (working_line_visible(&self.status)
-                && !(matches!(self.status, flowy_agent::TurnStatus::Running)
-                    && self.feed.read(cx).streaming_reply().is_some()));
-        let retry = !self.submission_pending
+        let retry = !sending
             && retrying_delivery.is_none()
             && matches!(self.status, flowy_agent::TurnStatus::DeliveryFailed);
         let retry_label = if retry {
@@ -680,6 +711,7 @@ impl StudioPanel {
         });
         self.working.update(cx, |working, cx| {
             working.set_label(label, visible, error, cx);
+            working.set_elapsed(elapsed, cx);
             working.set_retry(retry, retry_label, cx);
             if let Some((copy_error_label, copied_label, inspect_error_label)) =
                 error_actions
@@ -698,11 +730,7 @@ impl StudioPanel {
         &self,
         status: &flowy_agent::TurnStatus,
     ) -> String {
-        crate::composer_state::format_working_label(
-            &self.agent,
-            status,
-            &self.i18n,
-        )
+        crate::composer_state::format_working_label(status, &self.i18n)
     }
 
     pub(crate) fn refresh_mention_deliverables(
