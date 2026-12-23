@@ -410,19 +410,25 @@ fn home_workspace_picker_and_chat_header_path_follow_session_first_contract(
         });
         draw(cx);
 
-        // 1. Blank Home renders the unbound workspace trigger next to `+`.
-        assert!(
-            cx.debug_bounds("composer-workspace-trigger").is_some(),
-            "Home composer must show workspace picker trigger: dark={dark}"
-        );
+        // 1. The unbound composer offers a folder only through the add menu.
+        assert!(cx.debug_bounds("composer-workspace-trigger").is_none());
+        assert!(cx.debug_bounds("composer-workspace-chip").is_none());
+        for selector in ["composer-add-trigger", "composer-add-workspace"] {
+            let entry = cx.debug_bounds(selector).expect("folder menu entry");
+            cx.simulate_click(entry.center(), gpui::Modifiers::none());
+            super::test_support::settle_frames(cx);
+        }
+        assert!(cx.debug_bounds("workspace-pick-folder").is_some());
+
         assert!(
             cx.debug_bounds("chat-workspace-path").is_none(),
             "Home top bar must not show a chat workspace path: dark={dark}"
         );
 
-        // 2. Binding a folder preserves draft text and swaps to the bound pill.
+        // 2. Binding a folder preserves draft text and shows the bound pill.
         app.update(cx, |app, cx| {
             app.studio.update(cx, |panel, cx| {
+                panel.close_all_popovers();
                 panel.fill_prompt("draft survives bind", cx);
                 panel.bind_draft_workspace(&folder, cx).unwrap();
             });
@@ -448,7 +454,9 @@ fn home_workspace_picker_and_chat_header_path_follow_session_first_contract(
         cx.read_entity(&app, |app, cx| {
             assert!(app.studio.read(cx).draft_workspace.is_none());
         });
-        assert!(cx.debug_bounds("composer-workspace-trigger").is_some());
+        assert!(cx.debug_bounds("composer-workspace-trigger").is_none());
+        assert!(cx.debug_bounds("composer-workspace-chip").is_none());
+        assert!(cx.debug_bounds("composer-add-trigger").is_some());
 
         // 4. A locked workspace must not restore the retired chat header.
         let (bound_sid, home_sid) = app.update(cx, |app, cx| {
@@ -564,8 +572,10 @@ fn startup_chat_picker_long_folder_chip_and_mru_pin_contract(
         );
     });
     assert!(
-        cx.debug_bounds("composer-workspace-trigger").is_some(),
-        "returning user in the main conversation with restored active session must still see workspace picker"
+        cx.debug_bounds("composer-workspace-trigger").is_none()
+            && cx.debug_bounds("composer-workspace-chip").is_none()
+            && cx.debug_bounds("composer-add-trigger").is_some(),
+        "a restored unbound session should only expose the add button for folders"
     );
 
     // Bind a very long folder name and confirm the `x` clear button stays

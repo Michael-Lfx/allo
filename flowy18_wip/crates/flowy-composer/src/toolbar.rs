@@ -125,163 +125,92 @@ impl ComposerView {
 
     pub(crate) fn workspace_picker_trigger(
         &self,
+        full: &str,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        let open = self.state.workspace_menu_open;
-        if self.state.workspace_bound {
-            let label = if self.state.workspace_label.is_empty() {
-                self.t("composer.workspace_default")
-            } else {
-                self.state.workspace_label.to_string()
-            };
-            let aria_label = SharedString::from(format!(
-                "{}: {label}",
-                self.t("composer.bind_workspace")
-            ));
-            let bg = self.theme.status_active_bg();
-            let fg = self.theme.status_active();
-            let pill_trigger = theme::interactive(
-                "composer-workspace-pill",
-                aria_label,
-                &self.theme,
-            )
-            .debug_selector(|| "composer-workspace-pill".to_owned())
-            .min_w_0()
+        let label = if self.state.workspace_label.is_empty() {
+            self.t("composer.workspace_default")
+        } else {
+            self.state.workspace_label.to_string()
+        };
+        let aria_label = SharedString::from(format!(
+            "{}: {label}",
+            self.t("composer.bind_workspace")
+        ));
+        let bg = self.theme.status_active_bg();
+        let fg = self.theme.status_active();
+        let pill_trigger = theme::interactive(
+            "composer-workspace-pill",
+            aria_label,
+            &self.theme,
+        )
+        .debug_selector(|| "composer-workspace-pill".to_owned())
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .text_xs()
+        .text_color(fg)
+        .cursor_pointer()
+        .child(theme::icons::folder_open().size(px(12.)).text_color(fg))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .truncate()
+                .child(label),
+        )
+        .on_click(cx.listener(|_, _, _, cx| {
+            cx.emit(ComposerEvent::WorkspaceMenu);
+        }));
+        let left_el = theme::tooltip_trigger(
+            "composer-workspace-tip",
+            pill_trigger,
+            full.to_string(),
+            &self.ui,
+            window,
+            cx,
+            self.i18n.locale().is_rtl(),
+        )
+        .min_w_0()
+        .flex_1();
+        let chip = div()
+            .id("composer-workspace-chip")
+            .debug_selector(|| "composer-workspace-chip".to_owned())
+            .min_h(self.theme.control_height(theme::ControlSize::Small))
+            .max_w(px(204.))
+            .pl(self.theme.space(8.))
+            .pr(px(4.))
+            .rounded_full()
+            .bg(bg)
             .flex()
             .items_center()
             .gap(px(4.))
-            .text_xs()
-            .text_color(fg)
-            .cursor_pointer()
-            .child(theme::icons::folder_open().size(px(12.)).text_color(fg))
+            .child(left_el)
             .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .truncate()
-                    .child(label),
-            )
-            .on_click(cx.listener(|_, _, _, cx| {
-                cx.emit(ComposerEvent::WorkspaceMenu);
-            }));
-            let left_el =
-                if let Some(full) = self.state.workspace_full_path.as_ref() {
-                    theme::tooltip_trigger(
-                        "composer-workspace-tip",
-                        pill_trigger,
-                        full.to_string(),
-                        &self.ui,
-                        window,
-                        cx,
-                        self.i18n.locale().is_rtl(),
-                    )
-                    .min_w_0()
-                    .flex_1()
-                    .into_any_element()
-                } else {
-                    pill_trigger.flex_1().into_any_element()
-                };
-            let chip = div()
-                .id("composer-workspace-chip")
-                .debug_selector(|| "composer-workspace-chip".to_owned())
-                .min_h(self.theme.control_height(theme::ControlSize::Small))
-                .max_w(px(204.))
-                .pl(self.theme.space(8.))
-                .pr(px(4.))
+                theme::interactive(
+                    "composer-clear-workspace",
+                    self.t("composer.clear_workspace"),
+                    &self.theme,
+                )
+                .debug_selector(|| "composer-clear-workspace".to_owned())
+                .size(px(18.))
+                .flex_none()
                 .rounded_full()
-                .bg(bg)
                 .flex()
                 .items_center()
-                .gap(px(4.))
-                .child(left_el)
-                .child(
-                    theme::interactive(
-                        "composer-clear-workspace",
-                        self.t("composer.clear_workspace"),
-                        &self.theme,
-                    )
-                    .debug_selector(|| "composer-clear-workspace".to_owned())
-                    .size(px(18.))
-                    .flex_none()
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(fg)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(self.theme.dock_hover()))
-                    .child(theme::icons::x().size(px(11.)).text_color(fg))
-                    .on_click(cx.listener(
-                        |_, _, _, cx| {
-                            cx.emit(ComposerEvent::ClearWorkspace);
-                        },
-                    )),
-                );
-            return theme::anchor_trigger(
-                chip,
-                "composer-workspace-trigger",
-                &self.ui,
-            )
-            .into_any_element();
-        }
-
-        let label = self.t("composer.bind_workspace");
-        let chevron = if open {
-            theme::icons::chevron_up().size(px(11.))
-        } else {
-            theme::icons::chevron_down().size(px(11.))
-        };
-        let (border, bg, fg) = if open {
-            (
-                self.theme.control_border_hover(),
-                self.theme.soft(),
-                self.theme.ink(),
-            )
-        } else {
-            (
-                self.theme.control_border(),
-                self.theme.card(),
-                self.theme.muted(),
-            )
-        };
-        let hover_border = self.theme.control_border_hover();
-        theme::anchor_trigger(
-            theme::interactive(
-                "composer-workspace-trigger-btn",
-                label.clone(),
-                &self.theme,
-            )
-            .debug_selector(|| "composer-workspace-trigger".to_owned())
-            .min_h(self.theme.control_height(theme::ControlSize::Small))
-            .px(self.theme.space(8.))
-            .rounded(self.theme.radius_pill())
-            .border_1()
-            .border_color(border)
-            .bg(bg)
-            .text_xs()
-            .text_color(fg)
-            .flex()
-            .items_center()
-            .gap(px(5.))
-            .cursor_pointer()
-            .hover(move |style| {
-                style
-                    .bg(self.theme.soft())
-                    .border_color(hover_border)
-                    .text_color(self.theme.ink())
-            })
-            .child(theme::icons::folder_plus().size(px(12.)))
-            .child(label)
-            .child(chevron)
-            .on_click(cx.listener(|_, _, _, cx| {
-                cx.emit(ComposerEvent::WorkspaceMenu);
-            })),
-            "composer-workspace-trigger",
-            &self.ui,
-        )
-        .into_any_element()
+                .justify_center()
+                .text_color(fg)
+                .cursor_pointer()
+                .hover(|style| style.bg(self.theme.dock_hover()))
+                .child(theme::icons::x().size(px(11.)).text_color(fg))
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(ComposerEvent::ClearWorkspace);
+                })),
+            );
+        theme::anchor_trigger(chip, "composer-workspace-trigger", &self.ui)
     }
 
     pub(crate) fn permission_selector(

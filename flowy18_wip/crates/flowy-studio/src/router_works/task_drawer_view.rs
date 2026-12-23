@@ -25,9 +25,27 @@ use super::task_drawer::{
 };
 use crate::drawer::shell_view::effective_motion_policy;
 
-const DEFAULT_MAX_LIST_HEIGHT_PX: f32 = 420.0;
-const MIN_LIST_HEIGHT_PX: f32 = 180.0;
-const MAX_LIST_HEIGHT_PX: f32 = 560.0;
+const DEFAULT_MAX_LIST_HEIGHT_PX: f32 = 300.0;
+const MIN_LIST_HEIGHT_PX: f32 = 120.0;
+const MAX_LIST_HEIGHT_PX: f32 = 340.0;
+
+fn task_list_height(limit: f32) -> f32 {
+    if limit.is_finite() && limit > 0.0 {
+        limit.clamp(MIN_LIST_HEIGHT_PX, MAX_LIST_HEIGHT_PX)
+    } else {
+        DEFAULT_MAX_LIST_HEIGHT_PX
+    }
+}
+
+#[test]
+fn task_popup_caps_long_lists_and_handles_unmeasured_windows() {
+    assert_eq!(task_list_height(900.0), 340.0);
+    assert_eq!(task_list_height(270.0), 270.0);
+    assert_eq!(task_list_height(80.0), 120.0);
+    for limit in [0.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(task_list_height(limit), 300.0);
+    }
+}
 
 /// Floating A2 task drawer shell (`304px` preferred width, clamped to viewport).
 #[derive(IntoElement)]
@@ -62,13 +80,7 @@ impl RenderOnce for TaskDrawerView {
         let theme = cx.theme();
         let policy = effective_motion_policy(theme.motion_policy(), cx);
         let width = task_drawer_clamped_width(self.viewport_width_px);
-        let max_list_h =
-            if self.max_height_px.is_finite() && self.max_height_px > 0.0 {
-                self.max_height_px
-                    .clamp(MIN_LIST_HEIGHT_PX, MAX_LIST_HEIGHT_PX)
-            } else {
-                DEFAULT_MAX_LIST_HEIGHT_PX
-            };
+        let max_list_h = task_list_height(self.max_height_px);
         let window_slice =
             self.projection.window(self.show_all, self.page_limit);
         let list_pad = theme.space(6.);
