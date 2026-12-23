@@ -301,14 +301,20 @@ impl TeamCanvasView {
     pub(in crate::team) fn render_root_node(
         &self,
         scene: &TeamCanvasScene,
+        projected: &ProjectedScene,
         rect: CanvasRect,
         selected: bool,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let t = self.theme;
+        let status = if self.session_members && projected.executing_count == 0 {
+            self.labels.stage_label(projected.stage).to_owned()
+        } else {
+            scene.root_status.clone()
+        };
         let a11y = format!(
             "{} · {} · {}",
-            self.labels.root_role_badge, scene.root_label, scene.root_status
+            self.labels.root_role_badge, scene.root_label, status
         );
         let card = theme::interactive("team-node-root", a11y, &t)
             .debug_selector(|| "team-node-root".to_owned())
@@ -378,7 +384,7 @@ impl TeamCanvasView {
                     .truncate()
                     .text_size(t.helper_size())
                     .text_color(t.muted())
-                    .child(scene.root_status.clone()),
+                    .child(status),
             )
             .on_click(cx.listener(|view, event: &ClickEvent, _, cx| {
                 view.select_root(event, cx);

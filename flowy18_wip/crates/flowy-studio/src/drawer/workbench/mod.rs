@@ -779,7 +779,7 @@ impl WorkbenchDrawer {
     /// Applies `D06` drawer transition rules when switching between `Router`
     /// and a child `Work`:
     /// - Closed stays closed (while fencing any stale async state).
-    /// - Narrow/overlay mode (`< 1040px`) closes the drawer on scope switch.
+    /// - Narrow/overlay mode (`< 920px`) closes the drawer on scope switch.
     /// - Wide mode stays open on the new scope and clears old previews and
     ///   inspectors unless `arm_keep_preview_for_revision` matched the exact
     ///   same file on the destination work.

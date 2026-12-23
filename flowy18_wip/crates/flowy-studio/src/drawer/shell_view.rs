@@ -22,10 +22,10 @@ pub const DRAWER_MAX_W: f32 = 620.0;
 pub const MIN_CHAT_W: f32 = 420.0;
 /// Pre-drawer main workspace width below which the workbench drawer switches to
 /// an overlay layer instead of squishing the chat column.
-pub const DRAWER_OVERLAY_THRESHOLD_W: f32 = 1040.0;
+pub const DRAWER_OVERLAY_THRESHOLD_W: f32 = MIN_CHAT_W + DRAWER_DEFAULT_W;
 
 /// Returns `true` when the measured pre-drawer workspace width is strictly
-/// narrower than [`DRAWER_OVERLAY_THRESHOLD_W`] (`1040` logical px).
+/// narrower than [`DRAWER_OVERLAY_THRESHOLD_W`] (chat plus default drawer).
 #[must_use]
 pub const fn should_drawer_overlay(pre_drawer_workspace_w: f32) -> bool {
     pre_drawer_workspace_w > 0.0

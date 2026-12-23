@@ -1765,6 +1765,24 @@ fn team_focus_group_motion_stops_and_respects_reduced_motion(
         });
         assert!(settle_frames(vcx, 3));
         assert_eq!(vcx.update(Window::simulate_next_frame), 0);
+        let toggle = vcx.debug_bounds("team-canvas-fold-idle").expect("toggle");
+        vcx.simulate_click(toggle.center(), Modifiers::none());
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(canvas.read_with(&*vcx, |view, _| view.idle_expanded()));
+        vcx.executor()
+            .advance_clock(flowy_ui::motion::FAST_FADE / 2);
+        assert_eq!(vcx.update(Window::simulate_next_frame) > 0, !reduced);
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(vcx.debug_bounds("team-canvas-fold-idle"), Some(toggle));
+        vcx.simulate_click(toggle.center(), Modifiers::none());
+        assert!(!canvas.read_with(&*vcx, |view, _| view.idle_expanded()));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        vcx.executor().advance_clock(
+            flowy_ui::motion::FAST + std::time::Duration::from_millis(1),
+        );
+        assert!(settle_frames(vcx, 4));
+        assert!(vcx.debug_bounds("team-node-idle-cluster").is_some());
+        assert_eq!(vcx.update(Window::simulate_next_frame), 0);
     }
 }
 

@@ -5,9 +5,9 @@
 use flowy_ui as theme;
 use flowy_ui::Clickable as _;
 use gpui::{
-    AnyElement, Context, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Role, ScrollDelta, ScrollEvent, div,
-    prelude::*, px,
+    Animation, AnimationExt, AnyElement, Context, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollDelta,
+    ScrollEvent, div, prelude::*, px,
 };
 use gpui_kit::base::TestSupportExt as _;
 
@@ -168,7 +168,7 @@ impl TeamCanvasView {
                 theme: t,
             });
 
-        let mut world_layer = div()
+        let world_layer = div()
             .id("team-canvas-viewport")
             .debug_selector(|| "team-canvas-viewport".to_owned())
             .role(Role::Region)
@@ -176,7 +176,7 @@ impl TeamCanvasView {
             .relative()
             .flex_1()
             .min_w_0()
-            .min_h(px(240.))
+            .min_h(px(80.))
             .w_full()
             .h_full()
             .bg(t.canvas())
@@ -206,15 +206,16 @@ impl TeamCanvasView {
             )
             .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
                 view.handle_wheel(event, cx);
-            }))
-            .child(edge_layer);
+            }));
+        let mut tree = div().absolute().inset_0().child(edge_layer);
 
         if vis.show_root
             && let Some(root) = &layout.root
         {
             let sr = self.camera.world_rect_to_screen(root.rect, origin);
-            world_layer = world_layer.child(self.render_root_node(
+            tree = tree.child(self.render_root_node(
                 scene,
+                projected,
                 sr,
                 selected == Some(&TeamNodeId::Root),
                 cx,
@@ -233,19 +234,18 @@ impl TeamCanvasView {
                         && let Some(member) =
                             projected.visible_members.get(member_idx)
                     {
-                        world_layer = world_layer.child(
+                        tree = tree.child(
                             self.render_member_node(member, sr, is_sel, cx),
                         );
                     }
                 }
                 TeamNodeId::IdleCluster => {
-                    world_layer =
-                        world_layer.child(self.render_idle_cluster_node(
-                            &projected.folded_idle,
-                            sr,
-                            is_sel,
-                            cx,
-                        ));
+                    tree = tree.child(self.render_idle_cluster_node(
+                        &projected.folded_idle,
+                        sr,
+                        is_sel,
+                        cx,
+                    ));
                 }
                 TeamNodeId::Root => {}
             }
@@ -258,7 +258,7 @@ impl TeamCanvasView {
                 vis.offscreen_active_count,
                 self.labels.locate_offscreen_label,
             );
-            world_layer = world_layer.child(
+            tree = tree.child(
                 div().absolute().top(px(10.)).right(px(10.)).child(
                     theme::Button::new("team-canvas-locate-offscreen", label)
                         .variant(theme::ControlVariant::Secondary)
@@ -270,9 +270,27 @@ impl TeamCanvasView {
             );
         }
 
+        // Fade the expanded layer as a unit so edges and hit targets never diverge.
+        let layer = if self.session_members
+            && self.idle_expanded
+            && crate::view::effective_motion_policy(t.motion_policy(), cx)
+                == theme::MotionPolicy::Full
+        {
+            tree.with_animation(
+                "team-session-expand",
+                Animation::new(theme::motion::FAST_FADE)
+                    .with_easing(theme::motion::entrance()),
+                |layer, progress| {
+                    layer.opacity(0.35_f32.mul_add(progress, 0.65))
+                },
+            )
+            .into_any_element()
+        } else {
+            tree.into_any_element()
+        };
         let weak = cx.entity().downgrade();
         theme::PrepaintBounds::new(
-            world_layer.test_support(),
+            world_layer.child(layer).test_support(),
             move |bounds, cx| {
                 let next_w = f32::from(bounds.size.width);
                 let next_h = f32::from(bounds.size.height);
@@ -309,6 +327,16 @@ impl TeamCanvasView {
                                     prev,
                                     &next_layout,
                                 );
+                                // A taller viewport can expose space past the last row
+                                // even when the tree itself did not shrink.
+                                if view.session_members
+                                    && next_h > old_h
+                                    && view.camera.pan_y < 0.
+                                {
+                                    view.clamp_session_scroll(
+                                        next_layout.content_bounds,
+                                    );
+                                }
                             }
                         }
                         cx.notify();
