@@ -104,6 +104,7 @@ impl ChatFeed {
         &self,
         index: usize,
         row_id: u64,
+        cx: &Context<'_, Self>,
     ) -> Option<gpui::AnyElement> {
         let turn = self.user_turn_ordinals.get(&index)?;
         let qs = self.turn_question_statuses.get(turn)?;
@@ -219,42 +220,149 @@ impl ChatFeed {
                 self.theme.output_soft().opacity(0.55),
             ),
         };
+        let id = ("chat-question-status", row_id);
+        let content = div()
+            .min_w_0()
+            .px(self.theme.space(10.))
+            .py(px(4.))
+            .flex()
+            .items_center()
+            .gap(self.theme.space(6.))
+            .child(leading)
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(qs_fg)
+                    .child(status_label.clone()),
+            );
+        let badge = if let Some(work_id) =
+            qs.work_id.as_ref().filter(|id| !id.trim().is_empty())
+        {
+            let work_id = work_id.clone();
+            flowy_ui::interactive(id, status_label, &self.theme)
+                .debug_selector(|| "chat-question-status".to_owned())
+                .min_w_0()
+                .max_w(px(560.))
+                .border_1()
+                .border_color(qs_border)
+                .bg(qs_bg)
+                .rounded(self.theme.radius_pill())
+                .hover(|s| s.opacity(0.85))
+                .child(content)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(crate::ports::InspectRequest::Work {
+                        work_id: work_id.clone(),
+                    });
+                }))
+                .into_any_element()
+        } else {
+            div()
+                .id(id)
+                .debug_selector(|| "chat-question-status".to_owned())
+                .role(gpui::Role::Status)
+                .aria_label(status_label)
+                .min_w_0()
+                .max_w(px(560.))
+                .border_1()
+                .border_color(qs_border)
+                .bg(qs_bg)
+                .rounded(self.theme.radius_pill())
+                .child(content)
+                .into_any_element()
+        };
         Some(
             div()
                 .w_full()
                 .pt(px(2.))
                 .flex()
                 .justify_start()
-                .child(
-                    div()
-                        .id(("chat-question-status", row_id))
-                        .debug_selector(|| "chat-question-status".to_owned())
-                        .role(gpui::Role::Status)
-                        .aria_label(status_label.clone())
-                        .max_w(px(560.))
-                        .px(self.theme.space(10.))
-                        .py(px(4.))
-                        .rounded(self.theme.radius_pill())
-                        .border_1()
-                        .border_color(qs_border)
-                        .bg(qs_bg)
-                        .flex()
-                        .items_center()
-                        .gap(self.theme.space(6.))
-                        .child(leading)
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .truncate()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(qs_fg)
-                                .child(status_label),
-                        ),
-                )
+                .child(badge)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flowy_agent::{ChatHistory, ChatLine, QuestionTurnStatus, TurnStatus};
+
+    #[gpui::test]
+    fn question_badge_opens_its_child_work(cx: &mut gpui::TestAppContext) {
+        let (feed, cx) = cx.add_window_view(|_, cx| {
+            let ui = flowy_ui::UiContext::new(
+                flowy_ui::ThemeOptions::default(),
+                false,
+                cx,
+            );
+            ChatFeed::new(
+                ui,
+                flowy_i18n::I18n::embedded("Flowy"),
+                Some("root".into()),
+                cx,
+            )
+        });
+        let mut history = ChatHistory {
+            rows: vec![ChatLine::User {
+                text: "Write a story".into(),
+                message_id: Some("story".into()),
+                submission: None,
+            }],
+            question_statuses: vec![QuestionTurnStatus {
+                origin_key: "msg:story".into(),
+                turn_index: 0,
+                phase: QuestionTurnPhase::Running,
+                goal: Some("Story".into()),
+                stage_hint: None,
+                work_id: None,
+                card_id: None,
+            }],
+            status: TurnStatus::Running,
+            ..ChatHistory::default()
+        };
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = events.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(
+                &feed,
+                move |_, req: &crate::ports::InspectRequest, _| {
+                    sink.borrow_mut().push(req.clone());
+                },
+            )
+        });
+        feed.update(cx, |feed, cx| {
+            feed.sync_history(Some("root".into()), history.clone(), cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let badge = cx.debug_bounds("chat-question-status").unwrap();
+        cx.simulate_click(badge.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(events.borrow().is_empty());
+
+        history.question_statuses[0].work_id = Some("child-story".into());
+        for phase in [
+            QuestionTurnPhase::Running,
+            QuestionTurnPhase::Completed,
+            QuestionTurnPhase::Failed,
+        ] {
+            history.question_statuses[0].phase = phase;
+            feed.update(cx, |feed, cx| {
+                feed.sync_history(Some("root".into()), history.clone(), cx);
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(cx.debug_bounds("chat-question-inspect").is_none());
+            let badge = cx.debug_bounds("chat-question-status").unwrap();
+            cx.simulate_click(badge.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(matches!(
+                events.take().as_slice(),
+                [crate::ports::InspectRequest::Work { work_id }] if work_id == "child-story"
+            ));
+        }
     }
 }
