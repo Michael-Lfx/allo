@@ -316,6 +316,10 @@ impl AgentHandle {
         if self.is_initializing() {
             return Err("library.loading");
         }
+        if *lock(&self.inner.state.load_failed) {
+            return Err("notice.session_storage_failed");
+        }
+        self.inner.state.work_pool.ensure_execution_authority()?;
         if let Some(ref draft) = target {
             if let Some(ws) = draft.workspace.as_ref()
                 && !matches!(draft.origin, SessionOrigin::Home)

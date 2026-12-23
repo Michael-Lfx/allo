@@ -204,7 +204,7 @@ const MAX_AUTO_TITLE_ATTEMPTS: u8 = 2;
 struct RuntimeOwner {
     state: Arc<HostState>,
     engine: Arc<Mutex<Option<Arc<Engine>>>>,
-    _runtime: tokio::runtime::Runtime,
+    runtime: Option<tokio::runtime::Runtime>,
 }
 
 impl Drop for RuntimeOwner {
@@ -217,6 +217,11 @@ impl Drop for RuntimeOwner {
         if let Some(engine) = engine {
             engine.cancel_all_active();
         }
+        // Shut down the Tokio runtime BEFORE releasing execution authority so
+        // no in-flight worker thread from this handle can touch SQLite after
+        // the exclusive lock is handed off.
+        drop(self.runtime.take());
+        self.state.work_pool.release_execution_authority_on_drop();
     }
 }
 
@@ -344,7 +349,7 @@ impl AgentHandle {
         let owner = Arc::new(RuntimeOwner {
             state: Arc::clone(&state),
             engine: Arc::clone(&engine),
-            _runtime: runtime,
+            runtime: Some(runtime),
         });
         let mut nonce_bytes = [0_u8; 16];
         let process_nonce = if getrandom::fill(&mut nonce_bytes).is_ok() {

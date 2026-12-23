@@ -646,7 +646,8 @@ fn claim_target_work_in_tx_returns_false_when_sqlite_slot_is_busy() {
         &contender,
         WorkSlotId::new(0).unwrap(),
         3,
-    );
+    )
+    .expect("claim_target_work_in_tx should not error");
     assert!(!ok, "busy slot must fail closed and return false");
     assert_eq!(
         store.get_work_item(&contender).unwrap().unwrap().status,
@@ -1235,6 +1236,7 @@ fn agent_handle_boot_resumes_incomplete_rollback_plan_and_collects_cas_garbage()
     let rt_store = reopened
         .work_pool()
         .existing_runtime_store()
+        .expect("probe runtime store")
         .expect("runtime store exists");
     let cas =
         flowy_agent_store::CasStore::for_workspace(&ws, Arc::clone(&rt_store))
@@ -1573,6 +1575,7 @@ fn boot_recovery_isolates_tampered_plan_skips_deleted_and_symlink_roots_and_gcs_
     let rt_store = reopened
         .work_pool()
         .existing_runtime_store()
+        .expect("probe runtime store")
         .expect("runtime store");
     let cas_a = flowy_agent_store::CasStore::for_workspace(
         &ws_a,
@@ -1747,6 +1750,7 @@ fn partial_multistep_rollback_failure_still_stales_rolled_back_step_verify_repor
     let rt_store = reopened
         .work_pool()
         .existing_runtime_store()
+        .expect("probe runtime store")
         .expect("runtime store");
     let cas_boot = flowy_agent_store::CasStore::for_workspace(
         &ws_boot,
@@ -2089,6 +2093,7 @@ fn boot_recovery_isolates_damaged_owned_in_progress_plan_and_stales_rolled_back_
     let rt_store = reopened
         .work_pool()
         .existing_runtime_store()
+        .expect("probe runtime store")
         .expect("runtime store");
     let cas =
         flowy_agent_store::CasStore::for_workspace(&ws, Arc::clone(&rt_store))
@@ -2757,6 +2762,7 @@ fn boot_recovery_preserves_os_distinct_roots_gcs_sessionless_cas_root_and_recove
     let rt_store = reopened
         .work_pool()
         .existing_runtime_store()
+        .expect("probe runtime store")
         .expect("runtime store");
     let cas_orphan = flowy_agent_store::CasStore::for_workspace(
         &ws_orphan_gc,
@@ -2879,6 +2885,7 @@ fn boot_recovery_skips_fail_closed_when_writer_shared_guard_held_preserving_runn
     let rt_store = after_crash
         .work_pool()
         .existing_runtime_store()
+        .expect("probe runtime store")
         .expect("runtime store");
     assert_ne!(
         rt_store
@@ -3108,6 +3115,7 @@ fn boot_discovery_preserves_conflicting_scope_voucher_target_stops_at_incomplete
     let rt_store = reopened
         .work_pool()
         .existing_runtime_store()
+        .expect("probe runtime store")
         .expect("runtime store");
 
     let cas_target = flowy_agent_store::CasStore::open_existing(
@@ -3445,7 +3453,11 @@ fn boot_writer_lock_preserves_live_peer_recovers_after_wouldblock_and_isolates_u
             root.clone(),
             crate::LlmConfig::default(),
         );
-        let rt2 = reopened.work_pool().existing_runtime_store().expect("rt2");
+        let rt2 = reopened
+            .work_pool()
+            .existing_runtime_store()
+            .expect("probe rt2")
+            .expect("rt2");
         let cas2 = flowy_agent_store::CasStore::open_existing(
             ws.join(".flowy").join("cas"),
             Arc::clone(&rt2),

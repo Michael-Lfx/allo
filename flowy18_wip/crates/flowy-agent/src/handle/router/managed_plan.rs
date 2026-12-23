@@ -170,6 +170,7 @@ const SENSITIVE_PATH_SEGMENTS: &[&str] = &[
     "runtime.sqlite-shm",
     "runtime.sqlite-cas.lock",
     "runtime.sqlite-writer.lock",
+    "runtime.sqlite-exec.lock",
     "composer_staged",
     "session_attachments",
 ];

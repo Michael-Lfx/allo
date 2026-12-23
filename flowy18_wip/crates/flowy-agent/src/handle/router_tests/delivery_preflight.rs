@@ -158,6 +158,7 @@ fn run(case: Scenario) {
         .state
         .work_pool
         .existing_runtime_store()
+        .unwrap()
         .unwrap();
     let task = flowy_agent_store::TaskId::new(&receipt.id).unwrap();
     let status = store.get_work_item(&task).unwrap().unwrap().status;
@@ -233,6 +234,7 @@ fn run(case: Scenario) {
             .state
             .work_pool
             .existing_runtime_store()
+            .unwrap()
             .unwrap();
         assert_eq!(pool.get_work_item(&task).unwrap().unwrap().status, status);
         let artifacts = restarted.inner.state.artifact_store.get().unwrap();

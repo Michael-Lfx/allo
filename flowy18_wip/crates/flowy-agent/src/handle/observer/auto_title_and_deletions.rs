@@ -356,10 +356,17 @@ pub(in crate::handle) fn cancel_receipts_for_sessions<'a>(
             cancelled.push(receipt.id);
         }
     }
-    if !cancelled.is_empty() {
-        state
+    if !cancelled.is_empty()
+        && let Err(err) = state
             .work_pool
-            .cancel_tasks(cancelled.iter().map(String::as_str));
+            .cancel_tasks(cancelled.iter().map(String::as_str))
+    {
+        tracing::error!(
+            target: "flowy.storage",
+            error = %err,
+            "failed to persist cancellation for deleted session tasks"
+        );
+        state.report_storage_error();
     }
     cancelled
 }

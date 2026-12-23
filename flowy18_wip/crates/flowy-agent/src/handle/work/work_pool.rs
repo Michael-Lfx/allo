@@ -11,11 +11,12 @@ use std::sync::{Arc, Mutex};
 
 use flowy_agent_store::{
     BootId, DEFAULT_MAX_QUEUED_WORK, DEFAULT_WAL_CHECKPOINT_THRESHOLD_FRAMES,
-    HostImmutableConfig, MAX_WORK_SLOTS, RuntimeStore, ScopedBusinessWrite,
-    StoreError, StoreResult, TaskId, TaskScopeId, VerificationPolicyTable,
-    WorkQueueStatus, WorkSlotId,
+    HostExecutionLease, HostImmutableConfig, MAX_WORK_SLOTS, RuntimeStore,
+    ScopedBusinessWrite, StoreError, StoreResult, TaskId, TaskScopeId,
+    VerificationPolicyTable, WorkQueueStatus, WorkSlotId,
 };
 
+use super::execution_authority::ExecutionAuthorityGate;
 use super::memory_probe::HostMemoryPressureProbe;
 pub(in crate::handle) use super::memory_probe::MemoryPressureProbe;
 #[cfg(any(test, feature = "test-support"))]
@@ -155,11 +156,13 @@ struct ActiveSlotEntry {
 /// Persistent 4-slot homogeneous Work pool & Wave 0 `SQLite` `work_queue`
 /// coordinator.
 ///
-/// Lock ordering: all internal mutexes (`store`, `slots`, `memory_probe`) are
-/// strictly leaf locks and are never nested with each other or with host locks.
+/// Lock ordering: `store -> authority.lease`; `slots` and `memory_probe` are
+/// leaf locks never nested with each other or with outer host locks.
 pub(in crate::handle) struct WorkPoolCoordinator {
     root: PathBuf,
     store: Mutex<Option<Arc<RuntimeStore>>>,
+    authority: ExecutionAuthorityGate,
+    initialized_store_ever: std::sync::atomic::AtomicBool,
     slots: Mutex<[Option<ActiveSlotEntry>; WORK_POOL_MAX_SLOTS]>,
     memory_probe: Mutex<Arc<dyn MemoryPressureProbe>>,
     last_enqueue_ts_ms: std::sync::atomic::AtomicI64,
@@ -291,22 +294,76 @@ impl Drop for WorkSlotLease {
 }
 
 impl WorkPoolCoordinator {
-    fn from_store(root: PathBuf, store: Option<Arc<RuntimeStore>>) -> Self {
+    fn from_store(
+        root: PathBuf,
+        store: Option<Arc<RuntimeStore>>,
+        lease: Option<HostExecutionLease>,
+    ) -> Self {
         #[cfg(any(test, feature = "test-support"))]
         let default_probe: Arc<dyn MemoryPressureProbe> =
             Arc::new(StaticHealthyMemoryProbe);
         #[cfg(not(any(test, feature = "test-support")))]
         let default_probe: Arc<dyn MemoryPressureProbe> =
             Arc::new(HostMemoryPressureProbe);
+        let initialized = store.is_some();
         Self {
             root,
             store: Mutex::new(store),
+            authority: ExecutionAuthorityGate::new(lease),
+            initialized_store_ever: std::sync::atomic::AtomicBool::new(
+                initialized,
+            ),
             slots: Mutex::new(std::array::from_fn(|_| None)),
             memory_probe: Mutex::new(default_probe),
             last_enqueue_ts_ms: std::sync::atomic::AtomicI64::new(0),
             teardown_count: std::sync::atomic::AtomicU64::new(0),
             boot_recovery_deferred: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    pub(in crate::handle) fn acquire_execution_authority(
+        &self,
+    ) -> StoreResult<()> {
+        let store = lock(&self.store).clone();
+        self.authority
+            .acquire_for_root(&self.root, store.as_deref())
+    }
+
+    #[must_use]
+    pub(in crate::handle) fn has_execution_authority(&self) -> bool {
+        self.authority.has_authority()
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(in crate::handle) fn observed_unclean_prev_host(&self) -> bool {
+        self.authority.observed_unclean_prev_host()
+    }
+
+    pub(in crate::handle) fn ensure_execution_authority(
+        &self,
+    ) -> Result<(), &'static str> {
+        let store = lock(&self.store).clone();
+        self.authority
+            .ensure_authority(&self.root, store.as_deref())
+    }
+
+    pub(in crate::handle) fn mark_execution_clean_exit(
+        &self,
+    ) -> StoreResult<()> {
+        let store = lock(&self.store).clone();
+        self.authority.mark_clean_exit(store.as_deref())
+    }
+
+    pub(in crate::handle) fn release_execution_authority_on_drop(&self) {
+        self.authority.release_on_drop();
+    }
+
+    fn bind_execution_lease_to_store(
+        &self,
+        store: &RuntimeStore,
+    ) -> StoreResult<()> {
+        self.authority.bind_to_store(store)
     }
 
     pub(in crate::handle) fn mark_boot_recovery_deferred(&self) {
@@ -338,7 +395,7 @@ impl WorkPoolCoordinator {
 
     #[must_use]
     pub(in crate::handle) fn new(root: PathBuf) -> Self {
-        Self::from_store(root, None)
+        Self::from_store(root, None, None)
     }
 
     #[cfg(test)]
@@ -347,7 +404,8 @@ impl WorkPoolCoordinator {
             BootId::generate(),
             HostImmutableConfig::default(),
         )?);
-        Ok(Self::from_store(root, Some(store)))
+        let (lease, _) = store.acquire_execution_authority()?;
+        Ok(Self::from_store(root, Some(store), Some(lease)))
     }
 
     #[cfg(test)]
@@ -363,25 +421,44 @@ impl WorkPoolCoordinator {
         *lock(&self.memory_probe) = Arc::new(HostMemoryPressureProbe);
     }
 
-    /// Lazily opens or returns the persistent Wave 0 `RuntimeStore` (`runtime.sqlite`).
+    /// Lazily opens or returns the persistent `RuntimeStore` (`runtime.sqlite`).
     ///
     /// Serialized behind `self.store` so only one thread can ever invoke
     /// `RuntimeStore::open` with a fresh `BootId` per coordinator instance.
+    /// Fails closed if the database disappeared after earlier initialization.
     pub(in crate::handle) fn ensure_store(
         &self,
     ) -> StoreResult<Arc<RuntimeStore>> {
-        let mut guard = lock(&self.store);
-        if let Some(existing) = guard.as_ref() {
-            return Ok(Arc::clone(existing));
-        }
-        let db_path = self.root.join("runtime.sqlite");
-        let opened = Arc::new(RuntimeStore::open(
-            &db_path,
-            BootId::generate(),
-            HostImmutableConfig::default(),
-        )?);
-        *guard = Some(Arc::clone(&opened));
-        drop(guard);
+        let opened = {
+            let mut guard = lock(&self.store);
+            if let Some(existing) = guard.as_ref() {
+                return Ok(Arc::clone(existing));
+            }
+            let db_path = self.root.join("runtime.sqlite");
+            let store = if self
+                .initialized_store_ever
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                RuntimeStore::open_existing_after_init(
+                    &db_path,
+                    BootId::generate(),
+                    HostImmutableConfig::default(),
+                )?
+            } else {
+                RuntimeStore::open(
+                    &db_path,
+                    BootId::generate(),
+                    HostImmutableConfig::default(),
+                )?
+            };
+            let opened = Arc::new(store);
+            self.bind_execution_lease_to_store(&opened)?;
+            *guard = Some(Arc::clone(&opened));
+            drop(guard);
+            self.initialized_store_ever
+                .store(true, std::sync::atomic::Ordering::Release);
+            opened
+        };
         Ok(opened)
     }
 
@@ -390,15 +467,25 @@ impl WorkPoolCoordinator {
     pub(in crate::handle) fn runtime_store(
         &self,
     ) -> Result<Arc<RuntimeStore>, &'static str> {
-        self.ensure_store()
-            .map_err(|_| "notice.session_storage_failed")
+        self.ensure_store().map_err(|err| {
+            tracing::error!(
+                target: "flowy.storage",
+                root = %self.root.display(),
+                error = %err,
+                "failed to open runtime store"
+            );
+            "notice.session_storage_failed"
+        })
     }
 
     /// Returns the shared `Arc<RuntimeStore>` if already initialized or present
     /// on disk without eagerly creating a brand-new database file.
+    ///
+    /// Propagates corruption, permission denial, unexpected post-init absence,
+    /// orphan sidecars, schema mismatch, and indeterminate existence as `Err(...)`.
     pub(in crate::handle) fn existing_runtime_store(
         &self,
-    ) -> Option<Arc<RuntimeStore>> {
+    ) -> StoreResult<Option<Arc<RuntimeStore>>> {
         self.existing_store()
     }
 
@@ -531,28 +618,48 @@ impl WorkPoolCoordinator {
         mount_business_write: bool,
         configured_limit: usize,
     ) -> Result<Option<WorkSlotLease>, &'static str> {
+        self.ensure_execution_authority()?;
         // If boot-time recovery deferred on transient `<db>-writer.lock`
         // contention, try a synchronous non-blocking exclusive reconcile before
         // claiming a slot so an orphaned SQLite `running` row cannot poison slot 0.
-        if self.is_boot_recovery_deferred()
-            && let Some(store) = self.existing_store()
-            && let Ok(Some(guard)) = store.try_lock_writer_exclusive()
-        {
-            let queued_ids: std::collections::BTreeSet<String> =
-                flowy_agent_core::AcceptanceQueue::new(self.root.clone())
-                    .all()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|r| {
-                        r.completed_at_ms.is_none()
-                            && !r.cancelled
-                            && !r.dead
-                            && !r.needs_verification
-                    })
-                    .map(|r| r.id)
-                    .collect();
-            let _ = self.reconcile_orphaned_running_rows(&queued_ids);
-            drop(guard);
+        if self.is_boot_recovery_deferred() {
+            let store_opt = self.existing_store().map_err(|err| {
+                tracing::error!(
+                    target: "flowy.storage",
+                    error = %err,
+                    "cannot open runtime store during deferred boot reconcile"
+                );
+                "notice.session_storage_failed"
+            })?;
+            if let Some(store) = store_opt
+                && let Ok(Some(guard)) = store.try_lock_writer_exclusive()
+            {
+                let queued_ids: std::collections::BTreeSet<String> =
+                    flowy_agent_core::AcceptanceQueue::new(self.root.clone())
+                        .all()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|r| {
+                            r.completed_at_ms.is_none()
+                                && !r.cancelled
+                                && !r.dead
+                                && !r.needs_verification
+                        })
+                        .map(|r| r.id)
+                        .collect();
+                if let Err(err) =
+                    self.reconcile_orphaned_running_rows(&queued_ids)
+                {
+                    tracing::error!(
+                        target: "flowy.storage",
+                        error = %err,
+                        "failed deferred boot orphan reconcile before slot claim"
+                    );
+                    drop(guard);
+                    return Err("notice.session_storage_failed");
+                }
+                drop(guard);
+            }
         }
         let effective_limit =
             self.effective_concurrency_limit(configured_limit);
@@ -594,8 +701,18 @@ impl WorkPoolCoordinator {
         };
         // A plan lease is provisional until the exact attempt is authorized
         // just before engine start, after workspace and route admission.
-        let in_store = !task_id.starts_with("assignment-accepted-")
-            && self.try_mark_sqlite_running(task_id, slot);
+        let in_store = if task_id.starts_with("assignment-accepted-") {
+            false
+        } else {
+            match self.try_mark_sqlite_running(task_id, slot) {
+                Ok(marked) => marked,
+                Err(err) => {
+                    drop(business_write);
+                    self.release_slot_entry(slot, task_id);
+                    return Err(err);
+                }
+            }
+        };
         Ok(Some(WorkSlotLease {
             pool: Arc::clone(self),
             slot,
@@ -607,22 +724,54 @@ impl WorkPoolCoordinator {
         }))
     }
 
-    fn existing_store(&self) -> Option<Arc<RuntimeStore>> {
-        let cached = lock(&self.store).clone();
-        if cached.is_some() {
-            return cached;
-        }
-        flowy_core::fs::exists(self.root.join("runtime.sqlite"))
-            .unwrap_or(false)
-            .then(|| self.ensure_store().ok())
-            .flatten()
+    fn existing_store(&self) -> StoreResult<Option<Arc<RuntimeStore>>> {
+        let opened = {
+            let mut guard = lock(&self.store);
+            if let Some(existing) = guard.as_ref() {
+                return Ok(Some(Arc::clone(existing)));
+            }
+            let db_path = self.root.join("runtime.sqlite");
+            let found = if self
+                .initialized_store_ever
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                Some(RuntimeStore::open_existing_after_init(
+                    &db_path,
+                    BootId::generate(),
+                    HostImmutableConfig::default(),
+                )?)
+            } else {
+                RuntimeStore::open_existing(
+                    &db_path,
+                    BootId::generate(),
+                    HostImmutableConfig::default(),
+                )?
+            };
+            let Some(store) = found else {
+                return Ok(None);
+            };
+            let opened = Arc::new(store);
+            self.bind_execution_lease_to_store(&opened)?;
+            *guard = Some(Arc::clone(&opened));
+            drop(guard);
+            self.initialized_store_ever
+                .store(true, std::sync::atomic::Ordering::Release);
+            opened
+        };
+        Ok(Some(opened))
     }
 
     fn existing_task(
         &self,
         task_id: &str,
-    ) -> Option<(Arc<RuntimeStore>, TaskId)> {
-        Some((self.existing_store()?, TaskId::new(task_id).ok()?))
+    ) -> StoreResult<Option<(Arc<RuntimeStore>, TaskId)>> {
+        let Some(store) = self.existing_store()? else {
+            return Ok(None);
+        };
+        let Ok(tid) = TaskId::new(task_id) else {
+            return Ok(None);
+        };
+        Ok(Some((store, tid)))
     }
 
     #[cfg(test)]
@@ -631,26 +780,67 @@ impl WorkPoolCoordinator {
         &self,
         task_id: &str,
     ) -> Option<WorkQueueStatus> {
-        let (store, tid) = self.existing_task(task_id)?;
+        let (store, tid) = self.existing_task(task_id).ok().flatten()?;
         store.get_work_item(&tid).ok().flatten().map(|i| i.status)
+    }
+
+    #[cfg(test)]
+    pub(in crate::handle) fn reset_cached_store_for_test(&self) {
+        *lock(&self.store) = None;
     }
 
     /// Returns `true` iff `task_id` is currently stored as `Queued` in SQLite.
     #[must_use]
     pub(in crate::handle) fn is_task_queued(&self, task_id: &str) -> bool {
-        self.existing_task(task_id).is_some_and(|(store, tid)| {
-            super::work_queue_sync::is_task_queued_in_store(&store, &tid)
-        })
+        match self.existing_task(task_id) {
+            Ok(Some((store, tid))) => {
+                super::work_queue_sync::is_task_queued_in_store(&store, &tid)
+            }
+            Ok(None) => false,
+            Err(err) => {
+                tracing::error!(
+                    target: "flowy.storage",
+                    task_id,
+                    error = %err,
+                    "failed to query runtime store for queued status"
+                );
+                false
+            }
+        }
     }
 
-    fn try_mark_sqlite_running(&self, task_id: &str, slot: WorkSlotId) -> bool {
-        self.existing_task(task_id).is_some_and(|(store, tid)| {
-            super::work_queue_sync::claim_target_work_in_tx(
-                &store,
-                &tid,
-                slot,
-                current_timestamp_i64(),
-            )
+    fn try_mark_sqlite_running(
+        &self,
+        task_id: &str,
+        slot: WorkSlotId,
+    ) -> Result<bool, &'static str> {
+        let Some((store, tid)) =
+            self.existing_task(task_id).map_err(|err| {
+                tracing::error!(
+                    target: "flowy.storage",
+                    task_id,
+                    error = %err,
+                    "failed to open runtime store while claiming slot"
+                );
+                "notice.session_storage_failed"
+            })?
+        else {
+            return Ok(false);
+        };
+        super::work_queue_sync::claim_target_work_in_tx(
+            &store,
+            &tid,
+            slot,
+            current_timestamp_i64(),
+        )
+        .map_err(|err| {
+            tracing::error!(
+                target: "flowy.storage",
+                task_id,
+                error = %err,
+                "failed to claim target work item in sqlite"
+            );
+            "notice.session_storage_failed"
         })
     }
 
@@ -671,16 +861,27 @@ impl WorkPoolCoordinator {
         task_id: &str,
         status: WorkQueueStatus,
     ) {
-        if let Some((store, tid)) = self.existing_task(task_id) {
-            super::work_queue_sync::settle_work_status_in_store(
-                &store,
-                &tid,
-                status,
-                current_timestamp_i64(),
-            );
-            let _ = store.checkpoint_passive_if_needed(
-                DEFAULT_WAL_CHECKPOINT_THRESHOLD_FRAMES,
-            );
+        match self.existing_task(task_id) {
+            Ok(Some((store, tid))) => {
+                super::work_queue_sync::settle_work_status_in_store(
+                    &store,
+                    &tid,
+                    status,
+                    current_timestamp_i64(),
+                );
+                let _ = store.checkpoint_passive_if_needed(
+                    DEFAULT_WAL_CHECKPOINT_THRESHOLD_FRAMES,
+                );
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::error!(
+                    target: "flowy.storage",
+                    task_id,
+                    error = %err,
+                    "failed to open runtime store while settling task status"
+                );
+            }
         }
     }
 
@@ -689,13 +890,24 @@ impl WorkPoolCoordinator {
         task_id: &str,
         status: WorkQueueStatus,
     ) {
-        if let Some((store, tid)) = self.existing_task(task_id) {
-            super::work_queue_sync::reconcile_non_terminal_status_in_store(
-                &store,
-                &tid,
-                status,
-                current_timestamp_i64(),
-            );
+        match self.existing_task(task_id) {
+            Ok(Some((store, tid))) => {
+                super::work_queue_sync::reconcile_non_terminal_status_in_store(
+                    &store,
+                    &tid,
+                    status,
+                    current_timestamp_i64(),
+                );
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::error!(
+                    target: "flowy.storage",
+                    task_id,
+                    error = %err,
+                    "failed to open runtime store while reconciling non-terminal task"
+                );
+            }
         }
     }
 
@@ -706,13 +918,24 @@ impl WorkPoolCoordinator {
         task_id: &str,
         status: WorkQueueStatus,
     ) {
-        if let Some((store, tid)) = self.existing_task(task_id) {
-            super::work_queue_sync::reconcile_running_status_in_store(
-                &store,
-                &tid,
-                status,
-                current_timestamp_i64(),
-            );
+        match self.existing_task(task_id) {
+            Ok(Some((store, tid))) => {
+                super::work_queue_sync::reconcile_running_status_in_store(
+                    &store,
+                    &tid,
+                    status,
+                    current_timestamp_i64(),
+                );
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::error!(
+                    target: "flowy.storage",
+                    task_id,
+                    error = %err,
+                    "failed to open runtime store while reconciling running task"
+                );
+            }
         }
     }
 
@@ -721,9 +944,9 @@ impl WorkPoolCoordinator {
     pub(in crate::handle) fn reconcile_orphaned_running_rows(
         &self,
         queued_in_acceptance: &std::collections::BTreeSet<String>,
-    ) -> usize {
-        let Some(store) = self.existing_store() else {
-            return 0;
+    ) -> StoreResult<usize> {
+        let Some(store) = self.existing_store()? else {
+            return Ok(0);
         };
         let active_ids: std::collections::HashSet<String> = lock(&self.slots)
             .iter()
@@ -741,22 +964,22 @@ impl WorkPoolCoordinator {
     pub(in crate::handle) fn cancel_tasks<'a>(
         &self,
         task_ids: impl IntoIterator<Item = &'a str>,
-    ) {
+    ) -> StoreResult<()> {
         let ids: Vec<TaskId> = task_ids
             .into_iter()
             .filter_map(|raw| TaskId::new(raw).ok())
             .collect();
         if ids.is_empty() {
-            return;
+            return Ok(());
         }
-        let Some(store) = self.existing_store() else {
-            return;
+        let Some(store) = self.existing_store()? else {
+            return Ok(());
         };
         super::work_queue_sync::cancel_tasks_in_store(
             &store,
             &ids,
             current_timestamp_i64(),
-        );
+        )
     }
 
     /// Tier 3 (P0) clean context teardown immediately on Work completion

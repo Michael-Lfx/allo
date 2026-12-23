@@ -209,6 +209,7 @@ impl AgentHandle {
         append_to: Option<&str>,
         items: &[RouterTaskDraft],
     ) -> Result<Vec<RouterTask>, &'static str> {
+        self.inner.state.work_pool.ensure_execution_authority()?;
         self.with_router_tasks(
             router_id,
             Some(submission_id),
@@ -229,6 +230,7 @@ impl AgentHandle {
         expected_row_rev: u64,
         change: RouterTaskChange,
     ) -> Result<RouterTask, &'static str> {
+        self.inner.state.work_pool.ensure_execution_authority()?;
         self.with_router_tasks(router_id, None, None, |store, scope, _| {
             store
                 .change_router_task(scope, id, expected_row_rev, change)

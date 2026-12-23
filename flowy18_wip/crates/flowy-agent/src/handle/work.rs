@@ -8,6 +8,7 @@ mod board_projection;
 mod card_actions;
 mod card_resolution;
 mod dependency_gate;
+mod execution_authority;
 mod lifecycle_runner;
 mod memory_probe;
 mod mutation_guard;
@@ -18,6 +19,8 @@ mod resume_planner;
 mod revision_reconcile;
 pub(super) mod revision_targets;
 mod runtime_maintenance;
+#[cfg(test)]
+mod runtime_store_contract_tests;
 mod shutdown_controls;
 mod work_pool;
 #[cfg(test)]

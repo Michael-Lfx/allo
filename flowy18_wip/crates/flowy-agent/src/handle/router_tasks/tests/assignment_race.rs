@@ -507,6 +507,7 @@ fn cancel_unstarted(p: Plan, bound: bool) {
         assert!(p.receipt().submission_id.is_some());
     } else {
         cancel("");
+        drop(cancel);
     }
     assert_eq!(p.read().phase, AssignmentPhase::Cancelled);
     assert!(p.receipt().assignment_acknowledged);

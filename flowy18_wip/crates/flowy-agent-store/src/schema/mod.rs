@@ -6,13 +6,13 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use crate::store_error::{StoreError, StoreResult};
 
 /// Latest schema version created by this binary.
-pub const CURRENT_SCHEMA_VERSION: u32 = 7;
+pub const CURRENT_SCHEMA_VERSION: u32 = 8;
 
 /// Highest `min_reader_version` supported by this binary.
-pub const READER_SCHEMA_VERSION: u32 = 7;
+pub const READER_SCHEMA_VERSION: u32 = 8;
 
 /// Minimum reader version stamped into newly initialized databases.
-pub const INITIAL_MIN_READER_VERSION: u32 = 7;
+pub const INITIAL_MIN_READER_VERSION: u32 = 8;
 
 /// Protocol 5 proves the writer held the shared lock across a prepared mutation.
 /// Schema-only upgrades must preserve recovery of these existing WAL entries.
@@ -32,6 +32,7 @@ const V5_WAL_WRITER_PROTOCOL_COLUMN_SQL: &str = "ALTER TABLE mutation_wal ADD CO
 const V5_WRITER_PROTOCOL_SQL: &str = include_str!("v5_writer_protocol.sql");
 const V6_ROUTER_TASKS_SQL: &str = include_str!("v6_router_tasks.sql");
 const V7_TASK_ASSIGNMENTS_SQL: &str = include_str!("v7_task_assignments.sql");
+const V8_UNIFIED_INTAKE_SQL: &str = include_str!("v8_unified_intake.sql");
 
 /// Metadata read from `schema_meta` for compatibility checks and diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,6 +230,25 @@ pub(crate) fn apply_migrations(
         tx.execute(
             "INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?1, ?2, ?3)",
             params![7_i64, "v7_task_assignments", now_ms],
+        )
+        .map_err(StoreError::from_sqlite)?;
+    }
+
+    let v8_applied: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 8",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(StoreError::from_sqlite)?;
+
+    if v8_applied.is_none() {
+        tx.execute_batch(V8_UNIFIED_INTAKE_SQL)
+            .map_err(StoreError::from_sqlite)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?1, ?2, ?3)",
+            params![8_i64, "v8_unified_intake", now_ms],
         )
         .map_err(StoreError::from_sqlite)?;
     }

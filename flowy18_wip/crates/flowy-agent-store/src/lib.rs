@@ -31,9 +31,9 @@ pub use cas_store::{
     LegacyCasAttributionReport, QuotaSnapshot,
 };
 pub use ids::{
-    AssignmentId, BoardTaskId, BootId, ContentDigest, MAX_WAL_ENTRIES_PER_TASK,
-    MAX_WORK_SLOTS, RunId, SessionId, TaskId, TaskScopeId, TicketId,
-    VolumeFileId, WalSeq, WorkSlotId,
+    AssignmentId, AttemptId, BoardTaskId, BootId, ContentDigest,
+    MAX_WAL_ENTRIES_PER_TASK, MAX_WORK_SLOTS, OperationKey, ReceiptId, RunId,
+    SessionId, TaskId, TaskScopeId, TicketId, VolumeFileId, WalSeq, WorkSlotId,
 };
 pub use local_file_io::{
     lexical_path_is_under_root, normalize_lexical_abs_path,
@@ -51,15 +51,21 @@ pub use schema::{
 };
 pub use session_jsonl::{JsonlRecoveryReport, SessionJsonlLog};
 pub use sqlite_runtime::{
-    ApprovalConsumeOutcome, ApprovalTicketRecord, ApprovalTicketStatus,
-    AssignmentAttempt, AssignmentDraft, AssignmentOutcome, AssignmentPhase,
-    AssignmentProgress, CheckpointReport,
-    DEFAULT_WAL_CHECKPOINT_THRESHOLD_FRAMES, MutationWalEntry,
-    QuotaReservationKind, RouterAssignment, RouterTask, RouterTaskChange,
-    RouterTaskCursor, RouterTaskDraft, RouterTaskPage, RouterTaskScope,
-    RuntimePragmas, RuntimeStore, SQLITE_BUSY_TIMEOUT_MS, ShortWriteTx,
-    TaskResourceKind, TaskScopeRecord, WalIntentState, WorkQueueItem,
-    WorkQueueStatus, WriterExclusiveGuard, WriterSharedGuard,
+    AcceptOutcome, ApprovalConsumeOutcome, ApprovalTicketRecord,
+    ApprovalTicketStatus, AssignmentAttempt, AssignmentDraft,
+    AssignmentOutcome, AssignmentPhase, AssignmentProgress, CheckpointReport,
+    DEFAULT_WAL_CHECKPOINT_THRESHOLD_FRAMES, ExternalOpIntentDraft,
+    ExternalOpRecord, ExternalOpState, HostExecutionLease,
+    HostExecutionLeaseRow, HostExecutionState, HostLeaseBindReport,
+    IntakeClaimOutcome, IntakeClaimRequest, IntakeDraft, IntakeKind,
+    IntakeLeaseRenewRequest, IntakeRecord, IntakeSettleRequest, IntakeStatus,
+    MutationWalEntry, QuotaReservationKind, RestartIntakeSnapshot,
+    RouterAssignment, RouterTask, RouterTaskChange, RouterTaskCursor,
+    RouterTaskDraft, RouterTaskPage, RouterTaskScope, RuntimePragmas,
+    RuntimeStore, SQLITE_BUSY_TIMEOUT_MS, SessionControlRecord, ShortWriteTx,
+    StopScopeReport, StoreOpenMode, StorePathProbe, TaskResourceKind,
+    TaskScopeRecord, WalIntentState, WorkQueueItem, WorkQueueStatus,
+    WriterExclusiveGuard, WriterSharedGuard, probe_store_path,
 };
 pub use store_error::{StoreError, StoreResult};
 pub use verdict::{

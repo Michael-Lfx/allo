@@ -5,14 +5,16 @@ pub use assignments::{
     AssignmentAttempt, AssignmentDraft, AssignmentOutcome, AssignmentPhase,
     AssignmentProgress, RouterAssignment,
 };
+mod host_execution_lock;
+mod open_probe;
 mod persistence_records;
 mod read_queries;
 mod router_tasks;
 mod short_write_tx;
+mod unified_intake;
 mod wal_verify_tx;
 mod writer_lock;
 
-use std::ffi::OsString;
 use std::fmt;
 use std::fs::File;
 use std::io;
@@ -37,6 +39,11 @@ use crate::local_file_io::{
 use crate::schema::{SchemaMetadata, apply_migrations};
 use crate::store_error::{StoreError, StoreResult};
 
+pub use host_execution_lock::{
+    HostExecutionLease, HostExecutionLeaseRow, HostExecutionState,
+    HostLeaseBindReport,
+};
+pub use open_probe::{StoreOpenMode, StorePathProbe, probe_store_path};
 pub use persistence_records::{
     ApprovalConsumeOutcome, ApprovalTicketRecord, ApprovalTicketStatus,
     MutationWalEntry, QuotaReservationKind, TaskResourceKind, TaskScopeRecord,
@@ -48,6 +55,12 @@ pub use router_tasks::{
     RouterTaskPage, RouterTaskScope,
 };
 pub use short_write_tx::ShortWriteTx;
+pub use unified_intake::{
+    AcceptOutcome, ExternalOpIntentDraft, ExternalOpRecord, ExternalOpState,
+    IntakeClaimOutcome, IntakeClaimRequest, IntakeDraft, IntakeKind,
+    IntakeLeaseRenewRequest, IntakeRecord, IntakeSettleRequest, IntakeStatus,
+    RestartIntakeSnapshot, SessionControlRecord, StopScopeReport,
+};
 use writer_lock::WriterLockGate;
 pub use writer_lock::{WriterExclusiveGuard, WriterSharedGuard};
 
@@ -139,6 +152,8 @@ fn lock_cas_sidecar(db_path: &Path) -> io::Result<File> {
 
 /// Thread-safe handle to Flowy 1.8's `SQLite` WAL persistence runtime.
 pub struct RuntimeStore {
+    instance_id: u64,
+    in_memory_id: Option<u64>,
     conn: Mutex<Connection>,
     cas_io_lock: Mutex<()>,
     writer_lock: Arc<WriterLockGate>,
@@ -151,6 +166,8 @@ pub struct RuntimeStore {
     checkpoint_in_flight: AtomicBool,
 }
 
+static NEXT_STORE_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
+
 impl fmt::Debug for RuntimeStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RuntimeStore")
@@ -162,36 +179,105 @@ impl fmt::Debug for RuntimeStore {
 }
 
 impl RuntimeStore {
-    /// Opens or creates a file-backed `SQLite` WAL store with locked pragmas and schema v1.
+    /// Opens or creates a file-backed `SQLite` WAL store with locked `WAL + FULL` pragmas and schema v8.
     ///
-    /// Refuses to open a symlink destination and invalidates any pending approval tickets
-    /// left over from an earlier process boot epoch.
+    /// Probes the target path without side effects first so corrupt files,
+    /// permission-denied paths, symlinks, and orphan sidecars fail closed
+    /// without mutating or silently recreating the database.
     pub fn open(
         path: impl AsRef<Path>,
         boot_id: BootId,
         config: HostImmutableConfig,
     ) -> StoreResult<Self> {
         let path = path.as_ref().to_path_buf();
-        ensure_no_symlink_components(&path)?;
-        ensure_no_symlink_components(&wal_sidecar_path(&path))?;
-        ensure_no_symlink_components(&shm_sidecar_path(&path))?;
-        if let Some(parent) = path.parent()
+        let probe =
+            open_probe::probe_store_path(&path, StoreOpenMode::OpenOrCreate)?;
+        if probe == StorePathProbe::FirstInit
+            && let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(parent)?;
+            fs::create_dir_all(parent)
+                .map_err(|err| StoreError::from_io_for_path(parent, err))?;
         }
 
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let flags = if probe == StorePathProbe::FirstInit {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        };
         let open_path = windows_extended_path(&path);
         #[expect(
             clippy::disallowed_methods,
             reason = "RuntimeStore::open normalizes path via flowy_core::persistence::windows_extended_path"
         )]
         let conn = Connection::open_with_flags(open_path, flags)
-            .map_err(StoreError::from_sqlite)?;
-        Self::finish_init(conn, Some(fs::canonicalize(path)?), boot_id, config)
+            .map_err(|err| map_sqlite_open_error(&path, err))?;
+        let canonical = fs::canonicalize(&path)
+            .map_err(|err| StoreError::from_io_for_path(&path, err))?;
+        Self::finish_init(
+            conn,
+            Some(canonical),
+            probe == StorePathProbe::ExistingHealthy,
+            boot_id,
+            config,
+        )
+    }
+
+    /// Opens an existing healthy file-backed `SQLite` WAL store without creating
+    /// any files or directories when absent (`Ok(None)` strictly on clean first-init).
+    ///
+    /// Surfaces corrupt files, orphan sidecars, permission denial, schema mismatch,
+    /// and indeterminate existence as `Err(...)` instead of returning `None`.
+    pub fn open_existing(
+        path: impl AsRef<Path>,
+        boot_id: BootId,
+        config: HostImmutableConfig,
+    ) -> StoreResult<Option<Self>> {
+        let path = path.as_ref();
+        let probe = open_probe::probe_store_path(
+            path,
+            StoreOpenMode::OpenExistingOnly,
+        )?;
+        if probe == StorePathProbe::FirstInit {
+            return Ok(None);
+        }
+        Self::open_verified_existing_file(path, boot_id, config).map(Some)
+    }
+
+    /// Opens a database that was already initialized earlier, failing closed with
+    /// [`StoreError::UnexpectedMissingDatabase`] if the file vanished.
+    pub fn open_existing_after_init(
+        path: impl AsRef<Path>,
+        boot_id: BootId,
+        config: HostImmutableConfig,
+    ) -> StoreResult<Self> {
+        let path = path.as_ref();
+        let _ = open_probe::probe_store_path(
+            path,
+            StoreOpenMode::OpenExistingAfterInit,
+        )?;
+        Self::open_verified_existing_file(path, boot_id, config)
+    }
+
+    fn open_verified_existing_file(
+        path: &Path,
+        boot_id: BootId,
+        config: HostImmutableConfig,
+    ) -> StoreResult<Self> {
+        let flags =
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let open_path = windows_extended_path(path);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "RuntimeStore::open_existing normalizes path via flowy_core::persistence::windows_extended_path"
+        )]
+        let conn = Connection::open_with_flags(open_path, flags)
+            .map_err(|err| map_sqlite_open_error(path, err))?;
+        let canonical = fs::canonicalize(path)
+            .map_err(|err| StoreError::from_io_for_path(path, err))?;
+        Self::finish_init(conn, Some(canonical), true, boot_id, config)
     }
 
     /// Opens an in-memory `SQLite` store for deterministic unit tests.
@@ -201,16 +287,20 @@ impl RuntimeStore {
     ) -> StoreResult<Self> {
         let conn =
             Connection::open_in_memory().map_err(StoreError::from_sqlite)?;
-        Self::finish_init(conn, None, boot_id, config)
+        Self::finish_init(conn, None, false, boot_id, config)
     }
 
     fn finish_init(
         mut conn: Connection,
         db_path: Option<PathBuf>,
+        verify_integrity: bool,
         boot_id: BootId,
         config: HostImmutableConfig,
     ) -> StoreResult<Self> {
-        configure_connection_pragmas(&conn)?;
+        configure_and_verify_pragmas(&conn, db_path.as_deref())?;
+        if verify_integrity && let Some(path) = db_path.as_deref() {
+            open_probe::verify_existing_database_integrity(&conn, path)?;
+        }
         let now_ms = current_epoch_ms();
         let schema = apply_migrations(
             &mut conn,
@@ -218,7 +308,12 @@ impl RuntimeStore {
             now_ms,
         )?;
 
+        let instance_id =
+            NEXT_STORE_INSTANCE_ID.fetch_add(1, Ordering::Relaxed);
+        let in_memory_id = db_path.is_none().then_some(instance_id);
         let store = Self {
+            instance_id,
+            in_memory_id,
             conn: Mutex::new(conn),
             cas_io_lock: Mutex::new(()),
             writer_lock: Arc::new(WriterLockGate::default()),
@@ -260,6 +355,50 @@ impl RuntimeStore {
     /// Returns the schema version metadata verified during open.
     pub const fn schema_metadata(&self) -> SchemaMetadata {
         self.schema
+    }
+
+    pub(crate) const fn instance_id(&self) -> u64 {
+        self.instance_id
+    }
+
+    pub(crate) const fn in_memory_id(&self) -> Option<u64> {
+        self.in_memory_id
+    }
+
+    pub(crate) fn db_path(&self) -> Option<&Path> {
+        self.db_path.as_deref()
+    }
+
+    /// Acquires exclusive execution host authority for this store's data root
+    /// and binds the lease row in `host_execution_leases`.
+    pub fn acquire_execution_authority(
+        &self,
+    ) -> StoreResult<(HostExecutionLease, HostLeaseBindReport)> {
+        let mut lease = match (&self.db_path, self.in_memory_id) {
+            (Some(db_path), None) => HostExecutionLease::acquire_for_db(
+                db_path,
+                self.boot_id.clone(),
+            )?,
+            (None, Some(mem_id)) => HostExecutionLease::acquire_in_memory(
+                mem_id,
+                self.boot_id.clone(),
+            )?,
+            _ => {
+                return Err(StoreError::ExecutionAuthorityRequired {
+                    reason: "invalid store identity".to_owned(),
+                });
+            }
+        };
+        let report = lease.bind_store(self)?;
+        Ok((lease, report))
+    }
+
+    /// Reads the persisted `host_execution_leases` row if present.
+    pub fn host_execution_lease(
+        &self,
+    ) -> StoreResult<Option<HostExecutionLeaseRow>> {
+        let conn = self.lock_conn()?;
+        host_execution_lock::query_host_execution_lease_tx(&conn)
     }
 
     /// Acquires the Level-1 per-database shared writer lock (`<db>-writer.lock`).
@@ -308,30 +447,9 @@ impl RuntimeStore {
     /// Queries and returns the live `SQLite` PRAGMA settings on this connection.
     pub fn verify_runtime_pragmas(&self) -> StoreResult<RuntimePragmas> {
         let conn = self.lock_conn()?;
-        let journal_mode: String = conn
-            .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
-            .map_err(StoreError::from_sqlite)?;
-        let mmap_size: i64 = conn
-            .query_row("PRAGMA mmap_size;", [], |row| row.get(0))
-            .map_err(StoreError::from_sqlite)?;
-        let busy_timeout_ms: i64 = conn
-            .query_row("PRAGMA busy_timeout;", [], |row| row.get(0))
-            .map_err(StoreError::from_sqlite)?;
-        let foreign_keys_raw: i64 = conn
-            .query_row("PRAGMA foreign_keys;", [], |row| row.get(0))
-            .map_err(StoreError::from_sqlite)?;
-        let synchronous: i64 = conn
-            .query_row("PRAGMA synchronous;", [], |row| row.get(0))
-            .map_err(StoreError::from_sqlite)?;
+        let pragmas = query_connection_pragmas(&conn, self.db_path.as_deref())?;
         drop(conn);
-
-        Ok(RuntimePragmas {
-            journal_mode: journal_mode.to_ascii_lowercase(),
-            mmap_size,
-            busy_timeout_ms,
-            foreign_keys: foreign_keys_raw != 0,
-            synchronous,
-        })
+        Ok(pragmas)
     }
 
     /// Runs a pure synchronous short write transaction (`BEGIN IMMEDIATE`).
@@ -508,30 +626,148 @@ impl RuntimeStore {
     }
 }
 
-fn configure_connection_pragmas(conn: &Connection) -> StoreResult<()> {
+fn query_connection_pragmas(
+    conn: &Connection,
+    db_path: Option<&Path>,
+) -> StoreResult<RuntimePragmas> {
+    use rusqlite::OptionalExtension;
+
+    let journal_mode: String = conn
+        .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
+        .map_err(|err| map_conn_sqlite_error(db_path, err))?;
+    // SQLite returns 0 rows for `PRAGMA mmap_size;` on `:memory:` connections.
+    let mmap_size: i64 = match conn
+        .query_row("PRAGMA mmap_size;", [], |row| row.get(0))
+        .optional()
+        .map_err(|err| map_conn_sqlite_error(db_path, err))?
+    {
+        Some(value) => value,
+        None if db_path.is_none() => 0,
+        None => {
+            return Err(StoreError::CorruptDatabase {
+                path: db_path.map_or_else(
+                    || ":memory:".to_owned(),
+                    |p| p.display().to_string(),
+                ),
+                reason:
+                    "PRAGMA mmap_size returned no rows on file-backed database"
+                        .to_owned(),
+            });
+        }
+    };
+    let busy_timeout_ms: i64 = conn
+        .query_row("PRAGMA busy_timeout;", [], |row| row.get(0))
+        .map_err(|err| map_conn_sqlite_error(db_path, err))?;
+    let foreign_keys_raw: i64 = conn
+        .query_row("PRAGMA foreign_keys;", [], |row| row.get(0))
+        .map_err(|err| map_conn_sqlite_error(db_path, err))?;
+    let synchronous: i64 = conn
+        .query_row("PRAGMA synchronous;", [], |row| row.get(0))
+        .map_err(|err| map_conn_sqlite_error(db_path, err))?;
+
+    Ok(RuntimePragmas {
+        journal_mode: journal_mode.to_ascii_lowercase(),
+        mmap_size,
+        busy_timeout_ms,
+        foreign_keys: foreign_keys_raw != 0,
+        synchronous,
+    })
+}
+
+fn configure_and_verify_pragmas(
+    conn: &Connection,
+    db_path: Option<&Path>,
+) -> StoreResult<RuntimePragmas> {
     conn.busy_timeout(Duration::from_millis(u64::from(SQLITE_BUSY_TIMEOUT_MS)))
-        .map_err(StoreError::from_sqlite)?;
+        .map_err(|err| map_conn_sqlite_error(db_path, err))?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA mmap_size = 0;
          PRAGMA busy_timeout = 5000;
          PRAGMA foreign_keys = ON;
-         PRAGMA synchronous = NORMAL;",
+         PRAGMA synchronous = FULL;",
     )
-    .map_err(StoreError::from_sqlite)?;
-    Ok(())
+    .map_err(|err| map_conn_sqlite_error(db_path, err))?;
+
+    let pragmas = query_connection_pragmas(conn, db_path)?;
+
+    let expected_journal = if db_path.is_some() { "wal" } else { "memory" };
+    if pragmas.journal_mode != expected_journal
+        || pragmas.mmap_size != 0
+        || pragmas.busy_timeout_ms != i64::from(SQLITE_BUSY_TIMEOUT_MS)
+        || !pragmas.foreign_keys
+        || pragmas.synchronous != 2
+    {
+        return Err(StoreError::CorruptDatabase {
+            path: db_path.map_or_else(
+                || ":memory:".to_owned(),
+                |p| p.display().to_string(),
+            ),
+            reason: format!(
+                "required SQLite PRAGMAs failed verification: {pragmas:?}"
+            ),
+        });
+    }
+    Ok(pragmas)
+}
+
+fn map_conn_sqlite_error(
+    db_path: Option<&Path>,
+    err: rusqlite::Error,
+) -> StoreError {
+    match db_path {
+        Some(path) => StoreError::from_sqlite_for_path(path, err),
+        None => StoreError::from_sqlite(err),
+    }
+}
+
+fn map_sqlite_open_error(path: &Path, err: rusqlite::Error) -> StoreError {
+    if matches!(
+        err,
+        rusqlite::Error::SqliteFailure(ffi, _)
+            if ffi.code == rusqlite::ErrorCode::CannotOpen
+    ) {
+        // Distinguish permission-denied parent directory or file from generic open error.
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(io_err) = fs::read_dir(parent)
+            && io_err.kind() == io::ErrorKind::PermissionDenied
+        {
+            return StoreError::from_io_for_path(parent, io_err);
+        }
+        if let Err(io_err) = open_regular_reader(path)
+            && io_err.kind() == io::ErrorKind::PermissionDenied
+        {
+            return StoreError::from_io_for_path(path, io_err);
+        }
+        // When parent exists and is readable, a write-denied directory also surfaces as CannotOpen.
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && fs::symlink_metadata(parent).is_ok_and(|m| m.is_dir())
+        {
+            let probe = parent.join(format!(
+                ".flowy-perm-probe-{}",
+                uuid::Uuid::now_v7().simple()
+            ));
+            match create_private_tmp_file(&probe) {
+                Ok(f) => {
+                    drop(f);
+                    let _ = fs::remove_file(&probe);
+                }
+                Err(io_err)
+                    if io_err.kind() == io::ErrorKind::PermissionDenied =>
+                {
+                    return StoreError::from_io_for_path(parent, io_err);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    StoreError::from_sqlite_for_path(path, err)
 }
 
 fn wal_sidecar_path(db_path: &Path) -> PathBuf {
-    let mut os = OsString::from(db_path.as_os_str());
-    os.push("-wal");
-    PathBuf::from(os)
-}
-
-fn shm_sidecar_path(db_path: &Path) -> PathBuf {
-    let mut os = OsString::from(db_path.as_os_str());
-    os.push("-shm");
-    PathBuf::from(os)
+    open_probe::wal_sidecar_path(db_path)
 }
 
 fn current_epoch_ms() -> i64 {
