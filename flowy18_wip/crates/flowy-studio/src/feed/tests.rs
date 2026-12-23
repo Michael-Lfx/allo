@@ -1126,6 +1126,9 @@ fn hover_bar_keeps_fixed_height_and_emits_quote_for_user_and_final_assistant(
                         is_error: false,
                     },
                     assistant_line("已完成最新汇总结论。"),
+                    ChatLine::Artifact {
+                        artifact_id: "report".into(),
+                    },
                 ],
                 streaming: None,
                 status: TurnStatus::Completed,
@@ -1154,6 +1157,10 @@ fn hover_bar_keeps_fixed_height_and_emits_quote_for_user_and_final_assistant(
     let final_bubble = cx
         .debug_bounds("chat-final-bubble")
         .expect("final bubble rendered");
+
+    let attachment = cx.debug_bounds("chat-artifact-preview").unwrap();
+    assert!(final_bubble.bottom() <= attachment.top());
+    assert!(attachment.bottom() <= final_bar_before.top());
 
     // Moving pointer onto the final bubble preserves exact fixed bar height and emits Quote on click.
     cx.simulate_mouse_move(

@@ -37,6 +37,8 @@ impl ChatFeed {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let is_copied = self.copied_row.is_some_and(|(id, _)| id == row_id);
+        let visible =
+            is_copied || self.hovered_attachment_reply == Some(row_id);
         let (soft, ink, verified, muted) = (
             self.theme.output_soft(),
             self.theme.ink(),
@@ -107,8 +109,8 @@ impl ChatFeed {
             .when(align_end, |bar| bar.justify_end().pr(px(4.)))
             // Align the visible copy stroke with the text, keeping the 24px hit area.
             .when(!align_end, |bar| bar.justify_start().ml(px(-7.)))
-            .opacity(if is_copied { 1.0 } else { 0.0 })
-            .when(!is_copied, |bar| {
+            .opacity(if visible { 1.0 } else { 0.0 })
+            .when(!visible, |bar| {
                 bar.group_hover(hover_group, |style| style.opacity(1.0))
             })
             .child(
@@ -385,6 +387,33 @@ impl ChatFeed {
         bar.into_any_element()
     }
 
+    // Keep each file in its own focusable list row. Only the last file
+    // carries the actions of the reply immediately preceding the files.
+    fn attached_reply(
+        &self,
+        index: usize,
+    ) -> Option<(usize, &str, Option<&str>)> {
+        if matches!(self.lines.get(index + 1), Some(ChatLine::Artifact { .. }))
+        {
+            return None;
+        }
+        let reply = self.lines[..index]
+            .iter()
+            .rposition(|line| !matches!(line, ChatLine::Artifact { .. }))?;
+        let line = &self.lines[reply];
+        let (text, id) = match line {
+            ChatLine::Assistant { text, message_id } => {
+                (text, message_id.as_deref())
+            }
+            ChatLine::ArtifactText { text }
+            | ChatLine::AutomationResult { text, meta: None } => (text, None),
+            _ => return None,
+        };
+        let body = self.reply_text(reply, line, text);
+        (self.reply_actions_ready(reply) && !body.trim().is_empty())
+            .then_some((reply, body, id))
+    }
+
     fn assistant_row(
         &self,
         index: usize,
@@ -454,7 +483,11 @@ impl ChatFeed {
                 .is_some_and(|fold| !fold.expanded)
         });
         let hover_group = SharedString::from(format!("msg-hover-{row_id}"));
-        let show_actions = self.reply_actions_ready(index);
+        let has_files = matches!(
+            self.lines.get(index + 1),
+            Some(ChatLine::Artifact { .. })
+        );
+        let show_actions = self.reply_actions_ready(index) && !has_files;
         let live = self.streaming_reply() == Some(row_id);
         let markdown_body = div()
             .relative()
@@ -476,6 +509,13 @@ impl ChatFeed {
         div()
             .id(("chat-assistant", row_id))
             .when(show_actions, |row| row.group(hover_group.clone()))
+            // The action bar is in another list row, outside this hover group.
+            .when(has_files, |row| row.on_hover(cx.listener(move |feed, hovered: &bool, _, cx| {
+                if *hovered || feed.hovered_attachment_reply == Some(row_id) {
+                    feed.hovered_attachment_reply = hovered.then_some(row_id);
+                    cx.notify();
+                }
+            })))
             .w_full()
             .when(!follows_summary, |row| row.pt(self.theme.space(2.)))
             .pb(self.theme.space(6.))
@@ -493,7 +533,7 @@ impl ChatFeed {
                 "chat-final-bubble",
                 cx,
             ))
-            .when(live, |col| col.child(div().h(px(26.)).flex_none()))
+            .when(live && !has_files, |col| col.child(div().h(px(26.)).flex_none()))
             .when(show_actions, |col| {
                 col.child(self.reply_actions(
                     index,
@@ -650,9 +690,26 @@ impl ChatFeed {
             ChatLine::FileChanges { files } => {
                 self.file_changes_row(index, files, cx).into_any_element()
             }
-            ChatLine::Artifact { artifact_id } => self
-                .artifact_card(index, artifact_id, cx)
-                .into_any_element(),
+            ChatLine::Artifact { artifact_id } => {
+                let card = self.artifact_card(index, artifact_id, cx);
+                let Some((reply, text, id)) = self.attached_reply(index) else {
+                    return card.into_any_element();
+                };
+                let group = SharedString::from(format!(
+                    "msg-hover-{}",
+                    self.row_ids[reply]
+                ));
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(self.theme.space(8.))
+                    .group(group.clone())
+                    .child(card)
+                    .child(self.reply_actions(reply, text, id, group, cx))
+                    .into_any_element()
+            }
             ChatLine::Verification {
                 report_id,
                 artifact_path,
