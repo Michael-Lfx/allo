@@ -186,6 +186,7 @@ rustix = { version = "1.1.6", features = ["fs"] }
 thiserror = "2"
 two-face = "=0.5.3"
 unicode-normalization = "0.1.26"
+unicode-segmentation = "1.13.3"
 trash = "5.2.3"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }

@@ -7,6 +7,7 @@ mod document;
 mod message;
 mod runs;
 mod syntax;
+mod tail;
 pub use message::render_message;
 mod blocks;
 mod cache;

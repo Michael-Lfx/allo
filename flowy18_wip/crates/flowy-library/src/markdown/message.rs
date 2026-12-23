@@ -10,7 +10,8 @@ use std::{
 };
 
 #[derive(IntoElement)]
-struct Message {
+pub struct Message {
+    chat_list: Option<gpui::ListState>,
     source: String,
     streaming: bool,
     theme: ResolvedTheme,
@@ -24,13 +25,31 @@ pub fn render_message(
     theme: ResolvedTheme,
     i18n: &I18n,
     adjust: impl Fn(gpui::Pixels) + 'static,
-) -> impl IntoElement {
+) -> Message {
     Message {
+        chat_list: None,
         source: source.to_owned(),
         streaming,
         theme,
         labels: super::blocks::Labels::new(i18n),
         adjust: Rc::new(adjust),
+    }
+}
+
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Message")
+            .field("streaming", &self.streaming)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Message {
+    /// Only the primary conversation opts into live text transitions.
+    #[must_use]
+    pub fn with_chat_list(mut self, list: Option<gpui::ListState>) -> Self {
+        self.chat_list = list;
+        self
     }
 }
 
@@ -125,6 +144,25 @@ impl RenderOnce for Message {
                 &block.nodes
             };
             let scope = super::runs::Scope {
+                chat_list: self.chat_list.clone(),
+                fade_tail: self.chat_list.is_some()
+                    && self.streaming
+                    // Avoid scheduling extra layout frames for long answers.
+                    // The Markdown parser and selection still see the full source.
+                    && self.source.len() <= super::MAX_STREAMING_BYTES
+                    && index + 1 == blocks.len()
+                    && matches!(
+                        block.nodes.as_ref(),
+                        [super::ast::OwnedNode::Element(
+                            super::ast::OwnedTag::Paragraph
+                                | super::ast::OwnedTag::Heading { .. },
+                            _
+                        )]
+                    )
+                    && !frozen
+                    && !cx.reduce_motion()
+                    && self.theme.motion_policy()
+                        != flowy_ui::MotionPolicy::Reduced,
                 start: block.range.start,
                 theme: self.theme,
                 selected: display.selected.clone(),

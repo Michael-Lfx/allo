@@ -1791,6 +1791,8 @@
   "chat.unread_turns_pill": "{count} new turn(s) · Latest",
   "chat.quote_return_pill": "Return to quoted origin",
   "chat.load_older_history": "이전 메시지 불러오기",
+  "chat.reply_writing": "답변 작성 중",
+  "chat.reply_ready": "답변 완료",
   "chat.jump_to_latest": "최신으로 이동",
   "notice.quote_target_missing": "The quoted source message is no longer available.",
   "notice.work_cross_root_blocked": "This work does not belong to the active conversation.",

@@ -1791,6 +1791,8 @@
   "chat.unread_turns_pill": "{count} new turn(s) · Latest",
   "chat.quote_return_pill": "Return to quoted origin",
   "chat.load_older_history": "以前のメッセージを読み込む",
+  "chat.reply_writing": "回答を作成中",
+  "chat.reply_ready": "回答が完成しました",
   "chat.jump_to_latest": "最新へ戻る",
   "notice.quote_target_missing": "The quoted source message is no longer available.",
   "notice.work_cross_root_blocked": "This work does not belong to the active conversation.",

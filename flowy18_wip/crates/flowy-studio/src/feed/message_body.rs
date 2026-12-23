@@ -10,6 +10,7 @@ pub fn assistant_body(
     id: impl Into<ElementId>,
     display_text: &str,
     streaming: bool,
+    chat_list: Option<gpui::ListState>,
     theme: ResolvedTheme,
     i18n: &I18n,
     adjust: impl Fn(gpui::Pixels) + 'static,
@@ -21,11 +22,14 @@ pub fn assistant_body(
         .min_w_0()
         .text_sm()
         .whitespace_normal()
-        .child(markdown::render_message(
-            display_text,
-            streaming,
-            theme,
-            i18n,
-            adjust,
-        ))
+        .child(
+            markdown::render_message(
+                display_text,
+                streaming,
+                theme,
+                i18n,
+                adjust,
+            )
+            .with_chat_list(chat_list),
+        )
 }

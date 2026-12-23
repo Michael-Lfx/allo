@@ -856,6 +856,7 @@ impl WorkStageCanvasView {
                     &display,
                     streaming_row == Some(ix)
                         && matches!(line, ChatLine::Assistant { .. }),
+                    None,
                     theme,
                     i18n,
                     move |delta| {

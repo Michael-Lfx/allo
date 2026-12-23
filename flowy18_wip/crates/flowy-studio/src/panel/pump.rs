@@ -660,7 +660,9 @@ impl StudioPanel {
             );
         let visible = self.submission_pending
             || retrying_current
-            || working_line_visible(&self.status);
+            || (working_line_visible(&self.status)
+                && !(matches!(self.status, flowy_agent::TurnStatus::Running)
+                    && self.feed.read(cx).streaming_reply().is_some()));
         let retry = !self.submission_pending
             && retrying_delivery.is_none()
             && matches!(self.status, flowy_agent::TurnStatus::DeliveryFailed);

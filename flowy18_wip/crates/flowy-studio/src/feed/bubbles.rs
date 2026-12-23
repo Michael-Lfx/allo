@@ -245,6 +245,89 @@ impl ChatFeed {
             .child(self.wrap_quote_highlight(row_id, body, cx))
     }
 
+    fn reply_text<'a>(
+        &'a self,
+        index: usize,
+        line: &ChatLine,
+        text: &'a str,
+    ) -> &'a str {
+        let is_process = self.projection.process_rows.contains(&index);
+        if is_process || matches!(line, ChatLine::ArtifactText { .. }) {
+            text
+        } else {
+            self.cleaned_replies[index]
+                .get_or_init(|| {
+                    let cleaned =
+                        sanitize_user_facing_bubble(text, &|k| self.t(k));
+                    (cleaned != text).then_some(cleaned)
+                })
+                .as_deref()
+                .unwrap_or(text)
+        }
+    }
+
+    pub(crate) fn streaming_reply(&self) -> Option<u64> {
+        let index = self.projection.streaming?;
+        let line = self.lines.get(index)?;
+        let ChatLine::Assistant { text, .. } = line else {
+            return None;
+        };
+        (matches!(self.history.status, flowy_agent::TurnStatus::Running)
+            && !self.projection.process_rows.contains(&index)
+            && !self.projection.ack_rows.contains(&index)
+            && !self.reply_text(index, line, text).trim().is_empty())
+        .then(|| self.row_ids[index])
+    }
+
+    fn reply_actions_ready(&self, index: usize) -> bool {
+        let turn_is_live = self.history.status.is_busy()
+            && self.lines[index + 1..]
+                .iter()
+                .all(|l| !matches!(l, ChatLine::User { .. }));
+        !turn_is_live
+            && self.projection.streaming != Some(index)
+            && !self.projection.ack_rows.contains(&index)
+            && !self.projection.process_rows.contains(&index)
+    }
+
+    fn reply_actions(
+        &self,
+        index: usize,
+        display_text: &str,
+        assistant_message_id: Option<&str>,
+        hover_group: SharedString,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        let quote =
+            build_quote_from_assistant_line(display_text, assistant_message_id);
+        let bar = self.bubble_action_bar(
+            self.row_ids[index],
+            hover_group,
+            display_text.to_owned(),
+            QuoteMessage::from_active_quote(quote),
+            false,
+            cx,
+        );
+        let row_id = self.row_ids[index];
+        if let Some((id, at)) = self.finished_reply
+            && id == row_id
+            && at.elapsed() < crate::motion::FAST
+            && self.effective_motion_policy(cx) != theme::MotionPolicy::Reduced
+        {
+            use gpui::AnimationExt;
+            return div()
+                .w_full()
+                .child(bar)
+                .with_animation(
+                    ("reply-ready", row_id),
+                    gpui::Animation::new(crate::motion::FAST),
+                    gpui::Styled::opacity,
+                )
+                .into_any_element();
+        }
+        bar.into_any_element()
+    }
+
     fn assistant_row(
         &self,
         index: usize,
@@ -254,26 +337,11 @@ impl ChatFeed {
         cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
         let row_id = self.row_ids[index];
-        let is_streaming = self.projection.streaming == Some(index);
+        let is_streaming = self.projection.streaming == Some(index)
+            && self.history.status.is_busy();
         let is_ack = self.projection.ack_rows.contains(&index);
         let is_process = self.projection.process_rows.contains(&index);
-        let turn_is_live = self.history.status.is_busy()
-            && self.lines[index + 1..]
-                .iter()
-                .all(|l| !matches!(l, ChatLine::User { .. }));
-        let display_text =
-            if is_process || matches!(line, ChatLine::ArtifactText { .. }) {
-                text
-            } else {
-                self.cleaned_replies[index]
-                    .get_or_init(|| {
-                        let cleaned =
-                            sanitize_user_facing_bubble(text, &|k| self.t(k));
-                        (cleaned != text).then_some(cleaned)
-                    })
-                    .as_deref()
-                    .unwrap_or(text)
-            };
+        let display_text = self.reply_text(index, line, text);
         if display_text.trim().is_empty() && (!is_process || is_streaming) {
             return div()
                 .id(("chat-assistant", row_id))
@@ -288,6 +356,7 @@ impl ChatFeed {
             ),
             display_text,
             is_streaming,
+            (!is_ack && !is_process).then(|| list.clone()),
             self.theme,
             &self.i18n,
             move |delta| list.scroll_by(delta),
@@ -328,8 +397,25 @@ impl ChatFeed {
                 .is_some_and(|fold| !fold.expanded)
         });
         let hover_group = SharedString::from(format!("msg-hover-{row_id}"));
-        let show_actions =
-            !is_streaming && !turn_is_live && !display_text.trim().is_empty();
+        let show_actions = self.reply_actions_ready(index);
+        let live = self.streaming_reply() == Some(row_id);
+        let markdown_body = div()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .child(markdown_body)
+            .when(live, |body| {
+                body.child(
+                    div()
+                        .debug_selector(|| "chat-stream-tail".to_owned())
+                        .absolute()
+                        .bottom(-self.theme.space(8.))
+                        .left_0()
+                        .size(px(5.))
+                        .rounded_full()
+                        .bg(self.theme.accent()),
+                )
+            });
         div()
             .id(("chat-assistant", row_id))
             .when(show_actions, |row| row.group(hover_group.clone()))
@@ -345,24 +431,18 @@ impl ChatFeed {
                 640.,
                 (
                     if follows_summary { 0. } else { 8. },
-                    if show_actions { 8. } else { 12. },
+                    if show_actions || live { 8. } else { 12. },
                 ),
                 "chat-final-bubble",
                 cx,
             ))
+            .when(live, |col| col.child(div().h(px(26.)).flex_none()))
             .when(show_actions, |col| {
-                let quote_payload = QuoteMessage::from_active_quote(
-                    build_quote_from_assistant_line(
-                        display_text,
-                        assistant_message_id,
-                    ),
-                );
-                col.child(self.bubble_action_bar(
-                    row_id,
+                col.child(self.reply_actions(
+                    index,
+                    display_text,
+                    assistant_message_id,
                     hover_group,
-                    display_text.to_owned(),
-                    quote_payload,
-                    false,
                     cx,
                 ))
             })

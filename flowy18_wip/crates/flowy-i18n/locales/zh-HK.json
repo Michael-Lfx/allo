@@ -1791,6 +1791,8 @@
   "chat.unread_turns_pill": "{count} 條新回合 · 回最新",
   "chat.quote_return_pill": "返回引用原處",
   "chat.load_older_history": "載入較早記錄",
+  "chat.reply_writing": "正在撰寫回覆",
+  "chat.reply_ready": "回覆已完成",
   "chat.jump_to_latest": "回到最新",
   "notice.quote_target_missing": "被引用的原訊息已刪除或不可達。",
   "notice.work_cross_root_blocked": "該工單不屬於目前主對話，已阻止跨根跳轉。",
