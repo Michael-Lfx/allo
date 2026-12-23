@@ -21,9 +21,13 @@ pub fn guard_vision(vision: bool, hook: PreToolHook) -> PreToolHook {
 }
 
 pub(super) fn bundled(skill: &InstalledSkill) -> bool {
+    let version = match skill.id.slug.as_str() {
+        "pdf" | "docx" | "pptx" => "2.0.1",
+        _ => "2.0.0",
+    };
     skill.origin == InstallOrigin::Official
         && skill.id.owner_handle == "flowy"
-        && skill.id.version == "2.0.0"
+        && skill.id.version == version
 }
 
 pub(super) struct Batch {

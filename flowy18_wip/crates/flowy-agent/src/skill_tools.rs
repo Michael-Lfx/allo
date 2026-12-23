@@ -603,11 +603,11 @@ mod tests {
         let source = root.join("test.pdf");
         fs::write(&source, b"abc").unwrap();
         let mut pdf = skill(&root, true);
-        pdf.id = parse_skill_id("flowy", "pdf", "2.0.0").unwrap();
+        pdf.id = parse_skill_id("flowy", "pdf", "2.0.1").unwrap();
         let hash =
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         let args:RunScriptArgs=serde_json::from_value(json!({
-            "skill_id":"flowy/pdf@2.0.0","script":"pages.py","share_previews":true,"source_sha256":hash,
+            "skill_id":"flowy/pdf@2.0.1","script":"pages.py","share_previews":true,"source_sha256":hash,
             "arguments":["test.pdf","fresh","--mode","mixed","--first","1","--last","1"]
         })).unwrap();
         pdf.origin = InstallOrigin::Community;
@@ -631,13 +631,15 @@ mod tests {
         pdf.id.owner_handle = "flowy".into();
         pdf.id.slug = "pdf".into();
         pdf.id.version = "2.0.0".into();
+        assert!(!script_in_scope(&pdf, &[]));
+        pdf.id.version = "2.0.1".into();
         assert!(script_in_scope(&pdf, &[]));
         pdf.auto_invoke = false;
         assert!(!script_in_scope(&pdf, &[]));
         pdf.auto_invoke = true;
         pdf.disable_model_invocation = true;
         assert!(!script_in_scope(&pdf, &[]));
-        assert!(script_in_scope(&pdf, &["flowy/pdf@2.0.0".into()]));
+        assert!(script_in_scope(&pdf, &["flowy/pdf@2.0.1".into()]));
     }
 
     #[test]
