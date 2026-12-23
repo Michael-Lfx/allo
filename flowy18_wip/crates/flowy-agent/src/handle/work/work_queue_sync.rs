@@ -138,8 +138,18 @@ pub(super) fn reconcile_non_terminal_status_in_store(
     status: WorkQueueStatus,
     now: i64,
 ) {
-    let Ok(Some(item)) = store.get_work_item(tid) else {
-        return;
+    let item = match store.get_work_item(tid) {
+        Ok(Some(item)) => item,
+        Ok(None) => return,
+        Err(err) => {
+            tracing::error!(
+                target: "flowy.storage",
+                task_id = %tid,
+                error = %err,
+                "failed to read work_queue item before non-terminal reconcile"
+            );
+            return;
+        }
     };
     if matches!(
         item.status,
@@ -159,8 +169,18 @@ pub(super) fn reconcile_running_status_in_store(
     status: WorkQueueStatus,
     now: i64,
 ) {
-    let Ok(Some(item)) = store.get_work_item(tid) else {
-        return;
+    let item = match store.get_work_item(tid) {
+        Ok(Some(item)) => item,
+        Ok(None) => return,
+        Err(err) => {
+            tracing::error!(
+                target: "flowy.storage",
+                task_id = %tid,
+                error = %err,
+                "failed to read work_queue item before running reconcile"
+            );
+            return;
+        }
     };
     if item.status == WorkQueueStatus::Running {
         settle_work_status_in_store(store, tid, status, now);
@@ -191,11 +211,19 @@ pub(super) fn is_task_queued_in_store(
     store: &RuntimeStore,
     tid: &TaskId,
 ) -> bool {
-    store
-        .get_work_item(tid)
-        .ok()
-        .flatten()
-        .is_some_and(|item| item.status == WorkQueueStatus::Queued)
+    match store.get_work_item(tid) {
+        Ok(Some(item)) => item.status == WorkQueueStatus::Queued,
+        Ok(None) => false,
+        Err(err) => {
+            tracing::error!(
+                target: "flowy.storage",
+                task_id = %tid,
+                error = %err,
+                "failed to query work_queue item queued state"
+            );
+            false
+        }
+    }
 }
 
 /// Clears orphaned `status = 'running'` rows left behind by a crashed process

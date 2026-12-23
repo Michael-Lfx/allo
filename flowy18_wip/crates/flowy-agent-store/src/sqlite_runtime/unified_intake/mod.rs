@@ -236,6 +236,13 @@ impl RuntimeStore {
              WHERE status = 'queued'
                AND kind = ?1
                AND available_at_ms <= ?2
+               AND NOT EXISTS (
+                   SELECT 1 FROM session_control_state c
+                   WHERE c.root_session_id = unified_intake.root_session_id
+                     AND c.scope_key = unified_intake.scope_key
+                     AND (unified_intake.stop_epoch < c.stop_epoch
+                          OR unified_intake.auth_epoch < c.auth_epoch)
+               )
              ORDER BY priority DESC, created_at_ms ASC, receipt_id ASC
              LIMIT ?3"
         );
@@ -366,6 +373,10 @@ impl RuntimeStore {
             }
 
             let slot_db = req.slot.map(|s| i64::from(s.as_u8()));
+            let stop_floor_db =
+                i64::try_from(ctrl.stop_epoch).unwrap_or(i64::MAX);
+            let auth_floor_db =
+                i64::try_from(ctrl.auth_epoch).unwrap_or(i64::MAX);
             let affected = tx
                 .tx
                 .execute(
@@ -380,7 +391,9 @@ impl RuntimeStore {
                          updated_at_ms = ?6
                      WHERE receipt_id = ?7
                        AND status = 'queued'
-                       AND available_at_ms <= ?6",
+                       AND available_at_ms <= ?6
+                       AND stop_epoch >= ?8
+                       AND auth_epoch >= ?9",
                     params![
                         slot_db,
                         req.session_id.as_ref().map(SessionId::as_str),
@@ -389,6 +402,8 @@ impl RuntimeStore {
                         req.lease_until_ms,
                         req.now_ms,
                         req.receipt_id.as_str(),
+                        stop_floor_db,
+                        auth_floor_db,
                     ],
                 )
                 .map_err(StoreError::from_sqlite)?;
@@ -590,4 +605,125 @@ fn read_intake_row(
     })();
 
     Ok(parsed)
+}
+
+#[cfg(test)]
+mod disk_full_tests {
+    use super::*;
+    use crate::{BootId, HostImmutableConfig};
+
+    #[test]
+    fn accept_intake_rolls_back_atomically_on_real_connection_sqlite_full() {
+        let dir = std::env::temp_dir().join(format!(
+            "flowy-pr1-diskfull-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db = dir.join("runtime.sqlite");
+        let store = RuntimeStore::open(
+            &db,
+            BootId::new("boot-diskfull-unit").expect("boot"),
+            HostImmutableConfig::default(),
+        )
+        .expect("open");
+        let (lease, _) = store.acquire_execution_authority().expect("lease");
+        let rev_before = store.visible_revision().expect("rev before");
+
+        // Impose tight PRAGMA max_page_count directly on RuntimeStore's own connection.
+        {
+            let conn = store.lock_conn().expect("lock");
+            let pages: i64 = conn
+                .query_row("PRAGMA page_count;", [], |r| r.get(0))
+                .expect("page_count");
+            conn.execute_batch(&format!(
+                "PRAGMA max_page_count = {};",
+                pages + 1
+            ))
+            .expect("set max_page_count");
+            drop(conn);
+        }
+
+        let rid = ReceiptId::new("receipt-diskfull-1").expect("rid");
+        let big_body = "X".repeat(256 * 1024);
+        let err = store
+            .accept_intake(
+                &lease,
+                &IntakeDraft {
+                    receipt_id: rid.clone(),
+                    kind: IntakeKind::UserInput,
+                    root_session_id: "root-df".to_owned(),
+                    scope_key: "scope-df".to_owned(),
+                    request_key: "req-df-1".to_owned(),
+                    payload_body: big_body,
+                    board_task_id: None,
+                    assignment_id: None,
+                    operation_key: None,
+                    goal_rev: 1,
+                    priority: 0,
+                    initial_status: IntakeStatus::Queued,
+                    session_id: None,
+                    available_at_ms: 1_000,
+                    now_ms: 1_000,
+                },
+            )
+            .expect_err(
+                "accept_intake must fail closed with StoreError::DiskFull",
+            );
+        assert!(
+            matches!(err, StoreError::DiskFull),
+            "expected StoreError::DiskFull, got {err:?}"
+        );
+        assert_eq!(
+            store.visible_revision().expect("rev after"),
+            rev_before,
+            "visible_revision must not advance on rolled-back DiskFull tx"
+        );
+        assert!(
+            store.get_intake(&rid).expect("get intake").is_none(),
+            "zero partial intake rows allowed on DiskFull"
+        );
+        assert!(
+            store
+                .get_intake_payload(&rid)
+                .expect("get payload")
+                .is_none(),
+            "zero partial intake_payloads rows allowed on DiskFull"
+        );
+
+        // Relax page cap -> subsequent accept_intake succeeds cleanly on the same store.
+        {
+            let conn = store.lock_conn().expect("lock");
+            conn.execute_batch("PRAGMA max_page_count = 1073741823;")
+                .expect("relax max_page_count");
+            drop(conn);
+        }
+        let ok = store
+            .accept_intake(
+                &lease,
+                &IntakeDraft {
+                    receipt_id: rid.clone(),
+                    kind: IntakeKind::UserInput,
+                    root_session_id: "root-df".to_owned(),
+                    scope_key: "scope-df".to_owned(),
+                    request_key: "req-df-1".to_owned(),
+                    payload_body: "recovered after space freed".to_owned(),
+                    board_task_id: None,
+                    assignment_id: None,
+                    operation_key: None,
+                    goal_rev: 1,
+                    priority: 0,
+                    initial_status: IntakeStatus::Queued,
+                    session_id: None,
+                    available_at_ms: 2_000,
+                    now_ms: 2_000,
+                },
+            )
+            .expect("accept after relaxing max_page_count");
+        assert_eq!(ok.record().receipt_id, rid);
+        assert!(store.visible_revision().expect("rev ok") > rev_before);
+
+        lease.mark_clean_exit(&store).expect("clean exit");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

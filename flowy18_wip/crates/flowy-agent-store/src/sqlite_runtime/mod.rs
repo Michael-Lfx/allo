@@ -213,7 +213,7 @@ impl RuntimeStore {
             reason = "RuntimeStore::open normalizes path via flowy_core::persistence::windows_extended_path"
         )]
         let conn = Connection::open_with_flags(open_path, flags)
-            .map_err(|err| map_sqlite_open_error(&path, err))?;
+            .map_err(|err| map_sqlite_open_error(&path, err, true))?;
         let canonical = fs::canonicalize(&path)
             .map_err(|err| StoreError::from_io_for_path(&path, err))?;
         Self::finish_init(
@@ -274,7 +274,7 @@ impl RuntimeStore {
             reason = "RuntimeStore::open_existing normalizes path via flowy_core::persistence::windows_extended_path"
         )]
         let conn = Connection::open_with_flags(open_path, flags)
-            .map_err(|err| map_sqlite_open_error(path, err))?;
+            .map_err(|err| map_sqlite_open_error(path, err, false))?;
         let canonical = fs::canonicalize(path)
             .map_err(|err| StoreError::from_io_for_path(path, err))?;
         Self::finish_init(conn, Some(canonical), true, boot_id, config)
@@ -721,7 +721,11 @@ fn map_conn_sqlite_error(
     }
 }
 
-fn map_sqlite_open_error(path: &Path, err: rusqlite::Error) -> StoreError {
+fn map_sqlite_open_error(
+    path: &Path,
+    err: rusqlite::Error,
+    allow_write_probe: bool,
+) -> StoreError {
     if matches!(
         err,
         rusqlite::Error::SqliteFailure(ffi, _)
@@ -740,8 +744,9 @@ fn map_sqlite_open_error(path: &Path, err: rusqlite::Error) -> StoreError {
         {
             return StoreError::from_io_for_path(path, io_err);
         }
-        // When parent exists and is readable, a write-denied directory also surfaces as CannotOpen.
-        if let Some(parent) = path.parent()
+        // Only probe parent writeability on OpenOrCreate paths; read/open_existing paths stay strictly zero-side-effect.
+        if allow_write_probe
+            && let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
             && fs::symlink_metadata(parent).is_ok_and(|m| m.is_dir())
         {

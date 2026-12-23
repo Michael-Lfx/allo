@@ -273,3 +273,49 @@ fn agent_handle_clean_shutdown_vs_unclean_drop_and_path_alias_exclusion() {
     h3.prepare_shutdown();
     drop(h3);
 }
+
+#[test]
+fn rejected_secondary_host_blocks_all_mutating_entrypoints_with_zero_writes() {
+    let dir = ScratchDir::new("secondary-mut-deny");
+    let h1 = AgentHandle::with_config(dir.0.clone(), LlmConfig::default());
+    let rt1 = h1.work_pool().ensure_store().expect("h1 store");
+    let rev_before = rt1.visible_revision().expect("rev before");
+    let pending_before = rt1.pending_work_count().expect("pending before");
+    let root_sid = h1
+        .active_session_id()
+        .unwrap_or_else(|| "root-1".to_owned());
+
+    // Secondary host on the same data root is rejected at boot.
+    let h2 = AgentHandle::with_config(dir.0.clone(), LlmConfig::default());
+    assert!(!h2.work_pool().has_execution_authority());
+    assert!(h2.work_pool().ensure_store().is_err());
+    assert!(
+        h2.work_pool()
+            .enqueue_task("tsk-deny", "sess-deny", None, "{}".to_owned())
+            .is_err()
+    );
+    assert!(h2.work_pool().cancel_tasks(["tsk-deny"]).is_err());
+    assert!(h2.delete_session(&root_sid).is_err());
+    assert!(h2.retry_delivery(Some(&root_sid)).is_err());
+    assert!(
+        h2.cancel_task(crate::handle::TaskTarget::Session(root_sid.clone()))
+            .is_err()
+    );
+    assert!(h2.cancel_work(&root_sid, "worker-none").is_err());
+    assert!(
+        h2.revise_work(&root_sid, "worker-none", "rev", "req-1")
+            .is_err()
+    );
+
+    // Verify zero SQLite mutations happened from h2.
+    assert_eq!(rt1.visible_revision().expect("rev after"), rev_before);
+    assert_eq!(
+        rt1.pending_work_count().expect("pending after"),
+        pending_before
+    );
+
+    drop(h2);
+    drop(rt1);
+    h1.prepare_shutdown();
+    drop(h1);
+}

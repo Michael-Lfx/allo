@@ -434,6 +434,11 @@ impl WorkPoolCoordinator {
             if let Some(existing) = guard.as_ref() {
                 return Ok(Arc::clone(existing));
             }
+            if self.authority.is_denied() {
+                return Err(StoreError::ExecutionAuthorityRequired {
+                    reason: "execution host authority denied".to_owned(),
+                });
+            }
             let db_path = self.root.join("runtime.sqlite");
             let store = if self
                 .initialized_store_ever
@@ -561,6 +566,7 @@ impl WorkPoolCoordinator {
         workspace_root: Option<&Path>,
         payload_json: String,
     ) -> StoreResult<()> {
+        self.ensure_authority_for_store_write()?;
         let store = self.ensure_store()?;
         super::work_queue_sync::enqueue_task_in_store(
             &store,
@@ -582,6 +588,7 @@ impl WorkPoolCoordinator {
         payload: String,
         requirements: &str,
     ) -> StoreResult<flowy_agent_store::RouterAssignment> {
+        self.ensure_authority_for_store_write()?;
         let worker = row
             .work_id
             .as_deref()
@@ -601,6 +608,15 @@ impl WorkPoolCoordinator {
             resource.as_ref(),
             requirements,
         )
+    }
+
+    fn ensure_authority_for_store_write(&self) -> StoreResult<()> {
+        self.ensure_execution_authority().map_err(|_| {
+            StoreError::ExecutionAuthorityRequired {
+                reason: "execution host authority required for store mutation"
+                    .to_owned(),
+            }
+        })
     }
 
     pub(in crate::handle) fn claim_slot_for_task(
@@ -965,6 +981,7 @@ impl WorkPoolCoordinator {
         &self,
         task_ids: impl IntoIterator<Item = &'a str>,
     ) -> StoreResult<()> {
+        self.ensure_authority_for_store_write()?;
         let ids: Vec<TaskId> = task_ids
             .into_iter()
             .filter_map(|raw| TaskId::new(raw).ok())

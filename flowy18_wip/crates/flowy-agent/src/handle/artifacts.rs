@@ -88,6 +88,7 @@ impl AgentHandle {
         if self.is_initializing() {
             return Err("library.loading");
         }
+        self.inner.state.work_pool.ensure_execution_authority()?;
         let _dispatch = lock(&self.inner.state.dispatch);
         let engine = lock(&self.inner.engine)
             .clone()
@@ -427,6 +428,7 @@ impl AgentHandle {
         session_id: &str,
         submission_id: Option<&str>,
     ) -> Result<(), &'static str> {
+        self.inner.state.work_pool.ensure_execution_authority()?;
         let dispatch = lock(&self.inner.state.dispatch);
         let engine = lock(&self.inner.engine)
             .clone()
@@ -672,6 +674,7 @@ impl AgentHandle {
         if self.is_initializing() {
             return Err("library.loading");
         }
+        self.inner.state.work_pool.ensure_execution_authority()?;
         if report_id.trim().is_empty() {
             return Err("chat.publish.not_verified");
         }

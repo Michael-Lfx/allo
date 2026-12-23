@@ -67,6 +67,7 @@ impl AgentRuntime {
         if self.state.shutdown_requested.load(Ordering::Acquire) {
             return Err("HOST_SHUTTING_DOWN");
         }
+        self.state.work_pool.ensure_execution_authority()?;
         let brief = revision_brief.trim();
         let req_id = request_id.map(str::trim).filter(|s| !s.is_empty());
         let dispatch_identity = req_id.map(|r| format!("req:{r}"));

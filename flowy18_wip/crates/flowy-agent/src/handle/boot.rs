@@ -603,7 +603,9 @@ impl AgentHandle {
         }
         // Crash/offline Router recovery: project any committed Worker conclusions
         // whose queue work settled before announcement/UI index write.
-        {
+        // Fail closed when boot detected a corrupt/unreadable runtime store so
+        // startup never mutates sessions, receipts, or work_queue against bad storage.
+        if !*lock(&state.load_failed) {
             let active_receipt_ids: BTreeSet<String> = boot_queue
                 .all()
                 .unwrap_or_default()

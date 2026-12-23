@@ -314,9 +314,8 @@ impl RuntimeStore {
                 &row.root_session_id,
                 &row.scope_key,
             )?;
-            if req.terminal_status != IntakeStatus::Cancelled
-                && (row.stop_epoch < ctrl.stop_epoch
-                    || row.auth_epoch < ctrl.auth_epoch)
+            if row.stop_epoch < ctrl.stop_epoch
+                || row.auth_epoch < ctrl.auth_epoch
             {
                 return Err(StoreError::IntakeConflict {
                     reason:

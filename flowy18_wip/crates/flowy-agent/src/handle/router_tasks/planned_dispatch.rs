@@ -362,11 +362,35 @@ impl AgentRuntime {
                 {
                     return false;
                 }
-                self.state.work_pool.runtime_store().is_ok_and(|store| {
-                    store
-                        .assignment_eligible(&plan.scope, &plan.row)
-                        .unwrap_or(false)
-                }) && plan.check_inputs(&self.state, &engine).is_ok()
+                let eligible = match self.state.work_pool.runtime_store() {
+                    Ok(store) => match store.assignment_eligible(
+                        &plan.scope,
+                        &plan.row,
+                    ) {
+                        Ok(flag) => flag,
+                        Err(err) => {
+                            tracing::error!(
+                                target: "flowy.storage",
+                                assignment_id = %plan.row.assignment_id,
+                                error = %err,
+                                "failed to evaluate assignment eligibility"
+                            );
+                            self.state.report_storage_error();
+                            false
+                        }
+                    },
+                    Err(err) => {
+                        tracing::error!(
+                            target: "flowy.storage",
+                            assignment_id = %plan.row.assignment_id,
+                            error = err,
+                            "runtime store unavailable while checking assignment eligibility"
+                        );
+                        self.state.report_storage_error();
+                        false
+                    }
+                };
+                eligible && plan.check_inputs(&self.state, &engine).is_ok()
             },
         )
     }

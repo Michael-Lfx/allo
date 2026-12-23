@@ -14,8 +14,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use flowy_agent_store::{
-    AcceptOutcome, AssignmentDraft, AttemptId, BootId, CURRENT_SCHEMA_VERSION,
-    ContentDigest, ExternalOpIntentDraft, ExternalOpState, HostExecutionLease,
+    AcceptOutcome, AssignmentAttempt, AssignmentDraft, AssignmentOutcome,
+    AssignmentPhase, AttemptId, BootId, CURRENT_SCHEMA_VERSION, ContentDigest,
+    ExternalOpIntentDraft, ExternalOpState, HostExecutionLease,
     HostExecutionState, HostImmutableConfig, IntakeClaimOutcome,
     IntakeClaimRequest, IntakeDraft, IntakeKind, IntakeLeaseRenewRequest,
     IntakeSettleRequest, IntakeStatus, OperationKey, ReceiptId,
@@ -1304,7 +1305,105 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
         )
         .expect("claim");
 
-    let d_running = sample_draft(
+    // Also seed two RouterTasks + task_assignments in (root-main, scope-s):
+    // 1. An unlinked Prepared assignment (no unified_intake row yet) -> must be cancelled.
+    // 2. A Bound+Claimed assignment linked to receipt-stop-running with an in-flight external op -> must get outcome='uncertain'.
+    let rt_scope = RouterTaskScope {
+        root_session_id: "root-main".to_owned(),
+        scope_key: "scope-s".to_owned(),
+    };
+    let created_tasks = store
+        .save_router_tasks(
+            &rt_scope,
+            "plan-stop",
+            None,
+            &[
+                RouterTaskDraft {
+                    item_key: "stop-item-unlinked".to_owned(),
+                    title: "Unlinked prepared task".to_owned(),
+                    acceptance: "done".to_owned(),
+                    depends_on: Vec::new(),
+                },
+                RouterTaskDraft {
+                    item_key: "stop-item-inflight".to_owned(),
+                    title: "In-flight bound task".to_owned(),
+                    acceptance: "done".to_owned(),
+                    depends_on: Vec::new(),
+                },
+            ],
+        )
+        .expect("save router tasks");
+    let unlinked_assign = store
+        .prepare_assignments(
+            &rt_scope,
+            &created_tasks[0].task_id,
+            created_tasks[0].goal_rev,
+            &[AssignmentDraft {
+                slot_key: "slot-unlinked".to_owned(),
+                required: true,
+                operation_key: "op-stop-unlinked".to_owned(),
+                grant_id: "g-stop".to_owned(),
+                origin_id: "o-stop".to_owned(),
+                fingerprint: ContentDigest::from_bytes(b"fp-unlinked"),
+            }],
+        )
+        .expect("prepare unlinked");
+    assert_eq!(unlinked_assign.len(), 1);
+
+    let bound_prep = store
+        .prepare_assignments(
+            &rt_scope,
+            &created_tasks[1].task_id,
+            created_tasks[1].goal_rev,
+            &[AssignmentDraft {
+                slot_key: "slot-inflight".to_owned(),
+                required: true,
+                operation_key: "op-stop-inflight".to_owned(),
+                grant_id: "g-stop".to_owned(),
+                origin_id: "o-stop".to_owned(),
+                fingerprint: ContentDigest::from_bytes(b"fp-inflight"),
+            }],
+        )
+        .expect("prepare inflight");
+    let reserved_row = store
+        .reserve_assignment(&rt_scope, &bound_prep[0], "sess-r", 1)
+        .expect("reserve inflight");
+    let bound_row = store
+        .bind_assignment(
+            &rt_scope,
+            &reserved_row,
+            &WorkQueueItem {
+                task_id: TaskId::new("receipt-stop-running").expect("tid"),
+                session_id: SessionId::new("sess-r").expect("sid"),
+                task_scope_id: None,
+                status: WorkQueueStatus::Queued,
+                priority: 0,
+                assigned_slot: None,
+                payload_json: "{}".to_owned(),
+                created_at_ms: 1_040,
+                updated_at_ms: 1_040,
+            },
+            None,
+            "{}",
+        )
+        .expect("bind inflight");
+    let pub_row = store
+        .publish_assignment(&rt_scope, &bound_row)
+        .expect("publish inflight");
+    let claimed_assign = store
+        .claim_assignment(
+            &rt_scope,
+            &pub_row,
+            &AssignmentAttempt {
+                attempt_id: "att-running".to_owned(),
+                submission_id: "sub-running".to_owned(),
+                slot: WorkSlotId::new(1).expect("slot 1"),
+                now_ms: 1_045,
+            },
+        )
+        .expect("claim inflight");
+
+    let mut d_running = sample_draft(
         "receipt-stop-running",
         IntakeKind::Work,
         "scope-s",
@@ -1312,6 +1411,8 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
         "running body",
         1_040,
     );
+    d_running.board_task_id = Some(created_tasks[1].task_id.clone());
+    d_running.assignment_id = Some(claimed_assign.assignment_id.clone());
     store
         .accept_intake(&lease, &d_running)
         .expect("accept running");
@@ -1341,23 +1442,6 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
         )
         .expect("bind running");
 
-    // Also link a work_queue row for receipt-stop-running and record an in-flight external op.
-    store
-        .with_short_write_tx(|tx| {
-            tx.enqueue_work(&WorkQueueItem {
-                task_id: TaskId::new("receipt-stop-running").expect("tid"),
-                session_id: SessionId::new("sess-r").expect("sid"),
-                task_scope_id: None,
-                status: WorkQueueStatus::Queued,
-                priority: 0,
-                assigned_slot: None,
-                payload_json: "{}".to_owned(),
-                created_at_ms: 1_040,
-                updated_at_ms: 1_040,
-            })
-        })
-        .expect("seed work_queue");
-
     let op_key = OperationKey::new("op-inflight-stop").expect("op");
     store
         .record_external_op_intent(
@@ -1365,7 +1449,7 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
             &ExternalOpIntentDraft {
                 op_key: op_key.clone(),
                 receipt_id: d_running.receipt_id.clone(),
-                assignment_id: None,
+                assignment_id: Some(claimed_assign.assignment_id),
                 attempt_id: att_running.clone(),
                 action_kind: "create_remote_ticket".to_owned(),
                 target_summary: "ticket#42".to_owned(),
@@ -1382,6 +1466,7 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
         .expect("persist stop scope");
     assert_eq!(stop_report.new_stop_epoch, 1);
     assert_eq!(stop_report.cancelled_intake_count, 4);
+    assert_eq!(stop_report.cancelled_assignment_count, 2);
     assert_eq!(stop_report.cancelled_work_queue_count, 1);
     assert_eq!(stop_report.preserved_unresolved_ops, 1);
 
@@ -1389,13 +1474,55 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
         &d_prep.receipt_id,
         &d_queued.receipt_id,
         &d_claimed.receipt_id,
-        &d_running.receipt_id,
     ] {
         let row = store.get_intake(rid).expect("get").expect("exists");
         assert_eq!(row.status, IntakeStatus::Cancelled);
         assert!(row.assigned_slot.is_none());
         assert!(row.lease_until_ms.is_none());
     }
+    // Receipt with in-flight external op transitions to NeedsVerification so
+    // restart recovery keeps surfacing it alongside the unresolved op.
+    let running_after = store
+        .get_intake(&d_running.receipt_id)
+        .expect("get running")
+        .expect("exists");
+    assert_eq!(running_after.status, IntakeStatus::NeedsVerification);
+    assert!(running_after.assigned_slot.is_none());
+    assert!(running_after.lease_until_ms.is_none());
+
+    // Linked assignment with in-flight external op must carry outcome='uncertain'
+    // (blocking blind replacement) rather than 'cancelled'.
+    let post_stop_assigns = store
+        .task_assignments(&rt_scope, std::slice::from_ref(&created_tasks[1]))
+        .expect("list assignments");
+    assert_eq!(post_stop_assigns.len(), 1);
+    assert_eq!(post_stop_assigns[0].phase, AssignmentPhase::Cancelled);
+    assert_eq!(
+        post_stop_assigns[0].outcome,
+        Some(AssignmentOutcome::Uncertain),
+        "in-flight external op must mark stopped assignment outcome=Uncertain"
+    );
+    let replace_err = store.replace_assignment(
+        &rt_scope,
+        &post_stop_assigns[0],
+        &AssignmentDraft {
+            slot_key: "slot-inflight".to_owned(),
+            required: true,
+            operation_key: "op-stop-inflight-retry".to_owned(),
+            grant_id: "g-stop".to_owned(),
+            origin_id: "o-stop".to_owned(),
+            fingerprint: ContentDigest::from_bytes(b"fp-inflight-2"),
+        },
+    );
+    assert!(
+        replace_err.is_err(),
+        "Uncertain assignment must block blind replacement until reconciled"
+    );
+    // Unlinked prepared assignment in the same scope was also cancelled.
+    let unlinked_after = store
+        .task_assignments(&rt_scope, std::slice::from_ref(&created_tasks[0]))
+        .expect("list unlinked");
+    assert_eq!(unlinked_after[0].phase, AssignmentPhase::Cancelled);
 
     // Old items cannot promote, renew, or late-settle.
     assert!(
@@ -1424,7 +1551,7 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
             .settle_intake(
                 &lease,
                 &IntakeSettleRequest {
-                    receipt_id: d_running.receipt_id,
+                    receipt_id: d_running.receipt_id.clone(),
                     attempt_id: att_running,
                     goal_rev: 1,
                     auth_epoch: 1,
@@ -1519,8 +1646,16 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
         .expect("restart snapshot");
     assert_eq!(
         snapshot.active_or_pending.len(),
-        0,
-        "no cancelled pre-stop task may resurrect after restart"
+        1,
+        "only the NeedsVerification receipt with an unresolved external op may remain visible; cancelled pre-stop tasks must not resurrect"
+    );
+    assert_eq!(
+        snapshot.active_or_pending[0].receipt_id,
+        d_running.receipt_id
+    );
+    assert_eq!(
+        snapshot.active_or_pending[0].status,
+        IntakeStatus::NeedsVerification
     );
     assert_eq!(snapshot.unresolved_external_ops.len(), 1);
     assert_eq!(snapshot.unresolved_external_ops[0].op_key, op_key);
@@ -1531,6 +1666,83 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
             .stop_epoch,
         1
     );
+
+    // Reconcile the unknown external op as ConfirmedNotApplied -> re-recording with
+    // mismatched args_digest fails, while identical args_digest on a fresh active attempt succeeds.
+    let (lease2, _) = reopened
+        .acquire_execution_authority()
+        .expect("reacquire lease");
+    reopened
+        .settle_external_op(
+            &lease2,
+            &op_key,
+            ExternalOpState::ConfirmedNotApplied,
+            None,
+            Some("provider confirmed absent"),
+            3_100,
+        )
+        .expect("confirm not applied");
+    let retry_draft = sample_draft(
+        "receipt-reconciled-retry",
+        IntakeKind::Work,
+        "scope-s",
+        "k-reconciled-retry",
+        "reconciled retry",
+        3_200,
+    );
+    reopened
+        .accept_intake(&lease2, &retry_draft)
+        .expect("accept retry");
+    let att_retry = AttemptId::new("att-reconciled-retry").expect("att");
+    let _ = reopened
+        .claim_intake(
+            &lease2,
+            &IntakeClaimRequest {
+                receipt_id: retry_draft.receipt_id.clone(),
+                attempt_id: att_retry.clone(),
+                submission_id: Some("sub-retry".to_owned()),
+                slot: Some(WorkSlotId::new(0).expect("slot 0")),
+                session_id: Some(SessionId::new("sess-retry").expect("sid")),
+                lease_until_ms: 10_000,
+                now_ms: 3_250,
+            },
+        )
+        .expect("claim retry");
+    assert!(
+        reopened
+            .record_external_op_intent(
+                &lease2,
+                &ExternalOpIntentDraft {
+                    op_key: op_key.clone(),
+                    receipt_id: retry_draft.receipt_id.clone(),
+                    assignment_id: None,
+                    attempt_id: att_retry.clone(),
+                    action_kind: "create_remote_ticket".to_owned(),
+                    target_summary: "ticket#42".to_owned(),
+                    args_digest: ContentDigest::from_bytes(b"drifted-args"),
+                    now_ms: 3_260,
+                },
+            )
+            .is_err(),
+        "drifted args_digest on ConfirmedNotApplied retry must be rejected"
+    );
+    let re_intent = reopened
+        .record_external_op_intent(
+            &lease2,
+            &ExternalOpIntentDraft {
+                op_key,
+                receipt_id: retry_draft.receipt_id,
+                assignment_id: None,
+                attempt_id: att_retry,
+                action_kind: "create_remote_ticket".to_owned(),
+                target_summary: "ticket#42".to_owned(),
+                args_digest: ContentDigest::from_bytes(b"ticket-args"),
+                now_ms: 3_270,
+            },
+        )
+        .expect("ConfirmedNotApplied with identical args_digest may re-enter intent");
+    assert_eq!(re_intent.state, ExternalOpState::Intent);
+    lease2.mark_clean_exit(&reopened).expect("clean exit 2");
 }
 
 // =========================================================================

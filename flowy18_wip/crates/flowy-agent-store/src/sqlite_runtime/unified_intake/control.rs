@@ -142,7 +142,10 @@ impl RuntimeStore {
     /// Records a pre-execution external operation intent keyed by stable `op_key`.
     ///
     /// Blocks blind retries whenever `op_key` is already in `intent`, `unknown`,
-    /// or `succeeded` state, or when replayed with a mismatched `args_digest`.
+    /// `succeeded`, or `failed` state, or when re-recording a `confirmed_not_applied`
+    /// key with a mismatched `args_digest`. Only an explicitly reconciled
+    /// `confirmed_not_applied` entry with an identical `args_digest` may transition
+    /// back to `intent` for a fresh active attempt.
     pub fn record_external_op_intent(
         &self,
         lease: &HostExecutionLease,
@@ -154,15 +157,20 @@ impl RuntimeStore {
 
         self.with_short_write_tx(|tx| {
             lease.verify_in_tx(&tx.tx, self)?;
-            if let Some(existing) = query_external_op_by_key(&tx.tx, &draft.op_key)?
-            {
-                return Err(StoreError::InvalidOperationState {
-                    op_key: draft.op_key.as_str().to_owned(),
-                    reason: format!(
-                        "external operation already recorded with state '{}' (blind retry forbidden)",
-                        existing.state.as_db_str()
-                    ),
-                });
+            let existing_op = query_external_op_by_key(&tx.tx, &draft.op_key)?;
+            if let Some(existing) = &existing_op {
+                let can_reexecute = existing.state
+                    == ExternalOpState::ConfirmedNotApplied
+                    && existing.args_digest == draft.args_digest;
+                if !can_reexecute {
+                    return Err(StoreError::InvalidOperationState {
+                        op_key: draft.op_key.as_str().to_owned(),
+                        reason: format!(
+                            "external operation already recorded with state '{}' (blind retry or payload drift forbidden)",
+                            existing.state.as_db_str()
+                        ),
+                    });
+                }
             }
 
             let row =
@@ -194,25 +202,55 @@ impl RuntimeStore {
                 });
             }
 
-            tx.tx
-                .execute(
-                    "INSERT INTO external_op_intents (
-                        op_key, receipt_id, assignment_id, attempt_id,
-                        action_kind, target_summary, args_digest, state,
-                        remote_id, reconciliation_evidence, recorded_at_ms, updated_at_ms
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'intent', NULL, NULL, ?8, ?8)",
-                    params![
-                        draft.op_key.as_str(),
-                        draft.receipt_id.as_str(),
-                        draft.assignment_id.as_ref().map(AssignmentId::as_str),
-                        draft.attempt_id.as_str(),
-                        &draft.action_kind,
-                        &draft.target_summary,
-                        &digest_hex,
-                        draft.now_ms,
-                    ],
-                )
-                .map_err(StoreError::from_sqlite)?;
+            if existing_op.is_some() {
+                tx.tx
+                    .execute(
+                        "UPDATE external_op_intents
+                         SET receipt_id = ?1,
+                             assignment_id = ?2,
+                             attempt_id = ?3,
+                             action_kind = ?4,
+                             target_summary = ?5,
+                             state = 'intent',
+                             remote_id = NULL,
+                             reconciliation_evidence = NULL,
+                             updated_at_ms = ?6
+                         WHERE op_key = ?7
+                           AND state = 'confirmed_not_applied'
+                           AND args_digest = ?8",
+                        params![
+                            draft.receipt_id.as_str(),
+                            draft.assignment_id.as_ref().map(AssignmentId::as_str),
+                            draft.attempt_id.as_str(),
+                            &draft.action_kind,
+                            &draft.target_summary,
+                            draft.now_ms,
+                            draft.op_key.as_str(),
+                            &digest_hex,
+                        ],
+                    )
+                    .map_err(StoreError::from_sqlite)?;
+            } else {
+                tx.tx
+                    .execute(
+                        "INSERT INTO external_op_intents (
+                            op_key, receipt_id, assignment_id, attempt_id,
+                            action_kind, target_summary, args_digest, state,
+                            remote_id, reconciliation_evidence, recorded_at_ms, updated_at_ms
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'intent', NULL, NULL, ?8, ?8)",
+                        params![
+                            draft.op_key.as_str(),
+                            draft.receipt_id.as_str(),
+                            draft.assignment_id.as_ref().map(AssignmentId::as_str),
+                            draft.attempt_id.as_str(),
+                            &draft.action_kind,
+                            &draft.target_summary,
+                            &digest_hex,
+                            draft.now_ms,
+                        ],
+                    )
+                    .map_err(StoreError::from_sqlite)?;
+            }
 
             bump_visible_revision_in_tx(&tx.tx, draft.now_ms)?;
             query_external_op_by_key(&tx.tx, &draft.op_key)?.ok_or_else(|| {
@@ -449,61 +487,15 @@ impl RuntimeStore {
                 }
             }
 
-            let cancelled_intake_count = tx
-                .tx
-                .execute(
-                    "UPDATE unified_intake
-                     SET status = 'cancelled',
-                         assigned_slot = NULL,
-                         lease_until_ms = NULL,
-                         error_summary = COALESCE(error_summary, 'stopped_by_scope'),
-                         updated_at_ms = ?1
-                     WHERE root_session_id = ?2
-                       AND scope_key = ?3
-                       AND stop_epoch < ?4
-                       AND status IN ('prepared', 'queued', 'claimed', 'running')",
-                    params![now_ms, root_session_id, scope_key, new_stop_db],
-                )
-                .map_err(StoreError::from_sqlite)?;
-
+            let mut cancelled_intake_count = 0_usize;
             let mut cancelled_assignment_count = 0_usize;
             let mut cancelled_work_queue_count = 0_usize;
             let mut preserved_unresolved_ops = 0_usize;
+            let mut handled_assignments = std::collections::HashSet::new();
 
             for (receipt_id, assignment_id) in &affected_receipts {
-                if let Some(aid) = assignment_id {
-                    cancelled_assignment_count += tx
-                        .tx
-                        .execute(
-                            "UPDATE task_assignments
-                             SET phase = 'cancelled',
-                                 ready = 0,
-                                 outcome = CASE
-                                     WHEN attempt_id IS NOT NULL AND outcome IS NULL THEN 'cancelled'
-                                     ELSE outcome
-                                 END,
-                                 row_rev = row_rev + 1
-                             WHERE assignment_id = ?1
-                               AND phase IN ('prepared', 'reserved', 'bound')",
-                            params![aid],
-                        )
-                        .map_err(StoreError::from_sqlite)?;
-                }
-
-                cancelled_work_queue_count += tx
-                    .tx
-                    .execute(
-                        "UPDATE work_queue
-                         SET status = 'cancelled',
-                             assigned_slot = NULL,
-                             updated_at_ms = ?1
-                         WHERE task_id = ?2
-                           AND status IN ('queued', 'running')",
-                        params![now_ms, receipt_id],
-                    )
-                    .map_err(StoreError::from_sqlite)?;
-
-                // Preserve reconciliation evidence for any in-flight external op.
+                // Preserve reconciliation evidence for any in-flight external op BEFORE
+                // transitioning intake/assignment state so uncertain ops stay visible.
                 tx.tx
                     .execute(
                         "UPDATE external_op_intents
@@ -524,8 +516,198 @@ impl RuntimeStore {
                         |r| r.get(0),
                     )
                     .map_err(StoreError::from_sqlite)?;
+                let has_unresolved = unresolved > 0;
                 preserved_unresolved_ops = preserved_unresolved_ops
                     .saturating_add(usize::try_from(unresolved).unwrap_or(0));
+
+                let next_intake_status = if has_unresolved {
+                    "needs_verification"
+                } else {
+                    "cancelled"
+                };
+                let fallback_err = if has_unresolved {
+                    "stopped_with_unresolved_external_op"
+                } else {
+                    "stopped_by_scope"
+                };
+                cancelled_intake_count += tx
+                    .tx
+                    .execute(
+                        "UPDATE unified_intake
+                         SET status = ?1,
+                             assigned_slot = NULL,
+                             lease_until_ms = NULL,
+                             error_summary = COALESCE(error_summary, ?2),
+                             updated_at_ms = ?3
+                         WHERE receipt_id = ?4
+                           AND status IN ('prepared', 'queued', 'claimed', 'running')",
+                        params![
+                            next_intake_status,
+                            fallback_err,
+                            now_ms,
+                            receipt_id,
+                        ],
+                    )
+                    .map_err(StoreError::from_sqlite)?;
+
+                if let Some(aid) = assignment_id {
+                    handled_assignments.insert(aid.clone());
+                    let assignment_outcome = if has_unresolved {
+                        "uncertain"
+                    } else {
+                        "cancelled"
+                    };
+                    let linked_work_receipt: Option<String> = tx
+                        .tx
+                        .query_row(
+                            "SELECT receipt_id FROM task_assignments WHERE assignment_id = ?1",
+                            params![aid],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(StoreError::from_sqlite)?
+                        .flatten();
+                    cancelled_assignment_count += tx
+                        .tx
+                        .execute(
+                            "UPDATE task_assignments
+                             SET phase = 'cancelled',
+                                 ready = 0,
+                                 outcome = CASE
+                                     WHEN attempt_id IS NOT NULL AND outcome IS NULL THEN ?1
+                                     ELSE outcome
+                                 END,
+                                 row_rev = row_rev + 1
+                             WHERE assignment_id = ?2
+                               AND phase IN ('prepared', 'reserved', 'bound')",
+                            params![assignment_outcome, aid],
+                        )
+                        .map_err(StoreError::from_sqlite)?;
+                    if let Some(wq_rid) = linked_work_receipt
+                        && wq_rid != *receipt_id
+                    {
+                        cancelled_work_queue_count += tx
+                            .tx
+                            .execute(
+                                "UPDATE work_queue
+                                 SET status = 'cancelled',
+                                     assigned_slot = NULL,
+                                     updated_at_ms = ?1
+                                 WHERE task_id = ?2
+                                   AND status IN ('queued', 'running')",
+                                params![now_ms, wq_rid],
+                            )
+                            .map_err(StoreError::from_sqlite)?;
+                    }
+                }
+
+                cancelled_work_queue_count += tx
+                    .tx
+                    .execute(
+                        "UPDATE work_queue
+                         SET status = 'cancelled',
+                             assigned_slot = NULL,
+                             updated_at_ms = ?1
+                         WHERE task_id = ?2
+                           AND status IN ('queued', 'running')",
+                        params![now_ms, receipt_id],
+                    )
+                    .map_err(StoreError::from_sqlite)?;
+            }
+
+            // Also converge any active `task_assignments` (Prepared/Reserved/Bound)
+            // belonging to `(root_session_id, scope_key)` even before a `unified_intake`
+            // row exists or when keyed by a different `receipt_id`.
+            let mut scope_assignments: Vec<(String, Option<String>)> =
+                Vec::new();
+            {
+                let mut stmt = tx
+                    .tx
+                    .prepare(
+                        "SELECT a.assignment_id, a.receipt_id
+                         FROM task_assignments a
+                         JOIN router_tasks t ON t.task_id = a.task_id
+                         WHERE t.root_session_id = ?1
+                           AND t.scope_key = ?2
+                           AND a.phase IN ('prepared', 'reserved', 'bound')",
+                    )
+                    .map_err(StoreError::from_sqlite)?;
+                let mut rows = stmt
+                    .query(params![root_session_id, scope_key])
+                    .map_err(StoreError::from_sqlite)?;
+                while let Some(row) =
+                    rows.next().map_err(StoreError::from_sqlite)?
+                {
+                    scope_assignments.push((
+                        row.get::<_, String>(0)
+                            .map_err(StoreError::from_sqlite)?,
+                        row.get::<_, Option<String>>(1)
+                            .map_err(StoreError::from_sqlite)?,
+                    ));
+                }
+            }
+            for (aid, wq_rid) in scope_assignments {
+                if !handled_assignments.insert(aid.clone()) {
+                    continue;
+                }
+                tx.tx
+                    .execute(
+                        "UPDATE external_op_intents
+                         SET state = 'unknown',
+                             reconciliation_evidence = COALESCE(reconciliation_evidence, 'stopped_while_in_flight'),
+                             updated_at_ms = ?1
+                         WHERE assignment_id = ?2 AND state = 'intent'",
+                        params![now_ms, aid],
+                    )
+                    .map_err(StoreError::from_sqlite)?;
+                let unresolved_for_aid: i64 = tx
+                    .tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM external_op_intents
+                         WHERE assignment_id = ?1 AND state IN ('intent', 'unknown')",
+                        params![aid],
+                        |r| r.get(0),
+                    )
+                    .map_err(StoreError::from_sqlite)?;
+                preserved_unresolved_ops = preserved_unresolved_ops
+                    .saturating_add(
+                        usize::try_from(unresolved_for_aid).unwrap_or(0),
+                    );
+                let outcome = if unresolved_for_aid > 0 {
+                    "uncertain"
+                } else {
+                    "cancelled"
+                };
+                cancelled_assignment_count += tx
+                    .tx
+                    .execute(
+                        "UPDATE task_assignments
+                         SET phase = 'cancelled',
+                             ready = 0,
+                             outcome = CASE
+                                 WHEN attempt_id IS NOT NULL AND outcome IS NULL THEN ?1
+                                 ELSE outcome
+                             END,
+                             row_rev = row_rev + 1
+                         WHERE assignment_id = ?2
+                           AND phase IN ('prepared', 'reserved', 'bound')",
+                        params![outcome, aid],
+                    )
+                    .map_err(StoreError::from_sqlite)?;
+                if let Some(rid) = wq_rid {
+                    cancelled_work_queue_count += tx
+                        .tx
+                        .execute(
+                            "UPDATE work_queue
+                             SET status = 'cancelled',
+                                 assigned_slot = NULL,
+                                 updated_at_ms = ?1
+                             WHERE task_id = ?2
+                               AND status IN ('queued', 'running')",
+                            params![now_ms, rid],
+                        )
+                        .map_err(StoreError::from_sqlite)?;
+                }
             }
 
             let visible_revision =

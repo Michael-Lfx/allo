@@ -278,20 +278,13 @@ pub fn probe_store_path(
     }
 
     let wal_non_empty = wal_meta.as_ref().is_some_and(|m| m.len() > 0);
-    let journal_non_empty = journal_meta.as_ref().is_some_and(|m| m.len() > 0);
     if meta.len() == 0 {
-        if wal_non_empty
-            || journal_non_empty
-            || mode != StoreOpenMode::OpenOrCreate
-        {
-            return Err(StoreError::CorruptDatabase {
-                path: db_path.display().to_string(),
-                reason:
-                    "zero-byte database file cannot be opened as a healthy store"
-                        .to_owned(),
-            });
-        }
-        return Ok(StorePathProbe::FirstInit);
+        return Err(StoreError::CorruptDatabase {
+            path: db_path.display().to_string(),
+            reason:
+                "zero-byte database file cannot be opened as a healthy store"
+                    .to_owned(),
+        });
     }
 
     validate_sqlite_header(db_path)?;

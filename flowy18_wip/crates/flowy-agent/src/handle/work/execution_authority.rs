@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use flowy_agent_store::{
-    BootId, HostExecutionLease, RuntimeStore, StoreResult,
+    BootId, HostExecutionLease, RuntimeStore, StoreError, StoreResult,
 };
 
 use crate::handle::lock;
@@ -58,6 +58,10 @@ impl ExecutionAuthorityGate {
         !self.denied.load(Ordering::Acquire) && lock(&self.lease).is_some()
     }
 
+    pub(super) fn is_denied(&self) -> bool {
+        self.denied.load(Ordering::Acquire)
+    }
+
     #[cfg(test)]
     pub(super) fn observed_unclean_prev_host(&self) -> bool {
         self.unclean_prev_host.load(Ordering::Acquire)
@@ -89,6 +93,13 @@ impl ExecutionAuthorityGate {
         &self,
         store: &RuntimeStore,
     ) -> StoreResult<()> {
+        if self.denied.load(Ordering::Acquire) {
+            return Err(StoreError::ExecutionAuthorityRequired {
+                reason:
+                    "host execution authority denied; refusing to bind store"
+                        .to_owned(),
+            });
+        }
         let mut guard = lock(&self.lease);
         let unclean = if let Some(lease) = guard.as_mut()
             && lease.bound_host_epoch().is_none()

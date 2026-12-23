@@ -14,6 +14,7 @@ impl AgentRuntime {
         &self,
         target: TaskTarget,
     ) -> Result<CancelOutcome, &'static str> {
+        self.state.work_pool.ensure_execution_authority()?;
         let (target_kind, target_id) = match &target {
             TaskTarget::Session(id) => ("session", id.clone()),
             TaskTarget::Receipt(id) => ("receipt", id.clone()),
@@ -62,6 +63,7 @@ impl AgentRuntime {
         root_session_id: &str,
         worker_id: &str,
     ) -> Result<StopWorkResult, &'static str> {
+        self.state.work_pool.ensure_execution_authority()?;
         let (result, reap_wait) = {
             let _dispatch = lock(&self.state.dispatch);
             let engine =
