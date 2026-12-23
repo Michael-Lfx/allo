@@ -196,7 +196,7 @@ impl ChatFeed {
                 cx,
             ))
             .when_some(
-                self.question_status_badge(index, row_id, cx),
+                self.question_status_badge(index, row_id),
                 gpui::ParentElement::child,
             )
             .into_any_element()

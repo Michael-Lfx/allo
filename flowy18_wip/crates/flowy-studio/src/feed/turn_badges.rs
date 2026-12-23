@@ -104,7 +104,6 @@ impl ChatFeed {
         &self,
         index: usize,
         row_id: u64,
-        cx: &gpui::App,
     ) -> Option<gpui::AnyElement> {
         let turn = self.user_turn_ordinals.get(&index)?;
         let qs = self.turn_question_statuses.get(turn)?;
