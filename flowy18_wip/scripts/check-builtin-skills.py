@@ -105,6 +105,29 @@ def office():
     assert len(list(Path("deck").glob("*.png"))) == 10
 
 
+def scan_margins():
+    # Identical raster body, with selectable text only in the margins on pages 1-2.
+    c = canvas.Canvas("margins.pdf", pagesize=(600, 800))
+    for y, label, size in [(30, "Page 1 of 4", (540, 680)),
+                           (770, "Contract archive", (540, 680)),
+                           (400, "Amount USD 360", (540, 680)),
+                           (30, "Page 4 of 4", (40, 50))]:
+        c.drawImage("poster.png", 30, 60, *size)
+        c.drawString(220, y, label)
+        c.showPage()
+    c.save()
+    for skill in ("pdf", "docx", "pptx"):
+        folder = Path("margins-" + skill)
+        run(skill, "pages.py", "margins.pdf", folder, "--mode", "mixed", "--dpi", "72")
+        rows = [json.loads(line) for line in (folder / "pages.jsonl").read_text().splitlines()]
+        assert [row["has_text"] for row in rows] == [False, False, True, True], rows
+        assert (folder / "page-000001.txt").read_text() == "Page 1 of 4"
+        for row in rows[:2]:
+            assert row["visual_check"] == "pending"
+            assert hashlib.sha256((folder / row["preview"]).read_bytes()).hexdigest() == row["preview_sha256"]
+        assert all("preview" not in row for row in rows[2:])
+
+
 def pdf():
     c = canvas.Canvas("contract.pdf")
     for n in range(1, 13):
@@ -203,6 +226,7 @@ if __name__ == "__main__":
         versions[tool] = subprocess.check_output([tool, "--version"], timeout=90, encoding="utf8").splitlines()[0]
     Path("versions.json").write_text(json.dumps(versions, indent=2))
     design()
+    scan_margins()
     pdf()
     office()
     extra_checks()

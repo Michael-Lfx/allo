@@ -26,6 +26,25 @@ def useful(text):
             and sum(c == "\ufffd" or not c.isprintable() for c in visible) * 10 < len(visible))
 
 
+def has_body_text(page, layer, text):
+    if not useful(text):
+        return False
+    # A selectable header or footer can mask a scanned body. Only discount
+    # margin text when an image covers at least half the visible page.
+    left, bottom, right, top = page.get_bbox()
+    margin = (top - bottom) * 0.1
+    if useful(layer.get_text_bounded(left, bottom + margin, right, top - margin)):
+        return True
+    area = (right - left) * (top - bottom)
+    for image in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
+        x0, y0, x1, y1 = image.get_bounds()
+        width = max(0, min(right, x1) - max(left, x0))
+        height = max(0, min(top, y1) - max(bottom, y0))
+        if width * height >= area / 2:
+            return False
+    return True
+
+
 def inspect(source, folder, first, last, dpi, mode, extract):
     source, folder = native_path(source), native_path(folder)
     if not 36 <= dpi <= 300:
@@ -47,9 +66,9 @@ def inspect(source, folder, first, last, dpi, mode, extract):
                     layer = page.get_textpage()
                     try:
                         text = layer.get_text_bounded().strip()
+                        info["has_text"] = has_body_text(page, layer, text)
                     finally:
                         layer.close()
-                    info["has_text"] = useful(text)
                     if text:
                         (folder / (stem + ".txt")).write_text(text, encoding="utf8")
                     if mode == "all" or not info["has_text"]:

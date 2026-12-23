@@ -10,7 +10,7 @@
   {
     "owner_handle": "flowy",
     "slug": "docx",
-    "version": "2.0.0",
+    "version": "2.0.1",
     "title": "Word",
     "summary": "Create Word reports, convert .doc and .docx, review revisions, tables, images and pagination.",
     "auto_invoke": true
@@ -18,7 +18,7 @@
   {
     "owner_handle": "flowy",
     "slug": "pptx",
-    "version": "2.0.0",
+    "version": "2.0.1",
     "title": "PowerPoint",
     "summary": "Design, edit and visually review slide decks, business presentations and PPTX templates.",
     "auto_invoke": true
@@ -26,7 +26,7 @@
   {
     "owner_handle": "flowy",
     "slug": "pdf",
-    "version": "2.0.0",
+    "version": "2.0.1",
     "title": "PDF",
     "summary": "Extract, merge, split and fill PDFs, inspect page images and transcribe scanned pages with permission.",
     "auto_invoke": true

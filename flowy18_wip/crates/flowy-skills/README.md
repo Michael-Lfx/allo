@@ -2,7 +2,7 @@
 
 ## 资源清单
 
-以 [Anthropic Skills 固定提交](https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0/skills) 为参考。客户端清单见 [official-skills.json](assets/official-skills.json)。九项技能使用本地版本 2.0.0，另保留 find-skills 和四项创作技能。Excel 仍使用 flowy/excel 存储用户设置，技能名为 xlsx。旧版已安装记录不会因从默认清单移除而被主动删除。
+以 [Anthropic Skills 固定提交](https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0/skills) 为参考。客户端清单见 [official-skills.json](assets/official-skills.json)。docx、pptx、pdf 使用本地版本 2.0.1，其余六项使用 2.0.0，另保留 find-skills 和四项创作技能。Excel 仍使用 flowy/excel 存储用户设置，技能名为 xlsx。旧版已安装记录不会因从默认清单移除而被主动删除。
 
 | 技能 | 随附内容与许可处理 |
 | --- | --- |
@@ -36,6 +36,7 @@ cargo test -p flowy-agent --locked real_bundled_preview_without_office -- --igno
 | 含修订、表格和图片的中文报告 | report.md 与 accepted.docx 保留确认文字，report.pdf 可逐页渲染 |
 | 十页演示文稿 | 缩略图、deck.pdf 和十张顺序预览。需另行检查图标和遮挡 |
 | 十二页混合合同 | 第 2 页为图片，mixed 保存逐页记录、预览摘要及提取图，filled.pdf 字段值为 360，combined.pdf 末页为原第 12 页 |
+| 大图扫描页附带页眉或页码 | 三项技能均保留边缘文字并生成待检查预览。正文区有有效文字或只有小图的对照页不额外渲染 |
 | Ocean Depths 与 Work Sans | poster.png 为 800 × 1000，核对主题色和幻灯片标题色 |
 | doc-coauthoring.md、internal-comms.md、frontend-design.md | 文件内含输入和验收标准。分别在隔离会话中激活对应技能，核对批准原句和未决日期、周报事实、网页离线布局与键盘操作。生成输入不代表通过模型验收 |
 
