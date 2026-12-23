@@ -176,9 +176,15 @@ pub struct ReadLine {
 pub fn read_lines(text: &str, focus: Option<&str>) -> Vec<ReadLine> {
     let episode = parse_episode(text);
     if episode.episode.scenes.is_empty() {
+        let chapter = parse_chapter(text);
+        let body = if chapter.body.trim().is_empty() {
+            text.to_string()
+        } else {
+            chapter.body
+        };
         return vec![ReadLine {
             kind: ReadKind::Action,
-            text: text.to_string(),
+            text: body,
         }];
     }
     let mut lines = Vec::new();

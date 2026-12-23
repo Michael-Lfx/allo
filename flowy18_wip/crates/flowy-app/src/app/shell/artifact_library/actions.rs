@@ -203,10 +203,12 @@ impl ArtifactLibraryCoordinator {
             LibraryEvent::ContinueOpusRequested(opus_id) => {
                 c.continue_opus(opus_id, ctx.section, cx);
             }
+            LibraryEvent::ProduceOpusRequested(_)
+            | LibraryEvent::DeleteOpusRequested(_)
+            | LibraryEvent::ClearFiltersRequested => {}
             LibraryEvent::AdoptAsOpusRequested(artifact_id) => {
                 c.adopt_artifact_as_opus(artifact_id, cx);
             }
-            LibraryEvent::ClearFiltersRequested => {}
             LibraryEvent::RetryLoadRequested => c.load_library(cx),
         })
     }
@@ -611,7 +613,10 @@ fn project_opus_shelf(
             .unwrap_or_default();
     let mentions = entries
         .iter()
-        .filter(|entry| entry.availability == OpusAvailability::Present)
+        .filter(|entry| {
+            entry.availability == OpusAvailability::Present
+                && entry.library_listed
+        })
         .map(|entry| OpusMentionRow {
             opus_id: entry.opus_id.clone(),
             title: entry.title.clone(),

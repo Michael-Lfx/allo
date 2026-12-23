@@ -42,7 +42,8 @@ pub use brief::{
 pub use cards::{SettingCard, SettingKind, setting_cards};
 pub use catalog::{
     AdoptResult, BindFault, CatalogFault, CatalogGuard, FolderState,
-    OpusCatalog, OpusKind, OpusWork, load_catalog,
+    OpusCatalog, OpusKind, OpusWork, list_opus_in_creation, load_catalog,
+    unlist_opus_from_creation, unlist_opus_from_library,
 };
 pub use content_hash::content_hash;
 pub use draft::{Draft, clear_draft, load_draft, write_draft};

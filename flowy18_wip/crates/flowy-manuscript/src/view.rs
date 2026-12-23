@@ -45,6 +45,7 @@ pub struct ManuscriptEditor {
     speakers: Vec<String>,
     query: Option<String>,
     focus: Option<String>,
+    compact: bool,
     _edits: Subscription,
 }
 
@@ -92,13 +93,21 @@ impl ManuscriptEditor {
         Self {
             buffer,
             editor,
-            mode: EditorMode::Edit,
+            mode: EditorMode::Read,
             labels,
             theme,
             speakers,
             query: None,
             focus: None,
+            compact: false,
             _edits: edits,
+        }
+    }
+
+    pub const fn set_compact(&mut self, compact: bool) {
+        self.compact = compact;
+        if compact {
+            self.mode = EditorMode::Edit;
         }
     }
 
@@ -202,65 +211,81 @@ impl Render for ManuscriptEditor {
                 .map(str::to_string)
                 .collect::<Vec<_>>()
         });
+        let stamp = cx.entity_id();
         let mut column = div()
             .flex()
             .flex_col()
             .size_full()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
             .bg(theme.canvas())
             .font(ui_font())
             .text_color(theme.ink())
             .text_size(theme.body_size())
             .gap_2()
             .p_2();
-        column = column.child(
-            div()
-                .flex()
-                .gap_1()
-                .child(
-                    filter_chip(
-                        "manuscript-read",
-                        self.labels.reading.clone(),
-                        reading,
-                        &theme,
+        if !self.compact {
+            column = column.child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(
+                        filter_chip(
+                            SharedString::from(format!(
+                                "manuscript-read-{stamp}"
+                            )),
+                            self.labels.reading.clone(),
+                            reading,
+                            &theme,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.mode = EditorMode::Read;
+                                cx.notify();
+                            },
+                        )),
                     )
-                    .on_click(cx.listener(
-                        |this, _: &ClickEvent, _, cx| {
-                            this.mode = EditorMode::Read;
-                            cx.notify();
-                        },
-                    )),
-                )
-                .child(
-                    filter_chip(
-                        "manuscript-edit",
-                        self.labels.editing.clone(),
-                        !reading,
-                        &theme,
-                    )
-                    .on_click(cx.listener(
-                        |this, _: &ClickEvent, _, cx| {
-                            this.mode = EditorMode::Edit;
-                            cx.notify();
-                        },
-                    )),
-                ),
-        );
+                    .child(
+                        filter_chip(
+                            SharedString::from(format!(
+                                "manuscript-edit-{stamp}"
+                            )),
+                            self.labels.editing.clone(),
+                            !reading,
+                            &theme,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.mode = EditorMode::Edit;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+        }
         if self.buffer.shows_conflict() {
-            column = column.child(self.conflict_banner(cx));
+            column = column.child(self.conflict_banner(stamp, cx));
         }
         let mut body = div().flex().flex_1().gap_2().min_h_0();
-        body = body.child(self.outline_column(&entries, cx));
+        if !self.compact {
+            body = body.child(self.outline_column(stamp, &entries, cx));
+        }
         if reading {
-            body = body.child(self.read_column());
+            body = body.child(self.read_column(stamp));
         } else {
-            body = body.child(self.edit_column(&matches, cx));
+            body = body.child(self.edit_column(stamp, &matches, cx));
         }
         column.child(body)
     }
 }
 
 impl ManuscriptEditor {
-    fn conflict_banner(&self, cx: &Context<'_, Self>) -> gpui::AnyElement {
+    fn conflict_banner(
+        &self,
+        stamp: gpui::EntityId,
+        cx: &Context<'_, Self>,
+    ) -> gpui::AnyElement {
         let theme = self.theme;
         div()
             .flex()
@@ -274,7 +299,7 @@ impl ManuscriptEditor {
             .child(SharedString::from(self.labels.conflict.clone()))
             .child(
                 button(
-                    "manuscript-adopt",
+                    SharedString::from(format!("manuscript-adopt-{stamp}")),
                     self.labels.adopt.clone(),
                     false,
                     &theme,
@@ -290,7 +315,7 @@ impl ManuscriptEditor {
             )
             .child(
                 button(
-                    "manuscript-keep",
+                    SharedString::from(format!("manuscript-keep-{stamp}")),
                     self.labels.keep.clone(),
                     false,
                     &theme,
@@ -306,23 +331,27 @@ impl ManuscriptEditor {
 
     fn outline_column(
         &self,
+        stamp: gpui::EntityId,
         entries: &[crate::document::OutlineEntry],
         cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
         let theme = self.theme;
-        let mut column = scroll_area("manuscript-outline", &theme)
-            .flex()
-            .flex_col()
-            .w(px(220.))
-            .h_full()
-            .gap_1()
-            .child(SharedString::from(self.labels.outline.clone()));
+        let mut column = scroll_area(
+            SharedString::from(format!("manuscript-outline-{stamp}")),
+            &theme,
+        )
+        .flex()
+        .flex_col()
+        .w(px(220.))
+        .h_full()
+        .gap_1()
+        .child(SharedString::from(self.labels.outline.clone()));
         for entry in entries {
             let label = entry.title.clone();
             let anchor = entry.anchor.clone().unwrap_or_else(|| label.clone());
             column = column.child(
                 button(
-                    SharedString::from(format!("outline-{anchor}")),
+                    SharedString::from(format!("outline-{stamp}-{anchor}")),
                     label.clone(),
                     false,
                     &theme,
@@ -337,14 +366,18 @@ impl ManuscriptEditor {
         column.into_any_element()
     }
 
-    fn read_column(&self) -> gpui::AnyElement {
+    fn read_column(&self, stamp: gpui::EntityId) -> gpui::AnyElement {
         let lines = read_lines(self.buffer.text(), self.focus.as_deref());
-        let mut column = scroll_area("manuscript-read-body", &self.theme)
-            .flex()
-            .flex_col()
-            .flex_1()
-            .h_full()
-            .gap_1();
+        let mut column = scroll_area(
+            SharedString::from(format!("manuscript-read-body-{stamp}")),
+            &self.theme,
+        )
+        .flex()
+        .flex_col()
+        .flex_1()
+        .h_full()
+        .min_h_0()
+        .gap_1();
         for line in lines {
             let color = match line.kind {
                 ReadKind::Heading | ReadKind::Cue => self.theme.ink(),
@@ -359,10 +392,15 @@ impl ManuscriptEditor {
 
     fn edit_column(
         &self,
+        stamp: gpui::EntityId,
         matches: &[String],
         cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
         let theme = self.theme;
+        let mut area = div().flex_1().min_h_0();
+        if !self.compact {
+            area = area.min_h(px(280.));
+        }
         let mut column = div()
             .flex()
             .flex_col()
@@ -370,20 +408,18 @@ impl ManuscriptEditor {
             .h_full()
             .min_h_0()
             .gap_1()
-            .child(div().flex_1().min_h(px(280.)).child(
-                text_area_with_padding(
-                    "manuscript-source",
-                    &self.editor,
-                    &theme,
-                    editor_paddings(),
-                ),
-            ));
+            .child(area.child(text_area_with_padding(
+                SharedString::from(format!("manuscript-source-{stamp}")),
+                &self.editor,
+                &theme,
+                editor_paddings(),
+            )));
         for name in matches {
             let label = name.clone();
             let inserted = label.clone();
             column = column.child(
                 button(
-                    SharedString::from(format!("mention-{label}")),
+                    SharedString::from(format!("mention-{stamp}-{label}")),
                     label.clone(),
                     false,
                     &theme,

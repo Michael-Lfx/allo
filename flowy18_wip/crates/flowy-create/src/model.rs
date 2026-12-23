@@ -20,6 +20,8 @@ pub enum StudioStep {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StudioAction {
     OpenProject(String),
+    Talk(String),
+    DeleteProject(String),
     Back,
     NewProject,
     PickAspect(String),
@@ -41,6 +43,9 @@ pub enum StudioAction {
     UploadImage(String),
     UploadStyling(String),
     UploadVoice(String),
+    BrowseImage(String),
+    BrowseStyling(String),
+    BrowseVoice(String),
     RemoveVoice(String),
     AddStyling(String),
     DeleteStyling(String),
@@ -103,6 +108,7 @@ pub struct StudioLabels {
     pub video: SharedString,
     pub export_step: SharedString,
     pub save: SharedString,
+    pub save_continue: SharedString,
     pub rewrite: SharedString,
     pub extract: SharedString,
     pub generate_image: SharedString,
@@ -136,9 +142,18 @@ pub struct StudioLabels {
     pub credits_low: SharedString,
     pub unknown_submit: SharedString,
     pub talk: SharedString,
+    pub delete_project: SharedString,
     pub title_hint: SharedString,
     pub upload: SharedString,
+    pub pick_file: SharedString,
+    pub paste_path: SharedString,
     pub path_hint: SharedString,
+    pub inspector: SharedString,
+    pub hide_inspector: SharedString,
+    pub updated: SharedString,
+    pub read: SharedString,
+    pub edit: SharedString,
+    pub outline: SharedString,
     pub guide_shelf: SharedString,
     pub guide_script: SharedString,
     pub guide_assets: SharedString,
@@ -303,6 +318,9 @@ pub struct ProjectCard {
     pub style: SharedString,
     pub status: SharedString,
     pub episodes: SharedString,
+    pub cover: String,
+    pub progress: SharedString,
+    pub updated: SharedString,
 }
 
 #[derive(Clone, Debug)]
@@ -310,6 +328,10 @@ pub struct EpisodeCard {
     pub id: SharedString,
     pub title: SharedString,
     pub detail: SharedString,
+    pub poster: String,
+    pub video_rel: Option<String>,
+    pub progress: SharedString,
+    pub status: SharedString,
 }
 
 #[derive(Clone, Debug)]
@@ -385,6 +407,7 @@ pub struct FilmCard {
     pub id: SharedString,
     pub rel: SharedString,
     pub status: SharedString,
+    pub poster_rel: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -429,7 +452,10 @@ pub struct StudioSnapshot {
     pub step: StudioStep,
     pub library: bool,
     pub burn: bool,
+    pub opus_id: SharedString,
     pub title: SharedString,
+    pub episode_title: SharedString,
+    pub busy: bool,
     pub aspect: SharedString,
     pub automatic: bool,
     pub smart_aspect: bool,
@@ -463,7 +489,10 @@ impl Default for StudioSnapshot {
             step: StudioStep::Script,
             library: false,
             burn: false,
+            opus_id: SharedString::default(),
             title: SharedString::default(),
+            episode_title: SharedString::default(),
+            busy: false,
             aspect: SharedString::from("9:16"),
             automatic: false,
             smart_aspect: false,

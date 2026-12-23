@@ -23,6 +23,19 @@ fn reading_shows_the_cue_and_the_directive() {
 }
 
 #[test]
+fn reading_hides_front_matter_when_there_are_no_scenes() {
+    let source = "---\nschema_version: 1\nid: chp-skspnjjw\ntitle: 重生归来我称霸天下\n---\n\n**重生归来我称霸天下**\n";
+    let lines = read_lines(source, None);
+    let text = lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!text.contains("schema_version"));
+    assert!(text.contains("重生归来我称霸天下"));
+}
+
+#[test]
 fn speaker_completion_inserts_a_fullwidth_cue() {
     let source = "地点: 旧书店\n@林";
     assert_eq!(mention_query(source, source.len()), Some("林"));

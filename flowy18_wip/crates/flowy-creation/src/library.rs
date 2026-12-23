@@ -27,6 +27,8 @@ pub struct OpusLibraryEntry {
     pub char_count: u64,
     pub availability: OpusAvailability,
     pub logline: String,
+    pub library_listed: bool,
+    pub creation_listed: bool,
 }
 
 #[must_use]
@@ -72,6 +74,8 @@ fn project_work(work: &OpusWork) -> OpusLibraryEntry {
             char_count: 0,
             availability: OpusAvailability::MissingFolder,
             logline: String::new(),
+            library_listed: work.library_listed(),
+            creation_listed: work.creation_listed(),
         };
     }
     let card = flowy_core::fs::read_to_string(folder.join("opus.md"))
@@ -99,6 +103,8 @@ fn project_work(work: &OpusWork) -> OpusLibraryEntry {
         char_count,
         availability: OpusAvailability::Present,
         logline,
+        library_listed: work.library_listed(),
+        creation_listed: work.creation_listed(),
     }
 }
 
