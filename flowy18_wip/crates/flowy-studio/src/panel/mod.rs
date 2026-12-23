@@ -767,11 +767,6 @@ impl StudioPanel {
     }
 
     #[must_use]
-    pub(crate) const fn is_workspace_menu_open(&self) -> bool {
-        matches!(self.popover, ActivePopover::WorkspacePicker)
-    }
-
-    #[must_use]
     pub(crate) const fn is_permission_menu_open(&self) -> bool {
         matches!(self.popover, ActivePopover::PermissionMode)
     }

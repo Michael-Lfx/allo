@@ -405,6 +405,23 @@ fn p1_3_collapsed_dock_studio_controls_work_with_focus_cleared(
     assert!(vcx.debug_bounds("dock-top-bar").is_none());
     assert!(vcx.debug_bounds("studio-top-bar").is_none());
 
+    assert!(vcx.debug_bounds("task-drawer-popover").is_none());
+    let before = vcx.debug_bounds("composer-card").unwrap();
+    let trigger = vcx.debug_bounds("a2-tasks-trigger").unwrap();
+    vcx.simulate_click(trigger.center(), Modifiers::none());
+    settle_frames(&mut vcx);
+    let popup = vcx.debug_bounds("task-drawer-popover").unwrap();
+    assert!(popup.top() >= trigger.bottom());
+    assert!(popup.size.width <= px(304.));
+    assert!(popup.size.height < px(500.));
+    assert!(popup.bottom() < before.top());
+    assert_eq!(vcx.debug_bounds("composer-card").unwrap(), before);
+    vcx.simulate_keystrokes("escape");
+    settle_frames(&mut vcx);
+    assert!(vcx.debug_bounds("task-drawer-popover").is_none());
+    vcx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    settle_frames(&mut vcx);
+
     // Explicitly clear window focus before clicking A2 tasks trigger.
     vcx.update(gpui::Window::blur);
     let tasks_bounds = vcx
@@ -418,6 +435,30 @@ fn p1_3_collapsed_dock_studio_controls_work_with_focus_cleared(
             "clicking a2-tasks-trigger without focus must open task drawer"
         );
     });
+    assert!(vcx.debug_bounds("task-drawer-popover").is_some());
+
+    vcx.simulate_resize(gpui::size(px(1010.), px(700.)));
+    settle_frames(&mut vcx);
+    assert!(vcx.debug_bounds("task-drawer-popover").is_some());
+    let avatar = vcx.debug_bounds("user-avatar-trigger").unwrap().center();
+    vcx.simulate_click(avatar, Modifiers::none());
+    settle_frames(&mut vcx);
+    assert!(vcx.debug_bounds("task-drawer-popover").is_none());
+    app.read_with(&vcx, |app, _| assert!(!app.user_menu));
+    vcx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    settle_frames(&mut vcx);
+    vcx.simulate_click(tasks_bounds.center(), Modifiers::none());
+    settle_frames(&mut vcx);
+    assert!(vcx.debug_bounds("task-drawer-popover").is_some());
+    let right = vcx.debug_bounds("deliverables").unwrap().center();
+    vcx.simulate_click(right, Modifiers::none());
+    settle_frames(&mut vcx);
+    assert!(vcx.debug_bounds("task-drawer-popover").is_none());
+    app.read_with(&vcx, |app, cx| {
+        assert!(app.studio.read(cx).is_drawer_open(cx));
+    });
+    vcx.simulate_click(tasks_bounds.center(), Modifiers::none());
+    settle_frames(&mut vcx);
     assert!(vcx.debug_bounds("task-drawer-popover").is_some());
 
     // Clear focus again and click A2 search trigger -> opens QuickSearch.

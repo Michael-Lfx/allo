@@ -92,7 +92,7 @@ fn composer_icon_popovers_anchor_6px_above_triggers_without_floating_above_card(
         ),
         (
             crate::panel::ActivePopover::WorkspacePicker,
-            "composer-workspace-trigger",
+            "composer-add-trigger",
             "composer-workspace-picker",
         ),
         (
@@ -196,7 +196,7 @@ fn composer_icon_popovers_anchor_6px_above_triggers_without_floating_above_card(
         );
     });
 
-    // WorkspacePicker is Home-only and must close cleanly when leaving Home.
+    // WorkspacePicker must close cleanly when leaving Home.
     vcx.update(|window, cx| {
         panel.update(cx, |p, cx| {
             p.open_popover(crate::panel::ActivePopover::WorkspacePicker);

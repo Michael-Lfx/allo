@@ -1923,11 +1923,7 @@ impl StudioPanel {
             height_tier,
             &self.i18n,
         );
-        let max_height_px = if viewport_h > 0.0 {
-            (viewport_h - 180.0).max(180.0)
-        } else {
-            420.0
-        };
+        let max_height_px = viewport_h * 0.45;
         let effective_page_limit = if page_limit == 0 {
             crate::router_works::TASK_DRAWER_DEFAULT_PAGE_SIZE
         } else {

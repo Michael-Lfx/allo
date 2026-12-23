@@ -182,6 +182,31 @@ pub fn popover(
         cx,
         PopoverPlacement::Vertical { rtl, above: false },
         true,
+        None,
+    )
+}
+
+/// Let a measured sibling trigger switch panels in one click. Its action
+/// must dismiss this popover. Other outside clicks remain consumed.
+pub fn popover_with_peer(
+    id: impl Into<SharedString>,
+    (anchor, peer): (&str, &str),
+    content: impl IntoElement,
+    ui: &UiContext,
+    window: &Window,
+    cx: &App,
+    rtl: bool,
+) -> AnyElement {
+    popover_with_placement(
+        id,
+        SharedString::from(anchor.to_owned()),
+        content,
+        ui,
+        window,
+        cx,
+        PopoverPlacement::Vertical { rtl, above: false },
+        true,
+        Some(peer),
     )
 }
 
@@ -205,6 +230,7 @@ pub fn information_popover(
         cx,
         PopoverPlacement::Vertical { rtl, above: false },
         false,
+        None,
     )
 }
 
@@ -226,6 +252,7 @@ pub fn popover_above(
         cx,
         PopoverPlacement::Vertical { rtl, above: true },
         true,
+        None,
     )
 }
 
@@ -258,6 +285,7 @@ pub fn popover_beside(
         cx,
         PopoverPlacement::Beside { rtl, gap },
         true,
+        None,
     )
 }
 
@@ -279,6 +307,7 @@ fn popover_with_placement(
     cx: &App,
     placement: PopoverPlacement,
     capture_pointer: bool,
+    peer: Option<&str>,
 ) -> AnyElement {
     let id = id.into();
     let anchor_id = anchor_id.into();
@@ -379,10 +408,13 @@ fn popover_with_placement(
                 panel = panel.overflow_y_scroll();
             }
         }
+        let peer_bounds = peer.and_then(|key| host.anchor_bounds(key));
         panel = panel.on_mouse_down_out(move |event, _, cx| {
             // Let the trigger perform its normal toggle rather than closing
             // on mouse-down and reopening on its following click.
-            if bounds.contains(&event.position) {
+            if bounds.contains(&event.position)
+                || peer_bounds.is_some_and(|r| r.contains(&event.position))
+            {
                 return;
             }
             let _ = outside_host.update(cx, |_, cx| {

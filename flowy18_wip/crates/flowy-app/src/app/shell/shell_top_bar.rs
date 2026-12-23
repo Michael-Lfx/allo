@@ -527,7 +527,11 @@ fn render_right_controls(
     h_flex()
         .flex_none()
         .gap(px(6.))
-        .children(deliverables)
+        .children(
+            deliverables.map(|btn| {
+                theme::anchor_trigger(btn, "deliverables", props.ui)
+            }),
+        )
         .child(theme::anchor_trigger(
             avatar_btn,
             USER_AVATAR_ANCHOR_ID,

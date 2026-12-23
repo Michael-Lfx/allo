@@ -188,6 +188,17 @@ impl ComposerView {
         self.host.sync_surface_mode(mode, active_session_id);
     }
 
+    #[must_use]
+    pub fn workspace_picker_anchor(&self) -> Option<&'static str> {
+        self.state.show_workspace_picker.then_some(
+            if self.state.workspace_full_path.is_some() {
+                "composer-workspace-trigger"
+            } else {
+                "composer-add-trigger"
+            },
+        )
+    }
+
     pub fn sync_state(
         &mut self,
         next: ComposerViewState,
@@ -308,9 +319,15 @@ impl ComposerView {
         let policy = self.theme.motion_policy();
         let target_height_px =
             self.measured_editor_height_px(&prompt_value, cx);
-        let workspace_el = self.state.show_workspace_picker.then(|| {
-            self.workspace_picker_trigger(window, cx).into_any_element()
-        });
+        let workspace_el = self
+            .state
+            .workspace_full_path
+            .as_deref()
+            .filter(|_| self.state.show_workspace_picker)
+            .map(|full| {
+                self.workspace_picker_trigger(full, window, cx)
+                    .into_any_element()
+            });
         let popup_open = self.host.is_popup_open();
 
         let token_handlers = self.build_token_handlers(cx);

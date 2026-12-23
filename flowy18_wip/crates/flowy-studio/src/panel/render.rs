@@ -568,6 +568,11 @@ impl StudioPanel {
                         panel.close_all_popovers();
                         panel.pick_composer_local_files(cx);
                     }
+                    flowy_composer::AddMenuAction::OpenWorkspacePicker => {
+                        panel.open_popover(ActivePopover::WorkspacePicker);
+                        panel.sync_dialogue_memory_popovers(cx);
+                        cx.notify();
+                    }
                     flowy_composer::AddMenuAction::OpenMentionContext => {
                         panel.open_composer_mention_trigger(window, cx);
                     }
@@ -609,6 +614,10 @@ impl StudioPanel {
             mounted_skill_ids,
             self.agent.semantic_verify_enabled(),
             on_action,
+        )
+        .with_workspace_picker(
+            self.composer.read(cx).workspace_picker_anchor()
+                == Some("composer-add-trigger"),
         )
         .with_memory_picker(
             self.composer.read(cx).memory_picker_count(),
@@ -911,8 +920,8 @@ impl StudioPanel {
             ActivePopover::WorkspacePicker => {
                 return Some(self.composer_popover_box(
                     "composer-workspace-picker",
-                    "composer-workspace-trigger",
-                    self.surface != StudioSurface::Home,
+                    self.composer.read(cx).workspace_picker_anchor()?,
+                    false,
                     300.0,
                     cx,
                     |h| self.workspace_picker_menu(h, cx).into_any_element(),
@@ -1103,7 +1112,6 @@ impl Render for StudioPanel {
                 submission_pending: self.submission_pending,
                 status: &self.status,
                 draft_workspace: self.draft_workspace.as_ref(),
-                workspace_menu_open: self.is_workspace_menu_open(),
                 add_menu_open: self.is_add_menu_open(),
                 permission_menu_open: self.is_permission_menu_open(),
                 show_memory_picker_button: !self.work_stage.is_active()

@@ -796,9 +796,22 @@ impl Render for FlowyApp {
             menu.is_some() || session_menu.is_some() || library_popup_open;
         let rtl = self.i18n.locale().is_rtl();
         if let Some((id, anchor, content)) = menu {
-            let popover = flowy_ui::popover(
-                id, anchor, content, &self.ui, window, cx, rtl,
-            );
+            let popover =
+                if id == "a2-tasks-drawer" && self.section == Section::Studio {
+                    flowy_ui::popover_with_peer(
+                        id,
+                        (anchor, "deliverables"),
+                        content,
+                        &self.ui,
+                        window,
+                        cx,
+                        rtl,
+                    )
+                } else {
+                    flowy_ui::popover(
+                        id, anchor, content, &self.ui, window, cx, rtl,
+                    )
+                };
             root = root.child(popover);
         }
         if let Some(menu) = &session_menu {

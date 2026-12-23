@@ -19,7 +19,8 @@ pub use host::OverlayHost;
 pub use modal_shell::{ModalShell, dialog, modal_layer};
 pub use popover::{
     PrepaintBounds, anchor_trigger, information_popover, menu, menu_item,
-    menu_item_with_icon, popover, popover_above, popover_beside, tooltip,
+    menu_item_with_icon, popover, popover_above, popover_beside,
+    popover_with_peer, tooltip,
 };
 pub use split_modal_shell::SplitModalShell;
 

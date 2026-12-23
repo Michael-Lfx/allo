@@ -322,7 +322,9 @@ impl FlowyApp {
             }
             A::ToggleDeliverables => {
                 let will_open = !self.studio.read(cx).is_drawer_open(cx);
-                if will_open && self.studio.read(cx).is_drawer_overlay() {
+                if self.tasks_drawer_open
+                    || (will_open && self.studio.read(cx).is_drawer_overlay())
+                {
                     self.close_dock_popovers();
                 }
                 self.studio
