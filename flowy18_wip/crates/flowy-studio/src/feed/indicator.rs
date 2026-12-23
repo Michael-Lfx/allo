@@ -16,6 +16,7 @@ impl gpui::EventEmitter<WorkingIndicatorEvent> for WorkingIndicator {}
 
 pub struct WorkingIndicator {
     pub(super) label: String,
+    elapsed: Option<String>,
     pub(super) visible: bool,
     pub(super) error: bool,
     pub(super) retry: bool,
@@ -38,6 +39,7 @@ impl WorkingIndicator {
         });
         Self {
             label: String::new(),
+            elapsed: None,
             visible: false,
             error: false,
             retry: false,
@@ -82,6 +84,17 @@ impl WorkingIndicator {
             if !error {
                 self.error_copied = false;
             }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_elapsed(
+        &mut self,
+        elapsed: Option<String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.elapsed != elapsed {
+            self.elapsed = elapsed;
             cx.notify();
         }
     }
@@ -165,11 +178,12 @@ impl Render for WorkingIndicator {
             self.copy_error_label.clone()
         };
         let inspect_label = self.inspect_error_label.clone();
-        div().id("chat-working").role(gpui::Role::Status).when(
+        div().id("chat-working").min_w_0().max_w_full().when(
             self.visible,
             |element| {
                 element
-                    .min_h(gpui::px(28.))
+                    .debug_selector(|| "chat-working".to_owned())
+                    .min_h(self.theme.space(28.))
                     .flex()
                     .items_center()
                     .gap(self.theme.space(8.))
@@ -190,7 +204,9 @@ impl Render for WorkingIndicator {
                     })
                     .child(
                         div()
-                            .flex_1()
+                            .id("chat-working-label")
+                            .role(gpui::Role::Status)
+                            .aria_label(self.label.clone())
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -199,6 +215,10 @@ impl Render for WorkingIndicator {
                                 self.label.clone(),
                             )),
                     )
+                    // Keep the clock outside the status node for screen readers.
+                    .when_some(self.elapsed.clone(), |row, elapsed| {
+                        row.child(div().flex_none().child(format!("· {elapsed}")))
+                    })
                     .when(show_error_actions, |row| {
                         row.child(
                             div()

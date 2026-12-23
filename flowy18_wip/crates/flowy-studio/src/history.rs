@@ -21,8 +21,6 @@ pub struct FoldMeta {
 pub struct Projection {
     pub source_rows: Vec<usize>,
     pub folds: HashMap<usize, Fold>,
-    /// Display rows of questions whose progress is shown by a fold control.
-    pub questions_with_steps: HashSet<usize>,
     pub fold_meta: HashMap<usize, FoldMeta>,
     pub hidden: HashMap<usize, usize>,
     /// Display row indices of opening acknowledgements placed above a fold pill.
@@ -218,7 +216,6 @@ impl Projection {
                 }
             };
 
-            result.questions_with_steps.insert(result.source_rows.len());
             result.push(start, streaming);
             let mut deferred_folded = Vec::new();
             for source in start + 1..marker {
@@ -343,29 +340,13 @@ fn summarize_turn_process(
             ChatLine::Reasoning { .. } => {
                 primary_steps += 1;
             }
-            ChatLine::ToolCall {
-                name,
-                target,
-                running,
-                ..
-            } => {
+            ChatLine::ToolCall { name, running, .. } => {
                 primary_steps += 1;
                 if turn_still_running && *running {
-                    let summary = if target.trim().is_empty() {
-                        name.clone()
-                    } else {
-                        let short: String = target.chars().take(36).collect();
-                        format!("{name} {short}")
-                    };
-                    active_step = Some(summary);
+                    active_step = Some(name.clone());
                 }
             }
-            ChatLine::Tool { text } => {
-                primary_steps += 1;
-                if turn_still_running && active_step.is_none() {
-                    active_step = last_line_snippet(text, 40);
-                }
-            }
+            ChatLine::Tool { .. } => primary_steps += 1,
             ChatLine::ToolResult {
                 is_error: false, ..
             } => {
@@ -582,7 +563,7 @@ mod tests {
         let meta = &live.fold_meta[&1];
         assert!(meta.live);
         assert_eq!(meta.step_count, 3);
-        assert_eq!(meta.active_step.as_deref(), Some("verify_deck q3.pptx"));
+        assert_eq!(meta.active_step.as_deref(), Some("verify_deck"));
     }
 
     #[test]

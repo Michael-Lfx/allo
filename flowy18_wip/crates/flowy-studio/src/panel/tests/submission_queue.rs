@@ -1306,8 +1306,8 @@ fn queued_followup_cancel_lossless_empty_box_pullback_and_immediate_working_refr
         panel.refresh_chat(cx);
         let writing_label = panel.working.read(cx).label_for_test().to_owned();
         assert!(
-            writing_label.contains(&panel.t("chat.status_running")),
-            "expected immediate writing->status_running refresh without waiting 1s, got {writing_label:?}"
+            writing_label.contains(&panel.t("chat.reply_writing")),
+            "expected immediate writing->reply_writing refresh without waiting 1s, got {writing_label:?}"
         );
         assert_ne!(writing_label, web_label);
     });
@@ -1849,6 +1849,58 @@ fn fix02_unverified_queued_followup_renders_reconfirm_pill_and_reconfirms_withou
         );
     });
 
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn foreground_wait_tracks_the_active_session_and_preserves_confirmation(
+    cx: &mut TestAppContext,
+) {
+    use flowy_agent::{BranchHeartbeat, TurnStatus};
+    let (panel, root) = submission_panel(cx, "foreground-wait");
+    panel.update(cx, |panel, cx| {
+        let first = panel.agent.create_router_session().unwrap();
+        panel.open_session(&first, cx);
+        panel.submission_pending = true;
+        panel.refresh_working(cx);
+        assert_eq!(panel.working.read(cx).label(), panel.t("chat.sending"));
+
+        for (action, key) in [
+            ("thinking", "chat.thinking"),
+            ("read_file: private.txt", "chat.reading_file"),
+            ("read_file: private.txt", "chat.reading_file"),
+            ("unknown: private", "chat.question_processing"),
+        ] {
+            panel.agent.set_session_running_heartbeat_for_test(
+                &first,
+                BranchHeartbeat {
+                    current_action: action.into(),
+                    ..BranchHeartbeat::default()
+                },
+            );
+            panel.refresh_chat(cx);
+            assert_eq!(panel.working.read(cx).label(), panel.t(key));
+        }
+        panel.status = TurnStatus::WaitingForUser;
+        panel.refresh_working(cx);
+        assert_eq!(
+            panel.working.read(cx).label(),
+            panel.t("chat.status_waiting_for_user")
+        );
+        panel.invalidate_submission(cx);
+        let other = panel.agent.create_router_session().unwrap();
+        panel.open_session(&other, cx);
+        panel.agent.set_session_running_heartbeat_for_test(
+            &first,
+            BranchHeartbeat {
+                current_action: "web_search: late".into(),
+                ..BranchHeartbeat::default()
+            },
+        );
+        panel.refresh_chat(cx);
+        assert!(!panel.working.read(cx).is_visible());
+    });
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }

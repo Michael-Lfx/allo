@@ -279,6 +279,63 @@ impl ChatFeed {
         .then(|| self.row_ids[index])
     }
 
+    /// The stream cursor may disappear between packets. Only inspect the
+    /// current turn, excluding queued follow-ups and private process rows.
+    pub(crate) fn foreground_wait(&self, action: Option<&str>) -> bool {
+        if self.window_has_newer || self.streaming_reply().is_some() {
+            return false;
+        }
+        let end = self
+            .lines
+            .len()
+            .saturating_sub(self.history.pending_user_rows);
+        for (index, line) in self.lines[..end].iter().enumerate().rev() {
+            match line {
+                ChatLine::User { .. } => {
+                    let phase = self
+                        .user_turn_ordinals
+                        .get(&index)
+                        .and_then(|turn| self.turn_question_statuses.get(turn));
+                    return phase.is_none_or(|q| {
+                        matches!(
+                            q.phase,
+                            flowy_agent::QuestionTurnPhase::Processing
+                        )
+                    });
+                }
+                ChatLine::Assistant { text, .. }
+                    if !self.projection.process_rows.contains(&index)
+                        && !self.projection.ack_rows.contains(&index)
+                        && !self
+                            .reply_text(index, line, text)
+                            .trim()
+                            .is_empty() =>
+                {
+                    // A confirmed new tool stage may follow a public paragraph.
+                    return action.is_some_and(|key| {
+                        !matches!(
+                            key,
+                            "chat.thinking"
+                                | "chat.reply_writing"
+                                | "chat.question_processing"
+                        )
+                    });
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    pub(crate) fn active_tool_stage(&self) -> Option<&'static str> {
+        self.projection
+            .fold_meta
+            .values()
+            .find(|meta| meta.live)
+            .and_then(|meta| meta.active_step.as_deref())
+            .and_then(crate::composer_state::wait_action)
+    }
+
     fn reply_actions_ready(&self, index: usize) -> bool {
         let turn_is_live = self.history.status.is_busy()
             && self.lines[index + 1..]

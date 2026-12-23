@@ -17,6 +17,7 @@ mod ui0a_work_stage;
 mod ui0b_work_revision;
 mod ui0c_draft_and_memory_boundary;
 mod verification_and_attention;
+mod waiting_native;
 mod workspace_and_cold_start;
 
 /// Builds a panel inside its own window: `StudioPanel::new` needs the
