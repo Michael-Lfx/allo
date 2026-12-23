@@ -142,8 +142,9 @@ pub use self::guards::{
 pub use self::history_window::{
     ChatHistoryAnchor, ChatHistoryDirection, ChatHistoryRowKind,
     ChatHistoryWindow, ChatHistoryWindowOutcome, ChatHistoryWindowRequest,
-    DEFAULT_HISTORY_RETAINED_MAX_TURNS, DEFAULT_HISTORY_WINDOW_MAX_BYTES,
-    DEFAULT_HISTORY_WINDOW_TURNS, SessionDeliverablesSummary, WindowReadStats,
+    ChildActivitySnapshot, DEFAULT_HISTORY_RETAINED_MAX_TURNS,
+    DEFAULT_HISTORY_WINDOW_MAX_BYTES, DEFAULT_HISTORY_WINDOW_TURNS,
+    SessionDeliverablesSummary, WindowReadStats,
 };
 use self::host_state::{
     AcceptedClaim, HostState, LiveSessionState, RegisteredProvider,

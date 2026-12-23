@@ -8,7 +8,7 @@ use flowy_ui as theme;
 use gpui::{Context, div, prelude::*, px};
 
 impl ChatFeed {
-    fn activity_label(&self, group: &Group) -> String {
+    pub(in crate::feed) fn activity_label(&self, group: &Group) -> String {
         let key = match group.state {
             State::Active => match group.action {
                 Action::Dispatch => "chat.bg_task_running",
@@ -126,6 +126,57 @@ impl ChatFeed {
         (label, group.state)
     }
 
+    pub(in crate::feed) fn source_links(
+        &self,
+        mut body: gpui::Div,
+        row: &str,
+        sources: &[crate::history::progress::Source],
+        multiple: bool,
+        cx: &Context<'_, Self>,
+    ) -> gpui::Div {
+        for (i, source) in sources.iter().enumerate() {
+            let url = source.url.clone();
+            let title = source.title.as_ref().map_or_else(
+                || source.host.clone(),
+                |title| format!("{} · {title}", source.host),
+            );
+            let kind = self.t(if source.opened {
+                "chat.activity_opened"
+            } else {
+                "chat.activity_searched"
+            });
+            let label = if multiple {
+                format!("{title} · {kind}")
+            } else {
+                title
+            };
+            body = body.child(
+                theme::interactive(
+                    gpui::SharedString::from(format!(
+                        "progress-source-{row}-{i}"
+                    )),
+                    label.clone(),
+                    &self.theme,
+                )
+                .debug_selector(|| "chat-progress-source".to_owned())
+                .max_w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .py(px(4.))
+                .px(px(3.))
+                .rounded(self.theme.radius_control())
+                .cursor_pointer()
+                .hover(|s| s.bg(self.theme.output_soft()))
+                .child(theme::icons::external_link().size(px(12.)))
+                .child(div().min_w_0().truncate().child(label))
+                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
+            );
+        }
+        body
+    }
+
     pub(super) fn progress_details(
         &self,
         index: usize,
@@ -173,46 +224,13 @@ impl ChatFeed {
                 }
             }
         }
-        for (i, source) in meta.progress.sources.iter().enumerate() {
-            let url = source.url.clone();
-            let title = source.title.as_ref().map_or_else(
-                || source.host.clone(),
-                |title| format!("{} · {title}", source.host),
-            );
-            let kind = self.t(if source.opened {
-                "chat.activity_opened"
-            } else {
-                "chat.activity_searched"
-            });
-            let label = if multiple {
-                format!("{title} · {kind}")
-            } else {
-                title
-            };
-            body = body.child(
-                theme::interactive(
-                    gpui::SharedString::from(format!(
-                        "progress-source-{row}-{i}"
-                    )),
-                    label.clone(),
-                    &self.theme,
-                )
-                .debug_selector(|| "chat-progress-source".to_owned())
-                .max_w_full()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .py(px(4.))
-                .px(px(3.))
-                .rounded(self.theme.radius_control())
-                .cursor_pointer()
-                .hover(|s| s.bg(self.theme.output_soft()))
-                .child(theme::icons::external_link().size(px(12.)))
-                .child(div().min_w_0().truncate().child(label))
-                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
-            );
-        }
+        body = self.source_links(
+            body,
+            &row.to_string(),
+            &meta.progress.sources,
+            multiple,
+            cx,
+        );
         let turn = self.turn_index_for_row(index);
         let inspect = self.t("chat.inspect_call_detail");
         body.child(

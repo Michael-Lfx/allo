@@ -303,6 +303,7 @@ impl ChatFeed {
         self.sync_history_inner(
             Some(window.session_id),
             window.history,
+            window.child_activity,
             is_paging_or_jump,
             cx,
         );
@@ -373,13 +374,14 @@ impl ChatFeed {
         self.global_verifications = None;
         self.window_total_source_lines = None;
         self.global_deliverables_lines = None;
-        self.sync_history_inner(session, history, false, cx);
+        self.sync_history_inner(session, history, HashMap::new(), false, cx);
     }
 
-    fn sync_history_inner(
+    pub(crate) fn sync_history_inner(
         &mut self,
         session: Option<String>,
         history: ChatHistory,
+        activity: HashMap<String, flowy_agent::ChildActivitySnapshot>,
         is_paging_or_jump: bool,
         cx: &mut Context<'_, Self>,
     ) {
@@ -391,7 +393,11 @@ impl ChatFeed {
                 .or_default()
                 .push(status.clone());
         }
-        let mut changed_status_turns = Vec::new();
+        if session.as_deref() != Some(self.session.as_str()) {
+            self.child_activity.clear();
+        }
+        let mut changed_status_turns =
+            self.sync_child_activity(&history.question_statuses, activity, cx);
         for (turn, prev) in &self.turn_question_statuses {
             if next_statuses.get(turn) != Some(prev) {
                 changed_status_turns.push(*turn);

@@ -155,7 +155,7 @@ impl Progress {
             .any(|g| matches!(g.state, State::Active | State::Waiting))
     }
 
-    pub(super) fn project(rows: &[ChatLine], live: bool) -> Self {
+    pub(crate) fn project(rows: &[ChatLine], live: bool) -> Self {
         let mut results = HashMap::new();
         for row in rows {
             if let ChatLine::ToolResult {

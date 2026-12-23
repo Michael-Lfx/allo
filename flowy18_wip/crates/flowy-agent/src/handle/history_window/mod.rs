@@ -9,6 +9,8 @@
 //! `HostState::window_cache` simultaneously (each is acquired, updated or moved
 //! out in O(1), and dropped before entering the next).
 
+mod activity;
+pub use activity::ChildActivitySnapshot;
 mod index;
 mod project;
 
@@ -16,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Instant, UNIX_EPOCH};
 
 use flowy_agent_core::{
@@ -171,6 +174,8 @@ pub struct ChatHistoryWindow {
     pub oldest_anchor: Option<ChatHistoryAnchor>,
     pub newest_anchor: Option<ChatHistoryAnchor>,
     pub history: ChatHistory,
+    /// Worker activity keyed by the visible dispatch, separate from Router rows.
+    pub child_activity: HashMap<String, ChildActivitySnapshot>,
     pub summary: Option<SessionDeliverablesSummary>,
     pub stats: WindowReadStats,
 }
@@ -200,6 +205,7 @@ impl ChatHistoryWindow {
             oldest_anchor: None,
             newest_anchor: None,
             history: ChatHistory::default(),
+            child_activity: HashMap::new(),
             summary: None,
             stats,
         }
@@ -292,6 +298,8 @@ struct RouterMetaRead {
 
 #[derive(Clone, Debug)]
 struct ChildLineSnapshot {
+    activity_revision: (u64, u64, usize),
+    activity: Arc<[ChatLine]>,
     child_id: String,
     card_receipts: BTreeMap<String, String>,
     card_lines: Vec<ChatLine>,
@@ -562,6 +570,8 @@ impl AgentHandle {
             None
         };
 
+        let child_activity =
+            activity::visible_runs(&cached, &question_statuses);
         live_read.stats.copied_lines = rows.len();
         live_read.stats.copied_bytes =
             rows.iter().map(estimate_line_bytes).sum();
@@ -585,6 +595,7 @@ impl AgentHandle {
             has_newer: live_read.has_newer,
             oldest_anchor: live_read.oldest_anchor,
             newest_anchor: live_read.newest_anchor,
+            child_activity,
             history: ChatHistory {
                 rows,
                 roles,
@@ -1167,6 +1178,10 @@ fn read_live_window(
         }
         let next_fp = lh.finish();
         if *child_lines_fp != Some(next_fp) {
+            let previous: HashMap<_, _> = child_lines
+                .drain(..)
+                .map(|c| (c.child_id, (c.activity_revision, c.activity)))
+                .collect();
             *child_lines = child_ids
                 .iter()
                 .filter_map(|cid| {
@@ -1188,7 +1203,22 @@ fn read_live_window(
                         std::collections::hash_map::DefaultHasher::new();
                     let content_ok = hash_json(&mut ch, &child.card_receipts)
                         && hash_json(&mut ch, &card_lines);
+                    let projection = &child.projection;
+                    let activity_revision = (
+                        projection.instance_id(),
+                        projection.structural_epoch(),
+                        projection.lines.len(),
+                    );
+                    let activity = previous
+                        .get(cid)
+                        .filter(|(rev, _)| *rev == activity_revision)
+                        .map_or_else(
+                            || activity::tool_rows(&projection.lines),
+                            |(_, rows)| Arc::clone(rows),
+                        );
                     Some(ChildLineSnapshot {
+                        activity_revision,
+                        activity,
                         child_id: cid.clone(),
                         card_receipts: child.card_receipts.clone(),
                         card_lines,
@@ -1407,6 +1437,7 @@ fn compute_window_revision(input: &RevisionStampInput<'_>) -> u64 {
     }
     input.child_lines.len().hash(&mut h);
     for c in input.child_lines {
+        c.activity_revision.hash(&mut h);
         c.child_id.hash(&mut h);
         c.content_fp.hash(&mut h);
     }

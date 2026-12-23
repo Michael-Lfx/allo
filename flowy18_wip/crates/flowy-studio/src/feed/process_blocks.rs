@@ -609,7 +609,11 @@ impl ChatFeed {
         block.into_any_element()
     }
 
-    fn progress_title(&self, summary_text: String, state: State) -> gpui::Div {
+    pub(super) fn progress_title(
+        &self,
+        summary_text: String,
+        state: State,
+    ) -> gpui::Div {
         let is_live = state == State::Active;
         let leading_indicator =
             if matches!(state, State::Waiting | State::Failed) {
@@ -667,6 +671,21 @@ impl ChatFeed {
     ) -> gpui::AnyElement {
         let row_id = self.row_ids[index];
         let meta = self.projection.fold_meta.get(&index);
+        if let Some(meta) = meta
+            && !matches!(self.lines[index], flowy_agent::ChatLine::Tool { .. })
+            && ((!meta.live && meta.progress.groups.is_empty())
+                || (meta.progress.groups.iter().all(|g| {
+                    g.action == crate::history::progress::Action::Dispatch
+                        && g.state == State::Done
+                }) && self
+                    .turn_question_statuses
+                    .get(&self.turn_index_for_row(index))
+                    .is_some_and(|statuses| {
+                        statuses.iter().any(|q| q.work_id.is_some())
+                    })))
+        {
+            return div().into_any_element();
+        }
         let key = if fold.expanded {
             "history.hide_work"
         } else {

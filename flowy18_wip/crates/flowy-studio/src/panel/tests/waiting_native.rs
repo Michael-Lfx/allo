@@ -55,6 +55,110 @@ fn progress_rows(index: usize) -> Vec<ChatLine> {
     rows
 }
 
+fn replay_worker(
+    feed: &mut crate::feed::ChatFeed,
+    sid: String,
+    mut h: ChatHistory,
+    frame: usize,
+    dark: bool,
+    cx: &mut gpui::Context<'_, crate::feed::ChatFeed>,
+) {
+    use flowy_agent::{ChildActivitySnapshot, QuestionTurnPhase as Phase};
+    let now = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    static START: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let base = *START.get_or_init(|| now);
+    h.rows.truncate(1);
+    let mut runs = std::collections::HashMap::new();
+    let tasks = if dark {
+        [
+            ("Compare rail routes", "Direct trains available"),
+            ("Check hotel availability", "Rooms available for 6 nights"),
+            ("Review local transport", "Airport shuttle available"),
+        ]
+    } else {
+        [
+            ("对比昆明到大理的高铁路线", "每天都有直达列车可选"),
+            ("查询古城附近的住宿", "找到 3 家符合预算的客栈"),
+            ("核对丽江机场接驳方式", "机场大巴可直达古城"),
+        ]
+    };
+    for (n, (goal, summary)) in tasks.into_iter().enumerate() {
+        let id = format!("travel-{n}");
+        let phase = match (frame, n) {
+            (1, 1) => Phase::Retrying,
+            (2, 0 | 2) | (3, _) => Phase::Completed,
+            _ => Phase::Running,
+        };
+        let done = phase == Phase::Completed;
+        h.question_statuses.push(flowy_agent::QuestionTurnStatus {
+            origin_key: "turn:0".into(),
+            turn_index: 0,
+            phase,
+            goal: Some(goal.into()),
+            stage_hint: None,
+            work_id: Some(id.clone()),
+            card_id: None,
+        });
+        h.rows.push(ChatLine::ToolCall {
+            name: "dispatch_work".into(),
+            call_id: id.clone(),
+            target: String::new(),
+            running: false,
+        });
+        h.rows.push(ChatLine::ToolResult {
+            call_id: id.clone(),
+            text: format!(r#"{{"work_id":"{id}"}}"#),
+            is_error: false,
+        });
+        let mut rows = Vec::new();
+        for (step, tool) in ["web_search", "web_fetch", "verify_artifact"]
+            .iter()
+            .enumerate()
+        {
+            let call_id = step.to_string();
+            let running = step == 2 && !done && phase != Phase::Retrying;
+            rows.push(ChatLine::ToolCall {
+                name: (*tool).into(),
+                target: String::new(),
+                call_id: call_id.clone(),
+                running,
+            });
+            if !running {
+                let text = match step {
+                    0 => {
+                        r#"{"status":"parsed","results":[{"url":"https://example.org/travel","title":"Yunnan travel guide"}]}"#
+                    }
+                    1 => {
+                        r#"{"status":"ok","final_url":"https://example.org/travel"}"#
+                    }
+                    _ => "",
+                };
+                rows.push(ChatLine::ToolResult {
+                    call_id,
+                    text: text.into(),
+                    is_error: step == 2 && phase == Phase::Retrying,
+                });
+            }
+        }
+        runs.insert(
+            id,
+            ChildActivitySnapshot {
+                rows: rows.into(),
+                started_ms: Some(base - 4100 + n as u64 * 250),
+                ended_ms: done.then_some(now),
+                conclusion: done.then(|| summary.to_owned()),
+            },
+        );
+    }
+    feed.sync_history_inner(Some(sid), h, runs, false, cx);
+}
+
 fn replay(progress: bool) {
     let path = PathBuf::from(std::env::var_os("FLOWY_CHAT_CAPTURE").unwrap());
     assert!(flowy_core::fs::is_dir(&path));
@@ -71,7 +175,10 @@ fn replay(progress: bool) {
         theme::init_system_fonts(cx);
         let bounds = Bounds::centered(
             None,
-            size(px(if dark { 500. } else { 780. }), px(460.)),
+            size(
+                px(if dark { 500. } else { 780. }),
+                px(if progress { 880. } else { 460. }),
+            ),
             cx,
         );
         let handle = cx
@@ -173,7 +280,7 @@ fn replay(progress: bool) {
                                 h.rows = progress_rows(index);
                                 h.streaming = None;
                                 panel.submission_pending = false;
-                                panel.status = if index % 3 == 0 {
+                                panel.status = if index < 3 {
                                     TurnStatus::Running
                                 } else {
                                     TurnStatus::Completed
@@ -181,6 +288,12 @@ fn replay(progress: bool) {
                                 h.status = panel.status.clone();
                             }
                             panel.feed.update(cx, |feed, cx| {
+                                if progress && index < 4 {
+                                    replay_worker(
+                                        feed, sid, h, index, dark, cx,
+                                    );
+                                    return;
+                                }
                                 feed.sync_history(Some(sid), h, cx);
                                 if progress {
                                     feed.test_set_turn_expanded(
@@ -218,9 +331,23 @@ fn replay(progress: bool) {
                                 window.draw(cx).clear(cx);
                             })
                             .unwrap();
-                        cx.background_executor()
-                            .timer(crate::motion::AUTO_HEIGHT)
-                            .await;
+                        for _ in 0..11 {
+                            cx.background_executor()
+                                .timer(crate::motion::FAST_FADE)
+                                .await;
+                            handle
+                                .update(cx, |panel, _, cx| {
+                                    panel.feed.update(cx, |feed, cx| {
+                                        feed.tick_child_clocks(cx);
+                                    });
+                                })
+                                .unwrap();
+                            window_handle
+                                .update(cx, |_, window, cx| {
+                                    window.draw(cx).clear(cx);
+                                })
+                                .unwrap();
+                        }
                     }
                     window_handle
                         .update(cx, |_, window, cx| {

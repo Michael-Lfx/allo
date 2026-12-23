@@ -20,6 +20,7 @@ use crate::library::LibraryItem;
 mod automation_card;
 mod bubbles;
 mod cards;
+mod child_activity;
 mod deliverables_cache;
 mod events;
 mod indicator;
@@ -103,6 +104,7 @@ pub struct ChatFeed {
     cached_has_trace_attention: bool,
     pub(in crate::feed) turn_attentions:
         HashMap<usize, Vec<flowy_agent::AttentionItem>>,
+    child_activity: HashMap<String, child_activity::ChildActivity>,
     pub(in crate::feed) turn_question_statuses:
         HashMap<usize, Vec<QuestionTurnStatus>>,
     pub(in crate::feed) user_turn_ordinals: HashMap<usize, usize>,
@@ -211,6 +213,7 @@ impl ChatFeed {
             cached_session_artifacts: Vec::new(),
             cached_has_trace_attention: false,
             turn_attentions: HashMap::new(),
+            child_activity: HashMap::new(),
             turn_question_statuses: HashMap::new(),
             user_turn_ordinals: HashMap::new(),
             history: ChatHistory::default(),

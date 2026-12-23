@@ -38,11 +38,19 @@ pub fn extract_sent_prompt_history(
 impl StudioPanel {
     pub(super) fn start_pump(&mut self, cx: &Context<'_, Self>) {
         self.pump = Some(cx.spawn(async move |weak, cx| {
+            let mut last_clock = std::time::Instant::now();
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(33))
                     .await;
                 let ok = weak.update(cx, |panel, cx| {
+                    if last_clock.elapsed() >= crate::motion::FAST_FADE {
+                        last_clock = std::time::Instant::now();
+                        panel.feed.update(
+                            cx,
+                            crate::feed::ChatFeed::tick_child_clocks,
+                        );
+                    }
                     let updates = panel.agent.drain_updates();
                     if !updates.is_empty() {
                         panel.process_agent_updates(updates, cx);
