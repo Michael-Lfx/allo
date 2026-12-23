@@ -138,7 +138,7 @@ fn ui0a_drawer_default_width_is_500_logical_px() {
 }
 
 #[gpui::test]
-fn ui0a_drawer_overlays_below_1040_workspace_width_without_squishing_center(
+fn ui0a_drawer_overlays_below_920_workspace_width_without_squishing_center(
     cx: &mut TestAppContext,
 ) {
     let root = crate::test_support::temp_test_path("ui0a-drawer-overlay");
@@ -153,7 +153,7 @@ fn ui0a_drawer_overlays_below_1040_workspace_width_without_squishing_center(
             cx,
         )
     });
-    vcx.simulate_resize(size(px(1039.), px(820.)));
+    vcx.simulate_resize(size(px(919.), px(820.)));
     panel.update(vcx, |panel, cx| {
         panel.open_session("r-a", cx);
         panel.toggle_deliverables(cx);
@@ -170,8 +170,8 @@ fn ui0a_drawer_overlays_below_1040_workspace_width_without_squishing_center(
         .debug_bounds("workspace-center")
         .expect("workspace-center bounds");
     assert!(
-        f32::from(center.size.width) >= 1030.0,
-        "below 1040px pre-drawer workspace width, drawer must overlay instead of squishing #workspace-center (got {:?})",
+        f32::from(center.size.width) >= 910.0,
+        "below 920px pre-drawer workspace width, drawer must overlay instead of squishing #workspace-center (got {:?})",
         center.size.width
     );
     drop(panel);
@@ -752,7 +752,7 @@ fn ui0a_historical_anchor_draft_unread_turns_and_quote_return_survive_work_visit
 }
 
 #[gpui::test]
-fn ui0a_resize_across_1040_threshold_never_thrashes_drawer_state(
+fn ui0a_resize_across_920_threshold_never_thrashes_drawer_state(
     cx: &mut TestAppContext,
 ) {
     let root = crate::test_support::temp_test_path("ui0a-resize-no-thrash");
@@ -774,14 +774,24 @@ fn ui0a_resize_across_1040_threshold_never_thrashes_drawer_state(
     for &(w, expect_overlay) in &[
         (1390.0_f32, false),
         (1040.0_f32, false),
-        (1039.0_f32, true),
-        (1000.0_f32, true),
+        (1039.0_f32, false),
+        (1000.0_f32, false),
+        (920.0_f32, false),
+        (919.0_f32, true),
+        (900.0_f32, true),
+        (920.0_f32, false),
         (1040.0_f32, false),
     ] {
         vcx.simulate_resize(size(px(w), px(820.)));
         for _ in 0..3 {
             vcx.run_until_parked();
             vcx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let center = vcx.debug_bounds("workspace-center").expect("chat");
+        let drawer = vcx.debug_bounds("drawer-workbench").expect("drawer");
+        if !expect_overlay {
+            assert!(center.right() <= drawer.left() + px(1.), "overlap at {w}");
+            assert!(center.size.width >= px(420.));
         }
         vcx.read_entity(&panel, |panel, cx| {
             assert!(

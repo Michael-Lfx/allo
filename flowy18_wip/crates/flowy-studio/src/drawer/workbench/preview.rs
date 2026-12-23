@@ -1266,7 +1266,7 @@ mod tests {
 
         // 4. Narrow/overlay mode closes drawer on work switch.
         panel.update(vcx, |panel, cx| {
-            panel.workspace_width_px = 1000.0;
+            panel.workspace_width_px = 919.0;
             assert!(panel.drawer.read(cx).is_open());
             assert!(panel.open_work_in_main_stage(
                 "r-main",

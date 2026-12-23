@@ -185,3 +185,43 @@ fn team_session_running_member_precedes_queued_backlog(
         );
     });
 }
+
+#[gpui::test]
+fn team_session_growing_viewport_reclaims_empty_space_after_scroll(
+    cx: &mut TestAppContext,
+) {
+    let (harness, canvas, _, vcx) = open_canvas_window_in_mode(
+        cx, 500., 240., false, TeamCanvasLabels::zh_cn(), true,
+    );
+    let mut scene = build_many_members_scene(4, 1);
+    for node in &mut scene.members {
+        node.state = ChildWorkState::Running;
+    }
+    canvas.update(vcx, |view, cx| {
+        view.sync_scene(scene, cx);
+    });
+    assert!(settle_frames(vcx, 8));
+    let vp = vcx.debug_bounds("team-canvas-viewport").expect("viewport");
+    vcx.update(|window, cx| {
+        window.dispatch_event(
+            PlatformInput::Scroll(ScrollEvent {
+                position: vp.center(),
+                delta: ScrollDelta::Lines(point(0., -100.)),
+                ..Default::default()
+            }),
+            cx,
+        );
+    });
+    let before = canvas.read_with(&*vcx, |view, _| view.camera());
+    assert!(before.pan_y < 0.);
+    harness.update(vcx, |h, cx| {
+        h.height = 620.;
+        cx.notify();
+    });
+    assert!(settle_frames(vcx, 8));
+    canvas.read_with(&*vcx, |view, _| {
+        assert!(view.camera().user_adjusted);
+        assert_eq!(view.camera().zoom, before.zoom);
+        assert!(view.camera().pan_y.abs() < 1., "{:?}", view.camera());
+    });
+}

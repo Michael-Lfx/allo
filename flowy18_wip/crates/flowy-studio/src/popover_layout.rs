@@ -284,7 +284,7 @@ pub fn render_studio_workspace_frame(
             None,
             frame.drawer.map(|el| {
                 div()
-                    .id("drawer-workbench-overlay")
+                    // Keep the drawer element path stable when crossing the overlay breakpoint.
                     .debug_selector(|| "drawer-workbench-overlay".to_owned())
                     .absolute()
                     .top_0()
