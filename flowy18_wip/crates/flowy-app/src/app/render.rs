@@ -713,6 +713,9 @@ impl Render for FlowyApp {
                     cx,
                 ),
             ),
+            state::ActiveDialog::OpusDelete => {
+                root.child(self.render_opus_delete_layer(cx))
+            }
             state::ActiveDialog::QuickSearch => {
                 root.child(self.render_quick_search_modal(cx))
             }

@@ -411,6 +411,9 @@ impl FlowyApp {
                     coord.continue_opus(&opus_id, Section::Creation, cx);
                 });
             }
+            super::creation::CreationEvent::DeleteProject(opus_id) => {
+                self.ask_delete_studio_project(opus_id, cx);
+            }
             super::creation::CreationEvent::SelectTier(tier) => {
                 self.select_cloud_tier(*tier, cx);
             }

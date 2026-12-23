@@ -1,7 +1,13 @@
 //! Overlay/popover/dialog dismissal coordination, notification center host
 //! forwarding, and dock resize tracking.
 
-use gpui::{Context, Pixels, Point};
+use flowy_creation::OpusAvailability;
+use flowy_ui as ui;
+use flowy_ui::prelude::*;
+use gpui::{
+    AnyElement, Context, FontWeight, ParentElement, Pixels, Point, Role,
+    Stateful, div, prelude::*, px,
+};
 
 use super::shell::artifact_library::{
     ArtifactHostContext, ArtifactHostFollowUp, ArtifactLibraryEvent,
@@ -181,6 +187,12 @@ impl FlowyApp {
             {
                 return;
             }
+            "opus-delete"
+                if self.active_dialog == state::ActiveDialog::OpusDelete
+                    && self.opus_delete_busy =>
+            {
+                return;
+            }
             _ if self.active_dialog.scope() == Some(scope) => {
                 let previous = self.active_dialog;
                 self.active_dialog = state::ActiveDialog::None;
@@ -198,6 +210,9 @@ impl FlowyApp {
                 }
                 if previous == state::ActiveDialog::QuickSearch {
                     self.quick_search.reset();
+                }
+                if previous == state::ActiveDialog::OpusDelete {
+                    self.clear_opus_delete();
                 }
             }
             _ => {}
@@ -709,6 +724,17 @@ impl FlowyApp {
             self.start_library_conversation(cx);
             return;
         }
+        if let flowy_library::LibraryEvent::ProduceOpusRequested(opus_id) =
+            event
+        {
+            self.produce_opus(opus_id, cx);
+            return;
+        }
+        if let flowy_library::LibraryEvent::DeleteOpusRequested(opus_id) = event
+        {
+            self.ask_delete_opus(opus_id, cx);
+            return;
+        }
         if matches!(
             event,
             flowy_library::LibraryEvent::LocateSourceRequested { .. }
@@ -843,4 +869,303 @@ impl FlowyApp {
     ) {
         self.apply_artifact_library_events(std::slice::from_ref(event), cx);
     }
+
+    pub(super) fn produce_opus(
+        &mut self,
+        opus_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(entry) = self
+            .library
+            .read(cx)
+            .opus_entries()
+            .iter()
+            .find(|entry| entry.opus_id == opus_id)
+            .cloned()
+        else {
+            self.note("creation.opus_missing", cx);
+            return;
+        };
+        if entry.availability == OpusAvailability::MissingFolder {
+            self.note("library.opus.produce_missing", cx);
+            return;
+        }
+        if !self.studio.read(cx).agent.creation_enabled() {
+            self.note("library.opus.produce_disabled", cx);
+            return;
+        }
+        let catalog = self.studio.read(cx).agent.creation_catalog_path();
+        let opus_id = entry.opus_id;
+        if flowy_creation::list_opus_in_creation(&catalog, &opus_id).is_err() {
+            self.note("creation.opus_missing", cx);
+            return;
+        }
+        self.artifact_library.update(cx, |coord, cx| {
+            coord.refresh_opuses(cx);
+        });
+        self.creation.update(cx, |desk, cx| {
+            desk.open_from_library(catalog, opus_id, cx);
+        });
+        self.push_section(Section::Creation, cx);
+    }
+
+    pub(super) fn ask_delete_opus(
+        &mut self,
+        opus_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.opus_delete_busy {
+            return;
+        }
+        let Some(entry) = self
+            .library
+            .read(cx)
+            .opus_entries()
+            .iter()
+            .find(|entry| entry.opus_id == opus_id && entry.library_listed)
+        else {
+            self.note("creation.opus_missing", cx);
+            return;
+        };
+        self.opus_delete_id = Some(entry.opus_id.clone());
+        self.opus_delete_title = entry.title.clone();
+        self.opus_delete_error = None;
+        self.opus_delete_studio = false;
+        self.activate_dialog(state::ActiveDialog::OpusDelete, cx);
+    }
+
+    pub(super) fn ask_delete_studio_project(
+        &mut self,
+        opus_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.opus_delete_busy {
+            return;
+        }
+        let Some(entry) =
+            self.library.read(cx).opus_entries().iter().find(|entry| {
+                entry.opus_id == opus_id && entry.creation_listed
+            })
+        else {
+            self.note("creation.opus_missing", cx);
+            return;
+        };
+        self.opus_delete_id = Some(entry.opus_id.clone());
+        self.opus_delete_title = entry.title.clone();
+        self.opus_delete_error = None;
+        self.opus_delete_studio = true;
+        self.activate_dialog(state::ActiveDialog::OpusDelete, cx);
+    }
+
+    pub(super) fn cancel_opus_delete(&mut self, cx: &mut Context<'_, Self>) {
+        if self.opus_delete_busy {
+            return;
+        }
+        self.clear_opus_delete();
+        if self.active_dialog == state::ActiveDialog::OpusDelete {
+            self.active_dialog = state::ActiveDialog::None;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn confirm_opus_delete(&mut self, cx: &mut Context<'_, Self>) {
+        if self.opus_delete_busy {
+            return;
+        }
+        let Some(opus_id) = self.opus_delete_id.clone() else {
+            return;
+        };
+        let studio = self.opus_delete_studio;
+        self.opus_delete_busy = true;
+        self.opus_delete_error = None;
+        self.opus_delete_generation =
+            self.opus_delete_generation.wrapping_add(1);
+        let generation = self.opus_delete_generation;
+        let catalog = self.studio.read(cx).agent.creation_catalog_path();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let unlist_id = opus_id.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if studio {
+                        flowy_creation::unlist_opus_from_creation(
+                            &catalog, &unlist_id,
+                        )
+                    } else {
+                        flowy_creation::unlist_opus_from_library(
+                            &catalog, &unlist_id,
+                        )
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if generation != app.opus_delete_generation {
+                    return;
+                }
+                app.opus_delete_busy = false;
+                if result.is_ok() {
+                    if studio {
+                        app.creation.update(cx, |desk, _| {
+                            desk.leave_if_open(&opus_id);
+                        });
+                    }
+                    app.clear_opus_delete();
+                    if app.active_dialog == state::ActiveDialog::OpusDelete {
+                        app.active_dialog = state::ActiveDialog::None;
+                    }
+                    app.artifact_library.update(cx, |coord, cx| {
+                        coord.refresh_opuses(cx);
+                    });
+                    if studio {
+                        app.note("studio.deleted", cx);
+                    } else {
+                        app.note("library.opus.deleted", cx);
+                    }
+                } else if studio {
+                    app.opus_delete_error = Some("studio.delete_failed");
+                    cx.notify();
+                } else {
+                    app.opus_delete_error = Some("library.opus.delete_failed");
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn clear_opus_delete(&mut self) {
+        self.opus_delete_id = None;
+        self.opus_delete_title.clear();
+        self.opus_delete_busy = false;
+        self.opus_delete_error = None;
+        self.opus_delete_studio = false;
+    }
+
+    pub(super) fn render_opus_delete_layer(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let busy = self.opus_delete_busy;
+        let studio = self.opus_delete_studio;
+        let title = self.opus_delete_title.clone();
+        let heading = if studio {
+            self.i18n.t("studio.delete_confirm.title")
+        } else {
+            self.i18n.t("library.opus.delete_confirm.title")
+        };
+        let detail = if studio {
+            self.i18n.t("studio.delete_confirm.body")
+        } else {
+            self.i18n.t("library.opus.delete_confirm.body")
+        };
+        let confirm_label = if studio {
+            self.i18n.t("studio.delete")
+        } else {
+            self.i18n.t("library.opus.delete")
+        };
+        let body = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .when(!title.is_empty(), |col| {
+                col.child(opus_delete_copy(
+                    title,
+                    theme.ink(),
+                    FontWeight::MEDIUM,
+                    theme,
+                ))
+            })
+            .child(opus_delete_copy(
+                detail,
+                theme.muted(),
+                FontWeight::NORMAL,
+                theme,
+            ))
+            .when_some(self.opus_delete_error, |col, key| {
+                col.child(opus_delete_error(
+                    "opus-delete-error",
+                    self.i18n.t(key),
+                    theme,
+                ))
+            });
+        let cancel = cx.entity().downgrade();
+        let confirm = cx.entity().downgrade();
+        let mut shell =
+            ui::ModalShell::new("opus-delete-card", heading.clone())
+                .layer_id("opus-delete-layer")
+                .size(ui::ModalSize::Compact)
+                .title(heading)
+                .body(body)
+                .footer_leading(
+                    ui::Button::new(
+                        "cancel-opus-delete",
+                        self.i18n.t("library.cancel"),
+                    )
+                    .secondary()
+                    .min_width(px(72.))
+                    .disabled(busy)
+                    .on_click(move |_, _, cx| {
+                        let _ = cancel.update(cx, |app, cx| {
+                            app.cancel_opus_delete(cx);
+                        });
+                    }),
+                )
+                .footer(
+                    ui::Button::new("confirm-opus-delete", confirm_label)
+                        .danger()
+                        .min_width(px(72.))
+                        .loading(busy)
+                        .on_click(move |_, _, cx| {
+                            let _ = confirm.update(cx, |app, cx| {
+                                app.confirm_opus_delete(cx);
+                            });
+                        }),
+                );
+        if !busy {
+            let close = cx.entity().downgrade();
+            shell =
+                shell.close_button(self.i18n.t("ui.close"), move |_, _, cx| {
+                    let _ = close.update(cx, |app, cx| {
+                        app.cancel_opus_delete(cx);
+                    });
+                });
+        }
+        shell.render(&theme, &self.ui, cx)
+    }
+}
+
+fn opus_delete_copy(
+    text: String,
+    color: gpui::Rgba,
+    weight: FontWeight,
+    theme: ui::ResolvedTheme,
+) -> gpui::Div {
+    div()
+        .font(ui::ui_font())
+        .text_size(theme.body_size())
+        .line_height(theme.multiline_line_height())
+        .font_weight(weight)
+        .text_color(color)
+        .whitespace_normal()
+        .child(text)
+}
+
+fn opus_delete_error(
+    id: &'static str,
+    text: String,
+    theme: ui::ResolvedTheme,
+) -> Stateful<gpui::Div> {
+    let helper_size = theme.helper_size();
+    div()
+        .id(id)
+        .role(Role::Alert)
+        .font(ui::ui_font())
+        .text_size(helper_size)
+        .line_height(helper_size * 1.5)
+        .text_color(theme.danger())
+        .whitespace_normal()
+        .child(text)
 }

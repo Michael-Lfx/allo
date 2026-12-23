@@ -276,7 +276,7 @@ impl RenderOnce for ScrollArea {
 
         let mut shell = div().id((self.id.clone(), "shell"));
         *shell.style() = self.shell_style;
-        shell = shell.relative().flex().flex_col();
+        shell = shell.relative().flex().flex_col().min_h_0().min_w_0();
         debug_assert!(
             !(matches!(self.axis, ScrollbarAxis::Horizontal)
                 && self.max_h.is_some()),
@@ -339,7 +339,26 @@ impl RenderOnce for ScrollArea {
             self.inset_y,
         );
 
-        shell.child(a11y_host).child(scrollbar)
+        if self.max_h.is_none()
+            && !matches!(self.axis, ScrollbarAxis::Horizontal)
+        {
+            shell
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .h_full()
+                        .w_full()
+                        .min_h_0()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(a11y_host),
+                )
+                .child(scrollbar)
+        } else {
+            shell.child(a11y_host).child(scrollbar)
+        }
     }
 }
 

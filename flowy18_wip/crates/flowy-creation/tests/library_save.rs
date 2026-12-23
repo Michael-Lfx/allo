@@ -39,6 +39,78 @@ fn a_missing_folder_stays_in_the_shelf() {
     assert_eq!(entries[0].availability, OpusAvailability::MissingFolder);
     assert_eq!(entries[0].char_count, 0);
     assert_eq!(entries[0].opus_id, "opus-3k7m9q2x");
+    assert!(entries[0].library_listed);
+    assert!(entries[0].creation_listed);
+}
+
+#[test]
+fn unlisting_a_work_keeps_the_folder_and_the_catalog_row() {
+    let root = temp_dir("unlist").unwrap();
+    let catalog = root.join("catalog.json");
+    let folder = root.join("雨夜");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("opus.md"),
+        "---\nschema_version: 1\nid: opus-3k7m9q2x\ntitle: 雨夜\n---\n",
+    )
+    .unwrap();
+    let mut guard = CatalogGuard::open(&catalog).unwrap();
+    guard.catalog_mut().adopt_folder(&folder).unwrap();
+    guard.commit().unwrap();
+    drop(guard);
+
+    flowy_creation::unlist_opus_from_library(&catalog, "opus-3k7m9q2x")
+        .unwrap();
+    let entries = project_opus_library(&catalog).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(!entries[0].library_listed);
+    assert!(entries[0].creation_listed);
+    assert_eq!(entries[0].availability, OpusAvailability::Present);
+    assert!(flowy_core::fs::is_file(folder.join("opus.md")));
+
+    let mut guard = CatalogGuard::open(&catalog).unwrap();
+    guard.catalog_mut().adopt_folder(&folder).unwrap();
+    guard.commit().unwrap();
+    drop(guard);
+    let listed = project_opus_library(&catalog).unwrap();
+    assert!(listed[0].library_listed);
+}
+
+#[test]
+fn unlisting_a_studio_project_keeps_the_library_work() {
+    let root = temp_dir("unlist-studio").unwrap();
+    let catalog = root.join("catalog.json");
+    let folder = root.join("雨夜");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("opus.md"),
+        "---\nschema_version: 1\nid: opus-3k7m9q2x\ntitle: 雨夜\n---\n",
+    )
+    .unwrap();
+    let mut guard = CatalogGuard::open(&catalog).unwrap();
+    guard.catalog_mut().adopt_folder(&folder).unwrap();
+    guard.commit().unwrap();
+    drop(guard);
+
+    flowy_creation::unlist_opus_from_creation(&catalog, "opus-3k7m9q2x")
+        .unwrap();
+    let entries = project_opus_library(&catalog).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].library_listed);
+    assert!(!entries[0].creation_listed);
+    assert!(flowy_core::fs::is_file(folder.join("opus.md")));
+
+    flowy_creation::list_opus_in_creation(&catalog, "opus-3k7m9q2x").unwrap();
+    let restored = project_opus_library(&catalog).unwrap();
+    assert!(restored[0].creation_listed);
+
+    flowy_creation::unlist_opus_from_library(&catalog, "opus-3k7m9q2x")
+        .unwrap();
+    flowy_creation::unlist_opus_from_creation(&catalog, "opus-3k7m9q2x")
+        .unwrap();
+    let reachable = project_opus_library(&catalog).unwrap();
+    assert!(reachable[0].library_listed);
+    assert!(!reachable[0].creation_listed);
 }
 
 #[test]

@@ -40,6 +40,10 @@ pub enum LibraryEvent {
     RetryLoadRequested,
     /// Open the project session bound to this opus.
     ContinueOpusRequested(String),
+    /// Open this opus in the creation studio.
+    ProduceOpusRequested(String),
+    /// Ask the host to confirm removing this opus from the library shelf.
+    DeleteOpusRequested(String),
     /// Copy this document into a new opus folder. The deliverable stays.
     AdoptAsOpusRequested(String),
 }

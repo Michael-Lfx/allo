@@ -116,6 +116,12 @@ pub struct FlowyApp {
     opus_watch: u64,
     /// Filled into the composer after an opus session opens, when it is empty.
     opus_prompt: Option<String>,
+    opus_delete_id: Option<String>,
+    opus_delete_title: String,
+    opus_delete_busy: bool,
+    opus_delete_error: Option<&'static str>,
+    opus_delete_generation: u64,
+    opus_delete_studio: bool,
     locale_watch: Option<Task<()>>,
     automations: Entity<runtime::automation_runtime::AutomationRuntime>,
     shell_watch: Option<Task<()>>,

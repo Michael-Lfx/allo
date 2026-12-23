@@ -38,11 +38,8 @@ use ask::{StudioJob, StudioRequest, run as run_read};
 use pump::{account_snapshot, pump_catalog};
 
 pub(super) enum CreationEvent {
-    #[expect(
-        dead_code,
-        reason = "navigation still accepts a handoff into the project chat"
-    )]
     Continue(String),
+    DeleteProject(String),
     /// The studio text menu picked the same cloud tier as the home session.
     SelectTier(flowy_agent::Model),
     #[cfg_attr(
@@ -86,6 +83,7 @@ pub(super) struct CreationDesk {
     session_tier: u8,
     media_tier: i32,
     dirty: bool,
+    shelf_stamp: u64,
     busy: bool,
     read_task: Option<gpui::Task<()>>,
     pump_started: bool,
@@ -129,6 +127,7 @@ impl CreationDesk {
             session_tier: 0,
             media_tier: 0,
             dirty: true,
+            shelf_stamp: 0,
             busy: false,
             read_task: None,
             pump_started: false,
@@ -223,6 +222,51 @@ impl CreationDesk {
         }
     }
 
+    pub(super) fn open_from_library(
+        &mut self,
+        catalog: PathBuf,
+        opus_id: String,
+        cx: &Context<'_, Self>,
+    ) {
+        self.catalog = catalog;
+        self.opus_id = Some(opus_id);
+        self.episode_id = None;
+        self.place = StudioPlace::Project;
+        self.library = false;
+        self.notice.clear();
+        self.dirty = true;
+        self.refresh_account(cx);
+    }
+
+    pub(super) fn leave_if_open(&mut self, opus_id: &str) {
+        if self.opus_id.as_deref() == Some(opus_id) {
+            self.place = StudioPlace::Shelf;
+            self.opus_id = None;
+            self.episode_id = None;
+            self.library = false;
+        }
+        self.dirty = true;
+    }
+
+    fn sync_shelf(&mut self, entries: &[OpusLibraryEntry]) {
+        let stamp = shelf_stamp(entries);
+        if stamp != self.shelf_stamp {
+            self.shelf_stamp = stamp;
+            self.dirty = true;
+        }
+        if let Some(id) = self.opus_id.clone()
+            && entries
+                .iter()
+                .any(|entry| entry.opus_id == id && !entry.creation_listed)
+        {
+            self.place = StudioPlace::Shelf;
+            self.opus_id = None;
+            self.episode_id = None;
+            self.library = false;
+            self.dirty = true;
+        }
+    }
+
     pub(super) fn show(
         &mut self,
         entries: Vec<OpusLibraryEntry>,
@@ -235,6 +279,7 @@ impl CreationDesk {
         self.catalog = catalog;
         self.ensure_view(theme, ui, window, cx);
         self.ensure_pump(cx);
+        self.sync_shelf(&entries);
         if self.dirty {
             if let Some(view) = self.view.clone() {
                 let snapshot = self.snapshot(&entries);
@@ -366,6 +411,12 @@ impl CreationDesk {
                 self.place = StudioPlace::Project;
                 self.refresh_account(cx);
             }
+            StudioAction::Talk(id) => {
+                cx.emit(CreationEvent::Continue(id.clone()));
+            }
+            StudioAction::DeleteProject(id) => {
+                cx.emit(CreationEvent::DeleteProject(id.clone()));
+            }
             StudioAction::Back => {
                 if self.place == StudioPlace::Episode {
                     self.place = StudioPlace::Project;
@@ -407,7 +458,10 @@ impl CreationDesk {
                     self.media_kind.clone_from(kind);
                 }
             }
-            StudioAction::PickStyle(style) => self.style.clone_from(style),
+            StudioAction::PickStyle(style) => {
+                self.style.clone_from(style);
+                self.persist_style(style);
+            }
             StudioAction::OpenEpisode(id) => self.open_episode(id, cx),
             StudioAction::SelectStep(step) => self.step = *step,
             StudioAction::ShowLibrary(library) => self.library = *library,
@@ -455,6 +509,15 @@ impl CreationDesk {
             StudioAction::UploadVoice(id) => {
                 let path = desk.read(cx).path_text(cx);
                 self.upload_character_voice(id, &path);
+            }
+            StudioAction::BrowseImage(id) => {
+                self.browse_upload(BrowseKind::Image(id.clone()), cx);
+            }
+            StudioAction::BrowseStyling(payload) => {
+                self.browse_upload(BrowseKind::Styling(payload.clone()), cx);
+            }
+            StudioAction::BrowseVoice(id) => {
+                self.browse_upload(BrowseKind::Voice(id.clone()), cx);
             }
             StudioAction::RemoveVoice(id) => self.remove_voice(id),
             StudioAction::AddStyling(id) => {
@@ -635,6 +698,7 @@ impl CreationDesk {
                 }
                 desk.update(cx, StudioDesk::confirm_script);
                 self.notice.clear();
+                self.step = StudioStep::Assets;
             }
             Err(message) => self.notice = self.speak(&message),
         }
@@ -1014,6 +1078,29 @@ impl CreationDesk {
         }
     }
 
+    fn persist_style(&mut self, style: &str) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            self.notice =
+                self.phrase("studio.prefs_unsaved", "画幅没有写入作品。");
+            return;
+        };
+        let Ok(Some(mut project)) = store.project() else {
+            return;
+        };
+        project.style_id = style.to_string();
+        if store.save_project(&project).is_err() {
+            self.notice =
+                self.phrase("studio.prefs_unsaved", "画幅没有写入作品。");
+        }
+    }
+
     fn phrase(&self, key: &str, fallback: &str) -> String {
         self.i18n
             .as_ref()
@@ -1298,6 +1385,43 @@ impl CreationDesk {
             upload_voice(&store, bible_id, std::path::Path::new(path.trim()))
                 .err()
                 .map_or_default(|message| self.speak(&message));
+    }
+
+    fn browse_upload(&self, kind: BrowseKind, cx: &Context<'_, Self>) {
+        let prompt = self.labels().pick_file.to_string();
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = picked.await;
+            let path = match result {
+                Ok(Ok(Some(paths))) => paths
+                    .into_iter()
+                    .next()
+                    .map(|path| path.to_string_lossy().into_owned()),
+                _ => None,
+            };
+            let Some(path) = path else {
+                return;
+            };
+            let _ = this.update(cx, |desk, cx| {
+                match kind {
+                    BrowseKind::Image(id) => desk.upload(&id, &path),
+                    BrowseKind::Styling(payload) => {
+                        desk.upload_styling(&payload, &path);
+                    }
+                    BrowseKind::Voice(id) => {
+                        desk.upload_character_voice(&id, &path);
+                    }
+                }
+                desk.dirty = true;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn remove_voice(&self, bible_id: &str) {
@@ -2114,12 +2238,15 @@ impl CreationDesk {
             step: self.step,
             library: self.library,
             burn: self.burn,
+            opus_id: self.opus_id.clone().unwrap_or_default().into(),
             title: self
                 .opus_id
                 .as_deref()
                 .and_then(|id| find_opus(&self.catalog, id))
                 .map_or_else(String::new, |open| open.title)
                 .into(),
+            episode_title: gpui::SharedString::default(),
+            busy: self.busy,
             aspect: self.aspect.clone().into(),
             automatic: self.automatic,
             smart_aspect: self.smart_aspect,
@@ -2182,6 +2309,14 @@ impl CreationDesk {
                 snapshot.tasks = task_cards(&store);
                 if let Some(episode_id) = &self.episode_id {
                     snapshot.films = film_cards(&store, episode_id);
+                    if let Some(episode) =
+                        store.episodes().ok().and_then(|rows| {
+                            rows.into_iter()
+                                .find(|episode| episode.id == *episode_id)
+                        })
+                    {
+                        snapshot.episode_title = episode.title.into();
+                    }
                 }
                 if let Some(script) = self.current_script() {
                     snapshot.script = read_script(
@@ -2274,7 +2409,7 @@ impl CreationDesk {
                 "studio.empty_body",
                 "新建一部作品后，从剧本做到成片。",
             ),
-            new_project: text("studio.new_project", "新建作品"),
+            new_project: text("studio.new_project", "新建短剧"),
             open: text("studio.open", "打开"),
             back: text("studio.back", "返回"),
             episodes: text("studio.episodes", "剧集"),
@@ -2285,6 +2420,7 @@ impl CreationDesk {
             video: text("studio.video", "分镜"),
             export_step: text("studio.export", "成片"),
             save: text("studio.save", "保存"),
+            save_continue: text("studio.save_continue", "保存并继续"),
             rewrite: text("studio.rewrite", "改写"),
             extract: text("studio.extract", "整理人物和场景"),
             generate_image: text("studio.generate_image", "生成参考图"),
@@ -2330,29 +2466,23 @@ impl CreationDesk {
                 "上次提交没有任务号，不会自动再扣费。",
             ),
             talk: text("studio.talk", "用项目会话改"),
+            delete_project: text("studio.delete", "删除"),
             title_hint: text("studio.title_hint", "作品标题"),
             upload: text("studio.upload", "选用电脑里的图"),
+            pick_file: text("studio.pick_file", "选择文件"),
+            paste_path: text("studio.paste_path", "粘贴路径"),
             path_hint: text("studio.path_hint", "粘贴图片路径"),
-            guide_shelf: text(
-                "studio.guide_shelf",
-                "先写标题并选定画幅。画幅会跟着整部作品，后面的视频都按它来。",
-            ),
-            guide_script: text(
-                "studio.guide_script",
-                "改完这一集剧本后保存。整理人物和拆分镜都从已保存的剧本开始。",
-            ),
-            guide_assets: text(
-                "studio.guide_assets",
-                "先整理人物和场景，再给每个人画一张参考图。",
-            ),
-            guide_video: text(
-                "studio.guide_video",
-                "先生成一个关键镜，确认后再批量。点人物名字可以把 TA 写进这一镜。",
-            ),
-            guide_export: text(
-                "studio.guide_export",
-                "按选用的镜头顺序拼成一集。需要字幕时打开「把字幕写进成片」，再用系统播放器审片。",
-            ),
+            inspector: text("studio.inspector", "属性"),
+            hide_inspector: text("studio.hide_inspector", "收起属性"),
+            updated: text("studio.updated", "更新"),
+            read: text("studio.read", "阅读"),
+            edit: text("studio.edit", "编辑"),
+            outline: text("studio.outline", "目录"),
+            guide_shelf: text("studio.guide_shelf", "从剧本做到成片。"),
+            guide_script: text("studio.guide_script", "保存后进入角色与场景。"),
+            guide_assets: text("studio.guide_assets", "先补齐参考图。"),
+            guide_video: text("studio.guide_video", "先出关键镜，再批量。"),
+            guide_export: text("studio.guide_export", "选用镜头后合成这一集。"),
             state_waiting: text("studio.state_waiting", "待生成"),
             state_running: text("studio.state_running", "进行中"),
             state_ready: text("studio.state_ready", "已有这一镜"),
@@ -2414,10 +2544,7 @@ impl CreationDesk {
                 "先生成一个关键镜，确认后再批量",
             ),
             next_film: text("studio.next_film", "镜头齐了就可以合成这一集"),
-            guide_episodes: text(
-                "studio.guide_episodes",
-                "还没有一集。点上面的按钮，从剧本开始这一集。",
-            ),
+            guide_episodes: text("studio.guide_episodes", "还没有一集。"),
             prev_picture: text("studio.prev_picture", "上一张"),
             seconds: text("studio.seconds", "秒"),
             close_preview: text("studio.close_preview", "关闭"),
@@ -2569,6 +2696,24 @@ fn parse_tier(id: &str) -> Option<flowy_agent::Model> {
     }
 }
 
+fn shelf_stamp(entries: &[OpusLibraryEntry]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for entry in entries {
+        entry.opus_id.hash(&mut hasher);
+        entry.creation_listed.hash(&mut hasher);
+        entry.library_listed.hash(&mut hasher);
+        entry.title.hash(&mut hasher);
+        entry.updated_unix_ms.hash(&mut hasher);
+        matches!(
+            entry.availability,
+            flowy_creation::OpusAvailability::MissingFolder
+        )
+        .hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 fn is_video_rel(rel: &str) -> bool {
     std::path::Path::new(rel)
         .extension()
@@ -2586,4 +2731,10 @@ struct ScriptRef {
     episode_id: String,
     script_rel: String,
     source_rel: Option<String>,
+}
+
+enum BrowseKind {
+    Image(String),
+    Styling(String),
+    Voice(String),
 }

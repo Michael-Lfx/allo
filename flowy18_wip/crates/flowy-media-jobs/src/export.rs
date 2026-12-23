@@ -171,7 +171,9 @@ pub fn preview_frames(
         .args([
             "-an",
             "-vf",
-            "fps=12,scale=720:-2",
+            "fps=24,scale=w='min(iw,1080)':h='min(ih,1920)':force_original_aspect_ratio=decrease",
+            "-q:v",
+            "3",
             "-f",
             "image2pipe",
             "-vcodec",
@@ -186,7 +188,7 @@ pub fn preview_frames(
     if !output.status.success() || output.stdout.is_empty() {
         return Err(ExportFault::Spawn);
     }
-    if output.stdout.len() > 40_000_000 {
+    if output.stdout.len() > 200_000_000 {
         return Err(ExportFault::Spawn);
     }
     let frames = split_mjpeg(&output.stdout);
@@ -220,7 +222,7 @@ fn hide_console(command: &mut Command) {
 fn split_mjpeg(bytes: &[u8]) -> Vec<Vec<u8>> {
     let mut frames = Vec::new();
     let mut index = 0;
-    while index + 1 < bytes.len() && frames.len() < 360 {
+    while index + 1 < bytes.len() && frames.len() < 7_200 {
         if bytes[index] == 0xFF && bytes[index + 1] == 0xD8 {
             let start = index;
             index += 2;

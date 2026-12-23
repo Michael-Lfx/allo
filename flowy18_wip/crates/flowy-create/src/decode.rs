@@ -7,7 +7,7 @@ use image::Frame;
 use image::imageops::FilterType;
 
 const MAX_EDGE: u32 = 512;
-const PREVIEW_EDGE: u32 = 720;
+const PREVIEW_EDGE: u32 = 1080;
 
 pub fn decode_image(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     decode_edge(bytes, MAX_EDGE)

@@ -31,6 +31,18 @@ pub struct OpusWork {
     updated_unix_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session_id: Option<String>,
+    /// Library shelf visibility. Creation still reads the catalog row, folder,
+    /// and studio file after a work leaves the library.
+    #[serde(default = "library_listed_default")]
+    library_listed: bool,
+    /// Creation shelf visibility. Library listing and the opus folder stay
+    /// in place after a short-drama project leaves the studio.
+    #[serde(default = "library_listed_default")]
+    creation_listed: bool,
+}
+
+const fn library_listed_default() -> bool {
+    true
 }
 
 impl OpusWork {
@@ -62,6 +74,16 @@ impl OpusWork {
     #[must_use]
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
+    }
+
+    #[must_use]
+    pub const fn library_listed(&self) -> bool {
+        self.library_listed
+    }
+
+    #[must_use]
+    pub const fn creation_listed(&self) -> bool {
+        self.creation_listed
     }
 }
 
@@ -142,6 +164,8 @@ impl OpusCatalog {
             existing.title = title;
             existing.kind = kind;
             existing.updated_unix_ms = updated_unix_ms;
+            existing.library_listed = true;
+            existing.creation_listed = true;
             return Ok(AdoptResult::Upserted);
         }
         self.works.push(OpusWork {
@@ -151,6 +175,8 @@ impl OpusCatalog {
             kind,
             updated_unix_ms,
             session_id: None,
+            library_listed: true,
+            creation_listed: true,
         });
         Ok(AdoptResult::Upserted)
     }
@@ -200,6 +226,45 @@ impl OpusCatalog {
         let before = self.works.len();
         self.works.retain(|work| work.opus_id != opus_id);
         self.works.len() != before
+    }
+
+    /// Hide the work from the library shelf. The catalog row, folder, and
+    /// creation studio file stay in place.
+    pub fn unlist_from_library(&mut self, opus_id: &str) -> bool {
+        let Some(work) =
+            self.works.iter_mut().find(|work| work.opus_id == opus_id)
+        else {
+            return false;
+        };
+        work.library_listed = false;
+        true
+    }
+
+    /// Hide the short-drama project from the creation shelf. The catalog row,
+    /// folder, and studio file stay in place. If the work is already off the
+    /// library shelf, it is listed there again so the work stays reachable.
+    pub fn unlist_from_creation(&mut self, opus_id: &str) -> bool {
+        let Some(work) =
+            self.works.iter_mut().find(|work| work.opus_id == opus_id)
+        else {
+            return false;
+        };
+        work.creation_listed = false;
+        if !work.library_listed {
+            work.library_listed = true;
+        }
+        true
+    }
+
+    /// Put the short-drama project back on the creation shelf.
+    pub fn list_in_creation(&mut self, opus_id: &str) -> bool {
+        let Some(work) =
+            self.works.iter_mut().find(|work| work.opus_id == opus_id)
+        else {
+            return false;
+        };
+        work.creation_listed = true;
+        true
     }
 
     #[must_use]
@@ -338,6 +403,58 @@ impl Drop for CatalogGuard {
     fn drop(&mut self) {
         let _ = flowy_core::fs::remove_file(&self.lock_path);
     }
+}
+
+/// Remove a work from the library shelf without touching the folder or studio.
+pub fn unlist_opus_from_library(
+    catalog_path: &Path,
+    opus_id: &str,
+) -> Result<(), CatalogFault> {
+    let mut guard = CatalogGuard::open(catalog_path)?;
+    if !guard.catalog_mut().unlist_from_library(opus_id) {
+        return Err(CatalogFault::io(
+            std::io::ErrorKind::NotFound,
+            "opus is not in the catalog",
+        ));
+    }
+    guard.commit()
+}
+
+/// Remove a short-drama project from the creation shelf without touching the
+/// library listing, folder, or studio file.
+pub fn unlist_opus_from_creation(
+    catalog_path: &Path,
+    opus_id: &str,
+) -> Result<(), CatalogFault> {
+    set_creation_listed(catalog_path, opus_id, false)
+}
+
+/// Restore a short-drama project to the creation shelf.
+pub fn list_opus_in_creation(
+    catalog_path: &Path,
+    opus_id: &str,
+) -> Result<(), CatalogFault> {
+    set_creation_listed(catalog_path, opus_id, true)
+}
+
+fn set_creation_listed(
+    catalog_path: &Path,
+    opus_id: &str,
+    listed: bool,
+) -> Result<(), CatalogFault> {
+    let mut guard = CatalogGuard::open(catalog_path)?;
+    let changed = if listed {
+        guard.catalog_mut().list_in_creation(opus_id)
+    } else {
+        guard.catalog_mut().unlist_from_creation(opus_id)
+    };
+    if !changed {
+        return Err(CatalogFault::io(
+            std::io::ErrorKind::NotFound,
+            "opus is not in the catalog",
+        ));
+    }
+    guard.commit()
 }
 
 pub fn load_catalog(path: &Path) -> Result<OpusCatalog, CatalogFault> {

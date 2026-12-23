@@ -554,42 +554,206 @@ pub(super) fn project_cards(
 ) -> Vec<flowy_create::ProjectCard> {
     entries
         .iter()
+        .filter(|entry| entry.creation_listed)
         .map(|entry| {
-            let (aspect, style, status, count) =
-                store_summary(catalog, &entry.opus_id, &entry.folder);
+            let summary = store_summary(catalog, &entry.opus_id, &entry.folder);
             flowy_create::ProjectCard {
                 id: entry.opus_id.clone().into(),
                 title: entry.title.clone().into(),
-                aspect: aspect.into(),
-                style: style.into(),
-                status: status.into(),
-                episodes: count.into(),
+                aspect: summary.aspect.into(),
+                style: summary.style.into(),
+                status: summary.status.into(),
+                episodes: summary.episodes.into(),
+                cover: summary.cover,
+                progress: summary.progress.into(),
+                updated: stamp_label(entry.updated_unix_ms).into(),
             }
         })
         .collect()
 }
 
-fn store_summary(
-    catalog: &Path,
-    opus_id: &str,
-    folder: &str,
-) -> (String, String, String, String) {
+struct StoreSummary {
+    aspect: String,
+    style: String,
+    status: String,
+    episodes: String,
+    cover: String,
+    progress: String,
+}
+
+fn store_summary(catalog: &Path, opus_id: &str, folder: &str) -> StoreSummary {
     let Ok(store) = open_store(catalog, opus_id, Path::new(folder)) else {
-        return ("9:16".into(), "ink".into(), "draft".into(), "0".into());
+        return StoreSummary {
+            aspect: "9:16".into(),
+            style: "ink".into(),
+            status: "draft".into(),
+            episodes: "0".into(),
+            cover: String::new(),
+            progress: String::new(),
+        };
     };
     let project = store.project().ok().flatten();
-    let count = store.episodes().map_or(0, |rows| rows.len());
-    (
-        project
+    let episodes = store.episodes().unwrap_or_default();
+    let (ready, total) = shot_progress(&store, &episodes);
+    StoreSummary {
+        aspect: project
             .as_ref()
             .map_or_else(|| "9:16".to_string(), |row| row.aspect_ratio.clone()),
-        project
+        style: project
             .as_ref()
             .map_or_else(|| "ink".to_string(), |row| row.style_id.clone()),
-        project
+        status: project
             .as_ref()
             .map_or_else(|| "draft".to_string(), |row| row.status.clone()),
-        count.to_string(),
+        episodes: episodes.len().to_string(),
+        cover: project_cover(&store, folder, &episodes),
+        progress: if total == 0 {
+            String::new()
+        } else {
+            format!("{ready}/{total}")
+        },
+    }
+}
+
+fn shot_progress(
+    store: &ProductionStore,
+    episodes: &[EpisodeRow],
+) -> (usize, usize) {
+    let mut ready = 0usize;
+    let mut total = 0usize;
+    for episode in episodes {
+        let segments = store.segments(&episode.id).unwrap_or_default();
+        total = total.saturating_add(segments.len());
+        for segment in segments {
+            if store.primary_take(&segment.id).ok().flatten().is_some() {
+                ready = ready.saturating_add(1);
+            }
+        }
+    }
+    (ready, total)
+}
+
+fn project_cover(
+    store: &ProductionStore,
+    folder: &str,
+    episodes: &[EpisodeRow],
+) -> String {
+    for episode in episodes.iter().rev() {
+        if let Some(rel) = film_poster(store, &episode.id) {
+            return Path::new(folder).join(rel).to_string_lossy().into_owned();
+        }
+    }
+    for episode in episodes {
+        if let Some(rel) = episode_poster_rel(store, &episode.id) {
+            return Path::new(folder).join(rel).to_string_lossy().into_owned();
+        }
+    }
+    store
+        .assets()
+        .unwrap_or_default()
+        .into_iter()
+        .find_map(|asset| asset.image_rel)
+        .map_or_default(|rel| {
+            Path::new(folder).join(rel).to_string_lossy().into_owned()
+        })
+}
+
+fn episode_poster_rel(
+    store: &ProductionStore,
+    episode_id: &str,
+) -> Option<String> {
+    if let Some(rel) = film_poster(store, episode_id) {
+        return Some(rel);
+    }
+    let segments = store.segments(episode_id).ok()?;
+    for segment in segments {
+        if let Some(take) = store.primary_take(&segment.id).ok().flatten()
+            && let Some(rel) = take_poster(store, &take)
+        {
+            return Some(rel);
+        }
+    }
+    None
+}
+
+fn episode_film_rel(
+    store: &ProductionStore,
+    episode_id: &str,
+) -> Option<String> {
+    let films = store.films(episode_id).ok()?;
+    films.into_iter().rev().find_map(|film| {
+        let rel = film.film_rel.filter(|rel| !rel.is_empty())?;
+        store
+            .absolute_rel(&rel)
+            .filter(|path| fs::is_file(path))
+            .map(|_| rel)
+    })
+}
+
+fn episode_video_rel(
+    store: &ProductionStore,
+    episode_id: &str,
+) -> Option<String> {
+    if let Some(rel) = episode_film_rel(store, episode_id) {
+        return Some(rel);
+    }
+    let segments = store.segments(episode_id).ok()?;
+    for segment in segments.into_iter().rev() {
+        let Some(take) = store.primary_take(&segment.id).ok().flatten() else {
+            continue;
+        };
+        if take.rel_path.is_empty() {
+            continue;
+        }
+        if store
+            .absolute_rel(&take.rel_path)
+            .is_some_and(|path| fs::is_file(&path))
+        {
+            return Some(take.rel_path);
+        }
+    }
+    None
+}
+
+fn film_poster(store: &ProductionStore, episode_id: &str) -> Option<String> {
+    let films = store.films(episode_id).ok()?;
+    for film in films.into_iter().rev() {
+        let Some(rel) = film.film_rel.filter(|rel| !rel.is_empty()) else {
+            continue;
+        };
+        let guess = format!("{rel}.jpg");
+        if store
+            .absolute_rel(&guess)
+            .is_some_and(|path| fs::is_file(&path))
+        {
+            return Some(guess);
+        }
+    }
+    None
+}
+
+fn stamp_label(unix_ms: u64) -> String {
+    let secs = unix_ms / 1000;
+    let days = secs / 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn civil_from_days(days: u64) -> (i32, u32, u32) {
+    let z = i64::try_from(days).unwrap_or(0) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + i64::from(m <= 2);
+    (
+        i32::try_from(year).unwrap_or(1970),
+        u32::try_from(m).unwrap_or(1),
+        u32::try_from(d).unwrap_or(1),
     )
 }
 
@@ -605,14 +769,44 @@ pub(super) fn episode_cards(
     episodes
         .into_iter()
         .map(|episode| {
-            let detail = manuscript_text(store, &episode.script_rel)
+            let script = manuscript_text(store, &episode.script_rel);
+            let detail = script
                 .as_deref()
                 .and_then(prose_preview)
-                .unwrap_or(episode.script_rel);
+                .unwrap_or_else(|| episode.script_rel.clone());
+            let poster =
+                episode_poster_rel(store, &episode.id).map_or_default(|rel| {
+                    store.absolute_rel(&rel).map_or_default(|path| {
+                        path.to_string_lossy().into_owned()
+                    })
+                });
+            let segments = store.segments(&episode.id).unwrap_or_default();
+            let ready = segments
+                .iter()
+                .filter(|segment| {
+                    store.primary_take(&segment.id).ok().flatten().is_some()
+                })
+                .count();
+            let status = if !segments.is_empty() && ready == segments.len() {
+                "ready"
+            } else if script.as_deref().is_some_and(manuscript_is_usable) {
+                "active"
+            } else {
+                "draft"
+            };
+            let video_rel = episode_video_rel(store, &episode.id);
             flowy_create::EpisodeCard {
                 id: episode.id.into(),
                 title: episode.title.into(),
                 detail: detail.into(),
+                poster,
+                video_rel,
+                progress: if segments.is_empty() {
+                    String::new().into()
+                } else {
+                    format!("{ready}/{}", segments.len()).into()
+                },
+                status: status.into(),
             }
         })
         .collect()
@@ -755,10 +949,15 @@ pub(super) fn film_cards(
         .films(episode_id)
         .unwrap_or_default()
         .into_iter()
-        .map(|film| flowy_create::FilmCard {
-            id: film.id.into(),
-            rel: film.film_rel.unwrap_or_default().into(),
-            status: film.status.into(),
+        .map(|film| {
+            let rel = film.film_rel.clone().unwrap_or_default();
+            let poster_rel = film_poster_for_rel(store, &rel);
+            flowy_create::FilmCard {
+                id: film.id.into(),
+                rel: rel.into(),
+                status: film.status.into(),
+                poster_rel,
+            }
         })
         .collect()
 }
@@ -1123,6 +1322,17 @@ fn previous_poster(
         .ok()
         .flatten()
         .and_then(|take| take_poster(store, &take))
+}
+
+fn film_poster_for_rel(store: &ProductionStore, rel: &str) -> Option<String> {
+    if rel.is_empty() {
+        return None;
+    }
+    let guess = format!("{rel}.jpg");
+    store
+        .absolute_rel(&guess)
+        .filter(|path| fs::is_file(path))
+        .map(|_| guess)
 }
 
 fn take_poster(store: &ProductionStore, take: &TakeRow) -> Option<String> {
