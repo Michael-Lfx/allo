@@ -454,9 +454,19 @@ impl FlowyApp {
                                         .active_scope()
                                         .is_none()
                                 {
-                                    return app.studio.update(cx, |panel, cx| {
+                                    if app.studio.update(cx, |panel, cx| {
                                         panel.dismiss_top_studio_layer(cx)
-                                    });
+                                    }) {
+                                        return true;
+                                    }
+                                    if !app.tasks_rail_collapsed
+                                        && app.uses_task_rail(cx)
+                                        && !app.studio.read(cx).is_composer_completion_open(cx)
+                                    {
+                                        app.tasks_rail_collapsed = true;
+                                        cx.notify();
+                                        return true;
+                                    }
                                 }
                                 return false;
                             }
@@ -524,6 +534,7 @@ impl FlowyApp {
             setup,
             settings: settings_entity,
             tasks_drawer_open: false,
+            tasks_rail_collapsed: false,
             tasks_drawer_show_all: false,
             tasks_drawer_page_limit: 50,
             shell_width_px: 0.0,

@@ -215,7 +215,18 @@ impl FlowyApp {
                 )
             }
             Section::Studio | Section::Board => {
-                let canvas = canvas.flex_col();
+                let canvas = canvas.when(self.uses_task_rail(cx), |row| {
+                    let content = (!self.tasks_rail_collapsed)
+                        .then(|| self.render_tasks_drawer(true, cx));
+                    row.child(self.studio.read(cx).task_rail_slot(content, cx))
+                });
+                let body = div()
+                    .debug_selector(|| "studio-main-body".to_owned())
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col();
                 let studio = self.studio.clone();
                 if self.section == Section::Studio
                     && self.active_dialog == state::ActiveDialog::QuickSearch
@@ -223,15 +234,17 @@ impl FlowyApp {
                     // Typing and async results each paint the modal. GPUI
                     // invalidates the underlying view on notify or resize.
                     canvas.child(
-                        studio.cached(
-                            gpui::StyleRefinement::default()
-                                .flex_1()
-                                .min_h_0()
-                                .w_full(),
+                        body.child(
+                            studio.cached(
+                                gpui::StyleRefinement::default()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full(),
+                            ),
                         ),
                     )
                 } else {
-                    canvas.child(studio)
+                    canvas.child(body.child(studio))
                 }
             }
         };
@@ -587,6 +600,7 @@ impl Render for FlowyApp {
                             let _ = weak_app.update(cx, |app, cx| {
                                 let w_changed = next_w >= 200.0
                                 && ((app.shell_width_px - next_w).abs() > 2.0
+                                    || flowy_studio::StudioPanel::fits_task_rail(app.shell_width_px) != flowy_studio::StudioPanel::fits_task_rail(next_w)
                                     || shell::shell_top_bar::is_narrow_nav(
                                         app.shell_width_px,
                                     ) != shell::shell_top_bar::is_narrow_nav(
@@ -597,6 +611,9 @@ impl Render for FlowyApp {
                                         > 0.5;
                                 if w_changed {
                                     app.shell_width_px = next_w;
+                                    if app.uses_task_rail(cx) {
+                                        app.tasks_drawer_open = false;
+                                    }
                                     if !shell::shell_top_bar::is_narrow_nav(
                                         next_w,
                                     ) {
@@ -765,7 +782,7 @@ impl Render for FlowyApp {
                 Some((
                     "a2-tasks-drawer",
                     shell::shell_top_bar::TASKS_DRAWER_ANCHOR_ID,
-                    self.render_tasks_drawer_popover(cx),
+                    self.render_tasks_drawer(false, cx),
                 ))
             } else if notification_popover {
                 Some((
@@ -796,9 +813,22 @@ impl Render for FlowyApp {
             menu.is_some() || session_menu.is_some() || library_popup_open;
         let rtl = self.i18n.locale().is_rtl();
         if let Some((id, anchor, content)) = menu {
-            let popover = flowy_ui::popover(
-                id, anchor, content, &self.ui, window, cx, rtl,
-            );
+            let popover =
+                if id == "a2-tasks-drawer" && self.section == Section::Studio {
+                    flowy_ui::popover_with_peer(
+                        id,
+                        (anchor, "deliverables"),
+                        content,
+                        &self.ui,
+                        window,
+                        cx,
+                        rtl,
+                    )
+                } else {
+                    flowy_ui::popover(
+                        id, anchor, content, &self.ui, window, cx, rtl,
+                    )
+                };
             root = root.child(popover);
         }
         if let Some(menu) = &session_menu {

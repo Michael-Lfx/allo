@@ -322,6 +322,7 @@ fn flat_task_section_lists_bound_and_default_sessions_and_collapses_cleanly(
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         app
     });
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
     app.update(cx, |app, cx| {
         app.studio.update(cx, |panel, cx| {
             panel.bind_draft_workspace(&folder, cx).unwrap();
@@ -410,19 +411,25 @@ fn home_workspace_picker_and_chat_header_path_follow_session_first_contract(
         });
         draw(cx);
 
-        // 1. Blank Home renders the unbound workspace trigger next to `+`.
-        assert!(
-            cx.debug_bounds("composer-workspace-trigger").is_some(),
-            "Home composer must show workspace picker trigger: dark={dark}"
-        );
+        // 1. The unbound composer offers a folder only through the add menu.
+        assert!(cx.debug_bounds("composer-workspace-trigger").is_none());
+        assert!(cx.debug_bounds("composer-workspace-chip").is_none());
+        for selector in ["composer-add-trigger", "composer-add-workspace"] {
+            let entry = cx.debug_bounds(selector).expect("folder menu entry");
+            cx.simulate_click(entry.center(), gpui::Modifiers::none());
+            super::test_support::settle_frames(cx);
+        }
+        assert!(cx.debug_bounds("workspace-pick-folder").is_some());
+
         assert!(
             cx.debug_bounds("chat-workspace-path").is_none(),
             "Home top bar must not show a chat workspace path: dark={dark}"
         );
 
-        // 2. Binding a folder preserves draft text and swaps to the bound pill.
+        // 2. Binding a folder preserves draft text and shows the bound pill.
         app.update(cx, |app, cx| {
             app.studio.update(cx, |panel, cx| {
+                panel.close_all_popovers();
                 panel.fill_prompt("draft survives bind", cx);
                 panel.bind_draft_workspace(&folder, cx).unwrap();
             });
@@ -448,7 +455,9 @@ fn home_workspace_picker_and_chat_header_path_follow_session_first_contract(
         cx.read_entity(&app, |app, cx| {
             assert!(app.studio.read(cx).draft_workspace.is_none());
         });
-        assert!(cx.debug_bounds("composer-workspace-trigger").is_some());
+        assert!(cx.debug_bounds("composer-workspace-trigger").is_none());
+        assert!(cx.debug_bounds("composer-workspace-chip").is_none());
+        assert!(cx.debug_bounds("composer-add-trigger").is_some());
 
         // 4. A locked workspace must not restore the retired chat header.
         let (bound_sid, home_sid) = app.update(cx, |app, cx| {
@@ -564,8 +573,10 @@ fn startup_chat_picker_long_folder_chip_and_mru_pin_contract(
         );
     });
     assert!(
-        cx.debug_bounds("composer-workspace-trigger").is_some(),
-        "returning user in the main conversation with restored active session must still see workspace picker"
+        cx.debug_bounds("composer-workspace-trigger").is_none()
+            && cx.debug_bounds("composer-workspace-chip").is_none()
+            && cx.debug_bounds("composer-add-trigger").is_some(),
+        "a restored unbound session should only expose the add button for folders"
     );
 
     // Bind a very long folder name and confirm the `x` clear button stays
@@ -1758,13 +1769,13 @@ fn s2_t3_four_entries_same_screen_with_open_sidebar_and_colliding_card_titles(
     let tasks_bounds = cx
         .debug_bounds("a2-tasks-trigger")
         .expect("a2-tasks-trigger bounds");
-    cx.simulate_click(tasks_bounds.center(), gpui::Modifiers::none());
-    draw(cx);
-    assert!(cx.debug_bounds("task-drawer-popover").is_some());
-    app.update(cx, |app, cx| {
-        app.close_tasks_drawer(cx);
-    });
-    draw(cx);
+    assert!(cx.debug_bounds("task-drawer-rail").is_some());
+    for visible in [false, true] {
+        cx.simulate_click(tasks_bounds.center(), gpui::Modifiers::none());
+        draw(cx);
+        assert_eq!(cx.debug_bounds("task-drawer-rail").is_some(), visible);
+        assert!(cx.debug_bounds("task-drawer-popover").is_none());
+    }
 
     // Entry 3: Under A2 (`host_owns_shell_top_bar = true`), the retired bottom
     // `bg-tasks-pill` is replaced by the top-bar `a2-tasks-trigger` drawer, so

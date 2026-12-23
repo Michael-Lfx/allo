@@ -44,10 +44,8 @@ fn test_state(mode: ComposerSurfaceMode, legacy: bool) -> ComposerViewState {
         active_model_supports_vision: true,
         context_ring: None,
         show_workspace_picker: mode == ComposerSurfaceMode::HomeDraft,
-        workspace_menu_open: false,
         workspace_label: gpui::SharedString::default(),
         workspace_full_path: None,
-        workspace_bound: false,
         mention_workspace_root: None,
         installed_skills: vec![SkillChip {
             id: "flowy/review".into(),

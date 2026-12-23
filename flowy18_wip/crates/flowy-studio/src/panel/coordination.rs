@@ -1882,7 +1882,52 @@ impl StudioPanel {
         )
     }
 
-    /// Renders the floating A2 task drawer (`304px` preferred width, clamped to
+    #[must_use]
+    pub fn fits_task_rail(width: f32) -> bool {
+        width.is_finite()
+            && width
+                >= crate::router_works::TaskDrawerView::RAIL_WIDTH
+                    + crate::drawer::shell_view::DRAWER_OVERLAY_THRESHOLD_W
+    }
+
+    /// Keep a stable spring across toggles. Drop the interactive subtree as
+    /// soon as the rail closes, so hidden rows cannot receive input.
+    #[must_use]
+    pub fn task_rail_slot(
+        &self,
+        content: Option<AnyElement>,
+        cx: &gpui::App,
+    ) -> AnyElement {
+        use gpui::{AnimationExt, SpringAnimation, div, prelude::*, px};
+        let width = if content.is_some() {
+            crate::router_works::TaskDrawerView::RAIL_WIDTH
+        } else {
+            0.
+        };
+        let slot = div()
+            .flex_none()
+            .h_full()
+            .overflow_hidden()
+            .bg(self.theme.card())
+            .children(content);
+        let policy = crate::drawer::shell_view::effective_motion_policy(
+            self.theme.motion_policy(),
+            cx,
+        );
+        if crate::motion::travel_scale(policy) == 0. {
+            return slot.w(px(width)).into_any_element();
+        }
+        slot.with_spring(
+            "task-rail-width",
+            SpringAnimation::new(crate::motion::spring_crit())
+                .to(width)
+                .with_epsilon(0.5),
+            |el, w| el.w(px(w.max(0.))),
+        )
+        .into_any_element()
+    }
+
+    /// Renders the pinned or floating task drawer (clamped to
     /// shell content width, bounded paging in "All tasks" mode) purely from the
     /// cached read snapshot with zero `AgentHandle` lock scans.
     ///
@@ -1890,10 +1935,10 @@ impl StudioPanel {
     /// the main Router so the host switches back to `Section::Studio`, and
     /// `false` on plain dismissal.
     #[must_use]
-    pub fn render_task_drawer_popover(
+    pub fn render_task_drawer(
         &self,
-        show_all: bool,
-        page_limit: usize,
+        pinned: bool,
+        (show_all, page_limit): (bool, usize),
         on_toggle_all: crate::UiWindowCallback,
         on_load_more: crate::UiWindowCallback,
         on_close: crate::TaskDrawerCloseCallback,
@@ -1946,7 +1991,9 @@ impl StudioPanel {
                                 .validate(&panel.read_snapshot, versions)
                     })
                 {
-                    on_close(false, window, cx);
+                    if !pinned {
+                        on_close(false, window, cx);
+                    }
                     return;
                 }
                 match action {
@@ -1978,7 +2025,9 @@ impl StudioPanel {
                                 true
                             })
                             .unwrap_or(false);
-                        on_close(opened, window, cx);
+                        if opened || !pinned {
+                            on_close(opened, window, cx);
+                        }
                     }
                     A::OpenWorkDetail {
                         root_session_id,
@@ -1995,7 +2044,9 @@ impl StudioPanel {
                                 )
                             })
                             .unwrap_or(false);
-                        on_close(opened, window, cx);
+                        if opened || !pinned {
+                            on_close(opened, window, cx);
+                        }
                     }
                     A::ToggleShowAll => on_toggle_all(window, cx),
                     A::LoadMore => on_load_more(window, cx),
@@ -2003,6 +2054,7 @@ impl StudioPanel {
                 }
             });
         crate::router_works::TaskDrawerView {
+            pinned,
             projection,
             show_all,
             page_limit: effective_page_limit,

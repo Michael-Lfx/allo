@@ -27,6 +27,7 @@ pub enum AddMenuPage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AddMenuAction {
     PickLocalFiles,
+    OpenWorkspacePicker,
     OpenMentionContext,
     OpenMemoryPicker,
     CloseMemoryPicker,
@@ -62,6 +63,7 @@ pub struct AddMenuPopover {
     verify_enabled: bool,
     memory_count: Option<usize>,
     memory_open: bool,
+    workspace_picker: bool,
     on_action: AddMenuActionHandler,
 }
 
@@ -97,6 +99,7 @@ impl AddMenuPopover {
             verify_enabled,
             memory_count: None,
             memory_open: false,
+            workspace_picker: false,
             on_action,
         }
     }
@@ -110,6 +113,38 @@ impl AddMenuPopover {
         self.memory_count = count;
         self.memory_open = open;
         self
+    }
+
+    #[must_use]
+    pub const fn with_workspace_picker(mut self, visible: bool) -> Self {
+        self.workspace_picker = visible;
+        self
+    }
+
+    fn workspace_row(
+        &self,
+        theme: ui::ResolvedTheme,
+    ) -> impl IntoElement + use<> {
+        let on_action = Arc::clone(&self.on_action);
+        div()
+            .id("composer-workspace-entry")
+            .debug_selector(|| "composer-add-workspace".to_owned())
+            .child(choice_row(
+                theme,
+                AddMenuRowSpec {
+                    id: "composer-add-workspace".into(),
+                    icon: ui::icons::folder_plus(),
+                    icon_color: theme.muted(),
+                    title: self.i18n.t("composer.choose_folder"),
+                    subtitle: None,
+                    a11y_label: None,
+                    selected: false,
+                    trailing: None,
+                },
+                move |_, window, cx| {
+                    on_action(AddMenuAction::OpenWorkspacePicker, window, cx);
+                },
+            ))
     }
 
     fn memory_row(
@@ -266,6 +301,9 @@ impl AddMenuPopover {
             .child(
                 siblings("add-context-rows")
                     .child(files_row)
+                    .when(self.workspace_picker, |rows| {
+                        rows.child(self.workspace_row(theme))
+                    })
                     .child(mention_row),
             )
             .children(

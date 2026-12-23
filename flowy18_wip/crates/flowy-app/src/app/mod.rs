@@ -98,6 +98,7 @@ pub struct FlowyApp {
     setup: Option<Entity<runtime::setup::Setup>>,
     settings: Entity<settings::SettingsController>,
     pub(in crate::app) tasks_drawer_open: bool,
+    pub(in crate::app) tasks_rail_collapsed: bool,
     pub(in crate::app) tasks_drawer_show_all: bool,
     pub(in crate::app) tasks_drawer_page_limit: usize,
     pub(in crate::app) shell_width_px: f32,

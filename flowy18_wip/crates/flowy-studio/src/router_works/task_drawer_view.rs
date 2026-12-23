@@ -1,4 +1,4 @@
-//! Pure `RenderOnce` floating A2 task drawer view.
+//! Pure `RenderOnce` pinned or floating A2 task drawer view.
 //!
 //! Renders without a full-screen scrim and never opens on hover. Clicking any
 //! task row uses the captured team target or a legacy work/root pair.
@@ -29,9 +29,10 @@ const DEFAULT_MAX_LIST_HEIGHT_PX: f32 = 420.0;
 const MIN_LIST_HEIGHT_PX: f32 = 180.0;
 const MAX_LIST_HEIGHT_PX: f32 = 560.0;
 
-/// Floating A2 task drawer shell (`304px` preferred width, clamped to viewport).
+/// Pinned or floating A2 task drawer shell (`304px` preferred width, clamped to viewport).
 #[derive(IntoElement)]
 pub struct TaskDrawerView {
+    pub pinned: bool,
     pub projection: TaskDrawerProjection,
     pub show_all: bool,
     pub page_limit: usize,
@@ -57,11 +58,20 @@ impl fmt::Debug for TaskDrawerView {
     }
 }
 
+impl TaskDrawerView {
+    pub(crate) const RAIL_WIDTH: f32 = 264.;
+}
+
 impl RenderOnce for TaskDrawerView {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let policy = effective_motion_policy(theme.motion_policy(), cx);
-        let width = task_drawer_clamped_width(self.viewport_width_px);
+        let pinned = self.pinned;
+        let width = if pinned {
+            Self::RAIL_WIDTH
+        } else {
+            task_drawer_clamped_width(self.viewport_width_px)
+        };
         let max_list_h =
             if self.max_height_px.is_finite() && self.max_height_px > 0.0 {
                 self.max_height_px
@@ -88,17 +98,23 @@ impl RenderOnce for TaskDrawerView {
         let show_footer =
             self.show_all || self.projection.counts.total_count > 0;
 
+        let id = if pinned {
+            "task-drawer-rail"
+        } else {
+            "task-drawer-popover"
+        };
         div()
-            .id("task-drawer-popover")
-            .debug_selector(|| "task-drawer-popover".to_owned())
+            .id(id)
+            .debug_selector(move || id.to_owned())
             .occlude()
             .w(px(width))
-            .max_w_full()
+            .when(!pinned, gpui::Styled::max_w_full)
             .bg(theme.card())
-            .border_1()
             .border_color(theme.modal_border())
-            .rounded(theme.modal_radius())
-            .shadow_md()
+            .when(pinned, |el| el.h_full().flex_shrink_0().border_r_1())
+            .when(!pinned, |el| {
+                el.border_1().rounded(theme.modal_radius()).shadow_md()
+            })
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -115,7 +131,8 @@ impl RenderOnce for TaskDrawerView {
                     .debug_selector(|| "task-drawer-scroll".to_owned())
                     .contain_scroll()
                     .w_full()
-                    .max_h_viewport(px(max_list_h))
+                    .when(!pinned, |area| area.max_h_viewport(px(max_list_h)))
+                    .when(pinned, |area| area.flex_1().min_h_0())
                     .scrollbar_inset(px(6.))
                     .viewport_style(move |style| {
                         style.p(list_pad).flex().flex_col().gap(list_gap)

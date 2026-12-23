@@ -330,6 +330,11 @@ fn ui0c_escape_key_dismisses_drawer_then_work_stage_in_studio(
         );
     });
 
+    assert!(vcx.debug_bounds("task-drawer-rail").is_some());
+    vcx.simulate_keystrokes("escape");
+    settle_frames(&mut vcx);
+    assert!(vcx.debug_bounds("task-drawer-rail").is_none());
+
     // R3: returning from Memory Management while an unbound work view is active
     // preserves StudioSurface::Chat when was_chat is true, and otherwise exits the old work view.
     app.update(&mut vcx, |app, cx| {

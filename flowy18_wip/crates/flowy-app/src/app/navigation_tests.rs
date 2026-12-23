@@ -405,6 +405,53 @@ fn p1_3_collapsed_dock_studio_controls_work_with_focus_cleared(
     assert!(vcx.debug_bounds("dock-top-bar").is_none());
     assert!(vcx.debug_bounds("studio-top-bar").is_none());
 
+    let rail = vcx
+        .debug_bounds("task-drawer-rail")
+        .expect("wide chat rail");
+    assert_eq!(rail.size.width, px(264.));
+    assert!(vcx.debug_bounds("task-drawer-popover").is_none());
+    let trigger = vcx.debug_bounds("a2-tasks-trigger").unwrap().center();
+    for expected in [false, true] {
+        vcx.simulate_click(trigger, Modifiers::none());
+        settle_frames(&mut vcx);
+        assert_eq!(vcx.debug_bounds("task-drawer-rail").is_some(), expected);
+        assert!(vcx.debug_bounds("task-drawer-popover").is_none());
+    }
+    // Reverse before the spring settles, then verify one-frame reduced motion.
+    for reduced in [false, true] {
+        vcx.update(|_, cx| cx.set_reduce_motion(reduced));
+        for visible in [false, true] {
+            vcx.simulate_click(trigger, Modifiers::none());
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(vcx.debug_bounds("task-drawer-rail").is_some(), visible);
+            if reduced {
+                let body = vcx.debug_bounds("studio-main-body").unwrap();
+                assert_eq!(
+                    body.left(),
+                    if visible { rail.right() } else { rail.left() }
+                );
+            }
+        }
+        settle_frames(&mut vcx);
+        assert_eq!(
+            vcx.debug_bounds("task-drawer-rail").unwrap().size.width,
+            px(264.)
+        );
+    }
+    vcx.update(|_, cx| cx.set_reduce_motion(false));
+    for (width, visible) in
+        [(1184., true), (1183., false), (1184., true), (1000., false)]
+    {
+        vcx.simulate_resize(gpui::size(px(width), px(700.)));
+        settle_frames(&mut vcx);
+        assert_eq!(
+            vcx.debug_bounds("task-drawer-rail").is_some(),
+            visible,
+            "at {width}"
+        );
+        assert!(vcx.debug_bounds("task-drawer-popover").is_none());
+    }
+
     // Explicitly clear window focus before clicking A2 tasks trigger.
     vcx.update(gpui::Window::blur);
     let tasks_bounds = vcx
@@ -419,6 +466,35 @@ fn p1_3_collapsed_dock_studio_controls_work_with_focus_cleared(
         );
     });
     assert!(vcx.debug_bounds("task-drawer-popover").is_some());
+
+    vcx.simulate_resize(gpui::size(px(1010.), px(700.)));
+    settle_frames(&mut vcx);
+    assert!(vcx.debug_bounds("task-drawer-popover").is_some());
+    let avatar = vcx.debug_bounds("user-avatar-trigger").unwrap().center();
+    vcx.simulate_click(avatar, Modifiers::none());
+    settle_frames(&mut vcx);
+    assert!(vcx.debug_bounds("task-drawer-popover").is_none());
+    app.read_with(&vcx, |app, _| assert!(!app.user_menu));
+    vcx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    settle_frames(&mut vcx);
+    vcx.simulate_click(tasks_bounds.center(), Modifiers::none());
+    settle_frames(&mut vcx);
+    assert!(vcx.debug_bounds("task-drawer-popover").is_some());
+    let right = vcx.debug_bounds("deliverables").unwrap().center();
+    vcx.simulate_click(right, Modifiers::none());
+    settle_frames(&mut vcx);
+    assert!(vcx.debug_bounds("task-drawer-popover").is_none());
+    app.read_with(&vcx, |app, cx| {
+        assert!(app.studio.read(cx).is_drawer_open(cx));
+    });
+    vcx.simulate_click(tasks_bounds.center(), Modifiers::none());
+    settle_frames(&mut vcx);
+    assert!(vcx.debug_bounds("task-drawer-popover").is_some());
+    vcx.simulate_resize(gpui::size(px(1280.), px(820.)));
+    settle_frames(&mut vcx);
+    assert!(vcx.debug_bounds("task-drawer-rail").is_some());
+    assert!(vcx.debug_bounds("task-drawer-popover").is_none());
+    app.read_with(&vcx, |app, _| assert!(!app.tasks_drawer_open));
 
     // Clear focus again and click A2 search trigger -> opens QuickSearch.
     app.update(&mut vcx, super::super::FlowyApp::close_tasks_drawer);

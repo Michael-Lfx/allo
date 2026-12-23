@@ -19,7 +19,6 @@ pub struct ComposerStateInputs<'a> {
     pub status: &'a TurnStatus,
     pub hosted_chat: bool,
     pub draft_workspace: Option<&'a PathBuf>,
-    pub workspace_menu_open: bool,
     pub add_menu_open: bool,
     pub permission_menu_open: bool,
     pub show_memory_picker_button: bool,
@@ -70,7 +69,6 @@ pub fn build_composer_view_state(
     );
     let workspace_full_path = bound_draft
         .map(|root| gpui::SharedString::from(crate::ports::display_path(root)));
-    let workspace_bound = bound_draft.is_some();
     let stop_targets = active_sid
         .as_deref()
         .map_or_default(|sid| inputs.agent.session_stop_targets(sid));
@@ -122,10 +120,8 @@ pub fn build_composer_view_state(
             || inputs.agent.active_llm_supports_vision(),
         context_ring,
         show_workspace_picker,
-        workspace_menu_open: inputs.workspace_menu_open,
         workspace_label: gpui::SharedString::from(workspace_label),
         workspace_full_path,
-        workspace_bound,
         mention_workspace_root,
         installed_skills: inputs.installed_skills.to_vec(),
         deliverables: inputs.deliverables.to_vec(),

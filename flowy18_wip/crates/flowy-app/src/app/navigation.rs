@@ -133,6 +133,15 @@ impl FlowyApp {
             .debug_selector(id)
     }
 
+    pub(in crate::app) fn uses_task_rail(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> bool {
+        self.section == Section::Studio
+            && self.studio.read(cx).surface == StudioSurface::Chat
+            && StudioPanel::fits_task_rail(self.shell_width_px)
+    }
+
     pub(in crate::app) fn toggle_tasks_drawer(
         &mut self,
         cx: &mut Context<'_, Self>,
@@ -145,6 +154,12 @@ impl FlowyApp {
         self.user_menu = false;
         self.pages_open = false;
         self.notifications.set_popover_open(false);
+        if self.uses_task_rail(cx) {
+            self.tasks_rail_collapsed = !self.tasks_rail_collapsed;
+            self.tasks_drawer_open = false;
+            cx.notify();
+            return;
+        }
         self.tasks_drawer_open = opening;
         if !opening {
             self.tasks_drawer_show_all = false;
@@ -169,8 +184,9 @@ impl FlowyApp {
         cx.notify();
     }
 
-    pub(in crate::app) fn render_tasks_drawer_popover(
+    pub(in crate::app) fn render_tasks_drawer(
         &self,
+        pinned: bool,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let show_all = self.tasks_drawer_show_all;
@@ -197,16 +213,21 @@ impl FlowyApp {
         let on_close: TaskDrawerCloseCallback =
             Rc::new(move |focus_studio, _window, cx| {
                 let _ = weak_close.update(cx, |app, cx| {
-                    app.close_tasks_drawer(cx);
+                    if pinned && !focus_studio {
+                        app.tasks_rail_collapsed = true;
+                        cx.notify();
+                    } else {
+                        app.close_tasks_drawer(cx);
+                    }
                     if focus_studio {
                         app.push_section(Section::Studio, cx);
                     }
                 });
             });
         self.studio.update(cx, |panel, cx| {
-            panel.render_task_drawer_popover(
-                show_all,
-                page_limit,
+            panel.render_task_drawer(
+                pinned,
+                (show_all, page_limit),
                 on_toggle_all,
                 on_load_more,
                 on_close,
@@ -256,7 +277,8 @@ impl FlowyApp {
                 None
             },
             active_tab: PrimaryNavTab::from_section(self.section),
-            tasks_drawer_open: self.tasks_drawer_open,
+            tasks_drawer_open: self.tasks_drawer_open
+                || (self.uses_task_rail(cx) && !self.tasks_rail_collapsed),
             waiting_count,
             pages_open: self.pages_open,
             show_deliverables_toggle: in_studio_chat,
@@ -322,7 +344,9 @@ impl FlowyApp {
             }
             A::ToggleDeliverables => {
                 let will_open = !self.studio.read(cx).is_drawer_open(cx);
-                if will_open && self.studio.read(cx).is_drawer_overlay() {
+                if self.tasks_drawer_open
+                    || (will_open && self.studio.read(cx).is_drawer_overlay())
+                {
                     self.close_dock_popovers();
                 }
                 self.studio

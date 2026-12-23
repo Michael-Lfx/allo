@@ -41,7 +41,7 @@ use crate::quote::ActiveQuote;
 /// Explicit composer surface presentation mode shared across Home and Chat.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ComposerSurfaceMode {
-    /// Fresh Desk mode: workspace picker visible, starters below, clean launch
+    /// Fresh Desk mode: optional workspace chip, starters below, clean launch
     /// while retaining prior Home draft snapshot for Slice 4 recovery.
     #[default]
     HomeDraft,
@@ -159,10 +159,8 @@ pub struct ComposerViewState {
     pub active_model_supports_vision: bool,
     pub context_ring: Option<ContextRingSnapshot>,
     pub show_workspace_picker: bool,
-    pub workspace_menu_open: bool,
     pub workspace_label: SharedString,
     pub workspace_full_path: Option<SharedString>,
-    pub workspace_bound: bool,
     pub mention_workspace_root: Option<PathBuf>,
     pub installed_skills: Vec<SkillChip>,
     pub deliverables: Vec<DeliverableMentionSeed>,
@@ -199,10 +197,8 @@ impl ComposerViewState {
             active_model_supports_vision: true,
             context_ring: None,
             show_workspace_picker: true,
-            workspace_menu_open: false,
             workspace_label: SharedString::default(),
             workspace_full_path: None,
-            workspace_bound: false,
             mention_workspace_root: None,
             installed_skills: Vec::new(),
             deliverables: Vec::new(),
