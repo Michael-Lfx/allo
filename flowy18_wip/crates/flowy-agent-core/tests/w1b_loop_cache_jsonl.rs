@@ -235,6 +235,111 @@ fn cycle_guard_thresholds_scale_with_max_turns_and_ignore_volatile_results() {
     );
 }
 
+fn emit_completed(
+    model_id: String,
+) -> rpi_ai::event_stream::AssistantMessageEventStream {
+    let mut msg = AssistantMessage::empty(
+        Api::Other("test".into()),
+        "flowy",
+        model_id,
+        0,
+    );
+    msg.stop_reason = StopReason::Stop;
+    msg.content = vec![Content::text("all done")];
+    let (mut producer, consumer) =
+        rpi_ai::event_stream::create_assistant_message_event_stream();
+    tokio::spawn(async move {
+        producer
+            .push(AssistantMessageEvent::Done {
+                reason: DoneReason::Stop,
+                message: msg,
+            })
+            .await;
+    });
+    consumer
+}
+
+#[tokio::test]
+async fn cycle_guard_allows_committed_edits_between_word_counts() {
+    let turns = Arc::new(AtomicUsize::new(0));
+    let index = turns.clone();
+    let stream = rpi_agent::stream_fn(move |model, _, _| {
+        let idx = index.fetch_add(1, Ordering::SeqCst);
+        if idx < 12 {
+            let (tool, args) = if idx.is_multiple_of(2) {
+                (
+                    "edit_file",
+                    serde_json::json!({"path":"chapter.md","edit":idx}),
+                )
+            } else {
+                (
+                    "powershell",
+                    serde_json::json!({"command":"measure chapter.md"}),
+                )
+            };
+            emit_tool_call_msg(
+                model.id.clone(),
+                format!("count-{idx}"),
+                tool,
+                args,
+                Usage::zero(),
+            )
+        } else {
+            emit_completed(model.id.clone())
+        }
+    });
+    let wal = Arc::new(AtomicU64::new(0));
+    let edits = wal.clone();
+    let counts = wal.clone();
+    let edit = make_agent_tool(ToolDefinition::new(
+        "edit_file",
+        "edit chapter",
+        serde_json::json!({"type":"object"}),
+        move |_, _| {
+            edits.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                ToolExecutionResult::success_text(
+                    "edited",
+                    serde_json::json!({}),
+                )
+            })
+        },
+    ));
+    let check = make_agent_tool(ToolDefinition::new(
+        "powershell",
+        "count words",
+        serde_json::json!({"type":"object"}),
+        move |_, _| {
+            let count = [2637, 2579, 2556, 2549, 2541, 2527]
+                [usize::try_from(counts.load(Ordering::SeqCst)).unwrap() - 1];
+            Box::pin(async move {
+                ToolExecutionResult::success_value(serde_json::json!({
+                    "status":"OK","exit_code":0,"stdout":count.to_string(),"changed_files":[]
+                }))
+            })
+        },
+    ));
+    let (emitter, _events) = CollectorEmitter::new();
+    let result = run_turn(
+        TurnRequest {
+            prompt: "edit and verify".into(),
+            route: test_route(),
+            tools: vec![edit, check],
+            max_turns: Some(24),
+            committed_wal_seq: Some(Arc::new(move || {
+                wal.load(Ordering::SeqCst)
+            })),
+            ..TurnRequest::default()
+        },
+        stream,
+        Arc::new(emitter),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.outcome, LoopOutcome::Completed, "{:?}", result.error);
+    assert_eq!(turns.load(Ordering::SeqCst), 13);
+}
+
 #[tokio::test]
 async fn run_turn_trips_at_8th_identical_args_despite_volatile_mtime_pid_results()
  {
@@ -544,25 +649,7 @@ async fn run_turn_trips_at_4th_alternating_abab_round_and_12_step_zero_commit_st
                 Usage::zero(),
             )
         } else {
-            let mut msg = AssistantMessage::empty(
-                Api::Other("test".into()),
-                "flowy",
-                model.id.clone(),
-                0,
-            );
-            msg.stop_reason = StopReason::Stop;
-            msg.content = vec![Content::text("all done")];
-            let (mut producer, consumer) =
-                rpi_ai::event_stream::create_assistant_message_event_stream();
-            tokio::spawn(async move {
-                producer
-                    .push(AssistantMessageEvent::Done {
-                        reason: DoneReason::Stop,
-                        message: msg,
-                    })
-                    .await;
-            });
-            consumer
+            emit_completed(model.id.clone())
         }
     });
     let prog_tool = make_agent_tool(ToolDefinition::new(
