@@ -289,12 +289,19 @@ pub fn resolve_anchor_index(
     None
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum JumpHint {
+    Latest,
+    Writing,
+    Ready,
+}
+
 /// Renders the bottom-floating unread turns / jump-to-latest pill and/or
 /// quote-return capsule.
 #[must_use]
-pub fn render_floating_reading_pills(
+pub(super) fn render_floating_reading_pills(
     unread_turns: usize,
-    show_jump_latest: bool,
+    jump_hint: Option<JumpHint>,
     has_quote_return: bool,
     theme: theme::ResolvedTheme,
     i18n: &I18n,
@@ -303,7 +310,7 @@ pub fn render_floating_reading_pills(
     on_return_quote: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App)
     + 'static,
 ) -> Option<AnyElement> {
-    if unread_turns == 0 && !show_jump_latest && !has_quote_return {
+    if unread_turns == 0 && jump_hint.is_none() && !has_quote_return {
         return None;
     }
     let mut row = div()
@@ -346,13 +353,23 @@ pub fn render_floating_reading_pills(
         );
     }
 
-    if unread_turns > 0 || show_jump_latest {
+    if unread_turns > 0 || jump_hint.is_some() {
         let count_str = unread_turns.to_string();
-        let label = if unread_turns > 0 {
-            i18n.tf("chat.unread_turns_pill", &[("count", count_str.as_str())])
-        } else {
-            i18n.t("chat.jump_to_latest")
+        let jump_label = match jump_hint {
+            Some(JumpHint::Writing) => Some(i18n.t("chat.reply_writing")),
+            Some(JumpHint::Ready) => Some(i18n.t("chat.reply_ready")),
+            _ => None,
         };
+        let status = jump_label.is_some();
+        let unread = (unread_turns > 0).then(|| {
+            i18n.tf("chat.unread_turns_pill", &[("count", count_str.as_str())])
+        });
+        let label = match (unread, jump_label) {
+            (Some(count), Some(state)) => format!("{count} · {state}"),
+            (Some(text), None) | (None, Some(text)) => text,
+            (None, None) => i18n.t("chat.jump_to_latest"),
+        };
+        let wide = unread_turns > 0 || status;
         let accent = unread_turns > 0;
         let selector = if accent {
             "chat-unread-pill"
@@ -360,54 +377,62 @@ pub fn render_floating_reading_pills(
             "chat-jump-latest-pill"
         };
         row = row.child(
-            theme::interactive(selector, label.clone(), &theme)
-                .debug_selector(move || selector.to_owned())
-                .occlude()
-                .when(accent, |el| el.h(px(28.)).px(theme.space(12.)))
-                .when(!accent, |el| el.size(px(32.)).justify_center())
-                .rounded(theme.radius_pill())
-                .border_1()
-                .border_color(if accent {
-                    theme.accent().opacity(0.45)
+            theme::interactive(
+                selector,
+                if status {
+                    format!("{label} · {}", i18n.t("chat.jump_to_latest"))
                 } else {
-                    theme.control_border()
-                })
-                .bg(theme.card())
-                .shadow_sm()
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .cursor_pointer()
-                .hover(move |s| s.bg(theme.output_soft()))
-                .when(accent, |el| {
-                    el.child(
-                        div()
-                            .size(px(6.))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(theme.accent()),
-                    )
-                })
-                .when(accent, |el| {
-                    el.child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.ink())
-                            .child(label),
-                    )
-                })
-                .when(!accent, |el| {
-                    el.child(
-                        theme::icons::arrow_up()
-                            .with_transformation(gpui::Transformation::rotate(
-                                gpui::radians(std::f32::consts::PI),
-                            ))
-                            .size(px(18.))
-                            .text_color(theme.ink()),
-                    )
-                })
-                .on_click(on_jump_latest),
+                    label.clone()
+                },
+                &theme,
+            )
+            .debug_selector(move || selector.to_owned())
+            .occlude()
+            .when(wide, |el| el.h(px(28.)).px(theme.space(12.)))
+            .when(!wide, |el| el.size(px(32.)).justify_center())
+            .rounded(theme.radius_pill())
+            .border_1()
+            .border_color(if accent {
+                theme.accent().opacity(0.45)
+            } else {
+                theme.control_border()
+            })
+            .bg(theme.card())
+            .shadow_sm()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(theme.output_soft()))
+            .when(accent, |el| {
+                el.child(
+                    div()
+                        .size(px(6.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(theme.accent()),
+                )
+            })
+            .when(wide, |el| {
+                el.child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.ink())
+                        .child(label),
+                )
+            })
+            .when(!accent || status, |el| {
+                el.child(
+                    theme::icons::arrow_up()
+                        .with_transformation(gpui::Transformation::rotate(
+                            gpui::radians(std::f32::consts::PI),
+                        ))
+                        .size(px(18.))
+                        .text_color(theme.ink()),
+                )
+            })
+            .on_click(on_jump_latest),
         );
     }
 

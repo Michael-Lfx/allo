@@ -411,8 +411,17 @@ impl ChatFeed {
         let anchor = anchor.filter(|&source| {
             history.rows.get(source) == self.history.rows.get(source)
         });
+        let previous = self.streaming_reply();
+        let completed = matches!(history.status, TurnStatus::Completed);
         self.history = history;
         self.apply_projection(session, anchor, cx);
+        if !same_session || !completed {
+            self.finished_reply = None;
+        } else if let Some(id) = previous
+            && self.row_ids.contains(&id)
+        {
+            self.finished_reply = Some((id, std::time::Instant::now()));
+        }
         if !changed_status_turns.is_empty() {
             let mut touched_any = false;
             for (&row_ix, &turn_ix) in &self.user_turn_ordinals {
@@ -444,7 +453,9 @@ impl ChatFeed {
         let mut projection = Projection::build_live_with_roles(
             &self.history.rows,
             &self.history.roles,
-            self.history.streaming,
+            self.history
+                .streaming
+                .filter(|_| matches!(self.history.status, TurnStatus::Running)),
             !self.history.status.is_busy() || self.window_has_newer,
             self.history.pending_user_rows,
             local_expanded.as_ref(),

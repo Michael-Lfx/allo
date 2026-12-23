@@ -1,3 +1,4 @@
+mod streaming;
 use super::*;
 use flowy_ui as theme;
 use gpui::{ListOffset, TestAppContext};

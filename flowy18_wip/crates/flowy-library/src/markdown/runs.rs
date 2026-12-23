@@ -1,6 +1,5 @@
 //! One selection participant per logical text run, even when the shaper
 //! sees several bounded pieces. GPUI joins independent participants with LF.
-use super::document::BLOCK_BYTES;
 use flowy_ui::ResolvedTheme;
 use gpui::{
     App, Bounds, HighlightStyle, HitboxBehavior, IntoElement, Pixels,
@@ -16,46 +15,35 @@ use std::{
     ops::Range,
     rc::Rc,
 };
+use unicode_segmentation::GraphemeCursor;
 
 const MAX_CHARS: usize = 4096;
 
 pub(super) fn pieces(mut text: &str) -> Vec<&str> {
     let mut result = Vec::new();
     while text.len() > MAX_CHARS {
-        let Some((end, _)) = text.char_indices().nth(MAX_CHARS) else {
+        let Some((cut, _)) = text.char_indices().nth(MAX_CHARS) else {
             break;
         };
-        let prefix = &text[..end.min(BLOCK_BYTES)];
-        // Prefer whole lines. Keep combining marks and joined emoji together at a soft cut.
-        let end = prefix
+        // Retain the scalar cap even for an adversarially long cluster.
+        // Only inspect the cut, not every glyph in the document.
+        let cut = cut.min(super::document::BLOCK_BYTES);
+        let end = text[..cut]
             .rfind('\n')
             .filter(|i| *i > MAX_CHARS / 2)
             .map_or_else(
                 || {
-                    let mut boundary = end;
-                    while boundary > 0 {
-                        let next = text[boundary..].chars().next();
-                        let Some((i, prev)) =
-                            text[..boundary].char_indices().next_back()
-                        else {
-                            break;
-                        };
-                        if prev != '\u{200d}'
-                            && !matches!(
-                                next,
-                                Some(
-                                    '\u{0300}'..='\u{036f}'
-                                    | '\u{fe00}'..='\u{fe0f}'
-                                    | '\u{200d}'
-                                    | '\u{1f3fb}'..='\u{1f3ff}',
-                                )
-                            )
-                        {
-                            break;
-                        }
-                        boundary = i;
+                    let mut cursor = GraphemeCursor::new(cut, text.len(), true);
+                    if cursor.is_boundary(text, 0) == Ok(true) {
+                        cut
+                    } else {
+                        cursor
+                            .prev_boundary(text, 0)
+                            .ok()
+                            .flatten()
+                            .filter(|&i| i > 0)
+                            .unwrap_or(cut)
                     }
-                    if boundary == 0 { end } else { boundary }
                 },
                 |i| i + 1,
             );
@@ -68,6 +56,8 @@ pub(super) fn pieces(mut text: &str) -> Vec<&str> {
 
 #[derive(Clone)]
 pub(super) struct Scope {
+    pub fade_tail: bool,
+    pub chat_list: Option<gpui::ListState>,
     pub start: usize,
     pub theme: ResolvedTheme,
     pub selected: Rc<Cell<usize>>,
@@ -199,6 +189,7 @@ impl Pieces {
 }
 
 struct Participant {
+    tail: RefCell<Option<Box<super::tail::Tail>>>,
     pieces: RefCell<Option<Box<Pieces>>>,
     handle: TextSelectionHandle,
     _subscription: gpui::Subscription,
@@ -214,6 +205,7 @@ impl Drop for Participant {
 }
 fn participant(
     id: usize,
+    chat_list: Option<gpui::ListState>,
     selected: Rc<Cell<usize>>,
     window: &mut Window,
     cx: &mut App,
@@ -235,6 +227,17 @@ fn participant(
                     _ => return,
                 };
                 if flag.replace(on) != on {
+                    // Bottom-aligned lists represent the end by a sentinel just
+                    // past the final item. Convert it to the actual visible top
+                    // before more rows arrive, without scrolling a detached reader.
+                    if on
+                        && let Some(list) = &chat_list
+                        && list.logical_scroll_top().item_ix
+                            == list.item_count()
+                        && list.max_offset_for_scrollbar().y > gpui::px(0.)
+                    {
+                        list.scroll_by(-list.viewport_bounds().size.height);
+                    }
                     count.set(if on {
                         count.get() + 1
                     } else {
@@ -246,6 +249,7 @@ fn participant(
             cx,
         );
         Participant {
+            tail: RefCell::default(),
             pieces: RefCell::default(),
             handle,
             _subscription: subscription,
@@ -256,11 +260,27 @@ fn participant(
 }
 
 impl RenderOnce for Run {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let order = ((self.scope.start as u64) << 32) + self.id as u64;
         let selected = self.scope.selected;
-        let state = participant(self.id, selected, window, cx);
+        let state =
+            participant(self.id, self.scope.chat_list, selected, window, cx);
         let handle = state.read(cx).handle.clone();
+        let mut tail = state.read(cx).tail.borrow_mut();
+        if self.scope.fade_tail {
+            let fade = tail
+                .get_or_insert_with(|| {
+                    Box::new(super::tail::Tail::mounted(&self.text))
+                })
+                .update(&self.text, std::time::Instant::now());
+            if !fade.is_empty() {
+                self.styles =
+                    gpui::combine_highlights(self.styles, fade).collect();
+                window.request_animation_frame();
+            }
+        } else {
+            *tail = None;
+        }
         let spans = pieces(&self.text);
         let mut cache = state.read(cx).pieces.borrow_mut();
         if spans.len() == 1 {
@@ -324,8 +344,12 @@ pub(super) struct InlineFlow {
 impl RenderOnce for InlineFlow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let start = self.scope.as_ref().map_or(0, |scope| scope.start);
+        let list = self
+            .scope
+            .as_ref()
+            .and_then(|scope| scope.chat_list.clone());
         let selected = self.scope.map_or_default(|scope| scope.selected);
-        let state = participant(self.id, selected, window, cx);
+        let state = participant(self.id, list, selected, window, cx);
         let handle = state.read(cx).handle.clone();
         let mut body = div()
             .relative()

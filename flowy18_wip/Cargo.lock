@@ -2915,6 +2915,7 @@ dependencies = [
  "serde_json",
  "tracing",
  "two-face",
+ "unicode-segmentation",
  "url",
 ]
 

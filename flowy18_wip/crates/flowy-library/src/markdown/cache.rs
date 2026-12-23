@@ -294,6 +294,50 @@ pub(super) fn load(
 mod tests {
     use super::*;
     #[test]
+    fn streaming_partial_markdown_matches_fresh_parse_after_every_chunk() {
+        let lease = Lease::default();
+        let mut source = String::new();
+        for chunk in [
+            "# 标",
+            "题\n\n**重",
+            "点** 和 [行程](https://example.",
+            "com)\n\n",
+            "> 一段",
+            "话\n\n- 第一点\n",
+            "  - 第二点\n\n",
+            "| 城市 | 价格 |\n",
+            "|---|---|\n",
+            "| 大理 |",
+            " 500 |\n",
+            "\n",
+            "~~~rust\n",
+            "let title = ",
+            "\"行程\";\n",
+            "~~",
+            "~\n",
+        ] {
+            source.push_str(chunk);
+            let live = load(&lease, &source, true);
+            let mut reference = Vec::new();
+            parse_suffix(&source, 0, &mut reference);
+            assert_eq!(live.len(), reference.len(), "{source:?}");
+            for (block, expected) in live.iter().zip(reference) {
+                assert_eq!(block.range, expected.range);
+                assert_eq!(block.nodes, expected.nodes, "{source:?}");
+            }
+        }
+        // A closing fence excludes its trailing newline from the AST range.
+        let live = load(&lease, &source, true);
+        let settled = load(&lease, &source, false);
+        assert_eq!(live.len(), settled.len());
+        for (before, after) in live.iter().zip(settled.iter()) {
+            assert_eq!(before.range, after.range);
+            assert_eq!(before.nodes, after.nodes);
+        }
+        assert_eq!(&source[settled.last().unwrap().range.end..], "\n");
+    }
+
+    #[test]
     fn open_code_appends_in_place_and_reparses_closing_fences() {
         for fence in ["```", "~~~"] {
             let lease = Lease::default();

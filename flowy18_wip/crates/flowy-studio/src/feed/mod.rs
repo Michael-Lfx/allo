@@ -30,6 +30,7 @@ mod projection_sync;
 mod reading_anchor;
 mod section_fold;
 mod settlement;
+mod stream_follow;
 #[cfg(test)]
 mod tests;
 mod turn_badges;
@@ -81,6 +82,7 @@ pub struct ChatFeed {
     pub(in crate::feed) override_checked: HashSet<String>,
     pub(in crate::feed) list: ListState,
     pub(in crate::feed) expanded_rows: HashSet<u64>,
+    finished_reply: Option<(u64, std::time::Instant)>,
     measured_heights: HashMap<u64, gpui::Entity<f32>>,
     pub(in crate::feed) copied_row: Option<(u64, u64)>,
     pub(in crate::feed) copy_epoch: u64,
@@ -189,6 +191,7 @@ impl ChatFeed {
             last_seen_scroll_top: None,
             list,
             expanded_rows: HashSet::new(),
+            finished_reply: None,
             measured_heights: HashMap::new(),
             copied_row: None,
             copy_epoch: 0,
@@ -1039,6 +1042,15 @@ impl Render for ChatFeed {
         // still tracks the live editor, attachments and any intervening cards.
         let overlap = px(24.);
         let canvas = self.theme.canvas();
+        let follow = self
+            .streaming_reply()
+            .filter(|_| {
+                self.list.logical_scroll_top().item_ix == self.lines.len()
+                    && !self.window_has_newer
+                    && self.effective_motion_policy(cx)
+                        != flowy_ui::MotionPolicy::Reduced
+            })
+            .map(|id| stream_follow::Frame::new(id, window, cx));
         let scroll_host = flowy_ui::scroll_list_host(
             SharedString::from(format!("chat-feed-{}", self.session)),
             &self.list,
@@ -1051,7 +1063,7 @@ impl Render for ChatFeed {
                         feed.rendered += 1;
                         feed.rendered_rows.insert(feed.row_ids[index]);
                     }
-                    div()
+                    let row = div()
                         .id(("chat-row", feed.row_ids[index]))
                         .when(
                             !matches!(
@@ -1076,7 +1088,12 @@ impl Render for ChatFeed {
                                 .py(feed.theme.space(4.))
                                 .child(feed.history_line(index, cx)),
                         )
-                        .into_any_element()
+                        .into_any_element();
+                    if let Some(frame) = &follow {
+                        frame.wrap(feed.row_ids[index], row)
+                    } else {
+                        row
+                    }
                 })
                 .unwrap_or_else(|_| div().into_any_element())
             })
@@ -1182,7 +1199,17 @@ impl Render for ChatFeed {
         );
         let floating_pills = reading_anchor::render_floating_reading_pills(
             reading_state.unread_turns,
-            self.window_has_newer || !reading_state.follow_bottom,
+            (self.window_has_newer || !reading_state.follow_bottom).then(
+                || {
+                    if self.streaming_reply().is_some() {
+                        reading_anchor::JumpHint::Writing
+                    } else if self.finished_reply.is_some() {
+                        reading_anchor::JumpHint::Ready
+                    } else {
+                        reading_anchor::JumpHint::Latest
+                    }
+                },
+            ),
             reading_state.quote_return.is_some(),
             self.theme,
             &self.i18n,
