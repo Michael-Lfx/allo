@@ -80,7 +80,7 @@ impl BoardView {
         if rows.is_empty() {
             list = list.child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(selectable::label(self.t("board.workspace_empty"))),
             );
@@ -100,7 +100,7 @@ impl BoardView {
                                 .items_center()
                                 .justify_between()
                                 .gap(px(8.))
-                                .text_size(px(12.))
+                                .text_size(self.theme.caption_size())
                                 .child(
                                     div()
                                         .flex_1()
@@ -114,7 +114,7 @@ impl BoardView {
                                 .child(
                                     div()
                                         .flex_none()
-                                        .text_size(px(11.))
+                                        .text_size(self.theme.caption_size())
                                         .text_color(self.theme.muted())
                                         .child(selectable::label(self.tf(
                                             "board.workspace_task_count",
@@ -171,7 +171,7 @@ impl BoardView {
             .trailing(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(selectable::label(
                         self.t("board.workspace_dist_sub"),
@@ -240,7 +240,7 @@ impl BoardView {
 
                 if rows.is_empty() {
                     div()
-                        .text_size(px(11.5))
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(selectable::label(
                             self.t("board.deliverables_skills_empty"),
@@ -269,7 +269,7 @@ impl BoardView {
                 let rows = &self.board_snapshot().skill_usage;
                 if rows.is_empty() {
                     div()
-                        .text_size(px(11.5))
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(selectable::label(
                             self.t("board.deliverables_skills_empty"),

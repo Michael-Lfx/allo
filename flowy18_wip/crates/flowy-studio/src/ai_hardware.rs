@@ -219,9 +219,9 @@ impl AiHardwareView {
                     .child(
                         div()
                             .font(ui::ui_font())
-                            .text_size(px(32.))
+                            .text_size(theme.page_title_size())
                             .line_height(px(38.))
-                            .font_weight(FontWeight::BOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.ink())
                             .child(title),
                     )
@@ -347,7 +347,7 @@ impl AiHardwareView {
                                 div()
                                     .font(ui::ui_font())
                                     .text_size(theme.section_title_size())
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.ink())
                                     .child(section_title),
                             )
@@ -485,7 +485,7 @@ impl AiHardwareView {
                             .justify_center()
                             .font(ui::ui_font())
                             .text_size(theme.helper_size())
-                            .font_weight(FontWeight::BOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.ink())
                             .child(device.kind),
                     )
@@ -500,7 +500,7 @@ impl AiHardwareView {
                                 div()
                                     .font(ui::ui_font())
                                     .text_size(theme.body_size())
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.ink())
                                     .child(title),
                             )
@@ -617,8 +617,8 @@ impl AiHardwareView {
                             .child(
                                 div()
                                     .font(ui::ui_font())
-                                    .text_size(px(26.))
-                                    .font_weight(FontWeight::BOLD)
+                                    .text_size(theme.page_title_size())
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.ink())
                                     .child(title),
                             )
@@ -730,7 +730,7 @@ impl AiHardwareView {
                             .justify_center()
                             .font(ui::mono_font())
                             .text_size(theme.caption_size())
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.muted())
                             .child(index),
                     )
@@ -745,7 +745,7 @@ impl AiHardwareView {
                                 div()
                                     .font(ui::ui_font())
                                     .text_size(theme.section_title_size())
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.ink())
                                     .child(i18n.t(title_key)),
                             )
@@ -819,8 +819,12 @@ impl AiHardwareView {
             .child(
                 div()
                     .font(ui::ui_font())
-                    .text_size(if featured { px(24.) } else { px(19.) })
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(if featured {
+                        theme.page_title_size()
+                    } else {
+                        theme.section_title_size()
+                    })
+                    .font_weight(FontWeight::MEDIUM)
                     .line_height(theme.multiline_line_height())
                     .text_color(theme.ink())
                     .child(product.name),

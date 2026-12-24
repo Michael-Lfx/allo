@@ -131,10 +131,10 @@ pub fn contract_progress_checklist(
                 .items_center()
                 .justify_between()
                 .gap(theme.space(6.))
-                .text_xs()
+                .text_size(theme.caption_size())
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(outcome_color)
                         .child(theme::selectable::label(summary)),
                 )
@@ -165,7 +165,7 @@ pub fn contract_progress_checklist(
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .child(icon.flex_none().size(px(12.)).text_color(color))
                         .child(
                             div()
@@ -191,7 +191,7 @@ pub fn contract_progress_checklist(
         .when_some(missing_line, |col, text| {
             col.child(
                 div()
-                    .text_xs()
+                    .text_size(theme.caption_size())
                     .text_color(theme.status_attention())
                     .whitespace_normal()
                     .child(theme::selectable::label(text)),

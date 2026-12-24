@@ -69,7 +69,7 @@ pub(super) fn render_memory_picker_popover(
                     div()
                         .font(ui::ui_font())
                         .text_size(theme.helper_size())
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.ink())
                         .child(i18n.t("memory.pick_button")),
                 )

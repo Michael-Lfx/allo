@@ -204,7 +204,7 @@ impl RenderOnce for ScopeConfirmCard {
                         .py(px(1.))
                         .rounded(theme.radius_control())
                         .bg(theme.soft())
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .text_color(theme.muted())
                         .child(crate::selectable::label(tag)),
                 )
@@ -227,7 +227,7 @@ impl RenderOnce for ScopeConfirmCard {
         if !summary.is_empty() {
             card = card.child(
                 div()
-                    .text_xs()
+                    .text_size(theme.caption_size())
                     .text_color(theme.ink())
                     .whitespace_normal()
                     .child(crate::selectable::label(summary)),
@@ -252,7 +252,7 @@ impl RenderOnce for ScopeConfirmCard {
                 .child(
                     div()
                         .flex_none()
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted())
                         .child(crate::selectable::label(root_label)),
@@ -261,7 +261,7 @@ impl RenderOnce for ScopeConfirmCard {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .text_color(theme.ink())
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -277,7 +277,7 @@ impl RenderOnce for ScopeConfirmCard {
         };
         card = card.child(
             div()
-                .text_xs()
+                .text_size(theme.caption_size())
                 .text_color(theme.muted())
                 .child(crate::selectable::label(scope_hint)),
         );
@@ -285,7 +285,7 @@ impl RenderOnce for ScopeConfirmCard {
         if !visible_targets.is_empty() {
             let mut list = v_flex().w_full().gap(px(4.)).child(
                 div()
-                    .text_xs()
+                    .text_size(theme.caption_size())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.muted())
                     .child(crate::selectable::label(targets_heading)),
@@ -310,7 +310,7 @@ impl RenderOnce for ScopeConfirmCard {
                         .child(
                             div()
                                 .flex_none()
-                                .text_xs()
+                                .text_size(theme.caption_size())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.ink())
                                 .child(crate::selectable::label(
@@ -321,7 +321,7 @@ impl RenderOnce for ScopeConfirmCard {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_xs()
+                                .text_size(theme.caption_size())
                                 .text_color(theme.muted())
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -339,7 +339,7 @@ impl RenderOnce for ScopeConfirmCard {
                 );
                 list = list.child(
                     div()
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .text_color(theme.muted())
                         .child(crate::selectable::label(more_label)),
                 );

@@ -111,9 +111,9 @@ impl BoardView {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(12.))
+                                .text_size(self.theme.caption_size())
                                 .font_weight(if is_active {
-                                    FontWeight::SEMIBOLD
+                                    FontWeight::MEDIUM
                                 } else {
                                     FontWeight::NORMAL
                                 })
@@ -147,7 +147,7 @@ impl BoardView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_size(px(11.))
+                        .text_size(self.theme.caption_size())
                         .text_color(usage_color)
                         .child(usage_label),
                 )
@@ -164,7 +164,7 @@ impl BoardView {
             .trailing(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(selectable::label(self.t("board.ctx_compare_hint"))),
             )

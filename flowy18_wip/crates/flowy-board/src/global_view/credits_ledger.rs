@@ -207,7 +207,7 @@ impl BoardView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(12.))
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
                 .child(selectable::label(self.t("credits.loading")))
                 .into_any_element()
@@ -218,7 +218,7 @@ impl BoardView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(12.))
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
                 .child(selectable::label(self.t("board.ledger_empty")))
                 .into_any_element()
@@ -235,7 +235,7 @@ impl BoardView {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .text_size(px(11.))
+                    .text_size(self.theme.caption_size())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.muted())
                     .child(div().w(px(136.)).flex_none().child(
@@ -287,7 +287,7 @@ impl BoardView {
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .text_size(px(12.))
+                        .text_size(self.theme.caption_size())
                         .child(
                             div()
                                 .w(px(136.))
@@ -326,7 +326,7 @@ impl BoardView {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(11.5))
+                                .text_size(self.theme.caption_size())
                                 .text_color(self.theme.muted())
                                 .child(expire_str),
                         )
@@ -335,7 +335,7 @@ impl BoardView {
                                 .w(px(88.))
                                 .flex_none()
                                 .text_right()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(delta_color)
                                 .child(format_signed_credits(entry.delta)),
                         ),
@@ -374,7 +374,7 @@ impl BoardView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_size(px(11.))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(selectable::label(self.tf(
                         "board.ledger_footer_count",

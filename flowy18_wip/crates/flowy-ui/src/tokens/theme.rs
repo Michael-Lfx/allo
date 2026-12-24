@@ -121,6 +121,9 @@ impl ResolvedTheme {
         };
         Self { options, dark }
     }
+    /// Fixed-size chart ticks and notification counters with a 12px line box.
+    pub const MICRO_LABEL_SIZE: Pixels = px(10.);
+
     /// Small secondary copy stays legible when the user reduces the base size.
     pub fn caption_size(self) -> Pixels {
         px(f32::from(self.options.font_size.saturating_sub(2).max(12)))

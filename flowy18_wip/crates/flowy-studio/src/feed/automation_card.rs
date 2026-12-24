@@ -167,7 +167,7 @@ impl ChatFeed {
                 .py(px(2.))
                 .rounded(self.theme.radius_pill())
                 .bg(badge_bg)
-                .text_xs()
+                .text_size(self.theme.caption_size())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(badge_fg)
                 .child(status_label),
@@ -176,7 +176,7 @@ impl ChatFeed {
             row.child(
                 div()
                     .flex_none()
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(time),
             )
@@ -185,7 +185,7 @@ impl ChatFeed {
             row.child(
                 div()
                     .flex_none()
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(duration),
             )
@@ -351,7 +351,7 @@ impl ChatFeed {
                             .gap(px(4.))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(self.theme.caption_size())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(self.theme.muted())
                                     .child(self.t("auto.result_prompt_label")),
@@ -360,7 +360,7 @@ impl ChatFeed {
                                 div()
                                     .w_full()
                                     .min_w_0()
-                                    .text_xs()
+                                    .text_size(self.theme.caption_size())
                                     .text_color(self.theme.muted())
                                     .whitespace_normal()
                                     .child(crate::selectable::text(

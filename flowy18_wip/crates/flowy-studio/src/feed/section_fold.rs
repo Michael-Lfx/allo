@@ -392,7 +392,7 @@ pub(in crate::feed) fn render_section_bar(
             .child(
                 div()
                     .flex_none()
-                    .text_xs()
+                    .text_size(resolved.caption_size())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(resolved.muted())
                     .child(summary),
@@ -405,7 +405,7 @@ pub(in crate::feed) fn render_section_bar(
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_xs()
+                        .text_size(resolved.caption_size())
                         .text_color(resolved.muted().opacity(0.8))
                         .child(SharedString::from(format!(
                             "\u{00b7} {}",
@@ -444,7 +444,7 @@ pub(in crate::feed) fn render_pending_fold_banner(
                 .border_1()
                 .border_color(resolved.hairline())
                 .bg(resolved.output_soft().opacity(0.55))
-                .text_xs()
+                .text_size(resolved.caption_size())
                 .text_color(resolved.muted())
                 .child(SharedString::from(labels.pending.clone())),
         )

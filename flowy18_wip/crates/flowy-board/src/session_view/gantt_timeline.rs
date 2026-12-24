@@ -45,7 +45,7 @@ impl BoardView {
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .text_size(px(10.5))
+                .text_size(flowy_ui::ResolvedTheme::MICRO_LABEL_SIZE)
                 .text_color(self.theme.muted())
                 .child(div().w(px(140.)).flex_none().child(selectable::label(
                     self.t("board.gantt_lane_header"),
@@ -199,9 +199,9 @@ impl BoardView {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(11.5))
+                                .text_size(self.theme.caption_size())
                                 .font_weight(if selected {
-                                    FontWeight::SEMIBOLD
+                                    FontWeight::MEDIUM
                                 } else {
                                     FontWeight::NORMAL
                                 })
@@ -211,7 +211,7 @@ impl BoardView {
                         .child(
                             div()
                                 .flex_none()
-                                .text_size(px(10.))
+                                .text_size(flowy_ui::ResolvedTheme::MICRO_LABEL_SIZE)
                                 .text_color(self.theme.muted())
                                 .child(selectable::label(format!(
                                     "{ctx_pct}%"
@@ -317,8 +317,8 @@ impl BoardView {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .truncate()
-                                        .text_size(px(10.))
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(flowy_ui::ResolvedTheme::MICRO_LABEL_SIZE)
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(state.pill_fg(self.theme))
                                         .child(phase_label),
                                 ),

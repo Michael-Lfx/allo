@@ -160,7 +160,7 @@ impl BoardView {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(11.5))
+                                .text_size(self.theme.caption_size())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(text_color)
                                 .child(selectable::label(heading)),

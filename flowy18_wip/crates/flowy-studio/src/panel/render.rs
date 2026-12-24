@@ -819,7 +819,7 @@ impl StudioPanel {
             .gap(gpui::px(2.))
             .child(
                 gpui::div()
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
                     .text_color(if selected {
                         theme.selected_ink()
                     } else {
@@ -829,7 +829,7 @@ impl StudioPanel {
             )
             .child(
                 gpui::div()
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
                     .text_color(theme.muted())
                     .whitespace_normal()
                     .child(hint),
@@ -859,14 +859,14 @@ impl StudioPanel {
                 .gap(self.theme.space(8.))
                 .child(
                     gpui::div()
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.ink())
                         .whitespace_normal()
                         .child(self.t("permission.full_access_confirm_body")),
                 )
                 .child(
                     gpui::div()
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .whitespace_normal()
                         .child(

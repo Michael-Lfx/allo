@@ -96,7 +96,7 @@ pub(super) fn render_disambiguation_card(
                 .py(theme.space(8.))
                 .rounded(theme.radius_control())
                 .bg(theme.soft().opacity(0.5))
-                .text_xs()
+                .text_size(theme.caption_size())
                 .text_color(theme.muted())
                 .whitespace_normal()
                 .child(crate::selectable::label(
@@ -171,7 +171,7 @@ pub(super) fn render_disambiguation_card(
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(theme.caption_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.ink())
                             .overflow_hidden()
@@ -182,7 +182,7 @@ pub(super) fn render_disambiguation_card(
                     .when_some(subtitle, |col, sub| {
                         col.child(
                             div()
-                                .text_xs()
+                                .text_size(theme.caption_size())
                                 .text_color(theme.muted())
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -204,7 +204,7 @@ pub(super) fn render_disambiguation_card(
                                 .py(px(1.))
                                 .rounded(theme.radius_control())
                                 .bg(theme.soft())
-                                .text_xs()
+                                .text_size(theme.caption_size())
                                 .text_color(theme.muted())
                                 .child(crate::selectable::label(ext_tag)),
                         )
@@ -275,7 +275,7 @@ pub(super) fn render_disambiguation_card(
     .when(!boundary.is_empty(), |card| {
         card.child(
             div()
-                .text_xs()
+                .text_size(theme.caption_size())
                 .text_color(theme.muted())
                 .whitespace_normal()
                 .child(crate::selectable::label(boundary)),
@@ -284,7 +284,7 @@ pub(super) fn render_disambiguation_card(
     .when(!prompt_line.is_empty(), |card| {
         card.child(
             div()
-                .text_xs()
+                .text_size(theme.caption_size())
                 .text_color(theme.ink().opacity(0.85))
                 .whitespace_normal()
                 .child(crate::selectable::label(prompt_line)),

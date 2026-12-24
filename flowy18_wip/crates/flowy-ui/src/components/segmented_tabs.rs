@@ -572,7 +572,7 @@ impl RenderOnce for SegmentedControl {
                         .line_height(seg_line_h)
                         .whitespace_nowrap()
                         .font_weight(if opt.selected {
-                            FontWeight::SEMIBOLD
+                            FontWeight::MEDIUM
                         } else {
                             FontWeight::NORMAL
                         })

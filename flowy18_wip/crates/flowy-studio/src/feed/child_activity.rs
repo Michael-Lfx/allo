@@ -184,7 +184,10 @@ impl ChatFeed {
         let value = format!("{secs}.{}", ms % 1000 / 100);
         let text = self.tf("chat.duration_secs", &[("n", &value)]);
         let policy = self.effective_motion_policy(cx);
-        let label = div().text_xs().text_color(self.theme.muted()).child(text);
+        let label = div()
+            .text_size(self.theme.caption_size())
+            .text_color(self.theme.muted())
+            .child(text);
         Some(if motion::travel_scale(policy) > 0. {
             motion::counter_roll_reveal(
                 SharedString::from(format!("time-{id}-{secs}")),
@@ -240,7 +243,7 @@ impl ChatFeed {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_sm()
+                    .text_size(self.theme.caption_size())
                     .text_color(if group.state == State::Active {
                         self.theme.ink()
                     } else {
@@ -444,7 +447,7 @@ impl ChatFeed {
                 .flex()
                 .flex_col()
                 .items_start()
-                .text_xs()
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
                 .child(div().w_full().pl(px(32.)).child(details))
                 .child(footer)
@@ -505,8 +508,8 @@ impl ChatFeed {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_size(self.theme.caption_size())
+                    .font_weight(gpui::FontWeight::NORMAL)
                     .child(text),
             );
         Some(motion::settled_collapse_reveal(

@@ -89,7 +89,7 @@ impl ChatFeed {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(fg)
                         .child(summary),
@@ -192,7 +192,7 @@ impl ChatFeed {
             .flex()
             .items_center()
             .gap(px(13.))
-            .text_xs()
+            .text_size(t.caption_size())
             .text_color(t.muted())
             .child(icons::workflow().size(px(15.)).flex_none())
             .child(div().flex_1().min_w_0().truncate().child(subtitle))
@@ -362,8 +362,8 @@ impl ChatFeed {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_size(self.theme.caption_size())
+                    .font_weight(gpui::FontWeight::NORMAL)
                     .text_color(
                         if matches!(qs.phase, QuestionTurnPhase::Failed) {
                             color
@@ -380,7 +380,7 @@ impl ChatFeed {
                     el.child(
                         div()
                             .flex_none()
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.danger())
                             .child(self.t("chat.question_retrying")),
                     )

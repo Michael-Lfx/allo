@@ -49,8 +49,8 @@ impl WorkbenchDrawer {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(self.theme.caption_size())
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.danger())
                             .child(crate::selectable::label(
                                 self.t("drawer.section_needs_fix"),
@@ -59,7 +59,7 @@ impl WorkbenchDrawer {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .whitespace_normal()
                     .child(crate::selectable::label(
@@ -97,7 +97,7 @@ impl WorkbenchDrawer {
                     .gap(self.theme.space(6.))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
                             .overflow_hidden()
@@ -110,7 +110,7 @@ impl WorkbenchDrawer {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .whitespace_normal()
                             .child(crate::selectable::text(

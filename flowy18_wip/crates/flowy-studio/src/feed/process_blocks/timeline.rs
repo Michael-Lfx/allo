@@ -194,7 +194,7 @@ impl ChatFeed {
             .border_l_1()
             .border_color(self.theme.hairline())
             .gap(self.theme.space(4.))
-            .text_xs()
+            .text_size(self.theme.caption_size())
             .text_color(self.theme.muted());
         let multiple = meta.progress.groups.len() > 1;
         for group in &meta.progress.groups {

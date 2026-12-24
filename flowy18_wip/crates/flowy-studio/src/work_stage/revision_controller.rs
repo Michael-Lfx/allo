@@ -784,7 +784,7 @@ pub fn render_revision_status_banner(
                 .border_1()
                 .border_color(theme.hairline())
                 .bg(theme.soft())
-                .text_xs()
+                .text_size(theme.caption_size())
                 .text_color(theme.ink())
                 .child(i18n.t("work_stage.revision_submitting"))
                 .into_any_element(),
@@ -800,7 +800,7 @@ pub fn render_revision_status_banner(
                 .border_1()
                 .border_color(theme.status_active().opacity(0.45))
                 .bg(theme.card())
-                .text_xs()
+                .text_size(theme.caption_size())
                 .text_color(theme.status_active())
                 .child(i18n.t("work_stage.revision_accepted"))
                 .into_any_element(),
@@ -816,7 +816,7 @@ pub fn render_revision_status_banner(
                 .border_1()
                 .border_color(theme.status_active().opacity(0.45))
                 .bg(theme.card())
-                .text_xs()
+                .text_size(theme.caption_size())
                 .text_color(theme.status_active())
                 .child(i18n.t("work_stage.revision_running"))
                 .into_any_element(),
@@ -850,7 +850,7 @@ pub fn render_revision_status_banner(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
+                            .text_size(theme.caption_size())
                             .text_color(theme.danger())
                             .whitespace_normal()
                             .child(crate::selectable::label(detail)),
@@ -905,7 +905,7 @@ pub fn render_revision_status_banner(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
+                            .text_size(theme.caption_size())
                             .text_color(theme.status_attention())
                             .whitespace_normal()
                             .child(crate::selectable::label(

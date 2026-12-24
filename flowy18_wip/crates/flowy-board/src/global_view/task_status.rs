@@ -134,8 +134,8 @@ impl BoardView {
                     .gap(px(4.))
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(self.theme.caption_size())
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
                             .child(selectable::label(
                                 self.t("board.empty_title"),
@@ -143,7 +143,7 @@ impl BoardView {
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .child(selectable::label(
                                 self.t("board.empty_detail"),
@@ -292,7 +292,7 @@ impl BoardView {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .truncate()
-                .text_size(px(11.))
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
                 .child(selectable::label(self.t("board.direct_turn_tag")))
                 .into_any_element()
@@ -375,7 +375,7 @@ impl BoardView {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(13.))
+                                .text_size(self.theme.body_size())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(self.theme.ink())
                                 .child(group.title.clone()),
@@ -391,7 +391,7 @@ impl BoardView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_size(px(11.5))
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(sub_line)
                         .test_support(),
@@ -414,7 +414,7 @@ impl BoardView {
                         .py(px(1.))
                         .rounded(self.theme.radius_pill())
                         .bg(badge_bg)
-                        .text_size(px(10.5))
+                        .text_size(self.theme.caption_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(badge_fg)
                         .child(selectable::label(badge_text)),
@@ -459,7 +459,7 @@ impl BoardView {
                     div()
                         .w(px(30.))
                         .text_right()
-                        .text_size(px(11.))
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(selectable::label(format!("{peak_pct}%"))),
                 ),
@@ -472,7 +472,7 @@ impl BoardView {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .truncate()
-                .text_size(px(11.))
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
                 .child(credit_label),
         )

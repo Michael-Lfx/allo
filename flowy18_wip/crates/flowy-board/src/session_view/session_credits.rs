@@ -213,15 +213,15 @@ impl BoardView {
                             .items_center()
                             .justify_between()
                             .gap(px(4.))
-                            .text_size(px(11.))
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .child(head_title)
                             .child(head_meta),
                     )
                     .child(
                         div()
-                            .text_size(px(18.))
-                            .font_weight(FontWeight::BOLD)
+                            .text_size(self.theme.page_title_size())
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
                             .child(val_str),
                     )
@@ -246,7 +246,7 @@ impl BoardView {
                     .items_center()
                     .gap(px(5.))
                     .py(px(2.))
-                    .text_size(px(11.5))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(rotating_chevron(
                         "board-turn-ledger-chevron",
@@ -357,7 +357,7 @@ impl BoardView {
                         .items_center()
                         .justify_between()
                         .gap(px(6.))
-                        .text_size(px(11.))
+                        .text_size(self.theme.caption_size())
                         .child(
                             div()
                                 .flex()
@@ -401,7 +401,7 @@ impl BoardView {
                         .child(
                             div()
                                 .flex_none()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(self.theme.ink())
                                 .child(creds_lbl),
                         )
@@ -442,7 +442,7 @@ impl BoardView {
                                     .items_center()
                                     .justify_between()
                                     .gap(px(6.))
-                                    .text_size(px(10.5))
+                                    .text_size(self.theme.caption_size())
                                     .child(
                                         div()
                                             .flex_1()
@@ -485,7 +485,7 @@ impl BoardView {
                             .px(px(8.))
                             .py(px(5.))
                             .rounded_b(inner_radius)
-                            .text_size(px(10.5))
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .child(selectable::label(self.tf(
                                 "board.session_turns_legacy_sub",
@@ -549,7 +549,7 @@ impl BoardView {
                     .items_center()
                     .justify_between()
                     .gap(px(4.))
-                    .text_size(px(11.))
+                    .text_size(self.theme.caption_size())
                     .child(div().text_color(self.theme.muted()).child(
                         selectable::label(
                             self.t("board.session_credits_title"),
@@ -563,14 +563,14 @@ impl BoardView {
             )
             .child(
                 div()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(self.theme.body_size())
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.ink())
                     .child(selectable::label(value)),
             )
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(sub),
             )

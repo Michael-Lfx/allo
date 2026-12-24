@@ -304,7 +304,7 @@ fn muted_caption(theme: ResolvedTheme, text: String) -> Div {
 
 fn field_label(theme: ResolvedTheme, text: String) -> Div {
     let el = div().text_size(theme.body_size()).text_color(theme.ink());
-    el.font_weight(FontWeight::SEMIBOLD).child(text)
+    el.font_weight(FontWeight::MEDIUM).child(text)
 }
 
 fn brand_pane(
@@ -319,10 +319,10 @@ fn brand_pane(
     let logo = logo.border_color(theme.hairline()).bg(theme.card());
     let logo = logo.justify_center().child(product_mark(30.));
     let name = div()
-        .text_size(theme.heading_size())
+        .text_size(theme.page_title_size())
         .text_color(theme.ink());
     let name = name
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::MEDIUM)
         .child(crate::brand::product().to_string());
     let header = h_flex()
         .absolute()
@@ -434,7 +434,7 @@ fn progress_step(
             .into_any_element()
     };
     let weight = if active {
-        FontWeight::SEMIBOLD
+        FontWeight::MEDIUM
     } else {
         FontWeight::NORMAL
     };
@@ -571,8 +571,8 @@ fn otp_cells(theme: ResolvedTheme, code: &str) -> impl IntoElement {
             .justify_center()
             .text_color(theme.ink());
         let cell = cell
-            .text_size(theme.heading_size())
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(theme.page_title_size())
+            .font_weight(FontWeight::MEDIUM)
             .font_family(theme::mono_font().family)
             .child(text);
         row = row.child(cell);

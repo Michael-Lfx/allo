@@ -164,7 +164,7 @@ impl BoardView {
                     .into_any_element()
             } else {
                 div()
-                    .text_size(px(11.5))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(selectable::label(self.t("board.work_access_empty")))
                     .into_any_element()
@@ -173,7 +173,7 @@ impl BoardView {
                 .trailing(
                     div()
                         .flex_none()
-                        .text_size(px(11.5))
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(selectable::label(
                             self.t("board.local_stats_tag"),
@@ -199,7 +199,7 @@ impl BoardView {
                 ModelCallsCardState::Loading => (
                     String::new(),
                     div()
-                        .text_size(px(11.5))
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(selectable::label(self.t("credits.loading")))
                         .into_any_element(),
@@ -207,7 +207,7 @@ impl BoardView {
                 ModelCallsCardState::Unavailable => (
                     self.t("credits.unavailable"),
                     div()
-                        .text_size(px(11.5))
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(selectable::label(
                             self.t("board.billing_load_failed"),
@@ -217,7 +217,7 @@ impl BoardView {
                 ModelCallsCardState::Empty => (
                     self.t("board.model_calls_empty_tag"),
                     div()
-                        .text_size(px(11.5))
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(selectable::label(
                             self.t("board.model_calls_empty_desc"),
@@ -276,7 +276,7 @@ impl BoardView {
                                 .items_center()
                                 .justify_between()
                                 .gap(px(6.))
-                                .text_size(px(11.5))
+                                .text_size(self.theme.caption_size())
                                 .child(
                                     div()
                                         .flex_1()
@@ -363,7 +363,7 @@ impl BoardView {
             card = card.trailing(
                 div()
                     .flex_none()
-                    .text_size(px(11.5))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(selectable::label(subtitle)),
             );
@@ -475,7 +475,7 @@ impl BoardView {
                             .items_center()
                             .justify_between()
                             .gap(px(6.))
-                            .text_size(px(11.5))
+                            .text_size(self.theme.caption_size())
                             .child(
                                 div()
                                     .flex_1()
@@ -525,7 +525,7 @@ impl BoardView {
                             .items_center()
                             .justify_between()
                             .gap(px(6.))
-                            .text_size(px(11.))
+                            .text_size(self.theme.caption_size())
                             .child(div().text_color(self.theme.muted()).child(
                                 self.t("board.credits_expired_audit_label"),
                             ))
@@ -581,7 +581,7 @@ impl BoardView {
             RemoteLoadState::Loading | RemoteLoadState::Idle => (
                 String::new(),
                 div()
-                    .text_size(px(11.5))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(selectable::label(self.t("credits.loading")))
                     .into_any_element(),
@@ -589,7 +589,7 @@ impl BoardView {
             RemoteLoadState::Error | RemoteLoadState::Unavailable => (
                 self.t("credits.unavailable"),
                 div()
-                    .text_size(px(11.5))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(selectable::label(
                         self.t("board.billing_load_failed"),
@@ -605,7 +605,7 @@ impl BoardView {
             card = card.trailing(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(sub_label),
             );
@@ -664,7 +664,7 @@ impl BoardView {
             .trailing(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(peak_label),
             )
@@ -683,7 +683,9 @@ impl BoardView {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .text_size(px(10.))
+                            .text_size(
+                                flowy_ui::ResolvedTheme::MICRO_LABEL_SIZE,
+                            )
                             .text_color(self.theme.muted())
                             .child("00:00")
                             .child("06:00")

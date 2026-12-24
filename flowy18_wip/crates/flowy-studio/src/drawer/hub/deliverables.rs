@@ -138,8 +138,8 @@ impl WorkbenchDrawer {
                     .gap(self.theme.space(8.))
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(self.theme.caption_size())
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.muted())
                             .child(crate::selectable::label(
                                 self.t("drawer.section_deliverables"),
@@ -215,7 +215,7 @@ impl WorkbenchDrawer {
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .text_xs()
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
                 .child(crate::motion::rotating_chevron(
                     "drawer-hub-files-chevron",
@@ -335,7 +335,7 @@ impl WorkbenchDrawer {
                     .gap(px(1.))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
                             .overflow_hidden()
@@ -346,7 +346,7 @@ impl WorkbenchDrawer {
                     .when(show_full_sub, |col| {
                         col.child(
                             div()
-                                .text_xs()
+                                .text_size(self.theme.caption_size())
                                 .text_color(self.theme.muted())
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -535,7 +535,7 @@ impl WorkbenchDrawer {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_xs()
+                                .text_size(self.theme.caption_size())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if is_missing {
                                     self.theme.muted()
@@ -551,7 +551,7 @@ impl WorkbenchDrawer {
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -612,8 +612,8 @@ impl WorkbenchDrawer {
                 div()
                     .pt(self.theme.space(6.))
                     .pb(px(2.))
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(self.theme.caption_size())
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.muted())
                     .child(crate::selectable::label(section_title)),
             );
@@ -711,7 +711,7 @@ impl WorkbenchDrawer {
                     .gap(px(1.))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
                             .overflow_hidden()
@@ -722,7 +722,7 @@ impl WorkbenchDrawer {
                     .when(!meta.is_empty(), |col| {
                         col.child(
                             div()
-                                .text_xs()
+                                .text_size(self.theme.caption_size())
                                 .text_color(self.theme.muted())
                                 .overflow_hidden()
                                 .whitespace_nowrap()

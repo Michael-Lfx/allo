@@ -39,7 +39,7 @@ impl WorkbenchDrawer {
                     .gap(self.theme.space(8.))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .whitespace_normal()
                             .child(crate::selectable::label(self.t(key))),
@@ -145,7 +145,7 @@ impl WorkbenchDrawer {
                                     .child(
                                         div()
                                             .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .font_weight(FontWeight::MEDIUM)
                                             .text_color(self.theme.ink())
                                             .overflow_hidden()
                                             .whitespace_nowrap()
@@ -156,7 +156,7 @@ impl WorkbenchDrawer {
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_size(self.theme.caption_size())
                                             .text_color(self.theme.muted())
                                             .child(crate::selectable::text(
                                                 ("drawer-entry-meta", bytes),
@@ -171,7 +171,7 @@ impl WorkbenchDrawer {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .whitespace_normal()
                             .child(crate::selectable::label(
@@ -268,7 +268,7 @@ impl WorkbenchDrawer {
             .when_some(meta, |card, meta_text| {
                 card.child(
                     div()
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(crate::selectable::label(meta_text)),
                 )
@@ -282,9 +282,10 @@ impl WorkbenchDrawer {
                     .viewport_style({
                         let ink = self.theme.ink();
                         let font_family = theme::mono_font().family;
+                        let size = self.theme.caption_size();
                         move |s| {
                             s.pb(px(14.))
-                                .text_xs()
+                                .text_size(size)
                                 .text_color(ink)
                                 .font_family(font_family)
                         }
@@ -330,7 +331,7 @@ impl WorkbenchDrawer {
         .px(self.theme.space(8.))
         .py(px(4.))
         .rounded(self.theme.radius_control())
-        .text_xs()
+        .text_size(self.theme.caption_size())
         .into_any_element()
     }
 }

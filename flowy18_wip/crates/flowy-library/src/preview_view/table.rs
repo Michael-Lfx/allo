@@ -55,8 +55,8 @@ pub fn render_table_preview(
                             .flex_none()
                             .px(px(10.))
                             .py(px(6.))
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_size(t.caption_size())
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(t.ink())
                             .whitespace_normal()
                             .when(c + 1 < col_count, |cell| {
@@ -78,7 +78,7 @@ pub fn render_table_preview(
                         .flex_none()
                         .px(px(10.))
                         .py(px(6.))
-                        .text_xs()
+                        .text_size(t.caption_size())
                         .text_color(t.ink())
                         .whitespace_normal()
                         .when(c + 1 < col_count, |cell| {
@@ -92,7 +92,7 @@ pub fn render_table_preview(
                 div()
                     .px(px(10.))
                     .py(px(6.))
-                    .text_xs()
+                    .text_size(t.caption_size())
                     .text_color(t.muted())
                     .child("…"),
             )

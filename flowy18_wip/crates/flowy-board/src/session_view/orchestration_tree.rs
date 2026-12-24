@@ -95,8 +95,8 @@ impl BoardView {
                                     .gap(px(6.))
                                     .child(
                                         div()
-                                            .text_size(px(13.))
-                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_size(self.theme.body_size())
+                                            .font_weight(FontWeight::MEDIUM)
                                             .text_color(self.theme.ink())
                                             .child(selectable::label(self.t(
                                                 "board.lead_assistant_name",
@@ -111,12 +111,12 @@ impl BoardView {
                                             router_state.soft_bg(self.theme),
                                             router_state.pill_fg(self.theme),
                                         )
-                                        .text_size(px(10.)),
+                                        .text_size(self.theme.caption_size()),
                                     ),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(self.theme.caption_size())
                                     .text_color(self.theme.muted())
                                     .child(selectable::label(
                                         self.t("board.router_no_works"),
@@ -143,7 +143,7 @@ impl BoardView {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .truncate()
-                    .text_size(px(11.))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.ink())
                     .child(router_speech)
                     .test_support(),
@@ -287,8 +287,8 @@ impl BoardView {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(self.theme.caption_size())
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(self.theme.ink())
                                 .child(selectable::label(
                                     self.t("board.lead_assistant_name"),
@@ -296,8 +296,8 @@ impl BoardView {
                         )
                         .child(
                             div()
-                                .text_size(px(10.))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(self.theme.caption_size())
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(router_state.pill_fg(self.theme))
                                 .child(selectable::label(
                                     self.t(router_state.label_key()),
@@ -320,7 +320,7 @@ impl BoardView {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .truncate()
-                .text_size(px(10.5))
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
                 .child(router_speech)
                 .test_support(),
@@ -328,7 +328,7 @@ impl BoardView {
         .child(self.render_node_context_bar(router_pct, router_free))
         .child(
             div()
-                .text_size(px(10.))
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
                 .child(selectable::label(self.tf(
                     "board.topo_works_count",
@@ -463,7 +463,7 @@ impl BoardView {
                 .items_center()
                 .justify_between()
                 .gap(px(10.))
-                .text_size(px(10.5))
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
                 .child(
                     div()
@@ -516,7 +516,7 @@ impl BoardView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_size(px(9.5))
+                    .text_size(self.theme.caption_size())
                     .child(div().text_color(self.theme.muted()).child(
                         selectable::label(self.t("board.ctx_short_label")),
                     ))

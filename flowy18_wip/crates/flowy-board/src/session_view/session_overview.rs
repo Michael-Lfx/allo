@@ -75,7 +75,7 @@ impl BoardView {
                     .gap(px(4.))
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .child(selectable::label(
                                 self.t("board.session_exec_mix"),
@@ -90,13 +90,13 @@ impl BoardView {
                             router_state.soft_bg(self.theme),
                             router_state.pill_fg(self.theme),
                         )
-                        .text_size(px(10.)),
+                        .text_size(self.theme.caption_size()),
                     ),
             )
             .child(
                 div()
-                    .text_size(px(18.))
-                    .font_weight(FontWeight::BOLD)
+                    .text_size(self.theme.page_title_size())
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.ink())
                     .child(if works.is_empty() {
                         self.t("board.direct_turn_tag")
@@ -152,7 +152,7 @@ impl BoardView {
             )
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(if works.is_empty() {
                         self.t("board.session_direct_sub")
@@ -197,7 +197,7 @@ impl BoardView {
             overview_card = overview_card.trailing(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(rel_time.to_owned()),
             );

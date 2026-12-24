@@ -74,14 +74,14 @@ impl WorkbenchDrawer {
             .gap(self.theme.space(8.))
             .child(
                 div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(self.theme.caption_size())
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.muted())
                     .child(self.t("drawer.steps_summary_title")),
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(self.tf(
                         "drawer.step_count",
@@ -184,7 +184,7 @@ impl WorkbenchDrawer {
             div()
                 .flex_1()
                 .min_w_0()
-                .text_xs()
+                .text_size(self.theme.caption_size())
                 .text_color(if turn.user_prompt.is_empty() {
                     self.theme.muted()
                 } else {
@@ -218,7 +218,7 @@ impl WorkbenchDrawer {
             row.child(
                 div()
                     .flex_none()
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(crate::selectable::label(format!(
                         "{} {}",
@@ -230,7 +230,7 @@ impl WorkbenchDrawer {
         .child(
             div()
                 .flex_none()
-                .text_xs()
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
                 .child(if turn.user_prompt.is_empty() {
                     String::new()
@@ -409,7 +409,7 @@ impl WorkbenchDrawer {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(color)
                             .overflow_hidden()
@@ -421,7 +421,7 @@ impl WorkbenchDrawer {
         if !issues_text.is_empty() {
             card = card.child(
                 div()
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .whitespace_normal()
                     .child(bounded_redacted_text(

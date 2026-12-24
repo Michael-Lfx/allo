@@ -191,7 +191,7 @@ impl WorkStageCanvasView {
                     .child(
                         div()
                             .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.ink())
                             .child(crate::selectable::label(
                                 self.receipt_owner.clone(),
@@ -217,7 +217,7 @@ impl WorkStageCanvasView {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(theme.caption_size())
                     .text_color(theme.muted())
                     .whitespace_normal()
                     .child(crate::selectable::label(
@@ -412,7 +412,7 @@ impl WorkStageCanvasView {
                             .flex_1()
                             .min_w_0()
                             .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.ink())
                             .child(crate::selectable::label(clean_title)),
                     )
@@ -427,7 +427,7 @@ impl WorkStageCanvasView {
                         .p(theme.space(8.))
                         .rounded(theme.radius_control())
                         .bg(theme.status_attention_bg())
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .text_color(theme.status_attention())
                         .whitespace_normal()
                         .child(crate::selectable::label(
@@ -448,7 +448,7 @@ impl WorkStageCanvasView {
                         .py(px(6.))
                         .rounded(theme.radius_control())
                         .bg(theme.output_soft())
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .text_color(theme.muted())
                         .whitespace_normal()
                         .child(crate::selectable::label(
@@ -648,8 +648,8 @@ impl WorkStageCanvasView {
             .gap(px(6.))
             .child(
                 div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(theme.caption_size())
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.status_attention())
                     .child(crate::selectable::label(
                         self.i18n.t("drawer.reason_title"),
@@ -658,7 +658,7 @@ impl WorkStageCanvasView {
             .when(!reason_text.is_empty(), |card| {
                 card.child(
                     div()
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .text_color(theme.ink())
                         .whitespace_normal()
                         .child(crate::selectable::label(reason_text)),
@@ -796,7 +796,7 @@ impl WorkStageCanvasView {
                         None,
                         div()
                             .id(("work-msg-status", ix as u64))
-                            .text_xs()
+                            .text_size(theme.caption_size())
                             .text_color(theme.muted())
                             .child(crate::selectable::text(
                                 ("work-status-body", ix),
@@ -817,7 +817,7 @@ impl WorkStageCanvasView {
                     .rounded(theme.radius_card())
                     .border_1()
                     .border_color(theme.hairline())
-                    .text_xs()
+                    .text_size(theme.caption_size())
                     .text_color(theme.muted())
                     .child(self.i18n.t("work_stage.empty_messages"))
                     .into_any_element(),
@@ -886,8 +886,8 @@ impl WorkStageCanvasView {
                 .gap(px(4.))
                 .child(
                     div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(theme.caption_size())
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted())
                         .child(role_label),
                 )

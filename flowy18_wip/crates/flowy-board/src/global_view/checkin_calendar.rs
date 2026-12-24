@@ -283,7 +283,7 @@ impl BoardView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(11.5))
+                                    .text_size(self.theme.caption_size())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(self.theme.viz_green_ink())
                                     .child(selectable::label(text)),
@@ -293,7 +293,9 @@ impl BoardView {
                         row.child(
                             div()
                                 .flex_none()
-                                .text_size(px(10.5))
+                                .text_size(
+                                    flowy_ui::ResolvedTheme::MICRO_LABEL_SIZE,
+                                )
                                 .text_color(self.theme.muted())
                                 .child(time_hint),
                         )
@@ -318,7 +320,7 @@ impl BoardView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(11.5))
+                        .text_size(self.theme.caption_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.viz_warn_ink())
                         .child(selectable::label(
@@ -358,7 +360,7 @@ impl BoardView {
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(selectable::label(
                             self.t("board.checkin_auto_syncing"),
@@ -382,7 +384,7 @@ impl BoardView {
                 div()
                     .flex_1()
                     .text_center()
-                    .text_size(px(10.5))
+                    .text_size(flowy_ui::ResolvedTheme::MICRO_LABEL_SIZE)
                     .text_color(self.theme.muted())
                     .child(selectable::label(self.t(key))),
             );
@@ -449,9 +451,9 @@ impl BoardView {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .text_size(px(11.))
+                .text_size(self.theme.caption_size())
                 .font_weight(if checked || is_today {
-                    FontWeight::SEMIBOLD
+                    FontWeight::MEDIUM
                 } else {
                     FontWeight::NORMAL
                 })
@@ -531,8 +533,8 @@ impl BoardView {
             .gap(px(2.))
             .child(
                 div()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(self.theme.body_size())
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.ink())
                     .child(selectable::label(self.t("board.checkin_title"))),
             )
@@ -545,7 +547,7 @@ impl BoardView {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .truncate()
-                    .text_size(px(11.))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(total_days_label)
                     .test_support(),
@@ -586,8 +588,8 @@ impl BoardView {
                 div()
                     .min_w(px(68.))
                     .text_center()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(self.theme.caption_size())
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.ink())
                     .child(selectable::label(format!("{cal_y}-{cal_m:02}"))),
             )
@@ -644,7 +646,7 @@ impl BoardView {
                     .border_1()
                     .border_color(self.theme.hairline())
                     .bg(self.theme.canvas())
-                    .text_size(px(11.5))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(selectable::label(detail_text)),
             )

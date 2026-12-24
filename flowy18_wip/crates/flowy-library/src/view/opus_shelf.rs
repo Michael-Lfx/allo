@@ -115,7 +115,7 @@ impl LibraryPanel {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(t.caption_size())
                             .text_color(if missing {
                                 t.status_attention()
                             } else {

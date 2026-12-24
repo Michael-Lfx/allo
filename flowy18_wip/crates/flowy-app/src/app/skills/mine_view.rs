@@ -563,7 +563,7 @@ fn my_skill_details(
     let title = title.text_size(theme.body_size() + px(4.));
     let title = title
         .text_color(theme.ink())
-        .font_weight(FontWeight::SEMIBOLD);
+        .font_weight(FontWeight::MEDIUM);
     let title = title.child(skill.name.clone());
     let sub_txt =
         format!("{} · {}", i18n.t(origin_key(skill)), skill.id.version);

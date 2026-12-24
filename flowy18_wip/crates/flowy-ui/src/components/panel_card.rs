@@ -128,8 +128,8 @@ impl RenderOnce for PanelCard {
                     .when(has_default_title, |row| {
                         row.child(
                             div()
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(theme.body_size())
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.ink())
                                 .child(selectable::text(title_id, self.title)),
                         )
@@ -137,7 +137,7 @@ impl RenderOnce for PanelCard {
                     .when_some(self.subtitle, |row, subtitle| {
                         row.child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(theme.caption_size())
                                 .text_color(theme.muted())
                                 .child(selectable::text(subtitle_id, subtitle)),
                         )

@@ -278,12 +278,7 @@ impl WorkbenchDrawer {
                                 .bg(self.theme.ink().opacity(0.7)),
                         )
                     })
-                    .bg(if active {
-                        self.theme.soft()
-                    } else {
-                        self.theme.canvas()
-                    })
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
                     .font_weight(if active {
                         FontWeight::MEDIUM
                     } else {
@@ -362,7 +357,7 @@ impl WorkbenchDrawer {
             .when(is_member, |col| {
                 col.child(
                     div()
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(self.t("drawer.work_read_only")),
                 )
@@ -391,7 +386,7 @@ impl WorkbenchDrawer {
                                     .flex_1()
                                     .min_w_0()
                                     .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(self.theme.ink())
                                     .whitespace_normal()
                                     .child(crate::selectable::label(

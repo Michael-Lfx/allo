@@ -859,6 +859,35 @@ mod tests {
     }
 
     #[test]
+    fn typography_roles_stay_in_sync_across_user_sizes() {
+        for size in 12..=16 {
+            let t = theme(size);
+            for (level, expected) in [
+                (TitleLevel::Page, t.page_title_size()),
+                (TitleLevel::Section, t.section_title_size()),
+                (TitleLevel::Card, t.section_title_size()),
+                (TitleLevel::Item, t.body_size()),
+            ] {
+                let metrics = t.title_metrics(level, px(800.));
+                assert_eq!(metrics.size, expected);
+                assert_eq!(metrics.weight, FontWeight::MEDIUM);
+            }
+            for role in [TextRole::Caption, TextRole::Meta] {
+                let metrics = t.text_metrics(role);
+                assert_eq!(metrics.size, t.caption_size());
+                assert_eq!(metrics.weight, FontWeight::NORMAL);
+                assert!(
+                    metrics.size >= px(12.) && metrics.size <= t.body_size()
+                );
+            }
+            assert_eq!(
+                t.text_metrics(TextRole::Body).weight,
+                FontWeight::NORMAL
+            );
+        }
+    }
+
+    #[test]
     fn type_scale_aligns_with_resolved_theme_and_clamps_caption_at_12px() {
         let base = theme(14);
         let page = base.title_metrics(TitleLevel::Page, px(1280.));

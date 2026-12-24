@@ -124,11 +124,11 @@ pub fn render_calls_timeline(
                 .border_color(underline)
                 .cursor_pointer()
                 .hover(move |s| s.text_color(palette.ink()))
-                .text_xs()
+                .text_size(palette.caption_size())
                 .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
                     FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
                 })
                 .text_color(fg)
                 .child(label)
@@ -177,7 +177,7 @@ pub fn render_calls_timeline(
                 .w_full()
                 .px(palette.space(12.))
                 .py(palette.space(20.))
-                .text_xs()
+                .text_size(palette.caption_size())
                 .text_color(palette.muted())
                 .text_center()
                 .whitespace_normal()
@@ -231,7 +231,7 @@ pub fn render_calls_timeline(
             div()
                 .w_full()
                 .pt(px(4.))
-                .text_size(px(11.))
+                .text_size(palette.caption_size())
                 .text_color(palette.muted())
                 .child(theme::selectable::label(props.i18n.tf(
                     "board.trace_capped_hint",
@@ -349,15 +349,15 @@ fn render_turn_section(
             .overflow_hidden()
             .whitespace_nowrap()
             .truncate()
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(palette.caption_size())
+            .font_weight(FontWeight::MEDIUM)
             .text_color(palette.muted())
             .child(heading),
     )
     .child(
         div()
             .flex_none()
-            .text_size(px(11.))
+            .text_size(palette.caption_size())
             .text_color(palette.muted())
             .child(count_label),
     )
@@ -541,7 +541,7 @@ fn render_span_row(
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .text_xs()
+                            .text_size(palette.caption_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(name_color)
                             .child(display_name),
@@ -550,7 +550,7 @@ fn render_span_row(
                         r.child(
                             div()
                                 .flex_none()
-                                .text_size(px(11.))
+                                .text_size(palette.caption_size())
                                 .text_color(palette.muted())
                                 .child(meta),
                         )
@@ -560,7 +560,7 @@ fn render_span_row(
                 col.child(
                     div()
                         .w_full()
-                        .text_size(px(11.5))
+                        .text_size(palette.caption_size())
                         .text_color(palette.muted())
                         .when(!expanded, |el| {
                             el.overflow_hidden().whitespace_nowrap().truncate()

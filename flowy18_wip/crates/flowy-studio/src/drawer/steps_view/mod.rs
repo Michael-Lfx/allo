@@ -93,7 +93,7 @@ impl WorkbenchDrawer {
         let Some(sid) = active_session else {
             return div()
                 .p(self.theme.space(12.))
-                .text_xs()
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
                 .child(self.t("drawer.work_no_steps"))
                 .into_any_element();
@@ -133,8 +133,8 @@ impl WorkbenchDrawer {
             .gap(self.theme.space(6.))
             .child(
                 div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(self.theme.caption_size())
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.muted())
                     .child(section_heading),
             );
@@ -213,7 +213,7 @@ impl WorkbenchDrawer {
             .gap(px(2.))
             .child(
                 div()
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if expanded && can_expand {
                         self.theme.selected_ink()
@@ -228,7 +228,7 @@ impl WorkbenchDrawer {
             .when(!subtitle.is_empty() && (!can_expand || !expanded), |col| {
                 col.child(
                     div()
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .when(can_expand, |el| {
                             el.overflow_hidden().whitespace_nowrap().truncate()
@@ -322,7 +322,7 @@ impl WorkbenchDrawer {
                                 .child(
                                     div()
                                         .w_full()
-                                        .text_xs()
+                                        .text_size(self.theme.caption_size())
                                         .text_color(self.theme.ink())
                                         .whitespace_normal()
                                         .child(crate::selectable::text(

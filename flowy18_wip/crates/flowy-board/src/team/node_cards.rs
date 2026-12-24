@@ -366,7 +366,7 @@ impl TeamCanvasView {
                             } else {
                                 t.helper_size()
                             })
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(t.ink())
                             .child(scene.root_label.clone()),
                     )
@@ -446,7 +446,7 @@ impl TeamCanvasView {
             } else {
                 t.helper_size()
             })
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(FontWeight::MEDIUM)
             .text_color(t.ink())
             .child(member.disambiguated_title.clone());
         let status = theme::StatusPill::new(status_text)

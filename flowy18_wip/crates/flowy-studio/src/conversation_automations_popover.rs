@@ -196,7 +196,7 @@ impl RenderOnce for ConversationAutomationsPopover {
                             .when_some(status, |row, text| {
                                 row.child(
                                     div()
-                                        .text_xs()
+                                        .text_size(theme.caption_size())
                                         .text_color(if running {
                                             theme.ink()
                                         } else {
@@ -212,7 +212,7 @@ impl RenderOnce for ConversationAutomationsPopover {
                             .flex_wrap()
                             .items_center()
                             .gap(theme.space(8.))
-                            .text_xs()
+                            .text_size(theme.caption_size())
                             .text_color(theme.muted())
                             .child(crate::selectable::label(
                                 self.i18n.t(state_key(automation)),
@@ -227,7 +227,7 @@ impl RenderOnce for ConversationAutomationsPopover {
                     .when_some(automation.next_run_at_ms, |col, time| {
                         col.child(
                             div()
-                                .text_xs()
+                                .text_size(theme.caption_size())
                                 .text_color(theme.muted())
                                 .child(crate::selectable::label(self.i18n.tf(
                                     "auto.next_run",
@@ -237,7 +237,7 @@ impl RenderOnce for ConversationAutomationsPopover {
                     })
                     .when(unconfirmed, |col| {
                         col.child(
-                            div().text_xs().text_color(theme.ink()).child(
+                            div().text_size(theme.caption_size()).text_color(theme.ink()).child(
                                 crate::selectable::label(
                                     self.i18n.t("auto.needs_confirm"),
                                 ),
@@ -248,7 +248,7 @@ impl RenderOnce for ConversationAutomationsPopover {
                                 .p(px(8.))
                                 .rounded(theme.radius_control())
                                 .bg(theme.soft())
-                                .text_xs()
+                                .text_size(theme.caption_size())
                                 .whitespace_normal()
                                 .child(
                                     action_text(&automation.action).to_owned(),
@@ -256,7 +256,7 @@ impl RenderOnce for ConversationAutomationsPopover {
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(theme.caption_size())
                                 .text_color(theme.muted())
                                 .child(crate::selectable::label(
                                     self.i18n.t(access_key(automation.access)),
@@ -337,7 +337,7 @@ impl RenderOnce for ConversationAutomationsPopover {
             .child(
                 div()
                     .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .pb(px(4.))
                     .child(crate::selectable::label(
                         self.i18n.t("auto.conv_title"),

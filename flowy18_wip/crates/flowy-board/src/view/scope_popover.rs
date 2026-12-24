@@ -58,9 +58,9 @@ impl BoardView {
             .gap(px(8.))
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(self.theme.caption_size())
                     .font_weight(if is_global {
-                        FontWeight::SEMIBOLD
+                        FontWeight::MEDIUM
                     } else {
                         FontWeight::NORMAL
                     })
@@ -164,9 +164,9 @@ impl BoardView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_size(px(12.5))
+                        .text_size(self.theme.caption_size())
                         .font_weight(if selected {
-                            FontWeight::SEMIBOLD
+                            FontWeight::MEDIUM
                         } else {
                             FontWeight::NORMAL
                         })
@@ -177,7 +177,7 @@ impl BoardView {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(10.5))
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(theme::selectable::label(meta)),
                 )

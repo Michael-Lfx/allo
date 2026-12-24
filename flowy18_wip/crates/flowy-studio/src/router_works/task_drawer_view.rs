@@ -168,7 +168,7 @@ fn render_header(
                 .min_w_0()
                 .font(theme::ui_font())
                 .text_size(theme.helper_size())
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.ink())
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -357,9 +357,9 @@ fn render_row(
                         .font(theme::ui_font())
                         .text_size(theme.helper_size())
                         .font_weight(if selected {
-                            FontWeight::SEMIBOLD
-                        } else {
                             FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
                         })
                         .text_color(if selected {
                             theme.selected_ink()

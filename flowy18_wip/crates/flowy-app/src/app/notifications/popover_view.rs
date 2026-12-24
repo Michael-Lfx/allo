@@ -189,7 +189,7 @@ fn popover_header(
         ));
     }
     let title = ui_text(theme.section_title_size(), px(22.), theme.ink())
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::MEDIUM)
         .child(i18n.t("notifications.title"));
     let title_row = h_flex().w_full().justify_between().gap_2();
     let title_row = title_row.child(title).child(mark_all);
@@ -379,9 +379,9 @@ fn row_top_line(
         .font_weight(FontWeight::MEDIUM)
         .child(kind_label);
     let weight = if unread {
-        FontWeight::SEMIBOLD
-    } else {
         FontWeight::MEDIUM
+    } else {
+        FontWeight::NORMAL
     };
     let title = ui_text(title_size, px(18.), theme.ink())
         .flex_1()

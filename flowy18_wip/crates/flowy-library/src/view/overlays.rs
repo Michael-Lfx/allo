@@ -27,7 +27,7 @@ impl LibraryPanel {
             .flex()
             .items_center()
             .gap(px(12.))
-            .text_size(px(14.))
+            .text_size(theme.body_size())
             .line_height(px(20.))
             .font_weight(gpui::FontWeight::NORMAL)
             .text_color(theme.ink())

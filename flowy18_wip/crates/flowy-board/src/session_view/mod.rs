@@ -459,7 +459,7 @@ impl BoardView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_size(px(9.5))
+                        .text_size(flowy_ui::ResolvedTheme::MICRO_LABEL_SIZE)
                         .text_color(self.theme.muted())
                         .child(selectable::label(self.t(active_key))),
                 )
@@ -496,7 +496,9 @@ impl BoardView {
                     )
                     .child(
                         div()
-                            .text_size(px(9.5))
+                            .text_size(
+                                flowy_ui::ResolvedTheme::MICRO_LABEL_SIZE,
+                            )
                             .text_color(self.theme.muted())
                             .child(selectable::label(self.t(label_key))),
                     ),

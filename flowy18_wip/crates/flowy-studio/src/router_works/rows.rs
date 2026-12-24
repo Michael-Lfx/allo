@@ -173,7 +173,7 @@ pub(super) fn render_receipt_row(
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_xs()
+                                        .text_size(theme.caption_size())
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.ink())
                                         .overflow_hidden()
@@ -199,7 +199,7 @@ pub(super) fn render_receipt_row(
                         .when(!owner.trim().is_empty(), |col| {
                             col.child(
                                 div()
-                                    .text_xs()
+                                    .text_size(theme.caption_size())
                                     .text_color(theme.muted())
                                     .overflow_hidden()
                                     .whitespace_nowrap()
@@ -443,7 +443,7 @@ pub fn render_child_work_row(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_xs()
+                                    .text_size(theme.caption_size())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.ink())
                                     .overflow_hidden()
@@ -467,7 +467,7 @@ pub fn render_child_work_row(
                     .when_some(subtitle, |col, text| {
                         col.child(
                             div()
-                                .text_xs()
+                                .text_size(theme.caption_size())
                                 .text_color(theme.muted())
                                 .overflow_hidden()
                                 .whitespace_nowrap()

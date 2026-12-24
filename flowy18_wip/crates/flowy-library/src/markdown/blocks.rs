@@ -440,7 +440,8 @@ impl Renderer<'_> {
                 .into_any_element()
             }
             OwnedTag::Heading { level } => {
-                let heading_font = self.body_font().bold();
+                let mut heading_font = self.body_font();
+                heading_font.weight = gpui::FontWeight::MEDIUM;
                 let heading = self
                     .prose_inner(
                         children,
@@ -449,13 +450,11 @@ impl Renderer<'_> {
                         &mut false,
                         ProseKind::Heading,
                     )
-                    .text_size(px(if self.scope.is_some() {
-                        [22., 20., 18., 16., 15., 14.][*level as usize - 1]
-                    } else if *level as u8 <= 2 {
-                        20.
-                    } else {
-                        16.
-                    }));
+                    .text_size(match *level as u8 {
+                        1 => self.theme.page_title_size(),
+                        2 => self.theme.section_title_size(),
+                        _ => self.theme.body_size(),
+                    });
                 if self.interactive {
                     let mut label = String::new();
                     plain_text(children, &mut label);
@@ -575,7 +574,7 @@ impl Renderer<'_> {
                                 .items_center()
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(self.theme.caption_size())
                                         .cursor_text()
                                         .text_color(self.theme.muted())
                                         .child(SelectableText::new(

@@ -308,7 +308,7 @@ fn account_menu_plan_card(
                 .child(
                     menu_text(theme.body_size(), theme.ink())
                         .line_height(px(20.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .child(plan_label),
                 )
                 .child(

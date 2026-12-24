@@ -101,7 +101,7 @@ impl RenderOnce for StopHandoffView {
                     .gap(px(4.))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(theme.caption_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.ink())
                             .child(crate::selectable::label(title)),
@@ -109,7 +109,7 @@ impl RenderOnce for StopHandoffView {
                     .when_some(modified_line, |col, text| {
                         col.child(
                             div()
-                                .text_xs()
+                                .text_size(theme.caption_size())
                                 .text_color(theme.muted())
                                 .whitespace_normal()
                                 .child(crate::selectable::label(text)),
@@ -118,7 +118,7 @@ impl RenderOnce for StopHandoffView {
                     .when_some(verified_line, |col, text| {
                         col.child(
                             div()
-                                .text_xs()
+                                .text_size(theme.caption_size())
                                 .text_color(theme.muted())
                                 .whitespace_normal()
                                 .child(crate::selectable::label(text)),
@@ -127,7 +127,7 @@ impl RenderOnce for StopHandoffView {
                     .when_some(pending_line, |col, text| {
                         col.child(
                             div()
-                                .text_xs()
+                                .text_size(theme.caption_size())
                                 .text_color(theme.muted())
                                 .whitespace_normal()
                                 .child(crate::selectable::label(text)),
@@ -136,7 +136,7 @@ impl RenderOnce for StopHandoffView {
                     .when(!rollback.is_empty(), |col| {
                         col.child(
                             div()
-                                .text_xs()
+                                .text_size(theme.caption_size())
                                 .text_color(theme.muted())
                                 .whitespace_normal()
                                 .child(crate::selectable::label(rollback)),

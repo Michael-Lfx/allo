@@ -326,7 +326,7 @@ impl WorkbenchDrawer {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .whitespace_normal()
                     .child(crate::selectable::label(title)),
@@ -370,7 +370,7 @@ impl WorkbenchDrawer {
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .text_xs()
+                .text_size(self.theme.caption_size())
                 .text_color(if failed {
                     self.theme.status_attention()
                 } else {
@@ -410,7 +410,7 @@ impl WorkbenchDrawer {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
                             .child(crate::selectable::label(label)),
@@ -456,7 +456,7 @@ impl WorkbenchDrawer {
             div()
                 .flex_1()
                 .min_w_0()
-                .text_xs()
+                .text_size(self.theme.caption_size())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(self.theme.ink())
                 .overflow_hidden()

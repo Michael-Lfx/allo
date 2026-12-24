@@ -58,7 +58,7 @@ impl RenderOnce for WorkMemberBarView {
         )
         .child(
             div()
-                .text_xs()
+                .text_size(theme.caption_size())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.ink())
                 .whitespace_nowrap()
@@ -106,8 +106,8 @@ impl RenderOnce for WorkMemberBarView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(theme.caption_size())
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.ink())
                             .child(clean_title),
                     ),
@@ -190,9 +190,9 @@ impl RenderOnce for WorkMemberBarView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .font_weight(if selected {
-                            FontWeight::SEMIBOLD
+                            FontWeight::MEDIUM
                         } else {
                             FontWeight::NORMAL
                         })
@@ -205,7 +205,7 @@ impl RenderOnce for WorkMemberBarView {
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .text_color(theme.muted())
                         .whitespace_nowrap()
                         .child(badge_text),
@@ -255,14 +255,14 @@ impl RenderOnce for WorkMemberBarView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .text_xs()
+                            .text_size(theme.caption_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.ink())
                             .child(label),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(theme.caption_size())
                             .text_color(theme.status_attention())
                             .whitespace_nowrap()
                             .child(badge),

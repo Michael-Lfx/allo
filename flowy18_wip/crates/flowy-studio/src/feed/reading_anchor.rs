@@ -344,7 +344,7 @@ pub(super) fn render_floating_reading_pills(
                 .hover(move |s| s.bg(theme.hover_bg()))
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.ink())
                         .child(label),
@@ -416,7 +416,7 @@ pub(super) fn render_floating_reading_pills(
             .when(wide, |el| {
                 el.child(
                     div()
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.ink())
                         .child(label),
@@ -478,7 +478,7 @@ pub fn render_older_history_banner(
             .shadow_sm()
             .flex()
             .items_center()
-            .text_xs()
+            .text_size(theme.caption_size())
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.danger())
             .child(label)
@@ -496,7 +496,7 @@ pub fn render_older_history_banner(
             .shadow_sm()
             .flex()
             .items_center()
-            .text_xs()
+            .text_size(theme.caption_size())
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.muted())
             .child(label)

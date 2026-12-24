@@ -213,7 +213,7 @@ impl BoardView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_size(px(11.5))
+                        .text_size(self.theme.caption_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.ink())
                         .child(label),
@@ -251,8 +251,8 @@ impl BoardView {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(self.theme.caption_size())
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.muted())
                         .child(selectable::label(self.tf(
                             "board.task_filter_attention",
@@ -334,8 +334,8 @@ impl BoardView {
                     .gap(px(8.))
                     .child(
                         div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(self.theme.body_size())
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
                             .child(selectable::label(title)),
                     )
@@ -347,7 +347,9 @@ impl BoardView {
                             .border_1()
                             .border_color(self.theme.hairline())
                             .bg(self.theme.soft())
-                            .text_size(px(10.5))
+                            .text_size(
+                                flowy_ui::ResolvedTheme::MICRO_LABEL_SIZE,
+                            )
                             .text_color(self.theme.muted())
                             .child(pill_text),
                     ),
@@ -368,15 +370,15 @@ impl BoardView {
                     .when(!box_title.is_empty(), |col| {
                         col.child(
                             div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(self.theme.caption_size())
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(self.theme.ink())
                                 .child(box_title),
                         )
                     })
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(self.theme.caption_size())
                             .line_height(px(17.))
                             .text_color(self.theme.muted())
                             .child(box_desc),
