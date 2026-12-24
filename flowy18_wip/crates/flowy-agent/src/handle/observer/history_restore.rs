@@ -1,5 +1,6 @@
 //! Cold-boot `Engine` session import, history reconciliation, and pending card restoration.
 
+use super::legacy_tool_results::backfill_tool_result_ids;
 use crate::handle::{
     AgentWorkspace, ArtifactStore, BTreeMap, BTreeSet, CancelToken, ChatLine,
     ChatProjection, Engine, HostState, LiveSessionState, Message,
@@ -446,6 +447,7 @@ fn restore_existing_history_with_replies(
     cwd: Option<&Path>,
 ) {
     let lines = &mut existing.projection.lines;
+    backfill_tool_result_ids(lines, &record.messages);
     let visible_rows: Vec<(usize, String)> = lines
         .iter()
         .enumerate()
