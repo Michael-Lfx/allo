@@ -51,6 +51,7 @@ fn dispatch_work_tool_impl(
         json!({
             "type": "object",
             "properties": {
+                "requires_existing_project": { "type": "boolean", "description": "Set true when this task needs the user's existing local project tree. A new Home worker starts empty. Ask the user to open the project first, or continue the identified worker that owns it. Omit for new work, attached inputs and remote repositories. Markdown replies alone never require expected_files." },
                 "title": { "type": "string", "description": "Optional concise 4-16 char short task title summarizing this Worker's goal (e.g. \"汇总城市销售额\" or \"整理 Q4 待办清单\")." },
                 "brief": { "type": "string", "description": "Clear, self-contained task brief for the Worker. For calculations pass raw inputs and requested operations; keep user-specified constraints, never present your estimates as required results. For independent chat-only Excel edit preflight in a Project use mode=xlsx_preflight, omit expected_files, acknowledge without naming files, and use this pattern with actual inputs, operations and restrictions. Example brief: 'Inspect source file sales.xlsx; use the Excel Skill read-only preflight with the inspected revision and proposed edits; no disk changes; report in chat only.' Keep required outputs for mixed tasks. For ordinary news, search, and research questions, return findings in the chat reply; do not add file deliverables unless the user explicitly asks to create, save, or export a file. Default to 1-2 targeted web_search calls, synthesize after 5-8 dated sourced items, and use web_fetch only for 1-3 high-value pages unless the user explicitly requests exhaustive coverage. To read an existing .docx, .xlsx, or .pptx file, tell the Worker to call read_file on that path and return its Markdown. Do not prescribe shell, Python, pandoc, or unzip." },
                 "mode": { "type": "string", "enum": ["read_write", "read_only", "xlsx_preflight"], "description": "Use xlsx_preflight only for an independent Project Excel check without files to deliver, targets or dependencies. It enforces read-only validation. Otherwise use homogeneous `read_write` (legacy `read_only` normalizes to `read_write`), which provides the unified toolset (`read_file`/`write_file`/`edit_file`/`glob`/`grep`/`web_search`/`web_fetch`, shell, verification, extensions) with per-task scoped write capabilities." },
@@ -275,6 +276,11 @@ fn dispatch_work_tool_impl(
                 let error_dispatch_turn_scope =
                     explicit_dispatch_turn_scope.clone();
                 let req = DispatchWorkRequest {
+                    requires_existing_project: args
+                        .arguments
+                        .get("requires_existing_project")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
                     title,
                     brief,
                     requested_mode,
@@ -476,6 +482,12 @@ fn dispatch_work_tool_impl(
                         ToolExecutionResult::error(
                             code,
                             "The original attachment is inaccessible or ambiguous. Ask the user to attach it again. Do not search other directories or retry dispatch.",
+                        )
+                    }
+                    Ok(Err(code @ "PROJECT_WORKSPACE_REQUIRED")) => {
+                        ToolExecutionResult::error(
+                            code,
+                            "A new Home worker has no project files. Do not retry in an empty workspace or guess paths. Continue a uniquely identified in-scope worker if it owns the project. Otherwise ask the user to open the project folder or supply the source files before proceeding.",
                         )
                     }
                     Ok(Err(code)) if code == "WORK_QUEUE_FULL" => {

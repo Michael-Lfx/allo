@@ -266,6 +266,83 @@ pub(super) fn validate_dependency_spec(
     Ok(())
 }
 
+/// Conservative fallback for callers that predate requires_existing_project.
+/// Require both a local referent and an operation on existing content.
+pub(super) fn needs_local_project(brief: &str) -> bool {
+    let lower = brief.to_ascii_lowercase();
+    let has = |terms: &[&str]| terms.iter().any(|s| lower.contains(s));
+    let has_local_reference = |terms: &[&str]| {
+        let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+        terms.iter().any(|term| {
+            if !term.is_ascii() {
+                return lower.contains(term);
+            }
+            lower.match_indices(term).any(|(i, _)| {
+                !lower[..i].ends_with(word)
+                    && !lower[i + term.len()..].starts_with(word)
+            })
+        })
+    };
+    has_local_reference(&[
+        "当前工作区",
+        "当前项目",
+        "这个项目",
+        "现有项目",
+        "已有项目",
+        "当前仓库",
+        "这个仓库",
+        "现有代码库",
+        "本地项目",
+        "当前代码库",
+        "当前目录",
+        "current workspace",
+        "current project",
+        "this project",
+        "existing project",
+        "current repo",
+        "this repo",
+        "current repository",
+        "this repository",
+        "existing codebase",
+        "current codebase",
+    ]) && has(&[
+        "扫描",
+        "检查",
+        "查看",
+        "分析",
+        "审查",
+        "审阅",
+        "读取",
+        "看一下",
+        "看看",
+        "排查",
+        "定位",
+        "梳理",
+        "列出",
+        "重构",
+        "修复",
+        "glob",
+        "grep",
+        "scan ",
+        "inspect ",
+        "review ",
+        "analyze ",
+        "analyse ",
+        "audit ",
+        "refactor ",
+        "debug ",
+        "list files",
+        "read the code",
+    ]) && !has(&[
+        "https://",
+        "http://",
+        "git clone",
+        "从零开始",
+        "从头创建",
+        "from scratch",
+    ])
+}
+
 pub(super) fn resolve_dispatch_target_scope(
     engine: &Engine,
     state_root: &Path,

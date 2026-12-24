@@ -128,6 +128,7 @@ pub mod resolver;
 mod tests;
 
 pub use self::contract::BriefContract;
+pub(crate) use self::contract::forbids_file_outputs;
 pub use self::contract::{extract_explicit_filenames, parse_deliverable_specs};
 use self::ooxml::{
     VerifiedArtifact, push_unique, verify_deck_file_with_shapes,

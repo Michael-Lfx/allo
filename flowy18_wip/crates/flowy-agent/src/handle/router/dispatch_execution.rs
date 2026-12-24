@@ -489,6 +489,21 @@ impl AgentRuntime {
             {
                 return Err("XLSX_PREFLIGHT_REQUIRES_INDEPENDENT_PROJECT_TASK");
             }
+            // A fresh Home worker gets its own empty directory, even in full
+            // access mode. Resolve continuations and confirmed locks first.
+            if matches!(effective_scope.origin, SessionOrigin::Home)
+                && effective_target.is_none()
+                && resolved_target_lock.is_none()
+                && (req.requires_existing_project
+                    || (req.dependency.is_none()
+                        && propagated_context
+                            .authorized_attachments
+                            .is_empty()
+                        && propagated_context.context_references.is_empty()
+                        && super::ownership_guard::needs_local_project(brief)))
+            {
+                return Err("PROJECT_WORKSPACE_REQUIRED");
+            }
             gate_same_production_goal(
                 &engine,
                 &parent,

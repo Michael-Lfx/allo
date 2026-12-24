@@ -161,6 +161,8 @@ pub struct RoutedPendingCard {
 /// Parsed request handed from the `dispatch_work` tool to [`AgentRuntime`].
 #[derive(Clone, Debug)]
 pub(super) struct DispatchWorkRequest {
+    /// An input requirement, never authority to open a directory.
+    pub(super) requires_existing_project: bool,
     pub(super) title: Option<String>,
     pub(super) brief: String,
     pub(super) requested_mode: Option<WorkAccessMode>,
@@ -190,6 +192,7 @@ pub(super) struct DispatchWorkRequest {
 impl Default for DispatchWorkRequest {
     fn default() -> Self {
         Self {
+            requires_existing_project: false,
             title: None,
             brief: String::new(),
             requested_mode: None,

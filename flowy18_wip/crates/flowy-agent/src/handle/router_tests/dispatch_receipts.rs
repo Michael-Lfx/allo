@@ -34,6 +34,73 @@ fn request(n: u32, keyed: bool) -> DispatchWorkRequest {
     }
 }
 
+#[test]
+fn report_review_does_not_require_a_repository() {
+    let f = DispatchFixture::new();
+    let task = |brief: &str| DispatchWorkRequest {
+        brief: brief.into(),
+        caller_submission_id: Some(ORIGIN.into()),
+        ..Default::default()
+    };
+    for brief in ["Review this repo.", "Inspect the current repository"] {
+        assert_eq!(
+            f.send(task(brief)).err(),
+            Some("PROJECT_WORKSPACE_REQUIRED")
+        );
+    }
+    f.send(task("Review this report: sales rose 10%")).unwrap();
+}
+
+#[test]
+fn existing_project_dispatch_checks_the_resolved_workspace_before_enqueue() {
+    let f = DispatchFixture::new();
+    let scan =
+        "用 glob 扫描当前工作区，定位这个项目的 UI，只读，不要创建文件。";
+    let task = |brief: &str, required| DispatchWorkRequest {
+        brief: brief.into(),
+        requires_existing_project: required,
+        caller_submission_id: Some(ORIGIN.into()),
+        ..Default::default()
+    };
+    for req in [
+        task(scan, false),
+        task("Review the sources", true),
+        task("Inspect the current project", false),
+    ] {
+        assert_eq!(f.send(req).err(), Some("PROJECT_WORKSPACE_REQUIRED"));
+    }
+    assert!(f.queue.all().unwrap().is_empty());
+    assert!(f.engine().child_sessions(&f.router).is_empty());
+    let new_work = f.send(task("在当前工作区创建一个新项目", false)).unwrap();
+    let continued = f
+        .send(DispatchWorkRequest {
+            target_work_id: Some(new_work.work_id.clone()),
+            ..task(scan, true)
+        })
+        .unwrap();
+    assert_eq!(continued.work_id, new_work.work_id);
+
+    let root = f.root.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let project = f
+        .handle
+        .create_router_project_session(crate::AgentWorkspace {
+            project_id: "bound".into(),
+            root: root.clone(),
+        })
+        .unwrap();
+    f.engine()
+        .append_message(&project, user(ORIGIN, scan))
+        .unwrap();
+    let bound = f
+        .handle
+        .inner
+        .dispatch_work_from_router(&project, task(scan, true))
+        .unwrap();
+    let worker = f.engine().session(&bound.work_id).unwrap();
+    assert_eq!(worker.workspace.as_ref().unwrap().root, root);
+}
+
 impl DispatchFixture {
     fn open(root: &Path) -> AgentHandle {
         let handle = AgentHandle::with_config(
@@ -207,6 +274,9 @@ fn completion_intent_is_part_of_dispatch_identity() {
         assert!(replay.deduplicated);
         assert_eq!(sent.receipt_id, replay.receipt_id);
         assert_eq!(sent.work_id, replay.work_id);
+        let mut changed = req.clone();
+        changed.requires_existing_project = true;
+        assert_eq!(f.send(changed).unwrap_err(), "IDEMPOTENCY_CONFLICT");
         let mut changed = req.clone();
         changed.brief.push_str(" with a breakdown");
         assert_eq!(f.send(changed).unwrap_err(), "IDEMPOTENCY_CONFLICT");

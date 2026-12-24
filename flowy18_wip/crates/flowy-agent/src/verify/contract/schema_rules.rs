@@ -318,7 +318,118 @@ fn is_inventory_filename(clause: &str, candidate: &str) -> bool {
         || (after.starts_with(is_sep) && neighbor(right, false))
 }
 
+/// A prohibition on writing files applies to inferred outputs only. A
+/// read-only *source* (e.g. "只读原表，另存报告") is not a global prohibition.
+pub(crate) fn forbids_file_outputs(brief: &str) -> bool {
+    let lower = brief.to_ascii_lowercase();
+    [
+        "不要创建文件",
+        "不要创建任何文件",
+        "不要写文件",
+        "不要写入任何文件",
+        "禁止写文件",
+        "不生成文件",
+        "不要生成任何文件",
+        "不创建任何文件",
+        "不写文件",
+        "无需生成文件",
+        "不要生成文件",
+        "仅在聊天中回复",
+        "只在对话中回复",
+        "in chat only",
+        "chat-only reply",
+        "no file output",
+        "do not create files",
+        "do not create any files",
+        "do not write files",
+        "do not write any files",
+        "don't create files",
+        "don't write files",
+    ]
+    .iter()
+    .any(|cue| {
+        lower.match_indices(cue).any(|(pos, _)| {
+            // A location or other qualifier after the cue limits its scope
+            // ("do not create files in …", "不要创建文件到…").
+            let rest = lower[pos + cue.len()..].trim_start_matches([' ', '\t']);
+            rest.is_empty()
+                || rest.starts_with([
+                    '。', '，', '；', '！', '？', '.', ',', ';', '!', '?',
+                    '\n', '\r',
+                ])
+        })
+    }) || lower.trim() == "chat only"
+}
+
+// A format mentioned in a reply instruction must not combine with a verb
+// or the word "file" elsewhere in the brief to manufacture a file goal.
+fn requests_markdown_file(lower: &str) -> bool {
+    lower
+        .split(['。', '\n', ';', '；', '，', ','])
+        .any(|clause| {
+            ["markdown", ".md"].into_iter().any(|marker| {
+                clause.match_indices(marker).any(|(pos, _)| {
+                    markdown_output_at(
+                        &clause[..pos],
+                        clause[pos + marker.len()..].trim_start(),
+                    )
+                })
+            })
+        })
+}
+
+fn markdown_output_at(prefix: &str, suffix: &str) -> bool {
+    let Some((action, verb)) = OUTPUT_MARKERS
+        .split('|')
+        .filter(|verb| *verb != "to")
+        .chain(["另存", "给我", "save", "export"])
+        .filter_map(|verb| rfind_marker(prefix, verb).map(|pos| (pos, verb)))
+        .max()
+    else {
+        return false;
+    };
+    let before = prefix[..action].trim_end();
+    if [
+        "不要", "不必", "无需", "禁止", "不得", "不用", "don't", "do not",
+        "never",
+    ]
+    .iter()
+    .any(|negation| before.ends_with(negation))
+    {
+        return false;
+    }
+    let complement = prefix[action + verb.len()..].trim();
+    (matches!(
+        verb,
+        "保存"
+            | "保存为"
+            | "导出"
+            | "导出为"
+            | "写入"
+            | "另存"
+            | "save"
+            | "save as"
+            | "export"
+    ) && (complement.is_empty()
+        || complement.ends_with('为')
+        || complement == "as"
+        || complement.ends_with(" as")))
+        || [
+            "文件",
+            "文档",
+            "格式的文件",
+            "格式的文档",
+            "file",
+            "document",
+        ]
+        .iter()
+        .any(|noun| suffix.starts_with(noun))
+}
+
 pub fn extract_explicit_filenames(brief: &str) -> Vec<String> {
+    if forbids_file_outputs(brief) {
+        return Vec::new();
+    }
     let mut out: Vec<String> = Vec::new();
     let lower = brief.to_ascii_lowercase();
     let is_read_only_text_lookup = [
@@ -514,13 +625,7 @@ pub(super) fn extract_required_items(
     }
     if !has_ext("md", &items)
         && !has_ext("markdown", &items)
-        && has_production_intent
-        && (lower.contains("markdown") || lower.contains(".md"))
-        && (brief.contains("文件")
-            || brief.contains("文档")
-            || brief.contains("保存")
-            || brief.contains("导出")
-            || lower.contains("file"))
+        && requests_markdown_file(&lower)
     {
         items.push(RequiredDeliverable {
             filename: None,
