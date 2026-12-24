@@ -7,7 +7,7 @@ use flowy_ui::{
 };
 use gpui::{
     ClickEvent, Context, Div, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::{StudioDesk, is_busy, primary_take, short_title};
@@ -416,6 +416,21 @@ impl StudioDesk {
                     move |this, _: &ClickEvent, window, cx| {
                         this.selected_segment = Some(shot.clone());
                         this.ref_picker_open = false;
+                        if this.player.as_ref().is_some_and(|player| {
+                            player.inline
+                                && !this.snapshot.segments.iter().any(
+                                    |segment| {
+                                        segment.id.as_ref() == shot
+                                            && segment.takes.iter().any(
+                                                |take| {
+                                                    take.media_rel == player.rel
+                                                },
+                                            )
+                                    },
+                                )
+                        }) {
+                            this.player = None;
+                        }
                         if let Some(segment) = this
                             .snapshot
                             .segments
@@ -610,6 +625,7 @@ impl StudioDesk {
     pub(super) fn shot_monitor(
         &self,
         segment: Option<&SegmentCard>,
+        window: &Window,
         cx: &Context<'_, Self>,
     ) -> Div {
         let Some(segment) = segment else {
@@ -620,6 +636,7 @@ impl StudioDesk {
         let mut column = v_flex()
             .w_full()
             .min_w_0()
+            .items_center()
             .overflow_hidden()
             .gap(px(12.))
             .child(
@@ -630,7 +647,7 @@ impl StudioDesk {
                     .overflow_hidden()
                     .flex()
                     .justify_center()
-                    .child(self.monitor_poster(segment, &id, cx)),
+                    .child(self.monitor_poster(segment, &id, window, cx)),
             )
             .child(
                 Text::new(
@@ -654,8 +671,9 @@ impl StudioDesk {
         if let Some(task) = self.segment_task(&id) {
             column = column.child(self.task_actions(task, cx));
         }
-        if !segment.takes.is_empty() {
-            let mut takes = h_flex().w_full().gap(px(8.)).flex_wrap();
+        if segment.takes.len() > 1 {
+            let mut takes =
+                h_flex().w_full().justify_center().gap(px(8.)).flex_wrap();
             for (index, take) in segment.takes.iter().enumerate() {
                 takes = takes.child(self.take_row(take, index, cx));
             }
@@ -668,17 +686,40 @@ impl StudioDesk {
         &self,
         segment: &SegmentCard,
         id: &str,
+        window: &Window,
         cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
         let busy = is_busy(&segment.state);
         let failed = segment.state.as_ref() == "failed";
         let playable = primary_take(segment);
+        let media = playable.map(|take| take.media_rel.clone());
+        let inline_frame = media
+            .as_deref()
+            .and_then(|rel| self.inline_player_frame(rel));
+        let inline_status = media
+            .as_deref()
+            .and_then(|rel| self.inline_player_status(rel));
         let poster = playable
             .and_then(|take| take.poster_rel.as_deref())
             .and_then(|rel| self.cached(rel));
-        let (monitor_w, monitor_h) = poster.as_ref().map_or_else(
-            || super::chrome::portrait_box(&self.snapshot.aspect, 320.),
-            |image| super::chrome::fit_media_box(image, 360., 320.),
+        let viewport = window.viewport_size();
+        let narrow = viewport.width < px(1100.);
+        let (max_w, max_h) = super::chrome::stage_preview_limits(
+            viewport.width.as_f32(),
+            viewport.height.as_f32(),
+            self.inspector_open,
+            narrow,
+        );
+        let max_h = (max_h - 36.).max(220.);
+        let preview = inline_frame.or(poster);
+        let (monitor_w, monitor_h) = preview.as_ref().map_or_else(
+            || {
+                super::chrome::portrait_box(
+                    &self.snapshot.aspect,
+                    max_h.min(360.),
+                )
+            },
+            |image| super::chrome::fit_media_box(image, max_w, max_h),
         );
         let mut frame = div()
             .w(px(monitor_w))
@@ -693,7 +734,7 @@ impl StudioDesk {
             .flex()
             .items_center()
             .justify_center();
-        if let Some(image) = poster {
+        if let Some(image) = preview {
             frame = frame.child(super::chrome::fitted_image(
                 image,
                 monitor_w,
@@ -711,19 +752,56 @@ impl StudioDesk {
             frame = frame.child(
                 self.pill(self.labels.fail_video.clone(), PillTone::Danger),
             );
+        } else if let Some((loading, play_failed, playing)) = inline_status {
+            if loading {
+                frame = frame.child(loading_status(
+                    SharedString::from(format!("shot-play-{id}")),
+                    self.labels.player_loading.clone(),
+                    &self.theme,
+                ));
+            } else if play_failed {
+                frame =
+                    frame.child(self.pill(
+                        self.labels.player_failed.clone(),
+                        PillTone::Danger,
+                    ));
+            } else if !playing {
+                frame = frame.child(
+                    self.pill(self.labels.play.clone(), PillTone::Neutral),
+                );
+            }
         }
         let Some(take) = playable.filter(|_| !busy) else {
             return frame.into_any_element();
         };
         let media = take.media_rel.clone();
+        let label = match inline_status {
+            Some((_, _, true)) => self.labels.pause.to_string(),
+            _ => self.labels.play.to_string(),
+        };
         interactive(
             SharedString::from(format!("shot-monitor-{id}")),
-            self.labels.play.to_string(),
+            label,
             &self.theme,
         )
         .cursor_pointer()
         .child(frame)
-        .on_click(cx.listener(move |_this, _: &ClickEvent, _, cx| {
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            if let Some((loading, play_failed, _)) =
+                this.inline_player_status(&media)
+            {
+                if play_failed {
+                    cx.emit(StudioAction::Play(media.clone()));
+                    return;
+                }
+                if loading {
+                    return;
+                }
+                if this.toggle_inline_playback(&media) {
+                    cx.notify();
+                    return;
+                }
+            }
             cx.emit(StudioAction::Play(media.clone()));
         }))
         .into_any_element()

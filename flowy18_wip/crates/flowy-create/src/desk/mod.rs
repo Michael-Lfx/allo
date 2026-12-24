@@ -33,7 +33,7 @@ use gpui_kit::base::input::InputState;
 use crate::decode::{decode_image, decode_preview};
 use crate::model::{
     AssetCard, ModelChoice, SegmentCard, StudioAction, StudioLabels,
-    StudioPlace, StudioSnapshot,
+    StudioPlace, StudioSnapshot, StudioStep,
 };
 
 pub const STUDIO_MODEL_MENU: &str = "studio-model-menu";
@@ -211,6 +211,12 @@ impl StudioDesk {
             self.prefs_open = false;
             self.open_model_menu = None;
         }
+        if self.player.as_ref().is_some_and(|player| player.inline)
+            && (self.snapshot.place != StudioPlace::Episode
+                || self.snapshot.step != StudioStep::Video)
+        {
+            self.player = None;
+        }
         if self.editor_generation != generation {
             self.editor_generation = generation;
             let labels = self.manuscript_labels();
@@ -279,6 +285,8 @@ impl StudioDesk {
 
     pub fn open_player(&mut self, rel: String, cx: &mut Context<'_, Self>) {
         self.preview_rel = None;
+        let inline = self.snapshot.place == StudioPlace::Episode
+            && self.snapshot.step == StudioStep::Video;
         self.player = Some(PlayerState {
             rel,
             clips: Vec::new(),
@@ -289,9 +297,37 @@ impl StudioDesk {
             failed: false,
             decoding: false,
             ticking: false,
+            inline,
             generation: self.player_generation().saturating_add(1),
         });
         cx.notify();
+    }
+
+    fn toggle_inline_playback(&mut self, rel: &str) -> bool {
+        let Some(player) = self.player.as_mut() else {
+            return false;
+        };
+        if !player.inline || player.rel != rel || player.failed {
+            return false;
+        }
+        player.playing = !player.playing;
+        true
+    }
+
+    fn inline_player_frame(&self, rel: &str) -> Option<Arc<RenderImage>> {
+        let player = self.player.as_ref()?;
+        if !player.inline || player.rel != rel {
+            return None;
+        }
+        player.decoded.get(&player.index).cloned()
+    }
+
+    fn inline_player_status(&self, rel: &str) -> Option<(bool, bool, bool)> {
+        let player = self.player.as_ref()?;
+        if !player.inline || player.rel != rel {
+            return None;
+        }
+        Some((player.loading, player.failed, player.playing))
     }
 
     pub fn set_player_clips(
@@ -1007,6 +1043,7 @@ struct PlayerState {
     failed: bool,
     decoding: bool,
     ticking: bool,
+    inline: bool,
     generation: u64,
 }
 

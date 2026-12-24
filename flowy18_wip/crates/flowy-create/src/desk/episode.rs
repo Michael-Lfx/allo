@@ -40,7 +40,7 @@ impl StudioDesk {
                 .viewport_style(|view| {
                     view.w_full().flex().flex_col().items_stretch()
                 })
-                .child(self.episode_stage(cx)),
+                .child(self.episode_stage(window, cx)),
         );
         if show_inspector {
             workspace = workspace.child(self.episode_inspector(narrow, cx));
@@ -333,36 +333,40 @@ impl StudioDesk {
         self.export_picks(cx).into_any_element()
     }
 
-    fn episode_stage(&self, cx: &Context<'_, Self>) -> Div {
+    fn episode_stage(&self, window: &Window, cx: &Context<'_, Self>) -> Div {
         let mut body = v_flex()
             .w_full()
             .min_w_0()
             .items_stretch()
-            .overflow_hidden()
             .p(px(16.))
             .gap(px(16.));
-        body = body.child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .gap(px(8.))
-                .overflow_hidden()
-                .child(self.step_primary(cx)),
-        );
+        if self.snapshot.step == StudioStep::Assets {
+            body = body.h_full();
+        }
+        if let Some(primary) = self.step_primary(cx) {
+            body = body.child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(8.))
+                    .overflow_hidden()
+                    .child(primary),
+            );
+        }
         body = body.child(match self.snapshot.step {
             StudioStep::Script => self.script_stage(cx),
-            StudioStep::Assets => self.asset_stage(cx),
-            StudioStep::Video => self.video_stage(cx),
+            StudioStep::Assets => self.asset_stage(window, cx),
+            StudioStep::Video => self.video_stage(window, cx),
             StudioStep::Export => self.export_stage(cx),
         });
         body
     }
 
-    fn step_primary(&self, cx: &Context<'_, Self>) -> gpui::AnyElement {
+    fn step_primary(&self, cx: &Context<'_, Self>) -> Option<gpui::AnyElement> {
         match self.snapshot.step {
-            StudioStep::Script => self
-                .action_button(
+            StudioStep::Script => Some(
+                self.action_button(
                     "studio-save",
                     self.labels.save_continue.clone(),
                     true,
@@ -370,10 +374,11 @@ impl StudioDesk {
                     StudioAction::SaveScript,
                 )
                 .into_any_element(),
+            ),
             StudioStep::Assets => self.asset_primary(cx),
             StudioStep::Video => self.video_primary(cx),
-            StudioStep::Export => self
-                .action_button(
+            StudioStep::Export => Some(
+                self.action_button(
                     "studio-export",
                     self.labels.export_run.clone(),
                     true,
@@ -381,63 +386,65 @@ impl StudioDesk {
                     StudioAction::Export,
                 )
                 .into_any_element(),
+            ),
         }
     }
 
-    fn asset_primary(&self, cx: &Context<'_, Self>) -> gpui::AnyElement {
+    fn asset_primary(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> Option<gpui::AnyElement> {
         if self.snapshot.script.trim().is_empty() {
-            return self.step_block(
+            return Some(self.step_block(
                 "studio-assets-block",
                 self.labels.script_first.clone(),
                 self.labels.goto_script.clone(),
                 StudioStep::Script,
                 cx,
-            );
+            ));
         }
         if self.snapshot.assets.is_empty() {
-            return self
-                .action_button(
+            return Some(
+                self.action_button(
                     "studio-extract",
                     self.labels.extract_all.clone(),
                     true,
                     cx,
                     StudioAction::Extract,
                 )
-                .into_any_element();
+                .into_any_element(),
+            );
         }
         if self.missing_asset_count() > 0 {
-            return self.asset_fill_button(cx);
+            return Some(self.asset_fill_button(cx));
         }
-        self.action_button(
-            "studio-next-video",
-            self.labels.next_video.clone(),
-            true,
-            cx,
-            StudioAction::SelectStep(StudioStep::Video),
-        )
-        .into_any_element()
+        None
     }
 
-    fn video_primary(&self, cx: &Context<'_, Self>) -> gpui::AnyElement {
+    fn video_primary(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> Option<gpui::AnyElement> {
         if self.snapshot.script.trim().is_empty() {
-            return self.step_block(
+            return Some(self.step_block(
                 "studio-video-block",
                 self.labels.script_first.clone(),
                 self.labels.goto_script.clone(),
                 StudioStep::Script,
                 cx,
-            );
+            ));
         }
         if self.snapshot.segments.is_empty() {
-            return self
-                .action_button(
+            return Some(
+                self.action_button(
                     "studio-break",
                     self.labels.split.clone(),
                     true,
                     cx,
                     StudioAction::BreakStoryboard,
                 )
-                .into_any_element();
+                .into_any_element(),
+            );
         }
         let ready = self
             .snapshot
@@ -445,15 +452,7 @@ impl StudioDesk {
             .iter()
             .all(|segment| !segment.takes.is_empty());
         if ready {
-            return self
-                .action_button(
-                    "studio-next-export",
-                    self.labels.next_export.clone(),
-                    true,
-                    cx,
-                    StudioAction::SelectStep(StudioStep::Export),
-                )
-                .into_any_element();
+            return None;
         }
         let id = self
             .selected_segment
@@ -465,21 +464,27 @@ impl StudioDesk {
                     .map(|segment| segment.id.to_string())
             })
             .unwrap_or_default();
-        self.action_button(
-            "studio-generate-shot",
-            self.labels.generate_video.clone(),
-            true,
-            cx,
-            StudioAction::GenerateVideo(id),
+        Some(
+            self.action_button(
+                "studio-generate-shot",
+                self.labels.generate_video.clone(),
+                true,
+                cx,
+                StudioAction::GenerateVideo(id),
+            )
+            .into_any_element(),
         )
-        .into_any_element()
     }
 
     fn script_stage(&self, cx: &Context<'_, Self>) -> gpui::AnyElement {
         self.script_step(cx)
     }
 
-    fn asset_stage(&self, _cx: &Context<'_, Self>) -> gpui::AnyElement {
+    fn asset_stage(
+        &self,
+        window: &Window,
+        _cx: &Context<'_, Self>,
+    ) -> gpui::AnyElement {
         if self.snapshot.assets.is_empty() {
             return v_flex()
                 .w_full()
@@ -508,13 +513,24 @@ impl StudioDesk {
             return div().into_any_element();
         };
         let key = asset.image_rel.clone().unwrap_or_default();
+        let viewport = window.viewport_size();
+        let narrow = viewport.width < px(1100.);
+        let (max_w, max_h) = super::chrome::stage_preview_limits(
+            viewport.width.as_f32(),
+            viewport.height.as_f32(),
+            self.inspector_open,
+            narrow,
+        );
         let (preview_w, preview_h) = self.cached(&key).map_or_else(
-            || (360., 320.),
-            |image| super::chrome::fit_media_box(&image, 420., 320.),
+            || (max_w.min(520.), max_h.min(420.)),
+            |image| super::chrome::fit_media_box(&image, max_w, max_h),
         );
         v_flex()
             .w_full()
             .min_w_0()
+            .flex_1()
+            .items_center()
+            .justify_center()
             .overflow_hidden()
             .gap(px(12.))
             .child(self.media_frame_fit(
@@ -532,7 +548,11 @@ impl StudioDesk {
             .into_any_element()
     }
 
-    fn video_stage(&self, cx: &Context<'_, Self>) -> gpui::AnyElement {
+    fn video_stage(
+        &self,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) -> gpui::AnyElement {
         if self.snapshot.segments.is_empty() {
             return EmptyState::new(
                 self.labels.video.clone(),
@@ -555,11 +575,12 @@ impl StudioDesk {
         v_flex()
             .w_full()
             .min_w_0()
+            .flex_1()
             .items_stretch()
             .overflow_hidden()
             .gap(px(16.))
             .child(self.video_retry_bar(&self.snapshot.segments, cx))
-            .child(self.shot_monitor(selected.as_ref(), cx))
+            .child(self.shot_monitor(selected.as_ref(), window, cx))
             .into_any_element()
     }
 

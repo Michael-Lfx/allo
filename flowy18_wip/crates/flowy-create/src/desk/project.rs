@@ -35,7 +35,6 @@ impl StudioDesk {
                         .viewport_style(|view| {
                             view.w_full()
                                 .min_w_0()
-                                .overflow_hidden()
                                 .flex()
                                 .flex_col()
                                 .items_stretch()
@@ -128,8 +127,8 @@ impl StudioDesk {
             .w_full()
             .max_w_full()
             .min_w_0()
+            .flex_none()
             .items_stretch()
-            .overflow_hidden()
             .p(flowy_ui::PAGE_INSET)
             .gap(px(16.));
         if let Some(notice) = self.notice_banner() {
@@ -183,8 +182,8 @@ impl StudioDesk {
             .w_full()
             .max_w_full()
             .min_w_0()
+            .flex_none()
             .items_stretch()
-            .overflow_hidden()
             .gap(px(16.))
             .child(
                 h_flex()
@@ -210,14 +209,7 @@ impl StudioDesk {
                         StudioAction::OpenEpisode(String::new()),
                     )),
             )
-            .child(
-                div()
-                    .w_full()
-                    .max_w_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(grid),
-            )
+            .child(div().w_full().max_w_full().min_w_0().child(grid))
             .into_any_element()
     }
 
@@ -314,7 +306,6 @@ impl StudioDesk {
             .min_w_0()
             .flex_wrap()
             .items_start()
-            .overflow_hidden()
             .gap(px(16.));
         for asset in &self.snapshot.assets {
             if self.asset_filter.as_ref() != "all"
@@ -336,19 +327,12 @@ impl StudioDesk {
             .w_full()
             .max_w_full()
             .min_w_0()
+            .flex_none()
             .items_stretch()
-            .overflow_hidden()
             .gap(px(16.))
             .child(self.asset_fill_button(cx))
             .child(self.asset_filters(cx))
-            .child(
-                div()
-                    .w_full()
-                    .max_w_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(grid),
-            )
+            .child(div().w_full().max_w_full().min_w_0().child(grid))
             .into_any_element()
     }
 
