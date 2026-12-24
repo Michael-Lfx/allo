@@ -89,6 +89,28 @@ impl RuntimeStore {
         self.with_short_write_tx(|tx| {
             lease.verify_in_tx(&tx.tx, self)?;
 
+            if draft.board_task_id.is_some() || draft.assignment_id.is_some() {
+                let owns_task: bool = tx.tx.query_row(
+                    "SELECT EXISTS (
+                        SELECT 1 FROM router_tasks t
+                        WHERE t.task_id = COALESCE(?1, (SELECT task_id FROM task_assignments WHERE assignment_id = ?2))
+                          AND t.root_session_id = ?3 AND t.scope_key = ?4
+                          AND (?2 IS NULL OR EXISTS (
+                              SELECT 1 FROM task_assignments a
+                              WHERE a.assignment_id = ?2 AND a.task_id = t.task_id
+                          ))
+                    )",
+                    params![draft.board_task_id.as_ref().map(BoardTaskId::as_str),
+                        draft.assignment_id.as_ref().map(AssignmentId::as_str),
+                        draft.root_session_id, draft.scope_key],
+                    |row| row.get(0),
+                ).map_err(StoreError::from_sqlite)?;
+                if !owns_task {
+                    return Err(StoreError::IntakeConflict {
+                        reason: "intake task or assignment does not belong to the requested scope".to_owned(),
+                    });
+                }
+            }
             if let Some(existing) = query_intake_by_request_key(
                 &tx.tx,
                 &draft.root_session_id,
@@ -307,6 +329,7 @@ impl RuntimeStore {
 
     /// Conditionally claims one targeted `Queued` receipt without touching or
     /// mutating any skipped/blocked head rows.
+    /// Use only the fresh attempt ID returned by a successful claim for subsequent writes.
     pub fn claim_intake(
         &self,
         lease: &HostExecutionLease,
@@ -417,7 +440,7 @@ impl RuntimeStore {
                     params![
                         slot_db,
                         req.session_id.as_ref().map(SessionId::as_str),
-                        req.attempt_id.as_str(),
+                        AttemptId::generate().as_str(),
                         req.submission_id.as_deref(),
                         req.lease_until_ms,
                         now_ms,

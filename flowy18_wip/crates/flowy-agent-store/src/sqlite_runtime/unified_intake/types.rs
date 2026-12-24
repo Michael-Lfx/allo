@@ -195,7 +195,6 @@ impl AcceptOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntakeClaimRequest {
     pub receipt_id: ReceiptId,
-    pub attempt_id: AttemptId,
     pub submission_id: Option<String>,
     pub slot: Option<WorkSlotId>,
     pub session_id: Option<SessionId>,

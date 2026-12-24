@@ -133,8 +133,6 @@ fn seed_t1_attempt(
     assert_eq!(accepted.record().status, IntakeStatus::Queued);
     assert_eq!(accepted.record().attempts, 0);
 
-    let attempt_id =
-        AttemptId::new(format!("att-{receipt}")).expect("valid attempt id");
     let session_id =
         SessionId::new(format!("sess-{receipt}")).expect("valid session id");
     let slot = match kind {
@@ -147,7 +145,6 @@ fn seed_t1_attempt(
             &fixture.lease,
             &IntakeClaimRequest {
                 receipt_id: receipt_id.clone(),
-                attempt_id: attempt_id.clone(),
                 submission_id: Some(format!("sub-{receipt}")),
                 slot,
                 session_id: Some(session_id.clone()),
@@ -159,10 +156,10 @@ fn seed_t1_attempt(
     let IntakeClaimOutcome::Claimed(claimed) = claim else {
         panic!("expected claim at t=110 to succeed, got {claim:?}");
     };
+    let attempt_id = claimed.attempt_id.clone().expect("issued attempt");
     let claimed = *claimed;
     assert_eq!(claimed.status, IntakeStatus::Claimed);
     assert_eq!(claimed.assigned_slot, slot);
-    assert_eq!(claimed.attempt_id.as_ref(), Some(&attempt_id));
     assert_eq!(claimed.lease_until_ms, Some(LEASE_DEADLINE_MS));
     assert_eq!(claimed.attempts, 1);
 
@@ -754,8 +751,6 @@ fn assert_new_attempt_after_reclaim(kind: IntakeKind) {
     let _reclaimed = reclaim(&fixture, &active, 200);
 
     // Claim a fresh attempt on the requeued receipt.
-    let new_attempt =
-        AttemptId::new(format!("att-new-{receipt}")).expect("valid attempt id");
     let session_id = SessionId::new(format!("sess-new-{receipt}"))
         .expect("valid session id");
     let claimed = fixture
@@ -764,7 +759,6 @@ fn assert_new_attempt_after_reclaim(kind: IntakeKind) {
             &fixture.lease,
             &IntakeClaimRequest {
                 receipt_id: active.receipt_id.clone(),
-                attempt_id: new_attempt.clone(),
                 submission_id: Some(format!("sub-new-{receipt}")),
                 slot: slot_for(kind, 1),
                 session_id: Some(session_id.clone()),
@@ -776,6 +770,7 @@ fn assert_new_attempt_after_reclaim(kind: IntakeKind) {
     let IntakeClaimOutcome::Claimed(claimed) = claimed else {
         panic!("expected new attempt claim to succeed");
     };
+    let new_attempt = claimed.attempt_id.clone().expect("issued attempt");
     let claimed = *claimed;
     assert_eq!(claimed.status, IntakeStatus::Claimed);
     assert_eq!(claimed.attempt_id.as_ref(), Some(&new_attempt));
@@ -1467,8 +1462,6 @@ fn assert_reentry_strictness(kind: IntakeKind) {
         .store
         .accept_intake(&fixture.lease, &draft_new_intake)
         .expect("accept new receipt");
-    let attempt_new = AttemptId::new(format!("att-reentry-new-{receipt_new}"))
-        .expect("valid attempt id");
     let session_new = SessionId::new(format!("sess-reentry-new-{receipt_new}"))
         .expect("valid session id");
     let claimed = fixture
@@ -1477,7 +1470,6 @@ fn assert_reentry_strictness(kind: IntakeKind) {
             &fixture.lease,
             &IntakeClaimRequest {
                 receipt_id: draft_new_intake.receipt_id.clone(),
-                attempt_id: attempt_new.clone(),
                 submission_id: Some(format!("sub-{receipt_new}")),
                 slot: slot_for(kind, 1),
                 session_id: Some(session_new.clone()),
@@ -1489,6 +1481,7 @@ fn assert_reentry_strictness(kind: IntakeKind) {
     let IntakeClaimOutcome::Claimed(claimed) = claimed else {
         panic!("expected new attempt claim to succeed");
     };
+    let attempt_new = claimed.attempt_id.clone().expect("issued attempt");
     let active_new = match kind {
         IntakeKind::Work => fixture
             .store
@@ -1820,8 +1813,6 @@ fn seed_attempt_in(
         .accept_intake(&fixture.lease, &draft)
         .expect("accept in-scope intake");
     assert!(matches!(accepted, AcceptOutcome::Accepted(_)));
-    let attempt_id =
-        AttemptId::new(format!("att-{receipt}")).expect("valid attempt id");
     let session_id =
         SessionId::new(format!("sess-{receipt}")).expect("valid session id");
     let slot = match kind {
@@ -1836,7 +1827,6 @@ fn seed_attempt_in(
             &fixture.lease,
             &IntakeClaimRequest {
                 receipt_id: draft.receipt_id.clone(),
-                attempt_id: attempt_id.clone(),
                 submission_id: Some(format!("sub-{receipt}")),
                 slot,
                 session_id: Some(session_id.clone()),
@@ -1848,6 +1838,7 @@ fn seed_attempt_in(
     let IntakeClaimOutcome::Claimed(claimed) = claim else {
         panic!("expected in-scope claim to succeed");
     };
+    let attempt_id = claimed.attempt_id.clone().expect("issued attempt");
     let claimed = *claimed;
     match kind {
         IntakeKind::UserInput => (claimed, attempt_id, session_id),
@@ -2093,8 +2084,6 @@ fn t5_stop_invalidates_all_four_states_and_blocks_old_operations() {
             &fixture.lease,
             &IntakeClaimRequest {
                 receipt_id: queued.receipt_id.clone(),
-                attempt_id: AttemptId::new("att-stop-queued-late")
-                    .expect("valid attempt id"),
                 submission_id: Some("sub-stop-queued-late".to_owned()),
                 slot: None,
                 session_id: Some(
@@ -2267,8 +2256,6 @@ fn t5_revision_invalidates_old_goal_and_allows_new_revision() {
             &fixture.lease,
             &IntakeClaimRequest {
                 receipt_id: old_queued.receipt_id.clone(),
-                attempt_id: AttemptId::new("att-rev-queued-late")
-                    .expect("valid attempt id"),
                 submission_id: Some("sub-rev-queued-late".to_owned()),
                 slot: None,
                 session_id: Some(
@@ -2338,7 +2325,6 @@ fn t5_revision_invalidates_old_goal_and_allows_new_revision() {
         .record()
         .clone();
     assert_eq!(new_row.goal_rev, 2);
-    let new_attempt = AttemptId::new("att-rev-new").expect("valid attempt id");
     let new_session = SessionId::new("sess-rev-new").expect("valid session id");
     let claimed = fixture
         .store
@@ -2346,7 +2332,6 @@ fn t5_revision_invalidates_old_goal_and_allows_new_revision() {
             &fixture.lease,
             &IntakeClaimRequest {
                 receipt_id: new_draft.receipt_id.clone(),
-                attempt_id: new_attempt.clone(),
                 submission_id: Some("sub-rev-new".to_owned()),
                 slot: Some(WorkSlotId::new(1).expect("valid work slot")),
                 session_id: Some(new_session.clone()),
@@ -2355,9 +2340,10 @@ fn t5_revision_invalidates_old_goal_and_allows_new_revision() {
             },
         )
         .expect("claim new revision");
-    let IntakeClaimOutcome::Claimed(_) = claimed else {
+    let IntakeClaimOutcome::Claimed(issued) = claimed else {
         panic!("new revision must be claimable");
     };
+    let new_attempt = issued.attempt_id.clone().expect("issued attempt");
     let bound = fixture
         .store
         .bind_intake_execution(
@@ -2401,8 +2387,6 @@ fn t5_revision_invalidates_old_goal_and_allows_new_revision() {
     assert_eq!(new_done.status, IntakeStatus::Completed);
 
     // Other board task remains claimable and completable.
-    let sibling_attempt =
-        AttemptId::new("att-rev-sibling").expect("valid attempt id");
     let sibling_session =
         SessionId::new("sess-rev-sibling").expect("valid session id");
     let sib_claim = fixture
@@ -2411,7 +2395,6 @@ fn t5_revision_invalidates_old_goal_and_allows_new_revision() {
             &fixture.lease,
             &IntakeClaimRequest {
                 receipt_id: sibling.receipt_id.clone(),
-                attempt_id: sibling_attempt.clone(),
                 submission_id: Some("sub-rev-sibling".to_owned()),
                 slot: None,
                 session_id: Some(sibling_session.clone()),
@@ -2423,6 +2406,8 @@ fn t5_revision_invalidates_old_goal_and_allows_new_revision() {
     let IntakeClaimOutcome::Claimed(sib_claimed) = sib_claim else {
         panic!("sibling board receipt must remain claimable");
     };
+    let sibling_attempt =
+        sib_claimed.attempt_id.clone().expect("issued attempt");
     let (sib_settle, ..) = settle_request(&sib_claimed, &sibling_attempt, 235);
     let sib_done = fixture
         .store
@@ -2531,8 +2516,6 @@ fn t5_revoke_invalidates_running_with_unknown_and_allows_new_epoch_input() {
         .record()
         .clone();
     assert_eq!(new_row.auth_epoch, 2);
-    let new_attempt =
-        AttemptId::new("att-revoke-new").expect("valid attempt id");
     let new_session =
         SessionId::new("sess-revoke-new").expect("valid session id");
     let claimed = fixture
@@ -2541,7 +2524,6 @@ fn t5_revoke_invalidates_running_with_unknown_and_allows_new_epoch_input() {
             &fixture.lease,
             &IntakeClaimRequest {
                 receipt_id: new_draft.receipt_id.clone(),
-                attempt_id: new_attempt.clone(),
                 submission_id: Some("sub-revoke-new".to_owned()),
                 slot: Some(WorkSlotId::new(1).expect("valid work slot")),
                 session_id: Some(new_session.clone()),
@@ -2550,9 +2532,10 @@ fn t5_revoke_invalidates_running_with_unknown_and_allows_new_epoch_input() {
             },
         )
         .expect("claim new epoch input");
-    let IntakeClaimOutcome::Claimed(_) = claimed else {
+    let IntakeClaimOutcome::Claimed(issued) = claimed else {
         panic!("new epoch input must be claimable");
     };
+    let new_attempt = issued.attempt_id.clone().expect("issued attempt");
     let bound = fixture
         .store
         .bind_intake_execution(
@@ -2658,8 +2641,6 @@ fn t5_revoke_cancels_claimed_and_queued_before_bind() {
             &fixture.lease,
             &IntakeClaimRequest {
                 receipt_id: queued.receipt_id.clone(),
-                attempt_id: AttemptId::new("att-revoke-queued-late")
-                    .expect("valid attempt id"),
                 submission_id: Some("sub-revoke-queued-late".to_owned()),
                 slot: Some(WorkSlotId::new(1).expect("valid work slot")),
                 session_id: Some(
@@ -2793,7 +2774,6 @@ fn t5_stop_allows_post_stop_input_and_preserves_sibling_scope() {
         .record()
         .clone();
     assert_eq!(new_row.stop_epoch, 1);
-    let new_attempt = AttemptId::new("att-stop-new").expect("valid attempt id");
     let new_session =
         SessionId::new("sess-stop-new").expect("valid session id");
     let claimed = fixture
@@ -2802,7 +2782,6 @@ fn t5_stop_allows_post_stop_input_and_preserves_sibling_scope() {
             &fixture.lease,
             &IntakeClaimRequest {
                 receipt_id: new_draft.receipt_id.clone(),
-                attempt_id: new_attempt.clone(),
                 submission_id: Some("sub-stop-new".to_owned()),
                 slot: Some(WorkSlotId::new(1).expect("valid work slot")),
                 session_id: Some(new_session.clone()),
@@ -2811,9 +2790,10 @@ fn t5_stop_allows_post_stop_input_and_preserves_sibling_scope() {
             },
         )
         .expect("claim post-stop input");
-    let IntakeClaimOutcome::Claimed(_) = claimed else {
+    let IntakeClaimOutcome::Claimed(issued) = claimed else {
         panic!("post-stop input must be claimable");
     };
+    let new_attempt = issued.attempt_id.clone().expect("issued attempt");
     let bound = fixture
         .store
         .bind_intake_execution(
@@ -3528,7 +3508,6 @@ fn waiting_writer_rechecks_lease_after_lock() {
     assert_eq!(reclaim(&fixture, &active, 199).status, IntakeStatus::Queued);
     let mut claim = IntakeClaimRequest {
         receipt_id: active.receipt_id.clone(),
-        attempt_id: AttemptId::new("retry").expect("retry"),
         submission_id: None,
         slot: active.assigned_slot,
         session_id: None,
@@ -3574,5 +3553,69 @@ fn pending_intent_survives_reopen_without_delivery() {
     let row = reclaim(&fixture, &active, 201);
     assert_eq!(row.status, IntakeStatus::NeedsVerification);
     assert!(row.delivery_path.is_none());
+    fixture.finish();
+}
+
+#[test]
+fn reclaimed_receipt_fences_every_previous_attempt() {
+    let fixture = Fixture::new("claim-aba");
+    let (first, old) = seed_t1_attempt(&fixture, "aba", IntakeKind::Work);
+    let (late, _, _, key) = settle_request(&first, &old, 420);
+    let mut ids = vec![old.clone()];
+    for deadline in [200, 300, 400] {
+        assert_eq!(
+            reclaim(&fixture, &first, deadline).status,
+            IntakeStatus::Queued
+        );
+        let claim = IntakeClaimRequest {
+            receipt_id: first.receipt_id.clone(),
+            submission_id: Some("same-submission".into()),
+            slot: first.assigned_slot,
+            session_id: None,
+            lease_until_ms: deadline + 100,
+            now_ms: deadline + 10,
+        };
+        let IntakeClaimOutcome::Claimed(row) = fixture
+            .store
+            .claim_intake(&fixture.lease, &claim)
+            .expect("claim")
+        else {
+            panic!("retry blocked")
+        };
+        ids.push(row.attempt_id.expect("issued id"));
+    }
+    let revision = fixture.store.visible_revision().expect("revision");
+    assert!(
+        fixture.store.settle_intake(&fixture.lease, &late).is_err(),
+        "old completion accepted"
+    );
+    assert!(!fixture.store.is_followup_consumed(&key).expect("followup"));
+    for stale in &ids[..3] {
+        let op = intent_draft(&first, stale, "stale", 425);
+        assert!(
+            fixture
+                .store
+                .record_external_op_intent(&fixture.lease, &op)
+                .is_err()
+        );
+        assert!(
+            fixture
+                .store
+                .renew_intake_lease(
+                    &fixture.lease,
+                    &renew_request(&first, stale, 600, 430)
+                )
+                .is_err()
+        );
+    }
+    assert_eq!(
+        fixture.store.visible_revision().expect("revision"),
+        revision
+    );
+    let (current, ..) = settle_request(&first, &ids[3], 440);
+    fixture
+        .store
+        .settle_intake(&fixture.lease, &current)
+        .expect("current attempt");
     fixture.finish();
 }

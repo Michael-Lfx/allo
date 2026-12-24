@@ -7,11 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use flowy_agent_store::{
-    AttemptId, BootId, ContentDigest, ExternalOpIntentDraft,
-    ExternalOpSettleRequest, ExternalOpState, HostImmutableConfig,
-    IntakeClaimOutcome, IntakeClaimRequest, IntakeDraft, IntakeKind,
-    IntakeSettleRequest, IntakeStatus, OperationKey, ReceiptId, RuntimeStore,
-    SessionId, WorkSlotId,
+    BootId, ContentDigest, ExternalOpIntentDraft, ExternalOpSettleRequest,
+    ExternalOpState, HostImmutableConfig, IntakeClaimOutcome,
+    IntakeClaimRequest, IntakeDraft, IntakeKind, IntakeSettleRequest,
+    IntakeStatus, OperationKey, ReceiptId, RuntimeStore, SessionId, WorkSlotId,
 };
 use flowy_core::persistence::windows_extended_path;
 use rusqlite::Connection;
@@ -373,14 +372,11 @@ fn normal_disk_durable_accept_and_store_bench_meets_p95_budget() {
                     },
                 )
                 .expect("b17 accept");
-            let att =
-                AttemptId::new(format!("att-b17-{round}-{i}")).expect("att");
-            let IntakeClaimOutcome::Claimed(_) = store
+            let IntakeClaimOutcome::Claimed(issued) = store
                 .claim_intake(
                     &lease,
                     &IntakeClaimRequest {
                         receipt_id: rid.clone(),
-                        attempt_id: att.clone(),
                         submission_id: Some(format!("sub-{i}")),
                         slot: Some(WorkSlotId::new(0).expect("slot")),
                         session_id: Some(
@@ -394,6 +390,7 @@ fn normal_disk_durable_accept_and_store_bench_meets_p95_budget() {
             else {
                 panic!("claim failed");
             };
+            let att = issued.attempt_id.expect("issued attempt");
             store
                 .settle_intake(
                     &lease,
@@ -440,14 +437,11 @@ fn normal_disk_durable_accept_and_store_bench_meets_p95_budget() {
                     },
                 )
                 .expect("b201 accept");
-            let att =
-                AttemptId::new(format!("att-b201-{round}-{i}")).expect("att");
-            let _ = store
+            let IntakeClaimOutcome::Claimed(issued) = store
                 .claim_intake(
                     &lease,
                     &IntakeClaimRequest {
                         receipt_id: rid.clone(),
-                        attempt_id: att.clone(),
                         submission_id: Some(format!("sub-{i}")),
                         slot: Some(WorkSlotId::new(0).expect("slot")),
                         session_id: Some(
@@ -457,7 +451,11 @@ fn normal_disk_durable_accept_and_store_bench_meets_p95_budget() {
                         now_ms: 20_010,
                     },
                 )
-                .expect("b201 claim");
+                .expect("b201 claim")
+            else {
+                panic!("expected claim");
+            };
+            let att = issued.attempt_id.expect("issued attempt");
             let op =
                 OperationKey::new(format!("op-b201-{round}-{i}")).expect("op");
             store

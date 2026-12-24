@@ -882,6 +882,58 @@ fn unified_intake_full_lifecycle_idempotency_race_blocked_head_and_external_ops(
     second.assignment_id = Some(assignment.assignment_id);
     second.operation_key =
         Some(OperationKey::new("op-work-second").expect("op"));
+    let revision = store.visible_revision().expect("revision");
+    for (board, assignment, wrong_root) in [
+        (false, true, false),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        let mut foreign = second.clone();
+        if !board {
+            foreign.board_task_id = None;
+        }
+        if !assignment {
+            foreign.assignment_id = None;
+        }
+        if wrong_root {
+            foreign.root_session_id = "root-other".into();
+        } else {
+            foreign.scope_key = "scope-other".into();
+        }
+        assert!(
+            matches!(
+                store.accept_intake(&lease, &foreign),
+                Err(StoreError::IntakeConflict { .. })
+            ),
+            "foreign association accepted"
+        );
+        assert!(
+            store
+                .get_intake(&foreign.receipt_id)
+                .expect("read")
+                .is_none()
+        );
+        assert_eq!(store.visible_revision().expect("revision"), revision);
+    }
+    let peer = store
+        .save_router_tasks(
+            &rt_scope,
+            "src-peer",
+            None,
+            &[RouterTaskDraft {
+                item_key: "peer".to_owned(),
+                title: "Peer".to_owned(),
+                acceptance: "Verified".to_owned(),
+                depends_on: Vec::new(),
+            }],
+        )
+        .expect("create peer task");
+    let mut mismatch = second.clone();
+    mismatch.board_task_id = Some(peer[0].task_id.clone());
+    assert!(matches!(
+        store.accept_intake(&lease, &mismatch),
+        Err(StoreError::IntakeConflict { .. })
+    ));
     store.accept_intake(&lease, &second).expect("accept second");
 
     // Ready list returns head first, then second, without loading payloads.
@@ -922,8 +974,6 @@ fn unified_intake_full_lifecycle_idempotency_race_blocked_head_and_external_ops(
                     &IntakeClaimRequest {
                         receipt_id: ReceiptId::new("receipt-work-second")
                             .expect("rid"),
-                        attempt_id: AttemptId::new(format!("att-race-{idx}"))
-                            .expect("aid"),
                         submission_id: Some(format!("sub-race-{idx}")),
                         slot: Some(WorkSlotId::new(idx).expect("slot")),
                         session_id: Some(
@@ -1041,13 +1091,11 @@ fn unified_intake_full_lifecycle_idempotency_race_blocked_head_and_external_ops(
 
     // Second attempt claims at t=9_100, records external op intent, blocks blind retry,
     // marks unknown with evidence, and verifies NeedsVerification.
-    let attempt2 = AttemptId::new("att-second-2").expect("att2");
     let IntakeClaimOutcome::Claimed(claimed2) = store
         .claim_intake(
             &lease,
             &IntakeClaimRequest {
                 receipt_id: running.receipt_id,
-                attempt_id: attempt2.clone(),
                 submission_id: Some("sub-2".to_owned()),
                 slot: Some(WorkSlotId::new(1).expect("slot")),
                 session_id: Some(SessionId::new("sess-worker-1").expect("sid")),
@@ -1060,6 +1108,7 @@ fn unified_intake_full_lifecycle_idempotency_race_blocked_head_and_external_ops(
         panic!("expected second claim to succeed");
     };
     let claimed2 = *claimed2;
+    let attempt2 = claimed2.attempt_id.clone().expect("issued attempt");
     assert_eq!(claimed2.attempts, 2);
 
     let op_key = OperationKey::new("op-ext-email-1").expect("op_key");
@@ -1132,7 +1181,7 @@ fn unified_intake_full_lifecycle_idempotency_race_blocked_head_and_external_ops(
     let mut rev_item = sample_draft(
         "receipt-rev-old",
         IntakeKind::Work,
-        "scope-rev",
+        &rt_scope.scope_key,
         "req-rev-1",
         "old goal rev",
         10_000,
@@ -1178,13 +1227,11 @@ fn unified_intake_full_lifecycle_idempotency_race_blocked_head_and_external_ops(
     );
 
     // 5. Settlement with downstream followup key in the same transaction.
-    let ui_attempt = AttemptId::new("att-ui-1").expect("att");
     let IntakeClaimOutcome::Claimed(ui_claimed) = store
         .claim_intake(
             &lease,
             &IntakeClaimRequest {
                 receipt_id: first.record().receipt_id.clone(),
-                attempt_id: ui_attempt.clone(),
                 submission_id: Some("sub-ui-1".to_owned()),
                 slot: None,
                 session_id: Some(SessionId::new("sess-router-1").expect("sid")),
@@ -1197,6 +1244,7 @@ fn unified_intake_full_lifecycle_idempotency_race_blocked_head_and_external_ops(
         panic!("expected ui claim");
     };
     let ui_claimed = *ui_claimed;
+    let ui_attempt = ui_claimed.attempt_id.clone().expect("issued attempt");
     let settled = store
         .settle_intake(
             &lease,
@@ -1303,13 +1351,11 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
     store
         .accept_intake(&lease, &d_claimed)
         .expect("accept claimed");
-    let att_claimed = AttemptId::new("att-claimed").expect("att");
     let _ = store
         .claim_intake(
             &lease,
             &IntakeClaimRequest {
                 receipt_id: d_claimed.receipt_id.clone(),
-                attempt_id: att_claimed,
                 submission_id: Some("sub-claimed".to_owned()),
                 slot: Some(WorkSlotId::new(0).expect("slot 0")),
                 session_id: Some(SessionId::new("sess-c").expect("sid")),
@@ -1430,13 +1476,11 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
     store
         .accept_intake(&lease, &d_running)
         .expect("accept running");
-    let att_running = AttemptId::new("att-running").expect("att");
-    let _ = store
+    let IntakeClaimOutcome::Claimed(issued) = store
         .claim_intake(
             &lease,
             &IntakeClaimRequest {
                 receipt_id: d_running.receipt_id.clone(),
-                attempt_id: att_running.clone(),
                 submission_id: Some("sub-running".to_owned()),
                 slot: Some(WorkSlotId::new(1).expect("slot 1")),
                 session_id: Some(SessionId::new("sess-r").expect("sid")),
@@ -1444,7 +1488,11 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
                 now_ms: 1_050,
             },
         )
-        .expect("claim running");
+        .expect("claim running")
+    else {
+        panic!("expected claim")
+    };
+    let att_running = issued.attempt_id.expect("issued attempt");
     store
         .bind_intake_execution(
             &lease,
@@ -1605,13 +1653,11 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
         .accept_intake(&lease, &post_stop)
         .expect("accept post-stop");
     assert_eq!(accepted_new.record().stop_epoch, 1);
-    let att_new = AttemptId::new("att-post-stop").expect("att");
     let IntakeClaimOutcome::Claimed(claimed_new) = store
         .claim_intake(
             &lease,
             &IntakeClaimRequest {
                 receipt_id: post_stop.receipt_id,
-                attempt_id: att_new.clone(),
                 submission_id: Some("sub-post-stop".to_owned()),
                 slot: Some(WorkSlotId::new(0).expect("slot 0 freed")),
                 session_id: Some(SessionId::new("sess-new").expect("sid")),
@@ -1624,6 +1670,7 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
         panic!("post-stop input must claim cleanly");
     };
     let claimed_new = *claimed_new;
+    let att_new = claimed_new.attempt_id.clone().expect("issued attempt");
     let settled_new = store
         .settle_intake(
             &lease,
@@ -1717,13 +1764,11 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
     reopened
         .accept_intake(&lease2, &retry_draft)
         .expect("accept retry");
-    let att_retry = AttemptId::new("att-reconciled-retry").expect("att");
-    let _ = reopened
+    let IntakeClaimOutcome::Claimed(issued) = reopened
         .claim_intake(
             &lease2,
             &IntakeClaimRequest {
                 receipt_id: retry_draft.receipt_id.clone(),
-                attempt_id: att_retry.clone(),
                 submission_id: Some("sub-retry".to_owned()),
                 slot: Some(WorkSlotId::new(0).expect("slot 0")),
                 session_id: Some(SessionId::new("sess-retry").expect("sid")),
@@ -1731,7 +1776,11 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
                 now_ms: 3_250,
             },
         )
-        .expect("claim retry");
+        .expect("claim retry")
+    else {
+        panic!("expected claim")
+    };
+    let att_retry = issued.attempt_id.expect("issued attempt");
     assert!(
         reopened
             .record_external_op_intent(
