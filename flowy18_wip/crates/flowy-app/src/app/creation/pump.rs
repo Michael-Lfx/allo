@@ -31,6 +31,7 @@ pub(super) fn pump_catalog(catalog: &Path) -> bool {
             if let Ok(report) = pump_all(&store, &port, ffmpeg.as_deref())
                 && (report.submitted > 0
                     || report.downloaded > 0
+                    || report.retried > 0
                     || report.failed > 0
                     || report.exported > 0)
             {

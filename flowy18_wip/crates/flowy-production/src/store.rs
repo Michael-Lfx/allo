@@ -1348,13 +1348,54 @@ impl ProductionStore {
 
     pub fn requeue_download(&self, task_id: &str) -> Result<(), StoreError> {
         let changed = self.conn.execute(
-            "UPDATE media_task SET stage = 'downloading', fault = NULL
+            "UPDATE media_task SET stage = 'downloading', fault = NULL,
+                    error_text = NULL, attempts = 1
              WHERE id = ?1 AND result_url IS NOT NULL",
             params![task_id],
         )?;
         if changed == 0 {
             return Err(StoreError::Missing);
         }
+        Ok(())
+    }
+
+    /// Puts a failed delivery back on the download queue without resetting
+    /// the attempt count, so automatic resume still has a ceiling.
+    pub fn resume_download(&self, task_id: &str) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE media_task SET stage = 'downloading', fault = NULL,
+                    error_text = NULL
+             WHERE id = ?1 AND result_url IS NOT NULL AND stage = 'failed'",
+            params![task_id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::Missing);
+        }
+        Ok(())
+    }
+
+    pub fn note_delivery_retry(&self, task_id: &str) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE media_task SET stage = 'downloading', fault = NULL,
+                    error_text = 'download retrying', attempts = attempts + 1
+             WHERE id = ?1 AND result_url IS NOT NULL",
+            params![task_id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::Missing);
+        }
+        Ok(())
+    }
+
+    pub fn finish_delivery_attempts(
+        &self,
+        task_id: &str,
+        floor: i64,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE media_task SET attempts = MAX(attempts, ?2) WHERE id = ?1",
+            params![task_id, floor],
+        )?;
         Ok(())
     }
 

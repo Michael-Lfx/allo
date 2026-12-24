@@ -29,10 +29,10 @@ use apply::{
     episode_cards, film_cards, find_opus, force_task, insert_mention,
     insert_voice, keep_snapshot, missing_ffmpeg, open_store, playable,
     project_cards, queue_film, read_script, recover_task, restore_snapshot,
-    retry_failed_videos, save_asset_notes, save_picture_prompt, save_raw,
-    save_script, save_shot, save_styling_look, segment_cards, set_status,
-    skip_rewrite, snapshot_cards, sync_mentions, task_cards, toggle_bind,
-    upload_image, upload_voice, write_sidecars,
+    retry_failed_videos, retry_shot_video, save_asset_notes,
+    save_picture_prompt, save_raw, save_script, save_shot, save_styling_look,
+    segment_cards, set_status, skip_rewrite, snapshot_cards, sync_mentions,
+    task_cards, toggle_bind, upload_image, upload_voice, write_sidecars,
 };
 use ask::{StudioJob, StudioRequest, run as run_read};
 use pump::{account_snapshot, pump_catalog};
@@ -578,6 +578,7 @@ impl CreationDesk {
             StudioAction::GenerateVideo(id) => {
                 self.generate_video(id, cx);
             }
+            StudioAction::RetryShot(id) => self.retry_shot(id, cx),
             StudioAction::BatchVideo => self.batch(cx),
             StudioAction::AdoptTake(id) => self.adopt(id),
             StudioAction::DeleteTake(id) => self.remove_take(id),
@@ -1158,6 +1159,9 @@ impl CreationDesk {
             }
             "auth" => labels.fault_auth.to_string(),
             "cancelled" => labels.fault_cancelled.to_string(),
+            "download failed" | "download retrying" => {
+                labels.fault_download.to_string()
+            }
             other => other.to_string(),
         }
     }
@@ -1921,6 +1925,48 @@ impl CreationDesk {
         let _ = sync_mentions(&store, segment_id);
     }
 
+    fn retry_shot(&mut self, id: &str, cx: &Context<'_, Self>) {
+        let Some(open) = self.current_script() else {
+            self.notice = self.labels().no_script.to_string();
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            self.notice = self.labels().fault_store.to_string();
+            return;
+        };
+        if self.video_model.trim().is_empty() {
+            self.notice =
+                self.phrase("studio.no_video_model", "先选一个视频模型。");
+            return;
+        }
+        let model = self.video_model.as_str();
+        let aspect = self.chosen_aspect(
+            store
+                .project()
+                .ok()
+                .flatten()
+                .map(|project| project.aspect_ratio),
+        );
+        self.notice = match retry_shot_video(
+            &store,
+            &open.episode_id,
+            id,
+            model,
+            &aspect,
+            &self.video_resolution,
+        ) {
+            Ok(()) => {
+                self.kick_pump(cx);
+                self.phrase("studio.queued_shot", "这一镜已排队。")
+            }
+            Err(message) => self.speak(&message),
+        };
+    }
+
     fn generate_video(&mut self, id: &str, cx: &Context<'_, Self>) {
         let Some(open) = self.current_script() else {
             self.notice = self.labels().no_script.to_string();
@@ -2457,6 +2503,7 @@ impl CreationDesk {
             generate_video: text("studio.generate_video", "生成这一镜"),
             batch: text("studio.batch", "批量生成"),
             recover: text("studio.recover", "恢复下载"),
+            retry_shot: text("studio.retry_shot", "重试"),
             force_new: text("studio.force_new", "重新生成"),
             cancel: text("studio.cancel", "取消"),
             play: text("studio.play", "播放"),
@@ -2592,6 +2639,10 @@ impl CreationDesk {
                 "登录已失效，请重新登录后再生成。",
             ),
             fault_cancelled: text("studio.fault_cancelled", "已取消。"),
+            fault_download: text(
+                "studio.fault_download",
+                "成片已经生成，但下载失败，请重试。",
+            ),
             picture_kind: text("studio.picture_kind", "参考图"),
             shot_kind: text("studio.shot_kind", "这一镜"),
             shots_unit: text("studio.shots_unit", "镜"),

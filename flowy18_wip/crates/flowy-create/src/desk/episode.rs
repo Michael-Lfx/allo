@@ -464,6 +464,21 @@ impl StudioDesk {
                     .map(|segment| segment.id.to_string())
             })
             .unwrap_or_default();
+        let failed = self.snapshot.segments.iter().any(|segment| {
+            segment.id.as_ref() == id && segment.state.as_ref() == "failed"
+        });
+        if failed {
+            return Some(
+                self.action_button(
+                    "studio-retry-shot",
+                    self.labels.retry_shot.clone(),
+                    true,
+                    cx,
+                    StudioAction::RetryShot(id),
+                )
+                .into_any_element(),
+            );
+        }
         Some(
             self.action_button(
                 "studio-generate-shot",

@@ -2985,6 +2985,7 @@ dependencies = [
  "flowy-media-gateway",
  "flowy-net",
  "flowy-production",
+ "reqwest",
  "serde_json",
  "sha2 0.10.9",
 ]

@@ -27,19 +27,16 @@ impl StudioDesk {
         if !failed {
             return div().into_any_element();
         }
-        self.desk_fold(
-            "video-retry".into(),
-            self.labels.retry_failed.clone(),
-            v_flex().w_full().child(self.action_button(
+        v_flex()
+            .w_full()
+            .child(self.action_button(
                 "studio-retry-failed",
                 self.labels.retry_failed.clone(),
-                false,
+                true,
                 cx,
                 StudioAction::RetryFailed,
-            )),
-            cx,
-        )
-        .into_any_element()
+            ))
+            .into_any_element()
     }
 
     pub(super) fn video_batch_fold(
@@ -670,6 +667,21 @@ impl StudioDesk {
         }
         if let Some(task) = self.segment_task(&id) {
             column = column.child(self.task_actions(task, cx));
+        } else if segment.state.as_ref() == "failed" {
+            let retry_id = id;
+            column = column.child(
+                Button::new(
+                    SharedString::from(format!("shot-retry-{retry_id}")),
+                    self.labels.retry_shot.clone(),
+                )
+                .primary()
+                .theme(self.theme)
+                .on_click(cx.listener(
+                    move |_this, _: &ClickEvent, _, cx| {
+                        cx.emit(StudioAction::RetryShot(retry_id.clone()));
+                    },
+                )),
+            );
         }
         if segment.takes.len() > 1 {
             let mut takes =

@@ -332,6 +332,12 @@ pub(super) fn enqueue_video(
     resolution: &str,
     force: bool,
 ) -> Result<(), String> {
+    if !force
+        && let Some(task) = failed_video_task(store, segment_id)
+        && recover_task(store, &task.id).is_ok()
+    {
+        return Ok(());
+    }
     let segment = store
         .segment(segment_id)
         .map_err(|_| "segment".to_string())?;
@@ -2069,21 +2075,55 @@ pub(super) fn retry_failed_videos(
         if task.kind != "video" || task.stage != TaskStage::Failed {
             continue;
         }
-        let Some(segment_id) = task.segment_id else {
+        if task.episode_id.as_deref() != Some(episode_id) {
+            continue;
+        }
+        let Some(segment_id) = task.segment_id.clone() else {
             continue;
         };
-        enqueue_video(
-            store,
-            episode_id,
-            &segment_id,
-            model,
-            aspect,
-            resolution,
-            true,
-        )?;
+        if recover_task(store, &task.id).is_err() {
+            enqueue_video(
+                store,
+                episode_id,
+                &segment_id,
+                model,
+                aspect,
+                resolution,
+                true,
+            )?;
+        }
         count = count.saturating_add(1);
     }
     Ok(count)
+}
+
+pub(super) fn retry_shot_video(
+    store: &ProductionStore,
+    episode_id: &str,
+    segment_id: &str,
+    model: &str,
+    aspect: &str,
+    resolution: &str,
+) -> Result<(), String> {
+    if let Some(task) = failed_video_task(store, segment_id)
+        && recover_task(store, &task.id).is_ok()
+    {
+        return Ok(());
+    }
+    enqueue_video(
+        store, episode_id, segment_id, model, aspect, resolution, true,
+    )
+}
+
+fn failed_video_task(
+    store: &ProductionStore,
+    segment_id: &str,
+) -> Option<flowy_production::TaskRow> {
+    store.open_tasks().ok()?.into_iter().rev().find(|task| {
+        task.kind == "video"
+            && task.stage == TaskStage::Failed
+            && task.segment_id.as_deref() == Some(segment_id)
+    })
 }
 
 pub(super) fn write_sidecars(
