@@ -657,6 +657,9 @@ impl StudioDesk {
         cx: &Context<'_, Self>,
     ) -> Option<gpui::AnyElement> {
         let player = self.player.as_ref()?;
+        if player.inline {
+            return None;
+        }
         let frame = player.decoded.get(&player.index).cloned().or_else(|| {
             self.snapshot
                 .segments
@@ -866,6 +869,22 @@ pub(super) fn portrait_box(aspect: &str, height: f32) -> (f32, f32) {
         _ => height * 9.0 / 16.0,
     };
     (width, height)
+}
+
+pub(super) fn stage_preview_limits(
+    viewport_w: f32,
+    viewport_h: f32,
+    inspector_open: bool,
+    narrow: bool,
+) -> (f32, f32) {
+    let inspector = if inspector_open {
+        if narrow { 280. } else { 340. }
+    } else {
+        0.
+    };
+    let width = (viewport_w - RAIL_WIDTH - inspector - 96.).max(280.);
+    let height = (viewport_h - 220.).max(240.);
+    (width * 0.78, height * 0.72)
 }
 
 pub(super) fn fit_media_box(
