@@ -24,11 +24,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use flowy_agent_store::{
-    AcceptOutcome, AttemptId, BootId, ContentDigest, ExternalOpIntentDraft,
-    ExternalOpReconciliationProof, ExternalOpSettleRequest, ExternalOpState,
-    HostExecutionLease, HostImmutableConfig, IntakeClaimOutcome,
-    IntakeClaimRequest, IntakeDraft, IntakeKind, IntakeLeaseRenewRequest,
-    IntakeRecord, IntakeSettleRequest, IntakeStatus, OperationKey, ReceiptId,
+    AcceptOutcome, AttemptId, BoardTaskId, BootId, ContentDigest,
+    ExternalOpIntentDraft, ExternalOpReconciliationProof,
+    ExternalOpSettleRequest, ExternalOpState, HostExecutionLease,
+    HostImmutableConfig, IntakeClaimOutcome, IntakeClaimRequest, IntakeDraft,
+    IntakeKind, IntakeLeaseRenewRequest, IntakeRecord, IntakeSettleRequest,
+    IntakeStatus, OperationKey, ReceiptId, RouterTaskDraft, RouterTaskScope,
     RuntimeStore, SessionId, WorkSlotId,
 };
 
@@ -795,6 +796,84 @@ fn assert_new_attempt_after_reclaim(kind: IntakeKind) {
             .expect("bind new attempt"),
         IntakeKind::UserInput => claimed,
     };
+    // While the new attempt is active, all old-attempt calls must be rejected
+    // without mutating the new row, its slot, or visible_revision.
+    let revision_before_old_probes =
+        fixture.store.visible_revision().expect("revision");
+    let old_session =
+        SessionId::new(format!("sess-{receipt}")).expect("valid session id");
+    assert!(
+        fixture
+            .store
+            .bind_intake_execution(
+                &fixture.lease,
+                &active.receipt_id,
+                &old_attempt,
+                &old_session,
+                &format!("sub-old-{receipt}"),
+                230,
+            )
+            .is_err(),
+        "old attempt bind must be rejected while new attempt is active"
+    );
+    assert!(
+        fixture
+            .store
+            .renew_intake_lease(
+                &fixture.lease,
+                &renew_request(&active_new, &old_attempt, 400, 230),
+            )
+            .is_err(),
+        "old attempt renew must be rejected while new attempt is active"
+    );
+    let old_probe_key = OperationKey::new(format!("op-old-probe-{receipt}"))
+        .expect("valid op key");
+    assert!(
+        fixture
+            .store
+            .record_external_op_intent(
+                &fixture.lease,
+                &intent_draft(
+                    &active_new,
+                    &old_attempt,
+                    old_probe_key.as_str(),
+                    230,
+                ),
+            )
+            .is_err(),
+        "old attempt intent must be rejected while new attempt is active"
+    );
+    let (old_settle_while_active, ..) =
+        settle_request(&active_new, &old_attempt, 230);
+    assert!(
+        fixture
+            .store
+            .settle_intake(&fixture.lease, &old_settle_while_active)
+            .is_err(),
+        "old attempt settle must be rejected while new attempt is active"
+    );
+    assert_eq!(
+        fixture
+            .store
+            .get_intake(&active.receipt_id)
+            .expect("read new active row"),
+        Some(active_new.clone()),
+        "old-attempt probes must not mutate new active row or slot"
+    );
+    assert_eq!(
+        fixture.store.visible_revision().expect("revision"),
+        revision_before_old_probes,
+        "old-attempt probes must not bump visible_revision"
+    );
+    assert_eq!(
+        fixture
+            .store
+            .get_external_op(&old_probe_key)
+            .expect("read old probe op"),
+        None,
+        "old-attempt probes must not insert an external op"
+    );
+
     let op_key = format!("op-new-{receipt}");
     let draft = intent_draft(&active_new, &new_attempt, &op_key, 250);
     let recorded = fixture
@@ -997,12 +1076,20 @@ fn assert_late_evidence_after_stop(kind: IntakeKind) {
         .get_intake(&active.receipt_id)
         .expect("read intake")
         .expect("row exists");
-    assert!(
-        matches!(
-            row_after_stop.status,
-            IntakeStatus::NeedsVerification | IntakeStatus::Cancelled
-        ),
-        "stopped intake with unresolved op must be NeedsVerification or Cancelled"
+    assert_eq!(
+        row_after_stop.status,
+        IntakeStatus::NeedsVerification,
+        "stopped intake with unresolved op must be NeedsVerification"
+    );
+    let op_after_stop = fixture
+        .store
+        .get_external_op(&op_key)
+        .expect("read external op after stop")
+        .expect("row exists");
+    assert_eq!(op_after_stop.state, ExternalOpState::Unknown);
+    assert_eq!(
+        op_after_stop.reconciliation_evidence.as_deref(),
+        Some("stopped_while_in_flight")
     );
 
     // Late evidence for the original attempt must still be recordable.
@@ -1030,7 +1117,10 @@ fn assert_late_evidence_after_stop(kind: IntakeKind) {
         .get_intake(&active.receipt_id)
         .expect("read intake")
         .expect("row exists");
-    assert_ne!(row_final.status, IntakeStatus::Completed);
+    assert_eq!(
+        row_final, row_after_stop,
+        "late evidence must leave the stopped intake row unchanged"
+    );
     fixture.finish();
 }
 
@@ -1240,10 +1330,8 @@ fn assert_reentry_strictness(kind: IntakeKind) {
         )
         .expect("confirm not applied");
 
-    // All drift/replay attempts are made against the still-active old attempt
-    // so that rejection is clearly due to re-entry policy, not intake expiry.
-
-    // Same attempt re-entry must be rejected.
+    // Same attempt replay must be rejected even while the old attempt is
+    // still active, so the rejection is due to re-entry policy, not expiry.
     let same_attempt_draft = ExternalOpIntentDraft {
         receipt_id: active_old.receipt_id.clone(),
         attempt_id: attempt_old.clone(),
@@ -1256,27 +1344,86 @@ fn assert_reentry_strictness(kind: IntakeKind) {
             .is_err(),
         "same attempt cannot replay ConfirmedNotApplied op"
     );
+    let confirmed = fixture
+        .store
+        .get_external_op(&op_key)
+        .expect("read confirmed op")
+        .expect("op exists");
+    assert_eq!(confirmed.state, ExternalOpState::ConfirmedNotApplied);
 
-    // Cross action drift rejected.
-    let mut drift_action = draft.clone();
-    drift_action.action_kind = "send_sms".to_owned();
+    // Cross-scope and cross-root reuse of the same op_key must be rejected
+    // while both foreign attempts are active and before same-attempt checks.
+    let (sibling_scope_row, sibling_attempt, _sibling_session) =
+        seed_attempt_in(
+            &fixture,
+            &format!("receipt-reentry-sibling-{}", kind.as_db_str()),
+            kind,
+            ROOT,
+            "scope-reentry-sibling",
+            None,
+            1,
+            2,
+        );
+    let cross_scope = ExternalOpIntentDraft {
+        receipt_id: sibling_scope_row.receipt_id.clone(),
+        attempt_id: sibling_attempt.clone(),
+        now_ms: 190,
+        ..draft.clone()
+    };
     assert!(
         fixture
             .store
-            .record_external_op_intent(&fixture.lease, &drift_action)
+            .record_external_op_intent(&fixture.lease, &cross_scope)
             .is_err(),
-        "action_kind drift on re-entry must fail"
+        "cross-scope re-entry with same op_key must be rejected"
     );
-
-    // Cross args drift rejected.
-    let mut drift_args = draft.clone();
-    drift_args.args_digest = ContentDigest::from_bytes(b"different");
+    assert_eq!(
+        fixture
+            .store
+            .get_intake(&sibling_scope_row.receipt_id)
+            .expect("read sibling scope row"),
+        Some(sibling_scope_row),
+        "rejected cross-scope re-entry must not mutate sibling row"
+    );
+    let (other_root_row, other_root_attempt, _other_root_session) =
+        seed_attempt_in(
+            &fixture,
+            &format!("receipt-reentry-root-{}", kind.as_db_str()),
+            kind,
+            "root-reentry-other",
+            SCOPE,
+            None,
+            1,
+            3,
+        );
+    let cross_root = ExternalOpIntentDraft {
+        receipt_id: other_root_row.receipt_id.clone(),
+        attempt_id: other_root_attempt.clone(),
+        now_ms: 190,
+        ..draft.clone()
+    };
     assert!(
         fixture
             .store
-            .record_external_op_intent(&fixture.lease, &drift_args)
+            .record_external_op_intent(&fixture.lease, &cross_root)
             .is_err(),
-        "args_digest drift on re-entry must fail"
+        "cross-root re-entry with same op_key must be rejected"
+    );
+    assert_eq!(
+        fixture
+            .store
+            .get_intake(&other_root_row.receipt_id)
+            .expect("read other root row"),
+        Some(other_root_row),
+        "rejected cross-root re-entry must not mutate other-root row"
+    );
+    assert_eq!(
+        fixture
+            .store
+            .get_external_op(&op_key)
+            .expect("read op after cross-scope probes"),
+        Some(confirmed.clone()),
+        "cross-scope/root re-entry must leave confirmed op untouched"
     );
 
     // Reclaim old attempt and claim a fresh one with the same scope/action/target/args.
@@ -1340,10 +1487,76 @@ fn assert_reentry_strictness(kind: IntakeKind) {
         IntakeKind::UserInput => *claimed,
     };
 
+    // Drift checks run on the fresh active attempt (active_new, attempt_new);
+    // otherwise the same-attempt replay guard would mask the field checks.
+    let mut drift_action = ExternalOpIntentDraft {
+        receipt_id: active_new.receipt_id.clone(),
+        attempt_id: attempt_new.clone(),
+        now_ms: 230,
+        ..draft.clone()
+    };
+    drift_action.action_kind = "send_sms".to_owned();
+    assert!(
+        fixture
+            .store
+            .record_external_op_intent(&fixture.lease, &drift_action)
+            .is_err(),
+        "action_kind drift on new attempt re-entry must fail"
+    );
+    let mut drift_target = ExternalOpIntentDraft {
+        receipt_id: active_new.receipt_id.clone(),
+        attempt_id: attempt_new.clone(),
+        now_ms: 230,
+        ..draft.clone()
+    };
+    drift_target.target_summary = "other@example.invalid".to_owned();
+    assert!(
+        fixture
+            .store
+            .record_external_op_intent(&fixture.lease, &drift_target)
+            .is_err(),
+        "target_summary drift on new attempt re-entry must fail"
+    );
+    let mut drift_args = ExternalOpIntentDraft {
+        receipt_id: active_new.receipt_id.clone(),
+        attempt_id: attempt_new.clone(),
+        now_ms: 230,
+        ..draft.clone()
+    };
+    drift_args.args_digest = ContentDigest::from_bytes(b"different");
+    assert!(
+        fixture
+            .store
+            .record_external_op_intent(&fixture.lease, &drift_args)
+            .is_err(),
+        "args_digest drift on new attempt re-entry must fail"
+    );
+    let revision_before_valid = fixture
+        .store
+        .visible_revision()
+        .expect("revision before valid re-entry");
+    assert_eq!(
+        fixture
+            .store
+            .get_external_op(&op_key)
+            .expect("read op after drift"),
+        Some(confirmed.clone()),
+        "rejected drift attempts must not rewrite confirmed_not_applied op"
+    );
+    assert_eq!(
+        fixture
+            .store
+            .get_intake(&active_new.receipt_id)
+            .expect("read new attempt row after drift"),
+        Some(active_new.clone()),
+        "rejected drift attempts must not mutate the new active intake"
+    );
+
     // Valid re-entry with new receipt/attempt but identical action/target/args/scope.
     let reentry_draft = ExternalOpIntentDraft {
         receipt_id: active_new.receipt_id.clone(),
         attempt_id: attempt_new.clone(),
+        now_ms: 240,
         ..draft.clone()
     };
     let reentered = fixture
@@ -1353,6 +1566,11 @@ fn assert_reentry_strictness(kind: IntakeKind) {
     assert_eq!(reentered.state, ExternalOpState::Intent);
     assert_eq!(reentered.receipt_id, active_new.receipt_id);
     assert_eq!(reentered.attempt_id, attempt_new);
+    assert!(
+        fixture.store.visible_revision().expect("revision")
+            > revision_before_valid,
+        "valid re-entry must bump visible_revision"
+    );
 
     // Old receipt/attempt can no longer settle the now-re-entered op.
     let old_settle = fixture.store.settle_external_op(
@@ -1391,6 +1609,90 @@ fn assert_reentry_strictness(kind: IntakeKind) {
         )
         .expect("new attempt can settle its own op");
     assert_eq!(new_settled.state, ExternalOpState::Succeeded);
+
+    // A finalized Succeeded op cannot be rewritten or re-entered as intent.
+    let row_final_before = fixture
+        .store
+        .get_intake(&active_new.receipt_id)
+        .expect("read final intake")
+        .expect("row exists");
+    let revision_before_rewrites =
+        fixture.store.visible_revision().expect("revision");
+    assert!(
+        fixture
+            .store
+            .settle_external_op(
+                &fixture.lease,
+                &settle_external_op_request(
+                    &active_new,
+                    &attempt_new,
+                    &op_key,
+                    ExternalOpState::Failed,
+                    None,
+                    Some("late_rewrite_attempt".to_owned()),
+                    None,
+                    260,
+                ),
+            )
+            .is_err(),
+        "finalized Succeeded op must reject rewrite to Failed"
+    );
+    assert!(
+        fixture
+            .store
+            .settle_external_op(
+                &fixture.lease,
+                &settle_external_op_request(
+                    &active_new,
+                    &attempt_new,
+                    &op_key,
+                    ExternalOpState::Unknown,
+                    None,
+                    Some("late_unknown_rewrite".to_owned()),
+                    None,
+                    260,
+                ),
+            )
+            .is_err(),
+        "finalized Succeeded op must reject rewrite to Unknown"
+    );
+    let retry_after_final = ExternalOpIntentDraft {
+        receipt_id: active_new.receipt_id.clone(),
+        attempt_id: attempt_new.clone(),
+        now_ms: 260,
+        ..draft.clone()
+    };
+    assert!(
+        fixture
+            .store
+            .record_external_op_intent(&fixture.lease, &retry_after_final)
+            .is_err(),
+        "finalized Succeeded op must reject intent re-entry"
+    );
+    assert_eq!(
+        fixture
+            .store
+            .get_external_op(&op_key)
+            .expect("read op after rewrite probes"),
+        Some(new_settled.clone()),
+        "finalized op must remain unchanged after rejected rewrites"
+    );
+    assert_eq!(
+        fixture
+            .store
+            .visible_revision()
+            .expect("revision after rewrite probes"),
+        revision_before_rewrites,
+        "rejected finalized rewrites must not bump visible_revision"
+    );
+    assert_eq!(
+        fixture
+            .store
+            .get_intake(&active_new.receipt_id)
+            .expect("read intake after rewrite probes"),
+        Some(row_final_before),
+        "rejected finalized rewrites must not mutate intake row"
+    );
     fixture.finish();
 }
 
@@ -1442,4 +1744,1645 @@ fn t4_work_reentry_strictness() {
 #[test]
 fn t4_user_input_reentry_strictness() {
     assert_reentry_strictness(IntakeKind::UserInput);
+}
+
+// =========================================================================
+// T5 helpers: scope control (stop / revision / auth revoke) cross-checked
+// against attempt execution APIs and sibling scopes.
+// =========================================================================
+
+fn draft_in_scope(
+    receipt: &str,
+    kind: IntakeKind,
+    root: &str,
+    scope: &str,
+    board_task_id: Option<BoardTaskId>,
+    goal_rev: u64,
+    now_ms: i64,
+) -> IntakeDraft {
+    IntakeDraft {
+        receipt_id: ReceiptId::new(receipt).expect("valid receipt id"),
+        kind,
+        root_session_id: root.to_owned(),
+        scope_key: scope.to_owned(),
+        request_key: format!("req-{receipt}"),
+        payload_body: format!("body-{receipt}"),
+        board_task_id,
+        assignment_id: None,
+        operation_key: None,
+        goal_rev,
+        priority: 0,
+        session_id: None,
+        initial_status: IntakeStatus::Queued,
+        available_at_ms: now_ms,
+        now_ms,
+    }
+}
+
+fn seed_attempt_in(
+    fixture: &Fixture,
+    receipt: &str,
+    kind: IntakeKind,
+    root: &str,
+    scope: &str,
+    board_task_id: Option<BoardTaskId>,
+    goal_rev: u64,
+    slot_id: u8,
+) -> (IntakeRecord, AttemptId, SessionId) {
+    let draft = draft_in_scope(
+        receipt,
+        kind,
+        root,
+        scope,
+        board_task_id,
+        goal_rev,
+        100,
+    );
+    let accepted = fixture
+        .store
+        .accept_intake(&fixture.lease, &draft)
+        .expect("accept in-scope intake");
+    assert!(matches!(accepted, AcceptOutcome::Accepted(_)));
+    let attempt_id =
+        AttemptId::new(format!("att-{receipt}")).expect("valid attempt id");
+    let session_id =
+        SessionId::new(format!("sess-{receipt}")).expect("valid session id");
+    let slot = match kind {
+        IntakeKind::Work => {
+            Some(WorkSlotId::new(slot_id).expect("valid work slot"))
+        }
+        IntakeKind::UserInput => None,
+    };
+    let claim = fixture
+        .store
+        .claim_intake(
+            &fixture.lease,
+            &IntakeClaimRequest {
+                receipt_id: draft.receipt_id.clone(),
+                attempt_id: attempt_id.clone(),
+                submission_id: Some(format!("sub-{receipt}")),
+                slot,
+                session_id: Some(session_id.clone()),
+                lease_until_ms: LEASE_DEADLINE_MS,
+                now_ms: 110,
+            },
+        )
+        .expect("claim in-scope intake");
+    let IntakeClaimOutcome::Claimed(claimed) = claim else {
+        panic!("expected in-scope claim to succeed");
+    };
+    let claimed = *claimed;
+    match kind {
+        IntakeKind::UserInput => (claimed, attempt_id, session_id),
+        IntakeKind::Work => {
+            let bound = fixture
+                .store
+                .bind_intake_execution(
+                    &fixture.lease,
+                    &draft.receipt_id,
+                    &attempt_id,
+                    &session_id,
+                    &format!("sub-{receipt}"),
+                    120,
+                )
+                .expect("bind in-scope Work attempt");
+            (bound, attempt_id, session_id)
+        }
+    }
+}
+
+fn assert_attempt_fenced(
+    fixture: &Fixture,
+    active: &IntakeRecord,
+    attempt: &AttemptId,
+    session_id: &SessionId,
+    op_key: &OperationKey,
+    now_ms: i64,
+) {
+    let row_before = fixture
+        .store
+        .get_intake(&active.receipt_id)
+        .expect("read intake before probe")
+        .expect("row exists");
+    let revision_before = fixture.store.visible_revision().expect("revision");
+    let op_before = fixture
+        .store
+        .get_external_op(op_key)
+        .expect("read external op before probe");
+
+    assert!(
+        fixture
+            .store
+            .bind_intake_execution(
+                &fixture.lease,
+                &active.receipt_id,
+                attempt,
+                session_id,
+                &format!("sub-old-{}", active.receipt_id.as_str()),
+                now_ms,
+            )
+            .is_err(),
+        "old attempt bind must be rejected"
+    );
+    assert!(
+        fixture
+            .store
+            .renew_intake_lease(
+                &fixture.lease,
+                &renew_request(&row_before, attempt, now_ms + 50, now_ms),
+            )
+            .is_err(),
+        "old attempt renew must be rejected"
+    );
+    assert!(
+        fixture
+            .store
+            .record_external_op_intent(
+                &fixture.lease,
+                &intent_draft(&row_before, attempt, op_key.as_str(), now_ms),
+            )
+            .is_err(),
+        "old attempt intent must be rejected"
+    );
+    let (settle_req, ..) = settle_request(&row_before, attempt, now_ms);
+    assert!(
+        fixture
+            .store
+            .settle_intake(&fixture.lease, &settle_req)
+            .is_err(),
+        "old attempt settle must be rejected"
+    );
+
+    assert_eq!(
+        fixture
+            .store
+            .get_intake(&active.receipt_id)
+            .expect("read intake after probe"),
+        Some(row_before),
+        "rejected old-attempt calls must not mutate the intake row"
+    );
+    assert_eq!(
+        fixture.store.visible_revision().expect("revision"),
+        revision_before,
+        "rejected old-attempt calls must not bump visible_revision"
+    );
+    assert_eq!(
+        fixture
+            .store
+            .get_external_op(op_key)
+            .expect("read external op after probe"),
+        op_before,
+        "rejected old-attempt calls must not rewrite the external op"
+    );
+}
+
+#[test]
+fn t5_stop_invalidates_all_four_states_and_blocks_old_operations() {
+    let fixture = Fixture::new("t5-stop-four");
+    let mut prepared_draft = draft_in_scope(
+        "receipt-stop-prepared",
+        IntakeKind::Work,
+        ROOT,
+        SCOPE,
+        None,
+        1,
+        100,
+    );
+    prepared_draft.initial_status = IntakeStatus::Prepared;
+    let prepared = fixture
+        .store
+        .accept_intake(&fixture.lease, &prepared_draft)
+        .expect("accept prepared")
+        .record()
+        .clone();
+    assert_eq!(prepared.status, IntakeStatus::Prepared);
+    let queued = fixture
+        .store
+        .accept_intake(
+            &fixture.lease,
+            &draft_in_scope(
+                "receipt-stop-queued",
+                IntakeKind::UserInput,
+                ROOT,
+                SCOPE,
+                None,
+                1,
+                100,
+            ),
+        )
+        .expect("accept queued")
+        .record()
+        .clone();
+    assert_eq!(queued.status, IntakeStatus::Queued);
+    let (claimed, claimed_attempt, claimed_session) = seed_attempt_in(
+        &fixture,
+        "receipt-stop-claimed",
+        IntakeKind::UserInput,
+        ROOT,
+        SCOPE,
+        None,
+        1,
+        1,
+    );
+    assert_eq!(claimed.status, IntakeStatus::Claimed);
+    let (running, running_attempt, running_session) = seed_attempt_in(
+        &fixture,
+        "receipt-stop-running",
+        IntakeKind::Work,
+        ROOT,
+        SCOPE,
+        None,
+        1,
+        1,
+    );
+    assert_eq!(running.status, IntakeStatus::Running);
+    let op_key = OperationKey::new("op-stop-running").expect("valid op key");
+    fixture
+        .store
+        .record_external_op_intent(
+            &fixture.lease,
+            &intent_draft(&running, &running_attempt, op_key.as_str(), 150),
+        )
+        .expect("record running intent");
+
+    let report = fixture
+        .store
+        .persist_stop_scope(&fixture.lease, ROOT, SCOPE, 160)
+        .expect("stop scope");
+    assert_eq!(report.new_stop_epoch, 1);
+    assert_eq!(report.cancelled_intake_count, 4);
+    assert_eq!(report.preserved_unresolved_ops, 1);
+
+    let prepared_after = fixture
+        .store
+        .get_intake(&prepared.receipt_id)
+        .expect("read prepared after stop")
+        .expect("row exists");
+    let queued_after = fixture
+        .store
+        .get_intake(&queued.receipt_id)
+        .expect("read queued after stop")
+        .expect("row exists");
+    let claimed_after = fixture
+        .store
+        .get_intake(&claimed.receipt_id)
+        .expect("read claimed after stop")
+        .expect("row exists");
+    let running_after = fixture
+        .store
+        .get_intake(&running.receipt_id)
+        .expect("read running after stop")
+        .expect("row exists");
+
+    assert_eq!(prepared_after.status, IntakeStatus::Cancelled);
+    assert_eq!(queued_after.status, IntakeStatus::Cancelled);
+    assert_eq!(claimed_after.status, IntakeStatus::Cancelled);
+    assert_eq!(running_after.status, IntakeStatus::NeedsVerification);
+    assert_eq!(
+        running_after.error_summary.as_deref(),
+        Some("stopped_with_unresolved_external_op")
+    );
+    for row in [
+        &prepared_after,
+        &queued_after,
+        &claimed_after,
+        &running_after,
+    ] {
+        assert!(row.assigned_slot.is_none());
+        assert!(row.lease_until_ms.is_none());
+        assert_eq!(row.stop_epoch, 0, "old receipt keeps its stale epoch");
+    }
+    let stopped_op = fixture
+        .store
+        .get_external_op(&op_key)
+        .expect("read stopped op")
+        .expect("op exists");
+    assert_eq!(stopped_op.state, ExternalOpState::Unknown);
+    assert_eq!(
+        stopped_op.reconciliation_evidence.as_deref(),
+        Some("stopped_while_in_flight")
+    );
+
+    assert!(
+        fixture
+            .store
+            .promote_prepared_intake(&fixture.lease, &prepared.receipt_id, 170,)
+            .is_err(),
+        "stopped prepared receipt must not be promoted"
+    );
+    let queued_claim = fixture
+        .store
+        .claim_intake(
+            &fixture.lease,
+            &IntakeClaimRequest {
+                receipt_id: queued.receipt_id.clone(),
+                attempt_id: AttemptId::new("att-stop-queued-late")
+                    .expect("valid attempt id"),
+                submission_id: Some("sub-stop-queued-late".to_owned()),
+                slot: None,
+                session_id: Some(
+                    SessionId::new("sess-stop-queued-late")
+                        .expect("valid session id"),
+                ),
+                lease_until_ms: 300,
+                now_ms: 170,
+            },
+        )
+        .expect("claim probe on cancelled row");
+    assert!(
+        matches!(queued_claim, IntakeClaimOutcome::NotClaimable { .. }),
+        "stopped queued receipt must not be claimable"
+    );
+    let claimed_op =
+        OperationKey::new("op-stop-claimed-none").expect("valid op key");
+    assert_attempt_fenced(
+        &fixture,
+        &claimed,
+        &claimed_attempt,
+        &claimed_session,
+        &claimed_op,
+        170,
+    );
+    assert_attempt_fenced(
+        &fixture,
+        &running,
+        &running_attempt,
+        &running_session,
+        &op_key,
+        170,
+    );
+    fixture.finish();
+}
+
+#[test]
+fn t5_revision_invalidates_old_goal_and_allows_new_revision() {
+    let fixture = Fixture::new("t5-revision");
+    let tasks = fixture
+        .store
+        .save_router_tasks(
+            &RouterTaskScope {
+                root_session_id: ROOT.to_owned(),
+                scope_key: SCOPE.to_owned(),
+            },
+            "src-t5-revision",
+            None,
+            &[
+                RouterTaskDraft {
+                    item_key: "item-main".to_owned(),
+                    title: "Main board task".to_owned(),
+                    acceptance: "Verified".to_owned(),
+                    depends_on: Vec::new(),
+                },
+                RouterTaskDraft {
+                    item_key: "item-sibling".to_owned(),
+                    title: "Sibling board task".to_owned(),
+                    acceptance: "Verified".to_owned(),
+                    depends_on: Vec::new(),
+                },
+            ],
+        )
+        .expect("seed router tasks");
+    let board = tasks[0].task_id.clone();
+    let sibling_board = tasks[1].task_id.clone();
+    let (old_running, old_attempt, old_session) = seed_attempt_in(
+        &fixture,
+        "receipt-rev-running",
+        IntakeKind::Work,
+        ROOT,
+        SCOPE,
+        Some(board.clone()),
+        1,
+        1,
+    );
+    let old_queued = fixture
+        .store
+        .accept_intake(
+            &fixture.lease,
+            &draft_in_scope(
+                "receipt-rev-queued",
+                IntakeKind::UserInput,
+                ROOT,
+                SCOPE,
+                Some(board.clone()),
+                1,
+                100,
+            ),
+        )
+        .expect("accept old queued")
+        .record()
+        .clone();
+    let sibling = fixture
+        .store
+        .accept_intake(
+            &fixture.lease,
+            &draft_in_scope(
+                "receipt-rev-sibling",
+                IntakeKind::UserInput,
+                ROOT,
+                SCOPE,
+                Some(sibling_board.clone()),
+                1,
+                100,
+            ),
+        )
+        .expect("accept sibling board")
+        .record()
+        .clone();
+    let op_key = OperationKey::new("op-rev-running").expect("valid op key");
+    fixture
+        .store
+        .record_external_op_intent(
+            &fixture.lease,
+            &intent_draft(&old_running, &old_attempt, op_key.as_str(), 150),
+        )
+        .expect("record old running intent");
+
+    let invalidated = fixture
+        .store
+        .invalidate_intake_for_revision(&fixture.lease, &board, 2, 160)
+        .expect("invalidate old revision");
+    assert_eq!(invalidated, 2);
+    let running_after = fixture
+        .store
+        .get_intake(&old_running.receipt_id)
+        .expect("read running after revision")
+        .expect("row exists");
+    assert_eq!(running_after.status, IntakeStatus::NeedsVerification);
+    assert!(running_after.assigned_slot.is_none());
+    assert!(running_after.lease_until_ms.is_none());
+    assert_eq!(
+        running_after.error_summary.as_deref(),
+        Some("invalidated_with_unresolved_external_op")
+    );
+    let queued_after = fixture
+        .store
+        .get_intake(&old_queued.receipt_id)
+        .expect("read queued after revision")
+        .expect("row exists");
+    assert_eq!(queued_after.status, IntakeStatus::Cancelled);
+    assert_eq!(
+        queued_after.error_summary.as_deref(),
+        Some("invalidated_by_goal_revision")
+    );
+    assert_eq!(
+        fixture
+            .store
+            .get_intake(&sibling.receipt_id)
+            .expect("read sibling board")
+            .expect("row exists"),
+        sibling,
+        "other board task must be untouched by revision invalidation"
+    );
+    let op_after = fixture
+        .store
+        .get_external_op(&op_key)
+        .expect("read op after revision")
+        .expect("op exists");
+    assert_eq!(op_after.state, ExternalOpState::Unknown);
+    assert_eq!(
+        op_after.reconciliation_evidence.as_deref(),
+        Some("invalidated_while_in_flight")
+    );
+
+    let queued_claim = fixture
+        .store
+        .claim_intake(
+            &fixture.lease,
+            &IntakeClaimRequest {
+                receipt_id: old_queued.receipt_id.clone(),
+                attempt_id: AttemptId::new("att-rev-queued-late")
+                    .expect("valid attempt id"),
+                submission_id: Some("sub-rev-queued-late".to_owned()),
+                slot: None,
+                session_id: Some(
+                    SessionId::new("sess-rev-queued-late")
+                        .expect("valid session id"),
+                ),
+                lease_until_ms: 300,
+                now_ms: 170,
+            },
+        )
+        .expect("claim probe on invalidated row");
+    assert!(matches!(
+        queued_claim,
+        IntakeClaimOutcome::NotClaimable { .. }
+    ));
+    assert_attempt_fenced(
+        &fixture,
+        &old_running,
+        &old_attempt,
+        &old_session,
+        &op_key,
+        170,
+    );
+
+    // Late factual evidence for the original attempt is still recordable.
+    let late = fixture
+        .store
+        .settle_external_op(
+            &fixture.lease,
+            &settle_external_op_request(
+                &old_running,
+                &old_attempt,
+                &op_key,
+                ExternalOpState::Succeeded,
+                Some("remote-rev-ok".to_owned()),
+                Some("confirmed_after_revision".to_owned()),
+                None,
+                190,
+            ),
+        )
+        .expect("late evidence after revision must be accepted");
+    assert_eq!(late.state, ExternalOpState::Succeeded);
+    assert_eq!(
+        fixture
+            .store
+            .get_intake(&old_running.receipt_id)
+            .expect("read old after late evidence")
+            .expect("row exists"),
+        running_after,
+        "late evidence must not complete or otherwise mutate old intake"
+    );
+
+    // New revision input on the same board task proceeds normally.
+    let new_draft = draft_in_scope(
+        "receipt-rev-new",
+        IntakeKind::Work,
+        ROOT,
+        SCOPE,
+        Some(board),
+        2,
+        200,
+    );
+    let new_row = fixture
+        .store
+        .accept_intake(&fixture.lease, &new_draft)
+        .expect("accept new revision")
+        .record()
+        .clone();
+    assert_eq!(new_row.goal_rev, 2);
+    let new_attempt = AttemptId::new("att-rev-new").expect("valid attempt id");
+    let new_session = SessionId::new("sess-rev-new").expect("valid session id");
+    let claimed = fixture
+        .store
+        .claim_intake(
+            &fixture.lease,
+            &IntakeClaimRequest {
+                receipt_id: new_draft.receipt_id.clone(),
+                attempt_id: new_attempt.clone(),
+                submission_id: Some("sub-rev-new".to_owned()),
+                slot: Some(WorkSlotId::new(1).expect("valid work slot")),
+                session_id: Some(new_session.clone()),
+                lease_until_ms: 300,
+                now_ms: 205,
+            },
+        )
+        .expect("claim new revision");
+    let IntakeClaimOutcome::Claimed(_) = claimed else {
+        panic!("new revision must be claimable");
+    };
+    let bound = fixture
+        .store
+        .bind_intake_execution(
+            &fixture.lease,
+            &new_draft.receipt_id,
+            &new_attempt,
+            &new_session,
+            "sub-rev-new",
+            210,
+        )
+        .expect("bind new revision");
+    let new_op = OperationKey::new("op-rev-new").expect("valid op key");
+    fixture
+        .store
+        .record_external_op_intent(
+            &fixture.lease,
+            &intent_draft(&bound, &new_attempt, new_op.as_str(), 215),
+        )
+        .expect("new revision intent");
+    fixture
+        .store
+        .settle_external_op(
+            &fixture.lease,
+            &settle_external_op_request(
+                &bound,
+                &new_attempt,
+                &new_op,
+                ExternalOpState::Succeeded,
+                Some("remote-rev-new-ok".to_owned()),
+                Some("new_revision_provider_confirmed".to_owned()),
+                None,
+                220,
+            ),
+        )
+        .expect("new revision op settle");
+    let (new_settle, ..) = settle_request(&bound, &new_attempt, 230);
+    let new_done = fixture
+        .store
+        .settle_intake(&fixture.lease, &new_settle)
+        .expect("new revision settle");
+    assert_eq!(new_done.status, IntakeStatus::Completed);
+
+    // Other board task remains claimable and completable.
+    let sibling_attempt =
+        AttemptId::new("att-rev-sibling").expect("valid attempt id");
+    let sibling_session =
+        SessionId::new("sess-rev-sibling").expect("valid session id");
+    let sib_claim = fixture
+        .store
+        .claim_intake(
+            &fixture.lease,
+            &IntakeClaimRequest {
+                receipt_id: sibling.receipt_id.clone(),
+                attempt_id: sibling_attempt.clone(),
+                submission_id: Some("sub-rev-sibling".to_owned()),
+                slot: None,
+                session_id: Some(sibling_session.clone()),
+                lease_until_ms: 300,
+                now_ms: 225,
+            },
+        )
+        .expect("claim sibling board");
+    let IntakeClaimOutcome::Claimed(sib_claimed) = sib_claim else {
+        panic!("sibling board receipt must remain claimable");
+    };
+    let (sib_settle, ..) = settle_request(&sib_claimed, &sibling_attempt, 235);
+    let sib_done = fixture
+        .store
+        .settle_intake(&fixture.lease, &sib_settle)
+        .expect("settle sibling board");
+    assert_eq!(sib_done.status, IntakeStatus::Completed);
+    fixture.finish();
+}
+
+#[test]
+fn t5_revoke_invalidates_running_with_unknown_and_allows_new_epoch_input() {
+    let scope = "scope-t5-revoke";
+    let fixture = Fixture::new("t5-revoke-running");
+    let (old_running, old_attempt, old_session) = seed_attempt_in(
+        &fixture,
+        "receipt-revoke-running",
+        IntakeKind::Work,
+        ROOT,
+        scope,
+        None,
+        1,
+        1,
+    );
+    let op_key = OperationKey::new("op-revoke-running").expect("valid op key");
+    fixture
+        .store
+        .record_external_op_intent(
+            &fixture.lease,
+            &intent_draft(&old_running, &old_attempt, op_key.as_str(), 150),
+        )
+        .expect("record revoke intent");
+    let ctrl = fixture
+        .store
+        .revoke_scope_auth_epoch(&fixture.lease, ROOT, scope, 160)
+        .expect("revoke scope auth");
+    assert_eq!(ctrl.auth_epoch, 2);
+    assert_eq!(ctrl.stop_epoch, 0);
+    let running_after = fixture
+        .store
+        .get_intake(&old_running.receipt_id)
+        .expect("read revoked running")
+        .expect("row exists");
+    assert_eq!(running_after.status, IntakeStatus::NeedsVerification);
+    assert!(running_after.assigned_slot.is_none());
+    assert!(running_after.lease_until_ms.is_none());
+    assert_eq!(running_after.auth_epoch, 1);
+    let op_after = fixture
+        .store
+        .get_external_op(&op_key)
+        .expect("read revoked op")
+        .expect("op exists");
+    assert_eq!(op_after.state, ExternalOpState::Unknown);
+    assert_eq!(
+        op_after.reconciliation_evidence.as_deref(),
+        Some("revoked_while_in_flight")
+    );
+    assert_attempt_fenced(
+        &fixture,
+        &old_running,
+        &old_attempt,
+        &old_session,
+        &op_key,
+        170,
+    );
+    let late = fixture
+        .store
+        .settle_external_op(
+            &fixture.lease,
+            &settle_external_op_request(
+                &old_running,
+                &old_attempt,
+                &op_key,
+                ExternalOpState::Succeeded,
+                Some("remote-revoked-ok".to_owned()),
+                Some("confirmed_after_auth_revoke".to_owned()),
+                None,
+                190,
+            ),
+        )
+        .expect("late evidence after auth revoke must be accepted");
+    assert_eq!(late.state, ExternalOpState::Succeeded);
+    assert_eq!(
+        fixture
+            .store
+            .get_intake(&old_running.receipt_id)
+            .expect("read old after late evidence")
+            .expect("row exists"),
+        running_after,
+        "late evidence must not mutate revoked intake"
+    );
+
+    // New input under the new auth epoch proceeds normally.
+    let new_draft = draft_in_scope(
+        "receipt-revoke-new",
+        IntakeKind::Work,
+        ROOT,
+        scope,
+        None,
+        1,
+        200,
+    );
+    let new_row = fixture
+        .store
+        .accept_intake(&fixture.lease, &new_draft)
+        .expect("accept new epoch input")
+        .record()
+        .clone();
+    assert_eq!(new_row.auth_epoch, 2);
+    let new_attempt =
+        AttemptId::new("att-revoke-new").expect("valid attempt id");
+    let new_session =
+        SessionId::new("sess-revoke-new").expect("valid session id");
+    let claimed = fixture
+        .store
+        .claim_intake(
+            &fixture.lease,
+            &IntakeClaimRequest {
+                receipt_id: new_draft.receipt_id.clone(),
+                attempt_id: new_attempt.clone(),
+                submission_id: Some("sub-revoke-new".to_owned()),
+                slot: Some(WorkSlotId::new(1).expect("valid work slot")),
+                session_id: Some(new_session.clone()),
+                lease_until_ms: 300,
+                now_ms: 205,
+            },
+        )
+        .expect("claim new epoch input");
+    let IntakeClaimOutcome::Claimed(_) = claimed else {
+        panic!("new epoch input must be claimable");
+    };
+    let bound = fixture
+        .store
+        .bind_intake_execution(
+            &fixture.lease,
+            &new_draft.receipt_id,
+            &new_attempt,
+            &new_session,
+            "sub-revoke-new",
+            210,
+        )
+        .expect("bind new epoch input");
+    let new_op = OperationKey::new("op-revoke-new").expect("valid op key");
+    fixture
+        .store
+        .record_external_op_intent(
+            &fixture.lease,
+            &intent_draft(&bound, &new_attempt, new_op.as_str(), 215),
+        )
+        .expect("new epoch intent");
+    fixture
+        .store
+        .settle_external_op(
+            &fixture.lease,
+            &settle_external_op_request(
+                &bound,
+                &new_attempt,
+                &new_op,
+                ExternalOpState::Succeeded,
+                Some("remote-revoke-new-ok".to_owned()),
+                Some("new_epoch_provider_confirmed".to_owned()),
+                None,
+                220,
+            ),
+        )
+        .expect("new epoch op settle");
+    let (new_settle, ..) = settle_request(&bound, &new_attempt, 230);
+    let new_done = fixture
+        .store
+        .settle_intake(&fixture.lease, &new_settle)
+        .expect("new epoch settle");
+    assert_eq!(new_done.status, IntakeStatus::Completed);
+    fixture.finish();
+}
+
+#[test]
+fn t5_revoke_cancels_claimed_and_queued_before_bind() {
+    let scope = "scope-t5-revoke-claimed";
+    let fixture = Fixture::new("t5-revoke-claimed");
+    let (claimed, claimed_attempt, claimed_session) = seed_attempt_in(
+        &fixture,
+        "receipt-revoke-claimed",
+        IntakeKind::UserInput,
+        ROOT,
+        scope,
+        None,
+        1,
+        1,
+    );
+    assert_eq!(claimed.status, IntakeStatus::Claimed);
+    let queued = fixture
+        .store
+        .accept_intake(
+            &fixture.lease,
+            &draft_in_scope(
+                "receipt-revoke-queued",
+                IntakeKind::Work,
+                ROOT,
+                scope,
+                None,
+                1,
+                100,
+            ),
+        )
+        .expect("accept queued before revoke")
+        .record()
+        .clone();
+    let ctrl = fixture
+        .store
+        .revoke_scope_auth_epoch(&fixture.lease, ROOT, scope, 150)
+        .expect("revoke scope auth");
+    assert_eq!(ctrl.auth_epoch, 2);
+    let claimed_after = fixture
+        .store
+        .get_intake(&claimed.receipt_id)
+        .expect("read claimed after revoke")
+        .expect("row exists");
+    assert_eq!(claimed_after.status, IntakeStatus::Cancelled);
+    assert!(claimed_after.assigned_slot.is_none());
+    assert!(claimed_after.lease_until_ms.is_none());
+    assert_eq!(
+        claimed_after.error_summary.as_deref(),
+        Some("revoked_by_auth_epoch")
+    );
+    let queued_after = fixture
+        .store
+        .get_intake(&queued.receipt_id)
+        .expect("read queued after revoke")
+        .expect("row exists");
+    assert_eq!(queued_after.status, IntakeStatus::Cancelled);
+    let queued_claim = fixture
+        .store
+        .claim_intake(
+            &fixture.lease,
+            &IntakeClaimRequest {
+                receipt_id: queued.receipt_id.clone(),
+                attempt_id: AttemptId::new("att-revoke-queued-late")
+                    .expect("valid attempt id"),
+                submission_id: Some("sub-revoke-queued-late".to_owned()),
+                slot: Some(WorkSlotId::new(1).expect("valid work slot")),
+                session_id: Some(
+                    SessionId::new("sess-revoke-queued-late")
+                        .expect("valid session id"),
+                ),
+                lease_until_ms: 300,
+                now_ms: 160,
+            },
+        )
+        .expect("claim probe on revoked queued row");
+    assert!(matches!(
+        queued_claim,
+        IntakeClaimOutcome::NotClaimable { .. }
+    ));
+    let missing_op =
+        OperationKey::new("op-revoke-claimed-never").expect("valid op key");
+    assert_attempt_fenced(
+        &fixture,
+        &claimed,
+        &claimed_attempt,
+        &claimed_session,
+        &missing_op,
+        160,
+    );
+    fixture.finish();
+}
+
+#[test]
+fn t5_stop_allows_post_stop_input_and_preserves_sibling_scope() {
+    let fixture = Fixture::new("t5-stop-positive");
+    let (old_running, old_attempt, old_session) = seed_attempt_in(
+        &fixture,
+        "receipt-stop-old",
+        IntakeKind::Work,
+        ROOT,
+        SCOPE,
+        None,
+        1,
+        1,
+    );
+    let (sibling, sibling_attempt, _sibling_session) = seed_attempt_in(
+        &fixture,
+        "receipt-stop-sibling",
+        IntakeKind::Work,
+        ROOT,
+        "scope-stop-sibling",
+        None,
+        1,
+        2,
+    );
+    let old_op = OperationKey::new("op-stop-old").expect("valid op key");
+    fixture
+        .store
+        .record_external_op_intent(
+            &fixture.lease,
+            &intent_draft(&old_running, &old_attempt, old_op.as_str(), 150),
+        )
+        .expect("record old intent");
+    fixture
+        .store
+        .persist_stop_scope(&fixture.lease, ROOT, SCOPE, 160)
+        .expect("stop target scope");
+
+    assert_eq!(
+        fixture
+            .store
+            .get_intake(&old_running.receipt_id)
+            .expect("read old")
+            .expect("row exists")
+            .status,
+        IntakeStatus::NeedsVerification
+    );
+    assert_eq!(
+        fixture
+            .store
+            .get_intake(&sibling.receipt_id)
+            .expect("read sibling")
+            .expect("row exists"),
+        sibling,
+        "sibling scope must be untouched by stop"
+    );
+
+    // Sibling scope continues normally in parallel.
+    let sibling_op =
+        OperationKey::new("op-stop-sibling").expect("valid op key");
+    fixture
+        .store
+        .record_external_op_intent(
+            &fixture.lease,
+            &intent_draft(&sibling, &sibling_attempt, sibling_op.as_str(), 165),
+        )
+        .expect("sibling intent");
+    fixture
+        .store
+        .settle_external_op(
+            &fixture.lease,
+            &settle_external_op_request(
+                &sibling,
+                &sibling_attempt,
+                &sibling_op,
+                ExternalOpState::Succeeded,
+                Some("remote-sibling-ok".to_owned()),
+                Some("sibling_provider_confirmed".to_owned()),
+                None,
+                168,
+            ),
+        )
+        .expect("sibling op settle");
+    let (sibling_settle, ..) = settle_request(&sibling, &sibling_attempt, 170);
+    let sibling_done = fixture
+        .store
+        .settle_intake(&fixture.lease, &sibling_settle)
+        .expect("sibling intake settle");
+    assert_eq!(sibling_done.status, IntakeStatus::Completed);
+
+    // Post-stop input is accepted under the new stop epoch and progresses.
+    let new_draft = draft_in_scope(
+        "receipt-stop-new",
+        IntakeKind::Work,
+        ROOT,
+        SCOPE,
+        None,
+        1,
+        165,
+    );
+    let new_row = fixture
+        .store
+        .accept_intake(&fixture.lease, &new_draft)
+        .expect("accept post-stop input")
+        .record()
+        .clone();
+    assert_eq!(new_row.stop_epoch, 1);
+    let new_attempt = AttemptId::new("att-stop-new").expect("valid attempt id");
+    let new_session =
+        SessionId::new("sess-stop-new").expect("valid session id");
+    let claimed = fixture
+        .store
+        .claim_intake(
+            &fixture.lease,
+            &IntakeClaimRequest {
+                receipt_id: new_draft.receipt_id.clone(),
+                attempt_id: new_attempt.clone(),
+                submission_id: Some("sub-stop-new".to_owned()),
+                slot: Some(WorkSlotId::new(1).expect("valid work slot")),
+                session_id: Some(new_session.clone()),
+                lease_until_ms: 250,
+                now_ms: 170,
+            },
+        )
+        .expect("claim post-stop input");
+    let IntakeClaimOutcome::Claimed(_) = claimed else {
+        panic!("post-stop input must be claimable");
+    };
+    let bound = fixture
+        .store
+        .bind_intake_execution(
+            &fixture.lease,
+            &new_draft.receipt_id,
+            &new_attempt,
+            &new_session,
+            "sub-stop-new",
+            175,
+        )
+        .expect("bind post-stop input");
+    assert_eq!(bound.status, IntakeStatus::Running);
+    let new_op = OperationKey::new("op-stop-new").expect("valid op key");
+    fixture
+        .store
+        .record_external_op_intent(
+            &fixture.lease,
+            &intent_draft(&bound, &new_attempt, new_op.as_str(), 180),
+        )
+        .expect("post-stop intent");
+    fixture
+        .store
+        .settle_external_op(
+            &fixture.lease,
+            &settle_external_op_request(
+                &bound,
+                &new_attempt,
+                &new_op,
+                ExternalOpState::Succeeded,
+                Some("remote-post-stop-ok".to_owned()),
+                Some("post_stop_provider_confirmed".to_owned()),
+                None,
+                182,
+            ),
+        )
+        .expect("post-stop op settle");
+    let (new_settle, ..) = settle_request(&bound, &new_attempt, 185);
+    let new_done = fixture
+        .store
+        .settle_intake(&fixture.lease, &new_settle)
+        .expect("post-stop intake settle");
+    assert_eq!(new_done.status, IntakeStatus::Completed);
+
+    // The old attempt remains fenced after newer work completed.
+    assert_eq!(
+        fixture
+            .store
+            .get_intake(&old_running.receipt_id)
+            .expect("read old final")
+            .expect("row exists")
+            .status,
+        IntakeStatus::NeedsVerification
+    );
+    assert_attempt_fenced(
+        &fixture,
+        &old_running,
+        &old_attempt,
+        &old_session,
+        &old_op,
+        190,
+    );
+    fixture.finish();
+}
+
+impl Fixture {
+    fn restart(self, boot_tag: &str) -> Self {
+        let Self { store, lease, _dir } = self;
+        lease.mark_clean_exit(&store).expect("mark clean exit");
+        drop(store);
+        let store = RuntimeStore::open_existing(
+            _dir.path("runtime.sqlite"),
+            BootId::new(boot_tag).expect("valid boot id"),
+            HostImmutableConfig::default(),
+        )
+        .expect("reopen runtime store")
+        .expect("runtime store exists");
+        let (lease, _) = store
+            .acquire_execution_authority()
+            .expect("reacquire authority");
+        Self { store, lease, _dir }
+    }
+}
+
+// =========================================================================
+// T3 restart persistence: drop the store, reopen the same DB, and verify
+// the restart snapshot keeps identical safety conclusions.
+// =========================================================================
+
+#[test]
+fn t3_restart_after_stop_preserves_unknown_and_allows_late_evidence() {
+    let fixture = Fixture::new("t3-restart-stop");
+    let receipt = "receipt-restart-stop";
+    let (active, attempt) =
+        seed_t1_attempt(&fixture, receipt, IntakeKind::Work);
+    let old_session =
+        SessionId::new(format!("sess-{receipt}")).expect("valid session id");
+    let op_key = OperationKey::new("op-restart-stop").expect("valid op key");
+    fixture
+        .store
+        .record_external_op_intent(
+            &fixture.lease,
+            &intent_draft(&active, &attempt, op_key.as_str(), 150),
+        )
+        .expect("record intent");
+    fixture
+        .store
+        .persist_stop_scope(&fixture.lease, ROOT, SCOPE, 160)
+        .expect("stop scope");
+    let row_stopped = fixture
+        .store
+        .get_intake(&active.receipt_id)
+        .expect("read stopped intake")
+        .expect("row exists");
+    assert_eq!(row_stopped.status, IntakeStatus::NeedsVerification);
+    let op_stopped = fixture
+        .store
+        .get_external_op(&op_key)
+        .expect("read stopped op")
+        .expect("op exists");
+    assert_eq!(op_stopped.state, ExternalOpState::Unknown);
+    assert_eq!(
+        op_stopped.reconciliation_evidence.as_deref(),
+        Some("stopped_while_in_flight")
+    );
+    let revision_before_restart =
+        fixture.store.visible_revision().expect("revision");
+
+    let fixture = fixture.restart("boot-t3-restart-stop-2");
+    let snapshot = fixture
+        .store
+        .query_intake_after_restart(250)
+        .expect("restart snapshot");
+    assert_eq!(snapshot.visible_revision, revision_before_restart);
+    assert_eq!(snapshot.active_or_pending.len(), 1);
+    assert_eq!(snapshot.active_or_pending[0], row_stopped);
+    assert!(
+        snapshot.expired_leases.is_empty(),
+        "terminal needs_verification row is not an expired active lease"
+    );
+    assert_eq!(snapshot.unresolved_external_ops, vec![op_stopped.clone()]);
+    assert_eq!(snapshot.control_states.len(), 1);
+    assert_eq!(snapshot.control_states[0].stop_epoch, 1);
+    assert!(
+        snapshot.host_lease.is_some(),
+        "reacquired host lease must be visible after restart"
+    );
+    assert_eq!(
+        fixture
+            .store
+            .get_intake(&active.receipt_id)
+            .expect("read intake after restart"),
+        Some(row_stopped.clone())
+    );
+    assert_eq!(
+        fixture
+            .store
+            .get_external_op(&op_key)
+            .expect("read op after restart"),
+        Some(op_stopped.clone())
+    );
+    assert_eq!(
+        fixture
+            .store
+            .list_unresolved_external_ops()
+            .expect("unresolved after restart"),
+        vec![op_stopped.clone()]
+    );
+    assert_attempt_fenced(
+        &fixture,
+        &active,
+        &attempt,
+        &old_session,
+        &op_key,
+        250,
+    );
+
+    // Late factual evidence remains recordable after reopen.
+    let late = fixture
+        .store
+        .settle_external_op(
+            &fixture.lease,
+            &settle_external_op_request(
+                &active,
+                &attempt,
+                &op_key,
+                ExternalOpState::Succeeded,
+                Some("remote-restart-stop-ok".to_owned()),
+                Some("confirmed_after_restart".to_owned()),
+                None,
+                260,
+            ),
+        )
+        .expect("late evidence after restart must succeed");
+    assert_eq!(late.state, ExternalOpState::Succeeded);
+    assert_eq!(
+        fixture
+            .store
+            .get_intake(&active.receipt_id)
+            .expect("read intake after late evidence"),
+        Some(row_stopped.clone()),
+        "late evidence must never complete the stopped intake"
+    );
+    assert_eq!(
+        fixture
+            .store
+            .list_unresolved_external_ops()
+            .expect("unresolved after late evidence"),
+        Vec::new(),
+        "late evidence must clear the unresolved projection"
+    );
+    let snapshot_after = fixture
+        .store
+        .query_intake_after_restart(270)
+        .expect("restart snapshot after late evidence");
+    assert_eq!(
+        snapshot_after.unresolved_external_ops,
+        Vec::new(),
+        "restart snapshot after late evidence must have no unresolved ops"
+    );
+    assert_eq!(snapshot_after.active_or_pending.len(), 1);
+    assert_eq!(
+        snapshot_after.active_or_pending[0].status,
+        IntakeStatus::NeedsVerification
+    );
+    fixture.finish();
+}
+
+#[test]
+fn t3_restart_after_expiry_keeps_late_evidence_and_expired_lease_visible() {
+    let fixture = Fixture::new("t3-restart-expire");
+    let receipt = "receipt-restart-expire";
+    let (active, attempt) =
+        seed_t1_attempt(&fixture, receipt, IntakeKind::Work);
+    let old_session =
+        SessionId::new(format!("sess-{receipt}")).expect("valid session id");
+    let op_key = OperationKey::new("op-restart-expire").expect("valid op key");
+    fixture
+        .store
+        .record_external_op_intent(
+            &fixture.lease,
+            &intent_draft(&active, &attempt, op_key.as_str(), 150),
+        )
+        .expect("record intent");
+
+    // Lease expires at 200; record late evidence at 250 without reclaim.
+    let settled = fixture
+        .store
+        .settle_external_op(
+            &fixture.lease,
+            &settle_external_op_request(
+                &active,
+                &attempt,
+                &op_key,
+                ExternalOpState::Succeeded,
+                Some("remote-restart-expire-ok".to_owned()),
+                Some("provider_confirmed_before_restart".to_owned()),
+                None,
+                250,
+            ),
+        )
+        .expect("late evidence after expiry must succeed");
+    assert_eq!(settled.state, ExternalOpState::Succeeded);
+    assert_eq!(
+        fixture
+            .store
+            .get_intake(&active.receipt_id)
+            .expect("read expired intake")
+            .expect("row exists"),
+        active,
+        "late evidence must not mutate the expired running intake"
+    );
+    let revision_before_restart =
+        fixture.store.visible_revision().expect("revision");
+
+    let fixture = fixture.restart("boot-t3-restart-expire-2");
+    let snapshot = fixture
+        .store
+        .query_intake_after_restart(260)
+        .expect("restart snapshot");
+    assert_eq!(snapshot.visible_revision, revision_before_restart);
+    assert_eq!(snapshot.active_or_pending.len(), 1);
+    assert_eq!(snapshot.active_or_pending[0], active);
+    assert_eq!(snapshot.expired_leases.len(), 1);
+    assert_eq!(snapshot.expired_leases[0].receipt_id, active.receipt_id);
+    assert_eq!(
+        snapshot.expired_leases[0].lease_until_ms,
+        Some(LEASE_DEADLINE_MS)
+    );
+    assert!(
+        snapshot.unresolved_external_ops.is_empty(),
+        "late Succeeded evidence must clear unresolved projection"
+    );
+    assert!(
+        snapshot.host_lease.is_some(),
+        "reacquired host lease must be visible after restart"
+    );
+    assert_eq!(
+        fixture
+            .store
+            .get_external_op(&op_key)
+            .expect("read op after restart"),
+        Some(settled.clone())
+    );
+    assert_eq!(
+        fixture
+            .store
+            .list_unresolved_external_ops()
+            .expect("unresolved after restart"),
+        Vec::new(),
+        "reopen must keep the unresolved projection empty"
+    );
+    assert_attempt_fenced(
+        &fixture,
+        &active,
+        &attempt,
+        &old_session,
+        &op_key,
+        260,
+    );
+
+    // Reclaim after restart: no unresolved op remains, so the requeue is safe.
+    let reclaimed = reclaim(&fixture, &active, 260);
+    assert_eq!(reclaimed.status, IntakeStatus::Queued);
+    assert!(reclaimed.assigned_slot.is_none());
+    assert!(reclaimed.lease_until_ms.is_none());
+    assert_eq!(reclaimed.attempt_id.as_ref(), Some(&attempt));
+    assert_eq!(reclaimed.attempts, active.attempts);
+    fixture.finish();
+}
+
+// =========================================================================
+// T4 finalized external ops are immutable; intents alone remain allowed to
+// settle Completed, while an 'unknown' op (recorded directly through
+// settle_external_op) must block Completed until reconciled.
+// =========================================================================
+
+fn assert_finalized_op_rejects_rewrite(final_state: ExternalOpState) {
+    let tag = format!("final-{}", final_state.as_db_str());
+    let fixture = Fixture::new(&tag);
+    let receipt = format!("receipt-{tag}");
+    let (active, attempt) =
+        seed_t1_attempt(&fixture, &receipt, IntakeKind::Work);
+    let op_key = OperationKey::new(format!("op-{tag}")).expect("valid op key");
+    let draft = intent_draft(&active, &attempt, op_key.as_str(), 150);
+    fixture
+        .store
+        .record_external_op_intent(&fixture.lease, &draft)
+        .expect("record intent");
+    let remote_id = if final_state == ExternalOpState::Succeeded {
+        Some("remote-final-ok".to_owned())
+    } else {
+        None
+    };
+    let evidence = if final_state == ExternalOpState::ConfirmedNotApplied {
+        None
+    } else {
+        Some("provider_final_confirmed".to_owned())
+    };
+    let proof = if final_state == ExternalOpState::ConfirmedNotApplied {
+        Some(confirm_not_applied_proof())
+    } else {
+        None
+    };
+    let finalized = fixture
+        .store
+        .settle_external_op(
+            &fixture.lease,
+            &settle_external_op_request(
+                &active,
+                &attempt,
+                &op_key,
+                final_state,
+                remote_id,
+                evidence,
+                proof,
+                180,
+            ),
+        )
+        .expect("finalize external op");
+    assert_eq!(finalized.state, final_state);
+    let row_before = fixture
+        .store
+        .get_intake(&active.receipt_id)
+        .expect("read intake")
+        .expect("row exists");
+    let revision_before = fixture.store.visible_revision().expect("revision");
+
+    let targets = [
+        (
+            ExternalOpState::Succeeded,
+            Some("remote-rewrite".to_owned()),
+            Some("rewrite_succeeded".to_owned()),
+            None,
+        ),
+        (
+            ExternalOpState::Failed,
+            None,
+            Some("rewrite_failed".to_owned()),
+            None,
+        ),
+        (
+            ExternalOpState::Unknown,
+            None,
+            Some("rewrite_unknown".to_owned()),
+            None,
+        ),
+        (
+            ExternalOpState::ConfirmedNotApplied,
+            None,
+            None,
+            Some(confirm_not_applied_proof()),
+        ),
+    ];
+    for (target, remote, evidence, proof) in targets {
+        let outcome = fixture.store.settle_external_op(
+            &fixture.lease,
+            &settle_external_op_request(
+                &active, &attempt, &op_key, target, remote, evidence, proof,
+                190,
+            ),
+        );
+        assert!(
+            outcome.is_err(),
+            "finalized '{}' op must reject rewrite to '{}'",
+            final_state.as_db_str(),
+            target.as_db_str()
+        );
+    }
+    let retry = ExternalOpIntentDraft {
+        receipt_id: active.receipt_id.clone(),
+        attempt_id: attempt.clone(),
+        now_ms: 190,
+        ..draft
+    };
+    assert!(
+        fixture
+            .store
+            .record_external_op_intent(&fixture.lease, &retry)
+            .is_err(),
+        "finalized '{}' op must reject intent replay",
+        final_state.as_db_str()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .get_external_op(&op_key)
+            .expect("read finalized op"),
+        Some(finalized.clone()),
+        "finalized external op must remain byte-for-byte unchanged"
+    );
+    assert_eq!(
+        fixture.store.visible_revision().expect("revision"),
+        revision_before,
+        "rejected rewrites must not bump visible_revision"
+    );
+    assert_eq!(
+        fixture
+            .store
+            .get_intake(&active.receipt_id)
+            .expect("read intake after probes"),
+        Some(row_before),
+        "rejected rewrites must not mutate the intake row"
+    );
+    fixture.finish();
+}
+
+#[test]
+fn t4_finalized_succeeded_op_rejects_rewrite() {
+    assert_finalized_op_rejects_rewrite(ExternalOpState::Succeeded);
+}
+
+#[test]
+fn t4_finalized_failed_op_rejects_rewrite() {
+    assert_finalized_op_rejects_rewrite(ExternalOpState::Failed);
+}
+
+#[test]
+fn t4_finalized_confirmed_not_applied_op_rejects_rewrite() {
+    assert_finalized_op_rejects_rewrite(ExternalOpState::ConfirmedNotApplied);
+}
+
+#[test]
+fn t4_settle_completed_rejected_when_external_op_unknown_via_settle() {
+    let fixture = Fixture::new("t4-completed-unknown-direct");
+    let receipt = "receipt-completed-unknown-direct";
+    let (active, attempt) =
+        seed_t1_attempt(&fixture, receipt, IntakeKind::Work);
+    let op_key =
+        OperationKey::new("op-completed-unknown-direct").expect("valid op key");
+    fixture
+        .store
+        .record_external_op_intent(
+            &fixture.lease,
+            &intent_draft(&active, &attempt, op_key.as_str(), 150),
+        )
+        .expect("record intent");
+    let marked = fixture
+        .store
+        .settle_external_op(
+            &fixture.lease,
+            &settle_external_op_request(
+                &active,
+                &attempt,
+                &op_key,
+                ExternalOpState::Unknown,
+                None,
+                Some("http_timeout_after_request_dispatch".to_owned()),
+                None,
+                160,
+            ),
+        )
+        .expect("direct unknown evidence must be recordable");
+    assert_eq!(marked.state, ExternalOpState::Unknown);
+    let row_before = fixture
+        .store
+        .get_intake(&active.receipt_id)
+        .expect("read intake")
+        .expect("row exists");
+    assert_eq!(
+        row_before, active,
+        "settle_external_op Unknown must leave the intake row active"
+    );
+    let revision_before = fixture.store.visible_revision().expect("revision");
+    let (settle_req, _, _, followup_key) =
+        settle_request(&row_before, &attempt, 170);
+    let outcome = fixture.store.settle_intake(&fixture.lease, &settle_req);
+    let row_after = fixture
+        .store
+        .get_intake(&active.receipt_id)
+        .expect("read intake after settle")
+        .expect("row exists");
+    let revision_after = fixture.store.visible_revision().expect("revision");
+    let followup_after = fixture
+        .store
+        .is_followup_consumed(&followup_key)
+        .expect("read followup");
+    fixture.finish();
+
+    assert!(
+        outcome.is_err(),
+        "Completed must be rejected while an unresolved 'unknown' external op exists"
+    );
+    assert_eq!(
+        row_after, row_before,
+        "rejected Completed must leave the active intake row unchanged"
+    );
+    assert_eq!(
+        revision_after, revision_before,
+        "rejected Completed must not bump visible_revision"
+    );
+    assert!(
+        !followup_after,
+        "rejected Completed must not consume downstream followup"
+    );
+}
+
+#[test]
+fn t4_settle_completed_allowed_with_only_intent_op() {
+    let fixture = Fixture::new("t4-completed-intent-allowed");
+    let receipt = "receipt-completed-intent-allowed";
+    let (active, attempt) =
+        seed_t1_attempt(&fixture, receipt, IntakeKind::UserInput);
+    let op_key =
+        OperationKey::new("op-completed-intent-allowed").expect("valid op key");
+    fixture
+        .store
+        .record_external_op_intent(
+            &fixture.lease,
+            &intent_draft(&active, &attempt, op_key.as_str(), 150),
+        )
+        .expect("record intent");
+    let (settle_req, ..) = settle_request(&active, &attempt, 170);
+    let settled = fixture
+        .store
+        .settle_intake(&fixture.lease, &settle_req)
+        .expect("intent alone must remain allowed to settle Completed");
+    assert_eq!(settled.status, IntakeStatus::Completed);
+    let op_after = fixture
+        .store
+        .get_external_op(&op_key)
+        .expect("read op after settle")
+        .expect("op exists");
+    assert_eq!(
+        op_after.state,
+        ExternalOpState::Intent,
+        "settle_intake must not rewrite the external op row"
+    );
+    fixture.finish();
 }

@@ -70,6 +70,10 @@ impl RuntimeStore {
 
     /// Renews an active attempt lease iff `(attempt_id, goal_rev, auth_epoch, stop_epoch)`
     /// all match and the lease has not expired or been stopped/revoked.
+    ///
+    /// Intentionally does not advance `visible_revision` because lease renewal is a
+    /// liveness heartbeat (`lease_until_ms` / `updated_at_ms` only) with no
+    /// projection-visible status, slot, delivery, or external-op transition.
     pub fn renew_intake_lease(
         &self,
         lease: &HostExecutionLease,
@@ -288,6 +292,23 @@ impl RuntimeStore {
                 req.now_ms,
                 "settle",
             )?;
+            if req.terminal_status == IntakeStatus::Completed {
+                let unknown_ops: i64 = tx
+                    .tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM external_op_intents
+                         WHERE receipt_id = ?1 AND state = 'unknown'",
+                        params![req.receipt_id.as_str()],
+                        |r| r.get(0),
+                    )
+                    .map_err(StoreError::from_sqlite)?;
+                if unknown_ops > 0 {
+                    return Err(StoreError::IntakeConflict {
+                        reason: "cannot settle intake Completed while unresolved 'unknown' external op exists"
+                            .to_owned(),
+                    });
+                }
+            }
 
             let affected = tx
                 .tx
