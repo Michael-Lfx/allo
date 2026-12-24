@@ -270,12 +270,10 @@ impl AcceptReceiptRequest<'_> {
 
 impl AcceptedMessage {
     fn is_claimable(&self, now_ms: u64) -> bool {
-        if self.is_assignment() && self.needs_verification {
-            return false;
-        }
         !self.dead
             && !self.cancelled
             && !self.quarantined
+            && !self.needs_verification
             && self.completed_at_ms.is_none()
             && self
                 .available_at_ms
@@ -438,6 +436,8 @@ impl AcceptedMessage {
             if self.attempts == 0 {
                 self.taken_at_ms = None;
                 self.last_attempt_id = None;
+                self.available_at_ms = (retry_after_ms > 0)
+                    .then(|| now_ms.saturating_add(retry_after_ms));
                 return;
             }
         }
@@ -999,6 +999,7 @@ impl AcceptanceQueue {
             || receipt.dead
             || receipt.cancelled
             || receipt.quarantined
+            || receipt.needs_verification
             || receipt.lease.as_ref().map(|l| l.attempt_id.as_str())
                 != Some(attempt_id)
         {
@@ -1043,6 +1044,7 @@ impl AcceptanceQueue {
             || receipt.dead
             || receipt.cancelled
             || receipt.quarantined
+            || receipt.needs_verification
             || receipt.lease.as_ref().map(|l| l.attempt_id.as_str())
                 != Some(attempt_id)
         {
@@ -1094,6 +1096,7 @@ impl AcceptanceQueue {
         if receipt.completed_at_ms.is_some()
             || receipt.dead
             || receipt.cancelled
+            || receipt.needs_verification
             || receipt.last_attempt_id.as_deref() != Some(attempt_id)
             || (receipt.is_assignment() && receipt.submission_id.is_none())
         {
@@ -1135,6 +1138,7 @@ impl AcceptanceQueue {
                 && !receipt.dead
                 && !receipt.cancelled
                 && !receipt.quarantined
+                && !receipt.needs_verification
                 && let Some(lease) = &receipt.lease
                 && lease.expires_at_ms > now_ms
             {
@@ -1176,6 +1180,49 @@ impl AcceptanceQueue {
         self.finish(id, attempt_id, now_ms, false, retry_after_ms, false)
     }
 
+    /// Drop the lease and roll back this claim's attempt increment for an
+    /// ordinary (non-assignment) receipt when the host verified execution never
+    /// started and produced zero side effects.
+    ///
+    /// Enforces an exact `(id, attempt_id)` active-lease fence, preserves any
+    /// prior real attempt count (`attempts - 1`), refuses receipts with
+    /// recorded effects or verification holds, and honors `retry_after_ms` for
+    /// bounded backoff.
+    pub fn release_unstarted(
+        &self,
+        id: &str,
+        attempt_id: &str,
+        now_ms: u64,
+        retry_after_ms: u64,
+    ) -> io::Result<Option<ReceiptState>> {
+        let lock = self.queue_lock();
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(mut receipt) = self.get(id)? else {
+            return Ok(None);
+        };
+        if receipt.is_assignment()
+            || receipt.completed_at_ms.is_some()
+            || receipt.dead
+            || receipt.cancelled
+            || receipt.quarantined
+            || receipt.needs_verification
+            || !receipt.pending_effects.is_empty()
+            || receipt.attempts == 0
+            || receipt
+                .lease
+                .as_ref()
+                .map(|lease| lease.attempt_id.as_str())
+                != Some(attempt_id)
+        {
+            return Ok(None);
+        }
+        let before = receipt.body()?;
+        receipt.release_attempt(now_ms, retry_after_ms, true);
+        let next_state = receipt.state_at(now_ms);
+        self.save(Some(before), &receipt)?;
+        Ok(Some(next_state))
+    }
+
     /// Bury the receipt after the retry budget ran out. The record stays in
     /// the store for inspection; it is never claimed again.
     pub fn give_up(
@@ -1204,6 +1251,7 @@ impl AcceptanceQueue {
             || receipt.dead
             || receipt.cancelled
             || receipt.quarantined
+            || receipt.needs_verification
             || receipt
                 .lease
                 .as_ref()
@@ -1238,6 +1286,8 @@ impl AcceptanceQueue {
         if receipt.completed_at_ms.is_some()
             || receipt.dead
             || receipt.cancelled
+            || receipt.quarantined
+            || receipt.needs_verification
             || receipt
                 .lease
                 .as_ref()
@@ -1326,7 +1376,9 @@ impl AcceptanceQueue {
         Ok(true)
     }
 
-    /// Mark an already-dead receipt as requiring verification after an external probe stays unknown.
+    /// Mark an uncompleted receipt as requiring verification after an external
+    /// probe stays unknown, atomically clearing any active lease while
+    /// preserving recorded attempts and pending effects.
     pub fn mark_needs_verification(
         &self,
         id: &str,
@@ -1342,6 +1394,7 @@ impl AcceptanceQueue {
             return Ok(false);
         }
         let before = receipt.body()?;
+        receipt.lease = None;
         receipt.failure_class.get_or_insert(FailureClass::Transient);
         receipt.needs_verification = true;
         receipt.last_error = (!error.is_empty()).then(|| error.to_owned());
@@ -1390,6 +1443,7 @@ impl AcceptanceQueue {
             || receipt.dead
             || receipt.cancelled
             || receipt.quarantined
+            || receipt.needs_verification
         {
             return Ok(false);
         }

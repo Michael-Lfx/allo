@@ -27,7 +27,14 @@ fn expired_assignment_reconciles_exact_disk_result_without_another_execution() {
             "fixture committed",
         );
         let row = p.read();
+        let old_store = Arc::downgrade(&p.store());
+        p.host.prepare_shutdown();
         drop(p.host);
+        wait_until(
+            Duration::from_secs(5),
+            || old_store.upgrade().is_none(),
+            "original runtime store closed",
+        );
 
         // Reconstruct the crash boundary after Worker persistence but before
         // the Router answer, journal completion and SQL settlement.
@@ -43,13 +50,59 @@ fn expired_assignment_reconciles_exact_disk_result_without_another_execution() {
             }
         }
         index.save(&p.dir).unwrap();
-        assert_eq!(db.execute("UPDATE receipt_snapshots SET status='claimed', lease_until_ms=1,
-          body=json_set(body,'$.receipt.completed_at_ms',NULL,'$.receipt.lease',
-            json_object('attempt_id',attempt_id,'expires_at_ms',1))
-          WHERE receipt_id=?1", [row.receipt_id.as_deref().unwrap()]).unwrap(),1);
         assert!(row.outcome.is_none());
         db.execute_batch("DROP TRIGGER cut_settlement").unwrap();
         drop(db);
+        {
+            let store = RuntimeStore::open_existing(
+                p.dir.join("runtime.sqlite"),
+                flowy_agent_store::BootId::generate(),
+                flowy_agent_store::HostImmutableConfig::default(),
+            )
+            .unwrap()
+            .unwrap();
+            let rid = row.receipt_id.as_deref().unwrap();
+            let before = store.receipt_snapshot(rid).unwrap().unwrap();
+            let mut body: serde_json::Value =
+                serde_json::from_str(&before.body).unwrap();
+            body["receipt"]["completed_at_ms"] = serde_json::Value::Null;
+            body["receipt"]["lease"] = serde_json::json!({
+                "attempt_id": before.attempt_id.as_deref().unwrap(),
+                "expires_at_ms": 1,
+            });
+            let mut after = before.clone();
+            after.status = "claimed".into();
+            after.lease_until_ms = Some(1);
+            after.body = serde_json::to_string(&body).unwrap();
+            store
+                .apply_receipt_changes(&[
+                    flowy_agent_store::sqlite_runtime::ReceiptChange {
+                        before: Some(before.body),
+                        after,
+                    },
+                ])
+                .unwrap();
+            drop(store);
+            let conn = crate::handle::open_existing_test_runtime_db(&p.dir);
+            conn.create_scalar_function(
+                "flowy_store_writer_version",
+                0,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8
+                    | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
+                |_| Ok(i64::from(flowy_agent_store::CURRENT_SCHEMA_VERSION)),
+            )
+            .unwrap();
+            assert_eq!(
+                conn.execute(
+                    "UPDATE unified_intake
+                     SET status='running', assigned_slot=0, lease_until_ms=1
+                     WHERE receipt_id=?1 AND attempt_id=?2",
+                    rusqlite::params![rid, row.attempt_id.as_deref().unwrap()],
+                )
+                .unwrap(),
+                1
+            );
+        }
         let receipt = AcceptanceQueue::new(p.dir.to_path_buf())
             .get(row.receipt_id.as_ref().unwrap())
             .unwrap()

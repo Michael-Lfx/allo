@@ -428,7 +428,7 @@ impl RuntimeStore {
         lease: &HostExecutionLease,
         req: &IntakeClaimRequest,
     ) -> StoreResult<IntakeClaimOutcome> {
-        self.claim_checked(lease, req, None)
+        self.claim_checked(lease, req, None, None)
     }
 
     /// The assignment snapshot and the durable lease must win the same transaction.
@@ -439,7 +439,25 @@ impl RuntimeStore {
         assignment: &super::RouterAssignment,
         req: &IntakeClaimRequest,
     ) -> StoreResult<IntakeClaimOutcome> {
-        self.claim_checked(lease, req, Some((scope, assignment)))
+        self.claim_checked(lease, req, Some((scope, assignment)), None)
+    }
+
+    /// Claims a work assignment using a fresh `AttemptId` already fenced in
+    /// `receipt_snapshots`, preserving the `dispatch`-time SQL start fence.
+    pub fn claim_work_assignment_with_attempt(
+        &self,
+        lease: &HostExecutionLease,
+        scope: &super::RouterTaskScope,
+        assignment: &super::RouterAssignment,
+        req: &IntakeClaimRequest,
+        attempt_id: &AttemptId,
+    ) -> StoreResult<IntakeClaimOutcome> {
+        self.claim_checked(
+            lease,
+            req,
+            Some((scope, assignment)),
+            Some(attempt_id),
+        )
     }
 
     fn claim_checked(
@@ -447,6 +465,7 @@ impl RuntimeStore {
         lease: &HostExecutionLease,
         req: &IntakeClaimRequest,
         assignment: Option<(&super::RouterTaskScope, &super::RouterAssignment)>,
+        explicit_attempt_id: Option<&AttemptId>,
     ) -> StoreResult<IntakeClaimOutcome> {
         self.with_short_write_tx(|tx| {
             lease.verify_in_tx(&tx.tx, self)?;
@@ -470,10 +489,20 @@ impl RuntimeStore {
                     reason: "not_queued",
                 });
             }
-            if let Some((scope,a))=assignment {
-                super::assignments::check_claim(&tx.tx,scope,a,req,&row)?;
-            }else if row.assignment_id.is_some() || row.scope_key == LEGACY_SCOPE {
-                return Ok(IntakeClaimOutcome::NotClaimable{reason:"assignment_required"});
+            if let Some((scope, a)) = assignment {
+                if let Some(attempt) = explicit_attempt_id
+                    && (row.attempt_id.as_ref() == Some(attempt)
+                        || a.attempt_id.as_deref() == Some(attempt.as_str()))
+                {
+                    return Err(StoreError::RouterTaskConflict);
+                }
+                super::assignments::check_claim(&tx.tx, scope, a, req, &row)?;
+            } else if row.assignment_id.is_some()
+                || row.scope_key == LEGACY_SCOPE
+            {
+                return Ok(IntakeClaimOutcome::NotClaimable {
+                    reason: "assignment_required",
+                });
             }
             if row.available_at_ms > now_ms {
                 return Ok(IntakeClaimOutcome::NotClaimable {
@@ -538,6 +567,9 @@ impl RuntimeStore {
                 i64::try_from(ctrl.stop_epoch).unwrap_or(i64::MAX);
             let auth_floor_db =
                 i64::try_from(ctrl.auth_epoch).unwrap_or(i64::MAX);
+            let chosen_attempt = explicit_attempt_id
+                .cloned()
+                .unwrap_or_else(AttemptId::generate);
             let affected = tx
                 .tx
                 .execute(
@@ -558,7 +590,7 @@ impl RuntimeStore {
                     params![
                         slot_db,
                         req.session_id.as_ref().map(SessionId::as_str),
-                        AttemptId::generate().as_str(),
+                        chosen_attempt.as_str(),
                         req.submission_id.as_deref(),
                         req.lease_until_ms,
                         now_ms,

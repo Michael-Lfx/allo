@@ -20,7 +20,7 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flowy_core::fs;
@@ -152,6 +152,51 @@ fn lock_cas_sidecar(db_path: &Path) -> io::Result<File> {
     }
 }
 
+/// Serializes `RuntimeStore::shared_receipt_store` opens against the last
+/// `Arc<RuntimeStore>` drop (`sqlite3_close` WAL/SHM teardown) on the same path.
+#[derive(Default)]
+struct SharedCloseGate {
+    busy: Mutex<bool>,
+    cv: Condvar,
+}
+
+struct SharedCloseGuard {
+    gate: Arc<SharedCloseGate>,
+}
+
+impl Drop for SharedCloseGuard {
+    fn drop(&mut self) {
+        let mut busy = self
+            .gate
+            .busy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *busy = false;
+        drop(busy);
+        self.gate.cv.notify_all();
+    }
+}
+
+impl SharedCloseGate {
+    fn lock_owned(self: &Arc<Self>) -> SharedCloseGuard {
+        let mut busy = self
+            .busy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *busy {
+            busy = self
+                .cv
+                .wait(busy)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *busy = true;
+        drop(busy);
+        SharedCloseGuard {
+            gate: Arc::clone(self),
+        }
+    }
+}
+
 /// Thread-safe handle to Flowy 1.8's `SQLite` WAL persistence runtime.
 pub struct RuntimeStore {
     instance_id: u64,
@@ -167,6 +212,18 @@ pub struct RuntimeStore {
     tx_since_checkpoint: AtomicU32,
     last_checkpointed_wal_bytes: AtomicU64,
     checkpoint_in_flight: AtomicBool,
+    // Declared after `conn` so `Drop::drop` acquires `shared_close_guard`
+    // before `conn` (`sqlite3_close`) runs and releases it only afterward.
+    shared_close_slot: Option<Arc<SharedCloseGate>>,
+    shared_close_guard: Option<SharedCloseGuard>,
+}
+
+impl Drop for RuntimeStore {
+    fn drop(&mut self) {
+        if let Some(slot) = self.shared_close_slot.take() {
+            self.shared_close_guard = Some(slot.lock_owned());
+        }
+    }
 }
 
 static NEXT_STORE_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
@@ -328,6 +385,8 @@ impl RuntimeStore {
             tx_since_checkpoint: AtomicU32::new(0),
             last_checkpointed_wal_bytes: AtomicU64::new(0),
             checkpoint_in_flight: AtomicBool::new(false),
+            shared_close_slot: None,
+            shared_close_guard: None,
         };
 
         #[expect(

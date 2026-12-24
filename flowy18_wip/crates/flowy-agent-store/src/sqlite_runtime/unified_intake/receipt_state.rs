@@ -79,10 +79,20 @@ fn finish_seq_dedup(
     rows.into_iter().map(|(_, item)| item).collect()
 }
 
-type SharedStore = Arc<Mutex<Weak<RuntimeStore>>>;
+#[derive(Default)]
+struct SharedStoreEntry {
+    gate: Arc<crate::sqlite_runtime::SharedCloseGate>,
+    weak: Mutex<Weak<RuntimeStore>>,
+}
+
+type SharedStore = Arc<SharedStoreEntry>;
 
 impl RuntimeStore {
     /// Share one connection per root without extending the execution host's lifetime.
+    ///
+    /// Serializes open/probe against the last-handle `Drop` (`sqlite3_close`
+    /// WAL/SHM teardown) so concurrent short-lived receipt readers/writers
+    /// never collide with WAL header validation or Windows file deletion.
     pub fn shared_receipt_store(
         root: &Path,
         create: bool,
@@ -90,6 +100,10 @@ impl RuntimeStore {
         static STORES: OnceLock<Mutex<HashMap<PathBuf, SharedStore>>> =
             OnceLock::new();
         let path = root.join("runtime.sqlite");
+        let cache_key = crate::local_file_io::normalize_lexical_abs_path(
+            &path.to_string_lossy(),
+        )
+        .map_or_else(|| path.clone(), PathBuf::from);
         let entry = {
             let mut stores = STORES
                 .get_or_init(Mutex::default)
@@ -98,30 +112,43 @@ impl RuntimeStore {
             if stores.len() > 128 {
                 stores.retain(|_, s| {
                     Arc::strong_count(s) > 1
-                        || s.try_lock()
-                            .map_or(true, |weak| weak.strong_count() > 0)
+                        || Arc::strong_count(&s.gate) > 1
+                        || match s.weak.try_lock() {
+                            Ok(weak) => weak.strong_count() > 0,
+                            Err(_) => true,
+                        }
                 });
             }
-            Arc::clone(stores.entry(path.clone()).or_default())
+            Arc::clone(stores.entry(cache_key).or_default())
         };
-        let mut current = entry
+        let close_guard = entry.gate.lock_owned();
+        let existing = entry
+            .weak
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(store) = current.upgrade() {
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .upgrade();
+        if let Some(store) = existing {
+            drop(close_guard);
             return Ok(Some(store));
         }
         let boot = BootId::generate();
         let cfg = HostImmutableConfig::default();
-        let store = if create {
+        let mut store = if create {
             Self::open(&path, boot, cfg)?
         } else if let Some(store) = Self::open_existing(&path, boot, cfg)? {
             store
         } else {
+            drop(close_guard);
             return Ok(None);
         };
+        store.shared_close_slot = Some(Arc::clone(&entry.gate));
         let store = Arc::new(store);
-        *current = Arc::downgrade(&store);
-        drop(current);
+        *entry
+            .weak
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Arc::downgrade(&store);
+        drop(close_guard);
         Ok(Some(store))
     }
 

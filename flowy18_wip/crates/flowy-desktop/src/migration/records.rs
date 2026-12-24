@@ -45,13 +45,6 @@ pub(super) fn relocate_and_validate(
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
         Err(error) => return Err(error),
     }
-    AcceptanceQueue::new(stage).relocate_receipts(|entry| {
-        for key in ["draft_target", "submission", "expected_write_paths"] {
-            if let Some(value) = entry.get_mut(key) {
-                paths(value, old_roots, new);
-            }
-        }
-    })?;
     rewrite_journal(
         &stage.join("delivery/reports.jsonl"),
         |bytes| serde_json::from_slice::<Report>(bytes).is_ok(),
@@ -83,11 +76,8 @@ pub(super) fn relocate_and_validate(
         }
     }
 
-    for file in [
-        "runtime.sqlite",
-        "automation/automations.sqlite3",
-        "skills/market.sqlite3",
-    ] {
+    validate_and_relocate_runtime_sqlite(stage, old_roots, new)?;
+    for file in ["automation/automations.sqlite3", "skills/market.sqlite3"] {
         validate_sqlite(&stage.join(file), file)?;
     }
 
@@ -144,16 +134,85 @@ fn is_turn_trace(path: &Path) -> io::Result<bool> {
     Ok(ended)
 }
 
+fn validate_and_relocate_runtime_sqlite(
+    stage: &Path,
+    old_roots: &[&Path],
+    new: &Path,
+) -> io::Result<()> {
+    let runtime_path = stage.join("runtime.sqlite");
+    let should_relocate = match fs::symlink_metadata(&runtime_path) {
+        Ok(meta)
+            if fs::is_unsafe_link_metadata(&runtime_path, &meta)
+                || !meta.is_file()
+                || meta.len() == 0 =>
+        {
+            return Err(invalid(
+                "database integrity check failed: runtime.sqlite",
+            ));
+        }
+        Ok(_) => {
+            let connection =
+                open_validated_sqlite(&runtime_path, "runtime.sqlite")?;
+            runtime_has_receipt_snapshots(&connection)?
+        }
+        // When `runtime.sqlite` is absent, still probe through
+        // `AcceptanceQueue` (`OpenExistingOnly`, never creates a DB) so orphan
+        // `-wal`/`-shm` sidecars fail closed instead of being ignored.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+        Err(error) => return Err(error),
+    };
+    if should_relocate {
+        AcceptanceQueue::new(stage).relocate_receipts(|entry| {
+            for key in ["draft_target", "submission", "expected_write_paths"] {
+                if let Some(value) = entry.get_mut(key) {
+                    paths(value, old_roots, new);
+                }
+            }
+        })?;
+    }
+    Ok(())
+}
+
+fn runtime_has_receipt_snapshots(
+    connection: &rusqlite::Connection,
+) -> io::Result<bool> {
+    let has_table: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'receipt_snapshots')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(invalid)?;
+    if !has_table {
+        return Ok(false);
+    }
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM receipt_snapshots)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(invalid)
+}
+
 fn validate_sqlite(path: &Path, label: &str) -> io::Result<()> {
     if !fs::exists(path)? {
         return Ok(());
     }
+    drop(open_validated_sqlite(path, label)?);
+    Ok(())
+}
+
+fn open_validated_sqlite(
+    path: &Path,
+    label: &str,
+) -> io::Result<rusqlite::Connection> {
     // `stage` is an exclusively owned staging copy, so open read-write
     // (without CREATE) to recover uncheckpointed `-wal` sidecars cleanly.
     let open_path = flowy_core::persistence::windows_extended_path(path);
     #[expect(
         clippy::disallowed_methods,
-        reason = "validate_sqlite normalizes path via flowy_core::persistence::windows_extended_path"
+        reason = "open_validated_sqlite normalizes path via flowy_core::persistence::windows_extended_path"
     )]
     let connection = rusqlite::Connection::open_with_flags(
         open_path,
@@ -171,7 +230,7 @@ fn validate_sqlite(path: &Path, label: &str) -> io::Result<()> {
     // Fold any uncheckpointed WAL frames into the staged DB (no-op on non-WAL DBs).
     let _ =
         connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
-    Ok(())
+    Ok(connection)
 }
 
 fn rewrite_session_logs_in_dir(

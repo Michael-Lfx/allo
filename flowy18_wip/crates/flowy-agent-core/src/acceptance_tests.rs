@@ -855,3 +855,324 @@ fn prefiltered_queries_preserve_order_cancellation_completed_and_decode_validati
 
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn release_unstarted_enforces_attempt_fence_side_effects_backoff_and_prior_attempts()
+ {
+    let root = temp_root("release-unstarted-fence");
+    let queue = AcceptanceQueue::new(&root);
+
+    // 1) First claim (attempts: 0 -> 1) rolled back with 0ms backoff returns Queued
+    //    with cleared metadata and immediate re-claimability.
+    let rcpt = queue.accept(Some("s-1"), "hello", 1_000).unwrap();
+    let taken = queue
+        .take(&rcpt.id, "att-1", 1_010, 5_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(taken.attempts, 1);
+    assert!(
+        queue
+            .bind(&rcpt.id, "att-1", "s-1", "sub-1", 1_015)
+            .unwrap()
+    );
+    // Stale/mismatched attempt fence must refuse rollback.
+    assert_eq!(
+        queue
+            .release_unstarted(&rcpt.id, "wrong-attempt", 1_020, 5_000)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        queue
+            .release_unstarted(&rcpt.id, "att-1", 1_020, 0)
+            .unwrap(),
+        Some(ReceiptState::Queued)
+    );
+    let rolled_zero = queue.get(&rcpt.id).unwrap().unwrap();
+    assert_eq!(rolled_zero.attempts, 0);
+    assert!(rolled_zero.lease.is_none());
+    assert!(rolled_zero.submission_id.is_none());
+    assert!(rolled_zero.taken_at_ms.is_none());
+    assert!(rolled_zero.last_attempt_id.is_none());
+    assert_eq!(rolled_zero.available_at_ms, None);
+
+    // 2) First claim rolled back with 5_000ms backoff preserves bounded backoff
+    //    (not claimable before deadline) while keeping attempts == 0.
+    let taken2 = queue
+        .take(&rcpt.id, "att-2", 1_030, 5_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(taken2.attempts, 1);
+    assert_eq!(
+        queue
+            .release_unstarted(&rcpt.id, "att-2", 1_040, 5_000)
+            .unwrap(),
+        Some(ReceiptState::Queued)
+    );
+    let rolled_backoff = queue.get(&rcpt.id).unwrap().unwrap();
+    assert_eq!(rolled_backoff.attempts, 0);
+    assert_eq!(rolled_backoff.available_at_ms, Some(6_040));
+    assert_eq!(queue.pending_at(6_039).unwrap().len(), 0);
+    assert_eq!(queue.pending_at(6_040).unwrap().len(), 1);
+
+    // 3) Prior real attempt (attempts == 1) must NOT be reset to 0 when
+    //    attempt #2 rolls back unstarted (2 -> 1, Retrying, taken_at_ms kept).
+    let real1 = queue
+        .take(&rcpt.id, "att-real-1", 6_040, 5_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(real1.attempts, 1);
+    assert!(queue.release(&rcpt.id, "att-real-1", 6_100, 100).unwrap());
+    let claim2 = queue
+        .take(&rcpt.id, "att-prestart-2", 6_200, 5_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim2.attempts, 2);
+    assert!(
+        queue
+            .bind(&rcpt.id, "att-prestart-2", "s-1", "sub-prestart-2", 6_210)
+            .unwrap()
+    );
+    assert_eq!(
+        queue
+            .release_unstarted(&rcpt.id, "att-prestart-2", 6_220, 2_500)
+            .unwrap(),
+        Some(ReceiptState::Retrying)
+    );
+    let preserved = queue.get(&rcpt.id).unwrap().unwrap();
+    assert_eq!(preserved.attempts, 1);
+    assert_eq!(preserved.taken_at_ms, Some(6_040));
+    assert!(preserved.lease.is_none());
+    assert!(preserved.submission_id.is_none());
+    assert_eq!(preserved.available_at_ms, Some(8_720));
+
+    // 4) Any recorded external effect or verification hold MUST refuse rollback.
+    let eff_rcpt = queue.accept(Some("s-2"), "mutating", 9_000).unwrap();
+    queue
+        .take(&eff_rcpt.id, "att-eff", 9_010, 5_000)
+        .unwrap()
+        .unwrap();
+    assert!(
+        queue
+            .record_effect_dispatched(
+                &eff_rcpt.id,
+                "att-eff",
+                PendingExternalEffect {
+                    attempt_id: "att-eff".into(),
+                    call_id: "call-1".into(),
+                    tool_name: "write_file".into(),
+                    target_summary: "out.txt".into(),
+                    args_hash: "h1".into(),
+                    isolated_staging: false,
+                    outcome: EffectOutcome::Unknown,
+                },
+                9_015,
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        queue
+            .release_unstarted(&eff_rcpt.id, "att-eff", 9_020, 1_000)
+            .unwrap(),
+        None
+    );
+    assert_eq!(queue.get(&eff_rcpt.id).unwrap().unwrap().attempts, 1);
+
+    let nv_rcpt = queue.accept(Some("s-3"), "verify", 9_100).unwrap();
+    queue
+        .take(&nv_rcpt.id, "att-nv", 9_110, 5_000)
+        .unwrap()
+        .unwrap();
+    assert!(
+        queue
+            .mark_needs_verification(&nv_rcpt.id, "uncertain", 9_115)
+            .unwrap()
+    );
+    assert_eq!(
+        queue
+            .release_unstarted(&nv_rcpt.id, "att-nv", 9_120, 1_000)
+            .unwrap(),
+        None
+    );
+    let nv_after = queue.get(&nv_rcpt.id).unwrap().unwrap();
+    assert!(nv_after.needs_verification);
+    assert!(nv_after.lease.is_none());
+    assert_eq!(nv_after.attempts, 1);
+    assert_eq!(
+        queue.take(&nv_rcpt.id, "att-nv-2", 9_125, 5_000).unwrap(),
+        None
+    );
+
+    // 5) Assignment receipts are refused by ordinary `release_unstarted`
+    //    (they use `release_unstarted_assignment`).
+    let asgn = queue
+        .accept_assignment(
+            "asgn-1",
+            "worker-1",
+            PromptSubmission {
+                text: "assignment work".into(),
+                ..PromptSubmission::default()
+            },
+            DispatchOrigin {
+                router_session_id: Some("router-1".into()),
+                origin_message_id: Some("orig-1".into()),
+                dispatch_identity: Some("req:asgn-1".into()),
+                dispatch_fingerprint: Some("fp-1".into()),
+                expected_task_version: Some(1),
+                ..DispatchOrigin::default()
+            },
+            9_200,
+        )
+        .unwrap();
+    queue
+        .take_assignment("asgn-1", &asgn.id, "att-asgn", 9_210, 5_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        queue
+            .release_unstarted(&asgn.id, "att-asgn", 9_220, 1_000)
+            .unwrap(),
+        None
+    );
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn mark_needs_verification_clears_lease_and_blocks_stale_writes_and_reclaim() {
+    let root = temp_root("mark-needs-verification");
+    let queue = AcceptanceQueue::new(&root);
+
+    let rcpt = queue.accept(Some("s-nv"), "verify effect", 1_000).unwrap();
+    let taken = queue
+        .take(&rcpt.id, "att-1", 1_010, 5_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(taken.attempts, 1);
+    assert!(
+        queue
+            .bind(&rcpt.id, "att-1", "s-nv", "sub-1", 1_015)
+            .unwrap()
+    );
+    let effect = PendingExternalEffect {
+        attempt_id: "att-1".into(),
+        call_id: "call-nv-1".into(),
+        tool_name: "write_file".into(),
+        target_summary: "report.md".into(),
+        args_hash: "hash-nv-1".into(),
+        isolated_staging: false,
+        outcome: EffectOutcome::Unknown,
+    };
+    assert!(
+        queue
+            .record_effect_dispatched(&rcpt.id, "att-1", effect.clone(), 1_020)
+            .unwrap()
+    );
+    assert!(
+        queue
+            .mark_needs_verification(&rcpt.id, "probe unknown", 1_030)
+            .unwrap()
+    );
+
+    let reopened = AcceptanceQueue::new(&root);
+    let held = reopened.get(&rcpt.id).unwrap().unwrap();
+    assert!(held.needs_verification);
+    assert!(!held.dead);
+    assert!(!held.cancelled);
+    assert!(held.completed_at_ms.is_none());
+    assert!(held.lease.is_none());
+    assert_eq!(held.attempts, 1);
+    assert_eq!(held.taken_at_ms, Some(1_010));
+    assert_eq!(held.last_attempt_id.as_deref(), Some("att-1"));
+    assert_eq!(held.pending_effects, vec![effect.clone()]);
+    assert_eq!(held.failure_class, Some(FailureClass::Transient));
+    assert_eq!(held.last_error.as_deref(), Some("probe unknown"));
+
+    let (snap, intake) = {
+        let store = reopened.store(false).unwrap().unwrap();
+        let snap = store.receipt_snapshot(&rcpt.id).unwrap().unwrap();
+        let rid = flowy_agent_store::ReceiptId::new(&rcpt.id).unwrap();
+        let intake = store.get_intake(&rid).unwrap().unwrap();
+        (snap, intake)
+    };
+    assert_eq!(snap.status, "needs_verification");
+    assert!(snap.lease_until_ms.is_none());
+    assert_eq!(snap.attempt_id.as_deref(), Some("att-1"));
+    assert_eq!(
+        intake.status,
+        flowy_agent_store::IntakeStatus::NeedsVerification
+    );
+    assert!(intake.assigned_slot.is_none());
+    assert!(intake.lease_until_ms.is_none());
+    assert_eq!(
+        intake
+            .attempt_id
+            .as_ref()
+            .map(flowy_agent_store::AttemptId::as_str),
+        Some("att-1")
+    );
+    assert_eq!(intake.attempts, 1);
+
+    // Stale-lease write-backs using the invalidated attempt must all be refused.
+    assert!(
+        !queue
+            .bind(&rcpt.id, "att-1", "s-nv", "sub-2", 1_040)
+            .unwrap()
+    );
+    assert!(!queue.renew_lease(&rcpt.id, "att-1", 1_041, 5_000).unwrap());
+    assert!(
+        !queue
+            .record_effect_dispatched(
+                &rcpt.id,
+                "att-1",
+                PendingExternalEffect {
+                    attempt_id: "att-1".into(),
+                    call_id: "call-nv-2".into(),
+                    tool_name: "write_file".into(),
+                    target_summary: "second.md".into(),
+                    args_hash: "hash-nv-2".into(),
+                    isolated_staging: false,
+                    outcome: EffectOutcome::Unknown,
+                },
+                1_042,
+            )
+            .unwrap()
+    );
+    assert!(!queue.release(&rcpt.id, "att-1", 1_043, 100).unwrap());
+    assert_eq!(
+        queue
+            .release_unstarted(&rcpt.id, "att-1", 1_044, 100)
+            .unwrap(),
+        None
+    );
+    assert!(!queue.complete(&rcpt.id, "att-1", 1_045).unwrap());
+    assert!(!queue.complete_reconciled(&rcpt.id, "att-1", 1_046).unwrap());
+    assert!(!queue.give_up(&rcpt.id, "att-1", 1_047).unwrap());
+    assert!(
+        !queue
+            .give_up_with_note(
+                &rcpt.id,
+                "att-1",
+                RetryBlockNote {
+                    failure_class: FailureClass::Deterministic,
+                    needs_verification: false,
+                    error: "stale".into(),
+                },
+                1_048,
+            )
+            .unwrap()
+    );
+
+    // Re-claiming must stay blocked both before and after original lease expiry.
+    assert_eq!(queue.pending_at(1_050).unwrap().len(), 0);
+    assert_eq!(queue.pending_at(7_000).unwrap().len(), 0);
+    assert_eq!(queue.take(&rcpt.id, "att-2", 1_050, 5_000).unwrap(), None);
+    assert_eq!(queue.take(&rcpt.id, "att-2", 7_000, 5_000).unwrap(), None);
+
+    let after = AcceptanceQueue::new(&root).get(&rcpt.id).unwrap().unwrap();
+    assert_eq!(after, held);
+    assert_eq!(after.pending_effects, vec![effect]);
+    assert_eq!(after.attempts, 1);
+
+    fs::remove_dir_all(root).unwrap();
+}

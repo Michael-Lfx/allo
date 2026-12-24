@@ -203,27 +203,76 @@ fn run(case: Scenario) {
         assert!(rec.submission_outcomes.values().any(|outcome| matches!(outcome,flowy_agent_core::SubmissionOutcome::Failed {message} if message.contains("DELIVERY_UNVERIFIED"))),"{:?}",rec.submission_outcomes);
     }
 
-    // Leave the pool row non-terminal, as if the process exited between the
-    // durable receipt and its SQLite projection. Boot must not retry or
-    // reinterpret the existing submission.
+    // Leave the v9 `unified_intake` row active (`running` with its real attempt
+    // and slot), as if the process exited between durable receipt settlement
+    // and `finish_work_slot`'s `settle_intake`. Boot must reconcile the real
+    // `scope=home` row without retrying or reinterpreting the submission.
     if blocked || case == Scenario::MissingSibling {
-        store
-            .with_short_write_tx(|tx| {
-                assert!(tx.update_work_status(
-                    &task,
-                    flowy_agent_store::WorkQueueStatus::Queued,
-                    1
-                )?);
-                Ok(())
-            })
-            .unwrap();
+        let rid = flowy_agent_store::ReceiptId::new(&receipt.id).unwrap();
+        let settled_intake = store.get_intake(&rid).unwrap().unwrap();
+        assert_eq!(settled_intake.scope_key, "home");
+        let attempt_id = receipt.last_attempt_id.as_deref().unwrap();
+        let sub = receipt.submission_id.as_deref().unwrap();
+        assert_eq!(
+            settled_intake
+                .attempt_id
+                .as_ref()
+                .map(flowy_agent_store::AttemptId::as_str),
+            Some(attempt_id)
+        );
+        assert_eq!(
+            settled_intake
+                .session_id
+                .as_ref()
+                .map(flowy_agent_store::SessionId::as_str),
+            Some(work.work_id.as_str())
+        );
+        assert_eq!(settled_intake.submission_id.as_deref(), Some(sub));
         drop(store);
         drop(handle);
+        let requests_before_restart = server.recorded().len();
+        {
+            let db = crate::handle::open_existing_test_runtime_db(&root);
+            db.create_scalar_function(
+                "flowy_store_writer_version",
+                0,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8
+                    | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
+                |_| Ok(i64::from(flowy_agent_store::CURRENT_SCHEMA_VERSION)),
+            )
+            .unwrap();
+            let lease_until_ms =
+                i64::try_from(crate::handle::now_ms().saturating_add(60_000))
+                    .unwrap_or(i64::MAX);
+            let updated = db
+                .execute(
+                    "UPDATE unified_intake
+                     SET status = 'running',
+                         assigned_slot = 0,
+                         lease_until_ms = ?1
+                     WHERE receipt_id = ?2
+                       AND kind = 'work'
+                       AND scope_key = 'home'
+                       AND attempt_id = ?3
+                       AND session_id = ?4
+                       AND submission_id = ?5",
+                    rusqlite::params![
+                        lease_until_ms,
+                        receipt.id.as_str(),
+                        attempt_id,
+                        work.work_id.as_str(),
+                        sub,
+                    ],
+                )
+                .unwrap();
+            assert_eq!(updated, 1);
+        }
         let restarted =
             AgentHandle::with_config(root.to_path_buf(), server.config());
+        assert!(restarted.run_accepted_once().unwrap().is_none());
+        assert_eq!(server.recorded().len(), requests_before_restart);
         let engine = lock(&restarted.inner.engine).clone().unwrap();
         let restored = engine.session(&work.work_id).unwrap();
-        let sub = receipt.submission_id.as_deref().unwrap();
         let queue = flowy_agent_core::AcceptanceQueue::new(root.to_path_buf());
         let replay = queue.get(&receipt.id).unwrap().unwrap();
         assert_eq!(replay.attempts, 1);
@@ -237,6 +286,17 @@ fn run(case: Scenario) {
             .unwrap()
             .unwrap();
         assert_eq!(pool.get_work_item(&task).unwrap().unwrap().status, status);
+        let recovered_intake = pool.get_intake(&rid).unwrap().unwrap();
+        assert_eq!(recovered_intake.assigned_slot, None);
+        assert_eq!(recovered_intake.lease_until_ms, None);
+        assert_eq!(
+            recovered_intake.status,
+            if blocked {
+                flowy_agent_store::IntakeStatus::NeedsVerification
+            } else {
+                flowy_agent_store::IntakeStatus::Completed
+            }
+        );
         let artifacts = restarted.inner.state.artifact_store.get().unwrap();
         assert_eq!(
             artifacts.has_delivery_marker(&work.work_id, sub).unwrap(),

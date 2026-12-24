@@ -52,7 +52,7 @@ impl PlannedDispatch {
         Ok(plan)
     }
 
-    pub(super) fn check_inputs(
+    pub(in crate::handle) fn check_inputs(
         &self,
         state: &HostState,
         engine: &Engine,

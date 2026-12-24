@@ -2,7 +2,9 @@
 use super::{WorkPoolCoordinator, WorkSlotLease, current_timestamp_i64};
 use crate::handle::HostState;
 use crate::handle::lock;
-use flowy_agent_core::{AcceptedMessage, SessionRecord};
+use flowy_agent_core::{
+    AcceptedMessage, SessionOrigin, SessionRecord, SessionRole,
+};
 use flowy_agent_store::{
     AttemptId, HostExecutionLease, IntakeClaimOutcome, IntakeClaimRequest,
     IntakeDraft, IntakeKind, IntakeLeaseRenewRequest, IntakeRecord,
@@ -14,6 +16,54 @@ use std::sync::{Arc, atomic::Ordering};
 
 const CHANGED: &str = "notice.target_changed_reselect";
 const STORAGE: &str = "notice.session_storage_failed";
+pub(in crate::handle) const LEGACY_CARD_RESUME_SCOPE_PREFIX: &str =
+    "legacy_card_resume:v1:";
+
+fn is_verified_legacy_unknown_card_resume_scope(
+    worker: &SessionRecord,
+    scope_key: &str,
+) -> bool {
+    if worker.origin != SessionOrigin::Unknown
+        || worker.role != SessionRole::Worker
+        || worker.consumed_card_resolutions.is_empty()
+        || (worker.pending_card_resolution.is_none()
+            && worker.pending_card_resolutions.is_empty())
+    {
+        return false;
+    }
+    scope_key == "home"
+        || scope_key.starts_with("project:v1:")
+        || scope_key.starts_with(LEGACY_CARD_RESUME_SCOPE_PREFIX)
+}
+
+fn scope_matches_worker_intake(
+    worker: &SessionRecord,
+    scope: &RouterTaskScope,
+    allow_legacy_unknown_card_resume: bool,
+) -> bool {
+    if worker.archived
+        || worker.root_session_id.as_deref()
+            != Some(scope.root_session_id.as_str())
+        || scope.scope_key.trim().is_empty()
+        || scope.scope_key == "user_input"
+    {
+        return false;
+    }
+    let ws = worker.workspace.as_ref().map(|ws| ws.root.as_path());
+    if let Some(canonical) =
+        crate::handle::router::space_state::canonical_context_scope_key(
+            &worker.origin,
+            ws,
+        )
+    {
+        return canonical == scope.scope_key;
+    }
+    allow_legacy_unknown_card_resume
+        && is_verified_legacy_unknown_card_resume_scope(
+            worker,
+            &scope.scope_key,
+        )
+}
 
 impl WorkPoolCoordinator {
     pub(in crate::handle::work) fn revoke_slots(
@@ -117,29 +167,57 @@ impl WorkPoolCoordinator {
         revision: u64,
         body: String,
     ) -> StoreResult<()> {
-        if worker
-            .root_session_id
-            .as_deref()
-            .is_some_and(|root| self.root_frozen(root))
-        {
-            return Err(StoreError::RouterTaskConflict);
-        }
         let ws = worker.workspace.as_ref().map(|ws| ws.root.as_path());
-        let scope_key =
-            crate::handle::router::space_state::canonical_context_scope_key(
-                &worker.origin,
-                ws,
-            )
-            .ok_or(StoreError::RouterTaskConflict)?;
-        let now = current_timestamp_i64();
-        let draft = IntakeDraft {
-            receipt_id: ReceiptId::new(id)?,
-            kind: IntakeKind::Work,
+        let scope = RouterTaskScope {
             root_session_id: worker
                 .root_session_id
                 .clone()
                 .ok_or(StoreError::RouterTaskConflict)?,
-            scope_key,
+            scope_key:
+                crate::handle::router::space_state::canonical_context_scope_key(
+                    &worker.origin,
+                    ws,
+                )
+                .ok_or(StoreError::RouterTaskConflict)?,
+        };
+        if !scope_matches_worker_intake(worker, &scope, false) {
+            return Err(StoreError::RouterTaskConflict);
+        }
+        self.insert_worker_payload_in_scope(id, worker, &scope, revision, body)
+    }
+
+    pub(in crate::handle) fn accept_verified_direct_worker_payload(
+        &self,
+        id: &str,
+        worker: &SessionRecord,
+        scope: &RouterTaskScope,
+        revision: u64,
+        body: String,
+    ) -> StoreResult<()> {
+        if !scope_matches_worker_intake(worker, scope, true) {
+            return Err(StoreError::RouterTaskConflict);
+        }
+        self.insert_worker_payload_in_scope(id, worker, scope, revision, body)
+    }
+
+    fn insert_worker_payload_in_scope(
+        &self,
+        id: &str,
+        worker: &SessionRecord,
+        scope: &RouterTaskScope,
+        revision: u64,
+        body: String,
+    ) -> StoreResult<()> {
+        if self.root_frozen(&scope.root_session_id) {
+            return Err(StoreError::RouterTaskConflict);
+        }
+        let ws = worker.workspace.as_ref().map(|ws| ws.root.as_path());
+        let now = current_timestamp_i64();
+        let draft = IntakeDraft {
+            receipt_id: ReceiptId::new(id)?,
+            kind: IntakeKind::Work,
+            root_session_id: scope.root_session_id.clone(),
+            scope_key: scope.scope_key.clone(),
             request_key: id.to_owned(),
             payload_body: body,
             board_task_id: None,
@@ -152,7 +230,7 @@ impl WorkPoolCoordinator {
             available_at_ms: now,
             now_ms: now,
         };
-        let (_, scope) = super::super::work_queue_sync::queue_records(
+        let (_, resource_scope) = super::super::work_queue_sync::queue_records(
             id,
             &worker.id,
             ws,
@@ -164,9 +242,9 @@ impl WorkPoolCoordinator {
             if self.root_frozen(&draft.root_session_id) {
                 return Err(StoreError::RouterTaskConflict);
             }
-            let outcome = match &scope {
-                Some(scope) => {
-                    store.accept_scoped_work(lease, &draft, scope)?
+            let outcome = match &resource_scope {
+                Some(resource) => {
+                    store.accept_scoped_work(lease, &draft, resource)?
                 }
                 None => store.accept_intake(lease, &draft)?,
             };
@@ -186,6 +264,45 @@ impl WorkSlotLease {
         submission_id: &str,
         plan: Option<&RouterAssignment>,
         lease_ms: u64,
+    ) -> Result<IntakeRecord, &'static str> {
+        self.claim_work_inner(
+            scope,
+            session_id,
+            submission_id,
+            plan,
+            lease_ms,
+            None,
+        )
+    }
+
+    pub(in crate::handle) fn claim_assignment_work(
+        &mut self,
+        scope: &RouterTaskScope,
+        session_id: &str,
+        submission_id: &str,
+        plan: &RouterAssignment,
+        attempt_id: &str,
+        lease_ms: u64,
+    ) -> Result<IntakeRecord, &'static str> {
+        let attempt = AttemptId::new(attempt_id).map_err(|_| CHANGED)?;
+        self.claim_work_inner(
+            scope,
+            session_id,
+            submission_id,
+            Some(plan),
+            lease_ms,
+            Some(&attempt),
+        )
+    }
+
+    fn claim_work_inner(
+        &mut self,
+        scope: &RouterTaskScope,
+        session_id: &str,
+        submission_id: &str,
+        plan: Option<&RouterAssignment>,
+        lease_ms: u64,
+        explicit_attempt_id: Option<&AttemptId>,
     ) -> Result<IntakeRecord, &'static str> {
         if self.settled || self.claim.is_some() || self.session_id != session_id
         {
@@ -229,11 +346,16 @@ impl WorkSlotLease {
                 {
                     return Err(StoreError::RouterTaskConflict);
                 }
-                match plan {
-                    Some(row) => {
+                match (plan, explicit_attempt_id) {
+                    (Some(row), Some(attempt_id)) => store
+                        .claim_work_assignment_with_attempt(
+                            lease, scope, row, &req, attempt_id,
+                        ),
+                    (Some(row), None) => {
                         store.claim_work_assignment(lease, scope, row, &req)
                     }
-                    None => store.claim_intake(lease, &req),
+                    (None, None) => store.claim_intake(lease, &req),
+                    (None, Some(_)) => Err(StoreError::RouterTaskConflict),
                 }
             })
             .map_err(|e| {
@@ -249,6 +371,9 @@ impl WorkSlotLease {
         self.claim = Some(row.clone());
         if self.revoked.load(Ordering::Acquire)
             || row.attempt_id.is_none()
+            || explicit_attempt_id.is_some_and(|expected| {
+                row.attempt_id.as_ref() != Some(expected)
+            })
             || row.status != IntakeStatus::Claimed
             || row.assigned_slot != req.slot
             || row.session_id != req.session_id
@@ -333,14 +458,42 @@ impl WorkSlotLease {
         worker: &SessionRecord,
         claim: Option<&crate::handle::AcceptedClaim>,
     ) -> bool {
+        self.matches_worker_checked(worker, None, claim)
+    }
+
+    pub(in crate::handle) fn matches_worker_in_scope(
+        &self,
+        worker: &SessionRecord,
+        scope: &RouterTaskScope,
+        claim: Option<&crate::handle::AcceptedClaim>,
+    ) -> bool {
+        self.matches_worker_checked(worker, Some(scope), claim)
+    }
+
+    fn matches_worker_checked(
+        &self,
+        worker: &SessionRecord,
+        verified_scope: Option<&RouterTaskScope>,
+        claim: Option<&crate::handle::AcceptedClaim>,
+    ) -> bool {
         self.claim.as_ref().is_some_and(|row| {
-            worker.id == self.session_id && !worker.archived &&
-            worker.root_session_id.as_ref() == Some(&row.root_session_id)
-            && crate::handle::router::space_state::canonical_context_scope_key(&worker.origin,worker.workspace.as_ref().map(|w|w.root.as_path())).as_ref()==Some(&row.scope_key)
-            && claim.is_none_or(|c| c.receipt_id == self.task_id && c.session_id == worker.id &&
-                row.attempt_id.as_ref().map(AttemptId::as_str)
-                    == Some(c.attempt_id.as_str())
-                && row.submission_id.as_ref()==Some(&c.submission_id))
+            let row_scope = RouterTaskScope {
+                root_session_id: row.root_session_id.clone(),
+                scope_key: row.scope_key.clone(),
+            };
+            let allow_legacy = verified_scope
+                .is_some_and(|scope| *scope == row_scope)
+                && claim.is_none()
+                && row.assignment_id.is_none();
+            worker.id == self.session_id
+                && scope_matches_worker_intake(worker, &row_scope, allow_legacy)
+                && claim.is_none_or(|c| {
+                    c.receipt_id == self.task_id
+                        && c.session_id == worker.id
+                        && row.attempt_id.as_ref().map(AttemptId::as_str)
+                            == Some(c.attempt_id.as_str())
+                        && row.submission_id.as_ref() == Some(&c.submission_id)
+                })
         })
     }
 
@@ -497,6 +650,18 @@ impl WorkSlotLease {
                     &attempt_id,
                 );
             }
+            if status == Some(WorkQueueStatus::Queued)
+                && row.assignment_id.is_none()
+            {
+                return store.release_work_for_retry(
+                    lease,
+                    &row.receipt_id,
+                    &attempt_id,
+                    row.goal_rev,
+                    row.auth_epoch,
+                    row.stop_epoch,
+                );
+            }
             let terminal_status = match status {
                 Some(WorkQueueStatus::Completed) => IntakeStatus::Completed,
                 Some(WorkQueueStatus::Failed | WorkQueueStatus::Queued) => {
@@ -521,15 +686,6 @@ impl WorkSlotLease {
                     now_ms: current_timestamp_i64(),
                 },
             )?;
-            if status == Some(WorkQueueStatus::Queued)
-                && row.assignment_id.is_none()
-            {
-                store.requeue_failed_work(
-                    lease,
-                    &row.receipt_id,
-                    &attempt_id,
-                )?;
-            }
             Ok(())
         })
     }

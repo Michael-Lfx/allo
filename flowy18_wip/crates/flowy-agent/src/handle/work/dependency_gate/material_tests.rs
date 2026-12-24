@@ -10,6 +10,10 @@ use flowy_agent_core::{
     ReceiptState, Role, SessionOrigin, SubmissionOutcome, TurnState,
     WorkDependencySpec,
 };
+use flowy_agent_store::{
+    IntakeClaimOutcome, IntakeClaimRequest, ReceiptId, SessionId, StoreError,
+    WorkQueueStatus, WorkSlotId,
+};
 use flowy_core::fs;
 use tempfile::TempDir;
 
@@ -145,12 +149,45 @@ impl Scenario {
     }
 
     fn settle_source(&self, id: &str, published: &[&str]) {
+        let state = &self.handle.inner.state;
+        let mut record = self.engine.session(&self.source).unwrap();
+        // Seed a crashed predecessor attempt in SQLite without occupying a live
+        // in-process slot so `reconcile_committed_acceptances` settles both the
+        // SQLite intake row and the acceptance receipt against durable disk evidence.
+        let now = i64::try_from(now_ms()).unwrap_or(i64::MAX - 60_000);
+        let attempt = state
+            .work_pool
+            .with_execution_lease(|store, lease| {
+                let rid = ReceiptId::new(id)?;
+                let sid = SessionId::new(&self.source)?;
+                let IntakeClaimOutcome::Claimed(claimed) = store.claim_intake(
+                    lease,
+                    &IntakeClaimRequest {
+                        receipt_id: rid.clone(),
+                        submission_id: Some(SOURCE.to_owned()),
+                        slot: Some(WorkSlotId::new(0)?),
+                        session_id: Some(sid.clone()),
+                        lease_until_ms: now.saturating_add(60_000),
+                        now_ms: now,
+                    },
+                )?
+                else {
+                    return Err(StoreError::RouterTaskConflict);
+                };
+                let attempt =
+                    claimed.attempt_id.ok_or(StoreError::RouterTaskConflict)?;
+                store.bind_intake_execution(
+                    lease, &rid, &attempt, &sid, SOURCE, now,
+                )?;
+                Ok(attempt.as_str().to_owned())
+            })
+            .unwrap();
         let queue = AcceptanceQueue::new(self.root.path().to_path_buf());
         let receipt =
-            queue.take(id, "claim", now_ms(), 60_000).unwrap().unwrap();
+            queue.take(id, &attempt, now_ms(), 60_000).unwrap().unwrap();
         assert!(
             queue
-                .bind(id, "claim", &self.source, SOURCE, now_ms())
+                .bind(id, &attempt, &self.source, SOURCE, now_ms())
                 .unwrap()
         );
         let contract = crate::verify::BriefContract::from_brief_with_required(
@@ -158,7 +195,6 @@ impl Scenario {
             &receipt.expected_deliverables,
         )
         .to_work_contract();
-        let mut record = self.engine.session(&self.source).unwrap();
         let user = Message {
             id: SOURCE.into(),
             role: Role::User,
@@ -215,14 +251,19 @@ impl Scenario {
             self.engine.record_delivery_commit(&commit).unwrap();
             self.store.commit_prepared(&commit).unwrap();
         }
-        let state = &self.handle.inner.state;
+        let mut awaiting_result = BTreeSet::new();
         let events = queue::reconcile_committed_acceptances(
             state,
             &self.engine,
             &[],
-            &mut BTreeSet::new(),
+            &mut awaiting_result,
         );
+        assert!(awaiting_result.is_empty(), "{awaiting_result:?}");
         assert_eq!(events, [(id.to_owned(), ReceiptState::Completed)]);
+        assert_eq!(
+            state.work_pool.task_status_for_test(id),
+            Some(WorkQueueStatus::Completed)
+        );
         lock(&state.live).get_mut(&self.source).unwrap().status =
             observer::live_status(
                 self.engine.session(&self.source).unwrap().status,
@@ -781,16 +822,7 @@ fn pinned_partial_preserves_proven_file_gaps() {
                 queue.get(&receipt.id).unwrap().as_ref(),
                 Some(&receipt)
             );
-            let db =
-                crate::handle::open_existing_test_runtime_db(case.root.path());
-            assert_eq!(
-                db.execute(
-                    "DELETE FROM receipt_snapshots WHERE receipt_id=?1",
-                    [&receipt.id]
-                )
-                .unwrap(),
-                1
-            );
+            crate::handle::evict_terminal_receipts(case.root.path(), 200);
             assert_eq!(queue.get(&receipt.id).unwrap(), None);
         } else {
             // The effective contract can include obligations beyond this dispatch.

@@ -61,8 +61,9 @@ pub(super) use self::runtime_maintenance::{
 #[cfg(test)]
 pub(super) use self::work_pool::MemoryPressureProbe;
 pub(super) use self::work_pool::{
-    WorkPoolCoordinator, WorkSlotLease, evaluate_host_terminal_done,
-    is_deterministic_office_extension, issue_task_business_write,
+    LEGACY_CARD_RESUME_SCOPE_PREFIX, WorkPoolCoordinator, WorkSlotLease,
+    evaluate_host_terminal_done, is_deterministic_office_extension,
+    issue_task_business_write,
 };
 
 type ReapTarget = (Arc<Engine>, String);

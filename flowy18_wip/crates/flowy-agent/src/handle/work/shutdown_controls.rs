@@ -232,7 +232,10 @@ impl AgentHandle {
                     .active_or_pending
                     .into_iter()
                     .chain(snapshot.expired_leases)
-                    .filter(|r| r.root_session_id == root_session_id)
+                    .filter(|r| {
+                        r.kind == flowy_agent_store::IntakeKind::Work
+                            && r.root_session_id == root_session_id
+                    })
                     .map(|r| r.scope_key)
                     .collect::<BTreeSet<_>>();
                 for scope in scopes {

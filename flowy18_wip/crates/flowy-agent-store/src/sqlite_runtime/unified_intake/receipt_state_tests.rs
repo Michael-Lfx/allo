@@ -1291,3 +1291,79 @@ fn prefiltered_receipt_snapshot_queries_match_full_scan_and_isolate_roots() {
 
     lease.mark_clean_exit(&store).expect("clean exit");
 }
+
+#[test]
+fn shared_receipt_store_serializes_concurrent_open_and_last_handle_close() {
+    let dir = TempStoreDir::new("shared-close-race");
+    let rid = "accepted-shared-close-race-1";
+    let seed_body = wrap_stored_receipt(
+        &user_input_receipt_value(rid, "/ws/race", "/staged/race"),
+        false,
+    );
+    {
+        let store = RuntimeStore::shared_receipt_store(&dir.0, true)
+            .expect("seed shared receipt store")
+            .expect("store created");
+        store
+            .apply_receipt_changes(&[ReceiptChange {
+                before: None,
+                after: user_input_snapshot(
+                    rid,
+                    "queued",
+                    None,
+                    None,
+                    seed_body.clone(),
+                ),
+            }])
+            .expect("seed receipt snapshot");
+    }
+
+    let barrier = std::sync::Barrier::new(4);
+    let root = &dir.0;
+    let body = &seed_body;
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for round in 0..40_i64 {
+                barrier.wait();
+                let store = RuntimeStore::shared_receipt_store(root, true)
+                    .expect("writer open shared receipt store")
+                    .expect("store available");
+                let cur = store
+                    .receipt_snapshot(rid)
+                    .expect("writer read snapshot")
+                    .expect("snapshot exists");
+                let mut next = user_input_snapshot(
+                    rid,
+                    "queued",
+                    None,
+                    None,
+                    body.clone(),
+                );
+                next.available_at_ms = 100 + round;
+                store
+                    .apply_receipt_changes(&[ReceiptChange {
+                        before: Some(cur.body),
+                        after: next,
+                    }])
+                    .expect("writer update snapshot");
+                drop(store);
+            }
+        });
+        for _ in 0..3 {
+            scope.spawn(|| {
+                for _ in 0..40 {
+                    barrier.wait();
+                    let store = RuntimeStore::shared_receipt_store(root, false)
+                        .expect("reader open shared receipt store")
+                        .expect("existing store available");
+                    let snap = store
+                        .receipt_snapshot(rid)
+                        .expect("reader query snapshot")
+                        .expect("snapshot exists");
+                    assert_eq!(snap.id, rid);
+                    drop(store);
+                }
+            });
+        }
+    });
+}

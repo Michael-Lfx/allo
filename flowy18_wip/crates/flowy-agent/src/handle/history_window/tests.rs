@@ -1819,6 +1819,12 @@ fn r9_r10_round2_in_place_summary_paste_dedup_and_cache_invalidation() {
         earliest_child_lease_expiry_ms(&root, &["w-c".to_owned()], now)
             .is_err()
     );
+    // PR2 tracks SQLite receipt mutations via `runtime_revisions.visible_revision`,
+    // which a raw `DROP TABLE receipt_snapshots` does not advance; bump child
+    // metadata so the next window read misses cache and exercises the fail-closed path.
+    let mut w_refresh = engine.session("w-c").unwrap();
+    w_refresh.updated_at = w_refresh.updated_at.saturating_add(1);
+    engine.insert_session(w_refresh).unwrap();
     let _ = handle.chat_history_window(&req(
         "r-c",
         ChatHistoryDirection::Latest,

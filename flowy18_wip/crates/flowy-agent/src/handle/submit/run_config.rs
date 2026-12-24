@@ -1,5 +1,8 @@
 //! Role-scoped `EngineConfig`, `ToolRegistry`, provider mounting, and `PreToolHook` construction.
 
+mod card_resume_scope;
+#[cfg(test)]
+mod card_resume_scope_tests;
 mod read_delegate;
 #[cfg(test)]
 mod read_delegate_tests;
@@ -183,6 +186,55 @@ impl AgentRuntime {
         ),
         &'static str,
     > {
+        self.claim_worker_slot_inner(receipt, worker, submission_id, None)
+    }
+
+    fn claim_assignment_slot_locked(
+        &self,
+        receipt: &flowy_agent_core::AcceptedMessage,
+        worker: &str,
+        submission_id: &str,
+        attempt_id: &str,
+    ) -> Result<
+        (
+            crate::handle::work::WorkSlotLease,
+            flowy_agent_store::IntakeRecord,
+        ),
+        &'static str,
+    > {
+        let changed = "notice.target_changed_reselect";
+        if !receipt.is_assignment()
+            || receipt.last_attempt_id.as_deref() != Some(attempt_id)
+            || receipt.submission_id.as_deref() != Some(submission_id)
+            || !receipt.pending_effects.is_empty()
+            || receipt.lease.as_ref().is_none_or(|lease| {
+                lease.attempt_id != attempt_id
+                    || lease.expires_at_ms <= crate::handle::now_ms()
+            })
+        {
+            return Err(changed);
+        }
+        self.claim_worker_slot_inner(
+            receipt,
+            worker,
+            submission_id,
+            Some(attempt_id),
+        )
+    }
+
+    fn claim_worker_slot_inner(
+        &self,
+        receipt: &flowy_agent_core::AcceptedMessage,
+        worker: &str,
+        submission_id: &str,
+        explicit_attempt_id: Option<&str>,
+    ) -> Result<
+        (
+            crate::handle::work::WorkSlotLease,
+            flowy_agent_store::IntakeRecord,
+        ),
+        &'static str,
+    > {
         let changed = "notice.target_changed_reselect";
         let engine = lock(&self.engine)
             .clone()
@@ -215,8 +267,14 @@ impl AgentRuntime {
             .is_assignment()
             .then(|| self.receipt_plan(receipt))
             .transpose()?;
-        if plan.as_ref().is_some_and(|p| p.scope != scope) {
-            return Err(changed);
+        if let Some(ref plan) = plan {
+            if plan.scope != scope
+                || plan.row.phase != flowy_agent_store::AssignmentPhase::Bound
+                || !plan.row.ready
+            {
+                return Err(changed);
+            }
+            plan.check_inputs(&self.state, &engine)?;
         }
         let mut lease = self
             .state
@@ -229,13 +287,26 @@ impl AgentRuntime {
                 self.max_concurrent_works(),
             )?
             .ok_or("notice.agent_busy")?;
-        let row = lease.claim_work(
-            &scope,
-            worker,
-            submission_id,
-            plan.as_ref().map(|p| &p.row),
-            self.state.accepted_lease_ms.load(Ordering::Acquire).max(50),
-        )?;
+        let lease_ms =
+            self.state.accepted_lease_ms.load(Ordering::Acquire).max(50);
+        let row = match (plan.as_ref(), explicit_attempt_id) {
+            (Some(plan), Some(attempt_id)) => lease.claim_assignment_work(
+                &scope,
+                worker,
+                submission_id,
+                &plan.row,
+                attempt_id,
+                lease_ms,
+            )?,
+            (plan, None) => lease.claim_work(
+                &scope,
+                worker,
+                submission_id,
+                plan.map(|p| &p.row),
+                lease_ms,
+            )?,
+            (None, Some(_)) => return Err(changed),
+        };
         if plan.is_none()
             && receipt
                 .expected_task_version
@@ -406,12 +477,28 @@ impl AgentRuntime {
         > = None;
         let mut recorded_router_context_key: Option<String> = None;
         let mut work_slot_lease = reserved_slot;
+        let mut verified_direct_scope: Option<
+            flowy_agent_store::RouterTaskScope,
+        > = None;
         if core_session.role == SessionRole::Worker {
             if pending_claim.is_none() {
                 if work_slot_lease.is_some() {
                     return Err("notice.target_changed_reselect");
                 }
-                let scope = worker_scope(core_session)?;
+                let scope = card_resume_scope::resolve_direct_worker_scope(
+                    self,
+                    card_resume_scope::DirectWorkerScopeInput {
+                        engine,
+                        worker: core_session,
+                        cwd: &cwd,
+                        cwd_key: &cwd_key,
+                        prompt_source,
+                        turn_dispatch_receipt_id: turn_dispatch_receipt_id
+                            .as_deref(),
+                        turn_attribution,
+                        pre_resolved_contract: pre_resolved_contract.as_ref(),
+                    },
+                )?;
                 let mut lease = state
                     .work_pool
                     .claim_slot_for_task(
@@ -425,19 +512,30 @@ impl AgentRuntime {
                 let revision = compute_worker_fallback_revision(
                     core_session,
                     None,
-                    matches!(prompt_source, MessageSource::CardResume),
+                    matches!(prompt_source, MessageSource::CardResume)
+                        || pre_resolved_contract.is_some(),
                     skip_contract_evolve,
                 );
-                let body=serde_json::json!({"kind":"direct_worker","worker_id":id,"submission":submission.map(|s|format!("submission-{s:032x}")),"receipt_id":turn_dispatch_receipt_id,"text":text}).to_string();
+                let body = serde_json::json!({"kind":"direct_worker","worker_id":id,"submission":submission.map(|s|format!("submission-{s:032x}")),"receipt_id":turn_dispatch_receipt_id,"text":text}).to_string();
                 state
                     .work_pool
-                    .accept_worker_payload(
+                    .accept_verified_direct_worker_payload(
                         &pool_task_id,
                         core_session,
+                        &scope,
                         u64::from(revision),
                         body,
                     )
-                    .map_err(|_| "notice.session_storage_failed")?;
+                    .map_err(|err| {
+                        if matches!(
+                            err,
+                            flowy_agent_store::StoreError::RouterTaskConflict
+                        ) {
+                            "notice.target_changed_reselect"
+                        } else {
+                            "notice.session_storage_failed"
+                        }
+                    })?;
                 lease.claim_work(
                     &scope,
                     &id,
@@ -445,10 +543,41 @@ impl AgentRuntime {
                     None,
                     state.accepted_lease_ms.load(Ordering::Acquire).max(50),
                 )?;
+                verified_direct_scope = Some(scope);
+                work_slot_lease = Some(lease);
+            } else if work_slot_lease.is_none()
+                && let Some(claim) = pending_claim.as_ref()
+                && claim.receipt_id.starts_with("assignment-accepted-")
+            {
+                let receipt =
+                    flowy_agent_core::AcceptanceQueue::new(state.root.clone())
+                        .get(&claim.receipt_id)
+                        .map_err(|_| "notice.session_storage_failed")?
+                        .ok_or("notice.target_changed_reselect")?;
+                let (lease, _) = self.claim_assignment_slot_locked(
+                    &receipt,
+                    &id,
+                    &claim.submission_id,
+                    &claim.attempt_id,
+                )?;
                 work_slot_lease = Some(lease);
             }
             if !work_slot_lease.as_ref().is_some_and(|lease| {
-                lease.matches_worker(core_session, pending_claim.as_ref())
+                verified_direct_scope.as_ref().map_or_else(
+                    || {
+                        lease.matches_worker(
+                            core_session,
+                            pending_claim.as_ref(),
+                        )
+                    },
+                    |scope| {
+                        lease.matches_worker_in_scope(
+                            core_session,
+                            scope,
+                            pending_claim.as_ref(),
+                        )
+                    },
+                )
             }) {
                 return Err("notice.target_changed_reselect");
             }

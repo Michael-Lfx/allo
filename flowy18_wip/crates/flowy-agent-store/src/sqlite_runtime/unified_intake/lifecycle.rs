@@ -49,6 +49,100 @@ impl RuntimeStore {
         })
     }
 
+    /// Atomically releases an active ordinary Work attempt back to `Queued`
+    /// for a safety-approved retry, preserving the full active-attempt fence,
+    /// queue capacity limit, and non-idempotent external-op guard in one short tx.
+    pub fn release_work_for_retry(
+        &self,
+        lease: &HostExecutionLease,
+        receipt_id: &ReceiptId,
+        attempt_id: &AttemptId,
+        goal_rev: u64,
+        auth_epoch: u64,
+        stop_epoch: u64,
+    ) -> StoreResult<()> {
+        let goal_rev_db = i64::try_from(goal_rev).unwrap_or(i64::MAX);
+        let auth_epoch_db = i64::try_from(auth_epoch).unwrap_or(i64::MAX);
+        let stop_epoch_db = i64::try_from(stop_epoch).unwrap_or(i64::MAX);
+        self.with_short_write_tx(|tx| {
+            lease.verify_in_tx(&tx.tx, self)?;
+            let now_ms = self.intake_now_ms(0);
+            let active = verify_active_attempt_in_tx(
+                &tx.tx,
+                receipt_id,
+                attempt_id,
+                Some(ExpectedAttemptRevision {
+                    goal_rev,
+                    auth_epoch,
+                    stop_epoch,
+                }),
+                now_ms,
+                "release_retry",
+            )?;
+            if active.kind != super::IntakeKind::Work
+                || active.assignment_id.is_some()
+            {
+                return Err(StoreError::RouterTaskConflict);
+            }
+            let blocking_ops: i64 = tx
+                .tx
+                .query_row(
+                    "SELECT COUNT(*) FROM external_op_intents
+                     WHERE receipt_id = ?1
+                       AND state IN ('intent', 'unknown', 'succeeded')",
+                    params![receipt_id.as_str()],
+                    |r| r.get(0),
+                )
+                .map_err(StoreError::from_sqlite)?;
+            if blocking_ops > 0 {
+                return Err(StoreError::IntakeConflict {
+                    reason: "cannot requeue work while unresolved or succeeded external op exists"
+                        .to_owned(),
+                });
+            }
+            tx.ensure_queue_has_capacity()?;
+            let affected = tx
+                .tx
+                .execute(
+                    "UPDATE unified_intake
+                     SET status = 'queued',
+                         assigned_slot = NULL,
+                         lease_until_ms = NULL,
+                         available_at_ms = ?1,
+                         attempt_id = NULL,
+                         submission_id = NULL,
+                         error_summary = NULL,
+                         updated_at_ms = ?1
+                     WHERE receipt_id = ?2
+                       AND kind = 'work'
+                       AND status IN ('claimed', 'running')
+                       AND attempt_id = ?3
+                       AND goal_rev = ?4
+                       AND auth_epoch = ?5
+                       AND stop_epoch = ?6
+                       AND assignment_id IS NULL
+                       AND lease_until_ms > ?1",
+                    params![
+                        now_ms,
+                        receipt_id.as_str(),
+                        attempt_id.as_str(),
+                        goal_rev_db,
+                        auth_epoch_db,
+                        stop_epoch_db,
+                    ],
+                )
+                .map_err(StoreError::from_sqlite)?;
+            if affected != 1 {
+                return Err(StoreError::IntakeConflict {
+                    reason: "release retry rejected: attempt expired, superseded, or revision mismatch"
+                        .to_owned(),
+                });
+            }
+            bump_visible_revision_in_tx(&tx.tx, now_ms)?;
+            Ok(())
+        })
+    }
+
     /// Only ordinary failed Work can be explicitly retried without an assignment decision.
     pub fn requeue_failed_work(
         &self,
@@ -99,6 +193,131 @@ impl RuntimeStore {
             if changed!=1{return Err(StoreError::RouterTaskConflict);}
             bump_visible_revision_in_tx(&tx.tx,now)?;
             Ok(())
+        })
+    }
+
+    /// Reconciles a crashed or expired `Claimed`/`Running` Work attempt whose
+    /// exact `(receipt_id, attempt_id, session_id, submission_id)` is already
+    /// proven terminal on disk, without relaxing the active-lease fence on
+    /// [`Self::settle_intake`] or allowing an old receipt to settle a newer attempt.
+    pub fn reconcile_committed_work_attempt(
+        &self,
+        lease: &HostExecutionLease,
+        receipt_id: &ReceiptId,
+        attempt_id: &AttemptId,
+        session_id: &SessionId,
+        submission_id: &str,
+        terminal_status: IntakeStatus,
+    ) -> StoreResult<bool> {
+        if !matches!(
+            terminal_status,
+            IntakeStatus::Completed
+                | IntakeStatus::Failed
+                | IntakeStatus::Cancelled
+        ) {
+            return Err(StoreError::InvalidIdentifier {
+                kind: "IntakeStatus",
+                reason: "reconcile_committed_work_attempt requires completed, failed, or cancelled"
+                    .to_owned(),
+            });
+        }
+        validate_scope_text("submission_id", submission_id)?;
+        self.with_short_write_tx(|tx| {
+            lease.verify_in_tx(&tx.tx, self)?;
+            let now_ms = self.intake_now_ms(0);
+            let row =
+                query_intake_by_id(&tx.tx, receipt_id)?.ok_or_else(|| {
+                    StoreError::IntakeConflict {
+                        reason: "reconcile rejected: receipt not found"
+                            .to_owned(),
+                    }
+                })?;
+            if row.kind != super::IntakeKind::Work
+                || row.attempt_id.as_ref() != Some(attempt_id)
+                || row.session_id.as_ref() != Some(session_id)
+                || row.submission_id.as_deref() != Some(submission_id)
+            {
+                return Err(StoreError::IntakeConflict {
+                    reason:
+                        "reconcile rejected: attempt, session, or submission mismatch"
+                            .to_owned(),
+                });
+            }
+            let unresolved_ops: i64 = tx
+                .tx
+                .query_row(
+                    "SELECT COUNT(*) FROM external_op_intents
+                     WHERE receipt_id = ?1 AND state IN ('intent', 'unknown')",
+                    params![receipt_id.as_str()],
+                    |r| r.get(0),
+                )
+                .map_err(StoreError::from_sqlite)?;
+            if unresolved_ops > 0 {
+                return Err(StoreError::IntakeConflict {
+                    reason: "cannot reconcile intake while unresolved external op exists"
+                        .to_owned(),
+                });
+            }
+            if row.status == terminal_status {
+                return Ok(false);
+            }
+            if !matches!(
+                row.status,
+                IntakeStatus::Claimed | IntakeStatus::Running
+            ) {
+                return Err(StoreError::IntakeConflict {
+                    reason: format!(
+                        "reconcile rejected: receipt status '{}' cannot transition to '{}'",
+                        row.status.as_db_str(),
+                        terminal_status.as_db_str(),
+                    ),
+                });
+            }
+            let ctrl = read_scope_control_in_tx(
+                &tx.tx,
+                &row.root_session_id,
+                &row.scope_key,
+            )?;
+            if row.stop_epoch < ctrl.stop_epoch
+                || row.auth_epoch < ctrl.auth_epoch
+            {
+                return Err(StoreError::IntakeConflict {
+                    reason: "reconcile rejected: scope stopped or auth revoked"
+                        .to_owned(),
+                });
+            }
+            let affected = tx
+                .tx
+                .execute(
+                    "UPDATE unified_intake
+                     SET status = ?1,
+                         assigned_slot = NULL,
+                         lease_until_ms = NULL,
+                         updated_at_ms = ?2
+                     WHERE receipt_id = ?3
+                       AND kind = 'work'
+                       AND status IN ('claimed', 'running')
+                       AND attempt_id = ?4
+                       AND session_id = ?5
+                       AND submission_id = ?6",
+                    params![
+                        terminal_status.as_db_str(),
+                        now_ms,
+                        receipt_id.as_str(),
+                        attempt_id.as_str(),
+                        session_id.as_str(),
+                        submission_id,
+                    ],
+                )
+                .map_err(StoreError::from_sqlite)?;
+            if affected != 1 {
+                return Err(StoreError::IntakeConflict {
+                    reason: "reconcile rejected: attempt state raced"
+                        .to_owned(),
+                });
+            }
+            bump_visible_revision_in_tx(&tx.tx, now_ms)?;
+            Ok(true)
         })
     }
 
@@ -1349,6 +1568,177 @@ mod orphan_reclaim_tests {
         assert_eq!(
             store.get_intake(&r_host).expect("get").unwrap().status,
             IntakeStatus::Claimed
+        );
+    }
+
+    #[test]
+    fn release_work_for_retry_enforces_fences_and_external_op_guards() {
+        let now = 30_000_i64;
+        let (store, lease) = test_store(now);
+
+        let rid = accept_work(&store, &lease, "retry-work-1", "w-retry", now);
+        let IntakeClaimOutcome::Claimed(first) = store
+            .claim_intake(
+                &lease,
+                &IntakeClaimRequest {
+                    receipt_id: rid.clone(),
+                    submission_id: Some("sub-retry-1".to_owned()),
+                    slot: Some(WorkSlotId::new(0).expect("slot 0")),
+                    session_id: Some(SessionId::new("w-retry").expect("sid")),
+                    lease_until_ms: now + 60_000,
+                    now_ms: now,
+                },
+            )
+            .expect("first claim")
+        else {
+            panic!("expected first claim");
+        };
+        let first_attempt = first.attempt_id.clone().expect("first attempt");
+        store
+            .bind_intake_execution(
+                &lease,
+                &rid,
+                &first_attempt,
+                &SessionId::new("w-retry").expect("sid"),
+                "sub-retry-1",
+                now,
+            )
+            .expect("bind first attempt");
+
+        // Stale attempt_id or goal_rev must fail closed without mutating the running row.
+        assert!(matches!(
+            store.release_work_for_retry(
+                &lease,
+                &rid,
+                &AttemptId::generate(),
+                first.goal_rev,
+                first.auth_epoch,
+                first.stop_epoch,
+            ),
+            Err(StoreError::IntakeConflict { .. })
+        ));
+        assert!(matches!(
+            store.release_work_for_retry(
+                &lease,
+                &rid,
+                &first_attempt,
+                first.goal_rev + 1,
+                first.auth_epoch,
+                first.stop_epoch,
+            ),
+            Err(StoreError::IntakeConflict { .. })
+        ));
+        assert_eq!(
+            store.get_intake(&rid).expect("get").expect("row").status,
+            IntakeStatus::Running
+        );
+
+        // Matching fence atomically returns ordinary Work to Queued for a fresh claim.
+        store
+            .release_work_for_retry(
+                &lease,
+                &rid,
+                &first_attempt,
+                first.goal_rev,
+                first.auth_epoch,
+                first.stop_epoch,
+            )
+            .expect("release for retry");
+        let queued = store.get_intake(&rid).expect("get").expect("row");
+        assert_eq!(queued.status, IntakeStatus::Queued);
+        assert_eq!(queued.assigned_slot, None);
+        assert_eq!(queued.lease_until_ms, None);
+        assert_eq!(queued.attempt_id, None);
+        assert_eq!(queued.submission_id, None);
+        assert_eq!(queued.attempts, 1);
+
+        let IntakeClaimOutcome::Claimed(second) = store
+            .claim_intake(
+                &lease,
+                &IntakeClaimRequest {
+                    receipt_id: rid.clone(),
+                    submission_id: Some("sub-retry-2".to_owned()),
+                    slot: Some(WorkSlotId::new(0).expect("slot 0")),
+                    session_id: Some(SessionId::new("w-retry").expect("sid")),
+                    lease_until_ms: now + 60_000,
+                    now_ms: now,
+                },
+            )
+            .expect("second claim")
+        else {
+            panic!("expected second claim");
+        };
+        let second_attempt = second.attempt_id.clone().expect("second attempt");
+        assert_ne!(second_attempt, first_attempt);
+        assert_eq!(second.attempts, 2);
+        store
+            .bind_intake_execution(
+                &lease,
+                &rid,
+                &second_attempt,
+                &SessionId::new("w-retry").expect("sid"),
+                "sub-retry-2",
+                now,
+            )
+            .expect("bind second attempt");
+
+        // Any unresolved or succeeded non-idempotent external op must block retry fail-closed.
+        let op_key = OperationKey::new("op-non-idempotent-1").expect("op");
+        store
+            .record_external_op_intent(
+                &lease,
+                &ExternalOpIntentDraft {
+                    op_key: op_key.clone(),
+                    receipt_id: rid.clone(),
+                    assignment_id: None,
+                    attempt_id: second_attempt.clone(),
+                    action_kind: "send_mail".to_owned(),
+                    target_summary: "bob@example.com".to_owned(),
+                    args_digest: ContentDigest::from_bytes(b"mail"),
+                    now_ms: now,
+                },
+            )
+            .expect("record intent");
+        assert!(matches!(
+            store.release_work_for_retry(
+                &lease,
+                &rid,
+                &second_attempt,
+                second.goal_rev,
+                second.auth_epoch,
+                second.stop_epoch,
+            ),
+            Err(StoreError::IntakeConflict { .. })
+        ));
+        store
+            .settle_external_op(
+                &lease,
+                &ExternalOpSettleRequest {
+                    op_key,
+                    receipt_id: rid.clone(),
+                    attempt_id: second_attempt.clone(),
+                    state: ExternalOpState::Succeeded,
+                    remote_id: Some("remote-1".to_owned()),
+                    reconciliation_evidence: None,
+                    reconciliation_proof: None,
+                    now_ms: now,
+                },
+            )
+            .expect("settle succeeded");
+        assert!(matches!(
+            store.release_work_for_retry(
+                &lease,
+                &rid,
+                &second_attempt,
+                second.goal_rev,
+                second.auth_epoch,
+                second.stop_epoch,
+            ),
+            Err(StoreError::IntakeConflict { .. })
+        ));
+        assert_eq!(
+            store.get_intake(&rid).expect("get").expect("row").status,
+            IntakeStatus::Running
         );
     }
 }

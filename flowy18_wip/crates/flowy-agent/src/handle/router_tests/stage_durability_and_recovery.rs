@@ -844,6 +844,526 @@ fn stage3_deterministic_failure_settles_dead_immediately_without_backoff_or_manu
 }
 
 #[test]
+fn stage3_prestart_storage_failure_rolls_back_unstarted_attempt_with_bounded_backoff_and_exact_execution_count()
+ {
+    use std::sync::atomic::AtomicUsize;
+
+    // Part A: Standard Home non-assignment receipt hits a deterministic
+    // pre-start storage failure AFTER `queue.take` + `queue.bind` and BEFORE
+    // engine start (`started=false`, `notice.session_storage_failed`).
+    // Must roll back the unstarted attempt (`1 -> 0`) with bounded backoff,
+    // keep model calls at 0, and once storage recovers run real HTTP 401 once
+    // (`calls == 1`, `attempts == 1`, `Dead`, manual retry blocked).
+    {
+        let root = temp_dir("stage3-prestart-storage-a");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_c = Arc::clone(&calls);
+        let gate = PromptGate::new();
+        let server = RouterMockServer::start(
+            Arc::clone(&gate),
+            Arc::new(move |req, _g| {
+                if req.tool_names.iter().any(|n| n == "query_work_status") {
+                    return MockReply::Text("ok".into());
+                }
+                calls_c.fetch_add(1, Ordering::SeqCst);
+                MockReply::HttpStatus(401, "invalid_api_key".into())
+            }),
+        );
+        let handle =
+            AgentHandle::with_config(root.to_path_buf(), server.config());
+        handle.set_accepted_release_base_ms_for_test(40);
+        let wid = handle.create_home_session().unwrap();
+        let queue = AcceptanceQueue::new(root.to_path_buf());
+        let receipt = queue
+            .accept_strict(
+                &wid,
+                "401-after-prestart-fault",
+                Some("prestart-a"),
+                now_ms(),
+            )
+            .unwrap();
+
+        let state_for_hook = Arc::clone(&handle.inner.state);
+        let injected = Arc::new(AtomicBool::new(false));
+        let injected_c = Arc::clone(&injected);
+        handle.set_before_accepted_submit_hook(Some(Arc::new(move |_sid| {
+            if !injected_c.swap(true, Ordering::SeqCst) {
+                *lock(&state_for_hook.load_failed) = true;
+            }
+        })));
+
+        let prestart_err = handle.run_accepted_once();
+        assert!(matches!(prestart_err, Err("notice.session_storage_failed")));
+        assert!(injected.load(Ordering::SeqCst));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "pre-start storage failure must not invoke the model"
+        );
+        let after_rollback = queue.get(&receipt.id).unwrap().unwrap();
+        assert_eq!(
+            after_rollback.attempts, 0,
+            "unstarted pre-start storage failure must roll back attempt count 1 -> 0"
+        );
+        assert!(after_rollback.lease.is_none());
+        assert!(after_rollback.submission_id.is_none());
+        assert!(after_rollback.taken_at_ms.is_none());
+        let avail_ms = after_rollback
+            .available_at_ms
+            .expect("pre-start storage rollback must enforce bounded backoff");
+        assert!(
+            queue
+                .pending_at(avail_ms.saturating_sub(1))
+                .unwrap()
+                .is_empty(),
+            "receipt must not be claimable before bounded backoff elapses"
+        );
+        assert_eq!(
+            handle.receipt_state(&receipt.id),
+            Some(ReceiptState::Queued)
+        );
+
+        handle.set_before_accepted_submit_hook(None);
+        *lock(&handle.inner.state.load_failed) = false;
+        handle.set_autonomous_drain(true);
+
+        wait_until(
+            Duration::from_secs(5),
+            || {
+                handle.receipt_state(&receipt.id) == Some(ReceiptState::Dead)
+                    && !handle.has_busy_session()
+            },
+            "recovered receipt runs real HTTP 401 and settles Dead",
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let final_rcpt = queue.get(&receipt.id).unwrap().unwrap();
+        assert_eq!(
+            final_rcpt.attempts, 1,
+            "final attempts must reflect only the single real execution"
+        );
+        assert!(
+            handle
+                .apply_card_action(CardAction::RetryDeadReceipt {
+                    receipt_id: receipt.id,
+                })
+                .is_err(),
+            "manual retry must remain blocked for deterministic 401 failure"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    // Part B: A prior real transient failure (`attempts == 1`) must NEVER be
+    // reset to 0 when the next claim fails pre-start (`2 -> 1`, staying
+    // `Retrying`), and the subsequent real execution must finish at
+    // `calls == 2, attempts == 2, Dead`.
+    {
+        #[derive(Clone, Debug, Default)]
+        struct PrestartHookTrace {
+            claim1_attempts: u32,
+            claim1_calls: usize,
+            claim1_taken_at_ms: Option<u64>,
+            claim1_attempt_id: Option<String>,
+            claim2_attempts: u32,
+            claim2_calls: usize,
+            claim2_taken_at_ms: Option<u64>,
+            claim2_attempt_id: Option<String>,
+            claim2_saw_retrying_update: bool,
+        }
+
+        fn wait_with_diag(
+            timeout: Duration,
+            mut cond: impl FnMut() -> bool,
+            what: &str,
+            diag: impl Fn() -> String,
+        ) {
+            let effective = super::common::effective_wait_timeout(timeout);
+            let deadline = std::time::Instant::now() + effective;
+            while std::time::Instant::now() < deadline {
+                if cond() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            panic!(
+                "timed out waiting for: {what} (after {effective:?}); {}",
+                diag()
+            );
+        }
+
+        let root = temp_dir("stage3-prestart-storage-b");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_c = Arc::clone(&calls);
+        let gate = PromptGate::new();
+        let server = RouterMockServer::start(
+            Arc::clone(&gate),
+            Arc::new(move |req, _g| {
+                if req.tool_names.iter().any(|n| n == "query_work_status") {
+                    return MockReply::Text("ok".into());
+                }
+                let n = calls_c.fetch_add(1, Ordering::SeqCst) + 1;
+                if n == 1 {
+                    MockReply::HttpStatus(
+                        503,
+                        "service temporarily unavailable".into(),
+                    )
+                } else {
+                    MockReply::HttpStatus(401, "invalid_api_key".into())
+                }
+            }),
+        );
+        let handle =
+            AgentHandle::with_config(root.to_path_buf(), server.config());
+        handle.set_accepted_release_base_ms_for_test(25);
+        let wid = handle.create_home_session().unwrap();
+        let queue = AcceptanceQueue::new(root.to_path_buf());
+        let receipt = queue
+            .accept_strict(
+                &wid,
+                "503-then-prestart-then-401",
+                Some("prestart-b"),
+                now_ms(),
+            )
+            .unwrap();
+
+        let hook_calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls_c = Arc::clone(&hook_calls);
+        let prestart_injected = Arc::new(AtomicBool::new(false));
+        let prestart_injected_c = Arc::clone(&prestart_injected);
+        let hook_trace = Arc::new(Mutex::new(PrestartHookTrace::default()));
+        let hook_trace_c = Arc::clone(&hook_trace);
+        let state_for_hook = Arc::clone(&handle.inner.state);
+        let queue_for_hook = AcceptanceQueue::new(root.to_path_buf());
+        let rid_for_hook = receipt.id.clone();
+        let calls_for_hook = Arc::clone(&calls);
+
+        let receipt_diag = || -> String {
+            let now = now_ms();
+            let load_failed = *lock(&handle.inner.state.load_failed);
+            let snap = queue.get(&receipt.id).ok().flatten();
+            let receipt_summary = match snap {
+                Some(r) => format!(
+                    "id={}, state={:?}, attempts={}, taken_at_ms={:?}, lease={:?}, submission_id={:?}, available_at_ms={:?}, dead={}, cancelled={}, last_attempt_id={:?}, failure_class={:?}, last_error={:?}",
+                    r.id,
+                    r.state_at(now),
+                    r.attempts,
+                    r.taken_at_ms,
+                    r.lease,
+                    r.submission_id,
+                    r.available_at_ms,
+                    r.dead,
+                    r.cancelled,
+                    r.last_attempt_id,
+                    r.failure_class,
+                    r.last_error,
+                ),
+                None => format!("id={}, missing", receipt.id),
+            };
+            format!(
+                "calls={}, hook_calls={}, prestart_injected={}, busy={}, autonomous_drain={}, load_failed={load_failed}, receipt=({receipt_summary})",
+                calls.load(Ordering::SeqCst),
+                hook_calls.load(Ordering::SeqCst),
+                prestart_injected.load(Ordering::SeqCst),
+                handle.has_busy_session(),
+                handle.autonomous_drain(),
+            )
+        };
+
+        // Drive Part B through the actual `autonomous_drain` -> `turn_settlement`
+        // (`finish_accepted_if_owned`) path:
+        // - Claim #1 runs real HTTP 503 (1 model call) and settles to real `Retrying` (`attempts == 1`).
+        // - Claim #2 (`attempts: 1 -> 2`) injects a pre-start storage failure before submit and
+        //   pauses `autonomous_drain` so claim #3 cannot race ahead before we inspect `2 -> 1`.
+        handle.set_before_accepted_submit_hook(Some(Arc::new(move |_sid| {
+            let seq = hook_calls_c.fetch_add(1, Ordering::SeqCst) + 1;
+            let snap = queue_for_hook.get(&rid_for_hook).ok().flatten();
+            let current_calls = calls_for_hook.load(Ordering::SeqCst);
+            if seq == 1 {
+                let mut trace = lock(&hook_trace_c);
+                trace.claim1_attempts = snap.as_ref().map_or(0, |r| r.attempts);
+                trace.claim1_calls = current_calls;
+                trace.claim1_taken_at_ms =
+                    snap.as_ref().and_then(|r| r.taken_at_ms);
+                trace.claim1_attempt_id = snap.and_then(|r| r.last_attempt_id);
+                drop(trace);
+            } else if seq == 2 {
+                let saw_retrying =
+                    lock(&state_for_hook.updates).iter().any(|update| {
+                        matches!(
+                            update,
+                            AgentUpdate::Receipt {
+                                id,
+                                state: ReceiptState::Retrying,
+                            } if id.as_str() == rid_for_hook.as_str()
+                        )
+                    });
+                let mut trace = lock(&hook_trace_c);
+                trace.claim2_attempts = snap.as_ref().map_or(0, |r| r.attempts);
+                trace.claim2_calls = current_calls;
+                trace.claim2_taken_at_ms =
+                    snap.as_ref().and_then(|r| r.taken_at_ms);
+                trace.claim2_attempt_id = snap.and_then(|r| r.last_attempt_id);
+                trace.claim2_saw_retrying_update = saw_retrying;
+                drop(trace);
+                state_for_hook
+                    .autonomous_drain
+                    .store(false, Ordering::Release);
+                *lock(&state_for_hook.load_failed) = true;
+                prestart_injected_c.store(true, Ordering::SeqCst);
+            }
+        })));
+        handle.set_autonomous_drain(true);
+
+        wait_with_diag(
+            Duration::from_secs(5),
+            || {
+                prestart_injected.load(Ordering::SeqCst)
+                    && queue
+                        .get(&receipt.id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|r| r.lease.is_none())
+                    && !handle.has_busy_session()
+            },
+            "attempt 1 transient 503 settled as Retrying and claim #2 pre-start rollback finished",
+            receipt_diag,
+        );
+
+        let trace = lock(&hook_trace).clone();
+        assert_eq!(
+            trace.claim1_attempts,
+            1,
+            "claim #1 must start at attempts == 1; trace={trace:?}; {}",
+            receipt_diag()
+        );
+        assert_eq!(
+            trace.claim1_calls,
+            0,
+            "claim #1 must precede the first model call; trace={trace:?}; {}",
+            receipt_diag()
+        );
+        assert!(
+            trace.claim1_taken_at_ms.is_some()
+                && trace.claim1_attempt_id.is_some(),
+            "claim #1 must record taken_at_ms and attempt_id; trace={trace:?}; {}",
+            receipt_diag()
+        );
+        assert!(
+            trace.claim2_saw_retrying_update,
+            "attempt 1 transient 503 must settle through real Retrying before claim #2; trace={trace:?}; {}",
+            receipt_diag()
+        );
+        assert_eq!(
+            trace.claim2_calls,
+            1,
+            "attempt 1 transient 503 must invoke the model strictly once before claim #2; trace={trace:?}; {}",
+            receipt_diag()
+        );
+        assert_eq!(
+            trace.claim2_attempts,
+            2,
+            "claim #2 must increment attempts 1 -> 2 before pre-start rollback; trace={trace:?}; {}",
+            receipt_diag()
+        );
+        assert!(
+            trace.claim2_attempt_id.is_some()
+                && trace.claim2_attempt_id != trace.claim1_attempt_id,
+            "claim #2 must carry a fresh attempt_id after attempt 1 released; trace={trace:?}; {}",
+            receipt_diag()
+        );
+        assert_eq!(
+            trace.claim2_taken_at_ms,
+            trace.claim1_taken_at_ms,
+            "claim #2 must preserve original taken_at_ms; trace={trace:?}; {}",
+            receipt_diag()
+        );
+
+        assert_eq!(
+            hook_calls.load(Ordering::SeqCst),
+            2,
+            "paused autonomous drain must not race ahead to claim #3; {}",
+            receipt_diag()
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "pre-start failure on retry must not invoke the model; {}",
+            receipt_diag()
+        );
+        let after_prestart_retry = queue.get(&receipt.id).unwrap().unwrap();
+        assert_eq!(
+            after_prestart_retry.attempts,
+            1,
+            "rolling back claim #2 must preserve prior real attempt count (1), never reset to 0; {}",
+            receipt_diag()
+        );
+        assert!(
+            after_prestart_retry.taken_at_ms.is_some(),
+            "rollback after prior real attempt must preserve taken_at_ms; {}",
+            receipt_diag()
+        );
+        assert_eq!(
+            after_prestart_retry.taken_at_ms,
+            trace.claim1_taken_at_ms,
+            "rollback after prior real attempt must keep claim #1 taken_at_ms; {}",
+            receipt_diag()
+        );
+        assert!(
+            after_prestart_retry.lease.is_none(),
+            "rolled-back claim #2 must clear lease; {}",
+            receipt_diag()
+        );
+        assert!(
+            after_prestart_retry.submission_id.is_none(),
+            "rolled-back claim #2 must clear submission_id; {}",
+            receipt_diag()
+        );
+        let retry_avail_ms = after_prestart_retry
+            .available_at_ms
+            .unwrap_or_else(|| {
+                panic!(
+                    "rollback after prior real attempt must keep bounded backoff; {}",
+                    receipt_diag()
+                )
+            });
+        assert!(
+            queue
+                .pending_at(retry_avail_ms.saturating_sub(1))
+                .unwrap()
+                .is_empty(),
+            "rolled-back receipt must stay unclaimable before bounded backoff elapses; {}",
+            receipt_diag()
+        );
+        assert_eq!(
+            handle.receipt_state(&receipt.id),
+            Some(ReceiptState::Retrying),
+            "rolled-back claim #2 must stay Retrying; {}",
+            receipt_diag()
+        );
+
+        handle.set_before_accepted_submit_hook(None);
+        *lock(&handle.inner.state.load_failed) = false;
+        handle.set_autonomous_drain(true);
+
+        wait_with_diag(
+            Duration::from_secs(5),
+            || {
+                handle.receipt_state(&receipt.id) == Some(ReceiptState::Dead)
+                    && !handle.has_busy_session()
+            },
+            "attempt 2 deterministic 401 settled Dead",
+            receipt_diag,
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "final deterministic 401 must bring total model calls to 2; {}",
+            receipt_diag()
+        );
+        let final_rcpt = queue.get(&receipt.id).unwrap().unwrap();
+        assert_eq!(
+            final_rcpt.attempts,
+            2,
+            "final attempts must reflect the 2 real executions; {}",
+            receipt_diag()
+        );
+        assert_eq!(
+            handle.receipt_state(&receipt.id),
+            Some(ReceiptState::Dead),
+            "attempt 2 deterministic 401 must settle Dead; {}",
+            receipt_diag()
+        );
+    }
+
+    // Part C: Persistent pre-start storage failure must stay bounded (never
+    // infinite): rollbacks 1..=3 preserve `attempts == 0` with bounded backoff,
+    // and failure #4 exceeds the rollback cap and burns durable attempt budget
+    // (`attempts == 1`, `Retrying`, `calls == 0`).
+    {
+        let root = temp_dir("stage3-prestart-storage-c");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_c = Arc::clone(&calls);
+        let gate = PromptGate::new();
+        let server = RouterMockServer::start(
+            Arc::clone(&gate),
+            Arc::new(move |req, _g| {
+                if req.tool_names.iter().any(|n| n == "query_work_status") {
+                    return MockReply::Text("ok".into());
+                }
+                calls_c.fetch_add(1, Ordering::SeqCst);
+                MockReply::Text("unexpected".into())
+            }),
+        );
+        let handle =
+            AgentHandle::with_config(root.to_path_buf(), server.config());
+        handle.set_accepted_release_base_ms_for_test(10);
+        let wid = handle.create_home_session().unwrap();
+        let queue = AcceptanceQueue::new(root.to_path_buf());
+        let receipt = queue
+            .accept_strict(
+                &wid,
+                "persistent-prestart-fault",
+                Some("prestart-c"),
+                now_ms(),
+            )
+            .unwrap();
+
+        let state_for_hook = Arc::clone(&handle.inner.state);
+        handle.set_before_accepted_submit_hook(Some(Arc::new(move |_sid| {
+            *lock(&state_for_hook.load_failed) = true;
+        })));
+
+        for round in 1..=3_u32 {
+            *lock(&handle.inner.state.load_failed) = false;
+            assert!(
+                matches!(
+                    handle.run_accepted_once(),
+                    Err("notice.session_storage_failed")
+                ),
+                "round {round} must fail pre-start"
+            );
+            let snap = queue.get(&receipt.id).unwrap().unwrap();
+            assert_eq!(
+                snap.attempts, 0,
+                "round {round} within cap must roll back unstarted attempt to 0"
+            );
+            assert!(snap.lease.is_none());
+            let avail_ms = snap
+                .available_at_ms
+                .expect("rolled-back receipt must carry bounded backoff");
+            assert!(
+                queue
+                    .pending_at(avail_ms.saturating_sub(1))
+                    .unwrap()
+                    .is_empty(),
+                "round {round} must not busy-loop before backoff deadline"
+            );
+            wait_until(
+                Duration::from_secs(2),
+                || now_ms() >= avail_ms,
+                &format!("round {round} bounded backoff elapsed"),
+            );
+        }
+
+        *lock(&handle.inner.state.load_failed) = false;
+        assert!(matches!(
+            handle.run_accepted_once(),
+            Err("notice.session_storage_failed")
+        ));
+        let after_cap = queue.get(&receipt.id).unwrap().unwrap();
+        assert_eq!(
+            after_cap.attempts, 1,
+            "exceeding rollback cap must burn durable attempt budget so persistent faults terminate"
+        );
+        assert_eq!(
+            handle.receipt_state(&receipt.id),
+            Some(ReceiptState::Retrying)
+        );
+        assert!(after_cap.available_at_ms.is_some());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
 fn stage3_mutating_timeout_verifies_first_blocks_blind_replay_and_reuses_delivery_retry()
  {
     use std::sync::atomic::AtomicUsize;

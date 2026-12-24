@@ -7,10 +7,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use flowy_agent_store::{
-    BootId, ContentDigest, ExternalOpIntentDraft, ExternalOpSettleRequest,
-    ExternalOpState, HostImmutableConfig, IntakeClaimOutcome,
-    IntakeClaimRequest, IntakeDraft, IntakeKind, IntakeSettleRequest,
-    IntakeStatus, OperationKey, ReceiptId, RuntimeStore, SessionId, WorkSlotId,
+    AcceptOutcome, BootId, ContentDigest, ExternalOpIntentDraft,
+    ExternalOpSettleRequest, ExternalOpState, HostImmutableConfig,
+    IntakeClaimOutcome, IntakeClaimRequest, IntakeDraft, IntakeKind,
+    IntakeSettleRequest, IntakeStatus, OperationKey, ReceiptId, RuntimeStore,
+    SessionId, WorkSlotId,
 };
 use flowy_core::persistence::windows_extended_path;
 use rusqlite::Connection;
@@ -316,7 +317,7 @@ fn normal_disk_durable_accept_and_store_bench_meets_p95_budget() {
 
         for i in 0..60_usize {
             let t0 = Instant::now();
-            store
+            let accepted = store
                 .accept_intake(
                     &lease,
                     &IntakeDraft {
@@ -340,6 +341,50 @@ fn normal_disk_durable_accept_and_store_bench_meets_p95_budget() {
                 )
                 .expect("accept 8KiB");
             accept_8k_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+
+            // Outside the measured window, legally claim and settle each 8KiB
+            // Work receipt so queued Work stays within the bounded capacity.
+            let AcceptOutcome::Accepted(record) = accepted else {
+                panic!("expected fresh accepted 8KiB work receipt");
+            };
+            let IntakeClaimOutcome::Claimed(issued) = store
+                .claim_intake(
+                    &lease,
+                    &IntakeClaimRequest {
+                        receipt_id: record.receipt_id.clone(),
+                        submission_id: Some(format!("sub-8k-r{round}-{i}")),
+                        slot: Some(WorkSlotId::new(0).expect("slot")),
+                        session_id: Some(
+                            SessionId::new("sess-bench-8k").expect("sid"),
+                        ),
+                        lease_until_ms: 30_000,
+                        now_ms: 3_010,
+                    },
+                )
+                .expect("claim 8KiB work")
+            else {
+                panic!("claim 8KiB work failed");
+            };
+            let att = issued.attempt_id.expect("issued attempt");
+            let settled = store
+                .settle_intake(
+                    &lease,
+                    &IntakeSettleRequest {
+                        receipt_id: record.receipt_id,
+                        attempt_id: att,
+                        goal_rev: 1,
+                        auth_epoch: 1,
+                        stop_epoch: 0,
+                        terminal_status: IntakeStatus::Completed,
+                        delivery_path: None,
+                        delivery_sha256: None,
+                        error_summary: None,
+                        followup_key: None,
+                        now_ms: 3_020,
+                    },
+                )
+                .expect("settle 8KiB work");
+            assert_eq!(settled.status, IntakeStatus::Completed);
         }
     }
 

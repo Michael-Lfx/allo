@@ -6,6 +6,7 @@
 //! P0 clean context teardown), and host-only terminal `done` verification gate.
 
 mod intake;
+pub(in crate::handle) use self::intake::LEGACY_CARD_RESUME_SCOPE_PREFIX;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -879,6 +880,58 @@ impl WorkPoolCoordinator {
         }) {
             tracing::error!(target:"flowy.storage",error=%err,"pending Work reconciliation failed");
         }
+    }
+
+    pub(in crate::handle) fn reconcile_committed_work_attempt(
+        &self,
+        receipt_id: &str,
+        attempt_id: &str,
+        session_id: &str,
+        submission_id: &str,
+        status: WorkQueueStatus,
+    ) -> StoreResult<()> {
+        use flowy_agent_store::{
+            AttemptId, IntakeStatus, ReceiptId, SessionId,
+        };
+        let target = match status {
+            WorkQueueStatus::Completed => IntakeStatus::Completed,
+            WorkQueueStatus::Failed => IntakeStatus::Failed,
+            WorkQueueStatus::Cancelled => IntakeStatus::Cancelled,
+            WorkQueueStatus::Queued | WorkQueueStatus::Running => {
+                return Err(StoreError::RouterTaskConflict);
+            }
+        };
+        let rid = ReceiptId::new(receipt_id)?;
+        let att = AttemptId::new(attempt_id)?;
+        let sid = SessionId::new(session_id)?;
+        self.with_execution_lease(|store, lease| {
+            store.reconcile_committed_work_attempt(
+                lease,
+                &rid,
+                &att,
+                &sid,
+                submission_id,
+                target,
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(in crate::handle) fn reconcile_committed_assignment_attempt(
+        &self,
+        receipt_id: &str,
+        attempt_id: &str,
+        session_id: &str,
+        submission_id: &str,
+        status: WorkQueueStatus,
+    ) -> StoreResult<()> {
+        self.reconcile_committed_work_attempt(
+            receipt_id,
+            attempt_id,
+            session_id,
+            submission_id,
+            status,
+        )
     }
 
     /// Reconciles orphaned SQLite `claimed`/`running` Work rows not backed by
