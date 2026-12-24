@@ -162,7 +162,26 @@ pub(super) fn evaluate_terminal_gate(
                     flowy_agent_store::WorkQueueStatus::Cancelled,
                 ),
                 Ok(LoopOutcome::Completed) => {
-                    let rt_store_opt = state.work_pool.existing_runtime_store();
+                    let rt_store_opt = match state
+                        .work_pool
+                        .existing_runtime_store()
+                    {
+                        Ok(opt) => opt,
+                        Err(err) => {
+                            tracing::error!(
+                                target: "flowy.delivery_gate",
+                                error = %err,
+                                "runtime store unavailable during terminal gate; failing closed"
+                            );
+                            state.report_storage_error();
+                            return TerminalGateVerdict {
+                                terminal_blocked: true,
+                                office_unverified_blocked: true,
+                                fallback_pool_status:
+                                    flowy_agent_store::WorkQueueStatus::Failed,
+                            };
+                        }
+                    };
                     // Before persistence we cannot classify a turn as non-Office
                     // until the host WAL has ruled out unreported writes.
                     let wal =

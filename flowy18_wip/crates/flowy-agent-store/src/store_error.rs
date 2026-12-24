@@ -1,6 +1,7 @@
 //! Structured error types for `flowy-agent-store` persistence and contracts.
 
 use std::io;
+use std::path::Path;
 
 use rusqlite::ErrorCode;
 use thiserror::Error;
@@ -14,6 +15,54 @@ pub enum StoreError {
     /// `SQLite` remained busy beyond the configured `busy_timeout`.
     #[error("sqlite database busy timeout exceeded")]
     BusyTimeout,
+
+    /// Underlying filesystem or `SQLite` page quota ran out of space.
+    #[error("sqlite database or filesystem is full")]
+    DiskFull,
+
+    /// Database disappeared unexpectedly after initialization or while sidecars remain.
+    #[error("unexpected missing database at '{path}': {reason}")]
+    UnexpectedMissingDatabase { path: String, reason: String },
+
+    /// Access to the database file, sidecar, or parent directory was denied by OS permissions.
+    #[error("permission denied accessing '{path}': {reason}")]
+    PermissionDenied { path: String, reason: String },
+
+    /// Database file or sidecar failed header, regular-file, or integrity verification.
+    #[error("corrupt or invalid sqlite database at '{path}': {reason}")]
+    CorruptDatabase { path: String, reason: String },
+
+    /// Database existence could not be determined safely due to a filesystem error.
+    #[error("could not determine database existence at '{path}': {reason}")]
+    ExistenceIndeterminate { path: String, reason: String },
+
+    /// Another execution host already owns exclusive execution authority for this data root.
+    #[error("execution host lock already held for '{path}'{}", holder.as_deref().map_or_else(String::new, |h| format!(" (holder: {h})")) )]
+    HostExecutionLockHeld {
+        path: String,
+        holder: Option<String>,
+    },
+
+    /// A mutation requiring active execution host authority was attempted without a valid lease.
+    #[error("execution authority required: {reason}")]
+    ExecutionAuthorityRequired { reason: String },
+
+    /// Same idempotency key was replayed with a different payload digest.
+    #[error(
+        "idempotency payload conflict for scope '{scope_key}' request '{request_key}'"
+    )]
+    PayloadConflict {
+        scope_key: String,
+        request_key: String,
+    },
+
+    /// Unified intake state transition violated lease, revision, epoch, or slot invariants.
+    #[error("unified intake conflict: {reason}")]
+    IntakeConflict { reason: String },
+
+    /// External operation ledger transition violated reconciliation/idempotency invariants.
+    #[error("invalid external operation state for '{op_key}': {reason}")]
+    InvalidOperationState { op_key: String, reason: String },
 
     /// Invalid plan contents or page request. Never echo user-supplied text.
     #[error("invalid router task: {0}")]
@@ -118,12 +167,88 @@ impl StoreError {
         )
     }
 
-    /// Maps a `rusqlite::Error` into [`Self::BusyTimeout`] when busy/locked, or [`Self::Sqlite`] otherwise.
+    /// Returns `true` when `err` represents `SQLITE_FULL` (disk full or `max_page_count`).
+    pub const fn is_disk_full_sqlite(err: &rusqlite::Error) -> bool {
+        matches!(
+            err,
+            rusqlite::Error::SqliteFailure(ffi, _)
+                if matches!(ffi.code, ErrorCode::DiskFull)
+        )
+    }
+
+    /// Returns `true` when `err` represents `SQLITE_CORRUPT` or `SQLITE_NOTADB`.
+    pub const fn is_corrupt_sqlite(err: &rusqlite::Error) -> bool {
+        matches!(
+            err,
+            rusqlite::Error::SqliteFailure(ffi, _)
+                if matches!(ffi.code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+        )
+    }
+
+    /// Returns `true` when `err` represents a permission/read-only SQLite failure.
+    pub const fn is_permission_sqlite(err: &rusqlite::Error) -> bool {
+        matches!(
+            err,
+            rusqlite::Error::SqliteFailure(ffi, _)
+                if matches!(
+                    ffi.code,
+                    ErrorCode::PermissionDenied | ErrorCode::ReadOnly
+                )
+        )
+    }
+
+    /// Maps a `rusqlite::Error` into structured store variants when recognizable.
     pub fn from_sqlite(err: rusqlite::Error) -> Self {
         if Self::is_busy_sqlite(&err) {
             Self::BusyTimeout
+        } else if Self::is_disk_full_sqlite(&err) {
+            Self::DiskFull
+        } else if Self::is_corrupt_sqlite(&err) {
+            Self::CorruptDatabase {
+                path: "<sqlite>".to_owned(),
+                reason: err.to_string(),
+            }
+        } else if Self::is_permission_sqlite(&err) {
+            Self::PermissionDenied {
+                path: "<sqlite>".to_owned(),
+                reason: err.to_string(),
+            }
         } else {
             Self::Sqlite(err)
+        }
+    }
+
+    /// Maps a `rusqlite::Error` with explicit database path context.
+    pub fn from_sqlite_for_path(path: &Path, err: rusqlite::Error) -> Self {
+        let display = path.display().to_string();
+        if Self::is_busy_sqlite(&err) {
+            Self::BusyTimeout
+        } else if Self::is_disk_full_sqlite(&err) {
+            Self::DiskFull
+        } else if Self::is_corrupt_sqlite(&err) {
+            Self::CorruptDatabase {
+                path: display,
+                reason: err.to_string(),
+            }
+        } else if Self::is_permission_sqlite(&err) {
+            Self::PermissionDenied {
+                path: display,
+                reason: err.to_string(),
+            }
+        } else {
+            Self::Sqlite(err)
+        }
+    }
+
+    /// Maps an `io::Error` with path context, preserving permission denial cleanly.
+    pub fn from_io_for_path(path: &Path, err: io::Error) -> Self {
+        if err.kind() == io::ErrorKind::PermissionDenied {
+            Self::PermissionDenied {
+                path: path.display().to_string(),
+                reason: err.to_string(),
+            }
+        } else {
+            Self::Io(err)
         }
     }
 }

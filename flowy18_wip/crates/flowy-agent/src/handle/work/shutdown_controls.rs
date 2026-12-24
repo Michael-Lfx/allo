@@ -310,21 +310,50 @@ impl AgentHandle {
                 Err(_) => {}
             }
         }
+        let mut all_idle = true;
         if !wait_list.is_empty()
             && !timeout.is_zero()
-            && let Some(engine) = engine
+            && let Some(engine) = &engine
         {
             let deadline = std::time::Instant::now() + timeout;
             for session_id in wait_list {
                 let remaining = deadline
                     .saturating_duration_since(std::time::Instant::now());
                 if remaining.is_zero() {
+                    all_idle = false;
                     break;
                 }
-                let _ = engine.wait_until_idle(&session_id, remaining);
+                if !engine.wait_until_idle(&session_id, remaining) {
+                    all_idle = false;
+                }
             }
+        } else if !wait_list.is_empty() {
+            all_idle = false;
         }
         let _ = persist_index(&self.inner.state);
+        let engine_idle = engine
+            .as_ref()
+            .is_none_or(|eng| eng.active_session_ids().is_empty());
+        if all_idle && engine_idle {
+            if let Err(err) =
+                self.inner.state.work_pool.mark_execution_clean_exit()
+            {
+                tracing::warn!(
+                    target: "flowy.storage",
+                    error = %err,
+                    "failed to mark host execution clean_exit during graceful shutdown"
+                );
+            }
+        } else {
+            // Active turns did not settle within the grace window: block any
+            // new admissions or re-acquisitions on residual handles, while
+            // keeping `<db>-exec.lock` held and SQLite state `'active'` until
+            // RuntimeOwner drops or the process exits.
+            self.inner
+                .state
+                .work_pool
+                .revoke_execution_authority_without_unlocking();
+        }
     }
 
     pub fn stop(&self) {

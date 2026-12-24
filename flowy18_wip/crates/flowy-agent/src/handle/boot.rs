@@ -31,6 +31,23 @@ use super::{
 
 impl AgentHandle {
     pub(super) fn initialize(&self) {
+        if let Err(err) =
+            self.inner.state.work_pool.acquire_execution_authority()
+        {
+            tracing::error!(
+                target: "flowy.storage",
+                root = %self.inner.state.root.display(),
+                error = %err,
+                "failed to acquire unique execution host authority at boot; failing closed"
+            );
+            let mut initializing = lock(&self.inner.state.initializing);
+            *lock(&self.inner.state.load_failed) = true;
+            self.inner.state.report_storage_error();
+            self.inner.state.push_update(AgentUpdate::Initialized);
+            *initializing = false;
+            drop(initializing);
+            return;
+        }
         self.reload_skills();
         let artifact_root = self.inner.state.root.join("artifacts");
         match ArtifactStore::open(artifact_root.clone()) {
@@ -84,11 +101,14 @@ impl AgentHandle {
             *initializing = false;
         }
         push_reconciled_receipt_updates(&self.inner.state, boot_receipts);
-        if self.inner.state.autonomous_drain.load(Ordering::Acquire) {
-            self.inner.kick_autonomous_drain();
+        let load_failed = *lock(&self.inner.state.load_failed);
+        if !load_failed {
+            if self.inner.state.autonomous_drain.load(Ordering::Acquire) {
+                self.inner.kick_autonomous_drain();
+            }
+            self.inner.schedule_pending_card_resolutions();
+            self.inner.schedule_pending_router_followups();
         }
-        self.inner.schedule_pending_card_resolutions();
-        self.inner.schedule_pending_router_followups();
         tracing::debug!(
             target: "flowy.boot",
             stage = "AgentHandle::with_config",
@@ -528,10 +548,8 @@ impl AgentHandle {
             DeferredWouldBlock,
             UnsafeSkipped,
         }
-        let boot_writer_lock = if let Some(rt_store) =
-            state.work_pool.existing_runtime_store()
-        {
-            match rt_store.try_lock_writer_exclusive() {
+        let boot_writer_lock = match state.work_pool.existing_runtime_store() {
+            Ok(Some(rt_store)) => match rt_store.try_lock_writer_exclusive() {
                 Ok(Some(guard)) => BootWriterLock::Acquired(guard),
                 Ok(None) => {
                     state.work_pool.mark_boot_recovery_deferred();
@@ -549,9 +567,19 @@ impl AgentHandle {
                     );
                     BootWriterLock::UnsafeSkipped
                 }
+            },
+            Ok(None) => BootWriterLock::NoStore,
+            Err(err) => {
+                tracing::error!(
+                    target: "flowy.storage",
+                    root = %state.root.display(),
+                    error = %err,
+                    "existing runtime store failed open probe at boot; failing closed"
+                );
+                *lock(&state.load_failed) = true;
+                state.report_storage_error();
+                BootWriterLock::UnsafeSkipped
             }
-        } else {
-            BootWriterLock::NoStore
         };
         let deferred_boot_recovery =
             matches!(boot_writer_lock, BootWriterLock::DeferredWouldBlock);
@@ -575,7 +603,9 @@ impl AgentHandle {
         }
         // Crash/offline Router recovery: project any committed Worker conclusions
         // whose queue work settled before announcement/UI index write.
-        {
+        // Fail closed when boot detected a corrupt/unreadable runtime store so
+        // startup never mutates sessions, receipts, or work_queue against bad storage.
+        if !*lock(&state.load_failed) {
             let active_receipt_ids: BTreeSet<String> = boot_queue
                 .all()
                 .unwrap_or_default()
@@ -624,7 +654,7 @@ impl AgentHandle {
         // Deterministically clean up any empty Worker left behind by a crash
         // between worker creation and `accept_strict` receipt enqueue, and
         // ensure durable `pending_router_followups` are projected cleanly.
-        {
+        if !*lock(&state.load_failed) {
             let all_receipts = AcceptanceQueue::new(state.root.clone())
                 .all()
                 .unwrap_or_default();
@@ -1068,10 +1098,22 @@ fn spawn_deferred_boot_recovery_retry(
             };
             let state = Arc::clone(&inner.state);
             let step = tokio::task::spawn_blocking(move || {
-                let Some(rt_store) = state.work_pool.existing_runtime_store()
-                else {
-                    state.work_pool.clear_boot_recovery_deferred();
-                    return Ok((true, Vec::new()));
+                let rt_store = match state.work_pool.existing_runtime_store() {
+                    Ok(Some(store)) => store,
+                    Ok(None) => {
+                        state.work_pool.clear_boot_recovery_deferred();
+                        return Ok((true, Vec::new()));
+                    }
+                    Err(err) => {
+                        tracing::error!(
+                            target: "flowy.storage",
+                            error = %err,
+                            "aborting deferred boot recovery retry because runtime store open failed"
+                        );
+                        *lock(&state.load_failed) = true;
+                        state.report_storage_error();
+                        return Ok((true, Vec::new()));
+                    }
                 };
                 match rt_store.try_lock_writer_exclusive() {
                     Ok(Some(guard)) => {

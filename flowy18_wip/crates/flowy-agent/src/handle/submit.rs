@@ -234,6 +234,7 @@ impl AgentRuntime {
         self: &Arc<Self>,
         req: TargetedSubmitRequest<'_>,
     ) -> Result<String, &'static str> {
+        self.state.work_pool.ensure_execution_authority()?;
         let AdmittedTurn {
             engine,
             id,

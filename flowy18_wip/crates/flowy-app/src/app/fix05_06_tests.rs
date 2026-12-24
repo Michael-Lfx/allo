@@ -563,7 +563,11 @@ fn fix05_ctrlk_worker_message_click_and_confirm_scroll_and_highlight_exact_work(
 
     // 4. Restart/reopen roundtrip on the same persisted root: Ctrl+K still
     //    locates, scrolls, and highlights `w-beta`'s deep message cleanly.
+    //    Close the first GPUI window cleanly so its AgentHandle releases the
+    //    single-host execution lock before the restarted window boots.
     drop(app);
+    vcx.update(|window, _cx| window.remove_window());
+    vcx.run_until_parked();
     let (reopened, mut vcx2) = open_sized_app(cx, &root, 1280., 720.);
     reopened.update(&mut vcx2, |app, cx| {
         app.screen = Screen::Main;

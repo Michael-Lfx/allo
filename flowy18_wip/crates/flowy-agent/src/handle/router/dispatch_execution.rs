@@ -120,6 +120,7 @@ impl AgentRuntime {
         if self.state.shutdown_requested.load(Ordering::Acquire) {
             return Err("HOST_SHUTTING_DOWN");
         }
+        self.state.work_pool.ensure_execution_authority()?;
         let brief = req.brief.trim();
         if brief.is_empty() {
             return Err("INVALID_ARGS");

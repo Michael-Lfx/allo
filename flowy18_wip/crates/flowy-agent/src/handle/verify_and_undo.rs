@@ -30,7 +30,20 @@ impl AgentHandle {
         &self,
         session_id: &str,
     ) -> Option<VerifiedSummaryContext> {
-        let rt_store = self.inner.state.work_pool.existing_runtime_store()?;
+        let rt_store = match self.inner.state.work_pool.existing_runtime_store()
+        {
+            Ok(Some(store)) => store,
+            Ok(None) => return None,
+            Err(err) => {
+                tracing::error!(
+                    target: "flowy.storage",
+                    error = %err,
+                    "failed to open runtime store while loading verify summary"
+                );
+                self.inner.state.report_storage_error();
+                return None;
+            }
+        };
         let candidate_sessions = self.owned_session_scope(session_id)?;
         let hints = self.owned_verify_hints(&candidate_sessions);
         let task_ids = self.owned_task_ids_for_sessions(
@@ -55,10 +68,19 @@ impl AgentHandle {
         &self,
         session_id: &str,
     ) -> (Option<VerifiedSummaryContext>, Vec<VerifiedUndoTarget>) {
-        let Some(rt_store) =
-            self.inner.state.work_pool.existing_runtime_store()
-        else {
-            return (None, Vec::new());
+        let rt_store = match self.inner.state.work_pool.existing_runtime_store()
+        {
+            Ok(Some(store)) => store,
+            Ok(None) => return (None, Vec::new()),
+            Err(err) => {
+                tracing::error!(
+                    target: "flowy.storage",
+                    error = %err,
+                    "failed to open runtime store while loading verify summary and undo targets"
+                );
+                self.inner.state.report_storage_error();
+                return (None, Vec::new());
+            }
         };
         let Some(candidate_sessions) = self.owned_session_scope(session_id)
         else {
@@ -168,10 +190,19 @@ impl AgentHandle {
         &self,
         session_id: &str,
     ) -> Vec<VerifiedUndoTarget> {
-        let Some(rt_store) =
-            self.inner.state.work_pool.existing_runtime_store()
-        else {
-            return Vec::new();
+        let rt_store = match self.inner.state.work_pool.existing_runtime_store()
+        {
+            Ok(Some(store)) => store,
+            Ok(None) => return Vec::new(),
+            Err(err) => {
+                tracing::error!(
+                    target: "flowy.storage",
+                    error = %err,
+                    "failed to open runtime store while loading session undo targets"
+                );
+                self.inner.state.report_storage_error();
+                return Vec::new();
+            }
         };
         let Some(candidate_sessions) = self.owned_session_scope(session_id)
         else {

@@ -137,22 +137,34 @@ pub(in crate::handle) fn capture_turn_artifacts(
             &turn_id,
         );
     let gate = crate::delivery::DeliveryStore::new(state.root.join("delivery"));
-    if let Some(workspace) = session.workspace.as_ref()
-        && let Some(rt_store) = state.work_pool.existing_runtime_store()
-    {
-        reconcile_turn_bound_verify_reports(
-            &rt_store,
-            &gate,
-            state,
-            &mut TurnVerifyReconcileInput {
-                session: &session,
-                workspace_root: &workspace.root,
-                pool_task_id,
-                writes: &mut writes,
-                turn_id: &turn_id,
-                expected_write_paths,
-            },
-        );
+    if let Some(workspace) = session.workspace.as_ref() {
+        match state.work_pool.existing_runtime_store() {
+            Ok(Some(rt_store)) => {
+                reconcile_turn_bound_verify_reports(
+                    &rt_store,
+                    &gate,
+                    state,
+                    &mut TurnVerifyReconcileInput {
+                        session: &session,
+                        workspace_root: &workspace.root,
+                        pool_task_id,
+                        writes: &mut writes,
+                        turn_id: &turn_id,
+                        expected_write_paths,
+                    },
+                );
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::error!(
+                    target: "flowy.storage",
+                    error = %err,
+                    "refusing artifact capture while runtime store is unreadable"
+                );
+                state.report_storage_error();
+                return;
+            }
+        }
     }
     writes.retain(|write| revision_allows_capture(&session, write));
     if writes.is_empty() {

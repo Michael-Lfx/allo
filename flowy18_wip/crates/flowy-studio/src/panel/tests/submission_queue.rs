@@ -172,6 +172,7 @@ fn a_restarted_panel_drains_the_queued_receipt_without_another_submit(
         panel.pending_receipts[0].id.clone()
     });
     drop(panel);
+    super::close_test_windows(cx);
 
     // Second run: nothing is submitted; startup alone must claim it.
     let reopened = open_panel(cx, |window, cx| {

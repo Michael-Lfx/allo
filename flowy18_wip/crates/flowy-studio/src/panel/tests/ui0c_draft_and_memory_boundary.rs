@@ -739,6 +739,7 @@ fn r2_bypass_return_from_work_or_receipt_preserves_router_draft_and_persists(
     r2_draw(&mut vcx);
     drop(panel);
     drop(vcx);
+    super::close_test_windows(cx);
 
     let (rebuilt, mut vcx2) = open_visual_panel(cx, root.clone());
     rebuilt.update(&mut vcx2, |panel, cx| panel.open_session("r-1", cx));

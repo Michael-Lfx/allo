@@ -333,6 +333,14 @@ fn stale_hosts_reject_archived_and_deleted_roots() {
     let saved = stale
         .save_router_tasks(&router, &source, None, &[draft("a")])
         .unwrap();
+    // Single execution host authority: `stale` hands off its execution lock
+    // while keeping its pre-archive in-memory session snapshot live so `owner`
+    // can legally mutate the data root.
+    stale
+        .inner
+        .state
+        .work_pool
+        .release_execution_authority_on_drop();
     let owner =
         AgentHandle::with_config(dir.to_path_buf(), LlmConfig::default());
     owner.select_session(&router).unwrap();

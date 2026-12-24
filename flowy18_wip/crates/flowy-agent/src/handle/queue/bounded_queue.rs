@@ -166,6 +166,11 @@ impl AgentRuntime {
         {
             return Ok(None);
         }
+        if *lock(&self.state.load_failed)
+            || !self.state.work_pool.has_execution_authority()
+        {
+            return Err("notice.session_storage_failed");
+        }
         let engine = lock(&self.engine).clone();
         let mut awaiting_result = std::collections::BTreeSet::new();
         if let Some(engine) = engine {

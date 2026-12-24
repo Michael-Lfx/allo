@@ -4,9 +4,8 @@
 use std::path::Path;
 
 use flowy_agent_store::{
-    DEFAULT_MAX_QUEUED_WORK, RuntimeStore, SessionId, StoreError, StoreResult,
-    TaskId, TaskResourceKind, TaskScopeId, TaskScopeRecord, WorkQueueItem,
-    WorkQueueStatus, WorkSlotId,
+    RuntimeStore, SessionId, StoreError, StoreResult, TaskId, TaskResourceKind,
+    TaskScopeId, TaskScopeRecord, WorkQueueItem, WorkQueueStatus, WorkSlotId,
 };
 
 /// Enqueues a task + optional filesystem `TaskScopeRecord` inside one short tx.
@@ -68,67 +67,24 @@ pub(super) fn queue_records(
     Ok((item, scope))
 }
 
-/// Atomically claims `target` from SQLite `work_queue` onto `slot`, even when
-/// an older head item is skipped (e.g. blocked on a workspace write lock or
-/// predecessor dependency).
-///
-/// Inside a single `BEGIN IMMEDIATE` transaction, non-matching head items are
-/// temporarily parked (`Failed`, clearing `assigned_slot`), `target` is claimed
-/// onto `slot`, and every parked item is immediately restored to `Queued`
-/// (preserving `created_at_ms`, `priority`, and `payload_json`; guaranteed to
-/// succeed because `target` is now `Running`, so `queued_count <= 15`).
+/// Atomically claims `target` from SQLite `work_queue` onto `slot` without
+/// mutating any skipped or blocked head rows.
 pub(super) fn claim_target_work_in_tx(
     store: &RuntimeStore,
     target: &TaskId,
     slot: WorkSlotId,
     now: i64,
-) -> bool {
-    let Ok(Some(item)) = store.get_work_item(target) else {
-        return false;
+) -> StoreResult<bool> {
+    let Some(item) = store.get_work_item(target)? else {
+        return Ok(false);
     };
     if item.status != WorkQueueStatus::Queued {
-        return item.status == WorkQueueStatus::Running;
+        return Ok(item.status == WorkQueueStatus::Running);
     }
-    store
-        .with_short_write_tx(|tx| {
-            let mut parked = Vec::new();
-            let mut matched = false;
-            let max_scan = DEFAULT_MAX_QUEUED_WORK.saturating_add(1);
-            for _ in 0..max_scan {
-                let Some(claimed) = tx.claim_next_queued_work(slot, now)?
-                else {
-                    break;
-                };
-                if claimed.task_id == *target {
-                    matched = true;
-                    break;
-                }
-                // Temporarily move non-matching head off `slot` so the next FIFO
-                // candidate can be claimed; restored before this tx commits.
-                let _ = tx.update_work_status(
-                    &claimed.task_id,
-                    WorkQueueStatus::Failed,
-                    now,
-                )?;
-                parked.push(claimed.task_id);
-            }
-            if !matched {
-                return Err(StoreError::InvalidIdentifier {
-                    kind: "WorkQueueHead",
-                    reason: "target task not reachable in queued set"
-                        .to_owned(),
-                });
-            }
-            for skipped in &parked {
-                let _ = tx.update_work_status(
-                    skipped,
-                    WorkQueueStatus::Queued,
-                    now,
-                )?;
-            }
-            Ok(())
-        })
-        .is_ok()
+    let claimed = store.with_short_write_tx(|tx| {
+        tx.claim_specific_queued_work(target, slot, now)
+    })?;
+    Ok(claimed.is_some())
 }
 
 /// Updates a tracked task's status in SQLite `work_queue`.
@@ -150,10 +106,24 @@ pub(super) fn settle_work_status_in_store(
     if status == WorkQueueStatus::Queued
         && matches!(res, Err(StoreError::QueueFull { .. }))
     {
-        let _ = store.with_short_write_tx(|tx| {
+        if let Err(err) = store.with_short_write_tx(|tx| {
             let _ = tx.update_work_status(tid, WorkQueueStatus::Failed, now)?;
             Ok(())
-        });
+        }) {
+            tracing::error!(
+                target: "flowy.storage",
+                task_id = %tid,
+                error = %err,
+                "failed fallback status update to Failed after QueueFull"
+            );
+        }
+    } else if let Err(err) = res {
+        tracing::error!(
+            target: "flowy.storage",
+            task_id = %tid,
+            error = %err,
+            "failed to settle work_queue status"
+        );
     }
 }
 
@@ -168,8 +138,18 @@ pub(super) fn reconcile_non_terminal_status_in_store(
     status: WorkQueueStatus,
     now: i64,
 ) {
-    let Ok(Some(item)) = store.get_work_item(tid) else {
-        return;
+    let item = match store.get_work_item(tid) {
+        Ok(Some(item)) => item,
+        Ok(None) => return,
+        Err(err) => {
+            tracing::error!(
+                target: "flowy.storage",
+                task_id = %tid,
+                error = %err,
+                "failed to read work_queue item before non-terminal reconcile"
+            );
+            return;
+        }
     };
     if matches!(
         item.status,
@@ -189,8 +169,18 @@ pub(super) fn reconcile_running_status_in_store(
     status: WorkQueueStatus,
     now: i64,
 ) {
-    let Ok(Some(item)) = store.get_work_item(tid) else {
-        return;
+    let item = match store.get_work_item(tid) {
+        Ok(Some(item)) => item,
+        Ok(None) => return,
+        Err(err) => {
+            tracing::error!(
+                target: "flowy.storage",
+                task_id = %tid,
+                error = %err,
+                "failed to read work_queue item before running reconcile"
+            );
+            return;
+        }
     };
     if item.status == WorkQueueStatus::Running {
         settle_work_status_in_store(store, tid, status, now);
@@ -202,17 +192,17 @@ pub(super) fn cancel_tasks_in_store(
     store: &RuntimeStore,
     ids: &[TaskId],
     now: i64,
-) {
+) -> StoreResult<()> {
     if ids.is_empty() {
-        return;
+        return Ok(());
     }
-    let _ = store.with_short_write_tx(|tx| {
+    store.with_short_write_tx(|tx| {
         for tid in ids {
             let _ =
                 tx.update_work_status(tid, WorkQueueStatus::Cancelled, now)?;
         }
         Ok(())
-    });
+    })
 }
 
 /// Returns `true` iff `tid` is currently persisted in SQLite `work_queue` with
@@ -221,11 +211,19 @@ pub(super) fn is_task_queued_in_store(
     store: &RuntimeStore,
     tid: &TaskId,
 ) -> bool {
-    store
-        .get_work_item(tid)
-        .ok()
-        .flatten()
-        .is_some_and(|item| item.status == WorkQueueStatus::Queued)
+    match store.get_work_item(tid) {
+        Ok(Some(item)) => item.status == WorkQueueStatus::Queued,
+        Ok(None) => false,
+        Err(err) => {
+            tracing::error!(
+                target: "flowy.storage",
+                task_id = %tid,
+                error = %err,
+                "failed to query work_queue item queued state"
+            );
+            false
+        }
+    }
 }
 
 /// Clears orphaned `status = 'running'` rows left behind by a crashed process
@@ -237,10 +235,8 @@ pub(super) fn reconcile_orphaned_running_in_store(
     active_task_ids: &std::collections::HashSet<String>,
     queued_in_acceptance: &std::collections::BTreeSet<String>,
     now: i64,
-) -> usize {
-    let Ok(running) = store.list_running_work_items() else {
-        return 0;
-    };
+) -> StoreResult<usize> {
+    let running = store.list_running_work_items()?;
     let mut reconciled = 0_usize;
     for item in running {
         if active_task_ids.contains(item.task_id.as_str()) {
@@ -254,5 +250,5 @@ pub(super) fn reconcile_orphaned_running_in_store(
         settle_work_status_in_store(store, &item.task_id, next, now);
         reconciled = reconciled.saturating_add(1);
     }
-    reconciled
+    Ok(reconciled)
 }

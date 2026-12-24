@@ -2061,10 +2061,22 @@ fn autonomous_drain_processes_multiple_receipts_without_ui_polling() {
     let mut seen_updates = Vec::new();
     while Instant::now() < deadline {
         seen_updates.extend(handle.drain_updates());
+        let all_notified = [&r1, &r2, &r3].iter().all(|receipt| {
+            seen_updates.iter().any(|u| {
+                matches!(
+                    u,
+                    AgentUpdate::Receipt {
+                        id,
+                        state: ReceiptState::Completed
+                    } if id == &receipt.id
+                )
+            })
+        });
         if !handle.has_active_claim()
             && handle.receipt_state(&r1.id) == Some(ReceiptState::Completed)
             && handle.receipt_state(&r2.id) == Some(ReceiptState::Completed)
             && handle.receipt_state(&r3.id) == Some(ReceiptState::Completed)
+            && all_notified
         {
             break;
         }

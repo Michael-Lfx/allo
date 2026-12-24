@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Barrier};
 
 use flowy_agent_store::{
-    BootId, CasStore, HostImmutableConfig, RollbackExecutor, RuntimeStore,
-    StoreError, TaskId, WalIntentState,
+    BootId, CURRENT_SCHEMA_VERSION, CasStore, HostImmutableConfig,
+    RollbackExecutor, RuntimeStore, StoreError, TaskId, WalIntentState,
 };
 use flowy_core::{fs, persistence::windows_extended_path};
 use rusqlite::{Connection, OpenFlags, types::Value};
@@ -69,8 +69,14 @@ fn fresh_store_installs_router_schema_once() -> TestResult {
     for _ in 0..2 {
         let store = fixture.open()?;
         let db = fixture.reader()?;
-        assert_eq!(schema_state(&db)?, (7, 7, 1, 1));
-        assert_eq!(store.schema_metadata().current_version, 7);
+        assert_eq!(
+            schema_state(&db)?,
+            (CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION, 1, 1)
+        );
+        assert_eq!(
+            store.schema_metadata().current_version,
+            CURRENT_SCHEMA_VERSION
+        );
         assert_eq!(assignment_schema(&db)?, (1, 1));
         assert_eq!(store.verify_runtime_pragmas()?.journal_mode, "wal");
         let count: i64 =
@@ -182,11 +188,14 @@ fn v5_upgrade_preserves_runtime_rows_and_blocks_stale_task_writes() -> TestResul
     let stale = v5_database(&fixture)?;
     let before = legacy_rows(&stale)?;
     drop(fixture.open()?);
-    assert_eq!(schema_state(&stale)?, (7, 7, 1, 1));
+    assert_eq!(
+        schema_state(&stale)?,
+        (CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION, 1, 1)
+    );
     assert_eq!(legacy_rows(&stale)?, before);
     assert_stale_queue_writes_blocked(&stale);
     let current = fixture.connect(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    register_writer(&current, 7)?;
+    register_writer(&current, i64::from(CURRENT_SCHEMA_VERSION))?;
     // Exercise the SQL boundary directly, including stale writes to a retired root.
     let insert = "INSERT INTO router_tasks(task_id,root_session_id,scope_key,plan_key,item_key,
         source_key,create_digest,title,acceptance,depends_on,position,row_rev,goal_rev,change_rev,state)
@@ -238,7 +247,10 @@ fn interrupted_v6_rolls_back_then_reopens() -> TestResult {
     drop(db);
     drop(fixture.open()?);
     let db = fixture.reader()?;
-    assert_eq!(schema_state(&db)?, (7, 7, 1, 1));
+    assert_eq!(
+        schema_state(&db)?,
+        (CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION, 1, 1)
+    );
     assert_eq!(legacy_rows(&db)?, before);
     Ok(())
 }
@@ -259,13 +271,19 @@ fn concurrent_open_migrates_once_with_read_only_snapshot() -> TestResult {
         let peer = threads.spawn(open);
         let local = open()?;
         assert_eq!(peer.join().expect("peer opener")?, local);
-        assert_eq!(local.current_version, 7);
+        assert_eq!(local.current_version, CURRENT_SCHEMA_VERSION);
         Ok(())
     })?;
     assert_eq!(schema_state(&reader)?, (5, 5, 0, 0));
-    assert_eq!(schema_state(&fixture.reader()?)?, (7, 7, 1, 1));
+    assert_eq!(
+        schema_state(&fixture.reader()?)?,
+        (CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION, 1, 1)
+    );
     reader.execute_batch("COMMIT")?;
-    assert_eq!(schema_state(&reader)?, (7, 7, 1, 1));
+    assert_eq!(
+        schema_state(&reader)?,
+        (CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION, 1, 1)
+    );
     let err = reader
         .execute("UPDATE schema_meta SET current_version=5", [])
         .expect_err("read-only connection");
@@ -282,7 +300,10 @@ fn busy_v5_writer_cannot_publish_partial_migration() -> TestResult {
     assert_eq!(schema_state(&fixture.reader()?)?, (5, 5, 0, 0));
     db.execute_batch("ROLLBACK")?;
     drop(fixture.open()?);
-    assert_eq!(schema_state(&db)?, (7, 7, 1, 1));
+    assert_eq!(
+        schema_state(&db)?,
+        (CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION, 1, 1)
+    );
     Ok(())
 }
 
@@ -361,7 +382,10 @@ fn v6_upgrade_preserves_rows_and_fences_open_writers() -> TestResult {
     let before = legacy_rows(&stale)?;
     let tasks = router_rows(&stale)?;
     drop(fixture.open()?);
-    assert_eq!(schema_state(&stale)?, (7, 7, 1, 1));
+    assert_eq!(
+        schema_state(&stale)?,
+        (CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION, 1, 1)
+    );
     assert_eq!(assignment_schema(&stale)?, (1, 1));
     assert_eq!(legacy_rows(&stale)?, before);
     assert_eq!(router_rows(&stale)?, tasks);
@@ -380,7 +404,7 @@ fn v6_upgrade_preserves_rows_and_fences_open_writers() -> TestResult {
         INSERT_ASSIGNMENT,
     ]);
     let current = fixture.connect(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    register_writer(&current, 7)?;
+    register_writer(&current, i64::from(CURRENT_SCHEMA_VERSION))?;
     current.execute_batch("PRAGMA foreign_keys = ON")?;
     assert_eq!(current.execute(INSERT_ASSIGNMENT, [])?, 1);
     assert_stale_writes_blocked(
@@ -411,7 +435,7 @@ fn interrupted_v7_rolls_back_then_reopens() -> TestResult {
     let before = legacy_rows(&db)?;
     let tasks = router_rows(&db)?;
     db.execute_batch(
-        "CREATE TRIGGER interrupt_v7 BEFORE UPDATE ON schema_meta WHEN NEW.current_version=7
+        "CREATE TRIGGER interrupt_v7 BEFORE UPDATE ON schema_meta WHEN NEW.current_version>=7
          BEGIN SELECT RAISE(ABORT,'v7 interrupted'); END;",
     )?;
     let err = fixture.open().expect_err("interrupt v7 before commit");
@@ -427,7 +451,10 @@ fn interrupted_v7_rolls_back_then_reopens() -> TestResult {
     drop(db);
     drop(fixture.open()?);
     let db = fixture.reader()?;
-    assert_eq!(schema_state(&db)?, (7, 7, 1, 1));
+    assert_eq!(
+        schema_state(&db)?,
+        (CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION, 1, 1)
+    );
     assert_eq!(assignment_schema(&db)?, (1, 1));
     assert_eq!(legacy_rows(&db)?, before);
     assert_eq!(router_rows(&db)?, tasks);

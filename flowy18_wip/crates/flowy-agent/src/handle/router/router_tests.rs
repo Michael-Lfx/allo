@@ -427,6 +427,7 @@ fn router_fast_lane_blocks_flowy_auth_internal_stores_host_creds_and_junctions()
         "automations.sqlite3".to_owned(),
         "runtime.sqlite-cas.lock".to_owned(),
         "runtime.sqlite-writer.lock".to_owned(),
+        "runtime.sqlite-exec.lock".to_owned(),
         "~/.config/gh/hosts.yml".to_owned(),
         "~/.cargo/credentials.toml".to_owned(),
         "~/.gitconfig".to_owned(),

@@ -39,6 +39,28 @@ fn open_panel(
     panel.expect("the panel was built with its window")
 }
 
+/// Closes all open test windows and drains GPUI teardown so any prior
+/// `StudioPanel`/`AgentHandle` releases its single-host execution lock
+/// before a simulated restart opens a new panel over the same root.
+fn close_test_windows(cx: &TestAppContext) {
+    let windows = cx.read(gpui::App::windows);
+    cx.update(|cx| {
+        for window in windows {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
+    });
+    // Flush multi-level GPUI entity drops (StudioPanel -> WorkbenchDrawer /
+    // DialogueMemoryController -> AgentHandle) so RuntimeOwner::drop runs and
+    // releases <db>-exec.lock before the restarted panel boots.
+    for _ in 0..8 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|_| {});
+    }
+    cx.run_until_parked();
+}
+
 /// The prompt text the user sees: queued programmatic text wins over the
 /// editor state, which only receives it at the top of `render`.
 fn visible_prompt(panel: &StudioPanel, cx: &gpui::App) -> String {

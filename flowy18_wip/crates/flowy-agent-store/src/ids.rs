@@ -86,10 +86,28 @@ define_string_id!(
     "One delegated responsibility on a Router goal."
 );
 define_string_id!(
+    AttemptId,
+    "AttemptId",
+    "attempt",
+    "One execution attempt issued for a receipt or formal assignment."
+);
+define_string_id!(
     BoardTaskId,
     "BoardTaskId",
     "board",
     "Persistent Router goal identity, independent of execution receipts."
+);
+define_string_id!(
+    OperationKey,
+    "OperationKey",
+    "op",
+    "Stable cross-attempt idempotency key for an external or logical operation."
+);
+define_string_id!(
+    ReceiptId,
+    "ReceiptId",
+    "receipt",
+    "Durable unified intake receipt identifier, distinct from business task and attempt IDs."
 );
 define_string_id!(
     SessionId,

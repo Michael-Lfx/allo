@@ -71,6 +71,7 @@ fn override_delivery_writes_audit_chain_and_persists_badge_across_reopen(
     assert!(blocked_pos < override_pos && override_pos < deliver_pos);
 
     drop(panel);
+    super::close_test_windows(cx);
 
     // Reopen over the same root and confirm both the artifact record and
     // the override marker survive restart.
@@ -1047,8 +1048,9 @@ fn dismissed_needs_verification_receipt_filters_queue_and_board_across_restart_p
     });
 
     // Cold restart with fresh AgentHandle & StudioPanel over same isolated root.
-    drop(vcx);
     drop(panel);
+    drop(vcx);
+    super::close_test_windows(cx);
     let (panel2, mut vcx2) = open_panel(cx);
     panel2.update(&mut vcx2, |p, _| {
         assert_nv_filtered(p, "after-cold-restart");

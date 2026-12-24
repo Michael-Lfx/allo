@@ -85,7 +85,7 @@ fn file_backed_pragmas_and_passive_checkpoint_hold() {
     assert_eq!(pragmas.mmap_size, 0);
     assert_eq!(pragmas.busy_timeout_ms, i64::from(SQLITE_BUSY_TIMEOUT_MS));
     assert!(pragmas.foreign_keys);
-    assert_eq!(pragmas.synchronous, 1);
+    assert_eq!(pragmas.synchronous, 2);
 
     let skipped = store
         .checkpoint_passive_if_needed(1_000)

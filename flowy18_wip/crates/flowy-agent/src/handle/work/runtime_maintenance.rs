@@ -43,9 +43,22 @@ pub(in crate::handle) fn run_boot_recovery_with_guard(
     queued_acceptance_ids: &BTreeSet<String>,
     exclusive_guard: WriterExclusiveGuard,
 ) {
-    let Some(rt_store) = state.work_pool.existing_runtime_store() else {
-        drop(exclusive_guard);
-        return;
+    let rt_store = match state.work_pool.existing_runtime_store() {
+        Ok(Some(store)) => store,
+        Ok(None) => {
+            drop(exclusive_guard);
+            return;
+        }
+        Err(err) => {
+            tracing::error!(
+                target: "flowy.storage",
+                error = %err,
+                "boot recovery skipped fail-closed because runtime store could not be opened"
+            );
+            state.report_storage_error();
+            drop(exclusive_guard);
+            return;
+        }
     };
 
     // Phase 1 (under caller-held exclusive `<db>-writer.lock`): read-only
@@ -92,9 +105,17 @@ pub(in crate::handle) fn run_boot_recovery_with_guard(
 
     // Phase 2: clear orphaned SQLite `work_queue` `running` rows now that no
     // compliant peer process holds `<db>-writer.lock`.
-    let _ = state
+    if let Err(err) = state
         .work_pool
-        .reconcile_orphaned_running_rows(queued_acceptance_ids);
+        .reconcile_orphaned_running_rows(queued_acceptance_ids)
+    {
+        tracing::error!(
+            target: "flowy.storage",
+            error = %err,
+            "failed to reconcile orphaned running work_queue rows at boot"
+        );
+        state.report_storage_error();
+    }
 
     // Phase 3: resume incomplete rollback plans per uniquely verified CAS root
     // without recreating any missing directory, and sync verification freshness.

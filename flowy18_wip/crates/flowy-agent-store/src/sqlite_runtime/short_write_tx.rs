@@ -161,6 +161,59 @@ impl<'a> ShortWriteTx<'a> {
         Ok(Some(item))
     }
 
+    /// Atomically claims one specific queued work item onto `slot` without
+    /// mutating any skipped or blocked head rows.
+    ///
+    /// Returns `Ok(None)` if `slot` already owns a running task, `target` is
+    /// not currently `queued`, or `target` is managed by `task_assignments`.
+    pub fn claim_specific_queued_work(
+        &mut self,
+        target: &TaskId,
+        slot: WorkSlotId,
+        now_ms: i64,
+    ) -> StoreResult<Option<WorkQueueItem>> {
+        let slot_busy: i64 = self
+            .tx
+            .query_row(
+                "SELECT COUNT(*) FROM work_queue
+                 WHERE status = 'running' AND assigned_slot = ?1",
+                params![i64::from(slot.as_u8())],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::from_sqlite)?;
+        if slot_busy > 0 {
+            return Ok(None);
+        }
+
+        let updated = self
+            .tx
+            .execute(
+                "UPDATE work_queue
+                 SET status = 'running', assigned_slot = ?1, updated_at_ms = ?2
+                 WHERE task_id = ?3
+                   AND status = 'queued'
+                   AND NOT EXISTS(SELECT 1 FROM task_assignments a WHERE a.receipt_id = work_queue.task_id)",
+                params![i64::from(slot.as_u8()), now_ms, target.as_str()],
+            )
+            .map_err(StoreError::from_sqlite)?;
+        if updated == 0 {
+            return Ok(None);
+        }
+
+        let item = self
+            .tx
+            .query_row(
+                "SELECT task_id, session_id, task_scope_id, status, priority,
+                        assigned_slot, payload_json, created_at_ms, updated_at_ms
+                 FROM work_queue
+                 WHERE task_id = ?1",
+                params![target.as_str()],
+                read_work_queue_row,
+            )
+            .map_err(StoreError::from_sqlite)??;
+        Ok(Some(item))
+    }
+
     /// Updates a work item's lifecycle status and timestamp.
     ///
     /// Transitions into `Running` must go through [`Self::claim_next_queued_work`];
@@ -194,6 +247,14 @@ impl<'a> ShortWriteTx<'a> {
             return Ok(false);
         };
         let current = WorkQueueStatus::from_db_str(&current_raw)?;
+
+        // Once a work item is durably cancelled, late settlements or retries
+        // must never resurrect or overwrite it.
+        if current == WorkQueueStatus::Cancelled
+            && status != WorkQueueStatus::Cancelled
+        {
+            return Ok(false);
+        }
 
         if status == WorkQueueStatus::Queued {
             if current != WorkQueueStatus::Queued {
