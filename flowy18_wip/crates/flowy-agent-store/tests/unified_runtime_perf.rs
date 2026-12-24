@@ -1,4 +1,4 @@
-//! §5.2 EXPLAIN QUERY PLAN audit (10,000 rows) and normal-disk durable accept
+//! 搂5.2 EXPLAIN QUERY PLAN audit (10,000 rows) and normal-disk durable accept
 //! + store-layer benchmark harness (aligned with P0 `bench_b.rs` methodology).
 
 use std::fs;
@@ -86,9 +86,9 @@ fn hot_queries_use_indexes_with_zero_full_table_scan_at_10k_rows() {
         0,
         rusqlite::functions::FunctionFlags::SQLITE_UTF8
             | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
-        |_| Ok(8_i64),
+        |_| Ok(i64::from(flowy_agent_store::CURRENT_SCHEMA_VERSION)),
     )
-    .expect("register v8 fn");
+    .expect("register current writer");
 
     let digest = ContentDigest::from_bytes(b"row").to_hex();
     conn.execute_batch("BEGIN IMMEDIATE;").expect("begin");

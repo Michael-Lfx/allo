@@ -1,5 +1,6 @@
 //! Versioned responsibilities. All cross-store work stays outside SQL transactions.
 mod activation;
+pub(super) use activation::{check_claim, record_claim};
 mod decision;
 pub(super) use decision::insert as insert_assignment;
 mod progress;

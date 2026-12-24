@@ -194,31 +194,14 @@ fn check_history(engine: &Engine, receipts: &[(String, &str)]) {
     }
 }
 
-fn check_compacted_attempt(scratch: &Scratch, receipt: &str) {
-    let journal =
-        std::fs::read_to_string(AcceptanceQueue::path(&scratch.0)).unwrap();
-    let events: Vec<_> = journal
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-        .filter(|event| event["id"] == receipt)
-        .collect();
-    let attempts: Vec<_> = events
-        .iter()
-        .filter(|event| event["event"] == "taken")
-        .map(|event| event["attempt_id"].as_str().unwrap())
-        .collect();
-    let last = format!("attempt-{:032x}", 6);
-    assert_eq!(attempts, ["compacted-attempt-1", last.as_str()]);
-    let bindings: Vec<_> = events
-        .iter()
-        .filter(|event| event["event"] == "bound")
-        .collect();
-    assert_eq!(bindings.len(), 1);
-    assert_eq!(bindings[0]["attempt_id"], last);
-    assert_eq!(
-        bindings[0]["submission_id"],
-        format!("submission-{:032x}", 6)
-    );
+fn check_latest_attempt(scratch: &Scratch, receipt: &str) {
+    let record = AcceptanceQueue::new(&scratch.0)
+        .get(receipt)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.attempts, 2);
+    assert_eq!(record.last_attempt_id, Some(format!("attempt-{:032x}", 6)));
+    assert_eq!(record.submission_id, Some(format!("submission-{:032x}", 6)));
 }
 
 fn check_indexes(
@@ -236,18 +219,15 @@ fn check_indexes(
             .map(|r| r.receipt_id),
         (count == 129).then(|| first.to_owned())
     );
-    for (identity, key, receipt, retained) in [
-        (Some("req:d1"), None, first, count <= 200),
-        (None, Some("d1"), first, count <= 200),
-        (Some("call:2"), None, second, count <= 201),
+    for (identity, key, receipt) in [
+        (Some("req:d1"), None, first),
+        (None, Some("d1"), first),
+        (Some("call:2"), None, second),
     ] {
         let found = queue
             .find_by_dispatch_identity(ROOT, identity, key)
             .unwrap();
-        assert_eq!(
-            found.as_ref().map(|r| r.id.as_str()),
-            retained.then_some(receipt)
-        );
+        assert_eq!(found.as_ref().map(|r| r.id.as_str()), Some(receipt));
     }
     assert!(
         queue
@@ -261,7 +241,7 @@ fn check_indexes(
             .iter()
             .filter(|r| r.completed_at_ms.is_some())
             .count(),
-        count.min(200) as usize
+        count as usize
     );
     assert!(
         replay
@@ -364,6 +344,9 @@ async fn original_submissions_survive_eviction_and_reclaim() {
         (y.id.clone(), "call:y"),
         (call.id.clone(), "call:2"),
     ];
+    let connection = RuntimeStore::shared_receipt_store(&scratch.0, false)
+        .unwrap()
+        .unwrap();
     for number in 3..=202 {
         let receipt = dispatch(&queue, &engine, number);
         let at = receipt.created_at_ms;
@@ -402,7 +385,7 @@ async fn original_submissions_survive_eviction_and_reclaim() {
         assert_eq!(available.len(), 1);
         assert_eq!(available[0].id, pending.id);
         if number >= 199 {
-            check_compacted_attempt(&scratch, &history[4].0);
+            check_latest_attempt(&scratch, &history[4].0);
         }
         check_history(&engine, &history);
     }
@@ -414,12 +397,28 @@ async fn original_submissions_survive_eviction_and_reclaim() {
             .id,
         control.id
     );
-    // Replay the unmodified journal at a fresh path, outside the process cache.
+    drop(connection);
+    // Rebuild an independent root from the exact current rows, including attempts and bindings.
+    use flowy_agent_store::sqlite_runtime::{ReceiptChange, RuntimeStore};
     let cold = Scratch::new("assignment-history-cold");
-    let copy = AcceptanceQueue::path(&cold.0);
-    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
-    std::fs::copy(AcceptanceQueue::path(&scratch.0), copy).unwrap();
+    let changes: Vec<_> = RuntimeStore::shared_receipt_store(&scratch.0, false)
+        .unwrap()
+        .unwrap()
+        .receipt_snapshots()
+        .unwrap()
+        .into_iter()
+        .map(|after| ReceiptChange {
+            before: None,
+            after,
+        })
+        .collect();
+    RuntimeStore::shared_receipt_store(&cold.0, true)
+        .unwrap()
+        .unwrap()
+        .apply_receipt_changes(&changes)
+        .unwrap();
     let replay = AcceptanceQueue::new(&cold.0);
+
     assert_eq!(replay.replay().unwrap(), queue.replay().unwrap());
     check_indexes(&engine, &replay, 202, &x.id, &call.id);
     assert_eq!(observer.finished.lock().unwrap().len(), 6);

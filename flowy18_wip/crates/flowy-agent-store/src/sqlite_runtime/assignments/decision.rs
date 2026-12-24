@@ -69,7 +69,7 @@ fn stop(
         )? == 1,
     )?;
     if let Some(id) = &a.receipt_id {
-        conn.execute("UPDATE work_queue SET status='cancelled' WHERE task_id=?1 AND status='queued'",[id])?;
+        conn.execute("UPDATE unified_intake SET status='cancelled' WHERE receipt_id=?1 AND status IN ('prepared','queued')",[id])?;
     }
     Ok(())
 }

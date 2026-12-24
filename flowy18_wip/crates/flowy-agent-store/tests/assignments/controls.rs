@@ -170,35 +170,32 @@ fn retake_preserves_receipt_and_rejects_the_late_first_attempt() -> Test {
     let task = &plan(&store, &scope, 1)?[0];
     let row = prepare(&store, task, "review")?;
     let bound = ready(&store, &row, "worker", "receipt")?;
-    let first =
-        store.claim_assignment(&scope, &bound, &attempt("first", 0)?)?;
+    let first = store.take_for_test(&scope, &bound, &attempt("first", 0)?)?;
     let failed =
-        store.settle_assignment(&scope, &first, AssignmentOutcome::Failed)?;
+        store.finish_for_test(&scope, &first, AssignmentOutcome::Failed)?;
     drop(store);
 
     let store = db.open()?;
     let second =
-        store.claim_assignment(&scope, &failed, &attempt("second", 0)?)?;
+        store.take_for_test(&scope, &failed, &attempt("second", 0)?)?;
     assert_eq!(second.assignment_id, first.assignment_id);
     assert_eq!(second.receipt_id, first.receipt_id);
-    assert_eq!(second.attempt_id.as_deref(), Some("attempt-second"));
+    assert_ne!(second.attempt_id, first.attempt_id);
+    assert!(second.attempt_id.is_some());
     assert_eq!(second.submission_id.as_deref(), Some("submit-second"));
     assert!(second.row_rev > failed.row_rev);
     assert!(second.outcome.is_none());
     assert!(
         store
-            .settle_assignment(&scope, &first, AssignmentOutcome::Verified)
+            .finish_for_test(&scope, &first, AssignmentOutcome::Verified)
             .is_err()
     );
     assert_eq!(store.assignment(&scope, &row.assignment_id)?, second);
-    let verified = store.settle_assignment(
-        &scope,
-        &second,
-        AssignmentOutcome::Verified,
-    )?;
+    let verified =
+        store.finish_for_test(&scope, &second, AssignmentOutcome::Verified)?;
     assert!(
         store
-            .settle_assignment(&scope, &first, AssignmentOutcome::Missing)
+            .finish_for_test(&scope, &first, AssignmentOutcome::Missing)
             .is_err()
     );
     drop(store);
@@ -223,11 +220,11 @@ fn replacement_requires_a_resolved_predecessor_and_a_new_receipt() -> Test {
     let row = prepare(&store, task, "review")?;
     let original = ready(&store, &row, "worker-one", "receipt-one")?;
     let first =
-        store.claim_assignment(&scope, &original, &attempt("first", 0)?)?;
+        store.take_for_test(&scope, &original, &attempt("first", 0)?)?;
     let change = replacement("review");
     assert!(store.replace_assignment(&scope, &first, &change).is_err());
     let failed =
-        store.settle_assignment(&scope, &first, AssignmentOutcome::Failed)?;
+        store.finish_for_test(&scope, &first, AssignmentOutcome::Failed)?;
     let optional = AssignmentDraft {
         required: false,
         ..replacement("review")
@@ -247,24 +244,20 @@ fn replacement_requires_a_resolved_predecessor_and_a_new_receipt() -> Test {
     assert_eq!(store.replace_assignment(&scope, &failed, &change)?, next);
     assert!(next.receipt_id.is_none());
     let second = ready(&store, &next, "worker-two", "receipt-two")?;
-    let active =
-        store.claim_assignment(&scope, &second, &attempt("next", 0)?)?;
+    let active = store.take_for_test(&scope, &second, &attempt("next", 0)?)?;
     assert_eq!(active.work_id.as_deref(), Some("worker-two"));
     assert_eq!(active.receipt_id.as_deref(), Some("receipt-two"));
     assert!(
         store
-            .settle_assignment(&scope, &first, AssignmentOutcome::Verified)
+            .finish_for_test(&scope, &first, AssignmentOutcome::Verified)
             .is_err()
     );
     assert!(!store.assignment_progress(&scope, task)?.required_verified);
-    let done = store.settle_assignment(
-        &scope,
-        &active,
-        AssignmentOutcome::Verified,
-    )?;
+    let done =
+        store.finish_for_test(&scope, &active, AssignmentOutcome::Verified)?;
     assert!(
         store
-            .settle_assignment(&scope, &first, AssignmentOutcome::Missing)
+            .finish_for_test(&scope, &first, AssignmentOutcome::Missing)
             .is_err()
     );
     assert_eq!(store.assignment(&scope, &next.assignment_id)?, done);
@@ -280,18 +273,15 @@ fn uncertain_effects_block_retake_and_replacement_after_reopen() -> Test {
     let task = &plan(&store, &scope, 1)?[0];
     let row = prepare(&store, task, "review")?;
     let bound = ready(&store, &row, "worker", "receipt")?;
-    let active = store.claim_assignment(&scope, &bound, &attempt("one", 0)?)?;
-    let unknown = store.settle_assignment(
-        &scope,
-        &active,
-        AssignmentOutcome::Uncertain,
-    )?;
+    let active = store.take_for_test(&scope, &bound, &attempt("one", 0)?)?;
+    let unknown =
+        store.finish_for_test(&scope, &active, AssignmentOutcome::Uncertain)?;
     drop(store);
 
     let store = db.open()?;
     assert!(
         store
-            .claim_assignment(&scope, &unknown, &attempt("two", 0)?)
+            .take_for_test(&scope, &unknown, &attempt("two", 0)?)
             .is_err()
     );
     assert!(
@@ -322,8 +312,7 @@ fn renaming_and_claiming_a_sibling_do_not_erase_a_required_vacancy() -> Test {
     ];
     let rows = store.prepare_assignments(&scope, &task.task_id, 1, &roles)?;
     let draft = ready(&store, &rows[0], "draft-worker", "draft-receipt")?;
-    let first =
-        store.claim_assignment(&scope, &draft, &attempt("draft", 0)?)?;
+    let first = store.take_for_test(&scope, &draft, &attempt("draft", 0)?)?;
     let renamed = store.change_router_task(
         &scope,
         &task.task_id,
@@ -339,15 +328,15 @@ fn renaming_and_claiming_a_sibling_do_not_erase_a_required_vacancy() -> Test {
     assert!(renamed.row_rev > task.row_rev);
     let survey = ready(&store, &rows[2], "survey-worker", "survey-receipt")?;
     let optional =
-        store.claim_assignment(&scope, &survey, &attempt("survey", 1)?)?;
+        store.take_for_test(&scope, &survey, &attempt("survey", 1)?)?;
     let confirmed =
-        store.settle_assignment(&scope, &first, AssignmentOutcome::Verified)?;
+        store.finish_for_test(&scope, &first, AssignmentOutcome::Verified)?;
     assert_eq!(confirmed.outcome, Some(AssignmentOutcome::Verified));
     let withdrawn = store.cancel_assignment(&scope, &rows[1])?;
     assert_eq!(withdrawn.phase, AssignmentPhase::Cancelled);
     let progress = store.assignment_progress(&scope, &renamed)?;
     assert!(!progress.required_verified && !progress.all_settled);
-    store.settle_assignment(&scope, &optional, AssignmentOutcome::Verified)?;
+    store.finish_for_test(&scope, &optional, AssignmentOutcome::Verified)?;
     drop(store);
 
     let reopened = db.open()?;
@@ -391,13 +380,8 @@ fn both_inputs_must_be_current_at_claim_and_settlement() -> Test {
         );
         let row = prepare(&store, task, key)?;
         let bound = ready(&store, &row, "same-worker", key)?;
-        let active =
-            store.claim_assignment(&scope, &bound, &attempt(key, 0)?)?;
-        store.settle_assignment(
-            &scope,
-            &active,
-            AssignmentOutcome::Verified,
-        )?;
+        let active = store.take_for_test(&scope, &bound, &attempt(key, 0)?)?;
+        store.finish_for_test(&scope, &active, AssignmentOutcome::Verified)?;
     }
 
     let combine = ready(&store, &rows[0], "editor", "summary")?;
@@ -409,7 +393,7 @@ fn both_inputs_must_be_current_at_claim_and_settlement() -> Test {
     receipts.sort_unstable();
     assert_eq!(receipts, ["left", "right"]);
     let running =
-        store.claim_assignment(&scope, &combine, &attempt("combine", 0)?)?;
+        store.take_for_test(&scope, &combine, &attempt("combine", 0)?)?;
     assert!(store.account_superseded_attempt(&scope, &running).is_err());
     let waiting = ready(&store, &rows[1], "checker", "validation")?;
     assert!(store.assignment_eligible(&scope, &waiting)?);
@@ -432,8 +416,8 @@ fn both_inputs_must_be_current_at_claim_and_settlement() -> Test {
     let new_input = prepare(&store, &revised, "right-v2")?;
     let new_bound = ready(&store, &new_input, "same-worker", "right-v2")?;
     let new_claim =
-        store.claim_assignment(&scope, &new_bound, &attempt("right-v2", 1)?)?;
-    store.settle_assignment(&scope, &new_claim, AssignmentOutcome::Verified)?;
+        store.take_for_test(&scope, &new_bound, &attempt("right-v2", 1)?)?;
+    store.finish_for_test(&scope, &new_claim, AssignmentOutcome::Verified)?;
     assert!(
         store
             .assignment_progress(&scope, &revised)?
@@ -442,12 +426,12 @@ fn both_inputs_must_be_current_at_claim_and_settlement() -> Test {
     assert!(!store.assignment_eligible(&scope, &waiting)?);
     assert!(
         store
-            .claim_assignment(&scope, &waiting, &attempt("validate", 1)?)
+            .take_for_test(&scope, &waiting, &attempt("validate", 1)?)
             .is_err()
     );
     assert!(
         store
-            .settle_assignment(&scope, &running, AssignmentOutcome::Verified)
+            .finish_for_test(&scope, &running, AssignmentOutcome::Verified)
             .is_err()
     );
     assert_eq!(store.assignment(&scope, &waiting.assignment_id)?, waiting);
@@ -461,7 +445,7 @@ fn both_inputs_must_be_current_at_claim_and_settlement() -> Test {
     );
     assert!(
         store
-            .settle_assignment(&scope, &running, AssignmentOutcome::Verified)
+            .finish_for_test(&scope, &running, AssignmentOutcome::Verified)
             .is_err()
     );
     store.account_superseded_attempt(&scope, &running)?;
@@ -480,8 +464,8 @@ fn both_inputs_must_be_current_at_claim_and_settlement() -> Test {
     let fresh =
         store.replace_assignment(&scope, &retired, &replacement("combine"))?;
     let new = ready(&store, &fresh, "editor", "recheck")?;
-    let next = store.claim_assignment(&scope, &new, &attempt("recheck", 0)?)?;
-    store.settle_assignment(&scope, &next, AssignmentOutcome::Verified)?;
+    let next = store.take_for_test(&scope, &new, &attempt("recheck", 0)?)?;
+    store.finish_for_test(&scope, &next, AssignmentOutcome::Verified)?;
     assert_eq!(
         store.list_running_work_items()?,
         Vec::<WorkQueueItem>::new()
@@ -518,10 +502,9 @@ fn off_page_replacement_refreshes_bindings_without_resetting_the_cursor() -> Tes
     let workers = ["shared".to_owned()];
     let first = prepare(&store, &goals[0], "primary")?;
     let first = ready(&store, &first, "shared", "first")?;
+    let first = store.take_for_test(&scope, &first, &attempt("first", 0)?)?;
     let first =
-        store.claim_assignment(&scope, &first, &attempt("first", 0)?)?;
-    let first =
-        store.settle_assignment(&scope, &first, AssignmentOutcome::Verified)?;
+        store.finish_for_test(&scope, &first, AssignmentOutcome::Verified)?;
     let second = prepare(&store, &goals[2], "second")?;
     let second = ready(&store, &second, "shared", "second")?;
     let before = store.page_assignments(&scope, &page, &workers)?;
@@ -621,5 +604,192 @@ fn busy_retirement_retries_scrub_only_the_deleted_root() -> Test {
     )?;
     assert_eq!(remaining, 1);
     assert_eq!(store.task_assignments(&other, &peer)?, intact);
+    Ok(())
+}
+
+use flowy_agent_store::{
+    AttemptId, IntakeClaimOutcome, IntakeClaimRequest, IntakeSettleRequest,
+    IntakeStatus, ReceiptId,
+};
+
+fn request(
+    a: &RouterAssignment,
+    attempt: &AssignmentAttempt,
+) -> Test<IntakeClaimRequest> {
+    Ok(IntakeClaimRequest {
+        receipt_id: ReceiptId::new(
+            a.receipt_id.as_deref().ok_or("missing receipt")?,
+        )?,
+        session_id: Some(SessionId::new(
+            a.work_id.as_deref().ok_or("missing session")?,
+        )?),
+        submission_id: Some(attempt.submission_id.clone()),
+        slot: Some(attempt.slot),
+        now_ms: attempt.now_ms,
+        lease_until_ms: i64::MAX,
+    })
+}
+
+trait ExecutionFixture {
+    fn take_for_test(
+        &self,
+        scope: &RouterTaskScope,
+        a: &RouterAssignment,
+        attempt: &AssignmentAttempt,
+    ) -> Test<RouterAssignment>;
+    fn finish_for_test(
+        &self,
+        scope: &RouterTaskScope,
+        a: &RouterAssignment,
+        outcome: AssignmentOutcome,
+    ) -> Test<RouterAssignment>;
+}
+
+impl ExecutionFixture for RuntimeStore {
+    fn take_for_test(
+        &self,
+        scope: &RouterTaskScope,
+        a: &RouterAssignment,
+        attempt: &AssignmentAttempt,
+    ) -> Test<RouterAssignment> {
+        let (lease, _) = self.acquire_execution_authority()?;
+        let req = request(a, attempt)?;
+        let IntakeClaimOutcome::Claimed(issued) =
+            self.claim_work_assignment(&lease, scope, a, &req)?
+        else {
+            return Err("not claimable".into());
+        };
+        let read = self.assignment(scope, &a.assignment_id)?;
+        assert_eq!(
+            read.attempt_id.as_deref(),
+            issued.attempt_id.as_ref().map(AttemptId::as_str)
+        );
+        lease.mark_clean_exit(self)?;
+        Ok(read)
+    }
+    fn finish_for_test(
+        &self,
+        scope: &RouterTaskScope,
+        a: &RouterAssignment,
+        outcome: AssignmentOutcome,
+    ) -> Test<RouterAssignment> {
+        let (lease, _) = self.acquire_execution_authority()?;
+        let receipt_id =
+            ReceiptId::new(a.receipt_id.as_deref().ok_or("no receipt")?)?;
+        let row = self.get_intake(&receipt_id)?.ok_or("missing receipt")?;
+        if !row.status.is_terminal() {
+            let terminal_status = match outcome {
+                AssignmentOutcome::Verified | AssignmentOutcome::Missing => {
+                    IntakeStatus::Completed
+                }
+                AssignmentOutcome::Failed => IntakeStatus::Failed,
+                AssignmentOutcome::Cancelled => IntakeStatus::Cancelled,
+                AssignmentOutcome::Uncertain => IntakeStatus::NeedsVerification,
+            };
+            self.settle_intake(
+                &lease,
+                &IntakeSettleRequest {
+                    receipt_id,
+                    attempt_id: AttemptId::new(
+                        a.attempt_id.as_deref().ok_or("no attempt")?,
+                    )?,
+                    goal_rev: a.goal_rev,
+                    auth_epoch: row.auth_epoch,
+                    stop_epoch: row.stop_epoch,
+                    terminal_status,
+                    delivery_path: None,
+                    delivery_sha256: None,
+                    error_summary: None,
+                    followup_key: None,
+                    now_ms: 3,
+                },
+            )?;
+        }
+        lease.mark_clean_exit(self)?;
+        Ok(self.settle_assignment(scope, a, outcome)?)
+    }
+}
+
+#[test]
+fn r10_claim_one_assignment_wins_and_retirement_preserves_its_receipt() -> Test
+{
+    let db = Fixture::new()?;
+    let store = db.open()?;
+    let scope = home();
+    let task = &plan(&store, &scope, 1)?[0];
+    let a = ready(&store, &prepare(&store, task, "race")?, "worker", "one")?;
+    let (lease, _) = store.acquire_execution_authority()?;
+    let req = request(&a, &attempt("one", 0)?)?;
+    let mut wrong = req.clone();
+    wrong.session_id = Some(SessionId::new("other")?);
+    assert!(
+        store
+            .claim_work_assignment(&lease, &scope, &a, &wrong)
+            .is_err()
+    );
+    for other in [
+        RouterTaskScope {
+            root_session_id: "other".into(),
+            ..home()
+        },
+        RouterTaskScope {
+            scope_key: "other".into(),
+            ..home()
+        },
+    ] {
+        assert!(
+            store
+                .claim_work_assignment(&lease, &other, &a, &req)
+                .is_err()
+        );
+    }
+    assert!(matches!(
+        store.claim_intake(&lease, &req)?,
+        IntakeClaimOutcome::NotClaimable { .. }
+    ));
+    let barrier = Barrier::new(2);
+    let won = std::thread::scope(|threads| {
+        let take = || {
+            barrier.wait();
+            matches!(
+                store.claim_work_assignment(&lease, &scope, &a, &req),
+                Ok(IntakeClaimOutcome::Claimed(_))
+            )
+        };
+        let one = threads.spawn(take);
+        let two = take();
+        (one.join().unwrap(), two)
+    });
+    assert_ne!(won.0, won.1);
+    let row = store.get_intake(&req.receipt_id)?.unwrap();
+    assert_eq!(row.attempts, 1);
+    assert_eq!(
+        store
+            .assignment(&scope, &a.assignment_id)?
+            .attempt_id
+            .as_deref(),
+        row.attempt_id.as_ref().map(AttemptId::as_str)
+    );
+    assert_eq!(
+        inspect(&db)?.query_row(
+            "SELECT count(*) FROM work_queue",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        0
+    );
+    store.retire_router_tasks(&scope.root_session_id)?;
+    lease.mark_clean_exit(&store)?;
+    drop(store);
+    let reopened = db.open()?;
+    assert_eq!(
+        reopened.get_intake(&req.receipt_id)?.unwrap().status,
+        IntakeStatus::Cancelled
+    );
+    assert!(reopened.assignment(&scope, &a.assignment_id).is_err());
+    assert_eq!(
+        reopened.list_running_work_items()?,
+        [] as [WorkQueueItem; 0]
+    );
     Ok(())
 }

@@ -44,8 +44,13 @@ impl RuntimeStore {
             let prior_goal=task.goal_rev;
             let graph_changed = task.apply(change)?;
             if task.deleted || task.goal_rev != prior_goal {
-                conn.execute("UPDATE work_queue SET status='cancelled' WHERE status='queued' AND task_id IN
-                    (SELECT receipt_id FROM task_assignments WHERE task_id=?1 AND goal_rev=?2)",params![id.as_str(),prior_goal])?;
+                let now=self.intake_now_ms(0);
+                let receipts=conn.prepare("SELECT receipt_id FROM unified_intake WHERE board_task_id=?1 AND goal_rev=?2 AND status IN ('prepared','queued','claimed','running')")?
+                    .query_map(params![id.as_str(),prior_goal],|row|row.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
+                for receipt in receipts{
+                    crate::sqlite_runtime::unified_intake::cancel_receipt(conn,&receipt,now)?;
+                }
+                crate::sqlite_runtime::unified_intake::bump_visible_revision_in_tx(conn,now)?;
                 conn.execute("UPDATE task_assignments SET phase='cancelled',ready=0,row_rev=row_rev+1
                     WHERE task_id=?1 AND goal_rev=?2 AND phase IN ('prepared','reserved','bound')",params![id.as_str(),prior_goal])?;
             }

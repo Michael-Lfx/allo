@@ -822,8 +822,8 @@ mod router_core_tests {
     }
 
     #[test]
-    fn dispatch_origin_and_submission_attribution_roundtrip_and_survive_compaction()
-     {
+    fn dispatch_origin_and_submission_attribution_roundtrip_and_survive_reopen()
+    {
         let scratch = Scratch::new("dispatch-origin-compact");
         let queue = AcceptanceQueue::new(&scratch.0);
         let origin = DispatchOrigin {
@@ -860,8 +860,7 @@ mod router_core_tests {
         assert_eq!(found.id, accepted.id);
         assert_eq!(found.origin_message_id.as_deref(), Some("submission-0001"));
 
-        // Exhaust with intermediate release+renew so compaction genuinely
-        // shrinks the journal, then retry dead & compact -> origin survives.
+        // Retry after release and renewal, preserving the dispatch origin.
         queue
             .take(&accepted.id, "att-0", 105, 5_000)
             .unwrap()
@@ -884,13 +883,13 @@ mod router_core_tests {
             retried.dispatch_identity.as_deref(),
             Some("req:req-origin")
         );
-        assert!(queue.compact_with_thresholds(1, 1).unwrap());
-        let compacted = queue.get(&retried.id).unwrap().unwrap();
+        let queue = AcceptanceQueue::new(&scratch.0);
+        let reloaded = queue.get(&retried.id).unwrap().unwrap();
         assert_eq!(
-            compacted.origin_message_id.as_deref(),
+            reloaded.origin_message_id.as_deref(),
             Some("submission-0001")
         );
-        assert_eq!(compacted.router_session_id.as_deref(), Some("r-1"));
+        assert_eq!(reloaded.router_session_id.as_deref(), Some("r-1"));
 
         let legacy: SessionRecord =
             serde_json::from_str(r#"{"id":"legacy-attr","messages":[]}"#)

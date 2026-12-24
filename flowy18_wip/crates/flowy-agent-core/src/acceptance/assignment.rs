@@ -1,8 +1,7 @@
-//! Journal operations reserved for explicitly authorized Router assignments.
+//! Snapshot operations reserved for explicitly authorized Router assignments.
 //! The host owns the durable assignment record and validates it before every
-//! claim. An absent journal entry alone never authorizes a new acceptance.
+//! claim. An absent snapshot entry alone never authorizes a new acceptance.
 
-use std::collections::BTreeSet;
 use std::io;
 use std::sync::PoisonError;
 
@@ -12,8 +11,7 @@ use crate::retry_policy::{RetrySafetyDecision, evaluate_retry_safety};
 
 use super::{
     AcceptReceiptRequest, AcceptanceQueue, AcceptedMessage, DispatchOrigin,
-    JournalEntry, PromptSubmission, fs, new_receipt_id,
-    receipt_text_for_submission, replay_bytes,
+    PromptSubmission, new_receipt_id, receipt_text_for_submission,
 };
 
 pub(super) const PREFIX: &str = "assignment-accepted-";
@@ -24,15 +22,14 @@ fn valid_key(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
-fn invalid_journal() -> io::Error {
+fn invalid_snapshot() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "ambiguous or damaged assignment journal",
+        "ambiguous or damaged assignment snapshot",
     )
 }
 
-/// A separate event keeps pre-assignment readers from executing it as ordinary
-/// work, even when they cannot open the current runtime database.
+/// Validate all assignment identity fields before accepting or restoring metadata.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AssignmentAcceptance {
@@ -86,16 +83,6 @@ impl AssignmentAcceptance {
 }
 
 impl AcceptedMessage {
-    pub(super) fn acknowledgement_entry(&self) -> io::Result<JournalEntry> {
-        Ok(JournalEntry::AssignmentAcknowledged {
-            id: self.id.clone(),
-            assignment_id: self
-                .assignment_id
-                .clone()
-                .ok_or_else(invalid_journal)?,
-        })
-    }
-
     /// Includes damaged reserved identifiers so they cannot enter ordinary
     /// claim or retry paths even if the assignment marker was lost.
     #[must_use]
@@ -111,9 +98,12 @@ impl AcceptedMessage {
             assignment_id: self
                 .assignment_id
                 .clone()
-                .ok_or_else(invalid_journal)?,
-            worker_id: self.session_hint.clone().ok_or_else(invalid_journal)?,
-            submission: self.submission.clone().ok_or_else(invalid_journal)?,
+                .ok_or_else(invalid_snapshot)?,
+            worker_id: self
+                .session_hint
+                .clone()
+                .ok_or_else(invalid_snapshot)?,
+            submission: self.submission.clone().ok_or_else(invalid_snapshot)?,
             origin: DispatchOrigin {
                 router_session_id: self.router_session_id.clone(),
                 origin_message_id: self.origin_message_id.clone(),
@@ -130,7 +120,7 @@ impl AcceptedMessage {
             || self.quarantined
             || self.session_hint != self.target_session_id
         {
-            return Err(invalid_journal());
+            return Err(invalid_snapshot());
         }
         Ok(event)
     }
@@ -138,8 +128,8 @@ impl AcceptedMessage {
 
 impl AcceptanceQueue {
     /// Call only after the host has durably accounted for this exact terminal
-    /// receipt. Until then even old completions must survive journal compaction.
-    /// A repeated acknowledgement succeeds without appending another record.
+    /// receipt.
+    /// A repeated acknowledgement succeeds without writing again.
     pub fn acknowledge_assignment(
         &self,
         receipt: &AcceptedMessage,
@@ -163,15 +153,15 @@ impl AcceptanceQueue {
             return Ok(false);
         }
         if !acknowledged {
-            self.append_locked(&receipt.acknowledgement_entry()?)?;
-            self.maybe_compact_after_terminal();
+            let before = current.body()?;
+            current.assignment_acknowledged = true;
+            self.save(Some(before), &current)?;
         }
         Ok(true)
     }
 
     /// Only the holder of a fresh, persisted assignment reservation may call
-    /// this. Recovery must use [`Self::find_assignment`] because compaction may
-    /// already have removed an older terminal receipt.
+    /// this. Recovery must use [`Self::find_assignment`] because the original acceptance may already have committed.
     pub fn accept_assignment(
         &self,
         assignment_id: &str,
@@ -209,14 +199,11 @@ impl AcceptanceQueue {
             }
             return Ok(receipt);
         }
-        self.append_locked(&JournalEntry::AssignmentAccepted(Box::new(
-            event.clone(),
-        )))?;
-        Ok(event.into_receipt())
+        let receipt = event.into_receipt();
+        self.save(None, &receipt)?;
+        Ok(receipt)
     }
 
-    /// Missing files, incomplete tails, duplicate receipts, or invalid records
-    /// are errors. No match in a readable journal still requires host review.
     pub fn find_assignment(
         &self,
         assignment_id: &str,
@@ -237,67 +224,25 @@ impl AcceptanceQueue {
                 "invalid assignment id",
             ));
         }
-        Ok(self
-            .checked_receipts_locked(fresh_reservation)?
-            .into_iter()
-            .find(|receipt| {
-                receipt.assignment_id.as_deref() == Some(assignment_id)
-            }))
-    }
-
-    pub(super) fn receipts_for_update_locked(
-        &self,
-        id: &str,
-    ) -> io::Result<Vec<AcceptedMessage>> {
-        if id.starts_with(PREFIX) {
-            self.checked_receipts_locked(false)
-        } else {
-            Ok(self.replay_detailed_locked()?.0)
-        }
-    }
-
-    fn checked_receipts_locked(
-        &self,
-        fresh_reservation: bool,
-    ) -> io::Result<Vec<AcceptedMessage>> {
-        let bytes = match fs::read(Self::path(&self.root)) {
-            Err(error)
-                if fresh_reservation
-                    && error.kind() == io::ErrorKind::NotFound =>
-            {
-                return Ok(Vec::new());
-            }
-            result => result?,
+        let Some(store) = self.store(false)? else {
+            return if fresh_reservation {
+                Ok(None)
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "missing receipt store",
+                ))
+            };
         };
-        // The ordinary replay path deliberately tolerates a torn tail. An
-        // incomplete journal cannot establish uniqueness across a crash.
-        if !bytes.ends_with(b"\n") || std::str::from_utf8(&bytes).is_err() {
-            return Err(invalid_journal());
-        }
-        let (receipts, by_id, _, _, _, damaged) = replay_bytes(&bytes);
-        if damaged || receipts.len() != by_id.len() {
-            return Err(invalid_journal());
-        }
-        let mut seen = BTreeSet::new();
-        for receipt in receipts.iter().filter(|receipt| receipt.is_assignment())
-        {
-            if receipt.quarantined
-                || receipt.session_hint != receipt.target_session_id
-                || !seen.insert(
-                    receipt
-                        .assignment_id
-                        .as_deref()
-                        .ok_or_else(invalid_journal)?,
-                )
-            {
-                return Err(invalid_journal());
-            }
-        }
-        Ok(receipts)
+        store
+            .receipt_for_assignment(assignment_id)
+            .map_err(io::Error::other)?
+            .map(AcceptedMessage::decode)
+            .transpose()
     }
 
     /// The host must first check the database binding, version and authority.
-    /// Re-check both journal identities under the same lock as the lease.
+    /// Re-check both snapshot identities under the same lock as the lease.
     pub fn take_assignment(
         &self,
         assignment_id: &str,
@@ -343,28 +288,26 @@ impl AcceptanceQueue {
     ) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let receipts = self.receipts_for_update_locked(id)?;
-        if !receipts.iter().any(|r| {
-            r.id == id
-                && r.assignment_id.is_some()
-                && !r.cancelled
-                && !r.dead
-                && r.completed_at_ms.is_none()
-                && r.pending_effects.is_empty()
-                && !r.needs_verification
-                && r.lease
-                    .as_ref()
-                    .is_some_and(|lease| lease.attempt_id == attempt_id)
-        }) {
+        let Some(mut receipt) = self.get(id)? else {
+            return Ok(false);
+        };
+        if !(receipt.id == id
+            && receipt.assignment_id.is_some()
+            && !receipt.cancelled
+            && !receipt.dead
+            && receipt.completed_at_ms.is_none()
+            && receipt.pending_effects.is_empty()
+            && !receipt.needs_verification
+            && receipt
+                .lease
+                .as_ref()
+                .is_some_and(|lease| lease.attempt_id == attempt_id))
+        {
             return Ok(false);
         }
-        self.append_locked(&JournalEntry::Released {
-            id: id.to_owned(),
-            attempt_id: attempt_id.to_owned(),
-            retry_after_ms: 0,
-            unstarted: true,
-            at_ms: now_ms,
-        })?;
+        let before = receipt.body()?;
+        receipt.release_attempt(now_ms, 0, true);
+        self.save(Some(before), &receipt)?;
         Ok(true)
     }
 }

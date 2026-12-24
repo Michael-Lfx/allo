@@ -1,7 +1,5 @@
-//! White-box `acceptance` unit tests exercising crate-private cache,
-//! journal compaction, and replay-stat instrumentation.
-//!
-//! Public-API integration tests live in `crates/flowy-agent-core/tests/acceptance.rs`.
+//! White-box receipt tests cover snapshot fidelity, malformed metadata and transaction conflicts.
+use flowy_core::fs;
 
 use super::*;
 
@@ -124,235 +122,77 @@ fn knowledge_entry_serde_omits_body_and_accepts_minimal_payload() {
 }
 
 #[test]
-fn tail_cache_hits_unchanged_and_incrementally_parses_appends_including_torn_tail()
- {
-    let root = temp_root("tail-cache-incremental");
-    let queue = AcceptanceQueue::new(&root);
-    // Write enough entries so file exceeds 4096 bytes (exercises separate
-    // head and tail boundary slices).
-    let padding = "x".repeat(256);
-    for i in 0..24_u64 {
-        let _ = queue
-            .accept(Some("sess"), &format!("msg-{i}-{padding}"), 1_000 + i)
-            .expect("accept");
-    }
-    let path = AcceptanceQueue::path(&root);
-    assert!(fs::metadata(&path).unwrap().len() > 4096);
-
-    let _ = take_replay_stats();
-    let initial = queue.all().expect("initial replay");
-    assert_eq!(initial.len(), 24);
+fn snapshot_rejects_stale_rewrite_and_preserves_durable_state() {
+    let root = temp_root("stale-write");
+    let q = AcceptanceQueue::new(&root);
+    let old = q.accept(None, "first", 100).unwrap();
+    let before = old.body().unwrap();
+    let current = q.take(&old.id, "a", 101, 99).unwrap().unwrap();
+    assert!(q.save(Some(before), &old).is_err());
     assert_eq!(
-        take_replay_stats(),
-        ReplayStats {
-            cache_hits: 0,
-            tail_parses: 0,
-            full_replays: 1
-        }
+        AcceptanceQueue::new(&root).get(&old.id).unwrap(),
+        Some(current)
     );
-
-    // Unchanged second read must hit cache directly without full replay.
-    let cached_read = queue.all().expect("cached replay");
-    assert_eq!(cached_read, initial);
-    assert_eq!(
-        take_replay_stats(),
-        ReplayStats {
-            cache_hits: 1,
-            tail_parses: 0,
-            full_replays: 0
-        }
-    );
-
-    // Append a torn trailing fragment without `\n`: parsed_len must NOT
-    // advance across the partial fragment, and incremental tail read must
-    // tolerate it cleanly.
-    let raw_before_torn = fs::read(&path).expect("read before torn");
-    {
-        let mut handle = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .expect("open append");
-        handle
-            .write_all(br#"{"event":"accepted","id":"torn-"#)
-            .expect("write torn");
-    }
-    let with_torn = queue.all().expect("replay with torn");
-    assert_eq!(with_torn.len(), 24);
-    assert_eq!(
-        take_replay_stats(),
-        ReplayStats {
-            cache_hits: 0,
-            tail_parses: 1,
-            full_replays: 0
-        }
-    );
-
-    // Complete the torn fragment externally into a valid `\n`-terminated
-    // line; incremental tail parse must pick up ONLY from previous
-    // `parsed_len` (`raw_before_torn.len()`).
-    let completed_line = JournalEntry::Accepted {
-        id: "ext-completed".into(),
-        session_hint: Some("sess".into()),
-        text: "completed externally".into(),
-        at_ms: 2_000,
-        strict_target: false,
-        dispatch_request_id: None,
-        router_session_id: None,
-        origin_message_id: None,
-        dispatch_identity: None,
-        dispatch_fingerprint: None,
-        draft_target: None,
-        expected_task_version: None,
-        dependency: None,
-        expected_deliverables: Vec::new(),
-        expected_write_paths: Vec::new(),
-        submission: None,
-    };
-    let mut repaired_bytes = raw_before_torn;
-    repaired_bytes
-        .extend_from_slice(&serde_json::to_vec(&completed_line).unwrap());
-    repaired_bytes.push(b'\n');
-    fs::write(&path, &repaired_bytes).expect("write completed");
-
-    let after_complete = queue.all().expect("replay after external line");
-    assert_eq!(after_complete.len(), 25);
-    assert_eq!(after_complete[24].id, "ext-completed");
-    assert_eq!(
-        take_replay_stats(),
-        ReplayStats {
-            cache_hits: 0,
-            tail_parses: 1,
-            full_replays: 0
-        }
-    );
-
-    fs::remove_dir_all(&root).expect("cleanup");
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
-fn tail_cache_fails_closed_on_truncation_and_same_length_head_or_tail_rewrite()
-{
-    let root = temp_root("tail-cache-fail-closed");
-    let queue = AcceptanceQueue::new(&root);
-    let padding = "p".repeat(256);
-    for i in 0..30_u64 {
-        queue
-            .accept(Some("home"), &format!("item-{i:02}-{padding}"), 1_000 + i)
-            .expect("accept");
-    }
-    let path = AcceptanceQueue::path(&root);
-    let original = fs::read(&path).expect("read original");
-    assert!(original.len() > 8192);
-
-    let _ = take_replay_stats();
-    let first = queue.all().expect("prime cache");
-    assert_eq!(first.len(), 30);
-    assert_eq!(take_replay_stats().full_replays, 1);
-
-    // 1) Same-length external rewrite inside head (first 4096 bytes) must
-    //    fail closed via boundary mismatch and fall back to full replay.
-    let mut head_mutated = original.clone();
-    let needle = b"item-00-p";
-    let head_pos = head_mutated
-        .windows(needle.len())
-        .position(|w| w == needle)
-        .expect("needle in head");
-    assert!(head_pos < 4096);
-    head_mutated[head_pos..head_pos + needle.len()]
-        .copy_from_slice(b"item-00-Q");
-    assert_eq!(head_mutated.len(), original.len());
-    fs::write(&path, &head_mutated).expect("write head mutated");
-
-    let after_head_rewrite = queue.all().expect("replay after head rewrite");
-    assert_eq!(take_replay_stats().full_replays, 1);
-    assert!(after_head_rewrite[0].text.starts_with("item-00-Q"));
-
-    // 2) Same-length external rewrite inside tail (last 4096 bytes) must
-    //    also fail closed and re-read from offset 0.
-    let mut tail_mutated = head_mutated.clone();
-    let tail_needle = b"item-29-p";
-    let tail_pos = tail_mutated
-        .windows(tail_needle.len())
-        .position(|w| w == tail_needle)
-        .expect("needle in tail");
-    assert!(tail_pos + 4096 >= tail_mutated.len());
-    tail_mutated[tail_pos..tail_pos + tail_needle.len()]
-        .copy_from_slice(b"item-29-Z");
-    assert_eq!(tail_mutated.len(), head_mutated.len());
-    fs::write(&path, &tail_mutated).expect("write tail mutated");
-
-    let after_tail_rewrite = queue.all().expect("replay after tail rewrite");
-    assert_eq!(take_replay_stats().full_replays, 1);
-    assert!(after_tail_rewrite[29].text.starts_with("item-29-Z"));
-
-    // 3) External truncation (`len < parsed_len`) must invalidate and fall
-    //    back to full offset-0 replay.
-    let first_line_end = tail_mutated
-        .iter()
-        .position(|&b| b == b'\n')
-        .expect("newline")
-        + 1;
-    fs::write(&path, &tail_mutated[..first_line_end])
-        .expect("truncate externally");
-    let after_truncate = queue.all().expect("replay after truncate");
-    assert_eq!(take_replay_stats().full_replays, 1);
-    assert_eq!(after_truncate.len(), 1);
-    assert!(after_truncate[0].text.starts_with("item-00-Q"));
-
-    fs::remove_dir_all(&root).expect("cleanup");
+fn malformed_snapshot_or_mismatched_identity_fails_closed() {
+    let root = temp_root("malformed");
+    let q = AcceptanceQueue::new(&root);
+    let old = q.accept(None, "first", 100).unwrap();
+    let mut malformed = old.snapshot().unwrap();
+    malformed.body.pop();
+    assert!(AcceptedMessage::decode(malformed).is_err());
+    let mut wrong = old.snapshot().unwrap();
+    wrong.id.push('x');
+    assert!(AcceptedMessage::decode(wrong).is_err());
+    let mut wrong_root = old.snapshot().unwrap();
+    wrong_root.root_session_id = Some("foreign".into());
+    assert!(AcceptedMessage::decode(wrong_root).is_err());
+    let mut wrong_state = old.snapshot().unwrap();
+    wrong_state.status = "completed".into();
+    assert!(AcceptedMessage::decode(wrong_state).is_err());
+    assert_eq!(q.get(&old.id).unwrap(), Some(old));
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
-fn tail_cache_stays_bounded_under_max_entries() {
+fn snapshots_are_isolated_across_storage_roots() {
     let mut roots = Vec::new();
-    for i in 0..80_usize {
-        let root = temp_root(&format!("cache-bound-{i}"));
-        let queue = AcceptanceQueue::new(&root);
-        queue.accept(None, "bound", 1_000).expect("accept");
-        let _ = queue.all().expect("populate cache");
-        roots.push(root);
+    for i in 0..65 {
+        let root = temp_root("isolated");
+        let q = AcceptanceQueue::new(&root);
+        let receipt = q.accept(None, &format!("message-{i}"), 100).unwrap();
+        roots.push((root, receipt));
     }
-    let len = cache_registry()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .len();
-    assert!(
-        len <= MAX_CACHE_ENTRIES,
-        "cache size {len} exceeded bound {MAX_CACHE_ENTRIES}"
-    );
-    for root in roots {
-        fs::remove_dir_all(&root).expect("cleanup");
+    for (root, receipt) in roots {
+        assert_eq!(AcceptanceQueue::new(&root).all().unwrap(), vec![receipt]);
+        fs::remove_dir_all(root).unwrap();
     }
 }
 
 #[test]
-fn accept_never_compacts_while_terminal_transition_compacts_preserving_fidelity_across_reopen()
- {
-    let root = temp_root("safe-compact");
+fn mixed_snapshot_states_preserve_fidelity_across_reopen() {
+    let root = temp_root("many");
     let queue = AcceptanceQueue::new(&root);
+    let connection = queue.store(true).unwrap().unwrap();
 
-    // 1) Append 260 completed receipts -> total > 512 lines if completed,
-    //    but first test that `accept` alone NEVER compacts even > 512 lines.
     for i in 0..520_u64 {
         let _ = queue
             .accept(Some("s-init"), &format!("queued-{i}"), 1_000 + i)
             .expect("accept");
     }
-    let path = AcceptanceQueue::path(&root);
-    let accept_only_bytes = fs::read_to_string(&path).expect("read");
-    assert_eq!(
-        accept_only_bytes.lines().count(),
-        520,
-        "accept() must never trigger compaction"
-    );
-
-    // 2) Now build a rich mixed-state journal in a second root:
+    assert_eq!(queue.pending().unwrap().len(), 520);
+    drop(connection);
+    // 2) Now build a rich mixed-state store in a second root:
     //    - 250 completed receipts (various attempts, bindings, releases)
     //    - 10 cancelled receipts
     //    - 2 dead receipts (one un-superseded, one superseded via retry_dead)
     //    - 3 non-terminal receipts (Queued, Running, Released-with-backoff)
     let rich_root = temp_root("safe-compact-rich");
     let rich = AcceptanceQueue::new(&rich_root);
+    let connection = rich.store(true).unwrap().unwrap();
     let target = DraftTarget {
         origin: SessionOrigin::Project {
             project_id: Some("proj-compact".into()),
@@ -421,7 +261,7 @@ fn accept_never_compacts_while_terminal_transition_compacts_preserving_fidelity_
     );
     expected_kept_ids.insert(dead_keep.id.clone());
 
-    // Dead + Superseded (must stay dead & cancelled across compaction so
+    // Dead + Superseded (must stay dead & cancelled across reopening so
     // retry_dead remains idempotent)
     let dead_sup = rich
         .accept(Some("hint-sup"), "dead superseded", 21_100)
@@ -475,16 +315,7 @@ fn accept_never_compacts_while_terminal_transition_compacts_preserving_fidelity_
     expected_kept_ids.insert(nt_released.id);
 
     let before_snapshot = rich.all().expect("snapshot before compact");
-    let rich_path = AcceptanceQueue::path(&rich_root);
-    let lines_before = fs::read_to_string(&rich_path)
-        .expect("read before")
-        .lines()
-        .count();
-    assert!(lines_before > COMPACT_MIN_LINES);
 
-    // Trigger terminal compaction on one more completion (note: all prior
-    // completions already hit COMPACT_MIN_LINES once line 512 was crossed,
-    // and we can also verify compact_with_thresholds directly).
     let final_done = rich
         .accept(Some("hint-final"), "final done", 23_000)
         .expect("final");
@@ -497,29 +328,11 @@ fn accept_never_compacts_while_terminal_transition_compacts_preserving_fidelity_
     );
     expected_kept_ids.insert(final_done.id);
 
-    let lines_after = fs::read_to_string(&rich_path)
-        .expect("read after")
-        .lines()
-        .count();
-    assert!(
-        lines_after < lines_before,
-        "terminal compaction must prune older terminal records ({lines_after} < {lines_before})"
-    );
-
-    // Reopen fresh handle (no cache reuse across handles if invalidated,
-    // and full roundtrip verification).
-    let _ = take_replay_stats();
+    drop(connection);
     let reopened = AcceptanceQueue::new(&rich_root);
-    let after_reopen = reopened.all().expect("replay after compact");
-    assert_eq!(
-        take_replay_stats().full_replays,
-        1,
-        "compaction must invalidate cache"
-    );
-
-    // Verify exact count: 200 newest terminal + 2 dead + 4 non-terminal
-    // (`retried_from_sup`, `nt_queued`, `nt_running`, `nt_released`) = 206.
-    assert_eq!(after_reopen.len(), 206);
+    let after_reopen = reopened.all().unwrap();
+    assert_eq!(after_reopen.len(), before_snapshot.len() + 1);
+    assert_eq!(reopened.visible_at(23030).unwrap().len(), 5);
 
     let before_by_id: HashMap<String, AcceptedMessage> = before_snapshot
         .into_iter()
@@ -537,7 +350,7 @@ fn accept_never_compacts_while_terminal_transition_compacts_preserving_fidelity_
     for id in &expected_kept_ids {
         assert!(
             after_reopen.iter().any(|r| &r.id == id),
-            "expected kept receipt {id} missing after compaction"
+            "expected kept receipt {id} missing after reopening"
         );
     }
     // `retry_dead` on superseded dead receipt must still be rejected!
@@ -555,8 +368,6 @@ fn accept_never_compacts_while_terminal_transition_compacts_preserving_fidelity_
             .is_some()
     );
 
-    // Also test deterministic helper `compact_with_thresholds` does not
-    // compact when below threshold.
     let small_root = temp_root("compact-threshold");
     let small = AcceptanceQueue::new(&small_root);
     for i in 0..5_u64 {
@@ -564,19 +375,15 @@ fn accept_never_compacts_while_terminal_transition_compacts_preserving_fidelity_
         small.take(&r.id, "a", 1_010 + i, 5_000).unwrap().unwrap();
         small.complete(&r.id, "a", 1_020 + i).unwrap();
     }
-    assert!(
-        !small
-            .compact_with_thresholds(100, 1024 * 1024)
-            .expect("below threshold")
-    );
-
+    assert_eq!(small.all().unwrap().len(), 5);
+    assert_eq!(small.active().unwrap(), [] as [AcceptedMessage; 0]);
     fs::remove_dir_all(&root).expect("cleanup");
     fs::remove_dir_all(&rich_root).expect("cleanup");
     fs::remove_dir_all(&small_root).expect("cleanup");
 }
 
 #[test]
-fn prompt_submission_four_path_persistence_and_legacy_compat() {
+fn prompt_submission_four_path_persistence_and_reopen() {
     use crate::{MAX_SKILL_INVOCATIONS, PromptSubmission};
 
     assert_eq!(MAX_SKILL_INVOCATIONS, 5);
@@ -701,34 +508,10 @@ fn prompt_submission_four_path_persistence_and_legacy_compat() {
         .expect("plain accept");
     assert!(plain.submission.is_none());
 
-    // Path (d): Compaction + cold rebuild rebinding + legacy JSONL compatibility.
-    assert!(
-        queue
-            .compact_with_thresholds(1, 0)
-            .expect("compact structured journal")
-    );
-    // Append a legacy journal line lacking `submission` directly to disk.
-    let journal_path = AcceptanceQueue::path(&root);
-    {
-        let mut handle = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&journal_path)
-            .expect("open journal");
-        writeln!(
-            handle,
-            r#"{{"event":"accepted","id":"legacy-001","session_hint":"home","text":"legacy prompt","at_ms":1900}}"#
-        )
-        .expect("write legacy line");
-    }
-    cache_invalidate(&normalize_cache_path(&journal_path));
-    let _ = take_replay_stats();
+    // Reopen all committed states, including ordinary receipts with no structured payload.
     let cold_queue = AcceptanceQueue::new(&root);
-    let recovered_all = cold_queue.all().expect("cold rebuild replay");
-    assert_eq!(
-        take_replay_stats().full_replays,
-        1,
-        "cold rebuild must replay from offset 0 without warm cache"
-    );
+    let recovered_all = cold_queue.all().unwrap();
+
     let recovered = recovered_all
         .iter()
         .find(|item| item.id == retried.id)
@@ -736,24 +519,14 @@ fn prompt_submission_four_path_persistence_and_legacy_compat() {
     // Mandatory reverse assertion preventing silent fallback to `None`.
     assert!(
         recovered.submission.is_some(),
-        "cold rebuild and compaction must preserve PromptSubmission"
+        "cold rebuild and reopening must preserve PromptSubmission"
     );
     assert_eq!(recovered.submission.as_ref(), Some(&submission));
-    let recovered_legacy = recovered_all
-        .iter()
-        .find(|item| item.id == "legacy-001")
-        .expect("legacy receipt deserializes cleanly");
-    assert!(
-        recovered_legacy.submission.is_none(),
-        "legacy journal entry without submission must deserialize as None"
-    );
-    assert_eq!(recovered_legacy.text, "legacy prompt");
+    assert_eq!(cold_queue.get(&plain.id).unwrap(), Some(plain));
+    let mut damaged = accepted.snapshot().unwrap();
+    damaged.body.pop();
+    assert!(AcceptedMessage::decode(damaged).is_err());
 
-    // Path (c): Abnormal recovery / journal overwrite + interior corruption
-    // must clear cached submission state with zero stale leakage while still
-    // rebinding surviving post-corruption structured receipts.
-    let reset_line = r#"{"event":"accepted","id":"reset-plain","session_hint":"home","text":"after reset","at_ms":2000}"#;
-    let corrupt_line = r#"{"event":"accepted","id":"broken-mid"#;
     let post_corrupt_sub = PromptSubmission {
         text: "after corruption".to_owned(),
         display_text: Some("/demo after corruption".to_owned()),
@@ -765,56 +538,17 @@ fn prompt_submission_four_path_persistence_and_legacy_compat() {
         attachments: Vec::new(),
         quote: None,
     };
-    let post_entry = JournalEntry::Accepted {
-        id: "post-corrupt-structured".to_owned(),
-        session_hint: Some("router-2".to_owned()),
-        text: post_corrupt_sub.text.clone(),
-        at_ms: 2_100,
-        strict_target: false,
-        dispatch_request_id: None,
-        router_session_id: None,
-        origin_message_id: None,
-        dispatch_identity: None,
-        dispatch_fingerprint: None,
-        draft_target: None,
-        expected_task_version: None,
-        dependency: None,
-        expected_deliverables: Vec::new(),
-        expected_write_paths: Vec::new(),
-        submission: Some(Box::new(post_corrupt_sub.clone())),
-    };
-    let post_line =
-        serde_json::to_string(&post_entry).expect("serialize post entry");
-    fs::write(
-        &journal_path,
-        format!(
-            "{reset_line}\n{corrupt_line}\n{post_line}\n{{\"event\":\"torn"
-        ),
-    )
-    .expect("overwrite journal for abnormal recovery");
+    let post = cold_queue
+        .accept_with_submission(
+            Some("router-2"),
+            post_corrupt_sub.clone(),
+            false,
+            None,
+            2100,
+        )
+        .unwrap();
+    let post_recovered = cold_queue.get(&post.id).unwrap().unwrap();
 
-    let after_abnormal = cold_queue.all().expect("replay after overwrite");
-    assert!(
-        cold_queue
-            .has_interior_corruption()
-            .expect("detect corruption")
-    );
-    assert!(
-        after_abnormal.iter().all(|item| item.id != accepted.id),
-        "overwritten journal must not leak stale cached receipts"
-    );
-    let reset_plain = after_abnormal
-        .iter()
-        .find(|item| item.id == "reset-plain")
-        .expect("reset plain receipt");
-    assert!(
-        reset_plain.submission.is_none(),
-        "overwritten plain receipt must not inherit stale submission"
-    );
-    let post_recovered = after_abnormal
-        .iter()
-        .find(|item| item.id == "post-corrupt-structured")
-        .expect("post-corruption structured receipt");
     assert!(post_recovered.submission.is_some());
     assert_eq!(post_recovered.submission.as_ref(), Some(&post_corrupt_sub));
 
@@ -860,4 +594,270 @@ fn prompt_submission_four_path_persistence_and_legacy_compat() {
     assert!(skill_receipt.submission.is_some());
 
     fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[test]
+fn offline_relocation_is_atomic_and_preserves_receipt_identity() {
+    let root = temp_root("relocate");
+    let queue = AcceptanceQueue::new(&root);
+    let target = DraftTarget {
+        origin: SessionOrigin::Home,
+        workspace: Some(SessionWorkspace {
+            root: PathBuf::from("/old"),
+        }),
+        role: SessionRole::Router,
+    };
+    let first = queue
+        .accept_with_submission(
+            None,
+            sample_structured_submission(),
+            false,
+            Some(target),
+            100,
+        )
+        .unwrap();
+    let other = queue.accept(None, "second", 101).unwrap();
+    assert!(
+        queue
+            .relocate_receipts(|value| {
+                if value["id"] == first.id {
+                    value["draft_target"]["workspace"]["root"] = "/new".into();
+                } else {
+                    value["id"] = "invalid".into();
+                }
+            })
+            .is_err()
+    );
+    assert_eq!(queue.get(&first.id).unwrap().unwrap(), first);
+    queue
+        .relocate_receipts(|value| {
+            if value["id"] == first.id {
+                value["draft_target"]["workspace"]["root"] = "/new".into();
+                value["submission"]["attachments"][1]["path"] =
+                    "/new/shot.png".into();
+            }
+        })
+        .unwrap();
+    let relocated =
+        AcceptanceQueue::new(&root).get(&first.id).unwrap().unwrap();
+    assert_eq!(
+        relocated.draft_target.unwrap().workspace.unwrap().root,
+        PathBuf::from("/new")
+    );
+    assert_eq!(
+        relocated.submission.unwrap().attachments[1].path,
+        PathBuf::from("/new/shot.png")
+    );
+    assert_eq!(queue.get(&other.id).unwrap().unwrap(), other);
+    assert!(
+        queue
+            .take(&first.id, "after-move", 102, 100)
+            .unwrap()
+            .is_some()
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn prefiltered_queries_preserve_order_cancellation_completed_and_decode_validation()
+ {
+    let root = temp_root("prefiltered-queries");
+    let queue = AcceptanceQueue::new(&root);
+
+    // Missing runtime.sqlite behaves identically to `all()` / `active()`.
+    assert_eq!(
+        queue.non_cancelled_work_receipts(None).unwrap(),
+        [] as [AcceptedMessage; 0]
+    );
+    assert_eq!(
+        queue.non_cancelled_work_receipts(Some("r-a")).unwrap(),
+        [] as [AcceptedMessage; 0]
+    );
+    assert_eq!(
+        queue.receipts_for_roots(&["r-a"], &[]).unwrap(),
+        [] as [AcceptedMessage; 0]
+    );
+    assert_eq!(
+        queue.child_work_receipts(&["r-a"], &[]).unwrap(),
+        [] as [AcceptedMessage; 0]
+    );
+
+    for i in 0..20_u64 {
+        let noise = queue.accept(None, "cancelled history", 10 + i).unwrap();
+        assert!(queue.cancel(&noise.id, 10 + i).unwrap());
+    }
+
+    let origin_for = |router: &str| DispatchOrigin {
+        router_session_id: Some(router.to_owned()),
+        ..DispatchOrigin::default()
+    };
+    let a_queued = queue
+        .accept_strict_with_origin(
+            "w-a1",
+            "a queued",
+            Some("req-a1"),
+            origin_for("r-a"),
+            100,
+        )
+        .unwrap();
+    let a_completed = queue
+        .accept_strict_with_origin(
+            "w-a1",
+            "a completed",
+            Some("req-a2"),
+            origin_for("r-a"),
+            101,
+        )
+        .unwrap();
+    queue.take(&a_completed.id, "att-a2", 101, 60_000).unwrap();
+    assert!(queue.complete(&a_completed.id, "att-a2", 102).unwrap());
+
+    let a_cancelled = queue
+        .accept_strict_with_origin(
+            "w-a1",
+            "a cancelled",
+            Some("req-a3"),
+            origin_for("r-a"),
+            103,
+        )
+        .unwrap();
+    assert!(queue.cancel(&a_cancelled.id, 103).unwrap());
+
+    let a_dead = queue
+        .accept_strict_with_origin(
+            "w-a1",
+            "a dead",
+            Some("req-a4"),
+            origin_for("r-a"),
+            104,
+        )
+        .unwrap();
+    queue.take(&a_dead.id, "att-a4", 104, 60_000).unwrap();
+    assert!(queue.give_up(&a_dead.id, "att-a4", 105).unwrap());
+    let a_retried = queue.retry_dead(&a_dead.id, 106).unwrap().unwrap();
+
+    let _a_user = queue.accept(Some("r-a"), "router input", 107).unwrap();
+
+    let b_completed = queue
+        .accept_strict_with_origin(
+            "w-b1",
+            "b completed",
+            Some("req-b1"),
+            origin_for("r-b"),
+            108,
+        )
+        .unwrap();
+    queue.take(&b_completed.id, "att-b1", 108, 60_000).unwrap();
+    assert!(queue.complete(&b_completed.id, "att-b1", 109).unwrap());
+
+    let all = queue.all().unwrap();
+    let expected_a_work: Vec<_> = all
+        .iter()
+        .filter(|r| {
+            r.is_work_receipt()
+                && !r.cancelled
+                && r.router_session_id.as_deref() == Some("r-a")
+        })
+        .cloned()
+        .collect();
+    assert_eq!(
+        queue.non_cancelled_work_receipts(Some("r-a")).unwrap(),
+        expected_a_work
+    );
+    assert!(
+        expected_a_work
+            .iter()
+            .any(|r| r.id == a_completed.id && r.completed_at_ms.is_some())
+    );
+    assert!(expected_a_work.iter().any(|r| r.id == a_retried.id));
+
+    let expected_all_work: Vec<_> = all
+        .iter()
+        .filter(|r| {
+            r.is_work_receipt() && !r.cancelled && r.router_session_id.is_some()
+        })
+        .cloned()
+        .collect();
+    assert_eq!(
+        queue.non_cancelled_work_receipts(None).unwrap(),
+        expected_all_work
+    );
+
+    let expected_roots: Vec<_> = all
+        .iter()
+        .filter(|r| {
+            r.router_session_id.as_deref().or(r.session_hint.as_deref())
+                == Some("r-a")
+                || r.id == b_completed.id
+        })
+        .cloned()
+        .collect();
+    assert_eq!(
+        queue
+            .receipts_for_roots(&["r-a", "r-a"], &[b_completed.id.as_str()])
+            .unwrap(),
+        expected_roots
+    );
+
+    let expected_child_work: Vec<_> = all
+        .iter()
+        .filter(|r| {
+            let active = !r.cancelled && r.completed_at_ms.is_none();
+            let dead_cancelled = r.cancelled
+                && r.dead
+                && r.router_session_id.as_deref().or(r.session_hint.as_deref())
+                    == Some("r-a");
+            active || dead_cancelled || r.id == a_completed.id
+        })
+        .cloned()
+        .collect();
+    let actual_child_work = queue
+        .child_work_receipts(&["r-a", "w-a1"], &[a_completed.id.as_str()])
+        .unwrap();
+    assert_eq!(actual_child_work, expected_child_work);
+    assert!(
+        actual_child_work
+            .iter()
+            .any(|r| r.id == a_dead.id && r.dead && r.cancelled)
+    );
+    assert!(actual_child_work.iter().any(|r| r.id == a_completed.id));
+
+    // Decode integrity check still rejects status/body mismatches with InvalidData.
+    let mut corrupt_msg = a_queued;
+    corrupt_msg.id = "corrupt-work".to_owned();
+    corrupt_msg.router_session_id = Some("r-corrupt".to_owned());
+    corrupt_msg.cancelled = true;
+    let mut corrupt_snap = corrupt_msg.snapshot().unwrap();
+    corrupt_snap.status = "queued".to_owned();
+    RuntimeStore::shared_receipt_store(&root, true)
+        .unwrap()
+        .unwrap()
+        .apply_receipt_changes(&[ReceiptChange {
+            before: None,
+            after: corrupt_snap,
+        }])
+        .unwrap();
+    assert_eq!(
+        queue
+            .non_cancelled_work_receipts(Some("r-corrupt"))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(
+        queue
+            .receipts_for_roots(&["r-corrupt"], &[])
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(
+        queue
+            .child_work_receipts(&["r-corrupt"], &[])
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+
+    fs::remove_dir_all(root).unwrap();
 }

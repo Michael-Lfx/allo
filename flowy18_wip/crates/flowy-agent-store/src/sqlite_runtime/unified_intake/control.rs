@@ -639,7 +639,7 @@ impl RuntimeStore {
     /// 1. Increments `session_control_state.stop_epoch`.
     /// 2. Cancels every `Prepared | Queued | Claimed | Running` `unified_intake`
     ///    row belonging to older epochs in that scope.
-    /// 3. Converges linked `task_assignments` and `work_queue` rows.
+    /// 3. Converges linked `task_assignments` and Work receipts.
     /// 4. Preserves reconciliation evidence for in-flight external ops (`intent -> unknown`).
     /// 5. Leaves independent post-stop inputs (accepted under the new epoch) unharmed.
     pub fn persist_stop_scope(
@@ -806,36 +806,8 @@ impl RuntimeStore {
                             params![assignment_outcome, aid],
                         )
                         .map_err(StoreError::from_sqlite)?;
-                    if let Some(wq_rid) = linked_work_receipt
-                        && wq_rid != *receipt_id
-                    {
-                        cancelled_work_queue_count += tx
-                            .tx
-                            .execute(
-                                "UPDATE work_queue
-                                 SET status = 'cancelled',
-                                     assigned_slot = NULL,
-                                     updated_at_ms = ?1
-                                 WHERE task_id = ?2
-                                   AND status IN ('queued', 'running')",
-                                params![now_ms, wq_rid],
-                            )
-                            .map_err(StoreError::from_sqlite)?;
-                    }
+                    if linked_work_receipt.as_ref()==Some(receipt_id){cancelled_work_queue_count+=1;}
                 }
-
-                cancelled_work_queue_count += tx
-                    .tx
-                    .execute(
-                        "UPDATE work_queue
-                         SET status = 'cancelled',
-                             assigned_slot = NULL,
-                             updated_at_ms = ?1
-                         WHERE task_id = ?2
-                           AND status IN ('queued', 'running')",
-                        params![now_ms, receipt_id],
-                    )
-                    .map_err(StoreError::from_sqlite)?;
             }
 
             // Also converge any active `task_assignments` (Prepared/Reserved/Bound)
@@ -869,7 +841,7 @@ impl RuntimeStore {
                     ));
                 }
             }
-            for (aid, wq_rid) in scope_assignments {
+            for (aid, _wq_rid) in scope_assignments {
                 if !handled_assignments.insert(aid.clone()) {
                     continue;
                 }
@@ -917,22 +889,7 @@ impl RuntimeStore {
                         params![outcome, aid],
                     )
                     .map_err(StoreError::from_sqlite)?;
-                if let Some(rid) = wq_rid {
-                    cancelled_work_queue_count += tx
-                        .tx
-                        .execute(
-                            "UPDATE work_queue
-                             SET status = 'cancelled',
-                                 assigned_slot = NULL,
-                                 updated_at_ms = ?1
-                             WHERE task_id = ?2
-                               AND status IN ('queued', 'running')",
-                            params![now_ms, rid],
-                        )
-                        .map_err(StoreError::from_sqlite)?;
-                }
             }
-
             let visible_revision =
                 bump_visible_revision_in_tx(&tx.tx, now_ms)?;
             Ok(StopScopeReport {

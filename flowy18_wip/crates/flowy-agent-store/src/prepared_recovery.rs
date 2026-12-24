@@ -33,7 +33,7 @@ use crate::store_error::StoreError;
 const SQL_GET_WAL_FOR_RECOVER: &str = "SELECT target_path, before_sha256, intent_state, writer_protocol FROM mutation_wal WHERE task_id = ?1 AND wal_seq = ?2";
 const SQL_MAX_WAL_SEQ: &str =
     "SELECT COALESCE(MAX(wal_seq), 0) FROM mutation_wal WHERE task_id = ?1";
-const SQL_HAS_RUNNING_WORK: &str = "SELECT 1 FROM work_queue WHERE task_id = ?1 AND status = 'running' LIMIT 1";
+const SQL_HAS_RUNNING_WORK: &str = "SELECT 1 FROM unified_intake WHERE kind='work' AND receipt_id = ?1 AND status IN ('claimed','running') LIMIT 1";
 
 /// Structured per-root counters returned by
 /// [`RollbackExecutor::recover_unmutated_prepared_mutations`].

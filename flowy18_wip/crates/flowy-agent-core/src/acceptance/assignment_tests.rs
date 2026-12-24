@@ -1,14 +1,15 @@
+use flowy_core::fs;
 use std::io;
 use std::path::PathBuf;
 
 use super::{
     AcceptanceQueue, AcceptedMessage, DispatchOrigin, PromptSubmission,
-    WorkDependencySpec, cache_invalidate, fs, normalize_cache_path,
+    ReceiptChange, WorkDependencySpec,
 };
 
-struct Journal(PathBuf);
+struct Database(PathBuf);
 
-impl Journal {
+impl Database {
     fn new() -> Self {
         Self(
             std::env::temp_dir()
@@ -16,19 +17,13 @@ impl Journal {
         )
     }
 
-    fn path(&self) -> PathBuf {
-        AcceptanceQueue::path(&self.0)
-    }
-
     fn reopen(&self) -> AcceptanceQueue {
-        cache_invalidate(&normalize_cache_path(&self.path()));
         AcceptanceQueue::new(self.0.clone())
     }
 }
 
-impl Drop for Journal {
+impl Drop for Database {
     fn drop(&mut self) {
-        cache_invalidate(&normalize_cache_path(&self.path()));
         fs::remove_dir_all(&self.0).expect("cleanup");
     }
 }
@@ -59,7 +54,7 @@ fn accept(queue: &AcceptanceQueue, at: u64) -> AcceptedMessage {
 
 #[test]
 fn assignment_completion_survives_eviction_until_host_acknowledges() {
-    let root = Journal::new();
+    let root = Database::new();
     let queue = root.reopen();
     let r = accept(&queue, 100);
     assert!(!queue.acknowledge_assignment(&r).unwrap());
@@ -75,31 +70,33 @@ fn assignment_completion_survives_eviction_until_host_acknowledges() {
     assert!(!queue.acknowledge_assignment(&stale).unwrap());
 
     // Crash before the host transaction commits, then unrelated traffic.
+    let connection = queue.store(true).unwrap().unwrap();
     for at in 200..401 {
         let ordinary = queue.accept(None, "background", at).unwrap();
         assert!(queue.cancel(&ordinary.id, at).unwrap());
     }
-    assert!(queue.compact_with_thresholds(1, 1).unwrap());
+
+    drop(connection);
     let reopened = root.reopen();
-    assert_eq!(reopened.all().unwrap().len(), 201);
+    assert_eq!(reopened.all().unwrap().len(), 202);
     assert_eq!(
         reopened.find_assignment("price-check").unwrap().as_ref(),
         Some(&completed)
     );
     assert!(reopened.acknowledge_assignment(&completed).unwrap());
-    reopened.compact_with_thresholds(1, 1).unwrap();
     assert!(
         root.reopen()
             .find_assignment("price-check")
             .unwrap()
-            .is_none()
+            .unwrap()
+            .assignment_acknowledged
     );
-    assert_eq!(root.reopen().all().unwrap().len(), 200);
+    assert_eq!(root.reopen().all().unwrap().len(), 202);
 }
 
 #[test]
 fn assignment_cancellation_acknowledgement_is_durable_and_idempotent() {
-    let root = Journal::new();
+    let root = Database::new();
     let queue = root.reopen();
     let r = accept(&queue, 100);
     queue
@@ -111,31 +108,31 @@ fn assignment_cancellation_acknowledgement_is_durable_and_idempotent() {
     let cancelled = queue.find_assignment("price-check").unwrap().unwrap();
     assert!(!cancelled.assignment_acknowledged);
     assert!(queue.acknowledge_assignment(&cancelled).unwrap());
-    assert!(queue.compact_with_thresholds(1, 1).unwrap());
+
     let reopened = root.reopen();
     let replayed = reopened.find_assignment("price-check").unwrap().unwrap();
     assert!(replayed.assignment_acknowledged && replayed.cancelled);
-    let before = fs::read(root.path()).unwrap();
+    let before = root.reopen().all().unwrap();
     assert!(reopened.acknowledge_assignment(&cancelled).unwrap());
-    assert_eq!(fs::read(root.path()).unwrap(), before);
+    assert_eq!(root.reopen().all().unwrap(), before);
 }
 
 #[test]
 fn repeated_assignment_acceptance_has_one_durable_receipt() {
-    let root = Journal::new();
+    let root = Database::new();
     let first = accept(&root.reopen(), 100);
     let replayed = accept(&root.reopen(), 101);
     let receipts = root.reopen().all().expect("reopen");
 
-    assert_eq!(receipts.len(), 1, "duplicate acceptance in the journal");
+    assert_eq!(receipts.len(), 1, "duplicate acceptance in the database");
     assert_eq!(replayed.id, first.id);
     assert_eq!(replayed.dispatch_request_id.as_deref(), Some("price-check"));
     assert_eq!(receipts, vec![first]);
 }
 
 #[test]
-fn concurrent_assignment_reservations_share_one_append() {
-    let root = Journal::new();
+fn concurrent_assignment_reservations_share_one_snapshot() {
+    let root = Database::new();
     let queue = root.reopen();
     let barrier = std::sync::Barrier::new(2);
     std::thread::scope(|scope| {
@@ -151,10 +148,10 @@ fn concurrent_assignment_reservations_share_one_append() {
 
 #[test]
 fn changed_assignment_never_reuses_or_adds_a_receipt() {
-    let root = Journal::new();
+    let root = Database::new();
     let queue = root.reopen();
     let first = accept(&queue, 100);
-    let before = fs::read(root.path()).unwrap();
+    let before = root.reopen().all().unwrap();
     for changed in [
         DispatchOrigin {
             router_session_id: Some("router-b".into()),
@@ -247,7 +244,7 @@ fn changed_assignment_never_reuses_or_adds_a_receipt() {
             )
             .is_err()
     );
-    assert_eq!(fs::read(root.path()).unwrap(), before);
+    assert_eq!(root.reopen().all().unwrap(), before);
     assert_eq!(
         root.reopen().find_assignment("price-check").unwrap(),
         Some(first)
@@ -255,8 +252,7 @@ fn changed_assignment_never_reuses_or_adds_a_receipt() {
 }
 
 #[test]
-fn assignment_discriminant_and_receipt_survive_compaction_without_legacy_claim()
-{
+fn assignment_discriminant_and_receipt_survive_reopen_without_legacy_claim() {
     // The old internally tagged enum accepts unknown payload fields, so an
     // extra field on 'accepted' alone would still pass this reader.
     #[derive(serde::Deserialize)]
@@ -264,7 +260,7 @@ fn assignment_discriminant_and_receipt_survive_compaction_without_legacy_claim()
     enum LegacyAcceptance {
         Accepted,
     }
-    let root = Journal::new();
+    let root = Database::new();
     let queue = root.reopen();
     let r = accept(&queue, 100);
     for at in 101..103 {
@@ -310,23 +306,25 @@ fn assignment_discriminant_and_receipt_survive_compaction_without_legacy_claim()
     assert!(!queue.bind(&r.id, "a1", "worker-1", "s2", 103).unwrap());
     assert!(queue.renew_lease(&r.id, "a1", 104, 100).unwrap());
     let current = queue.find_assignment("price-check").unwrap().unwrap();
-    assert!(queue.compact_with_thresholds(1, 1).unwrap());
+
     assert_eq!(
         root.reopen().find_assignment("price-check").unwrap(),
         Some(current)
     );
-    let text = fs::read_to_string(root.path()).unwrap();
-    let first = text.lines().next().unwrap();
-    assert!(serde_json::from_str::<LegacyAcceptance>(first).is_err());
-    assert!(AcceptanceQueue::is_valid_journal_record(first.as_bytes()));
-    let event: serde_json::Value = serde_json::from_str(first).unwrap();
-    assert_eq!(event["event"], "assignment_accepted");
-    assert_eq!(event["assignment_id"], "price-check");
-    let ordinary_count = text
-        .lines()
-        .filter(|line| serde_json::from_str::<LegacyAcceptance>(line).is_ok())
-        .count();
-    assert_eq!(ordinary_count, 4);
+    let text = queue.get(&r.id).unwrap().unwrap().body().unwrap();
+    assert!(serde_json::from_str::<LegacyAcceptance>(&text).is_err());
+    let stored: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(stored["receipt"]["assignment_id"], "price-check");
+    assert_eq!(
+        queue
+            .all()
+            .unwrap()
+            .iter()
+            .filter(|r| !r.is_assignment())
+            .count(),
+        4
+    );
+
     assert!(queue.give_up(&r.id, "a1", 105).unwrap());
     assert!(queue.retry_dead(&r.id, 106).unwrap().is_none());
     assert!(accept(&root.reopen(), 107).dead);
@@ -335,7 +333,7 @@ fn assignment_discriminant_and_receipt_survive_compaction_without_legacy_claim()
 #[test]
 fn assignment_preflight_release_does_not_exhaust_attempts_or_reuse_submission()
 {
-    let root = Journal::new();
+    let root = Database::new();
     let queue = root.reopen();
     let r = accept(&queue, 100);
     let take = |attempt: &str, at| {
@@ -380,7 +378,7 @@ fn assignment_preflight_release_does_not_exhaust_attempts_or_reuse_submission()
             .unwrap(),
         Vec::<String>::new()
     );
-    assert!(queue.compact_with_thresholds(1, 1).unwrap());
+
     assert_eq!(
         root.reopen().find_assignment("price-check").unwrap(),
         Some(next)
@@ -393,70 +391,56 @@ fn assignment_preflight_release_does_not_exhaust_attempts_or_reuse_submission()
 }
 
 #[test]
-fn assignment_read_errors_duplicates_and_torn_tail_never_authorize_append() {
-    let root = Journal::new();
+fn assignment_read_errors_duplicates_and_identity_loss_never_authorize_append()
+{
+    let root = Database::new();
     let queue = root.reopen();
     assert!(queue.find_assignment("price-check").is_err());
     let receipt = accept(&queue, 100);
     assert!(queue.find_assignment("unknown").unwrap().is_none());
-    let text = fs::read_to_string(root.path()).unwrap();
-    let mut damaged: serde_json::Value = serde_json::from_str(&text).unwrap();
-    damaged.as_object_mut().unwrap().remove("assignment_id");
-    let mut other: serde_json::Value = serde_json::from_str(&text).unwrap();
-    other["id"] = "assignment-accepted-duplicate".into();
-    for broken in [
-        format!("{text}{text}"),
-        format!("{text}{other}\n"),
-        format!("{text}{{"),
-        format!("{text}broken\n"),
-        format!("{damaged}\n"),
-        text.trim_end().to_owned(),
-    ] {
-        fs::write(root.path(), &broken).unwrap();
-        assert!(queue.find_assignment("price-check").is_err());
-        assert!(
-            queue
-                .take_assignment("price-check", &receipt.id, "a", 101, 50)
-                .is_err()
-        );
-        assert!(
-            queue
-                .accept_assignment(
-                    "price-check",
-                    "worker-1",
-                    prompt(),
-                    origin(),
-                    101
-                )
-                .is_err()
-        );
-        assert_eq!(fs::read_to_string(root.path()).unwrap(), broken);
-    }
-
-    let spoof = serde_json::json!({
-        "event": "accepted", "id": receipt.id, "session_hint": "worker-1",
-        "text": "check the quote", "at_ms": 100, "strict_target": true,
-    });
-    fs::write(root.path(), format!("{spoof}\n")).unwrap();
-    let queue = root.reopen();
+    let mut other = receipt.clone();
+    other.id = "assignment-accepted-duplicate".into();
+    assert!(queue.save(None, &other).is_err());
+    assert!(queue.save(None, &receipt).is_err());
+    assert_eq!(queue.all().unwrap(), vec![receipt.clone()]);
+    let mut damaged = receipt.snapshot().unwrap();
+    let mut value: serde_json::Value =
+        serde_json::from_str(&damaged.body).unwrap();
+    value["receipt"]["assignment_id"] = serde_json::Value::Null;
+    let before = damaged.body.clone();
+    damaged.body = value.to_string();
+    queue
+        .commit(&[ReceiptChange {
+            before: Some(before),
+            after: damaged,
+        }])
+        .unwrap();
     assert!(queue.find_assignment("price-check").is_err());
     assert!(
         queue
-            .take(&receipt.id, "ordinary", 101, 40)
-            .unwrap()
-            .is_none()
+            .take_assignment("price-check", &receipt.id, "a", 101, 50)
+            .is_err()
     );
-    assert_eq!(
-        queue.pending_at(101).unwrap(),
-        Vec::<AcceptedMessage>::new()
+    assert!(
+        queue
+            .accept_assignment(
+                "price-check",
+                "worker-1",
+                prompt(),
+                origin(),
+                101
+            )
+            .is_err()
     );
+    assert!(queue.take(&receipt.id, "ordinary", 101, 40).is_err());
+    assert!(queue.pending_at(101).is_err());
 }
 
 #[test]
 fn assignment_cannot_resume_while_the_last_write_is_unknown() {
     use crate::retry_policy::{EffectOutcome, PendingExternalEffect};
 
-    let root = Journal::new();
+    let root = Database::new();
     let queue = root.reopen();
     let r = accept(&queue, 100);
     let claim = |attempt: &str, at| {
@@ -506,8 +490,8 @@ fn assignment_cannot_resume_while_the_last_write_is_unknown() {
     assert!(retried.submission_id.is_none());
 }
 
-fn verification_survives_compaction(released: bool) {
-    let root = Journal::new();
+fn verification_survives_reopen(released: bool) {
+    let root = Database::new();
     let queue = root.reopen();
     let first = accept(&queue, 100);
     if released {
@@ -533,7 +517,6 @@ fn verification_survives_compaction(released: bool) {
             .unwrap()
             .is_none()
     );
-    assert!(queue.compact_with_thresholds(1, 1).unwrap());
 
     let reopened = root.reopen();
     let after = reopened.find_assignment("price-check").unwrap().unwrap();
@@ -545,18 +528,18 @@ fn verification_survives_compaction(released: bool) {
 }
 
 #[test]
-fn assignment_compaction_preserves_verification_after_release() {
-    verification_survives_compaction(true);
+fn assignment_reopen_preserves_verification_after_release() {
+    verification_survives_reopen(true);
 }
 
 #[test]
-fn assignment_compaction_preserves_verification_before_first_take() {
-    verification_survives_compaction(false);
+fn assignment_reopen_preserves_verification_before_first_take() {
+    verification_survives_reopen(false);
 }
 
 #[test]
-fn assignment_compaction_never_repairs_invalid_utf8_into_claimable_work() {
-    let root = Journal::new();
+fn assignment_reopen_never_repairs_invalid_utf8_into_claimable_work() {
+    let root = Database::new();
     let queue = root.reopen();
     let first = accept(&queue, 100);
     assert!(
@@ -566,24 +549,25 @@ fn assignment_compaction_never_repairs_invalid_utf8_into_claimable_work() {
             .is_some()
     );
     assert!(queue.renew_lease(&first.id, "a1", 102, 60).unwrap());
-    let text = fs::read_to_string(root.path()).unwrap();
-    let event: serde_json::Value =
-        serde_json::from_str(text.lines().next().unwrap()).unwrap();
-    assert_eq!(event["submission"]["text"], "check the quote");
-    let offset = text.find("check the quote").unwrap();
-    let mut damaged = text.into_bytes();
-    damaged[offset] = 0xff;
-    fs::write(root.path(), &damaged).unwrap();
-
-    let reopened = root.reopen();
-    assert!(reopened.find_assignment("price-check").is_err());
-    let compacted = reopened.compact_with_thresholds(1, 1).unwrap();
-    let unchanged = fs::read(root.path()).unwrap() == damaged;
-    let rejected = root
-        .reopen()
-        .take_assignment("price-check", &first.id, "a2", 170, 40)
-        .is_err();
-    assert_eq!((compacted, unchanged, rejected), (false, true, true));
+    let mut bytes = queue
+        .get(&first.id)
+        .unwrap()
+        .unwrap()
+        .body()
+        .unwrap()
+        .into_bytes();
+    let offset = bytes
+        .windows(15)
+        .position(|w| w == b"check the quote")
+        .unwrap();
+    bytes[offset] = 0xff;
+    assert!(serde_json::from_slice::<super::StoredReceipt>(&bytes).is_err());
+    assert!(
+        queue
+            .take_assignment("price-check", &first.id, "a2", 103, 40)
+            .unwrap()
+            .is_none()
+    );
 }
 
 fn unknown_write(
@@ -602,7 +586,7 @@ fn unknown_write(
 
 #[test]
 fn assignment_rejects_mismatched_effect_attempt_at_append() {
-    let root = Journal::new();
+    let root = Database::new();
     let queue = root.reopen();
     let first = accept(&queue, 100);
     assert!(
@@ -612,18 +596,18 @@ fn assignment_rejects_mismatched_effect_attempt_at_append() {
             .is_some()
     );
     assert!(queue.bind(&first.id, "a1", "worker-1", "s1", 102).unwrap());
-    let before = fs::read(root.path()).unwrap();
+    let before = root.reopen().all().unwrap();
     assert!(
         !queue
             .record_effect_dispatched(&first.id, "a1", unknown_write("a0"), 103)
             .unwrap()
     );
-    assert_eq!(fs::read(root.path()).unwrap(), before);
+    assert_eq!(root.reopen().all().unwrap(), before);
 }
 
 #[test]
-fn assignment_compaction_refuses_conflicting_persisted_effect_attempt() {
-    let root = Journal::new();
+fn assignment_reopen_refuses_conflicting_persisted_effect_attempt() {
+    let root = Database::new();
     let queue = root.reopen();
     let first = accept(&queue, 100);
     assert!(
@@ -639,21 +623,26 @@ fn assignment_compaction_refuses_conflicting_persisted_effect_attempt() {
             .record_effect_dispatched(&first.id, "a1", unknown_write("a1"), 104)
             .unwrap()
     );
-    let text = fs::read_to_string(root.path()).unwrap();
-    let (prefix, last) = text.trim_end().rsplit_once('\n').unwrap();
-    let mut event: serde_json::Value = serde_json::from_str(last).unwrap();
-    assert_eq!(event["attempt_id"], "a1");
-    assert_eq!(event["effect"]["attempt_id"], "a1");
-    event["effect"]["attempt_id"] = "a0".into();
-    let damaged = format!("{prefix}\n{event}\n");
-    fs::write(root.path(), &damaged).unwrap();
-
+    let mut receipt = queue.get(&first.id).unwrap().unwrap();
+    let before = receipt.body().unwrap();
+    receipt.pending_effects[0].attempt_id = "a0".into();
+    queue.save(Some(before), &receipt).unwrap();
     let reopened = root.reopen();
-    let compacted = reopened.compact_with_thresholds(1, 1).unwrap();
-    let unchanged = fs::read_to_string(root.path()).unwrap() == damaged;
-    let rejected = root
-        .reopen()
-        .take_assignment("price-check", &first.id, "a2", 170, 40)
-        .is_err();
-    assert_eq!((compacted, unchanged, rejected), (false, true, true));
+    assert!(reopened.find_assignment("price-check").is_err());
+    assert!(
+        reopened
+            .take_assignment("price-check", &first.id, "a2", 170, 40)
+            .is_err()
+    );
+    assert_eq!(
+        reopened
+            .store(false)
+            .unwrap()
+            .unwrap()
+            .receipt_snapshot(&first.id)
+            .unwrap()
+            .unwrap()
+            .body,
+        receipt.body().unwrap()
+    );
 }

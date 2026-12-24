@@ -60,7 +60,8 @@ pub use unified_intake::{
     ExternalOpRecord, ExternalOpSettleRequest, ExternalOpState,
     IntakeClaimOutcome, IntakeClaimRequest, IntakeDraft, IntakeKind,
     IntakeLeaseRenewRequest, IntakeRecord, IntakeSettleRequest, IntakeStatus,
-    RestartIntakeSnapshot, SessionControlRecord, StopScopeReport,
+    ReceiptChange, ReceiptSnapshot, RestartIntakeSnapshot,
+    SessionControlRecord, StopScopeReport,
 };
 use writer_lock::WriterLockGate;
 pub use writer_lock::{WriterExclusiveGuard, WriterSharedGuard};
@@ -392,6 +393,10 @@ impl RuntimeStore {
                 });
             }
         };
+        if self.lock_conn()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM work_queue WHERE status IN ('queued','running'))",[],|r|r.get::<_,bool>(0))? {
+            return Err(StoreError::ExecutionAuthorityRequired{reason:"legacy work_queue contains active work; reconcile before execution".to_owned()});
+        }
         let report = lease.bind_store(self)?;
         Ok((lease, report))
     }
