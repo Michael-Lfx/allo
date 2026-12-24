@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "Prompt de geração",
   "studio.fail_picture": "Não desenhou",
   "studio.fail_video": "Este plano não foi gerado",
+  "studio.fail_film": "Este episódio não foi montado",
   "studio.state_picture": "Tem imagem de referência",
   "studio.state_drawing": "Desenhando a imagem de referência",
   "studio.state_shooting": "Gerando este plano",

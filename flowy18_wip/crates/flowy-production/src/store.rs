@@ -1543,10 +1543,12 @@ impl ProductionStore {
         &self,
         segment_id: &str,
     ) -> Result<Option<TakeRow>, StoreError> {
-        Ok(self
-            .takes(segment_id)?
-            .into_iter()
-            .find(|take| take.is_primary))
+        let takes = self.takes(segment_id)?;
+        Ok(takes
+            .iter()
+            .find(|take| take.is_primary)
+            .cloned()
+            .or_else(|| takes.into_iter().next()))
     }
 
     pub fn queue_export(
@@ -1606,11 +1608,15 @@ impl ProductionStore {
         &self,
         export_id: &str,
     ) -> Result<(), StoreError> {
-        self.conn.execute(
+        let changed = self.conn.execute(
             "UPDATE export_job SET status = 'running' WHERE id = ?1",
             params![export_id],
         )?;
-        Ok(())
+        if changed == 0 {
+            Err(StoreError::Missing)
+        } else {
+            Ok(())
+        }
     }
 
     pub fn fail_export(&self, export_id: &str) -> Result<(), StoreError> {
@@ -1627,14 +1633,79 @@ impl ProductionStore {
         episode_id: &str,
         film_rel: &str,
     ) -> Result<(), StoreError> {
-        self.conn.execute(
+        let changed = self.conn.execute(
             "UPDATE export_job SET status = 'completed', film_rel = ?2 WHERE id = ?1",
             params![export_id, film_rel],
         )?;
+        if changed == 0 {
+            return Err(StoreError::Missing);
+        }
         self.conn.execute(
             "UPDATE episode SET film_rel = ?2, status = 'completed' WHERE id = ?1",
             params![episode_id, film_rel],
         )?;
+        Ok(())
+    }
+
+    pub fn delete_film(&self, export_id: &str) -> Result<(), StoreError> {
+        let (episode_id, film_rel, status): (String, Option<String>, String) =
+            self.conn
+                .query_row(
+                    "SELECT episode_id, film_rel, status FROM export_job WHERE id = ?1",
+                    params![export_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?
+                .ok_or(StoreError::Missing)?;
+        if status == "running" {
+            return Err(StoreError::Missing);
+        }
+        if let Some(rel) = film_rel.as_deref().filter(|rel| !rel.is_empty()) {
+            self.remove_rel_if_present(rel)?;
+            self.remove_rel_if_present(&format!("{rel}.jpg"))?;
+        }
+        self.remove_rel_if_present(&format!("成片/{export_id}-subs.srt"))?;
+        self.conn.execute(
+            "DELETE FROM export_job WHERE id = ?1",
+            params![export_id],
+        )?;
+        self.reconcile_episode_film(&episode_id)
+    }
+
+    fn reconcile_episode_film(
+        &self,
+        episode_id: &str,
+    ) -> Result<(), StoreError> {
+        let next = self.films(episode_id)?.into_iter().rev().find_map(|film| {
+            if film.status != "completed" {
+                return None;
+            }
+            let rel = film.film_rel.filter(|rel| !rel.is_empty())?;
+            self.absolute_rel(&rel)
+                .is_some_and(|path| fs::is_file(&path))
+                .then_some(rel)
+        });
+        if let Some(rel) = next {
+            self.conn.execute(
+                "UPDATE episode SET film_rel = ?2 WHERE id = ?1",
+                params![episode_id, rel],
+            )?;
+        } else {
+            self.conn.execute(
+                "UPDATE episode SET film_rel = NULL WHERE id = ?1",
+                params![episode_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn remove_rel_if_present(&self, rel: &str) -> Result<(), StoreError> {
+        let Some(path) = self.absolute_rel(rel) else {
+            return Err(StoreError::Path);
+        };
+        if fs::is_file(&path) {
+            fs::remove_file(path)?;
+        }
         Ok(())
     }
 
@@ -1812,4 +1883,90 @@ fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, StoreError> {
         return Err(StoreError::Path);
     }
     Ok(root.join(rel))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProductionStore;
+
+    fn temp_root(label: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        std::env::temp_dir()
+            .join(format!("flowy-{label}-{}-{nanos}", std::process::id()))
+    }
+
+    #[test]
+    fn deleting_a_film_removes_the_file_and_keeps_the_latest_remaining_cut() {
+        let root = temp_root("delete-film");
+        let store = ProductionStore::open_memory(&root).expect("store");
+        let episode = store
+            .ensure_episode(1, "第一集", "剧本/ep01.md")
+            .expect("episode");
+        let first = store
+            .queue_export(&episode, "[\"seg-a\"]", false)
+            .expect("first");
+        let second = store
+            .queue_export(&episode, "[\"seg-a\"]", false)
+            .expect("second");
+        store
+            .write_rel(&format!("成片/{first}.mp4"), b"one")
+            .expect("first file");
+        store
+            .write_rel(&format!("成片/{second}.mp4"), b"two")
+            .expect("second file");
+        store
+            .finish_export(&first, &episode, &format!("成片/{first}.mp4"))
+            .expect("finish first");
+        store
+            .finish_export(&second, &episode, &format!("成片/{second}.mp4"))
+            .expect("finish second");
+        store.delete_film(&second).expect("delete second");
+        assert!(
+            store
+                .absolute_rel(&format!("成片/{second}.mp4"))
+                .is_some_and(|path| !flowy_core::fs::is_file(path))
+        );
+        let films = store.films(&episode).expect("films");
+        assert_eq!(films.len(), 1);
+        assert_eq!(films[0].id, first);
+        let kept = store
+            .episodes()
+            .expect("episodes")
+            .into_iter()
+            .find(|row| row.id == episode)
+            .expect("episode row");
+        assert_eq!(
+            kept.film_rel.as_deref(),
+            Some(format!("成片/{first}.mp4").as_str())
+        );
+        store.delete_film(&first).expect("delete first");
+        assert_eq!(store.films(&episode).expect("empty"), []);
+        let cleared = store
+            .episodes()
+            .expect("episodes")
+            .into_iter()
+            .find(|row| row.id == episode)
+            .expect("episode row");
+        assert_eq!(cleared.film_rel, None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_running_film_cannot_be_deleted() {
+        let root = temp_root("running-film");
+        let store = ProductionStore::open_memory(&root).expect("store");
+        let episode = store
+            .ensure_episode(1, "第一集", "剧本/ep01.md")
+            .expect("episode");
+        let job = store
+            .queue_export(&episode, "[\"seg-a\"]", false)
+            .expect("job");
+        store.mark_export_running(&job).expect("running");
+        assert!(store.delete_film(&job).is_err());
+        assert_eq!(store.films(&episode).expect("films").len(), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

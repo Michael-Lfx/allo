@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "พรอมต์สร้าง",
   "studio.fail_picture": "วาดไม่สำเร็จ",
   "studio.fail_video": "ช็อตนี้สร้างไม่สำเร็จ",
+  "studio.fail_film": "ตอนนี้ยังต่อไม่สำเร็จ",
   "studio.state_picture": "มีภาพอ้างอิง",
   "studio.state_drawing": "กำลังวาดภาพอ้างอิง",
   "studio.state_shooting": "กำลังสร้างช็อตนี้",

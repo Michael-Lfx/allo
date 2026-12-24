@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "Prompt generování",
   "studio.fail_picture": "Nenakresleno",
   "studio.fail_video": "Tento záběr se nevygeneroval",
+  "studio.fail_film": "Tuto epizodu se nepodařilo složit",
   "studio.state_picture": "Má referenční obrázek",
   "studio.state_drawing": "Kreslí referenční obrázek",
   "studio.state_shooting": "Generuje tento záběr",

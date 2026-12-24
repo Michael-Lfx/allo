@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "Üretim istemi",
   "studio.fail_picture": "Çizilemedi",
   "studio.fail_video": "Bu çekim oluşturulamadı",
+  "studio.fail_film": "Bu bölüm birleştirilemedi",
   "studio.state_picture": "Referans görsel var",
   "studio.state_drawing": "Referans görsel çiziliyor",
   "studio.state_shooting": "Bu çekim oluşturuluyor",

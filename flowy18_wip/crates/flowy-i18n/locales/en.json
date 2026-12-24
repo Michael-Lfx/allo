@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "Generation prompt",
   "studio.fail_picture": "Didn’t draw",
   "studio.fail_video": "This shot didn’t generate",
+  "studio.fail_film": "This episode didn't assemble",
   "studio.state_picture": "Has a reference image",
   "studio.state_drawing": "Drawing the reference image",
   "studio.state_shooting": "Generating this shot",

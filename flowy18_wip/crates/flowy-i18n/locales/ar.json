@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "موجّه الإنشاء",
   "studio.fail_picture": "لم تُرسم",
   "studio.fail_video": "لم تُنشأ هذه اللقطة",
+  "studio.fail_film": "لم تُركَّب هذه الحلقة",
   "studio.state_picture": "توجد صورة مرجعية",
   "studio.state_drawing": "يرسم الصورة المرجعية",
   "studio.state_shooting": "ينشئ هذه اللقطة",

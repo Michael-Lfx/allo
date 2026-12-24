@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "생성 프롬프트",
   "studio.fail_picture": "그리지 못함",
   "studio.fail_video": "이 컷을 만들지 못함",
+  "studio.fail_film": "이 회차를 합치지 못했습니다",
   "studio.state_picture": "참고 이미지 있음",
   "studio.state_drawing": "참고 이미지를 그리는 중",
   "studio.state_shooting": "이 컷을 생성하는 중",

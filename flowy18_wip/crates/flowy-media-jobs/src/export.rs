@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use flowy_core::fs;
 use flowy_media_compose::{
     ClipInput, ComposeFault, CueSpan, Timeline, ffmpeg_args, label_args,
     resolve_ffmpeg, time_dialogue,
@@ -57,7 +58,7 @@ pub fn run_export(
     let aspect = store
         .project()
         .map_err(ExportFault::Store)?
-        .map_or_else(|| "16:9".to_string(), |project| project.aspect_ratio);
+        .map_or_else(|| "9:16".to_string(), |project| project.aspect_ratio);
     let ids = parse_ids(&job.segment_ids_json).map_err(ExportFault::Store)?;
     let mut clips = Vec::new();
     let mut spoken = Vec::new();
@@ -98,6 +99,10 @@ pub fn run_export(
     let mut args = ffmpeg_args(&timeline).map_err(ExportFault::Compose)?;
     args.extend(label_args(true).iter().map(|part| (*part).to_string()));
     let film_rel = format!("成片/{}.mp4", job.id);
+    if let Err(fault) = ensure_film_parent(store, &film_rel) {
+        store.fail_export(&job.id).map_err(ExportFault::Store)?;
+        return Err(fault);
+    }
     args.push(film_rel.clone());
     let mut command = ffmpeg_command(ffmpeg);
     command.current_dir(store.opus_root());
@@ -246,6 +251,20 @@ fn split_mjpeg(bytes: &[u8]) -> Vec<Vec<u8>> {
     frames
 }
 
+fn ensure_film_parent(
+    store: &ProductionStore,
+    film_rel: &str,
+) -> Result<(), ExportFault> {
+    let Some(path) = store.absolute_rel(film_rel) else {
+        return Err(ExportFault::Store(StoreError::Path));
+    };
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| ExportFault::Store(StoreError::Io(err)))?;
+    }
+    Ok(())
+}
+
 fn parse_ids(json: &str) -> Result<Vec<String>, StoreError> {
     let value: Value = serde_json::from_str(json)?;
     let Some(items) = value.as_array() else {
@@ -283,7 +302,11 @@ fn stamp(ms: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::split_mjpeg;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use flowy_production::ProductionStore;
+
+    use super::{ensure_film_parent, split_mjpeg};
 
     #[test]
     fn split_mjpeg_keeps_each_jpeg_frame() {
@@ -294,5 +317,19 @@ mod tests {
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[0], vec![0xFF, 0xD8, 0x01, 0xFF, 0xD9]);
         assert_eq!(frames[1], vec![0xFF, 0xD8, 0x02, 0xFF, 0xD9]);
+    }
+
+    #[test]
+    fn film_parent_is_created_before_ffmpeg_writes() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir()
+            .join(format!("flowy-film-dir-{}-{nanos}", std::process::id()));
+        let store = ProductionStore::open_memory(&root).expect("store");
+        ensure_film_parent(&store, "成片/exp.mp4").expect("parent");
+        assert!(flowy_core::fs::is_dir(root.join("成片")));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

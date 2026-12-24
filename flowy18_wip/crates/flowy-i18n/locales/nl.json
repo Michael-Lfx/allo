@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "Generatieprompt",
   "studio.fail_picture": "Niet getekend",
   "studio.fail_video": "Deze shot is niet gegenereerd",
+  "studio.fail_film": "Deze aflevering is niet samengevoegd",
   "studio.state_picture": "Heeft een referentiebeeld",
   "studio.state_drawing": "Tekent het referentiebeeld",
   "studio.state_shooting": "Genereert deze shot",

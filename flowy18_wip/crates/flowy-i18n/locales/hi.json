@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "निर्माण प्रॉम्प्ट",
   "studio.fail_picture": "बनी नहीं",
   "studio.fail_video": "यह शॉट बना नहीं",
+  "studio.fail_film": "यह एपिसोड नहीं जुड़ सका",
   "studio.state_picture": "संदर्भ छवि है",
   "studio.state_drawing": "संदर्भ छवि बन रही है",
   "studio.state_shooting": "यह शॉट बन रहा है",

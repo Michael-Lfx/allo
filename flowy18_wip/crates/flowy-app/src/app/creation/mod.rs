@@ -581,6 +581,7 @@ impl CreationDesk {
             StudioAction::BatchVideo => self.batch(cx),
             StudioAction::AdoptTake(id) => self.adopt(id),
             StudioAction::DeleteTake(id) => self.remove_take(id),
+            StudioAction::DeleteFilm(id) => self.remove_film(id),
             StudioAction::Recover(id) => self.recover(id, cx),
             StudioAction::ForceNew(id) => self.force_new(id, cx),
             StudioAction::Cancel(id) => self.cancel_task(id),
@@ -1072,7 +1073,20 @@ impl CreationDesk {
                 self.phrase("studio.prefs_unsaved", "画幅没有写入作品。");
             return;
         };
-        if store.set_aspect(aspect).is_err() {
+        let saved = match store.project() {
+            Ok(Some(_)) => store.set_aspect(aspect).is_ok(),
+            Ok(None) => store
+                .save_project(&flowy_production::ProjectRow {
+                    opus_id: open.opus_id,
+                    title: open.title,
+                    aspect_ratio: aspect.to_string(),
+                    style_id: self.style.clone(),
+                    status: "draft".to_string(),
+                })
+                .is_ok(),
+            Err(_) => false,
+        };
+        if !saved {
             self.notice =
                 self.phrase("studio.prefs_unsaved", "画幅没有写入作品。");
         }
@@ -1845,6 +1859,20 @@ impl CreationDesk {
         let _ = store.delete_take(take_id);
     }
 
+    fn remove_film(&self, film_id: &str) {
+        let Some(open) = self.current_opus() else {
+            return;
+        };
+        let Ok(store) = open_store(
+            &self.catalog,
+            &open.opus_id,
+            std::path::Path::new(&open.folder),
+        ) else {
+            return;
+        };
+        let _ = store.delete_film(film_id);
+    }
+
     fn mention(&self, payload: &str) {
         let Some((segment_id, name)) = payload.split_once('|') else {
             return;
@@ -2172,13 +2200,10 @@ impl CreationDesk {
             self.notice = self.labels().missing_ffmpeg.to_string();
         }
         let selected = desk.read(cx).export_ids();
-        self.notice =
-            queue_film(&store, &open.episode_id, self.burn, &selected)
-                .err()
-                .map_or_else(
-                    || self.notice.clone(),
-                    |message| self.speak(&message),
-                );
+        match queue_film(&store, &open.episode_id, self.burn, &selected) {
+            Ok(()) => self.kick_pump(cx),
+            Err(message) => self.notice = self.speak(&message),
+        }
     }
 
     fn status(&self, status: &str) {
@@ -2534,6 +2559,7 @@ impl CreationDesk {
             sent_prompt: text("studio.sent_prompt", "生成提示词"),
             fail_picture: text("studio.fail_picture", "没画出来"),
             fail_video: text("studio.fail_video", "这一镜没生成"),
+            fail_film: text("studio.fail_film", "这一集没合成"),
             state_picture: text("studio.state_picture", "已有参考图"),
             state_drawing: text("studio.state_drawing", "正在画参考图"),
             state_shooting: text("studio.state_shooting", "正在生成这一镜"),
@@ -2660,6 +2686,7 @@ impl CreationDesk {
                 "先生成默认形象，造型卡会按同一张脸来画。",
             ),
             delete_take: text("studio.delete_take", "删除版本"),
+            delete_film: text("studio.delete", "删除"),
             mark_active: text("studio.mark_active", "取消完成"),
             bind_keep: text("studio.bind_keep", "场景保持"),
             bind_clear_scene: text("studio.bind_clear_scene", "清除场景"),

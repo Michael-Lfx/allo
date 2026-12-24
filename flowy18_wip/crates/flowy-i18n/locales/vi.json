@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "Lời nhắc tạo",
   "studio.fail_picture": "Không vẽ được",
   "studio.fail_video": "Shot này không tạo được",
+  "studio.fail_film": "Tập này chưa được ghép",
   "studio.state_picture": "Đã có ảnh tham chiếu",
   "studio.state_drawing": "Đang vẽ ảnh tham chiếu",
   "studio.state_shooting": "Đang tạo shot này",

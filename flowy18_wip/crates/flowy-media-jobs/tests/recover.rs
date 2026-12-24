@@ -420,6 +420,48 @@ fn a_failed_oss_upload_does_not_post_a_base64_reference() {
 }
 
 #[test]
+fn a_take_without_the_primary_flag_can_still_be_joined() {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-primary-take-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_nanos()
+    ));
+    let store = ProductionStore::open_memory(&root).expect("store");
+    let episode = store
+        .ensure_episode(1, "第一集", "剧本/ep01.md")
+        .expect("ep");
+    let segment = store
+        .insert_segment(&flowy_production::SegmentDraft {
+            episode_id: &episode,
+            number: 1,
+            title: "雨",
+            shot_type: "中景",
+            angle: "平视",
+            movement: "固定",
+            description: "林晚说：「站住。」",
+            atmosphere: "",
+            video_prompt: "@林晚 walks",
+            duration_secs: 8,
+            scene_bible_id: None,
+            join_mode: "independent",
+        })
+        .expect("segment");
+    store
+        .add_take(&segment, "素材/video/a.mp4", None, None, 0, false)
+        .expect("take");
+    let take = store
+        .primary_take(&segment)
+        .expect("lookup")
+        .expect("usable take");
+    assert!(!take.is_primary);
+    assert_eq!(take.rel_path, "素材/video/a.mp4");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn timeline_uses_the_project_aspect_and_refuses_a_missing_binary() {
     let timeline = timeline_for(
         vec![ClipInput {
