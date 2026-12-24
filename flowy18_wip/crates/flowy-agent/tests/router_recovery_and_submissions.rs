@@ -136,7 +136,28 @@ fn stage4_legacy_unattributed_and_waiting_or_delivery_failed_recovery() {
         queue.take(&r.id, "att-1", now, 5_000).unwrap();
         queue.complete(&r.id, "att-1", now + 1).unwrap();
     }
-    let _ = queue.compact_with_thresholds(1, 0);
+    {
+        let path = root.join("runtime.sqlite");
+        let db_path = flowy_core::persistence::windows_extended_path(&path);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test eviction on the normalized, isolated database path"
+        )]
+        let conn = rusqlite::Connection::open(db_path).unwrap();
+        conn.create_scalar_function(
+            "flowy_store_writer_version",
+            0,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8
+                | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
+            |_| Ok(i64::from(flowy_agent_store::CURRENT_SCHEMA_VERSION)),
+        )
+        .unwrap();
+        conn.execute(
+            "DELETE FROM receipt_snapshots WHERE status='completed'",
+            [],
+        )
+        .unwrap();
+    }
 
     let handle = AgentHandle::new(root.to_path_buf());
     let lines = handle.session_lines("r-leg");
