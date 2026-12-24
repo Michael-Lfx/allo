@@ -43,7 +43,7 @@ fn open_panel(
 /// `StudioPanel`/`AgentHandle` releases its single-host execution lock
 /// before a simulated restart opens a new panel over the same root.
 fn close_test_windows(cx: &TestAppContext) {
-    let windows = cx.read(|cx| cx.windows());
+    let windows = cx.read(gpui::App::windows);
     cx.update(|cx| {
         for window in windows {
             let _ = window.update(cx, |_, window, _| window.remove_window());
