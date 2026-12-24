@@ -2231,7 +2231,7 @@ fn r10_claim_full_queue_rollback_releases_slot_and_fences_retry()
     }
     store.rollback_unstarted_intake(&lease, id, attempt)?;
     assert_eq!(store.pending_work_count()?, 16);
-    assert_eq!(store.list_running_work_items()?, [] as [WorkQueueItem; 0]);
+    assert_eq!(store.list_running_work_items()?.len(), 0);
     assert_eq!(
         store.get_intake(id)?.expect("receipt").status,
         IntakeStatus::Failed

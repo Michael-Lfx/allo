@@ -787,9 +787,6 @@ fn r10_claim_one_assignment_wins_and_retirement_preserves_its_receipt() -> Test
         IntakeStatus::Cancelled
     );
     assert!(reopened.assignment(&scope, &a.assignment_id).is_err());
-    assert_eq!(
-        reopened.list_running_work_items()?,
-        [] as [WorkQueueItem; 0]
-    );
+    assert_eq!(reopened.list_running_work_items()?.len(), 0);
     Ok(())
 }

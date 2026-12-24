@@ -168,7 +168,7 @@ pub(in crate::handle) struct WorkPoolCoordinator {
     unsettled_workspaces:
         Mutex<Vec<crate::handle::workspace_lock::WorkspaceLease>>,
     slots: Mutex<[Option<ActiveSlotEntry>; WORK_POOL_MAX_SLOTS]>,
-    frozen_roots: Mutex<std::collections::HashMap<String, u64>>,
+    frozen_roots: Mutex<std::collections::HashMap<String, Arc<()>>>,
     memory_probe: Mutex<Arc<dyn MemoryPressureProbe>>,
     last_enqueue_ts_ms: std::sync::atomic::AtomicI64,
     teardown_count: std::sync::atomic::AtomicU64,

@@ -376,7 +376,7 @@ fn mixed_snapshot_states_preserve_fidelity_across_reopen() {
         small.complete(&r.id, "a", 1_020 + i).unwrap();
     }
     assert_eq!(small.all().unwrap().len(), 5);
-    assert_eq!(small.active().unwrap(), [] as [AcceptedMessage; 0]);
+    assert_eq!(small.active().unwrap().len(), 0);
     fs::remove_dir_all(&root).expect("cleanup");
     fs::remove_dir_all(&rich_root).expect("cleanup");
     fs::remove_dir_all(&small_root).expect("cleanup");
@@ -665,22 +665,16 @@ fn prefiltered_queries_preserve_order_cancellation_completed_and_decode_validati
     let queue = AcceptanceQueue::new(&root);
 
     // Missing runtime.sqlite behaves identically to `all()` / `active()`.
+    assert_eq!(queue.non_cancelled_work_receipts(None).unwrap().len(), 0);
     assert_eq!(
-        queue.non_cancelled_work_receipts(None).unwrap(),
-        [] as [AcceptedMessage; 0]
+        queue
+            .non_cancelled_work_receipts(Some("r-a"))
+            .unwrap()
+            .len(),
+        0
     );
-    assert_eq!(
-        queue.non_cancelled_work_receipts(Some("r-a")).unwrap(),
-        [] as [AcceptedMessage; 0]
-    );
-    assert_eq!(
-        queue.receipts_for_roots(&["r-a"], &[]).unwrap(),
-        [] as [AcceptedMessage; 0]
-    );
-    assert_eq!(
-        queue.child_work_receipts(&["r-a"], &[]).unwrap(),
-        [] as [AcceptedMessage; 0]
-    );
+    assert_eq!(queue.receipts_for_roots(&["r-a"], &[]).unwrap().len(), 0);
+    assert_eq!(queue.child_work_receipts(&["r-a"], &[]).unwrap().len(), 0);
 
     for i in 0..20_u64 {
         let noise = queue.accept(None, "cancelled history", 10 + i).unwrap();

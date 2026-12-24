@@ -43,27 +43,28 @@ impl WorkPoolCoordinator {
     pub(in crate::handle::work) fn freeze_root(
         &self,
         root: &str,
-    ) -> (u64, Vec<String>) {
-        let generation = {
-            let mut frozen = lock(&self.frozen_roots);
-            let epoch = frozen.entry(root.to_owned()).or_default();
-            *epoch = epoch.saturating_add(1);
-            let next = *epoch;
-            drop(frozen);
-            next
-        };
-        (generation, self.revoke_slots(Some(root), None, None))
+    ) -> (Arc<()>, Vec<String>) {
+        let key = root.to_owned();
+        let token = Arc::new(());
+        let prev = lock(&self.frozen_roots).insert(key, Arc::clone(&token));
+        drop(prev);
+        (token, self.revoke_slots(Some(root), None, None))
     }
 
     pub(in crate::handle::work) fn thaw_root(
         &self,
         root: &str,
-        generation: u64,
+        token: Arc<()>,
     ) {
         let mut frozen = lock(&self.frozen_roots);
-        if frozen.get(root) == Some(&generation) {
+        if frozen
+            .get(root)
+            .is_some_and(|entry| Arc::ptr_eq(entry, &token))
+        {
             frozen.remove(root);
         }
+        drop(frozen);
+        drop(token);
     }
 
     pub(in crate::handle::work) fn root_frozen(&self, root: &str) -> bool {

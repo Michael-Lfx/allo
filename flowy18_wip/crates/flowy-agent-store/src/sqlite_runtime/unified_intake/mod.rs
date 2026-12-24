@@ -44,6 +44,15 @@ const INTAKE_COLUMNS: &str = "receipt_id, kind, root_session_id, scope_key, requ
     lease_until_ms, available_at_ms, attempts, delivery_path, delivery_sha256,
     error_summary, created_at_ms, updated_at_ms";
 
+impl IntakeRecord {
+    /// Returns `true` when this row belongs to the legacy low-level
+    /// `work_queue` compatibility scope rather than a real session/project scope.
+    #[must_use]
+    pub fn is_legacy_work_scope(&self) -> bool {
+        self.scope_key == LEGACY_SCOPE
+    }
+}
+
 impl RuntimeStore {
     // Sample only after BEGIN IMMEDIATE. A wait for either lock can outlive
     // the lease, and a wall-clock rollback must not predate the request.

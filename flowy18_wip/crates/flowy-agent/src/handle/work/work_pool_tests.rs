@@ -744,6 +744,45 @@ fn r10_control_four_slots_freeze_without_waiting_for_sqlite() {
 }
 
 #[test]
+fn stale_thaw_cannot_clear_new_freeze_after_prior_generation_removed() {
+    let root = scratch_dir("freeze-stale-thaw-aba");
+    let pool = WorkPoolCoordinator::new_in_memory(root.clone())
+        .expect("open in-memory work pool");
+
+    let (gen_a, _) = pool.freeze_root("test-root");
+    assert!(pool.root_frozen("test-root"));
+
+    let (gen_b, _) = pool.freeze_root("test-root");
+    pool.thaw_root("test-root", gen_b);
+    assert!(
+        !pool.root_frozen("test-root"),
+        "B thaw must clear freeze on test-root"
+    );
+
+    // C freezes the same root and keeps it frozen (e.g. persistence failed).
+    let (gen_c, _) = pool.freeze_root("test-root");
+    assert!(
+        pool.root_frozen("test-root"),
+        "C freeze must hold test-root frozen"
+    );
+
+    // A's delayed thaw must not clear C's newer freeze generation.
+    pool.thaw_root("test-root", gen_a);
+    assert!(
+        pool.root_frozen("test-root"),
+        "stale thaw from A must not clear C's newer freeze"
+    );
+
+    pool.thaw_root("test-root", gen_c);
+    assert!(
+        !pool.root_frozen("test-root"),
+        "C thaw must clear freeze on test-root"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn r10_claim_r13_duplicate_and_missing_receipts_never_start() {
     use std::sync::{
         Barrier,

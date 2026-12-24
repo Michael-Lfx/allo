@@ -114,7 +114,10 @@ fn accepting_another_receipt_does_not_rewrite_history() {
     let first = queue.accept(Some("home"), "first", 1000).unwrap();
     let second = queue.accept(Some("home"), "second", 2000).unwrap();
     assert_eq!(queue.all().unwrap(), vec![first, second]);
-    assert!(!root.join("acceptance/journal.jsonl").exists());
+    assert!(
+        !flowy_core::fs::exists(root.join("acceptance/journal.jsonl"))
+            .unwrap_or(false)
+    );
 
     fs::remove_dir_all(&root).expect("cleanup");
 }
@@ -154,34 +157,35 @@ fn conflicting_transaction_rolls_back_earlier_update() {
     fs::remove_dir_all(root).unwrap();
 }
 
-fn write_legacy_tail(root: &std::path::Path) {
-    fs::create_dir_all(root.join("acceptance")).unwrap();
+fn write_legacy_tail(root: &std::path::Path) -> std::io::Result<()> {
+    fs::create_dir_all(root.join("acceptance"))?;
     fs::write(
         root.join("acceptance/journal.jsonl"),
         br#"{"event":"accepted","id":"torn"#,
-    )
-    .unwrap();
+    )?;
+    Ok(())
 }
 
 #[test]
-fn legacy_torn_tail_cannot_override_current_receipts() {
+fn legacy_torn_tail_cannot_override_current_receipts() -> std::io::Result<()> {
     let root = temp_root("truncated");
     let queue = AcceptanceQueue::new(&root);
     queue.accept(None, "complete", 1_000).expect("accept");
-    write_legacy_tail(&root);
+    write_legacy_tail(&root)?;
     let pending = queue.pending().expect("pending");
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].text, "complete");
 
     fs::remove_dir_all(&root).expect("cleanup");
+    Ok(())
 }
 
 #[test]
-fn legacy_torn_tail_does_not_hide_new_receipts() {
+fn legacy_torn_tail_does_not_hide_new_receipts() -> std::io::Result<()> {
     let root = temp_root("torn-middle");
     let queue = AcceptanceQueue::new(&root);
     queue.accept(None, "first", 1_000).expect("first");
-    write_legacy_tail(&root);
+    write_legacy_tail(&root)?;
     let second = queue.accept(None, "second", 2_000).expect("second");
     let pending = queue.pending().expect("pending");
     assert_eq!(pending.len(), 2);
@@ -189,6 +193,7 @@ fn legacy_torn_tail_does_not_hide_new_receipts() {
     assert_eq!(pending[1].text, "second");
 
     fs::remove_dir_all(&root).expect("cleanup");
+    Ok(())
 }
 
 #[test]
@@ -702,7 +707,7 @@ fn retry_dead_supersedes_original_and_is_idempotent_across_reopen() {
 }
 
 #[test]
-fn torn_legacy_tail_cannot_quarantine_a_live_receipt() {
+fn torn_legacy_tail_cannot_quarantine_a_live_receipt() -> std::io::Result<()> {
     let root = temp_root("torn-tail-repair");
     let queue = AcceptanceQueue::new(&root);
     let first = queue.accept(None, "first", 1_000).expect("accept first");
@@ -710,7 +715,7 @@ fn torn_legacy_tail_cannot_quarantine_a_live_receipt() {
         .take(&first.id, "att-1", 1_010, 5_000)
         .expect("take")
         .expect("claimed");
-    write_legacy_tail(&root);
+    write_legacy_tail(&root)?;
     let second = queue.accept(None, "second", 2_000).expect("accept second");
 
     let first_after = queue.get(&first.id).expect("get").expect("present");
@@ -728,6 +733,7 @@ fn torn_legacy_tail_cannot_quarantine_a_live_receipt() {
         ReceiptState::Queued
     );
     fs::remove_dir_all(&root).expect("cleanup");
+    Ok(())
 }
 
 #[test]

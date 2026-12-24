@@ -178,15 +178,6 @@ pub struct IntakeRecord {
     pub updated_at_ms: i64,
 }
 
-impl IntakeRecord {
-    /// Returns `true` when this row belongs to the legacy low-level
-    /// `work_queue` compatibility scope rather than a real session/project scope.
-    #[must_use]
-    pub fn is_legacy_work_scope(&self) -> bool {
-        self.scope_key == super::LEGACY_SCOPE
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AcceptOutcome {
     Accepted(IntakeRecord),
