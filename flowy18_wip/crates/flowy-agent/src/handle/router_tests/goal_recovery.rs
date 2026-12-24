@@ -243,7 +243,7 @@ fn after_compaction(reuse: bool) -> GoalRun {
         fill();
     }
     run.complete(&last);
-    run.queue.compact_with_thresholds(0, 0).unwrap();
+    crate::handle::evict_terminal_receipts(run.root.path(), 200);
     if reuse {
         let before = run.queue.all().unwrap();
         assert_eq!(before.len(), 200);
@@ -256,7 +256,7 @@ fn after_compaction(reuse: bool) -> GoalRun {
         );
         assert_eq!(record.open_goals[0].phase, GoalPhase::Done);
         fill();
-        run.queue.compact_with_thresholds(0, 0).unwrap();
+        crate::handle::evict_terminal_receipts(run.root.path(), 200);
     }
     assert_eq!(run.queue.all().unwrap().len(), 200);
     assert!(run.queue.get(&first.receipt_id).unwrap().is_none());
@@ -369,7 +369,7 @@ fn evict_old_terminals(run: &GoalRun) {
     for _ in 0..200 {
         other_completion(run);
     }
-    run.queue.compact_with_thresholds(0, 0).unwrap();
+    crate::handle::evict_terminal_receipts(run.root.path(), 200);
 }
 
 #[test]

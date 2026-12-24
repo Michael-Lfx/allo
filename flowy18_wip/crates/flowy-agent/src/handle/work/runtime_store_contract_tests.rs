@@ -135,8 +135,8 @@ fn pr1_counterexample_3_skip_blocked_head_must_not_mutate_blocked_row() {
     let raw = rusqlite::Connection::open(db_path).expect("open raw sqlite");
     raw.execute_batch(
         "CREATE TRIGGER forbid_blocked_head_mutation
-         BEFORE UPDATE ON work_queue
-         WHEN OLD.task_id = 'task-head-blocked'
+         BEFORE UPDATE ON unified_intake
+         WHEN OLD.receipt_id = 'task-head-blocked'
          BEGIN
              SELECT RAISE(ABORT, 'blocked head row must not be mutated');
          END;",
@@ -144,10 +144,23 @@ fn pr1_counterexample_3_skip_blocked_head_must_not_mutate_blocked_row() {
     .expect("install guard trigger");
     drop(raw);
 
-    let lease = pool
+    let mut lease = pool
         .claim_slot_for_task("task-second-ready", "sess-2", None, false, 4)
         .expect("claim second task")
         .expect("slot lease");
+    lease
+        .claim_work(
+            &flowy_agent_store::RouterTaskScope {
+                root_session_id: "test-root".into(),
+                scope_key: "home".into(),
+            },
+            "sess-2",
+            "sub",
+            None,
+            30000,
+        )
+        .unwrap();
+    lease.bind_execution().unwrap();
 
     assert_eq!(
         pool.task_status_for_test("task-second-ready"),
@@ -381,9 +394,12 @@ fn explicit_shutdown_with_residual_arc_blocks_writes_and_reacquire_while_next_ho
         "tsk-h2",
         WorkQueueStatus::Cancelled,
     );
-    h1_residual
-        .work_pool()
-        .reconcile_running_task_status("tsk-h2", WorkQueueStatus::Failed);
+    assert!(
+        h1_residual
+            .work_pool()
+            .with_execution_lease(|_, _| Ok(()))
+            .is_err()
+    );
 
     assert_eq!(
         h2.work_pool().task_status_for_test("tsk-h2"),

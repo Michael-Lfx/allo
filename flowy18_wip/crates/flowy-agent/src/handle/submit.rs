@@ -144,6 +144,7 @@ pub(super) struct TargetedSubmitRequest<'a> {
     #[cfg(any(test, feature = "test-support"))]
     pub(super) selection: Option<SubmissionSelection<'a>>,
     pub(super) pending_claim: Option<AcceptedClaim>,
+    pub(super) reserved_slot: Option<crate::handle::work::WorkSlotLease>,
     pub(super) reply_to_object_id: Option<&'a str>,
     pub(super) resumed: Option<ResumedSubmission>,
     pub(super) pre_staged: Option<PreStagedWorkerProviders>,
@@ -232,9 +233,10 @@ impl AgentRuntime {
 
     fn submit_message_targeted_with_staged(
         self: &Arc<Self>,
-        req: TargetedSubmitRequest<'_>,
+        mut req: TargetedSubmitRequest<'_>,
     ) -> Result<String, &'static str> {
         self.state.work_pool.ensure_execution_authority()?;
+        let reserved_slot = req.reserved_slot.take();
         let AdmittedTurn {
             engine,
             id,
@@ -346,6 +348,7 @@ impl AgentRuntime {
             mut work_slot_lease,
             direct_business_write,
         } = match self.build_turn_run_config(RunConfigBuildInput {
+            reserved_slot,
             engine: &engine,
             config: &config,
             id: id.clone(),
@@ -482,6 +485,9 @@ impl AgentRuntime {
                 evolved_worker_ver,
             )?;
         }
+        if let Some(lease) = work_slot_lease.as_mut() {
+            lease.bind_execution()?;
+        }
         lock(&state.active_turn_service_epochs)
             .insert(id.clone(), submit_service_epoch);
         let mut recorded_in_memory_scope_key: Option<String> = None;
@@ -546,6 +552,9 @@ impl AgentRuntime {
                     _ => "notice.agent_failed",
                 }
             })?;
+        if let Some(lease) = work_slot_lease.as_mut() {
+            lease.mark_started();
+        }
         if let Some(ref route_key) = resolved_route_key
             && let Err(error) =
                 self.persist_session_route_key(&engine, &id, route_key)
@@ -564,9 +573,6 @@ impl AgentRuntime {
         }
         if let Some(promo) = prepared_attachments {
             promo.commit();
-        }
-        if let Some(lease) = work_slot_lease.as_mut() {
-            lease.mark_started();
         }
         let turn_dispatch_receipt_absent = turn_dispatch_receipt_id.is_none();
         let is_user_prompt_source =

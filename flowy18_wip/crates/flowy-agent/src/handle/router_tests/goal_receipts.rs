@@ -108,11 +108,21 @@ impl GoalRun {
         schedule_goal_continuation(&self.handle.inner, &self.router);
     }
 
-    fn claim(&self, dispatch: &DispatchWorkResult) -> (String, String) {
+    fn claim(
+        &self,
+        dispatch: &DispatchWorkResult,
+    ) -> (work::WorkSlotLease, String, String) {
         let worker = &dispatch.work_id;
         let rid = &dispatch.receipt_id;
-        let attempt = format!("attempt-{rid}");
         let sub = format!("submission-{rid}");
+        let mut record = self.engine.session(worker).unwrap();
+        let (lease, attempt) = self
+            .handle
+            .inner
+            .state
+            .work_pool
+            .claim_work_for_test(&record, rid, &sub, 60_000)
+            .unwrap();
         let receipt = self
             .queue
             .take(rid, &attempt, now_ms(), 60_000)
@@ -124,7 +134,6 @@ impl GoalRun {
                 .bind(rid, &attempt, worker, &sub, now_ms())
                 .unwrap()
         );
-        let mut record = self.engine.session(worker).unwrap();
         let mut attribution = record.receipt_attributions[rid].clone();
         attribution.attempt_id = Some(attempt.clone());
         record
@@ -140,22 +149,23 @@ impl GoalRun {
             self.engine.current_task_version(worker).unwrap(),
         );
         self.engine.insert_session(record).unwrap();
-        (attempt, sub)
+        (lease, attempt, sub)
     }
 
-    fn finish_receipt(&self, rid: &str, attempt: &str) {
+    fn finish_receipt(
+        &self,
+        rid: &str,
+        attempt: &str,
+        mut lease: work::WorkSlotLease,
+    ) {
         assert!(self.queue.complete(rid, attempt, now_ms()).unwrap());
-        self.handle
-            .inner
-            .state
-            .work_pool
-            .settle_task_status(rid, WorkQueueStatus::Completed);
+        assert!(lease.settle(WorkQueueStatus::Completed));
     }
 
     fn settle_receipt(&self, dispatch: &DispatchWorkResult) {
         let worker = &dispatch.work_id;
         let rid = &dispatch.receipt_id;
-        let (attempt, sub) = self.claim(dispatch);
+        let (lease, attempt, sub) = self.claim(dispatch);
         self.engine
             .set_submission_outcome(worker, &sub, SubmissionOutcome::Completed)
             .unwrap();
@@ -192,7 +202,7 @@ impl GoalRun {
         assert_eq!(result.receipt_id.as_ref(), Some(rid));
         assert_eq!(result.submission_id.as_ref(), Some(&sub));
         assert!(!result.is_error);
-        self.finish_receipt(rid, &attempt);
+        self.finish_receipt(rid, &attempt, lease);
     }
 
     fn complete(&self, dispatch: &DispatchWorkResult) {
@@ -240,7 +250,7 @@ fn waiting_is_not_success_and_cancel_blocks_the_goal() {
     let run = GoalRun::new();
     let first = run.consumed_prerequisite();
     let last = run.send("final", LAST, Some(&first.work_id), true).unwrap();
-    let (attempt, _) = run.claim(&last);
+    let (lease, attempt, _) = run.claim(&last);
     run.engine
         .park_pending_card_with_origin(
             &last.work_id,
@@ -265,7 +275,7 @@ fn waiting_is_not_success_and_cancel_blocks_the_goal() {
             Some(ORIGIN.into()),
         )
         .unwrap();
-    run.finish_receipt(&last.receipt_id, &attempt);
+    run.finish_receipt(&last.receipt_id, &attempt, lease);
     run.schedule();
     let waiting = saved_session(run.root.path(), &last.work_id);
     assert_eq!(waiting.status, TurnState::WaitingForUser);

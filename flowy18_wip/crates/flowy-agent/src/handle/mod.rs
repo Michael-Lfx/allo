@@ -611,3 +611,35 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
+
+#[cfg(test)]
+fn open_existing_test_runtime_db(
+    root: &std::path::Path,
+) -> rusqlite::Connection {
+    let path = root.join("runtime.sqlite");
+    let db_path = flowy_core::persistence::windows_extended_path(&path);
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test SQLite fault-injection gateway on the normalized, isolated database path"
+    )]
+    rusqlite::Connection::open_with_flags(db_path, flags).unwrap()
+}
+
+#[cfg(test)]
+fn evict_terminal_receipts(root: &std::path::Path, keep: usize) {
+    let conn = open_existing_test_runtime_db(root);
+    conn.create_scalar_function(
+        "flowy_store_writer_version",
+        0,
+        rusqlite::functions::FunctionFlags::SQLITE_UTF8
+            | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
+        |_| Ok(i64::from(flowy_agent_store::CURRENT_SCHEMA_VERSION)),
+    )
+    .unwrap();
+    conn.execute("DELETE FROM receipt_snapshots WHERE seq IN (
+        SELECT seq FROM receipt_snapshots WHERE status IN ('completed','cancelled')
+        AND (assignment_id IS NULL OR json_extract(body,'$.acknowledged')=1)
+        ORDER BY seq DESC LIMIT -1 OFFSET ?1)", [keep]).unwrap();
+}

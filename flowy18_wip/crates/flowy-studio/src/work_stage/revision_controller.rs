@@ -516,16 +516,17 @@ impl WorkRevisionLedger {
 
     /// Reconciles tracked revision phases strictly from real live kernel
     /// receipts and `ChildWorkSummary` snapshots (zero synthetic timers).
-    /// Queries terminal `Completed`/`Cancelled` receipts when an `Accepted`,
-    /// `Running`, or `Unknown` entry is no longer present in `visible_receipts`.
+    /// Cross-verifies visible receipts by `(root_id, work_id, req_id)` and
+    /// optional `receipt_id`, delegates terminal/off-list lookups to
+    /// `AgentHandle`'s bounded query, and preserves a recoverable `Unknown`
+    /// phase whenever storage reads fail so duplicate dispatch stays blocked.
     pub fn reconcile_from_live(
         &mut self,
         agent: &AgentHandle,
-        store_root: &std::path::Path,
+        _store_root: &std::path::Path,
         visible_receipts: &[(AcceptedMessage, ReceiptState)],
     ) -> bool {
         let mut changed = false;
-        let mut all_receipts: Option<Vec<AcceptedMessage>> = None;
         let keys: Vec<(String, String)> =
             self.entries.keys().cloned().collect();
         for key in keys {
@@ -565,184 +566,111 @@ impl WorkRevisionLedger {
             match entry.phase.clone() {
                 WorkRevisionPhase::Accepted { req_id, receipt_id }
                 | WorkRevisionPhase::Running { req_id, receipt_id } => {
-                    if let Some((_, r_state)) = visible_receipts
-                        .iter()
-                        .find(|(r, _)| r.id == receipt_id)
+                    if let Some((_, r_state)) =
+                        visible_receipts.iter().rev().find(|(r, _)| {
+                            agent.matches_work_revision_receipt(
+                                r,
+                                root_id,
+                                work_id,
+                                &req_id,
+                                Some(&receipt_id),
+                            )
+                        })
                     {
-                        let next = match r_state {
-                            ReceiptState::Running => {
-                                WorkRevisionPhase::Running {
-                                    req_id,
-                                    receipt_id,
-                                }
-                            }
-                            ReceiptState::Queued | ReceiptState::Retrying => {
-                                WorkRevisionPhase::Accepted {
-                                    req_id,
-                                    receipt_id,
-                                }
-                            }
-                            ReceiptState::Dead => WorkRevisionPhase::Failed {
-                                req_id,
-                                reason_key: "notice.receipt_gave_up",
-                            },
-                            ReceiptState::Quarantined => {
-                                WorkRevisionPhase::Unknown {
-                                    req_id,
-                                    reason_key: "notice.receipt_quarantined",
-                                }
-                            }
-                            ReceiptState::Completed
-                            | ReceiptState::Cancelled => {
-                                entry.req_id.clear();
-                                WorkRevisionPhase::Idle
-                            }
-                        };
-                        if next != entry.phase {
-                            entry.phase = next;
-                            changed = true;
-                        }
-                    } else if let Some(r_state) =
-                        agent.receipt_state(&receipt_id)
-                    {
-                        let next = match r_state {
-                            ReceiptState::Running => {
-                                WorkRevisionPhase::Running {
-                                    req_id,
-                                    receipt_id,
-                                }
-                            }
-                            ReceiptState::Queued | ReceiptState::Retrying => {
-                                WorkRevisionPhase::Accepted {
-                                    req_id,
-                                    receipt_id,
-                                }
-                            }
-                            ReceiptState::Dead => WorkRevisionPhase::Failed {
-                                req_id,
-                                reason_key: "notice.receipt_gave_up",
-                            },
-                            ReceiptState::Quarantined => {
-                                WorkRevisionPhase::Unknown {
-                                    req_id,
-                                    reason_key: "notice.receipt_quarantined",
-                                }
-                            }
-                            ReceiptState::Completed
-                            | ReceiptState::Cancelled => {
-                                entry.req_id.clear();
-                                WorkRevisionPhase::Idle
-                            }
-                        };
-                        if next != entry.phase {
-                            entry.phase = next;
-                            changed = true;
-                        }
-                    } else if let Some(summary) = work_summary.as_ref() {
-                        let already_running = matches!(
-                            entry.phase,
-                            WorkRevisionPhase::Running { .. }
+                        changed |= apply_receipt_state(
+                            entry, req_id, receipt_id, *r_state, false,
                         );
-                        let next = match summary.state {
-                            ChildWorkState::Running
-                            | ChildWorkState::Verifying => {
-                                WorkRevisionPhase::Running {
+                    } else {
+                        match agent.work_revision_receipt_state(
+                            root_id,
+                            work_id,
+                            &req_id,
+                            Some(&receipt_id),
+                        ) {
+                            Ok(Some((matched_id, r_state))) => {
+                                changed |= apply_receipt_state(
+                                    entry, req_id, matched_id, r_state, false,
+                                );
+                            }
+                            Err(_) => {
+                                // Storage read failed: preserve `req_id` and
+                                // move into recoverable `Unknown` instead of
+                                // falling through to `work_summary` and risking
+                                // duplicate dispatch.
+                                let next = WorkRevisionPhase::Unknown {
                                     req_id,
-                                    receipt_id,
+                                    reason_key: "work_stage.revision_unknown",
+                                };
+                                if next != entry.phase {
+                                    entry.phase = next;
+                                    changed = true;
                                 }
                             }
-                            ChildWorkState::NeedsVerification => {
-                                WorkRevisionPhase::Unknown {
-                                    req_id,
-                                    reason_key: "notice.retry_needs_verification",
+                            Ok(None) => {
+                                if let Some(summary) = work_summary.as_ref() {
+                                    let already_running = matches!(
+                                        entry.phase,
+                                        WorkRevisionPhase::Running { .. }
+                                    );
+                                    let next = match summary.state {
+                                        ChildWorkState::Running
+                                        | ChildWorkState::Verifying => {
+                                            WorkRevisionPhase::Running {
+                                                req_id,
+                                                receipt_id,
+                                            }
+                                        }
+                                        ChildWorkState::NeedsVerification => {
+                                            WorkRevisionPhase::Unknown {
+                                                req_id,
+                                                reason_key: "notice.retry_needs_verification",
+                                            }
+                                        }
+                                        ChildWorkState::Completed
+                                        | ChildWorkState::Delivered
+                                        | ChildWorkState::Idle
+                                            if already_running =>
+                                        {
+                                            entry.req_id.clear();
+                                            WorkRevisionPhase::Idle
+                                        }
+                                        _ => entry.phase.clone(),
+                                    };
+                                    if next != entry.phase {
+                                        entry.phase = next;
+                                        changed = true;
+                                    }
                                 }
                             }
-                            ChildWorkState::Completed
-                            | ChildWorkState::Delivered
-                            | ChildWorkState::Idle
-                                if already_running =>
-                            {
-                                entry.req_id.clear();
-                                WorkRevisionPhase::Idle
-                            }
-                            _ => entry.phase.clone(),
-                        };
-                        if next != entry.phase {
-                            entry.phase = next;
-                            changed = true;
                         }
                     }
                 }
                 WorkRevisionPhase::Unknown { req_id, .. } => {
-                    let matched_receipt = visible_receipts
+                    let visible_match = visible_receipts
                         .iter()
+                        .rev()
                         .find(|(r, _)| {
-                            r.dispatch_request_id.as_deref()
-                                == Some(req_id.as_str())
-                                && (r.target_session_id.as_deref()
-                                    == Some(work_id.as_str())
-                                    || r.session_hint.as_deref()
-                                        == Some(work_id.as_str()))
+                            agent.matches_work_revision_receipt(
+                                r, root_id, work_id, &req_id, None,
+                            )
                         })
-                        .map(|(rcpt, r_state)| (rcpt.id.clone(), *r_state))
-                        .or_else(|| {
-                            let all = all_receipts.get_or_insert_with(|| {
-                                flowy_agent::AcceptanceQueue::new(
-                                    store_root.to_path_buf(),
-                                )
-                                .all()
-                                .unwrap_or_default()
-                            });
-                            let now_ms = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_millis();
-                            let now_ms =
-                                u64::try_from(now_ms).unwrap_or(u64::MAX);
-                            all.iter()
-                                .rev()
-                                .find(|r| {
-                                    r.dispatch_request_id.as_deref()
-                                        == Some(req_id.as_str())
-                                        && (r.target_session_id.as_deref()
-                                            == Some(work_id.as_str())
-                                            || r.session_hint.as_deref()
-                                                == Some(work_id.as_str()))
-                                })
-                                .map(|rcpt| {
-                                    (rcpt.id.clone(), rcpt.state_at(now_ms))
-                                })
-                        });
-                    if let Some((rcpt_id, r_state)) = matched_receipt {
-                        let next = match r_state {
-                            ReceiptState::Running => {
-                                WorkRevisionPhase::Running {
-                                    req_id,
-                                    receipt_id: rcpt_id,
-                                }
-                            }
-                            ReceiptState::Queued | ReceiptState::Retrying => {
-                                WorkRevisionPhase::Accepted {
-                                    req_id,
-                                    receipt_id: rcpt_id,
-                                }
-                            }
-                            ReceiptState::Completed
-                            | ReceiptState::Cancelled => {
-                                entry.req_id.clear();
-                                WorkRevisionPhase::Idle
-                            }
-                            ReceiptState::Dead => WorkRevisionPhase::Failed {
-                                req_id,
-                                reason_key: "notice.receipt_gave_up",
-                            },
-                            ReceiptState::Quarantined => entry.phase.clone(),
-                        };
-                        if next != entry.phase {
-                            entry.phase = next;
-                            changed = true;
-                        }
+                        .map(|(rcpt, r_state)| (rcpt.id.clone(), *r_state));
+                    if let Some((rcpt_id, r_state)) = visible_match {
+                        changed |= apply_receipt_state(
+                            entry, req_id, rcpt_id, r_state, true,
+                        );
+                    } else if let Ok(Some((rcpt_id, r_state))) = agent
+                        .work_revision_receipt_state(
+                            root_id, work_id, &req_id, None,
+                        )
+                    {
+                        changed |= apply_receipt_state(
+                            entry, req_id, rcpt_id, r_state, true,
+                        );
                     }
+                    // On `Ok(None)` or `Err(_)`, keep the recoverable `Unknown`
+                    // phase and `req_id` untouched so duplicate dispatch stays
+                    // blocked until a subsequent live read succeeds.
                 }
                 WorkRevisionPhase::Idle
                 | WorkRevisionPhase::Submitting { .. }
@@ -750,6 +678,44 @@ impl WorkRevisionLedger {
             }
         }
         changed
+    }
+}
+
+fn apply_receipt_state(
+    entry: &mut WorkRevisionEntry,
+    req_id: String,
+    receipt_id: String,
+    r_state: ReceiptState,
+    preserve_unknown_reason: bool,
+) -> bool {
+    let next = match r_state {
+        ReceiptState::Running => {
+            WorkRevisionPhase::Running { req_id, receipt_id }
+        }
+        ReceiptState::Queued | ReceiptState::Retrying => {
+            WorkRevisionPhase::Accepted { req_id, receipt_id }
+        }
+        ReceiptState::Dead => WorkRevisionPhase::Failed {
+            req_id,
+            reason_key: "notice.receipt_gave_up",
+        },
+        ReceiptState::Quarantined if preserve_unknown_reason => {
+            entry.phase.clone()
+        }
+        ReceiptState::Quarantined => WorkRevisionPhase::Unknown {
+            req_id,
+            reason_key: "notice.receipt_quarantined",
+        },
+        ReceiptState::Completed | ReceiptState::Cancelled => {
+            entry.req_id.clear();
+            WorkRevisionPhase::Idle
+        }
+    };
+    if next == entry.phase {
+        false
+    } else {
+        entry.phase = next;
+        true
     }
 }
 
@@ -935,5 +901,511 @@ pub fn render_revision_status_banner(
                     .into_any_element(),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flowy_agent::{
+        AcceptanceQueue, DispatchOrigin, LlmConfig, WorkAccessMode,
+    };
+
+    fn seed_two_roots_with_workers(root: &std::path::Path) {
+        let sessions = root.join("sessions");
+        std::fs::create_dir_all(&sessions).expect("create sessions dir");
+        std::fs::write(
+            sessions.join("history.json"),
+            serde_json::json!({
+                "active": "r-alpha",
+                "sessions": [
+                    {
+                        "id": "r-alpha",
+                        "title": "Alpha Router",
+                        "titled": true,
+                        "updated_at": 500,
+                        "role": "router",
+                        "status": {"kind": "idle"},
+                        "messages": []
+                    },
+                    {
+                        "id": "w-a1",
+                        "title": "Alpha Worker 1",
+                        "titled": true,
+                        "updated_at": 510,
+                        "role": "worker",
+                        "root_session_id": "r-alpha",
+                        "access_mode": "read_only",
+                        "status": {"kind": "completed"},
+                        "messages": []
+                    },
+                    {
+                        "id": "w-a2",
+                        "title": "Alpha Worker 2",
+                        "titled": true,
+                        "updated_at": 520,
+                        "role": "worker",
+                        "root_session_id": "r-alpha",
+                        "access_mode": "read_only",
+                        "status": {"kind": "completed"},
+                        "messages": []
+                    },
+                    {
+                        "id": "r-beta",
+                        "title": "Beta Router",
+                        "titled": true,
+                        "updated_at": 530,
+                        "role": "router",
+                        "status": {"kind": "idle"},
+                        "messages": []
+                    },
+                    {
+                        "id": "w-b1",
+                        "title": "Beta Worker 1",
+                        "titled": true,
+                        "updated_at": 540,
+                        "role": "worker",
+                        "root_session_id": "r-beta",
+                        "access_mode": "read_only",
+                        "status": {"kind": "completed"},
+                        "messages": []
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .expect("write history.json");
+    }
+
+    fn dispatch_and_expect(
+        ledger: &mut WorkRevisionLedger,
+        root_id: &str,
+        work_id: &str,
+        brief: &str,
+    ) -> (String, u64) {
+        let RevisionSubmitGate::Dispatch {
+            req_id, generation, ..
+        } = ledger.prepare_submit(root_id, work_id, brief, brief)
+        else {
+            panic!("expected Dispatch gate for ({root_id}, {work_id})");
+        };
+        (req_id, generation)
+    }
+
+    #[test]
+    fn reconcile_from_live_rejects_cross_root_and_cross_worker_visible_receipts()
+     {
+        let root = crate::test_support::temp_test_path("rev-visible-isolation");
+        let fixture_root =
+            crate::test_support::temp_test_path("rev-visible-fixtures");
+        seed_two_roots_with_workers(&root);
+        let agent = AgentHandle::with_config(
+            root.clone(),
+            LlmConfig {
+                api_key: None,
+                ..LlmConfig::default()
+            },
+        );
+        let mut ledger = WorkRevisionLedger::default();
+        let (req_unknown, gen_unknown) =
+            dispatch_and_expect(&mut ledger, "r-alpha", "w-a1", "check a1");
+        assert_eq!(
+            ledger.settle_dispatch(
+                "r-alpha",
+                "w-a1",
+                gen_unknown,
+                &req_unknown,
+                Err("notice.receipt_quarantined"),
+            ),
+            RevisionSettleDecision::Unknown {
+                reason_key: "notice.receipt_quarantined",
+            }
+        );
+
+        let (req_accepted, gen_accepted) =
+            dispatch_and_expect(&mut ledger, "r-alpha", "w-a2", "check a2");
+        assert!(matches!(
+            ledger.settle_dispatch(
+                "r-alpha",
+                "w-a2",
+                gen_accepted,
+                &req_accepted,
+                Ok(DispatchWorkResult {
+                    work_id: "w-a2".into(),
+                    receipt_id: "rcpt-a2".into(),
+                    status: "queued".into(),
+                    access_mode: WorkAccessMode::ReadOnly,
+                    deduplicated: false,
+                }),
+            ),
+            RevisionSettleDecision::Accepted { .. }
+        ));
+
+        // Build forged/cross-scoped visible receipts in a separate fixture queue
+        // so `agent`'s own receipt store stays empty.
+        let fixture_queue = AcceptanceQueue::new(fixture_root.clone());
+        let now = 1_760_000_300_000_u64;
+        let sibling_same_req = fixture_queue
+            .accept_strict_with_origin(
+                "w-a2",
+                "sibling same req",
+                Some(&req_unknown),
+                DispatchOrigin {
+                    router_session_id: Some("r-alpha".into()),
+                    dispatch_identity: Some(format!("req:{req_unknown}")),
+                    ..DispatchOrigin::default()
+                },
+                now,
+            )
+            .expect("sibling fixture");
+        let foreign_root_same_worker_and_req = fixture_queue
+            .accept_strict_with_origin(
+                "w-a1",
+                "foreign root same worker",
+                Some(&req_unknown),
+                DispatchOrigin {
+                    router_session_id: Some("r-beta".into()),
+                    dispatch_identity: Some(format!("req:{req_unknown}")),
+                    ..DispatchOrigin::default()
+                },
+                now + 1,
+            )
+            .expect("foreign root fixture");
+        let mut foreign_same_receipt_id = fixture_queue
+            .accept_strict_with_origin(
+                "w-b1",
+                "foreign same receipt id",
+                Some(&req_accepted),
+                DispatchOrigin {
+                    router_session_id: Some("r-beta".into()),
+                    dispatch_identity: Some(format!("req:{req_accepted}")),
+                    ..DispatchOrigin::default()
+                },
+                now + 2,
+            )
+            .expect("foreign receipt id fixture");
+        "rcpt-a2".clone_into(&mut foreign_same_receipt_id.id);
+
+        let mut same_owner_wrong_req = fixture_queue
+            .accept_strict_with_origin(
+                "w-a2",
+                "same owner wrong req",
+                Some("req-other"),
+                DispatchOrigin {
+                    router_session_id: Some("r-alpha".into()),
+                    dispatch_identity: Some("req:req-other".into()),
+                    ..DispatchOrigin::default()
+                },
+                now + 3,
+            )
+            .expect("wrong req fixture");
+        "rcpt-a2".clone_into(&mut same_owner_wrong_req.id);
+
+        let mismatched_visible = vec![
+            (sibling_same_req, ReceiptState::Running),
+            (foreign_root_same_worker_and_req, ReceiptState::Running),
+            (foreign_same_receipt_id, ReceiptState::Completed),
+            (same_owner_wrong_req, ReceiptState::Completed),
+        ];
+        assert!(
+            !ledger.reconcile_from_live(&agent, &root, &mismatched_visible),
+            "cross-root, cross-worker, and mismatched-req visible receipts must be ignored"
+        );
+        assert_eq!(
+            ledger.phase("r-alpha", "w-a1"),
+            Some(WorkRevisionPhase::Unknown {
+                req_id: req_unknown.clone(),
+                reason_key: "notice.receipt_quarantined",
+            })
+        );
+        assert_eq!(
+            ledger.phase("r-alpha", "w-a2"),
+            Some(WorkRevisionPhase::Accepted {
+                req_id: req_accepted.clone(),
+                receipt_id: "rcpt-a2".into(),
+            })
+        );
+
+        // Matching `(r-alpha, w-a1, req_unknown)` visible receipt transitions
+        // only `w-a1`, leaving `w-a2` untouched.
+        let matching_a1 = fixture_queue
+            .accept_strict_with_origin(
+                "w-a1",
+                "matching a1",
+                Some(&req_unknown),
+                DispatchOrigin {
+                    router_session_id: Some("r-alpha".into()),
+                    dispatch_identity: Some(format!("req:{req_unknown}")),
+                    ..DispatchOrigin::default()
+                },
+                now + 4,
+            )
+            .expect("matching a1 fixture");
+        let matched_id = matching_a1.id.clone();
+        assert!(ledger.reconcile_from_live(
+            &agent,
+            &root,
+            &[(matching_a1, ReceiptState::Running)],
+        ));
+        assert_eq!(
+            ledger.phase("r-alpha", "w-a1"),
+            Some(WorkRevisionPhase::Running {
+                req_id: req_unknown,
+                receipt_id: matched_id,
+            })
+        );
+        assert_eq!(
+            ledger.phase("r-alpha", "w-a2"),
+            Some(WorkRevisionPhase::Accepted {
+                req_id: req_accepted,
+                receipt_id: "rcpt-a2".into(),
+            })
+        );
+
+        drop(agent);
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(fixture_root);
+    }
+
+    #[test]
+    fn reconcile_from_live_preserves_recoverable_unknown_on_storage_error_and_blocks_duplicate_dispatch()
+     {
+        let root =
+            crate::test_support::temp_test_path("rev-storage-err-unknown");
+        seed_two_roots_with_workers(&root);
+        let agent = AgentHandle::with_config(
+            root.clone(),
+            LlmConfig {
+                api_key: None,
+                ..LlmConfig::default()
+            },
+        );
+        let mut ledger = WorkRevisionLedger::default();
+
+        // Entry 1: already `Unknown`.
+        let (req_unknown, gen_unknown) =
+            dispatch_and_expect(&mut ledger, "r-alpha", "w-a1", "rev a1");
+        assert_eq!(
+            ledger.settle_dispatch(
+                "r-alpha",
+                "w-a1",
+                gen_unknown,
+                &req_unknown,
+                Err("notice.receipt_quarantined"),
+            ),
+            RevisionSettleDecision::Unknown {
+                reason_key: "notice.receipt_quarantined",
+            }
+        );
+
+        // Entry 2: `Running` while worker's prior history status is `completed`.
+        let (req_running, gen_running) =
+            dispatch_and_expect(&mut ledger, "r-alpha", "w-a2", "rev a2");
+        assert!(matches!(
+            ledger.settle_dispatch(
+                "r-alpha",
+                "w-a2",
+                gen_running,
+                &req_running,
+                Ok(DispatchWorkResult {
+                    work_id: "w-a2".into(),
+                    receipt_id: "rcpt-running-a2".into(),
+                    status: "running".into(),
+                    access_mode: WorkAccessMode::ReadOnly,
+                    deduplicated: false,
+                }),
+            ),
+            RevisionSettleDecision::Accepted { .. }
+        ));
+
+        // Corrupt `runtime.sqlite` so bounded `AgentHandle` lookup returns `Err`.
+        std::fs::write(root.join("runtime.sqlite"), b"corrupt-sqlite-payload")
+            .expect("corrupt runtime.sqlite");
+
+        assert!(
+            ledger.reconcile_from_live(&agent, &root, &[]),
+            "Running entry must transition to recoverable Unknown on storage read failure"
+        );
+        assert_eq!(
+            ledger.phase("r-alpha", "w-a1"),
+            Some(WorkRevisionPhase::Unknown {
+                req_id: req_unknown.clone(),
+                reason_key: "notice.receipt_quarantined",
+            })
+        );
+        assert_eq!(
+            ledger.phase("r-alpha", "w-a2"),
+            Some(WorkRevisionPhase::Unknown {
+                req_id: req_running.clone(),
+                reason_key: "work_stage.revision_unknown",
+            }),
+            "storage read error must not silently fall through to Idle via work_summary"
+        );
+        assert_eq!(
+            ledger.prepare_submit("r-alpha", "w-a1", "rev a1", "rev a1"),
+            RevisionSubmitGate::BlockedUnknownPendingCheck {
+                req_id: req_unknown.clone(),
+                reason_key: "notice.receipt_quarantined",
+            }
+        );
+        assert_eq!(
+            ledger.prepare_submit("r-alpha", "w-a2", "rev a2", "rev a2"),
+            RevisionSubmitGate::BlockedUnknownPendingCheck {
+                req_id: req_running.clone(),
+                reason_key: "work_stage.revision_unknown",
+            }
+        );
+
+        // Restore healthy storage with real completed receipts for both entries.
+        std::fs::remove_file(root.join("runtime.sqlite"))
+            .expect("remove corrupt runtime.sqlite");
+        let queue = AcceptanceQueue::new(root.clone());
+        let now = 1_760_000_400_000_u64;
+        for (wid, req_id, attempt_id) in [
+            ("w-a1", req_unknown.as_str(), "att-rec-a1"),
+            ("w-a2", req_running.as_str(), "att-rec-a2"),
+        ] {
+            let rcpt = queue
+                .accept_strict_with_origin(
+                    wid,
+                    "recovered",
+                    Some(req_id),
+                    DispatchOrigin {
+                        router_session_id: Some("r-alpha".into()),
+                        dispatch_identity: Some(format!("req:{req_id}")),
+                        ..DispatchOrigin::default()
+                    },
+                    now,
+                )
+                .expect("accept recovered receipt");
+            queue
+                .take(&rcpt.id, attempt_id, now, 60_000)
+                .expect("take recovered")
+                .expect("claimed recovered");
+            queue
+                .complete(&rcpt.id, attempt_id, now + 1)
+                .expect("complete recovered");
+        }
+
+        assert!(ledger.reconcile_from_live(&agent, &root, &[]));
+        assert_eq!(
+            ledger.phase("r-alpha", "w-a1"),
+            Some(WorkRevisionPhase::Idle)
+        );
+        assert_eq!(
+            ledger.phase("r-alpha", "w-a2"),
+            Some(WorkRevisionPhase::Idle)
+        );
+        assert!(matches!(
+            ledger.prepare_submit("r-alpha", "w-a1", "next rev", "next rev"),
+            RevisionSubmitGate::Dispatch { .. }
+        ));
+
+        drop(agent);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reconcile_from_live_bounded_lookup_resolves_terminal_receipt_and_ignores_foreign_db_rows()
+     {
+        let root = crate::test_support::temp_test_path("rev-bounded-db-scope");
+        seed_two_roots_with_workers(&root);
+        let agent = AgentHandle::with_config(
+            root.clone(),
+            LlmConfig {
+                api_key: None,
+                ..LlmConfig::default()
+            },
+        );
+        let mut ledger = WorkRevisionLedger::default();
+        let (req_u, gen_u) =
+            dispatch_and_expect(&mut ledger, "r-alpha", "w-a1", "scoped rev");
+        assert_eq!(
+            ledger.settle_dispatch(
+                "r-alpha",
+                "w-a1",
+                gen_u,
+                &req_u,
+                Err("work_stage.revision_unknown"),
+            ),
+            RevisionSettleDecision::Unknown {
+                reason_key: "work_stage.revision_unknown",
+            }
+        );
+
+        let queue = AcceptanceQueue::new(root.clone());
+        let now = 1_760_000_500_000_u64;
+
+        // Completed receipts with the identical `req_u` on foreign root `r-beta`
+        // and sibling worker `w-a2` must NOT reconcile `(r-alpha, w-a1)`.
+        for (router_id, wid, attempt_id) in [
+            ("r-beta", "w-b1", "att-foreign"),
+            ("r-alpha", "w-a2", "att-sibling"),
+        ] {
+            let rcpt = queue
+                .accept_strict_with_origin(
+                    wid,
+                    "decoy",
+                    Some(&req_u),
+                    DispatchOrigin {
+                        router_session_id: Some(router_id.into()),
+                        dispatch_identity: Some(format!("req:{req_u}")),
+                        ..DispatchOrigin::default()
+                    },
+                    now,
+                )
+                .expect("accept decoy");
+            queue
+                .take(&rcpt.id, attempt_id, now, 60_000)
+                .expect("take decoy")
+                .expect("claimed decoy");
+            queue
+                .complete(&rcpt.id, attempt_id, now + 1)
+                .expect("complete decoy");
+        }
+
+        assert!(
+            !ledger.reconcile_from_live(&agent, &root, &[]),
+            "foreign-root and sibling-worker DB rows must not resolve Unknown"
+        );
+        assert_eq!(
+            ledger.phase("r-alpha", "w-a1"),
+            Some(WorkRevisionPhase::Unknown {
+                req_id: req_u.clone(),
+                reason_key: "work_stage.revision_unknown",
+            })
+        );
+
+        // Now complete the real receipt for `(r-alpha, w-a1)` and verify
+        // bounded lookup clears `Unknown` to `Idle`.
+        let real = queue
+            .accept_strict_with_origin(
+                "w-a1",
+                "scoped rev",
+                Some(&req_u),
+                DispatchOrigin {
+                    router_session_id: Some("r-alpha".into()),
+                    dispatch_identity: Some(format!("req:{req_u}")),
+                    ..DispatchOrigin::default()
+                },
+                now + 10,
+            )
+            .expect("accept real");
+        queue
+            .take(&real.id, "att-real", now + 10, 60_000)
+            .expect("take real")
+            .expect("claimed real");
+        queue
+            .complete(&real.id, "att-real", now + 11)
+            .expect("complete real");
+
+        assert!(ledger.reconcile_from_live(&agent, &root, &[]));
+        assert_eq!(
+            ledger.phase("r-alpha", "w-a1"),
+            Some(WorkRevisionPhase::Idle)
+        );
+
+        drop(agent);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

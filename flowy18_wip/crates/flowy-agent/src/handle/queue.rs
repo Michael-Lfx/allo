@@ -23,6 +23,21 @@ pub(super) use self::autonomous_drain::{
 };
 pub(super) use self::effect_settlement::ensure_work_effects_settled;
 
+pub(super) fn settle_finished_assignment(
+    state: &super::HostState,
+    engine: &super::Engine,
+    receipt_id: &str,
+) -> Result<(), &'static str> {
+    if !receipt_id.starts_with("assignment-accepted-") {
+        return Ok(());
+    }
+    let saved = AcceptanceQueue::new(state.root.clone())
+        .get(receipt_id)
+        .map_err(|_| "notice.session_storage_failed")?
+        .ok_or("notice.session_storage_failed")?;
+    super::router_tasks::settlement::settle(state, engine, &saved)
+}
+
 impl AgentHandle {
     /// Accept a prompt that cannot run yet, and hand back a durable receipt.
     ///
@@ -416,6 +431,197 @@ impl AgentHandle {
             .map(|receipt| receipt.state_at(now_ms()))
     }
 
+    /// Cross-verifies whether `receipt` (for example from `visible_receipts`)
+    /// strictly belongs to `(root_session_id, work_id, req_id)` and optional
+    /// `receipt_id`, rejecting cross-root, cross-worker, and mismatched
+    /// request receipts fail-closed.
+    #[must_use]
+    pub fn matches_work_revision_receipt(
+        &self,
+        receipt: &AcceptedMessage,
+        root_session_id: &str,
+        work_id: &str,
+        req_id: &str,
+        receipt_id: Option<&str>,
+    ) -> bool {
+        let root_id = root_session_id.trim();
+        let work_id = work_id.trim();
+        let req_id = req_id.trim();
+        let expected_receipt_id = match receipt_id {
+            Some(raw_rid) => {
+                let rid = raw_rid.trim();
+                if rid.is_empty() {
+                    return false;
+                }
+                Some(rid)
+            }
+            None => None,
+        };
+        if !matches_work_revision_receipt_fields(
+            receipt,
+            root_id,
+            work_id,
+            req_id,
+            expected_receipt_id,
+        ) {
+            return false;
+        }
+        let ownership = self.inner.worker_ownership(root_id, work_id);
+        ownership_allows_receipt(ownership, receipt, root_id)
+    }
+
+    /// Bounded, cross-verified lookup of a Work revision receipt's lifecycle
+    /// state scoped strictly to `(root_session_id, work_id, req_id)` and an
+    /// optional concrete `receipt_id`.
+    ///
+    /// Reuses [`AcceptanceQueue::get`] when `receipt_id` is supplied and
+    /// [`AcceptanceQueue::find_by_dispatch_identity`] (with a bounded in-memory
+    /// cancelled-receipt fallback via [`AcceptanceQueue::get`]) otherwise.
+    /// Never scans the full acceptance journal and never hides storage read
+    /// failures behind defaults.
+    pub fn work_revision_receipt_state(
+        &self,
+        root_session_id: &str,
+        work_id: &str,
+        req_id: &str,
+        receipt_id: Option<&str>,
+    ) -> Result<Option<(String, ReceiptState)>, &'static str> {
+        let root_id = root_session_id.trim();
+        let work_id = work_id.trim();
+        let req_id = req_id.trim();
+        if root_id.is_empty()
+            || work_id.is_empty()
+            || req_id.is_empty()
+            || work_id == root_id
+        {
+            return Ok(None);
+        }
+        let ownership = self.inner.worker_ownership(root_id, work_id);
+        if ownership == WorkerOwnership::Foreign {
+            return Ok(None);
+        }
+        let queue = AcceptanceQueue::new(self.inner.state.root.clone());
+        if let Some(raw_rid) = receipt_id {
+            let rid = raw_rid.trim();
+            if rid.is_empty() {
+                return Ok(None);
+            }
+            let receipt = queue.get(rid).map_err(|err| {
+                tracing::warn!(
+                    target: "flowy.storage",
+                    root_session_id = root_id,
+                    work_id,
+                    req_id,
+                    receipt_id = rid,
+                    error = %err,
+                    "bounded work revision receipt lookup by id failed"
+                );
+                "notice.session_storage_failed"
+            })?;
+            return Ok(receipt
+                .filter(|item| {
+                    matches_work_revision_receipt_with_ownership(
+                        item,
+                        root_id,
+                        work_id,
+                        req_id,
+                        Some(rid),
+                        ownership,
+                    )
+                })
+                .map(|item| {
+                    let state = item.state_at(now_ms());
+                    (item.id, state)
+                }));
+        }
+
+        let dispatch_identity = format!("req:{req_id}");
+        if let Some(receipt) = queue
+            .find_by_dispatch_identity(
+                root_id,
+                Some(&dispatch_identity),
+                Some(req_id),
+            )
+            .map_err(|err| {
+                tracing::warn!(
+                    target: "flowy.storage",
+                    root_session_id = root_id,
+                    work_id,
+                    req_id,
+                    error = %err,
+                    "bounded work revision receipt lookup by dispatch identity failed"
+                );
+                "notice.session_storage_failed"
+            })?
+            && matches_work_revision_receipt_with_ownership(
+                &receipt, root_id, work_id, req_id, None, ownership,
+            )
+        {
+            let state = receipt.state_at(now_ms());
+            return Ok(Some((receipt.id, state)));
+        }
+
+        if ownership == WorkerOwnership::Owned
+            && let Some(receipt) = queue
+                .find_by_dispatch_identity(
+                    work_id,
+                    Some(&dispatch_identity),
+                    Some(req_id),
+                )
+                .map_err(|err| {
+                    tracing::warn!(
+                        target: "flowy.storage",
+                        root_session_id = root_id,
+                        work_id,
+                        req_id,
+                        error = %err,
+                        "bounded legacy work revision receipt lookup failed"
+                    );
+                    "notice.session_storage_failed"
+                })?
+            && receipt.router_session_id.is_none()
+            && matches_work_revision_receipt_with_ownership(
+                &receipt, root_id, work_id, req_id, None, ownership,
+            )
+        {
+            let state = receipt.state_at(now_ms());
+            return Ok(Some((receipt.id, state)));
+        }
+
+        // `find_by_dispatch_identity` excludes `status = 'cancelled'`; consult
+        // bounded in-memory dispatch/correction indices so a cancelled revision
+        // receipt can still be fetched by exact id without scanning the journal.
+        if let Some(indexed_rid) = self
+            .inner
+            .indexed_revision_receipt_id(root_id, work_id, req_id)
+            && let Some(receipt) = queue.get(&indexed_rid).map_err(|err| {
+                tracing::warn!(
+                    target: "flowy.storage",
+                    root_session_id = root_id,
+                    work_id,
+                    req_id,
+                    receipt_id = %indexed_rid,
+                    error = %err,
+                    "bounded indexed work revision receipt lookup failed"
+                );
+                "notice.session_storage_failed"
+            })?
+            && matches_work_revision_receipt_with_ownership(
+                &receipt,
+                root_id,
+                work_id,
+                req_id,
+                Some(&indexed_rid),
+                ownership,
+            )
+        {
+            let state = receipt.state_at(now_ms());
+            return Ok(Some((receipt.id, state)));
+        }
+
+        Ok(None)
+    }
+
     /// Claim and start the oldest accepted receipt, if any.
     ///
     /// Reconciles any previously bound receipt whose engine turn already
@@ -597,6 +803,177 @@ impl AgentRuntime {
         let claims = lock(&self.state.active_claims);
         select_primary_claim_locked(&live, &claims)
     }
+
+    fn worker_ownership(
+        &self,
+        root_id: &str,
+        work_id: &str,
+    ) -> WorkerOwnership {
+        if work_id == root_id {
+            return WorkerOwnership::Foreign;
+        }
+        if let Some(engine) = lock(&self.engine).clone()
+            && let Some((role, session_root)) = engine
+                .with_session(work_id, |rec| {
+                    (rec.role, rec.root_session_id.clone())
+                })
+        {
+            return if role == SessionRole::Worker
+                && session_root.as_deref() == Some(root_id)
+            {
+                WorkerOwnership::Owned
+            } else {
+                WorkerOwnership::Foreign
+            };
+        }
+        let live_info = lock(&self.state.live)
+            .get(work_id)
+            .map(|session| (session.role, session.root_session_id.clone()));
+        match live_info {
+            Some((SessionRole::Worker, Some(session_root)))
+                if session_root == root_id =>
+            {
+                WorkerOwnership::Owned
+            }
+            Some(_) => WorkerOwnership::Foreign,
+            None => WorkerOwnership::Missing,
+        }
+    }
+
+    fn indexed_revision_receipt_id(
+        &self,
+        root_id: &str,
+        work_id: &str,
+        req_id: &str,
+    ) -> Option<String> {
+        let engine = lock(&self.engine).clone()?;
+        if let Some(record) = engine.lookup_dispatch_request(root_id, req_id)
+            && record.worker_id == work_id
+            && !record.receipt_id.trim().is_empty()
+        {
+            return Some(record.receipt_id);
+        }
+        engine
+            .with_session(work_id, |worker| {
+                if worker.role != SessionRole::Worker
+                    || worker.root_session_id.as_deref() != Some(root_id)
+                {
+                    return None;
+                }
+                worker
+                    .revision_ledger
+                    .iter()
+                    .rev()
+                    .find(|entry| entry.correction_id == req_id)
+                    .and_then(|entry| entry.receipt_id.clone())
+                    .filter(|rid| !rid.trim().is_empty())
+            })
+            .flatten()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkerOwnership {
+    Owned,
+    Foreign,
+    Missing,
+}
+
+fn ownership_allows_receipt(
+    ownership: WorkerOwnership,
+    receipt: &AcceptedMessage,
+    root_id: &str,
+) -> bool {
+    match ownership {
+        WorkerOwnership::Foreign => false,
+        WorkerOwnership::Owned => true,
+        WorkerOwnership::Missing => {
+            receipt.router_session_id.as_deref() == Some(root_id)
+        }
+    }
+}
+
+fn matches_work_revision_receipt_fields(
+    receipt: &AcceptedMessage,
+    root_id: &str,
+    work_id: &str,
+    req_id: &str,
+    expected_receipt_id: Option<&str>,
+) -> bool {
+    if root_id.is_empty()
+        || work_id.is_empty()
+        || req_id.is_empty()
+        || work_id == root_id
+        || receipt.assignment_id.is_some()
+    {
+        return false;
+    }
+    if let Some(rid) = expected_receipt_id
+        && (rid.is_empty() || receipt.id != rid)
+    {
+        return false;
+    }
+    let target_worker = receipt
+        .target_session_id
+        .as_deref()
+        .or(receipt.session_hint.as_deref());
+    if target_worker != Some(work_id) {
+        return false;
+    }
+    if receipt
+        .session_hint
+        .as_deref()
+        .is_some_and(|hint| hint != work_id)
+    {
+        return false;
+    }
+    if receipt
+        .router_session_id
+        .as_deref()
+        .is_some_and(|router| router != root_id)
+    {
+        return false;
+    }
+    let expected_identity = format!("req:{req_id}");
+    let req_matches = receipt.dispatch_request_id.as_deref() == Some(req_id);
+    let identity_matches = receipt.dispatch_identity.as_deref()
+        == Some(expected_identity.as_str());
+    if !(req_matches || identity_matches) {
+        return false;
+    }
+    if receipt
+        .dispatch_request_id
+        .as_deref()
+        .is_some_and(|id| id != req_id)
+    {
+        return false;
+    }
+    if receipt
+        .dispatch_identity
+        .as_deref()
+        .is_some_and(|id| id != expected_identity.as_str())
+    {
+        return false;
+    }
+    true
+}
+
+fn matches_work_revision_receipt_with_ownership(
+    receipt: &AcceptedMessage,
+    root_id: &str,
+    work_id: &str,
+    req_id: &str,
+    expected_receipt_id: Option<&str>,
+    ownership: WorkerOwnership,
+) -> bool {
+    ownership_allows_receipt(ownership, receipt, root_id)
+        && matches_work_revision_receipt_fields(
+            receipt,
+            root_id,
+            work_id,
+            req_id,
+            expected_receipt_id,
+        )
 }
 
 fn select_primary_claim_locked(

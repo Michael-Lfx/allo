@@ -323,52 +323,70 @@ pub(in crate::handle) fn cancel_receipts_for_sessions<'a>(
     state: &HostState,
     session_ids: impl IntoIterator<Item = &'a str>,
 ) -> Vec<String> {
-    let targets: BTreeSet<&str> = session_ids.into_iter().collect();
-    if targets.is_empty() {
-        return Vec::new();
-    }
-    let queue = AcceptanceQueue::new(state.root.clone());
-    let Ok(receipts) = queue.all() else {
-        return Vec::new();
-    };
-    let now = now_ms();
-    let mut cancelled = Vec::new();
-    for receipt in receipts {
-        if receipt.completed_at_ms.is_some()
-            || receipt.dead
-            || receipt.cancelled
-        {
-            continue;
+    state
+        .try_cancel_receipts_for_sessions(session_ids)
+        .unwrap_or_else(|_| {
+            state.report_storage_error();
+            Vec::new()
+        })
+}
+
+impl HostState {
+    pub(in crate::handle) fn try_cancel_receipts_for_sessions<'a>(
+        &self,
+        session_ids: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Vec<String>, &'static str> {
+        let state = self;
+        let targets: BTreeSet<&str> = session_ids.into_iter().collect();
+        if targets.is_empty() {
+            return Ok(Vec::new());
         }
-        let matches = receipt
-            .target_session_id
-            .as_deref()
-            .is_some_and(|sid| targets.contains(sid))
-            || receipt
-                .session_hint
+        let queue = AcceptanceQueue::new(state.root.clone());
+        let receipts =
+            queue.all().map_err(|_| "notice.session_storage_failed")?;
+        let now = now_ms();
+        let mut cancelled = Vec::new();
+        for receipt in receipts {
+            if receipt.completed_at_ms.is_some()
+                || receipt.dead
+                || receipt.cancelled
+            {
+                continue;
+            }
+            let matches = receipt
+                .target_session_id
                 .as_deref()
-                .is_some_and(|sid| targets.contains(sid));
-        if matches && queue.cancel(&receipt.id, now).unwrap_or(false) {
-            state.push_update(AgentUpdate::Receipt {
-                id: receipt.id.clone(),
-                state: ReceiptState::Cancelled,
-            });
-            cancelled.push(receipt.id);
+                .is_some_and(|sid| targets.contains(sid))
+                || receipt
+                    .session_hint
+                    .as_deref()
+                    .is_some_and(|sid| targets.contains(sid));
+            if matches {
+                cancelled.push(receipt.id);
+            }
         }
-    }
-    if !cancelled.is_empty()
-        && let Err(err) = state
+        if cancelled.is_empty() {
+            return Ok(cancelled);
+        }
+        state
             .work_pool
             .cancel_tasks(cancelled.iter().map(String::as_str))
-    {
-        tracing::error!(
-            target: "flowy.storage",
-            error = %err,
-            "failed to persist cancellation for deleted session tasks"
-        );
-        state.report_storage_error();
+            .map_err(|_| "notice.session_storage_failed")?;
+        let mut confirmed = Vec::new();
+        for id in cancelled {
+            if queue
+                .cancel(&id, now)
+                .map_err(|_| "notice.session_storage_failed")?
+            {
+                state.push_update(AgentUpdate::Receipt {
+                    id: id.clone(),
+                    state: ReceiptState::Cancelled,
+                });
+                confirmed.push(id);
+            }
+        }
+        Ok(confirmed)
     }
-    cancelled
 }
 
 pub(in crate::handle) fn migrate_legacy_source_deletions(

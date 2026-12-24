@@ -823,20 +823,16 @@ impl AgentHandle {
                                     now_ms(),
                                 )
                             {
-                                let payload_json = serde_json::json!({
-                                    "kind": "revise_work_recovery",
-                                    "router_id": rec.root_session_id,
-                                    "worker_id": rec.id,
-                                })
-                                .to_string();
-                                let _ = state.work_pool.enqueue_task(
-                                    &receipt.id,
-                                    &rec.id,
-                                    rec.workspace
-                                        .as_ref()
-                                        .map(|ws| ws.root.as_path()),
-                                    payload_json,
-                                );
+                                if state
+                                    .work_pool
+                                    .enqueue_worker(&receipt, &rec)
+                                    .is_err()
+                                {
+                                    let _ = boot_queue
+                                        .cancel(&receipt.id, now_ms());
+                                    state.report_storage_error();
+                                    continue;
+                                }
                                 let _ = engine.mark_work_correction_enqueued(
                                     &rec.id,
                                     &pending_corr.correction_id,
@@ -857,16 +853,11 @@ impl AgentHandle {
             // resumption, unmutated `Prepared` tail recovery, and cross-root GC
             // behind a non-blocking exclusive `<db>-writer.lock` so a live peer
             // writer or explicit undo is never disturbed.
-            let queued_acceptance_ids: BTreeSet<String> = all_receipts
-                .iter()
-                .filter(|r| {
-                    r.completed_at_ms.is_none()
-                        && !r.cancelled
-                        && !r.dead
-                        && !r.needs_verification
-                })
-                .map(|r| r.id.clone())
-                .collect();
+            let (queued_acceptance_ids, _) =
+                super::work::WorkPoolCoordinator::classify_receipts_for_orphan_reconcile(
+                    &all_receipts,
+                    &waiting_sessions,
+                );
             if let BootWriterLock::Acquired(exclusive_guard) = boot_writer_lock
             {
                 super::work::run_boot_recovery_with_guard(
@@ -977,11 +968,108 @@ fn reconcile_boot_acceptance_leases(
     awaiting_result: &BTreeSet<String>,
     waiting_sessions: &mut BTreeSet<String>,
 ) -> Vec<(String, ReceiptState)> {
+    enum NonLegacyOrphanDisposition {
+        StoppedOrRevoked,
+        CrashedAttempt,
+    }
+
     let mut receipt_updates = Vec::new();
+    let now = now_ms();
+    let now_i64 = i64::try_from(now).unwrap_or(i64::MAX);
+
+    let mut unresolved_sql_op_receipts = BTreeSet::new();
+    let mut orphaned_non_legacy_work: std::collections::HashMap<
+        String,
+        NonLegacyOrphanDisposition,
+    > = std::collections::HashMap::new();
+    match state.work_pool.existing_runtime_store() {
+        Ok(Some(rt_store)) => {
+            let snapshot = match rt_store.query_intake_after_restart(now_i64) {
+                Ok(snapshot) => snapshot,
+                Err(err) => {
+                    tracing::error!(
+                        target: "flowy.storage",
+                        error = %err,
+                        "skipping boot acceptance lease release fail-closed: failed to query unified_intake restart snapshot"
+                    );
+                    state.report_storage_error();
+                    return receipt_updates;
+                }
+            };
+            // Snapshot in-process active Work slots AFTER querying SQLite so a
+            // live concurrent slot during deferred boot recovery is never
+            // misclassified as a predecessor orphan.
+            let active_work_ids = state.work_pool.active_slot_task_ids();
+            for op in &snapshot.unresolved_external_ops {
+                unresolved_sql_op_receipts
+                    .insert(op.receipt_id.as_str().to_owned());
+            }
+            let control_by_scope: std::collections::HashMap<
+                (&str, &str),
+                (u64, u64),
+            > = snapshot
+                .control_states
+                .iter()
+                .map(|c| {
+                    (
+                        (c.root_session_id.as_str(), c.scope_key.as_str()),
+                        (c.stop_epoch, c.auth_epoch),
+                    )
+                })
+                .collect();
+            for row in &snapshot.active_or_pending {
+                if row.status
+                    == flowy_agent_store::IntakeStatus::NeedsVerification
+                {
+                    unresolved_sql_op_receipts
+                        .insert(row.receipt_id.as_str().to_owned());
+                    continue;
+                }
+                if row.kind != flowy_agent_store::IntakeKind::Work
+                    || !matches!(
+                        row.status,
+                        flowy_agent_store::IntakeStatus::Claimed
+                            | flowy_agent_store::IntakeStatus::Running
+                    )
+                    || row.is_legacy_work_scope()
+                    || active_work_ids.contains(row.receipt_id.as_str())
+                    || awaiting_result.contains(row.receipt_id.as_str())
+                {
+                    continue;
+                }
+                let stopped_or_revoked = control_by_scope
+                    .get(&(
+                        row.root_session_id.as_str(),
+                        row.scope_key.as_str(),
+                    ))
+                    .is_some_and(|&(stop_epoch, auth_epoch)| {
+                        row.stop_epoch < stop_epoch
+                            || row.auth_epoch < auth_epoch
+                    });
+                let disposition = if stopped_or_revoked {
+                    NonLegacyOrphanDisposition::StoppedOrRevoked
+                } else {
+                    NonLegacyOrphanDisposition::CrashedAttempt
+                };
+                orphaned_non_legacy_work
+                    .insert(row.receipt_id.as_str().to_owned(), disposition);
+            }
+        }
+        Ok(None) => {}
+        Err(err) => {
+            tracing::error!(
+                target: "flowy.storage",
+                error = %err,
+                "skipping boot acceptance lease release fail-closed: runtime store open failed"
+            );
+            state.report_storage_error();
+            return receipt_updates;
+        }
+    }
+
     let boot_queue = AcceptanceQueue::new(state.root.clone());
     let boot_verifier = lock(&state.external_effect_verifier).clone();
     if let Ok(all_boot_receipts) = boot_queue.all() {
-        let now = now_ms();
         for receipt in all_boot_receipts {
             if receipt.completed_at_ms.is_some()
                 || receipt.cancelled
@@ -995,53 +1083,160 @@ fn reconcile_boot_acceptance_leases(
                 }
                 continue;
             }
-            if receipt.pending_effects.is_empty() {
-                continue;
-            }
-            match flowy_agent_core::evaluate_retry_safety(
-                receipt.last_error.as_deref(),
-                None,
-                &receipt.pending_effects,
-                boot_verifier.as_ref(),
-            ) {
-                flowy_agent_core::RetrySafetyDecision::AlreadyAppliedSettled {
-                    ..
-                } => {
-                    if boot_queue
-                        .resolve_dead_verified_complete(&receipt.id, now)
-                        .unwrap_or(false)
-                    {
-                        state.work_pool.settle_task_status(
-                            &receipt.id,
-                            flowy_agent_store::WorkQueueStatus::Completed,
-                        );
-                        receipt_updates
-                            .push((receipt.id, ReceiptState::Completed));
-                    }
+            let target_sid = receipt
+                .target_session_id
+                .as_deref()
+                .or(receipt.session_hint.as_deref())
+                .map(str::to_owned);
+            if unresolved_sql_op_receipts.contains(&receipt.id) {
+                if let Some(sid) = target_sid {
+                    waiting_sessions.insert(sid);
                 }
-                flowy_agent_core::RetrySafetyDecision::NeedsVerification {
-                    reason,
-                    ..
-                } => {
-                    if let Some(sid) = receipt
-                        .target_session_id
-                        .as_deref()
-                        .or(receipt.session_hint.as_deref())
-                    {
-                        waiting_sessions.insert(sid.to_owned());
-                    }
-                    if boot_queue
-                        .bury_needs_verification(&receipt.id, &reason, now)
-                        .unwrap_or(false)
-                    {
-                        state.work_pool.settle_task_status(
-                            &receipt.id,
-                            flowy_agent_store::WorkQueueStatus::Failed,
-                        );
+                match boot_queue.bury_needs_verification(
+                    &receipt.id,
+                    "unresolved_external_op_after_crash",
+                    now,
+                ) {
+                    Ok(true) => {
                         receipt_updates.push((receipt.id, ReceiptState::Dead));
                     }
+                    Ok(false) => {}
+                    Err(err) => {
+                        tracing::error!(
+                            target: "flowy.storage",
+                            receipt_id = %receipt.id,
+                            error = %err,
+                            "failed to bury receipt with unresolved SQLite external op at boot"
+                        );
+                        state.report_storage_error();
+                    }
                 }
-                _ => {}
+                continue;
+            }
+            if !receipt.pending_effects.is_empty() {
+                match flowy_agent_core::evaluate_retry_safety(
+                    receipt.last_error.as_deref(),
+                    None,
+                    &receipt.pending_effects,
+                    boot_verifier.as_ref(),
+                ) {
+                    flowy_agent_core::RetrySafetyDecision::AlreadyAppliedSettled {
+                        ..
+                    } => {
+                        if boot_queue
+                            .resolve_dead_verified_complete(&receipt.id, now)
+                            .unwrap_or(false)
+                        {
+                            state.work_pool.settle_task_status(
+                                &receipt.id,
+                                flowy_agent_store::WorkQueueStatus::Completed,
+                            );
+                            receipt_updates
+                                .push((receipt.id, ReceiptState::Completed));
+                        }
+                        continue;
+                    }
+                    flowy_agent_core::RetrySafetyDecision::NeedsVerification {
+                        reason,
+                        ..
+                    } => {
+                        if let Some(sid) = target_sid {
+                            waiting_sessions.insert(sid);
+                        }
+                        if boot_queue
+                            .bury_needs_verification(&receipt.id, &reason, now)
+                            .unwrap_or(false)
+                        {
+                            state.work_pool.settle_task_status(
+                                &receipt.id,
+                                flowy_agent_store::WorkQueueStatus::Failed,
+                            );
+                            receipt_updates
+                                .push((receipt.id, ReceiptState::Dead));
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            if !receipt.is_assignment()
+                && !receipt.dead
+                && !target_sid
+                    .as_deref()
+                    .is_some_and(|sid| waiting_sessions.contains(sid))
+                && let Some(disposition) =
+                    orphaned_non_legacy_work.get(&receipt.id)
+            {
+                match disposition {
+                    NonLegacyOrphanDisposition::StoppedOrRevoked => {
+                        match boot_queue.cancel(&receipt.id, now) {
+                            Ok(true) => {
+                                receipt_updates.push((
+                                    receipt.id,
+                                    ReceiptState::Cancelled,
+                                ));
+                            }
+                            Ok(false) => {}
+                            Err(err) => {
+                                if let Some(sid) = target_sid {
+                                    waiting_sessions.insert(sid);
+                                }
+                                tracing::error!(
+                                    target: "flowy.storage",
+                                    receipt_id = %receipt.id,
+                                    error = %err,
+                                    "failed to cancel stopped/revoked orphaned work receipt at boot"
+                                );
+                                state.report_storage_error();
+                            }
+                        }
+                    }
+                    NonLegacyOrphanDisposition::CrashedAttempt => {
+                        let bury_result = if let Some(lease) = &receipt.lease {
+                            boot_queue.give_up_with_note(
+                                &receipt.id,
+                                &lease.attempt_id,
+                                flowy_agent_core::RetryBlockNote {
+                                    failure_class:
+                                        flowy_agent_core::FailureClass::Transient,
+                                    needs_verification: false,
+                                    error:
+                                        "orphaned_running_attempt_reconciled"
+                                            .to_owned(),
+                                },
+                                now,
+                            )
+                        } else {
+                            if let Some(sid) = target_sid.clone() {
+                                waiting_sessions.insert(sid);
+                            }
+                            boot_queue.bury_needs_verification(
+                                &receipt.id,
+                                "orphaned_running_attempt_reconciled",
+                                now,
+                            )
+                        };
+                        match bury_result {
+                            Ok(true) => {
+                                receipt_updates
+                                    .push((receipt.id, ReceiptState::Dead));
+                            }
+                            Ok(false) => {}
+                            Err(err) => {
+                                if let Some(sid) = target_sid {
+                                    waiting_sessions.insert(sid);
+                                }
+                                tracing::error!(
+                                    target: "flowy.storage",
+                                    receipt_id = %receipt.id,
+                                    error = %err,
+                                    "failed to settle orphaned non-legacy work receipt at boot"
+                                );
+                                state.report_storage_error();
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1153,19 +1348,15 @@ fn spawn_deferred_boot_recovery_retry(
                                 &awaiting,
                                 &mut waiting,
                             ));
-                            let queued_ids: BTreeSet<String> =
+                            let all_deferred_receipts =
                                 AcceptanceQueue::new(state.root.clone())
                                     .all()
-                                    .unwrap_or_default()
-                                    .into_iter()
-                                    .filter(|r| {
-                                        r.completed_at_ms.is_none()
-                                            && !r.cancelled
-                                            && !r.dead
-                                            && !r.needs_verification
-                                    })
-                                    .map(|r| r.id)
-                                    .collect();
+                                    .unwrap_or_default();
+                            let (queued_ids, _) =
+                                super::work::WorkPoolCoordinator::classify_receipts_for_orphan_reconcile(
+                                    &all_deferred_receipts,
+                                    &waiting,
+                                );
                             (updates, queued_ids)
                         };
                         super::work::run_boot_recovery_with_guard(

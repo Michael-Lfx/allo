@@ -15,7 +15,9 @@ pub(in crate::handle) fn ensure_work_effects_settled(
     session_id: &str,
 ) -> Result<(), &'static str> {
     let queue = AcceptanceQueue::new(root.to_path_buf());
-    let receipts = queue.all().map_err(|_| "notice.session_storage_failed")?;
+    let receipts = queue
+        .active()
+        .map_err(|_| "notice.session_storage_failed")?;
     if receipts
         .iter()
         .any(|r| unsettled_effect_owner(r) == Some(session_id))
@@ -47,6 +49,8 @@ pub(super) fn unsettled_effect_owner(
 pub(in crate::handle) struct FinishAcceptedOutcome {
     pub(in crate::handle) gave_up: bool,
     pub(in crate::handle) sqlite_settled: bool,
+    pub(in crate::handle) pool_status:
+        Option<flowy_agent_store::WorkQueueStatus>,
 }
 
 impl AgentRuntime {
@@ -333,6 +337,7 @@ impl AgentRuntime {
         } else {
             queue.release(&claim.receipt_id, &claim.attempt_id, now, backoff_ms)
         };
+        let mut requested_status = None;
         if let Ok(applied) = result {
             claim.heartbeat_cancel.cancel();
             if applied {
@@ -377,28 +382,7 @@ impl AgentRuntime {
                         id: claim.session_id.clone(),
                     });
                 }
-                // Settle SQLite `work_queue` BEFORE pushing `AgentUpdate::Receipt`
-                // so observers woken by the receipt event see SQLite already
-                // updated (`existing_store()` is a no-op when untracked).
-                self.state
-                    .work_pool
-                    .settle_task_status(&claim.receipt_id, pool_status);
-                if receipt_on_disk
-                    .as_ref()
-                    .is_some_and(AcceptedMessage::is_assignment)
-                {
-                    let saved = queue
-                        .get(&claim.receipt_id)
-                        .map_err(|_| "notice.session_storage_failed")?
-                        .ok_or("notice.session_storage_failed")?;
-                    crate::handle::router_tasks::settlement::settle(
-                        &self.state,
-                        engine
-                            .as_deref()
-                            .ok_or("notice.session_storage_failed")?,
-                        &saved,
-                    )?;
-                }
+                requested_status = Some(pool_status);
                 self.state.push_update(AgentUpdate::Receipt {
                     id: claim.receipt_id.clone(),
                     state: next_state,
@@ -440,6 +424,7 @@ impl AgentRuntime {
             Ok(FinishAcceptedOutcome {
                 gave_up: applied && gave_up,
                 sqlite_settled: applied,
+                pool_status: requested_status,
             })
         } else {
             if let Some(restored) = removed_claim {

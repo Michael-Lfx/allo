@@ -1,16 +1,20 @@
 //! Settlement boundaries. Use real dispatch, journal leases, and Router writes.
 //! The Worker transcript and terminal outcome are injected instead of running a model.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use flowy_agent_core::{
     SessionIndex, SessionOrigin, SessionRole, SubmissionAttribution,
 };
+use flowy_agent_store::WorkQueueStatus;
 
 use super::*;
 use crate::handle::{
     AgentHandle, AgentWorkspace, ChatLine, ChatLineRole, LlmConfig,
     router::{DispatchWorkRequest, DispatchWorkResult},
+    work::WorkSlotLease,
 };
 
 const ROUTER: &str = "order-router";
@@ -21,21 +25,18 @@ const FRESH: &str = "Both counts have been checked.";
 #[derive(Clone, Copy)]
 struct Turn {
     sub: &'static str,
-    attempt: &'static str,
     body: &'static str,
     failed: bool,
 }
 
 const EAST: Turn = Turn {
     sub: "submission-00000000000000000000000000000101",
-    attempt: "east-lease",
     body: "East counted 17.",
     failed: false,
 };
 
 const FIRST: Turn = Turn {
     sub: "submission-00000000000000000000000000000102",
-    attempt: "west-first",
     body: "West counted 19.",
     failed: false,
 };
@@ -48,7 +49,6 @@ const FAILED: Turn = Turn {
 
 const SECOND: Turn = Turn {
     sub: "submission-00000000000000000000000000000103",
-    attempt: "west-again",
     body: "West counted 23.",
     failed: false,
 };
@@ -74,6 +74,8 @@ fn message(id: &str, role: Role, text: &str) -> Message {
 }
 
 struct Fixture {
+    leases: RefCell<HashMap<(String, &'static str), WorkSlotLease>>,
+    attempts: RefCell<HashMap<(String, &'static str), String>>,
     handle: AgentHandle,
     queue: AcceptanceQueue,
     root: tempfile::TempDir,
@@ -106,6 +108,8 @@ impl Fixture {
         handle.set_autonomous_drain(false);
         handle.select_session(ROUTER).unwrap();
         Self {
+            leases: RefCell::new(HashMap::new()),
+            attempts: RefCell::new(HashMap::new()),
             handle,
             queue: AcceptanceQueue::new(root.path()),
             root,
@@ -113,8 +117,27 @@ impl Fixture {
     }
 
     fn reopen(self) -> Self {
-        drop(self.handle);
-        Self::open(self.root)
+        let Self {
+            leases,
+            attempts,
+            handle,
+            queue: _,
+            root,
+        } = self;
+        assert!(leases.borrow().is_empty());
+        drop(leases);
+        drop(handle);
+        let reopened = Self::open(root);
+        *reopened.attempts.borrow_mut() = attempts.into_inner();
+        reopened
+    }
+
+    fn attempt(&self, work: &DispatchWorkResult, turn: Turn) -> String {
+        self.attempts
+            .borrow()
+            .get(&(work.receipt_id.clone(), turn.sub))
+            .expect("SQL attempt must be bound first")
+            .clone()
     }
 
     fn engine(&self) -> Arc<Engine> {
@@ -147,25 +170,26 @@ impl Fixture {
     }
 
     fn bind(&self, work: &DispatchWorkResult, turn: Turn) {
+        let engine = self.engine();
+        let mut worker = engine.session(&work.work_id).unwrap();
+        let (lease, attempt) = self
+            .handle
+            .inner
+            .state
+            .work_pool
+            .claim_work_for_test(&worker, &work.receipt_id, turn.sub, 60_000)
+            .unwrap();
         let receipt = self
             .queue
-            .take(&work.receipt_id, turn.attempt, now_ms(), 60_000)
+            .take(&work.receipt_id, &attempt, now_ms(), 60_000)
             .unwrap()
             .unwrap();
         assert!(
             self.queue
-                .bind(
-                    &receipt.id,
-                    turn.attempt,
-                    &work.work_id,
-                    turn.sub,
-                    now_ms()
-                )
+                .bind(&receipt.id, &attempt, &work.work_id, turn.sub, now_ms())
                 .unwrap()
         );
         assert_eq!(receipt.origin_message_id.as_deref(), Some(QUESTION));
-        let engine = self.engine();
-        let mut worker = engine.session(&work.work_id).unwrap();
         let revision = worker.current_task_version();
         assert_eq!(receipt.expected_task_version, Some(revision));
         worker.work_contract.get_or_insert_default().revision = revision;
@@ -176,7 +200,7 @@ impl Fixture {
             turn.sub.into(),
             SubmissionAttribution {
                 receipt_id: Some(receipt.id.clone()),
-                attempt_id: Some(turn.attempt.into()),
+                attempt_id: Some(attempt.clone()),
                 router_session_id: receipt.router_session_id,
                 origin_message_id: receipt.origin_message_id,
                 dispatch_identity: receipt.dispatch_identity,
@@ -203,14 +227,29 @@ impl Fixture {
         };
         worker.submission_outcomes.insert(turn.sub.into(), outcome);
         engine.insert_session(worker).unwrap();
+        let key = (work.receipt_id.clone(), turn.sub);
+        self.attempts.borrow_mut().insert(key.clone(), attempt);
+        self.leases.borrow_mut().insert(key, lease);
     }
 
     fn finish(&self, work: &DispatchWorkResult, turn: Turn) {
+        let attempt = self.attempt(work, turn);
+        let mut lease = self
+            .leases
+            .borrow_mut()
+            .remove(&(work.receipt_id.clone(), turn.sub))
+            .expect("SQL work lease must be active before finish");
         assert!(
             self.queue
-                .complete(&work.receipt_id, turn.attempt, now_ms())
+                .complete(&work.receipt_id, &attempt, now_ms())
                 .unwrap()
         );
+        let status = if turn.failed {
+            WorkQueueStatus::Failed
+        } else {
+            WorkQueueStatus::Completed
+        };
+        assert!(lease.settle(status));
     }
 
     fn write(
@@ -264,9 +303,11 @@ impl Fixture {
         work: &DispatchWorkResult,
         turn: Turn,
     ) -> QuestionResultRecord {
-        let rec = self.write(input(work, turn)).unwrap();
+        let attempt = self.attempt(work, turn);
+        let rec = self.write(input(work, turn, &attempt)).unwrap();
         assert_eq!(rec.submission_id.as_deref(), Some(turn.sub));
         assert_eq!(rec.receipt_id.as_ref(), Some(&work.receipt_id));
+        assert_eq!(rec.attempt_id.as_deref(), Some(attempt.as_str()));
         assert_eq!(rec.origin_message_id.as_deref(), Some(QUESTION));
         assert_eq!(rec.body, turn.body);
         assert!(rec.delivered_to_chat);
@@ -325,12 +366,16 @@ impl Fixture {
     }
 }
 
-fn input(work: &DispatchWorkResult, turn: Turn) -> CommitResultInput<'_> {
+fn input<'a>(
+    work: &'a DispatchWorkResult,
+    turn: Turn,
+    attempt: &'a str,
+) -> CommitResultInput<'a> {
     CommitResultInput {
         router_id: ROUTER,
         worker_id: &work.work_id,
         receipt_id: Some(&work.receipt_id),
-        attempt_id: Some(turn.attempt),
+        attempt_id: Some(attempt),
         submission_id: Some(turn.sub),
         is_error: turn.failed,
         error_body: turn.failed.then_some(turn.body),
@@ -366,12 +411,13 @@ fn sc03c_revision_preserves_original_then_only_accepts_the_new_receipt() {
     assert_eq!(f.results().as_slice(), std::slice::from_ref(&original));
     f.bind(&new, SECOND);
     let before = f.results();
+    let old_attempt = f.attempt(&old, FIRST);
     // A delayed callback from the original lease must not change the
     // already-delivered verdict, even before the new result is committed.
     let _ = f.write(CommitResultInput {
         is_error: true,
         error_body: Some("stale failure"),
-        ..input(&old, FIRST)
+        ..input(&old, FIRST, &old_attempt)
     });
     assert_eq!(f.results(), before);
     let revised = f.commit(&new, SECOND);
@@ -391,12 +437,13 @@ fn sc03c_anonymous_failure_cannot_borrow_the_revised_receipt() {
     let new = f.revise(&old);
     f.bind(&new, SECOND);
     let before = f.results();
+    let new_attempt = f.attempt(&new, SECOND);
     let anonymous = CommitResultInput {
         submission_id: None,
         attempt_id: None,
         is_error: true,
         error_body: Some("stale failure"),
-        ..input(&new, SECOND)
+        ..input(&new, SECOND, &new_attempt)
     };
     let _ = f.write(anonymous);
     assert_eq!(f.results(), before);
@@ -409,7 +456,7 @@ fn sc03c_anonymous_failure_cannot_borrow_the_revised_receipt() {
         attempt_id: None,
         is_error: true,
         error_body: Some("unbound failure"),
-        ..input(&new, SECOND)
+        ..input(&new, SECOND, &new_attempt)
     });
     assert_eq!(f.results(), expected);
     assert_eq!(f.reopen().results(), expected);
@@ -442,7 +489,8 @@ fn sc03c_conflicting_scope_or_version_cannot_verify_the_submission() {
         }
         engine.insert_session(worker).unwrap();
         let before = f.results();
-        let _ = f.write(input(&work, FIRST));
+        let attempt = f.attempt(&work, FIRST);
+        let _ = f.write(input(&work, FIRST, &attempt));
         assert_eq!(f.results(), before, "conflict={conflict}");
         let disk = SessionIndex::load(f.root.path()).unwrap();
         assert_eq!(
@@ -459,16 +507,28 @@ fn sc03c_conflicting_scope_or_version_cannot_verify_the_submission() {
 // Controlled same-key replacement. This drives the journal explicitly and
 // does not assume the scheduler retries every failed turn.
 fn reclaim(f: &Fixture, work: &DispatchWorkResult) {
+    let first_attempt = f.attempt(work, FIRST);
+    let mut first_lease = f
+        .leases
+        .borrow_mut()
+        .remove(&(work.receipt_id.clone(), FIRST.sub))
+        .expect("SQL work lease must be active before reclaim");
     assert!(
         f.queue
-            .release(&work.receipt_id, FIRST.attempt, now_ms(), 0)
+            .release(&work.receipt_id, &first_attempt, now_ms(), 0)
             .unwrap()
     );
+    assert!(first_lease.settle(WorkQueueStatus::Queued));
     f.bind(work, SECOND);
+    let second_attempt = f.attempt(work, SECOND);
     let claimed = f.queue.get(&work.receipt_id).unwrap().unwrap();
     assert_eq!(claimed.attempts, 2);
     assert_eq!(claimed.submission_id.as_deref(), Some(SECOND.sub));
-    assert_eq!(claimed.last_attempt_id.as_deref(), Some(SECOND.attempt));
+    assert_eq!(
+        claimed.last_attempt_id.as_deref(),
+        Some(second_attempt.as_str())
+    );
+    assert_ne!(second_attempt, first_attempt);
 }
 
 #[test]
@@ -478,19 +538,25 @@ fn sc03c_reclaimed_lease_rejects_old_attempt_and_old_submission() {
     f.bind(&work, FAILED);
     f.commit(&work, FAILED);
     reclaim(&f, &work);
+    let first_attempt = f.attempt(&work, FAILED);
+    let second_attempt = f.attempt(&work, SECOND);
     let before = f.results();
     let stale = CommitResultInput {
-        attempt_id: Some(FIRST.attempt),
-        ..input(&work, SECOND)
+        attempt_id: Some(&first_attempt),
+        ..input(&work, SECOND, &second_attempt)
     };
     let _ = f.write(stale);
     assert_eq!(f.results(), before);
     let fresh = f.commit(&work, SECOND);
     f.finish(&work, SECOND);
-    for attempt in [Some(FIRST.attempt), Some(SECOND.attempt), None] {
+    for attempt in [
+        Some(first_attempt.as_str()),
+        Some(second_attempt.as_str()),
+        None,
+    ] {
         let _ = f.write(CommitResultInput {
             attempt_id: attempt,
-            ..input(&work, FAILED)
+            ..input(&work, FAILED, &first_attempt)
         });
         assert_eq!(f.results().as_slice(), std::slice::from_ref(&fresh));
     }
@@ -772,8 +838,9 @@ fn sc03c_equivalent_replay_and_legitimate_revision_survive_reopening() {
     f.finish(&new, SECOND);
     let expected = f.results();
     assert_eq!(expected, [revised]);
+    let old_attempt = f.attempt(&old, FIRST);
     for _ in 0..2 {
-        let _ = f.write(input(&old, FIRST));
+        let _ = f.write(input(&old, FIRST, &old_attempt));
         assert_eq!(f.results(), expected);
         f.commit(&new, SECOND);
         assert_eq!(f.results(), expected);
@@ -837,7 +904,8 @@ fn sc03c_conflicting_original_question_scope_prevents_settlement() {
     assert_eq!(worker.origin, SessionOrigin::Home);
     record_question_scope(&f, "project:other");
     let before = f.results();
-    let _ = f.write(input(&work, gap));
+    let attempt = f.attempt(&work, gap);
+    let _ = f.write(input(&work, gap, &attempt));
     assert_eq!(f.results(), before);
     let disk = SessionIndex::load(f.root.path()).unwrap();
     assert_eq!(
@@ -966,7 +1034,8 @@ fn check_worker_turn(has_current: bool) {
         assert_eq!(current.missing_items, Vec::<String>::new());
         current
     } else {
-        let _ = f.write(input(&revised, SECOND));
+        let attempt = f.attempt(&revised, SECOND);
+        let _ = f.write(input(&revised, SECOND, &attempt));
         old
     };
     let saved = f.results();

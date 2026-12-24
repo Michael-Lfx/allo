@@ -122,7 +122,7 @@ fn eviction(interrupt: bool) {
             assert!(queue.get(&last.id).unwrap().is_some());
         }
     }
-    let _ = queue.compact_with_thresholds(1, 1).unwrap();
+    crate::handle::evict_terminal_receipts(&p.dir, 200);
     assert_eq!(queue.get(&last.id).unwrap().is_some(), interrupt);
     if let Some(db) = &db {
         db.execute_batch("DROP TRIGGER cut_settlement").unwrap();

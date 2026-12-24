@@ -135,6 +135,40 @@ pub(in crate::handle) fn commit_result(
         .transpose()?
         .flatten();
     let bound = receipt.as_ref();
+    if !recovered
+        && let (Some(id), Some(attempt)) = (receipt_id, input.attempt_id)
+    {
+        let store = state
+            .work_pool
+            .existing_runtime_store()
+            .map_err(std::io::Error::other)?
+            .ok_or_else(|| std::io::Error::other("missing Work store"))?;
+        let row = store
+            .get_intake(
+                &flowy_agent_store::ReceiptId::new(id)
+                    .map_err(std::io::Error::other)?,
+            )
+            .map_err(std::io::Error::other)?;
+        if row.is_none_or(|r| {
+            r.root_session_id != input.router_id
+                || r.session_id
+                    .as_ref()
+                    .map(flowy_agent_store::SessionId::as_str)
+                    != Some(input.worker_id)
+                || r.attempt_id
+                    .as_ref()
+                    .map(flowy_agent_store::AttemptId::as_str)
+                    != Some(attempt)
+                || r.submission_id.as_deref() != Some(sub)
+                || matches!(
+                    r.status,
+                    flowy_agent_store::IntakeStatus::Cancelled
+                        | flowy_agent_store::IntakeStatus::NeedsVerification
+                )
+        }) {
+            return Ok(None);
+        }
+    }
     let _plan_guard = bound
         .filter(|r| r.is_assignment())
         .map(|_| lock(&state.dispatch));

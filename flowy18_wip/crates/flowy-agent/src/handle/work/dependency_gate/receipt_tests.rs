@@ -880,3 +880,105 @@ fn resume_card_reply(
     }
     Ok(predecessor.map(str::to_owned))
 }
+
+#[test]
+fn prefiltered_dependency_gate_preserves_cancelled_and_completed_history_under_noise()
+ {
+    let f = Fixture::new();
+    f.engine().insert_session(f.source("source")).unwrap();
+    for i in 0..30_u64 {
+        let noise = f.queue.accept(None, "cancelled history", 1 + i).unwrap();
+        assert!(f.queue.cancel(&noise.id, 1 + i).unwrap());
+    }
+
+    // 1. Completed predecessor v1 is Ready, then a cancelled receipt on `source`
+    //    must still fail CurrentValid while PinnedVersion v1 remains Ready.
+    assert!(matches!(f.check(&current("source"), None), Ready(_)));
+    assert!(matches!(f.check(&pin(1), None), Ready(_)));
+    let cancelled_pred = f
+        .queue
+        .accept_strict_with_origin(
+            "source",
+            "cancelled source step",
+            Some("req-cancel-src"),
+            flowy_agent_core::DispatchOrigin {
+                router_session_id: Some(f.router.clone()),
+                ..flowy_agent_core::DispatchOrigin::default()
+            },
+            now_ms(),
+        )
+        .unwrap();
+    assert!(f.queue.cancel(&cancelled_pred.id, now_ms()).unwrap());
+    assert_eq!(
+        f.check(&current("source"), None),
+        Invalid("DEPENDENCY_PREDECESSOR_FAILED_OR_CANCELLED".to_owned())
+    );
+    assert!(matches!(f.check(&pin(1), None), Ready(_)));
+
+    // 2. Revision inherits dependency from its cancelled predecessor receipt
+    //    via `effective_receipt_dependency` even with cancelled noise present.
+    let first = f.dispatch("Use pinned source", None, Some(pin(1)));
+    f.handle
+        .revise_work(&f.router, &first.work_id, "Revise pinned source", "rev-n")
+        .unwrap();
+    let revised = f
+        .queue
+        .pending()
+        .unwrap()
+        .into_iter()
+        .find(|r| {
+            r.session_hint.as_deref() == Some(first.work_id.as_str())
+                && r.expected_task_version == Some(2)
+        })
+        .unwrap();
+    let mut probe = revised;
+    probe.dependency = None;
+    assert_eq!(
+        effective_receipt_dependency(&f.engine(), &probe),
+        Some(pin(1))
+    );
+
+    // 3. `recover_session_deliveries` keeps completed receipts and rejects unknown submissions.
+    let indep = f.dispatch("Independent completed", None, None);
+    let worker = &indep.work_id;
+    let sub = "submission-completed-indep";
+    f.queue
+        .take(&indep.receipt_id, "run-indep", now_ms(), 60_000)
+        .unwrap()
+        .unwrap();
+    assert!(
+        f.queue
+            .bind(&indep.receipt_id, "run-indep", worker, sub, now_ms())
+            .unwrap()
+    );
+    assert!(
+        f.queue
+            .complete(&indep.receipt_id, "run-indep", now_ms())
+            .unwrap()
+    );
+    f.dispatch("Dependent follow-up", Some(worker), Some(pin(1)));
+    let mut record = f.engine().session(worker).unwrap();
+    let store = f.handle.artifact_store().unwrap();
+    record.delivery_commits =
+        vec![f.prepare(worker, "submission-unknown", "unknown")];
+    assert!(
+        recover_session_deliveries(
+            &f.engine(),
+            &f.handle.inner.state,
+            &store,
+            &record,
+            None,
+        )
+        .is_err()
+    );
+    record.delivery_commits = vec![f.prepare(worker, sub, "done")];
+    recover_session_deliveries(
+        &f.engine(),
+        &f.handle.inner.state,
+        &store,
+        &record,
+        None,
+    )
+    .unwrap();
+    assert!(store.has_delivery_marker(worker, sub).unwrap());
+}

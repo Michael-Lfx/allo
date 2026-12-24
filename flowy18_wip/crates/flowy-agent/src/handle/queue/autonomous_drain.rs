@@ -46,9 +46,6 @@ impl AgentRuntime {
             // settle (e.g. disambiguation cards) without occupying a slot.
             let max_passes = max_slots.saturating_add(16);
             for _ in 0..max_passes {
-                if harness.in_flight_work_count() >= max_slots {
-                    break;
-                }
                 let h = Arc::clone(&harness);
                 match tokio::task::spawn_blocking(move || h.run_accepted_once())
                     .await
@@ -64,9 +61,6 @@ impl AgentRuntime {
                         break;
                     }
                 }
-            }
-            if harness.in_flight_work_count() >= max_slots {
-                return;
             }
             let delay_ms = harness.next_autonomous_wakeup_delay_ms();
             let Some(delay_ms) = delay_ms else {
@@ -130,11 +124,7 @@ impl AgentRuntime {
         if !self.can_run_turns() {
             return None;
         }
-        if self.in_flight_work_count() >= self.max_concurrent_works() {
-            // Every concurrency slot is occupied; a finishing turn will call
-            // `kick_autonomous_drain` upon completion.
-            return None;
-        }
+        let full = self.in_flight_work_count() >= self.max_concurrent_works();
         let engine = lock(&self.engine).clone();
         let active_claim_ids: std::collections::HashSet<String> =
             lock(&self.state.active_claims).keys().cloned().collect();
@@ -142,7 +132,7 @@ impl AgentRuntime {
         let now = now_ms();
         let queue_for_wakeup = AcceptanceQueue::new(self.state.root.clone());
         let store_for_wakeup = self.state.artifact_store.get();
-        let receipts = queue_for_wakeup.all().ok()?;
+        let receipts = queue_for_wakeup.active().ok()?;
         let verification_blocked: std::collections::HashSet<String> = receipts
             .iter()
             .filter_map(unsettled_effect_owner)
@@ -170,6 +160,9 @@ impl AgentRuntime {
                     .then(|| self.resolve_unbound_router_readiness_target(r))
                     .flatten();
                 let target = explicit_target.or(resolved_primary.as_deref());
+                if full && !self.is_main_receipt(r, target) {
+                    return false;
+                }
                 if target.is_none() && !self.can_send_new_session_route() {
                     return false;
                 }
@@ -365,7 +358,7 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
 ) -> Vec<(String, ReceiptState)> {
     let mut reconciled = Vec::new();
     let queue = AcceptanceQueue::new(state.root.clone());
-    let Ok(receipts) = queue.replay() else {
+    let Ok(receipts) = queue.reconciliation_receipts() else {
         return reconciled;
     };
     let now = now_ms();

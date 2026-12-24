@@ -769,14 +769,28 @@ fn pinned_partial_preserves_proven_file_gaps() {
                 .set_submission_outcome(&case.source, SOURCE, partial.clone())
                 .unwrap();
         } else if declared == both {
-            // Remove the original receipt through normal terminal-history retention.
+            // SQL retains terminal history. Inject the same missing-receipt
+            // condition explicitly after checking retention under pressure.
             let completed = receipt.completed_at_ms.unwrap();
             for offset in 1..=200 {
                 let later = completed + offset;
                 let other = queue.accept(None, "unrelated", later).unwrap();
                 assert!(queue.cancel(&other.id, later).unwrap());
             }
-            queue.compact_with_thresholds(1, 0).unwrap();
+            assert_eq!(
+                queue.get(&receipt.id).unwrap().as_ref(),
+                Some(&receipt)
+            );
+            let db =
+                crate::handle::open_existing_test_runtime_db(case.root.path());
+            assert_eq!(
+                db.execute(
+                    "DELETE FROM receipt_snapshots WHERE receipt_id=?1",
+                    [&receipt.id]
+                )
+                .unwrap(),
+                1
+            );
             assert_eq!(queue.get(&receipt.id).unwrap(), None);
         } else {
             // The effective contract can include obligations beyond this dispatch.

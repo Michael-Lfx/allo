@@ -1812,9 +1812,9 @@ fn r9_r10_round2_in_place_summary_paste_dedup_and_cache_invalidation() {
     );
 
     // R10-3 fail-closed: I/O error reading AcceptanceQueue clears `child_works_fp` and expiry.
-    let jpath = AcceptanceQueue::path(&root);
-    let _ = std::fs::remove_file(&jpath);
-    std::fs::create_dir_all(&jpath).unwrap();
+    crate::handle::open_existing_test_runtime_db(&root)
+        .execute_batch("DROP TABLE receipt_snapshots")
+        .unwrap();
     assert!(
         earliest_child_lease_expiry_ms(&root, &["w-c".to_owned()], now)
             .is_err()
@@ -1833,5 +1833,47 @@ fn r9_r10_round2_in_place_summary_paste_dedup_and_cache_invalidation() {
     assert_eq!(exp_err, None);
 
     drop(handle);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn earliest_child_lease_expiry_ignores_cancelled_and_completed_history() {
+    let root = temp_root("lease-active-only");
+    let queue = AcceptanceQueue::new(root.clone());
+    let now = 10_000_u64;
+
+    for i in 0..30_u64 {
+        let noise = queue.accept(None, "cancelled history", 1 + i).unwrap();
+        assert!(queue.cancel(&noise.id, 1 + i).unwrap());
+    }
+    let done = queue.accept_strict("w-1", "done", None, now).unwrap();
+    queue.take(&done.id, "att-done", now, 500).unwrap().unwrap();
+    assert!(queue.complete(&done.id, "att-done", now).unwrap());
+
+    let cancelled = queue.accept_strict("w-1", "cancelled", None, now).unwrap();
+    assert!(queue.cancel(&cancelled.id, now).unwrap());
+
+    let c1 = queue.accept_strict("w-1", "running 1", None, now).unwrap();
+    queue.take(&c1.id, "att-1", now, 5_000).unwrap().unwrap();
+
+    let c2 = queue.accept_strict("w-2", "running 2", None, now).unwrap();
+    queue.take(&c2.id, "att-2", now, 2_000).unwrap().unwrap();
+
+    let other = queue.accept_strict("w-other", "other", None, now).unwrap();
+    queue
+        .take(&other.id, "att-other", now, 1_000)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        earliest_child_lease_expiry_ms(
+            &root,
+            &["w-1".to_owned(), "w-2".to_owned()],
+            now,
+        )
+        .unwrap(),
+        Some(now + 2_000)
+    );
+
     let _ = std::fs::remove_dir_all(root);
 }

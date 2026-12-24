@@ -55,6 +55,21 @@ pub(in crate::handle) struct TurnSettlementSpec {
     pub(in crate::handle) title_prompt: String,
 }
 
+async fn finish_work_slot(
+    slot: Option<crate::handle::work::WorkSlotLease>,
+    workspace: Option<crate::handle::workspace_lock::WorkspaceLease>,
+    status: flowy_agent_store::WorkQueueStatus,
+) -> bool {
+    let Some(mut lease) = slot else {
+        return true;
+    };
+    tokio::task::spawn_blocking(move || {
+        lease.settle_with_workspace(status, workspace)
+    })
+    .await
+    .unwrap_or(false)
+}
+
 pub(in crate::handle) fn spawn_turn_settlement<F>(
     runtime: &tokio::runtime::Handle,
     turn: F,
@@ -90,6 +105,13 @@ pub(in crate::handle) fn spawn_turn_settlement<F>(
         title_signal,
         title_prompt,
     } = spec;
+    if let Some(lease) = work_slot_lease.as_mut() {
+        lease.start_heartbeat(
+            runtime,
+            &state,
+            state.accepted_lease_ms.load(Ordering::Acquire).max(50),
+        );
+    }
     runtime.spawn(async move {
         struct DeferredTerminalGuard {
             state: Arc<crate::handle::HostState>,
@@ -127,31 +149,12 @@ pub(in crate::handle) fn spawn_turn_settlement<F>(
             // in flight. Release local resource leases and suppress all late
             // side effects (artifact capture, worker commits, announcements,
             // title generation, drain kicks, and SessionResultSettled).
-            if let Some(lease) = workspace_lease.as_mut() {
-                lease.release();
-            }
-            if let Some(lease) = work_slot_lease.as_mut() {
-                lease.revoke_business_write();
-            }
-            let lease_sqlite_target = work_slot_lease
-                .as_ref()
-                .and_then(crate::handle::work::WorkSlotLease::sqlite_target);
             drop(direct_business_write.take());
             if session_role == SessionRole::Worker {
                 state.work_pool.teardown_worker_context(&state, &id, false);
             }
-            if let Some((task_id, true)) = lease_sqlite_target {
-                let pool_for_settle = Arc::clone(&state.work_pool);
-                let _ = tokio::task::spawn_blocking(move || {
-                    pool_for_settle.reconcile_running_task_status(
-                        &task_id,
-                        flowy_agent_store::WorkQueueStatus::Cancelled,
-                    );
-                })
-                .await;
-            }
-            if let Some(lease) = work_slot_lease.as_mut() {
-                lease.release_slot_after_sqlite_settled();
+            if !finish_work_slot(work_slot_lease.take(),workspace_lease.take(),flowy_agent_store::WorkQueueStatus::Cancelled).await {
+                state.report_storage_error();
             }
             let orphaned_claims =
                 crate::handle::take_session_claims(&state.active_claims, &id);
@@ -160,10 +163,6 @@ pub(in crate::handle) fn spawn_turn_settlement<F>(
                 for claim in orphaned_claims {
                     claim.heartbeat_cancel.cancel();
                     let _ = queue.cancel(&claim.receipt_id, now_ms());
-                    state.work_pool.settle_task_status(
-                        &claim.receipt_id,
-                        flowy_agent_store::WorkQueueStatus::Cancelled,
-                    );
                     state.push_update(AgentUpdate::Receipt {
                         id: claim.receipt_id,
                         state: ReceiptState::Cancelled,
@@ -375,21 +374,8 @@ pub(in crate::handle) fn spawn_turn_settlement<F>(
                 }
             }
         }
-        // Release the directory lease, ScopedBusinessWrite token, and P0
-        // ephemeral worker context strictly AFTER `turn.await` and artifact
-        // capture. Keep the in-memory WorkSlotLease slot occupied until the
-        // single `spawn_blocking` SQLite `work_queue` settlement below
-        // finishes so no concurrent task can claim the same slot while
-        // SQLite still marks `assigned_slot` as `running`.
-        if let Some(lease) = workspace_lease.as_mut() {
-            lease.release();
-        }
-        if let Some(lease) = work_slot_lease.as_mut() {
-            lease.revoke_business_write();
-        }
-        let lease_sqlite_target = work_slot_lease
-            .as_ref()
-            .and_then(crate::handle::work::WorkSlotLease::sqlite_target);
+        // Revoke writes now, but retain both the directory and slot until SQL confirms settlement.
+        if let Some(lease)=work_slot_lease.as_mut(){lease.revoke_business_write();}
         drop(direct_business_write.take());
         if session_role == SessionRole::Worker {
             state.work_pool.teardown_worker_context(
@@ -472,6 +458,7 @@ pub(in crate::handle) fn spawn_turn_settlement<F>(
                 Ok(LoopOutcome::Failed) | Err(_)
             ) || office_unverified_blocked)
                 && !capability_met;
+            let receipt_attempt=work_slot_lease.as_ref().and_then(|lease|lease.receipt_attempt());
             let saved_result = if !dep_superseded
                 && !run_worker
                 && session_role == SessionRole::Worker
@@ -487,8 +474,8 @@ pub(in crate::handle) fn spawn_turn_settlement<F>(
                     work_events::CommitResultInput {
                         router_id: root_id,
                         worker_id: &id,
-                        receipt_id: None,
-                        attempt_id: None,
+                        receipt_id: receipt_attempt.map(|(receipt,_)|receipt),
+                        attempt_id: receipt_attempt.map(|(_,attempt)|attempt),
                         submission_id: expected_sub.as_deref(),
                         is_error: is_worker_failure,
                         error_body: is_worker_failure.then(|| {
@@ -541,7 +528,7 @@ pub(in crate::handle) fn spawn_turn_settlement<F>(
             };
             let mut should_kick_drain = false;
             let mut inbox_flush_target: Option<String> = None;
-            let mut sqlite_settled_via_claim = false;
+            let mut receipt_failed = result_storage_failed;
             if matches!(outcome, Ok(LoopOutcome::WaitingForUser)) {
                 // PendingCard::ToolApproval is durably persisted in
                 // `history.json`. Complete the AcceptanceQueue receipt (matching
@@ -550,7 +537,7 @@ pub(in crate::handle) fn spawn_turn_settlement<F>(
                 let matching_claims =
                     take_session_claims(&state.active_claims, &id);
                 let state_for_wait = Arc::clone(&state);
-                let lease_for_wait = lease_sqlite_target.clone();
+
                 let _ = tokio::task::spawn_blocking(move || {
                     for claim in matching_claims {
                         claim.heartbeat_cancel.cancel();
@@ -570,15 +557,9 @@ pub(in crate::handle) fn spawn_turn_settlement<F>(
                             });
                         }
                     }
-                    if let Some((task_id, true)) = lease_for_wait {
-                        state_for_wait.work_pool.settle_task_status(
-                            &task_id,
-                            flowy_agent_store::WorkQueueStatus::Completed,
-                        );
-                    }
                 })
                 .await;
-                sqlite_settled_via_claim = true;
+                fallback_pool_status = flowy_agent_store::WorkQueueStatus::Completed;
                 should_kick_drain =
                     state.autonomous_drain.load(Ordering::Acquire);
             } else if state.autonomous_drain.load(Ordering::Acquire)
@@ -628,28 +609,26 @@ pub(in crate::handle) fn spawn_turn_settlement<F>(
                         )
                     })
                     .await;
-                    sqlite_settled_via_claim = matches!(
-                        finish_res,
-                        Ok(Ok(outcome)) if outcome.sqlite_settled
-                    );
+                    match finish_res {
+                        Ok(Ok(finished))=> {
+                            if let Some(status)=finished.pool_status {fallback_pool_status=status;}
+                        }
+                        _=>receipt_failed=true,
+                    }
                 }
                 should_kick_drain = true;
                 drop(harness);
             }
-            if !sqlite_settled_via_claim
-                && let Some((task_id, true)) = lease_sqlite_target
-            {
-                let pool_for_settle = Arc::clone(&state.work_pool);
-                let _ = tokio::task::spawn_blocking(move || {
-                    pool_for_settle.reconcile_running_task_status(
-                        &task_id,
-                        fallback_pool_status,
-                    );
-                })
-                .await;
+            let assignment_receipt=work_slot_lease.as_ref().and_then(|lease|lease.assignment_receipt()).map(str::to_owned);
+            if receipt_failed { fallback_pool_status=flowy_agent_store::WorkQueueStatus::Failed; }
+            if !finish_work_slot(work_slot_lease.take(),workspace_lease.take(),fallback_pool_status).await {
+                state.report_storage_error();
+                return;
             }
-            if let Some(lease) = work_slot_lease.as_mut() {
-                lease.release_slot_after_sqlite_settled();
+            if let Some(receipt_id)=assignment_receipt.as_deref()
+                && crate::handle::queue::settle_finished_assignment(&state,&engine,receipt_id).is_err() {
+                state.report_storage_error();
+                return;
             }
             if !dep_superseded
                 && session_role == SessionRole::Worker

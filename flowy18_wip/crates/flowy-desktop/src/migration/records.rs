@@ -45,15 +45,13 @@ pub(super) fn relocate_and_validate(
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
         Err(error) => return Err(error),
     }
-    rewrite_journal(
-        &AcceptanceQueue::path(stage),
-        AcceptanceQueue::is_valid_journal_record,
-        |entry| {
-            if let Some(draft) = entry.get_mut("draft_target") {
-                paths(draft, old_roots, new);
+    AcceptanceQueue::new(stage).relocate_receipts(|entry| {
+        for key in ["draft_target", "submission", "expected_write_paths"] {
+            if let Some(value) = entry.get_mut(key) {
+                paths(value, old_roots, new);
             }
-        },
-    )?;
+        }
+    })?;
     rewrite_journal(
         &stage.join("delivery/reports.jsonl"),
         |bytes| serde_json::from_slice::<Report>(bytes).is_ok(),

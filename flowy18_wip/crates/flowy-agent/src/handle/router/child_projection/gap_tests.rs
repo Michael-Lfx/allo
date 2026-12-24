@@ -86,14 +86,19 @@ fn finish(
     let queue = AcceptanceQueue::new(handle.inner.state.root.clone());
     let id = sent.receipt_id.as_str();
     let worker = sent.work_id.as_str();
-    let attempt = format!("attempt-{sub}");
+    let mut rec = engine.session(worker).unwrap();
+    let (mut lease, attempt) = handle
+        .inner
+        .state
+        .work_pool
+        .claim_work_for_test(&rec, id, sub, 60_000)
+        .unwrap();
     let claim = queue.take(id, &attempt, now_ms(), 60_000).unwrap().unwrap();
     assert_eq!(claim.origin_message_id.as_deref(), Some(ORIGIN));
     assert_eq!(claim.expected_task_version, Some(1));
     assert_eq!(claim.expected_deliverables.len(), 0);
     assert!(queue.bind(id, &attempt, worker, sub, now_ms()).unwrap());
 
-    let mut rec = engine.session(worker).unwrap();
     let mut attr = rec.receipt_attributions[id].clone();
     attr.attempt_id = Some(attempt.clone());
     rec.submission_attributions.insert(sub.into(), attr);
@@ -128,6 +133,7 @@ fn finish(
     .unwrap()
     .record;
     assert!(queue.complete(id, &attempt, now_ms()).unwrap());
+    assert!(lease.settle(flowy_agent_store::WorkQueueStatus::Completed));
     assert!(
         record.delivered_to_chat && !record.is_error && !record.legacy_fallback
     );
@@ -419,4 +425,83 @@ fn sc03c_examples_cannot_hide_a_formal_gap() {
             format!("{body}\n\n缺项：report.csv")
         ))
     );
+}
+
+#[test]
+fn child_works_preserves_retry_dead_and_partial_gap_under_cancelled_noise() {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, router) = conversation(dir.path());
+    let other_router = handle.create_router_session().unwrap();
+    let queue = AcceptanceQueue::new(dir.path().to_path_buf());
+    for i in 0..30_u64 {
+        let noise = queue.accept(None, "cancelled history", 1 + i).unwrap();
+        assert!(queue.cancel(&noise.id, 1 + i).unwrap());
+    }
+
+    // Dead receipt superseded by `retry_dead` (dead=true, cancelled=true) whose
+    // replacement is then cancelled must still project as Failed.
+    let dead_work = dispatch(&handle, &router, "retry-dead", "复核失败重试");
+    queue
+        .take(&dead_work.receipt_id, "att-dead", now_ms(), 60_000)
+        .unwrap()
+        .unwrap();
+    assert!(
+        queue
+            .give_up(&dead_work.receipt_id, "att-dead", now_ms())
+            .unwrap()
+    );
+    let retried = queue
+        .retry_dead(&dead_work.receipt_id, now_ms())
+        .unwrap()
+        .unwrap();
+    assert!(queue.cancel(&retried.id, now_ms()).unwrap());
+
+    // Foreign router worker stays isolated.
+    let foreign = handle
+        .inner
+        .dispatch_work_from_router(
+            &other_router,
+            router::DispatchWorkRequest {
+                brief: "独立租户任务".into(),
+                requested_mode: Some(WorkAccessMode::ReadOnly),
+                request_id: Some("foreign-dead".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    queue
+        .take(&foreign.receipt_id, "att-foreign", now_ms(), 60_000)
+        .unwrap()
+        .unwrap();
+    assert!(
+        queue
+            .give_up(&foreign.receipt_id, "att-foreign", now_ms())
+            .unwrap()
+    );
+    let foreign_retried = queue
+        .retry_dead(&foreign.receipt_id, now_ms())
+        .unwrap()
+        .unwrap();
+    assert!(queue.cancel(&foreign_retried.id, now_ms()).unwrap());
+
+    // Settled partial worker alongside noisy history.
+    let partial = settle(&handle, &router, REPLY);
+
+    let works = handle.child_works(&router);
+    assert_eq!(works.len(), 2);
+    let dead_summary = works
+        .iter()
+        .find(|w| w.work_id == dead_work.work_id)
+        .unwrap();
+    assert_eq!(dead_summary.state, ChildWorkState::Failed);
+    let partial_summary = works
+        .iter()
+        .find(|w| w.work_id == partial.worker_id)
+        .unwrap();
+    assert_partial(partial_summary);
+
+    let other_works = handle.child_works(&other_router);
+    assert_eq!(other_works.len(), 1);
+    assert_eq!(other_works[0].work_id, foreign.work_id);
+    assert_eq!(other_works[0].state, ChildWorkState::Failed);
 }

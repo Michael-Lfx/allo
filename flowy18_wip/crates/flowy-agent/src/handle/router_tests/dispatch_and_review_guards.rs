@@ -121,9 +121,9 @@ fn review_attention_blocks_existing_worker_continuation_and_revision() {
     assert!(handle.can_run_turns());
     assert!(handle.run_accepted_once().unwrap().is_none());
     assert_eq!(queue.get(&already_waiting.id).unwrap().unwrap().attempts, 0);
-    let journal = AcceptanceQueue::path(&root);
-    std::fs::rename(&journal, journal.with_extension("backup")).unwrap();
-    std::fs::create_dir(&journal).unwrap();
+    crate::handle::open_existing_test_runtime_db(&root)
+        .execute_batch("DROP TABLE receipt_snapshots")
+        .unwrap();
     assert_eq!(
         handle
             .revise_work(

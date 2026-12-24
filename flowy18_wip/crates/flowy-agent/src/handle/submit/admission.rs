@@ -57,6 +57,7 @@ impl AgentRuntime {
             mut resumed,
             pre_staged,
             turn_scope,
+            reserved_slot: _,
         } = req;
         let text = text.trim();
         let bypass_busy_queue =

@@ -103,18 +103,48 @@ pub(in crate::handle) fn run_boot_recovery_with_guard(
         direct_cas_candidates,
     );
 
-    // Phase 2: clear orphaned SQLite `work_queue` `running` rows now that no
-    // compliant peer process holds `<db>-writer.lock`.
-    if let Err(err) = state
-        .work_pool
-        .reconcile_orphaned_running_rows(queued_acceptance_ids)
-    {
-        tracing::error!(
-            target: "flowy.storage",
-            error = %err,
-            "failed to reconcile orphaned running work_queue rows at boot"
-        );
-        state.report_storage_error();
+    // Phase 2: clear orphaned SQLite `claimed`/`running` Work rows now that no
+    // compliant peer process holds `<db>-writer.lock`, preserving unknown
+    // external effects, frozen/stopped scopes, assignments, and terminal rows.
+    match flowy_agent_core::AcceptanceQueue::new(state.root.clone()).all() {
+        Ok(receipts) => {
+            let (_, needs_verification_ids) =
+                super::WorkPoolCoordinator::classify_receipts_for_orphan_reconcile(
+                    &receipts,
+                    &BTreeSet::new(),
+                );
+            match state
+                .work_pool
+                .reconcile_orphaned_running_rows_with_verification(
+                    queued_acceptance_ids,
+                    &needs_verification_ids,
+                ) {
+                Ok(reconciled) if reconciled > 0 => {
+                    tracing::info!(
+                        target: "flowy.storage",
+                        reconciled,
+                        "reconciled orphaned running work rows at boot"
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::error!(
+                        target: "flowy.storage",
+                        error = %err,
+                        "failed to reconcile orphaned running work rows at boot"
+                    );
+                    state.report_storage_error();
+                }
+            }
+        }
+        Err(err) => {
+            tracing::error!(
+                target: "flowy.storage",
+                error = %err,
+                "skipping boot orphan work reconciliation fail-closed: failed to read acceptance receipts"
+            );
+            state.report_storage_error();
+        }
     }
 
     // Phase 3: resume incomplete rollback plans per uniquely verified CAS root

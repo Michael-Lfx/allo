@@ -22,6 +22,22 @@ use crate::handle::{
 };
 
 impl AgentRuntime {
+    pub(super) fn is_main_receipt(
+        &self,
+        receipt: &AcceptedMessage,
+        target: Option<&str>,
+    ) -> bool {
+        target.map_or_else(
+            || {
+                receipt
+                    .draft_target
+                    .as_deref()
+                    .is_some_and(|d| d.role == SessionRole::Router)
+            },
+            |id| self.session_role(id) == SessionRole::Router,
+        )
+    }
+
     pub(super) fn is_receipt_workspace_locked(
         &self,
         receipt: &AcceptedMessage,
@@ -162,7 +178,6 @@ impl AgentRuntime {
         probe_clock_jump(&self.state.drain_sleep_until_ms);
         if self.state.shutdown_requested.load(Ordering::Acquire)
             || !self.can_run_turns()
-            || self.in_flight_work_count() >= self.max_concurrent_works()
         {
             return Ok(None);
         }
@@ -201,7 +216,7 @@ impl AgentRuntime {
             .map_err(|_| "notice.session_storage_failed")?;
         let verification_blocked = if pending.iter().any(|r| r.strict_target) {
             queue
-                .all()
+                .active()
                 .map_err(|_| "notice.session_storage_failed")?
                 .iter()
                 .filter_map(unsettled_effect_owner)
@@ -212,6 +227,7 @@ impl AgentRuntime {
         };
         let engine = lock(&self.engine).clone();
         let store = state.artifact_store.get();
+        let full = self.in_flight_work_count() >= self.max_concurrent_works();
         let mut selected: Option<AcceptedMessage> = None;
         for receipt in pending {
             if active_claim_ids.contains(&receipt.id)
@@ -247,6 +263,9 @@ impl AgentRuntime {
                 .then(|| self.resolve_unbound_router_readiness_target(&receipt))
                 .flatten();
             let target = explicit_target.or(resolved_primary.as_deref());
+            if full && !self.is_main_receipt(&receipt, target) {
+                continue;
+            }
             let ready = match target {
                 // A receipt belongs to the session it was bound/submitted
                 // from. While that session is running, reaping after cancel,
@@ -290,8 +309,24 @@ impl AgentRuntime {
         let mut bytes = [0_u8; 16];
         getrandom::fill(&mut bytes).map_err(|_| "notice.agent_failed")?;
         let submission = u128::from_le_bytes(bytes);
-        let attempt_id = format!("attempt-{submission:032x}");
         let submission_id = format!("submission-{submission:032x}");
+        let worker = next
+            .target_session_id
+            .as_deref()
+            .or(next.session_hint.as_deref())
+            .filter(|sid| self.session_role(sid) == SessionRole::Worker);
+        let (reserved_slot, attempt_id) = if let Some(worker) = worker {
+            let (slot, row) =
+                self.claim_worker_slot(&next, worker, &submission_id)?;
+            let attempt =
+                row.attempt_id.ok_or("notice.session_storage_failed")?;
+            (Some(slot), attempt.as_str().to_owned())
+        } else {
+            if next.is_assignment() {
+                return Err("notice.target_changed_reselect");
+            }
+            (None, format!("attempt-{submission:032x}"))
+        };
         let lease_ms = state.accepted_lease_ms.load(Ordering::Acquire).max(50);
         let now = now_ms();
         let take = match next.assignment_id.as_deref() {
@@ -835,6 +870,7 @@ impl AgentRuntime {
                 text: &claimed.text,
                 submission: Some(submission),
                 pending_claim: Some(pending_claim),
+                reserved_slot,
                 turn_scope: claimed_turn_scope,
                 ..Default::default()
             },
@@ -843,11 +879,6 @@ impl AgentRuntime {
             let started = heartbeat_cancel.is_cancelled();
             heartbeat_cancel.cancel();
             if claimed.is_assignment() && !started {
-                state
-                    .work_pool
-                    .runtime_store()?
-                    .rollback_unstarted_assignment(&claimed.id, &attempt_id)
-                    .map_err(|_| "notice.session_storage_failed")?;
                 release_unstarted()?;
                 return match error {
                     RECEIPT_SUPERSEDED_ERR

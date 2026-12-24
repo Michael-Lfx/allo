@@ -208,14 +208,21 @@ fn compact_reopen_and_replay_completed_worker_has_zero_usage_delta() {
         .unwrap();
     let attempt = receipt.last_attempt_id.unwrap();
     seed_renewal(&queue, "compact-me");
-    assert!(queue.compact_with_thresholds(1, 1).unwrap());
+    let db = crate::handle::open_existing_test_runtime_db(&run.root);
+    db.execute_batch("VACUUM").unwrap();
+    drop(db);
     drop(queue);
     let reopened =
         crate::AgentHandle::with_config(run.root.to_path_buf(), config);
     reopened.select_session(&router).unwrap();
     let queue = AcceptanceQueue::new(run.root.to_path_buf());
-    let path = AcceptanceQueue::path(&run.root);
-    let before = std::fs::read(&path).unwrap();
+    let db = crate::handle::open_existing_test_runtime_db(&run.root);
+    let before = queue.all().unwrap();
+    let version = || {
+        db.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let original_version = version();
     let at = receipt.completed_at_ms.unwrap() + 1;
     assert_eq!(
         reopened.receipt_state(&receipt.id),
@@ -233,9 +240,15 @@ fn compact_reopen_and_replay_completed_worker_has_zero_usage_delta() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(std::fs::read(path).unwrap(), before);
+    assert_eq!(queue.all().unwrap(), before);
+    assert_eq!(version(), original_version);
     assert_single_usage(&reopened, &worker);
     assert_eq!(run.wire.children.lock().unwrap().len(), 2);
+}
+
+fn read_marker(db: &rusqlite::Connection) -> String {
+    db.query_row("SELECT body FROM receipt_snapshots", [], |row| row.get(0))
+        .unwrap()
 }
 
 #[test]
@@ -252,31 +265,37 @@ fn parallel_compaction_keeps_open_readers_and_roots_isolated() {
             let queue = AcceptanceQueue::new(root.to_path_buf());
             let marker = format!("isolated-{n}");
             seed_renewal(&queue, &marker);
-            let path = AcceptanceQueue::path(root);
-            let reader = std::fs::File::open(&path).unwrap();
-            let before = std::fs::read(&path).unwrap();
-            (root, queue, path, marker, reader, before)
+            let writer = crate::handle::open_existing_test_runtime_db(root);
+            writer.execute_batch("CREATE TABLE compact_probe AS SELECT zeroblob(262144); DROP TABLE compact_probe;").unwrap();
+            let reader = crate::handle::open_existing_test_runtime_db(root);
+            reader.execute_batch("BEGIN").unwrap();
+            let before=read_marker(&reader);
+            (root, writer, marker, reader, before)
         })
         .collect();
     let ready = std::sync::Barrier::new(inputs.len());
     std::thread::scope(|scope| {
-        for (root, queue, path, marker, mut reader, before) in inputs {
+        for (root, writer, marker, reader, before) in inputs {
             let ready = &ready;
             scope.spawn(move || {
-                use std::io::Read;
                 ready.wait();
-                assert!(queue.compact_with_thresholds(1, 1).unwrap());
-                let mut old = Vec::new();
-                reader.read_to_end(&mut old).unwrap();
-                assert_eq!(before, old);
-                let after = std::fs::read(&path).unwrap();
-                assert!(after.len() < before.len());
+                let pages = || {
+                    writer
+                        .query_row("PRAGMA page_count", [], |row| {
+                            row.get::<_, i64>(0)
+                        })
+                        .unwrap()
+                };
+                let original_pages = pages();
+                writer.execute_batch("VACUUM").unwrap();
+                assert_eq!(read_marker(&reader), before);
+                assert!(pages() < original_pages);
+                reader.execute_batch("COMMIT").unwrap();
                 let recovered =
                     AcceptanceQueue::new(root.to_path_buf()).all().unwrap();
                 assert_eq!(recovered.len(), 1);
                 assert_eq!(recovered[0].text, marker);
                 assert_eq!(recovered[0].completed_at_ms, Some(103));
-                eprintln!("isolated root={:?}, reader retained, journal {} -> {} bytes, recovered={marker}", root.file_name(), before.len(), after.len());
             });
         }
     });

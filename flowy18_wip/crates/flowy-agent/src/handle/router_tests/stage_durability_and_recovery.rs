@@ -1778,7 +1778,7 @@ fn stage4_crash_boundaries_compaction_index_rebuild_and_offline_router_recovery(
         queue.take(&r.id, &att, past + ix + 1, 5_000).unwrap();
         queue.complete(&r.id, &att, past + ix + 2).unwrap();
     }
-    let _ = queue.compact_with_thresholds(1, 0);
+    crate::handle::evict_terminal_receipts(&root, 200);
     drop(reopened);
     drop(offline_server);
     let _ = std::fs::remove_file(crate::index::SessionIndex::path(&root));
@@ -2193,16 +2193,13 @@ fn stage3_tool_admission_denies_when_effect_journal_cannot_be_written() {
             allowed_write_targets: None,
             has_scoped_target_lock: false,
         });
-    let journal = AcceptanceQueue::path(&root);
-    let backup = journal.with_extension("saved");
-    std::fs::rename(&journal, &backup).unwrap();
-    std::fs::create_dir(&journal).unwrap();
+    let db = crate::handle::open_existing_test_runtime_db(&root);
+    db.execute_batch("CREATE TRIGGER deny_effect BEFORE UPDATE ON receipt_snapshots BEGIN SELECT RAISE(ABORT,'denied'); END;").unwrap();
     let args = json!({"path": "a.txt", "content": "hello"});
     assert!(matches!(hook("call", "write_file", &args),
         flowy_agent_core::PreToolDecision::Deny { reason }
             if reason.starts_with("EFFECT_NOT_RECORDED:")));
-    std::fs::remove_dir(&journal).unwrap();
-    std::fs::rename(backup, journal).unwrap();
+    db.execute_batch("DROP TRIGGER deny_effect").unwrap();
     let no_effects: [flowy_agent_core::PendingExternalEffect; 0] = [];
     assert_eq!(
         queue.get(&receipt.id).unwrap().unwrap().pending_effects,

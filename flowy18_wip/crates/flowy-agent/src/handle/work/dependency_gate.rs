@@ -106,7 +106,21 @@ pub(in crate::handle) fn effective_receipt_dependency(
         rev.receipt_id.as_ref() == Some(&receipt.id)
             && Some(rev.target_version) == receipt.expected_task_version
     })?;
-    let receipts = AcceptanceQueue::new(engine.root()).all().ok()?;
+    let queue = AcceptanceQueue::new(engine.root());
+    let receipts = if let Some(root_id) = worker.root_session_id.as_deref() {
+        let roots = [root_id, worker.id.as_str()];
+        let mut receipt_ids: Vec<&str> = worker
+            .receipt_attributions
+            .keys()
+            .map(String::as_str)
+            .collect();
+        if let Some(id) = revision.receipt_id.as_deref() {
+            receipt_ids.push(id);
+        }
+        queue.receipts_for_roots(&roots, &receipt_ids).ok()?
+    } else {
+        queue.all().ok()?
+    };
     revision_source_dependency(&worker, revision, &receipts)
 }
 
@@ -387,7 +401,23 @@ pub(in crate::handle) fn evaluate_predecessor(
         .revision_ledger
         .iter()
         .any(|c| matches!(c.status, CorrectionStatus::Registered));
-    let Ok(receipts) = queue.all() else {
+    let receipts_res = if let Some(root_id) = pred.root_session_id.as_deref() {
+        let roots = [root_id, pred.id.as_str()];
+        let receipt_ids: Vec<&str> = pred
+            .receipt_attributions
+            .keys()
+            .map(String::as_str)
+            .chain(
+                pred.submission_attributions
+                    .values()
+                    .filter_map(|attr| attr.receipt_id.as_deref()),
+            )
+            .collect();
+        queue.receipts_for_roots(&roots, &receipt_ids)
+    } else {
+        queue.all()
+    };
+    let Ok(receipts) = receipts_res else {
         return PredecessorReadiness::Invalid(
             "DEPENDENCY_RECEIPTS_UNAVAILABLE: cannot verify predecessor"
                 .to_owned(),
@@ -534,7 +564,20 @@ pub(in crate::handle) fn recover_session_deliveries(
                 &commit.submission_id,
             )?
         {
-            let receipts = AcceptanceQueue::new(engine.root()).all()?;
+            let queue = AcceptanceQueue::new(engine.root());
+            let receipts =
+                if let Some(root_id) = record.root_session_id.as_deref() {
+                    let roots = [root_id, record.id.as_str()];
+                    let receipt_ids: Vec<&str> = record
+                        .submission_attributions
+                        .get(&commit.submission_id)
+                        .and_then(|attr| attr.receipt_id.as_deref())
+                        .into_iter()
+                        .collect();
+                    queue.receipts_for_roots(&roots, &receipt_ids)?
+                } else {
+                    queue.all()?
+                };
             let mut bound = receipts.iter().filter(|receipt| {
                 receipt_matches_submission(
                     record,

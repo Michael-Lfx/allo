@@ -43,23 +43,10 @@ fn expired_assignment_reconciles_exact_disk_result_without_another_execution() {
             }
         }
         index.save(&p.dir).unwrap();
-        let path = AcceptanceQueue::path(&p.dir);
-        let mut lines = String::new();
-        for line in std::fs::read_to_string(&path).unwrap().lines() {
-            let mut entry: serde_json::Value =
-                serde_json::from_str(line).unwrap();
-            if entry["id"].as_str() == row.receipt_id.as_deref() {
-                if entry["event"] == "completed" {
-                    break;
-                }
-                if entry.get("lease_until_ms").is_some() {
-                    entry["lease_until_ms"] = 1.into();
-                }
-            }
-            lines.push_str(&entry.to_string());
-            lines.push('\n');
-        }
-        std::fs::write(path, lines).unwrap();
+        assert_eq!(db.execute("UPDATE receipt_snapshots SET status='claimed', lease_until_ms=1,
+          body=json_set(body,'$.receipt.completed_at_ms',NULL,'$.receipt.lease',
+            json_object('attempt_id',attempt_id,'expires_at_ms',1))
+          WHERE receipt_id=?1", [row.receipt_id.as_deref().unwrap()]).unwrap(),1);
         assert!(row.outcome.is_none());
         db.execute_batch("DROP TRIGGER cut_settlement").unwrap();
         drop(db);
