@@ -1,13 +1,14 @@
 //! Revision invalidation, auth revocation, external operation reconciliation
 //! ledger, durable stop scopes, and indexed restart recovery queries.
 
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{OptionalExtension, Row, Transaction, params};
+use serde::{Deserialize, Serialize};
 
 use super::{
     ExternalOpIntentDraft, ExternalOpRecord, ExternalOpState, INTAKE_COLUMNS,
-    IntakeStatus, RestartIntakeSnapshot, SessionControlRecord, StopScopeReport,
+    RestartIntakeSnapshot, SessionControlRecord, StopScopeReport,
     bump_visible_revision_in_tx, query_intake_by_id, read_intake_row,
-    read_scope_control_in_tx, validate_scope_text,
+    read_scope_control_in_tx, validate_scope_text, verify_active_attempt_in_tx,
 };
 use crate::ids::{
     AssignmentId, AttemptId, BoardTaskId, ContentDigest, OperationKey,
@@ -24,6 +25,53 @@ const EXTERNAL_OP_COLUMNS: &str =
     action_kind, target_summary, args_digest, state, remote_id,
     reconciliation_evidence, recorded_at_ms, updated_at_ms";
 
+const RECONCILIATION_PROOF_SCHEMA: &str = "flowy.external_op_reconciliation.v1";
+
+const LOCAL_FAILURE_EVIDENCE_MARKERS: &[&str] = &[
+    "lease_expired_in_flight",
+    "stopped_while_in_flight",
+    "revoked_while_in_flight",
+    "invalidated_while_in_flight",
+];
+
+/// Structured, traceable reconciliation provenance required before unlocking
+/// retry via [`ExternalOpState::ConfirmedNotApplied`].
+///
+/// Store-layer boundary: enforces structural completeness, non-blank/no-control
+/// text, rejection of local failure placeholders, and exact binding to
+/// `(op_key, receipt_id, attempt_id)`. Network authenticity of the upstream
+/// lookup itself remains the responsibility of the provider adapter layer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalOpReconciliationProof {
+    pub source: String,
+    pub reference: String,
+    pub summary: String,
+}
+
+/// Attempt-bound settlement request for an already-recorded external operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalOpSettleRequest {
+    pub op_key: OperationKey,
+    pub receipt_id: ReceiptId,
+    pub attempt_id: AttemptId,
+    pub state: ExternalOpState,
+    pub remote_id: Option<String>,
+    pub reconciliation_evidence: Option<String>,
+    pub reconciliation_proof: Option<ExternalOpReconciliationProof>,
+    pub now_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct PersistedReconciliationProof {
+    schema: String,
+    op_key: String,
+    receipt_id: String,
+    attempt_id: String,
+    source: String,
+    reference: String,
+    summary: String,
+}
+
 impl RuntimeStore {
     /// Returns the current monotonic `visible_revision` persisted in `runtime_revisions`.
     pub fn visible_revision(&self) -> StoreResult<u64> {
@@ -39,8 +87,10 @@ impl RuntimeStore {
         Ok(u64::try_from(rev).unwrap_or(0))
     }
 
-    /// Cancels all non-terminal (`prepared`, `queued`, `claimed`, `running`)
-    /// receipts for `board_task_id` whose `goal_rev < new_goal_rev`.
+    /// Invalidates all non-terminal (`prepared`, `queued`, `claimed`, `running`)
+    /// receipts for `board_task_id` whose `goal_rev < new_goal_rev`, preserving
+    /// any in-flight external operation evidence (`intent -> unknown`) and
+    /// transitioning receipts with unresolved ops to `needs_verification`.
     pub fn invalidate_intake_for_revision(
         &self,
         lease: &HostExecutionLease,
@@ -57,21 +107,37 @@ impl RuntimeStore {
         let rev_db = i64::try_from(new_goal_rev).unwrap_or(i64::MAX);
         self.with_short_write_tx(|tx| {
             lease.verify_in_tx(&tx.tx, self)?;
-            let affected = tx
-                .tx
-                .execute(
-                    "UPDATE unified_intake
-                     SET status = 'cancelled',
-                         assigned_slot = NULL,
-                         lease_until_ms = NULL,
-                         error_summary = COALESCE(error_summary, 'invalidated_by_goal_revision'),
-                         updated_at_ms = ?1
-                     WHERE board_task_id = ?2
-                       AND goal_rev < ?3
-                       AND status IN ('prepared', 'queued', 'claimed', 'running')",
-                    params![now_ms, board_task_id.as_str(), rev_db],
-                )
-                .map_err(StoreError::from_sqlite)?;
+            let mut receipt_ids = Vec::new();
+            {
+                let mut stmt = tx
+                    .tx
+                    .prepare(
+                        "SELECT receipt_id FROM unified_intake
+                         WHERE board_task_id = ?1
+                           AND goal_rev < ?2
+                           AND status IN ('prepared', 'queued', 'claimed', 'running')",
+                    )
+                    .map_err(StoreError::from_sqlite)?;
+                let mut rows = stmt
+                    .query(params![board_task_id.as_str(), rev_db])
+                    .map_err(StoreError::from_sqlite)?;
+                while let Some(row) =
+                    rows.next().map_err(StoreError::from_sqlite)?
+                {
+                    receipt_ids.push(
+                        row.get::<_, String>(0)
+                            .map_err(StoreError::from_sqlite)?,
+                    );
+                }
+            }
+            let affected = converge_interrupted_intakes_in_tx(
+                &tx.tx,
+                &receipt_ids,
+                "invalidated_while_in_flight",
+                "invalidated_by_goal_revision",
+                "invalidated_with_unresolved_external_op",
+                now_ms,
+            )?;
             if affected > 0 {
                 bump_visible_revision_in_tx(&tx.tx, now_ms)?;
             }
@@ -79,8 +145,10 @@ impl RuntimeStore {
         })
     }
 
-    /// Increments `auth_epoch` for `(root_session_id, scope_key)` and cancels
-    /// all non-terminal receipts issued under older authorization epochs.
+    /// Increments `auth_epoch` for `(root_session_id, scope_key)` and converges
+    /// all non-terminal receipts issued under older authorization epochs,
+    /// preserving in-flight external operation evidence (`intent -> unknown`)
+    /// and marking unresolved receipts `needs_verification`.
     pub fn revoke_scope_auth_epoch(
         &self,
         lease: &HostExecutionLease,
@@ -118,21 +186,38 @@ impl RuntimeStore {
                 )
                 .map_err(StoreError::from_sqlite)?;
 
-            tx.tx
-                .execute(
-                    "UPDATE unified_intake
-                     SET status = 'cancelled',
-                         assigned_slot = NULL,
-                         lease_until_ms = NULL,
-                         error_summary = COALESCE(error_summary, 'revoked_by_auth_epoch'),
-                         updated_at_ms = ?1
-                     WHERE root_session_id = ?2
-                       AND scope_key = ?3
-                       AND auth_epoch < ?4
-                       AND status IN ('prepared', 'queued', 'claimed', 'running')",
-                    params![now_ms, root_session_id, scope_key, next_auth_db],
-                )
-                .map_err(StoreError::from_sqlite)?;
+            let mut receipt_ids = Vec::new();
+            {
+                let mut stmt = tx
+                    .tx
+                    .prepare(
+                        "SELECT receipt_id FROM unified_intake
+                         WHERE root_session_id = ?1
+                           AND scope_key = ?2
+                           AND auth_epoch < ?3
+                           AND status IN ('prepared', 'queued', 'claimed', 'running')",
+                    )
+                    .map_err(StoreError::from_sqlite)?;
+                let mut rows = stmt
+                    .query(params![root_session_id, scope_key, next_auth_db])
+                    .map_err(StoreError::from_sqlite)?;
+                while let Some(row) =
+                    rows.next().map_err(StoreError::from_sqlite)?
+                {
+                    receipt_ids.push(
+                        row.get::<_, String>(0)
+                            .map_err(StoreError::from_sqlite)?,
+                    );
+                }
+            }
+            let _ = converge_interrupted_intakes_in_tx(
+                &tx.tx,
+                &receipt_ids,
+                "revoked_while_in_flight",
+                "revoked_by_auth_epoch",
+                "revoked_with_unresolved_external_op",
+                now_ms,
+            )?;
 
             bump_visible_revision_in_tx(&tx.tx, now_ms)?;
             read_scope_control_in_tx(&tx.tx, root_session_id, scope_key)
@@ -141,11 +226,11 @@ impl RuntimeStore {
 
     /// Records a pre-execution external operation intent keyed by stable `op_key`.
     ///
-    /// Blocks blind retries whenever `op_key` is already in `intent`, `unknown`,
-    /// `succeeded`, or `failed` state, or when re-recording a `confirmed_not_applied`
-    /// key with a mismatched `args_digest`. Only an explicitly reconciled
-    /// `confirmed_not_applied` entry with an identical `args_digest` may transition
-    /// back to `intent` for a fresh active attempt.
+    /// Enforces active, unexpired attempt execution authority (`lease_until_ms > now_ms`),
+    /// blocks blind retries for `intent`/`unknown`/`succeeded`/`failed`, and permits
+    /// re-entry from `confirmed_not_applied` only with a verified persisted
+    /// [`ExternalOpReconciliationProof`], matching `scope/action/target/args_digest`,
+    /// and a fresh active attempt (allowing a new `receipt_id` in the same scope).
     pub fn record_external_op_intent(
         &self,
         lease: &HostExecutionLease,
@@ -157,53 +242,28 @@ impl RuntimeStore {
 
         self.with_short_write_tx(|tx| {
             lease.verify_in_tx(&tx.tx, self)?;
+            let row = verify_active_attempt_in_tx(
+                &tx.tx,
+                &draft.receipt_id,
+                &draft.attempt_id,
+                None,
+                draft.now_ms,
+                "external op intent",
+            )?;
+            if draft.assignment_id != row.assignment_id {
+                return Err(StoreError::InvalidOperationState {
+                    op_key: draft.op_key.as_str().to_owned(),
+                    reason:
+                        "draft assignment_id does not match owning intake row"
+                            .to_owned(),
+                });
+            }
+
             let existing_op = query_external_op_by_key(&tx.tx, &draft.op_key)?;
             if let Some(existing) = &existing_op {
-                let can_reexecute = existing.state
-                    == ExternalOpState::ConfirmedNotApplied
-                    && existing.args_digest == draft.args_digest;
-                if !can_reexecute {
-                    return Err(StoreError::InvalidOperationState {
-                        op_key: draft.op_key.as_str().to_owned(),
-                        reason: format!(
-                            "external operation already recorded with state '{}' (blind retry or payload drift forbidden)",
-                            existing.state.as_db_str()
-                        ),
-                    });
-                }
-            }
-
-            let row =
-                query_intake_by_id(&tx.tx, &draft.receipt_id)?.ok_or_else(|| {
-                    StoreError::IntakeConflict {
-                        reason: "receipt not found for external op intent"
-                            .to_owned(),
-                    }
-                })?;
-            if !matches!(row.status, IntakeStatus::Claimed | IntakeStatus::Running)
-                || row.attempt_id.as_ref() != Some(&draft.attempt_id)
-            {
-                return Err(StoreError::IntakeConflict {
-                    reason: "external op intent requires active matching attempt"
-                        .to_owned(),
-                });
-            }
-            let ctrl = read_scope_control_in_tx(
-                &tx.tx,
-                &row.root_session_id,
-                &row.scope_key,
-            )?;
-            if row.stop_epoch < ctrl.stop_epoch
-                || row.auth_epoch < ctrl.auth_epoch
-            {
-                return Err(StoreError::IntakeConflict {
-                    reason: "external op intent blocked: scope stopped or revoked"
-                        .to_owned(),
-                });
-            }
-
-            if existing_op.is_some() {
-                tx.tx
+                verify_reentry_eligibility_in_tx(&tx.tx, existing, &row, draft)?;
+                let affected = tx
+                    .tx
                     .execute(
                         "UPDATE external_op_intents
                          SET receipt_id = ?1,
@@ -216,8 +276,12 @@ impl RuntimeStore {
                              reconciliation_evidence = NULL,
                              updated_at_ms = ?6
                          WHERE op_key = ?7
+                           AND receipt_id = ?8
+                           AND attempt_id = ?9
                            AND state = 'confirmed_not_applied'
-                           AND args_digest = ?8",
+                           AND action_kind = ?4
+                           AND target_summary = ?5
+                           AND args_digest = ?10",
                         params![
                             draft.receipt_id.as_str(),
                             draft.assignment_id.as_ref().map(AssignmentId::as_str),
@@ -226,10 +290,19 @@ impl RuntimeStore {
                             &draft.target_summary,
                             draft.now_ms,
                             draft.op_key.as_str(),
+                            existing.receipt_id.as_str(),
+                            existing.attempt_id.as_str(),
                             &digest_hex,
                         ],
                     )
                     .map_err(StoreError::from_sqlite)?;
+                if affected == 0 {
+                    return Err(StoreError::InvalidOperationState {
+                        op_key: draft.op_key.as_str().to_owned(),
+                        reason: "external operation re-entry raced or mismatched"
+                            .to_owned(),
+                    });
+                }
             } else {
                 tx.tx
                     .execute(
@@ -262,85 +335,209 @@ impl RuntimeStore {
         })
     }
 
-    /// Updates an existing external operation entry with its resolved or unknown outcome.
+    /// Updates an already-recorded external operation with its factual outcome,
+    /// fenced strictly by `(op_key, receipt_id, attempt_id)` ownership so stale
+    /// receipts/attempts cannot mis-settle a newer retry sharing `op_key`.
+    ///
+    /// Intentionally permits recording factual late evidence even after attempt
+    /// lease expiry, stop, revision, or auth revocation, without marking any
+    /// `unified_intake` row `Completed`.
     pub fn settle_external_op(
         &self,
         lease: &HostExecutionLease,
-        op_key: &OperationKey,
-        state: ExternalOpState,
-        remote_id: Option<&str>,
-        reconciliation_evidence: Option<&str>,
-        now_ms: i64,
+        req: &ExternalOpSettleRequest,
     ) -> StoreResult<ExternalOpRecord> {
-        if state == ExternalOpState::Intent {
+        let op_key_str = req.op_key.as_str();
+        if req.state == ExternalOpState::Intent {
             return Err(StoreError::InvalidOperationState {
-                op_key: op_key.as_str().to_owned(),
+                op_key: op_key_str.to_owned(),
                 reason: "cannot transition external op back to 'intent'"
                     .to_owned(),
             });
         }
+        if let Some(rid) = &req.remote_id {
+            validate_scope_text("remote_id", rid)?;
+        }
+        if let Some(ev) = &req.reconciliation_evidence {
+            validate_scope_text("reconciliation_evidence", ev)?;
+        }
+
         self.with_short_write_tx(|tx| {
             lease.verify_in_tx(&tx.tx, self)?;
-            let existing = query_external_op_by_key(&tx.tx, op_key)?.ok_or_else(
-                || StoreError::InvalidOperationState {
-                    op_key: op_key.as_str().to_owned(),
-                    reason: "external operation not found".to_owned(),
-                },
-            )?;
+            let existing =
+                query_external_op_by_key(&tx.tx, &req.op_key)?.ok_or_else(
+                    || StoreError::InvalidOperationState {
+                        op_key: op_key_str.to_owned(),
+                        reason: "external operation not found".to_owned(),
+                    },
+                )?;
+            if existing.receipt_id != req.receipt_id
+                || existing.attempt_id != req.attempt_id
+            {
+                return Err(StoreError::InvalidOperationState {
+                    op_key: op_key_str.to_owned(),
+                    reason: format!(
+                        "external op owned by receipt '{}' attempt '{}', rejecting settlement from receipt '{}' attempt '{}'",
+                        existing.receipt_id,
+                        existing.attempt_id,
+                        req.receipt_id,
+                        req.attempt_id,
+                    ),
+                });
+            }
             if !matches!(
                 existing.state,
                 ExternalOpState::Intent | ExternalOpState::Unknown
             ) {
                 return Err(StoreError::InvalidOperationState {
-                    op_key: op_key.as_str().to_owned(),
+                    op_key: op_key_str.to_owned(),
                     reason: format!(
                         "external op already finalized as '{}'",
                         existing.state.as_db_str()
                     ),
                 });
             }
-            tx.tx
-                .execute(
-                    "UPDATE external_op_intents
-                     SET state = ?1,
-                         remote_id = COALESCE(?2, remote_id),
-                         reconciliation_evidence = COALESCE(?3, reconciliation_evidence),
-                         updated_at_ms = ?4
-                     WHERE op_key = ?5",
-                    params![
-                        state.as_db_str(),
-                        remote_id,
-                        reconciliation_evidence,
-                        now_ms,
-                        op_key.as_str(),
-                    ],
-                )
-                .map_err(StoreError::from_sqlite)?;
-            bump_visible_revision_in_tx(&tx.tx, now_ms)?;
-            query_external_op_by_key(&tx.tx, op_key)?.ok_or_else(|| {
+
+            let persisted_evidence: Option<String> = match req.state {
+                ExternalOpState::ConfirmedNotApplied => {
+                    if existing.remote_id.is_some() || req.remote_id.is_some() {
+                        return Err(StoreError::InvalidOperationState {
+                            op_key: op_key_str.to_owned(),
+                            reason: "cannot confirm not applied when remote_id is present"
+                                .to_owned(),
+                        });
+                    }
+                    let proof = req.reconciliation_proof.as_ref().ok_or_else(
+                        || StoreError::InvalidOperationState {
+                            op_key: op_key_str.to_owned(),
+                            reason: "confirmed_not_applied requires structured reconciliation_proof"
+                                .to_owned(),
+                        },
+                    )?;
+                    validate_reconciliation_proof(op_key_str, proof)?;
+                    let bound = PersistedReconciliationProof {
+                        schema: RECONCILIATION_PROOF_SCHEMA.to_owned(),
+                        op_key: existing.op_key.as_str().to_owned(),
+                        receipt_id: existing.receipt_id.as_str().to_owned(),
+                        attempt_id: existing.attempt_id.as_str().to_owned(),
+                        source: proof.source.clone(),
+                        reference: proof.reference.clone(),
+                        summary: proof.summary.clone(),
+                    };
+                    Some(serde_json::to_string(&bound)?)
+                }
+                ExternalOpState::Unknown => {
+                    let ev = req
+                        .reconciliation_evidence
+                        .clone()
+                        .or_else(|| {
+                            req.reconciliation_proof
+                                .as_ref()
+                                .map(|p| p.summary.clone())
+                        })
+                        .ok_or_else(|| StoreError::InvalidOperationState {
+                            op_key: op_key_str.to_owned(),
+                            reason:
+                                "unknown state requires non-empty reconciliation_evidence"
+                                    .to_owned(),
+                        })?;
+                    validate_scope_text("reconciliation_evidence", &ev)?;
+                    Some(ev)
+                }
+                ExternalOpState::Succeeded | ExternalOpState::Failed => {
+                    req.reconciliation_evidence.clone().or_else(|| {
+                        req.reconciliation_proof
+                            .as_ref()
+                            .and_then(|p| serde_json::to_string(p).ok())
+                    })
+                }
+                ExternalOpState::Intent => {
+                    return Err(StoreError::InvalidOperationState {
+                        op_key: op_key_str.to_owned(),
+                        reason: "cannot transition external op back to 'intent'"
+                            .to_owned(),
+                    });
+                }
+            };
+
+            let affected = if req.state == ExternalOpState::ConfirmedNotApplied {
+                tx.tx
+                    .execute(
+                        "UPDATE external_op_intents
+                         SET state = 'confirmed_not_applied',
+                             remote_id = NULL,
+                             reconciliation_evidence = ?1,
+                             updated_at_ms = ?2
+                         WHERE op_key = ?3
+                           AND receipt_id = ?4
+                           AND attempt_id = ?5
+                           AND state IN ('intent', 'unknown')",
+                        params![
+                            persisted_evidence.as_deref(),
+                            req.now_ms,
+                            op_key_str,
+                            req.receipt_id.as_str(),
+                            req.attempt_id.as_str(),
+                        ],
+                    )
+                    .map_err(StoreError::from_sqlite)?
+            } else {
+                tx.tx
+                    .execute(
+                        "UPDATE external_op_intents
+                         SET state = ?1,
+                             remote_id = COALESCE(?2, remote_id),
+                             reconciliation_evidence = COALESCE(?3, reconciliation_evidence),
+                             updated_at_ms = ?4
+                         WHERE op_key = ?5
+                           AND receipt_id = ?6
+                           AND attempt_id = ?7
+                           AND state IN ('intent', 'unknown')",
+                        params![
+                            req.state.as_db_str(),
+                            req.remote_id.as_deref(),
+                            persisted_evidence.as_deref(),
+                            req.now_ms,
+                            op_key_str,
+                            req.receipt_id.as_str(),
+                            req.attempt_id.as_str(),
+                        ],
+                    )
+                    .map_err(StoreError::from_sqlite)?
+            };
+            if affected == 0 {
+                return Err(StoreError::InvalidOperationState {
+                    op_key: op_key_str.to_owned(),
+                    reason: "external op settlement raced or mismatched"
+                        .to_owned(),
+                });
+            }
+            bump_visible_revision_in_tx(&tx.tx, req.now_ms)?;
+            query_external_op_by_key(&tx.tx, &req.op_key)?.ok_or_else(|| {
                 StoreError::InvalidOperationState {
-                    op_key: op_key.as_str().to_owned(),
+                    op_key: op_key_str.to_owned(),
                     reason: "settled external op missing".to_owned(),
                 }
             })
         })
     }
 
-    /// Marks an external operation `Unknown` with explicit reconciliation evidence
-    /// and transitions its owning active intake row to `NeedsVerification` in one tx.
+    /// Marks an external operation `Unknown` with explicit reconciliation evidence,
+    /// fenced strictly by `(op_key, receipt_id, attempt_id)` ownership, and
+    /// transitions its owning active attempt row to `NeedsVerification` in one tx.
     pub fn mark_external_op_unknown(
         &self,
         lease: &HostExecutionLease,
         op_key: &OperationKey,
+        receipt_id: &ReceiptId,
+        attempt_id: &AttemptId,
         reconciliation_evidence: &str,
         now_ms: i64,
     ) -> StoreResult<ExternalOpRecord> {
-        if reconciliation_evidence.trim().is_empty() {
-            return Err(StoreError::InvalidOperationState {
-                op_key: op_key.as_str().to_owned(),
-                reason: "reconciliation_evidence must be non-empty".to_owned(),
-            });
-        }
+        validate_scope_text(
+            "reconciliation_evidence",
+            reconciliation_evidence,
+        )?;
         self.with_short_write_tx(|tx| {
             lease.verify_in_tx(&tx.tx, self)?;
             let existing = query_external_op_by_key(&tx.tx, op_key)?.ok_or_else(
@@ -349,6 +546,20 @@ impl RuntimeStore {
                     reason: "external operation not found".to_owned(),
                 },
             )?;
+            if existing.receipt_id != *receipt_id
+                || existing.attempt_id != *attempt_id
+            {
+                return Err(StoreError::InvalidOperationState {
+                    op_key: op_key.as_str().to_owned(),
+                    reason: format!(
+                        "external op owned by receipt '{}' attempt '{}', rejecting unknown mark from receipt '{}' attempt '{}'",
+                        existing.receipt_id,
+                        existing.attempt_id,
+                        receipt_id,
+                        attempt_id,
+                    ),
+                });
+            }
             if !matches!(
                 existing.state,
                 ExternalOpState::Intent | ExternalOpState::Unknown
@@ -367,8 +578,17 @@ impl RuntimeStore {
                      SET state = 'unknown',
                          reconciliation_evidence = ?1,
                          updated_at_ms = ?2
-                     WHERE op_key = ?3",
-                    params![reconciliation_evidence, now_ms, op_key.as_str()],
+                     WHERE op_key = ?3
+                       AND receipt_id = ?4
+                       AND attempt_id = ?5
+                       AND state IN ('intent', 'unknown')",
+                    params![
+                        reconciliation_evidence,
+                        now_ms,
+                        op_key.as_str(),
+                        receipt_id.as_str(),
+                        attempt_id.as_str(),
+                    ],
                 )
                 .map_err(StoreError::from_sqlite)?;
             tx.tx
@@ -380,8 +600,9 @@ impl RuntimeStore {
                          error_summary = COALESCE(error_summary, 'external_op_outcome_unknown'),
                          updated_at_ms = ?1
                      WHERE receipt_id = ?2
+                       AND attempt_id = ?3
                        AND status IN ('claimed', 'running')",
-                    params![now_ms, existing.receipt_id.as_str()],
+                    params![now_ms, receipt_id.as_str(), attempt_id.as_str()],
                 )
                 .map_err(StoreError::from_sqlite)?;
             bump_visible_revision_in_tx(&tx.tx, now_ms)?;
@@ -835,6 +1056,196 @@ impl RuntimeStore {
             visible_revision: u64::try_from(rev_raw).unwrap_or(0),
         })
     }
+}
+
+fn validate_reconciliation_proof(
+    op_key: &str,
+    proof: &ExternalOpReconciliationProof,
+) -> StoreResult<()> {
+    validate_scope_text("reconciliation_proof.source", &proof.source)?;
+    validate_scope_text("reconciliation_proof.reference", &proof.reference)?;
+    validate_scope_text("reconciliation_proof.summary", &proof.summary)?;
+    if LOCAL_FAILURE_EVIDENCE_MARKERS
+        .iter()
+        .any(|m| proof.source == *m || proof.summary == *m)
+    {
+        return Err(StoreError::InvalidOperationState {
+            op_key: op_key.to_owned(),
+            reason:
+                "local interruption marker cannot serve as reconciliation_proof"
+                    .to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn verify_reentry_eligibility_in_tx(
+    tx: &Transaction<'_>,
+    existing: &ExternalOpRecord,
+    new_row: &super::IntakeRecord,
+    draft: &ExternalOpIntentDraft,
+) -> StoreResult<()> {
+    let op_key = draft.op_key.as_str();
+    if existing.state != ExternalOpState::ConfirmedNotApplied {
+        return Err(StoreError::InvalidOperationState {
+            op_key: op_key.to_owned(),
+            reason: format!(
+                "external operation already recorded with state '{}' (blind retry forbidden)",
+                existing.state.as_db_str()
+            ),
+        });
+    }
+    if existing.remote_id.is_some() {
+        return Err(StoreError::InvalidOperationState {
+            op_key: op_key.to_owned(),
+            reason: "cannot re-enter external op that already has a remote_id"
+                .to_owned(),
+        });
+    }
+    let raw_evidence =
+        existing.reconciliation_evidence.as_deref().ok_or_else(|| {
+            StoreError::InvalidOperationState {
+                op_key: op_key.to_owned(),
+                reason:
+                    "missing reconciliation_proof for confirmed_not_applied op"
+                        .to_owned(),
+            }
+        })?;
+    let proof: PersistedReconciliationProof =
+        serde_json::from_str(raw_evidence).map_err(|_| {
+            StoreError::InvalidOperationState {
+                op_key: op_key.to_owned(),
+                reason: "unstructured or ungrounded reconciliation evidence cannot unlock retry"
+                    .to_owned(),
+            }
+        })?;
+    if proof.schema != RECONCILIATION_PROOF_SCHEMA
+        || proof.op_key != existing.op_key.as_str()
+        || proof.receipt_id != existing.receipt_id.as_str()
+        || proof.attempt_id != existing.attempt_id.as_str()
+    {
+        return Err(StoreError::InvalidOperationState {
+            op_key: op_key.to_owned(),
+            reason: "reconciliation_proof binding does not match recorded op"
+                .to_owned(),
+        });
+    }
+    validate_reconciliation_proof(
+        op_key,
+        &ExternalOpReconciliationProof {
+            source: proof.source,
+            reference: proof.reference,
+            summary: proof.summary,
+        },
+    )?;
+    if existing.attempt_id == draft.attempt_id {
+        return Err(StoreError::InvalidOperationState {
+            op_key: op_key.to_owned(),
+            reason: "same attempt cannot replay a confirmed_not_applied op"
+                .to_owned(),
+        });
+    }
+    if existing.action_kind != draft.action_kind
+        || existing.target_summary != draft.target_summary
+        || existing.args_digest != draft.args_digest
+    {
+        return Err(StoreError::InvalidOperationState {
+            op_key: op_key.to_owned(),
+            reason: "action_kind, target_summary, or args_digest drift forbidden on retry"
+                .to_owned(),
+        });
+    }
+    let prev_row =
+        query_intake_by_id(tx, &existing.receipt_id)?.ok_or_else(|| {
+            StoreError::InvalidOperationState {
+                op_key: op_key.to_owned(),
+                reason:
+                    "original owning receipt missing for external op re-entry"
+                        .to_owned(),
+            }
+        })?;
+    if prev_row.root_session_id != new_row.root_session_id
+        || prev_row.scope_key != new_row.scope_key
+    {
+        return Err(StoreError::InvalidOperationState {
+            op_key: op_key.to_owned(),
+            reason: "cross-root or cross-scope external op re-entry forbidden"
+                .to_owned(),
+        });
+    }
+    if let (Some(prev_bt), Some(new_bt)) =
+        (&prev_row.board_task_id, &new_row.board_task_id)
+        && prev_bt != new_bt
+    {
+        return Err(StoreError::InvalidOperationState {
+            op_key: op_key.to_owned(),
+            reason: "cross-board-task external op re-entry forbidden"
+                .to_owned(),
+        });
+    }
+    if existing.assignment_id.is_none() && draft.assignment_id.is_some()
+        || existing
+            .assignment_id
+            .as_ref()
+            .zip(draft.assignment_id.as_ref())
+            .is_some_and(|(prev_aid, new_aid)| prev_aid != new_aid)
+    {
+        return Err(StoreError::InvalidOperationState {
+            op_key: op_key.to_owned(),
+            reason: "mismatched assignment_id on external op re-entry"
+                .to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn converge_interrupted_intakes_in_tx(
+    tx: &Transaction<'_>,
+    receipt_ids: &[String],
+    op_evidence_tag: &'static str,
+    cancelled_error: &'static str,
+    unresolved_error: &'static str,
+    now_ms: i64,
+) -> StoreResult<usize> {
+    let mut updated = 0_usize;
+    for receipt_id in receipt_ids {
+        tx.execute(
+            "UPDATE external_op_intents
+             SET state = 'unknown',
+                 reconciliation_evidence = COALESCE(reconciliation_evidence, ?1),
+                 updated_at_ms = ?2
+             WHERE receipt_id = ?3 AND state = 'intent'",
+            params![op_evidence_tag, now_ms, receipt_id],
+        )
+        .map_err(StoreError::from_sqlite)?;
+        let unresolved: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM external_op_intents
+                 WHERE receipt_id = ?1 AND state IN ('intent', 'unknown')",
+                params![receipt_id],
+                |r| r.get(0),
+            )
+            .map_err(StoreError::from_sqlite)?;
+        let (next_status, err_summary) = if unresolved > 0 {
+            ("needs_verification", unresolved_error)
+        } else {
+            ("cancelled", cancelled_error)
+        };
+        updated += tx
+            .execute(
+                "UPDATE unified_intake
+                 SET status = ?1,
+                     assigned_slot = NULL,
+                     lease_until_ms = NULL,
+                     error_summary = COALESCE(error_summary, ?2),
+                     updated_at_ms = ?3
+                 WHERE receipt_id = ?4
+                   AND status IN ('prepared', 'queued', 'claimed', 'running')",
+                params![next_status, err_summary, now_ms, receipt_id],
+            )
+            .map_err(StoreError::from_sqlite)?;
+    }
+    Ok(updated)
 }
 
 fn query_external_op_by_key(

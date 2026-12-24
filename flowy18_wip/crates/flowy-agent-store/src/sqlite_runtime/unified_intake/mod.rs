@@ -5,6 +5,7 @@ mod control;
 mod lifecycle;
 mod types;
 
+pub use control::{ExternalOpReconciliationProof, ExternalOpSettleRequest};
 pub use types::{
     AcceptOutcome, ExternalOpIntentDraft, ExternalOpRecord, ExternalOpState,
     IntakeClaimOutcome, IntakeClaimRequest, IntakeDraft, IntakeKind,
@@ -435,6 +436,76 @@ fn validate_scope_text(kind: &'static str, value: &str) -> StoreResult<()> {
         });
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ExpectedAttemptRevision {
+    goal_rev: u64,
+    auth_epoch: u64,
+    stop_epoch: u64,
+}
+
+/// Shared in-transaction execution-attempt fence used by `bind_intake_execution`,
+/// `renew_intake_lease`, `record_external_op_intent`, and `settle_intake`.
+///
+/// Enforces active status (`claimed` / `running`), matching `attempt_id`,
+/// current scope control epochs (`stop_epoch`, `auth_epoch`), optional exact
+/// revision/epoch match, and strict unexpired lease (`lease_until_ms > now_ms`).
+fn verify_active_attempt_in_tx(
+    tx: &Transaction<'_>,
+    receipt_id: &ReceiptId,
+    attempt_id: &AttemptId,
+    expected_rev: Option<ExpectedAttemptRevision>,
+    now_ms: i64,
+    action_label: &'static str,
+) -> StoreResult<IntakeRecord> {
+    let row = query_intake_by_id(tx, receipt_id)?.ok_or_else(|| {
+        StoreError::IntakeConflict {
+            reason: format!("{action_label} rejected: receipt not found"),
+        }
+    })?;
+    if !matches!(row.status, IntakeStatus::Claimed | IntakeStatus::Running) {
+        return Err(StoreError::IntakeConflict {
+            reason: format!(
+                "{action_label} rejected: receipt status '{}' is not active",
+                row.status.as_db_str()
+            ),
+        });
+    }
+    if row.attempt_id.as_ref() != Some(attempt_id) {
+        return Err(StoreError::IntakeConflict {
+            reason: format!("{action_label} rejected: attempt_id mismatch"),
+        });
+    }
+    let ctrl =
+        read_scope_control_in_tx(tx, &row.root_session_id, &row.scope_key)?;
+    if row.stop_epoch < ctrl.stop_epoch || row.auth_epoch < ctrl.auth_epoch {
+        return Err(StoreError::IntakeConflict {
+            reason: format!(
+                "{action_label} rejected: scope stopped or auth revoked"
+            ),
+        });
+    }
+    if let Some(expected) = expected_rev
+        && (row.goal_rev != expected.goal_rev
+            || row.auth_epoch != expected.auth_epoch
+            || row.stop_epoch != expected.stop_epoch)
+    {
+        return Err(StoreError::IntakeConflict {
+            reason: format!(
+                "{action_label} rejected: goal_rev or epoch mismatch"
+            ),
+        });
+    }
+    if row.lease_until_ms.is_none_or(|until| until <= now_ms) {
+        return Err(StoreError::IntakeConflict {
+            reason: format!(
+                "{action_label} rejected: attempt lease expired or missing (lease_until_ms={:?}, now_ms={now_ms})",
+                row.lease_until_ms
+            ),
+        });
+    }
+    Ok(row)
 }
 
 fn bump_visible_revision_in_tx(

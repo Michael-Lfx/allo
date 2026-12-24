@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use flowy_agent_store::{
     AcceptOutcome, AssignmentAttempt, AssignmentDraft, AssignmentOutcome,
     AssignmentPhase, AttemptId, BootId, CURRENT_SCHEMA_VERSION, ContentDigest,
-    ExternalOpIntentDraft, ExternalOpState, HostExecutionLease,
+    ExternalOpIntentDraft, ExternalOpReconciliationProof,
+    ExternalOpSettleRequest, ExternalOpState, HostExecutionLease,
     HostExecutionState, HostImmutableConfig, IntakeClaimOutcome,
     IntakeClaimRequest, IntakeDraft, IntakeKind, IntakeLeaseRenewRequest,
     IntakeSettleRequest, IntakeStatus, OperationKey, ReceiptId,
@@ -1065,7 +1066,7 @@ fn unified_intake_full_lifecycle_idempotency_race_blocked_head_and_external_ops(
         op_key: op_key.clone(),
         receipt_id: claimed2.receipt_id.clone(),
         assignment_id: claimed2.assignment_id.clone(),
-        attempt_id: attempt2,
+        attempt_id: attempt2.clone(),
         action_kind: "send_webhook".to_owned(),
         target_summary: "https://example.invalid/hook".to_owned(),
         args_digest: ContentDigest::from_bytes(b"payload-args"),
@@ -1086,6 +1087,8 @@ fn unified_intake_full_lifecycle_idempotency_race_blocked_head_and_external_ops(
         .mark_external_op_unknown(
             &lease,
             &op_key,
+            &claimed2.receipt_id,
+            &attempt2,
             "http_timeout_after_request_dispatch_tx_id=abc",
             9_300,
         )
@@ -1106,11 +1109,20 @@ fn unified_intake_full_lifecycle_idempotency_race_blocked_head_and_external_ops(
     let reconciled = store
         .settle_external_op(
             &lease,
-            &op_key,
-            ExternalOpState::ConfirmedNotApplied,
-            None,
-            Some("provider_query_confirmed_absent"),
-            9_400,
+            &ExternalOpSettleRequest {
+                op_key,
+                receipt_id: claimed2.receipt_id,
+                attempt_id: attempt2,
+                state: ExternalOpState::ConfirmedNotApplied,
+                remote_id: None,
+                reconciliation_evidence: None,
+                reconciliation_proof: Some(ExternalOpReconciliationProof {
+                    source: "webhook_provider_lookup".to_owned(),
+                    reference: "lookup-tx-9400".to_owned(),
+                    summary: "provider_query_confirmed_absent".to_owned(),
+                }),
+                now_ms: 9_400,
+            },
         )
         .expect("reconcile op");
     assert_eq!(reconciled.state, ExternalOpState::ConfirmedNotApplied);
@@ -1552,7 +1564,7 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
                 &lease,
                 &IntakeSettleRequest {
                     receipt_id: d_running.receipt_id.clone(),
-                    attempt_id: att_running,
+                    attempt_id: att_running.clone(),
                     goal_rev: 1,
                     auth_epoch: 1,
                     stop_epoch: 0,
@@ -1675,11 +1687,20 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
     reopened
         .settle_external_op(
             &lease2,
-            &op_key,
-            ExternalOpState::ConfirmedNotApplied,
-            None,
-            Some("provider confirmed absent"),
-            3_100,
+            &ExternalOpSettleRequest {
+                op_key: op_key.clone(),
+                receipt_id: d_running.receipt_id,
+                attempt_id: att_running,
+                state: ExternalOpState::ConfirmedNotApplied,
+                remote_id: None,
+                reconciliation_evidence: None,
+                reconciliation_proof: Some(ExternalOpReconciliationProof {
+                    source: "ticket_provider_query".to_owned(),
+                    reference: "reconcile-3100".to_owned(),
+                    summary: "provider confirmed absent".to_owned(),
+                }),
+                now_ms: 3_100,
+            },
         )
         .expect("confirm not applied");
     let retry_draft = sample_draft(

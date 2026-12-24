@@ -334,16 +334,25 @@ impl AgentHandle {
         let engine_idle = engine
             .as_ref()
             .is_none_or(|eng| eng.active_session_ids().is_empty());
-        if all_idle
-            && engine_idle
-            && let Err(err) =
+        if all_idle && engine_idle {
+            if let Err(err) =
                 self.inner.state.work_pool.mark_execution_clean_exit()
-        {
-            tracing::warn!(
-                target: "flowy.storage",
-                error = %err,
-                "failed to mark host execution clean_exit during graceful shutdown"
-            );
+            {
+                tracing::warn!(
+                    target: "flowy.storage",
+                    error = %err,
+                    "failed to mark host execution clean_exit during graceful shutdown"
+                );
+            }
+        } else {
+            // Active turns did not settle within the grace window: block any
+            // new admissions or re-acquisitions on residual handles, while
+            // keeping `<db>-exec.lock` held and SQLite state `'active'` until
+            // RuntimeOwner drops or the process exits.
+            self.inner
+                .state
+                .work_pool
+                .revoke_execution_authority_without_unlocking();
         }
     }
 

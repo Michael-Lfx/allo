@@ -4,9 +4,10 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::{
-    IntakeLeaseRenewRequest, IntakeRecord, IntakeSettleRequest, IntakeStatus,
-    bump_visible_revision_in_tx, query_intake_by_id, read_scope_control_in_tx,
-    validate_scope_text,
+    ExpectedAttemptRevision, IntakeLeaseRenewRequest, IntakeRecord,
+    IntakeSettleRequest, IntakeStatus, bump_visible_revision_in_tx,
+    query_intake_by_id, read_scope_control_in_tx, validate_scope_text,
+    verify_active_attempt_in_tx,
 };
 use crate::ids::{AttemptId, ContentDigest, ReceiptId, SessionId};
 use crate::sqlite_runtime::RuntimeStore;
@@ -28,25 +29,9 @@ impl RuntimeStore {
         validate_scope_text("submission_id", submission_id)?;
         self.with_short_write_tx(|tx| {
             lease.verify_in_tx(&tx.tx, self)?;
-            let row =
-                query_intake_by_id(&tx.tx, receipt_id)?.ok_or_else(|| {
-                    StoreError::IntakeConflict {
-                        reason: "receipt not found for bind".to_owned(),
-                    }
-                })?;
-            let ctrl = read_scope_control_in_tx(
-                &tx.tx,
-                &row.root_session_id,
-                &row.scope_key,
+            let _active = verify_active_attempt_in_tx(
+                &tx.tx, receipt_id, attempt_id, None, now_ms, "bind",
             )?;
-            if row.stop_epoch < ctrl.stop_epoch
-                || row.auth_epoch < ctrl.auth_epoch
-            {
-                return Err(StoreError::IntakeConflict {
-                    reason: "attempt invalidated by stop or auth revocation"
-                        .to_owned(),
-                });
-            }
             let affected = tx
                 .tx
                 .execute(
@@ -102,23 +87,18 @@ impl RuntimeStore {
 
         self.with_short_write_tx(|tx| {
             lease.verify_in_tx(&tx.tx, self)?;
-            let row = query_intake_by_id(&tx.tx, &req.receipt_id)?
-                .ok_or_else(|| StoreError::IntakeConflict {
-                    reason: "receipt not found for lease renew".to_owned(),
-                })?;
-            let ctrl = read_scope_control_in_tx(
+            let _active = verify_active_attempt_in_tx(
                 &tx.tx,
-                &row.root_session_id,
-                &row.scope_key,
+                &req.receipt_id,
+                &req.attempt_id,
+                Some(ExpectedAttemptRevision {
+                    goal_rev: req.goal_rev,
+                    auth_epoch: req.auth_epoch,
+                    stop_epoch: req.stop_epoch,
+                }),
+                req.now_ms,
+                "lease renew",
             )?;
-            if row.stop_epoch < ctrl.stop_epoch
-                || row.auth_epoch < ctrl.auth_epoch
-            {
-                return Err(StoreError::IntakeConflict {
-                    reason: "lease renew denied: scope stopped or auth revoked"
-                        .to_owned(),
-                });
-            }
             let affected = tx
                 .tx
                 .execute(
@@ -186,7 +166,7 @@ impl RuntimeStore {
                     reason: "receipt is not claimed or running".to_owned(),
                 });
             }
-            if row.lease_until_ms.is_none_or(|until| until > now_ms) {
+            if row.lease_until_ms.is_some_and(|until| until > now_ms) {
                 return Err(StoreError::IntakeConflict {
                     reason: "lease has not expired yet".to_owned(),
                 });
@@ -296,33 +276,18 @@ impl RuntimeStore {
 
         self.with_short_write_tx(|tx| {
             lease.verify_in_tx(&tx.tx, self)?;
-            let row = query_intake_by_id(&tx.tx, &req.receipt_id)?.ok_or_else(
-                || StoreError::IntakeConflict {
-                    reason: "receipt not found for settle".to_owned(),
-                },
-            )?;
-            if row.status.is_terminal() {
-                return Err(StoreError::IntakeConflict {
-                    reason: format!(
-                        "late settle rejected: receipt already terminal ('{}')",
-                        row.status.as_db_str()
-                    ),
-                });
-            }
-            let ctrl = read_scope_control_in_tx(
+            let _active = verify_active_attempt_in_tx(
                 &tx.tx,
-                &row.root_session_id,
-                &row.scope_key,
+                &req.receipt_id,
+                &req.attempt_id,
+                Some(ExpectedAttemptRevision {
+                    goal_rev: req.goal_rev,
+                    auth_epoch: req.auth_epoch,
+                    stop_epoch: req.stop_epoch,
+                }),
+                req.now_ms,
+                "settle",
             )?;
-            if row.stop_epoch < ctrl.stop_epoch
-                || row.auth_epoch < ctrl.auth_epoch
-            {
-                return Err(StoreError::IntakeConflict {
-                    reason:
-                        "late settle rejected: scope stopped or auth revoked"
-                            .to_owned(),
-                });
-            }
 
             let affected = tx
                 .tx
@@ -340,7 +305,8 @@ impl RuntimeStore {
                        AND attempt_id = ?7
                        AND goal_rev = ?8
                        AND auth_epoch = ?9
-                       AND stop_epoch = ?10",
+                       AND stop_epoch = ?10
+                       AND lease_until_ms > ?5",
                     params![
                         req.terminal_status.as_db_str(),
                         req.delivery_path.as_deref(),
@@ -358,7 +324,7 @@ impl RuntimeStore {
             if affected == 0 {
                 return Err(StoreError::IntakeConflict {
                     reason:
-                        "settle rejected: attempt, revision, or epoch mismatch"
+                        "settle rejected: attempt expired, superseded, or revision mismatch"
                             .to_owned(),
                 });
             }

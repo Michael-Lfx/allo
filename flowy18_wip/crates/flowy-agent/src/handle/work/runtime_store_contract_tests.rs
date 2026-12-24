@@ -319,3 +319,189 @@ fn rejected_secondary_host_blocks_all_mutating_entrypoints_with_zero_writes() {
     h1.prepare_shutdown();
     drop(h1);
 }
+
+#[test]
+fn explicit_shutdown_with_residual_arc_blocks_writes_and_reacquire_while_next_host_takes_over()
+ {
+    let dir = ScratchDir::new("shutdown-residual-arc");
+    let h1 = AgentHandle::with_config(dir.0.clone(), LlmConfig::default());
+    let h1_residual = h1.clone();
+    let rt1 = h1.work_pool().ensure_store().expect("h1 store");
+    h1.work_pool()
+        .enqueue_task("tsk-live", "sess-live", None, "{}".to_owned())
+        .expect("h1 enqueue before shutdown");
+    drop(rt1);
+
+    // Explicitly shut down h1 while `h1_residual` still retains a strong Arc<RuntimeOwner>.
+    h1.prepare_shutdown();
+    drop(h1);
+
+    assert!(
+        !h1_residual.work_pool().has_execution_authority(),
+        "residual handle must lose authority immediately on prepare_shutdown"
+    );
+    assert!(
+        matches!(
+            h1_residual.work_pool().acquire_execution_authority(),
+            Err(StoreError::ExecutionAuthorityRequired { .. })
+        ),
+        "closed residual handle must never re-acquire execution authority"
+    );
+
+    // Next host boots cleanly on the same data root even while `h1_residual` is still alive.
+    let h2 = AgentHandle::with_config(dir.0.clone(), LlmConfig::default());
+    assert!(h2.work_pool().has_execution_authority());
+    assert!(
+        !h2.work_pool().observed_unclean_prev_host(),
+        "explicit prepare_shutdown must record clean_exit for next host"
+    );
+    h2.work_pool()
+        .enqueue_task("tsk-h2", "sess-h2", None, "{}".to_owned())
+        .expect("h2 must write cleanly after takeover");
+
+    // Residual handle cannot mutate SQLite or steal authority from h2.
+    assert!(h1_residual.accept_deferred("residual admit").is_err());
+    assert!(
+        h1_residual
+            .work_pool()
+            .enqueue_task("tsk-ghost", "sess-ghost", None, "{}".to_owned())
+            .is_err()
+    );
+    assert!(h1_residual.work_pool().cancel_tasks(["tsk-h2"]).is_err());
+    assert!(
+        h1_residual
+            .work_pool()
+            .reconcile_orphaned_running_rows(&std::collections::BTreeSet::new())
+            .is_err()
+    );
+    h1_residual
+        .work_pool()
+        .settle_task_status("tsk-h2", WorkQueueStatus::Failed);
+    h1_residual.work_pool().reconcile_non_terminal_task_status(
+        "tsk-h2",
+        WorkQueueStatus::Cancelled,
+    );
+    h1_residual
+        .work_pool()
+        .reconcile_running_task_status("tsk-h2", WorkQueueStatus::Failed);
+
+    assert_eq!(
+        h2.work_pool().task_status_for_test("tsk-h2"),
+        Some(WorkQueueStatus::Queued),
+        "residual closed handle must never mutate h2's work_queue rows"
+    );
+    assert_eq!(h2.work_pool().task_status_for_test("tsk-ghost"), None);
+
+    drop(h1_residual);
+    h2.prepare_shutdown();
+    drop(h2);
+}
+
+#[test]
+fn closing_one_shared_handle_clone_does_not_stop_sibling_window_or_release_lock()
+ {
+    let dir = ScratchDir::new("shared-window-clone");
+    let window_a =
+        AgentHandle::with_config(dir.0.clone(), LlmConfig::default());
+    let window_b = window_a.clone();
+    assert!(window_b.work_pool().has_execution_authority());
+
+    // Dropping window A without prepare_shutdown models closing one window while
+    // another view / host process component still owns the shared AgentHandle.
+    drop(window_a);
+
+    assert!(
+        window_b.work_pool().has_execution_authority(),
+        "dropping one handle clone must not revoke authority from live sibling"
+    );
+    assert!(
+        window_b.accept_deferred("sibling still active").is_ok(),
+        "live sibling must remain usable after peer window closes"
+    );
+
+    // A competing second host must still be excluded while window_b holds the handle.
+    let rogue = AgentHandle::with_config(dir.0.clone(), LlmConfig::default());
+    assert!(!rogue.work_pool().has_execution_authority());
+    assert!(rogue.accept_deferred("rogue rejected").is_err());
+    drop(rogue);
+
+    // Only after window_b explicitly shuts down may a successor host take over.
+    window_b.prepare_shutdown();
+    drop(window_b);
+    let successor =
+        AgentHandle::with_config(dir.0.clone(), LlmConfig::default());
+    assert!(successor.work_pool().has_execution_authority());
+    assert!(!successor.work_pool().observed_unclean_prev_host());
+    successor.prepare_shutdown();
+    drop(successor);
+}
+
+#[test]
+fn shutdown_timeout_while_busy_revokes_new_writes_without_premature_unlock() {
+    use std::time::Duration;
+
+    use crate::handle::router_tests::common::{
+        MockReply, PromptGate, RouterMockServer,
+    };
+
+    let dir = ScratchDir::new("shutdown-timeout-busy");
+    let gate = PromptGate::new();
+    let provider = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(|_req, gate| {
+            gate.enter_and_wait("busy-turn-hold");
+            MockReply::Text("late-reply".into())
+        }),
+    );
+    let h1 = AgentHandle::with_config(dir.0.clone(), provider.config());
+    let _rt = h1.work_pool().ensure_store().expect("open runtime store");
+    let sid = h1.create_home_session().expect("create session");
+    h1.submit_chat(77, "hold turn open").expect("submit chat");
+    gate.wait_for_key("busy-turn-hold", Duration::from_secs(5));
+
+    // Graceful shutdown with zero grace timeout cannot settle the active turn:
+    // it MUST revoke new admissions on h1, MUST NOT mark clean_exit, and MUST
+    // keep <db>-exec.lock held until h1 actually terminates.
+    h1.prepare_shutdown_with_timeout(Duration::ZERO);
+
+    assert!(
+        !h1.work_pool().has_execution_authority(),
+        "timed-out shutdown must immediately revoke new execution authority"
+    );
+    assert!(
+        h1.accept_deferred("must fail after timed-out shutdown")
+            .is_err(),
+        "timed-out shutdown must block new admissions on residual handle"
+    );
+    assert!(
+        matches!(
+            h1.work_pool().acquire_execution_authority(),
+            Err(StoreError::ExecutionAuthorityRequired { .. })
+        ),
+        "timed-out shutdown handle must never re-acquire authority"
+    );
+
+    // Competing host h2 must still be blocked while h1's runtime is alive.
+    let h2 = AgentHandle::with_config(dir.0.clone(), LlmConfig::default());
+    assert!(
+        !h2.work_pool().has_execution_authority(),
+        "timed-out shutdown must not prematurely release <db>-exec.lock while busy"
+    );
+    assert!(h2.accept_deferred("concurrent host blocked").is_err());
+    drop(h2);
+
+    // Release the mock gate and drop h1 (simulating process exit without clean_exit).
+    gate.release("busy-turn-hold");
+    let _ = sid;
+    drop(h1);
+
+    // Successor host h3 takes over and observes unclean_prev_host == true!
+    let h3 = AgentHandle::with_config(dir.0.clone(), LlmConfig::default());
+    assert!(h3.work_pool().has_execution_authority());
+    assert!(
+        h3.work_pool().observed_unclean_prev_host(),
+        "timed-out shutdown must not falsely record clean_exit"
+    );
+    h3.prepare_shutdown();
+    drop(h3);
+}

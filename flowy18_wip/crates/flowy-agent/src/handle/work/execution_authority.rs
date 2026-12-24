@@ -32,6 +32,12 @@ impl ExecutionAuthorityGate {
         root: &Path,
         existing_store: Option<&RuntimeStore>,
     ) -> StoreResult<()> {
+        if self.denied.load(Ordering::Acquire) {
+            return Err(StoreError::ExecutionAuthorityRequired {
+                reason: "execution host authority was revoked or closed; refusing to re-acquire"
+                    .to_owned(),
+            });
+        }
         if lock(&self.lease).is_some() {
             return Ok(());
         }
@@ -125,6 +131,14 @@ impl ExecutionAuthorityGate {
             lease.mark_clean_exit(store)?;
         }
         Ok(())
+    }
+
+    /// Permanently revokes new execution admissions on this host without
+    /// releasing `<db>-exec.lock` or marking `clean_exit` (used when graceful
+    /// shutdown timed out while turns were still active, preventing concurrent
+    /// takeover until those turns/runtime actually exit).
+    pub(super) fn revoke_without_releasing_lock(&self) {
+        self.denied.store(true, Ordering::Release);
     }
 
     pub(super) fn release_on_drop(&self) {

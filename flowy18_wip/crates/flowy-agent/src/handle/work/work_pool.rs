@@ -355,6 +355,12 @@ impl WorkPoolCoordinator {
         self.authority.mark_clean_exit(store.as_deref())
     }
 
+    pub(in crate::handle) fn revoke_execution_authority_without_unlocking(
+        &self,
+    ) {
+        self.authority.revoke_without_releasing_lock();
+    }
+
     pub(in crate::handle) fn release_execution_authority_on_drop(&self) {
         self.authority.release_on_drop();
     }
@@ -877,6 +883,15 @@ impl WorkPoolCoordinator {
         task_id: &str,
         status: WorkQueueStatus,
     ) {
+        if let Err(err) = self.ensure_authority_for_store_write() {
+            tracing::warn!(
+                target: "flowy.storage",
+                task_id,
+                error = %err,
+                "skipping work_queue settlement without execution authority"
+            );
+            return;
+        }
         match self.existing_task(task_id) {
             Ok(Some((store, tid))) => {
                 super::work_queue_sync::settle_work_status_in_store(
@@ -906,6 +921,15 @@ impl WorkPoolCoordinator {
         task_id: &str,
         status: WorkQueueStatus,
     ) {
+        if let Err(err) = self.ensure_authority_for_store_write() {
+            tracing::warn!(
+                target: "flowy.storage",
+                task_id,
+                error = %err,
+                "skipping non-terminal work_queue reconcile without execution authority"
+            );
+            return;
+        }
         match self.existing_task(task_id) {
             Ok(Some((store, tid))) => {
                 super::work_queue_sync::reconcile_non_terminal_status_in_store(
@@ -934,6 +958,15 @@ impl WorkPoolCoordinator {
         task_id: &str,
         status: WorkQueueStatus,
     ) {
+        if let Err(err) = self.ensure_authority_for_store_write() {
+            tracing::warn!(
+                target: "flowy.storage",
+                task_id,
+                error = %err,
+                "skipping running work_queue reconcile without execution authority"
+            );
+            return;
+        }
         match self.existing_task(task_id) {
             Ok(Some((store, tid))) => {
                 super::work_queue_sync::reconcile_running_status_in_store(
@@ -961,6 +994,7 @@ impl WorkPoolCoordinator {
         &self,
         queued_in_acceptance: &std::collections::BTreeSet<String>,
     ) -> StoreResult<usize> {
+        self.ensure_authority_for_store_write()?;
         let Some(store) = self.existing_store()? else {
             return Ok(0);
         };

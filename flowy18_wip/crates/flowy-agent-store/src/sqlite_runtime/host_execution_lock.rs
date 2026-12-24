@@ -192,11 +192,11 @@ impl HostExecutionLease {
             });
         }
         self.verify_matches_store_target(store)?;
-        let now_ms = current_epoch_ms();
         let pid = i64::from(std::process::id());
         let boot_id = self.boot_id.clone();
 
         let report = store.with_short_write_tx(|tx| {
+            let now_ms = current_epoch_ms();
             let previous = query_host_execution_lease_tx(&tx.tx)?;
             let unclean_prev_host = previous.as_ref().is_some_and(|prev| {
                 prev.state == HostExecutionState::Active
@@ -250,10 +250,10 @@ impl HostExecutionLease {
         }
         self.verify_matches_store_target(store)?;
         if let Some(host_epoch) = self.bound_host_epoch {
-            let now_ms = current_epoch_ms();
             let boot_id = self.boot_id.as_str().to_owned();
             let epoch_db = i64::try_from(host_epoch).unwrap_or(i64::MAX);
             store.with_short_write_tx(|tx| {
+                let now_ms = current_epoch_ms();
                 tx.tx
                     .execute(
                         "UPDATE host_execution_leases

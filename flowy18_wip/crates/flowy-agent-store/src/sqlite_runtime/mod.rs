@@ -56,7 +56,8 @@ pub use router_tasks::{
 };
 pub use short_write_tx::ShortWriteTx;
 pub use unified_intake::{
-    AcceptOutcome, ExternalOpIntentDraft, ExternalOpRecord, ExternalOpState,
+    AcceptOutcome, ExternalOpIntentDraft, ExternalOpReconciliationProof,
+    ExternalOpRecord, ExternalOpSettleRequest, ExternalOpState,
     IntakeClaimOutcome, IntakeClaimRequest, IntakeDraft, IntakeKind,
     IntakeLeaseRenewRequest, IntakeRecord, IntakeSettleRequest, IntakeStatus,
     RestartIntakeSnapshot, SessionControlRecord, StopScopeReport,
