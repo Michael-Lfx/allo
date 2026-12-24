@@ -29,6 +29,7 @@ pub struct PumpReport {
     pub submitted: u32,
     pub downloaded: u32,
     pub failed: u32,
+    pub exported: u32,
     pub missing_ffmpeg: bool,
 }
 
@@ -51,6 +52,7 @@ pub fn pump_all(
         submitted: 0,
         downloaded: 0,
         failed: 0,
+        exported: 0,
         missing_ffmpeg: false,
     };
     let tasks = store.open_tasks()?;
@@ -106,6 +108,7 @@ pub fn pump_all(
         for job in store.queued_exports()? {
             match run_export(store, binary, &job) {
                 Ok(_) => {
+                    report.exported = report.exported.saturating_add(1);
                     let _ = store.push_wake(1, 0);
                 }
                 Err(_) => {

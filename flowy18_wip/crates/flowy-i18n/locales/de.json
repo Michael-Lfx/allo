@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "Erzeugungs-Prompt",
   "studio.fail_picture": "Nicht gezeichnet",
   "studio.fail_video": "Diese Einstellung wurde nicht erzeugt",
+  "studio.fail_film": "Diese Folge wurde nicht zusammengesetzt",
   "studio.state_picture": "Hat ein Referenzbild",
   "studio.state_drawing": "Zeichnet das Referenzbild",
   "studio.state_shooting": "Erzeugt diese Einstellung",

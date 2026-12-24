@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "Prompt pembuatan",
   "studio.fail_picture": "Tidak tergambar",
   "studio.fail_video": "Shot ini tidak dibuat",
+  "studio.fail_film": "Episode ini belum digabung",
   "studio.state_picture": "Ada gambar referensi",
   "studio.state_drawing": "Menggambar gambar referensi",
   "studio.state_shooting": "Membuat shot ini",

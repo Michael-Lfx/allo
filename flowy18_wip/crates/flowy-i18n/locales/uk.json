@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "Промпт генерації",
   "studio.fail_picture": "Не намалювало",
   "studio.fail_video": "Цей кадр не згенерувався",
+  "studio.fail_film": "Цей епізод не зібрано",
   "studio.state_picture": "Є референс",
   "studio.state_drawing": "Малює референс",
   "studio.state_shooting": "Генерує цей кадр",

@@ -129,7 +129,9 @@ impl StudioDesk {
                 gpui::ObjectFit::Contain,
             );
             let play = rel;
-            let tile = v_flex()
+            let delete_id = film.id.to_string();
+            let can_delete = film.status.as_ref() != "running";
+            let mut tile = v_flex()
                 .w(px(220.))
                 .gap(px(8.))
                 .overflow_hidden()
@@ -169,6 +171,24 @@ impl StudioDesk {
                         )
                         .child(self.pill(label, tone)),
                 );
+            if can_delete {
+                tile = tile.child(
+                    Button::new(
+                        SharedString::from(format!("film-del-{delete_id}")),
+                        self.labels.delete_film.clone(),
+                    )
+                    .ghost()
+                    .size(ControlSize::Small)
+                    .theme(self.theme)
+                    .on_click(cx.listener(
+                        move |_this, _: &ClickEvent, _, cx| {
+                            cx.emit(StudioAction::DeleteFilm(
+                                delete_id.clone(),
+                            ));
+                        },
+                    )),
+                );
+            }
             card = card.child(tile);
         }
         card.into_any_element()

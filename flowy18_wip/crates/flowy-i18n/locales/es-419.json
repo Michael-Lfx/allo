@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "Indicación de generación",
   "studio.fail_picture": "No se dibujó",
   "studio.fail_video": "Este plano no se generó",
+  "studio.fail_film": "Este episodio no se montó",
   "studio.state_picture": "Tiene imagen de referencia",
   "studio.state_drawing": "Dibujando la imagen de referencia",
   "studio.state_shooting": "Generando este plano",

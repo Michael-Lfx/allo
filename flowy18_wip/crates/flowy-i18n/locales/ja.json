@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "生成プロンプト",
   "studio.fail_picture": "描けませんでした",
   "studio.fail_video": "このカットは生成できませんでした",
+  "studio.fail_film": "この話は合成できませんでした",
   "studio.state_picture": "参考画像あり",
   "studio.state_drawing": "参考画像を描いています",
   "studio.state_shooting": "このカットを生成しています",

@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "生成提示詞",
   "studio.fail_picture": "沒畫出來",
   "studio.fail_video": "這一鏡沒生成",
+  "studio.fail_film": "這一集沒合成",
   "studio.state_picture": "已有參考圖",
   "studio.state_drawing": "正在畫參考圖",
   "studio.state_shooting": "正在生成這一鏡",

@@ -100,7 +100,35 @@ pub(super) fn open_store(
     let store = ProductionStore::open(&db, folder)?;
     import_once(catalog, &store)?;
     store.adopt_manuscripts()?;
+    ensure_project(catalog, opus_id, folder, &store)?;
     Ok(store)
+}
+
+fn ensure_project(
+    catalog: &Path,
+    opus_id: &str,
+    folder: &Path,
+    store: &ProductionStore,
+) -> Result<(), StoreError> {
+    if store.project()?.is_some() {
+        return Ok(());
+    }
+    let title = find_opus(catalog, opus_id).map_or_else(
+        || {
+            folder.file_name().map_or_else(
+                || opus_id.to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+        },
+        |open| open.title,
+    );
+    store.save_project(&ProjectRow {
+        opus_id: opus_id.to_string(),
+        title,
+        aspect_ratio: "9:16".to_string(),
+        style_id: "ink".to_string(),
+        status: "draft".to_string(),
+    })
 }
 
 fn import_once(

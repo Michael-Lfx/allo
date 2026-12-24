@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "Prompt generowania",
   "studio.fail_picture": "Nie narysowano",
   "studio.fail_video": "Tego ujęcia nie wygenerowano",
+  "studio.fail_film": "Ten odcinek nie został złożony",
   "studio.state_picture": "Ma obraz referencyjny",
   "studio.state_drawing": "Rysuje obraz referencyjny",
   "studio.state_shooting": "Generuje to ujęcie",

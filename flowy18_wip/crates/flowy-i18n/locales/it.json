@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "Prompt di generazione",
   "studio.fail_picture": "Non disegnata",
   "studio.fail_video": "Questa inquadratura non è stata generata",
+  "studio.fail_film": "Questo episodio non è stato montato",
   "studio.state_picture": "Ha un’immagine di riferimento",
   "studio.state_drawing": "Disegna l’immagine di riferimento",
   "studio.state_shooting": "Genera questa inquadratura",

@@ -450,7 +450,7 @@ impl StudioDesk {
             "completed" => {
                 (self.labels.state_clip.to_string(), PillTone::Success)
             }
-            "failed" => (self.labels.fail_video.to_string(), PillTone::Danger),
+            "failed" => (self.labels.fail_film.to_string(), PillTone::Danger),
             "queued" => (self.labels.batch_done.to_string(), PillTone::Neutral),
             other => (other.to_string(), PillTone::Neutral),
         }

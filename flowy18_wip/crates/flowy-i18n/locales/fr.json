@@ -2150,6 +2150,7 @@
   "studio.sent_prompt": "Invite de génération",
   "studio.fail_picture": "Pas dessiné",
   "studio.fail_video": "Ce plan n’a pas été généré",
+  "studio.fail_film": "Cet épisode n'a pas été assemblé",
   "studio.state_picture": "A une image de référence",
   "studio.state_drawing": "Dessine l’image de référence",
   "studio.state_shooting": "Génère ce plan",
