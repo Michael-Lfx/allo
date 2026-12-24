@@ -770,7 +770,8 @@ fn unified_intake_full_lifecycle_idempotency_race_blocked_head_and_external_ops(
             BootId::new("boot-lifecycle").expect("boot"),
             HostImmutableConfig::default(),
         )
-        .expect("open"),
+        .expect("open")
+        .with_intake_clock(|| 0),
     );
     let (lease, _) = store.acquire_execution_authority().expect("lease");
     let lease = Arc::new(lease);
@@ -1263,7 +1264,8 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
         BootId::new("boot-stop-1").expect("boot"),
         HostImmutableConfig::default(),
     )
-    .expect("open");
+    .expect("open")
+    .with_intake_clock(|| 0);
     let (lease, _) = store.acquire_execution_authority().expect("lease");
 
     // Seed all 4 non-terminal states: Prepared, Queued, Claimed, Running.
@@ -1652,7 +1654,8 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
         HostImmutableConfig::default(),
     )
     .expect("reopen")
-    .expect("exists");
+    .expect("exists")
+    .with_intake_clock(|| 0);
     let snapshot = reopened
         .query_intake_after_restart(3_000)
         .expect("restart snapshot");

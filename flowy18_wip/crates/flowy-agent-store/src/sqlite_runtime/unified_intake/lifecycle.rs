@@ -29,6 +29,8 @@ impl RuntimeStore {
         validate_scope_text("submission_id", submission_id)?;
         self.with_short_write_tx(|tx| {
             lease.verify_in_tx(&tx.tx, self)?;
+            let now_ms = self.intake_now_ms(now_ms);
+
             let _active = verify_active_attempt_in_tx(
                 &tx.tx, receipt_id, attempt_id, None, now_ms, "bind",
             )?;
@@ -79,18 +81,20 @@ impl RuntimeStore {
         lease: &HostExecutionLease,
         req: &IntakeLeaseRenewRequest,
     ) -> StoreResult<IntakeRecord> {
-        if req.lease_until_ms <= req.now_ms {
-            return Err(StoreError::InvalidIdentifier {
-                kind: "lease_until_ms",
-                reason: "renewed lease_until_ms must exceed now_ms".to_owned(),
-            });
-        }
         let goal_rev_db = i64::try_from(req.goal_rev).unwrap_or(i64::MAX);
         let auth_epoch_db = i64::try_from(req.auth_epoch).unwrap_or(i64::MAX);
         let stop_epoch_db = i64::try_from(req.stop_epoch).unwrap_or(i64::MAX);
 
         self.with_short_write_tx(|tx| {
             lease.verify_in_tx(&tx.tx, self)?;
+            let now_ms = self.intake_now_ms(req.now_ms);
+            if req.lease_until_ms <= now_ms {
+                return Err(StoreError::InvalidIdentifier {
+                    kind: "lease_until_ms",
+                    reason: "renewed lease_until_ms must exceed now_ms".to_owned(),
+                });
+            }
+
             let _active = verify_active_attempt_in_tx(
                 &tx.tx,
                 &req.receipt_id,
@@ -100,7 +104,7 @@ impl RuntimeStore {
                     auth_epoch: req.auth_epoch,
                     stop_epoch: req.stop_epoch,
                 }),
-                req.now_ms,
+                now_ms,
                 "lease renew",
             )?;
             let affected = tx
@@ -117,7 +121,7 @@ impl RuntimeStore {
                        AND lease_until_ms > ?2",
                     params![
                         req.lease_until_ms,
-                        req.now_ms,
+                        now_ms,
                         req.receipt_id.as_str(),
                         req.attempt_id.as_str(),
                         goal_rev_db,
@@ -155,6 +159,8 @@ impl RuntimeStore {
     ) -> StoreResult<IntakeRecord> {
         self.with_short_write_tx(|tx| {
             lease.verify_in_tx(&tx.tx, self)?;
+            let now_ms = self.intake_now_ms(now_ms);
+
             let row =
                 query_intake_by_id(&tx.tx, receipt_id)?.ok_or_else(|| {
                     StoreError::IntakeConflict {
@@ -280,6 +286,8 @@ impl RuntimeStore {
 
         self.with_short_write_tx(|tx| {
             lease.verify_in_tx(&tx.tx, self)?;
+            let now_ms = self.intake_now_ms(req.now_ms);
+
             let _active = verify_active_attempt_in_tx(
                 &tx.tx,
                 &req.receipt_id,
@@ -289,22 +297,22 @@ impl RuntimeStore {
                     auth_epoch: req.auth_epoch,
                     stop_epoch: req.stop_epoch,
                 }),
-                req.now_ms,
+                now_ms,
                 "settle",
             )?;
             if req.terminal_status == IntakeStatus::Completed {
-                let unknown_ops: i64 = tx
+                let unresolved_ops: i64 = tx
                     .tx
                     .query_row(
                         "SELECT COUNT(*) FROM external_op_intents
-                         WHERE receipt_id = ?1 AND state = 'unknown'",
+                         WHERE receipt_id = ?1 AND state IN ('intent', 'unknown')",
                         params![req.receipt_id.as_str()],
                         |r| r.get(0),
                     )
                     .map_err(StoreError::from_sqlite)?;
-                if unknown_ops > 0 {
+                if unresolved_ops > 0 {
                     return Err(StoreError::IntakeConflict {
-                        reason: "cannot settle intake Completed while unresolved 'unknown' external op exists"
+                        reason: "cannot settle intake Completed while unresolved external op exists"
                             .to_owned(),
                     });
                 }
@@ -333,7 +341,7 @@ impl RuntimeStore {
                         req.delivery_path.as_deref(),
                         delivery_sha_hex.as_deref(),
                         req.error_summary.as_deref(),
-                        req.now_ms,
+                        now_ms,
                         req.receipt_id.as_str(),
                         req.attempt_id.as_str(),
                         goal_rev_db,
@@ -360,13 +368,13 @@ impl RuntimeStore {
                         params![
                             followup_key,
                             req.receipt_id.as_str(),
-                            req.now_ms
+                            now_ms
                         ],
                     )
                     .map_err(StoreError::from_sqlite)?;
             }
 
-            bump_visible_revision_in_tx(&tx.tx, req.now_ms)?;
+            bump_visible_revision_in_tx(&tx.tx, now_ms)?;
             query_intake_by_id(&tx.tx, &req.receipt_id)?.ok_or_else(|| {
                 StoreError::IntakeConflict {
                     reason: "settled receipt missing".to_owned(),

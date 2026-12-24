@@ -8,9 +8,10 @@ use std::time::Instant;
 
 use flowy_agent_store::{
     AttemptId, BootId, ContentDigest, ExternalOpIntentDraft,
-    HostImmutableConfig, IntakeClaimOutcome, IntakeClaimRequest, IntakeDraft,
-    IntakeKind, IntakeSettleRequest, IntakeStatus, OperationKey, ReceiptId,
-    RuntimeStore, SessionId, WorkSlotId,
+    ExternalOpSettleRequest, ExternalOpState, HostImmutableConfig,
+    IntakeClaimOutcome, IntakeClaimRequest, IntakeDraft, IntakeKind,
+    IntakeSettleRequest, IntakeStatus, OperationKey, ReceiptId, RuntimeStore,
+    SessionId, WorkSlotId,
 };
 use flowy_core::persistence::windows_extended_path;
 use rusqlite::Connection;
@@ -243,7 +244,8 @@ fn normal_disk_durable_accept_and_store_bench_meets_p95_budget() {
         BootId::new("boot-bench").expect("boot"),
         HostImmutableConfig::default(),
     )
-    .expect("open");
+    .expect("open")
+    .with_intake_clock(|| 0);
     assert_eq!(
         store.verify_runtime_pragmas().expect("pragmas").synchronous,
         2,
@@ -342,7 +344,7 @@ fn normal_disk_durable_accept_and_store_bench_meets_p95_budget() {
         }
     }
 
-    // Store-layer apples-to-apples multi-tx lifecycle benchmark (3 rounds x 17 works x 8KiB + 3 rounds x 201 accepts x 8KiB).
+    // Store lifecycle including simulated confirmation for the 201-item batch (3 rounds x 17 works x 8KiB + 3 rounds x 201 accepts x 8KiB).
     let mut batch_17_8k_totals = Vec::new();
     let mut batch_201_8k_totals = Vec::new();
     for round in 0..3_usize {
@@ -462,7 +464,7 @@ fn normal_disk_durable_accept_and_store_bench_meets_p95_budget() {
                 .record_external_op_intent(
                     &lease,
                     &ExternalOpIntentDraft {
-                        op_key: op,
+                        op_key: op.clone(),
                         receipt_id: rid.clone(),
                         assignment_id: None,
                         attempt_id: att.clone(),
@@ -473,6 +475,21 @@ fn normal_disk_durable_accept_and_store_bench_meets_p95_budget() {
                     },
                 )
                 .expect("b201 op");
+            store
+                .settle_external_op(
+                    &lease,
+                    &ExternalOpSettleRequest {
+                        op_key: op,
+                        receipt_id: rid.clone(),
+                        attempt_id: att.clone(),
+                        state: ExternalOpState::Succeeded,
+                        remote_id: Some(format!("ack-{round}-{i}")),
+                        reconciliation_evidence: None,
+                        reconciliation_proof: None,
+                        now_ms: 20_018,
+                    },
+                )
+                .expect("b201 simulated acknowledgement");
             store
                 .settle_intake(
                     &lease,
@@ -530,7 +547,7 @@ fn normal_disk_durable_accept_and_store_bench_meets_p95_budget() {
             "raw_ms": accept_8k_ms,
         },
         "store_lifecycle_17x8kib_3tx_per_item_ms": batch_17_8k_totals,
-        "store_lifecycle_201x8kib_4tx_per_item_ms": batch_201_8k_totals,
+        "store_lifecycle_201x8kib_5tx_per_item_ms": batch_201_8k_totals,
     });
     eprintln!(
         "PR1_PERF_SUMMARY: 512B(n={}) P50={:.2}ms P95={:.2}ms Max={:.2}ms | 8KiB(n={}) P50={:.2}ms P95={:.2}ms Max={:.2}ms | 17x8KiB={:?} | 201x8KiB={:?}",

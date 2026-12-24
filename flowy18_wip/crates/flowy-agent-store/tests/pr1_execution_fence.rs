@@ -77,7 +77,8 @@ impl Fixture {
             BootId::new(format!("boot-{tag}")).expect("valid boot id"),
             HostImmutableConfig::default(),
         )
-        .expect("open runtime store");
+        .expect("open runtime store")
+        .with_intake_clock(|| 0);
         let (lease, _) = store
             .acquire_execution_authority()
             .expect("acquire authority");
@@ -881,6 +882,22 @@ fn assert_new_attempt_after_reclaim(kind: IntakeKind) {
         .record_external_op_intent(&fixture.lease, &draft)
         .expect("intent on new attempt");
     assert_eq!(recorded.state, ExternalOpState::Intent);
+    fixture
+        .store
+        .settle_external_op(
+            &fixture.lease,
+            &settle_external_op_request(
+                &active_new,
+                &new_attempt,
+                &draft.op_key,
+                ExternalOpState::Succeeded,
+                Some("ack-new".into()),
+                None,
+                None,
+                260,
+            ),
+        )
+        .expect("new attempt confirmed");
     let (settle_req, ..) = settle_request(&active_new, &new_attempt, 299);
     let settled = fixture
         .store
@@ -2872,7 +2889,8 @@ impl Fixture {
             HostImmutableConfig::default(),
         )
         .expect("reopen runtime store")
-        .expect("runtime store exists");
+        .expect("runtime store exists")
+        .with_intake_clock(|| 0);
         let (lease, _) = store
             .acquire_execution_authority()
             .expect("reacquire authority");
@@ -3354,35 +3372,207 @@ fn t4_settle_completed_rejected_when_external_op_unknown_via_settle() {
 }
 
 #[test]
-fn t4_settle_completed_allowed_with_only_intent_op() {
-    let fixture = Fixture::new("t4-completed-intent-allowed");
-    let receipt = "receipt-completed-intent-allowed";
+fn t4_completed_waits_for_all_receipt_operations() {
+    let fixture = Fixture::new("pending-intent");
     let (active, attempt) =
-        seed_t1_attempt(&fixture, receipt, IntakeKind::UserInput);
-    let op_key =
-        OperationKey::new("op-completed-intent-allowed").expect("valid op key");
+        seed_t1_attempt(&fixture, "pending", IntakeKind::UserInput);
+    let op = intent_draft(&active, &attempt, "pending-op", 150);
     fixture
         .store
-        .record_external_op_intent(
-            &fixture.lease,
-            &intent_draft(&active, &attempt, op_key.as_str(), 150),
-        )
-        .expect("record intent");
-    let (settle_req, ..) = settle_request(&active, &attempt, 170);
-    let settled = fixture
+        .record_external_op_intent(&fixture.lease, &op)
+        .expect("intent");
+    let other = intent_draft(&active, &attempt, "confirmed-op", 151);
+    fixture
         .store
-        .settle_intake(&fixture.lease, &settle_req)
-        .expect("intent alone must remain allowed to settle Completed");
-    assert_eq!(settled.status, IntakeStatus::Completed);
-    let op_after = fixture
-        .store
-        .get_external_op(&op_key)
-        .expect("read op after settle")
-        .expect("op exists");
+        .record_external_op_intent(&fixture.lease, &other)
+        .expect("other intent");
+    let confirm = |key: &OperationKey, time| {
+        let ack = settle_external_op_request(
+            &active,
+            &attempt,
+            key,
+            ExternalOpState::Succeeded,
+            Some(format!("ack-{}", key.as_str())),
+            None,
+            None,
+            time,
+        );
+        fixture
+            .store
+            .settle_external_op(&fixture.lease, &ack)
+            .expect("ack");
+    };
+    confirm(&other.op_key, 160);
+    let (mut req, _, _, key) = settle_request(&active, &attempt, 170);
+    let before = fixture.store.visible_revision().expect("revision");
+    assert!(matches!(
+        fixture.store.settle_intake(&fixture.lease, &req),
+        Err(flowy_agent_store::StoreError::IntakeConflict { .. })
+    ));
+    assert_eq!(fixture.store.visible_revision().expect("revision"), before);
     assert_eq!(
-        op_after.state,
-        ExternalOpState::Intent,
-        "settle_intake must not rewrite the external op row"
+        fixture
+            .store
+            .get_intake(&active.receipt_id)
+            .expect("read")
+            .as_ref(),
+        Some(&active)
     );
+    assert!(!fixture.store.is_followup_consumed(&key).expect("followup"));
+    assert_eq!(
+        fixture
+            .store
+            .query_intake_after_restart(171)
+            .expect("snapshot")
+            .unresolved_external_ops
+            .len(),
+        1
+    );
+    let (sibling, sibling_attempt) =
+        seed_t1_attempt(&fixture, "sibling", IntakeKind::UserInput);
+    let (sibling_req, ..) = settle_request(&sibling, &sibling_attempt, 172);
+    fixture
+        .store
+        .settle_intake(&fixture.lease, &sibling_req)
+        .expect("unrelated receipt");
+    confirm(&op.op_key, 175);
+    req.now_ms = 180;
+    assert_eq!(
+        fixture
+            .store
+            .settle_intake(&fixture.lease, &req)
+            .expect("completed")
+            .status,
+        IntakeStatus::Completed
+    );
+    assert!(fixture.store.is_followup_consumed(&key).expect("followup"));
+    assert!(fixture.store.settle_intake(&fixture.lease, &req).is_err());
+    fixture.finish();
+}
+
+#[test]
+fn waiting_writer_rechecks_lease_after_lock() {
+    use std::sync::{Arc, Barrier, atomic::AtomicI64};
+    let now = Arc::new(AtomicI64::new(100));
+    let mut fixture = Fixture::new("waiting-writer");
+    let clock = Arc::clone(&now);
+    fixture.store = fixture
+        .store
+        .with_intake_clock(move || clock.load(Ordering::SeqCst));
+    let (active, attempt) =
+        seed_t1_attempt(&fixture, "waiting", IntakeKind::Work);
+    let revision = fixture.store.visible_revision().expect("revision");
+    let draft = intent_draft(&active, &attempt, "blocked-op", 199);
+    let barrier = Barrier::new(2);
+    let outcome = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            fixture
+                .store
+                .with_short_write_tx(|_| {
+                    barrier.wait();
+                    now.store(200, Ordering::SeqCst);
+                    Ok(())
+                })
+                .expect("other writer");
+        });
+        barrier.wait();
+        fixture
+            .store
+            .record_external_op_intent(&fixture.lease, &draft)
+    });
+    assert!(outcome.is_err());
+    let (req, _, _, key) = settle_request(&active, &attempt, 199);
+    assert!(fixture.store.settle_intake(&fixture.lease, &req).is_err());
+    assert!(
+        fixture
+            .store
+            .renew_intake_lease(
+                &fixture.lease,
+                &renew_request(&active, &attempt, 300, 199)
+            )
+            .is_err()
+    );
+    assert!(
+        fixture
+            .store
+            .bind_intake_execution(
+                &fixture.lease,
+                &active.receipt_id,
+                &attempt,
+                &SessionId::new("late").expect("session"),
+                "late",
+                199
+            )
+            .is_err()
+    );
+    assert_eq!(
+        fixture.store.visible_revision().expect("revision"),
+        revision
+    );
+    assert_eq!(
+        fixture
+            .store
+            .get_intake(&active.receipt_id)
+            .expect("read")
+            .as_ref(),
+        Some(&active)
+    );
+    assert!(!fixture.store.is_followup_consumed(&key).expect("key"));
+    assert!(
+        fixture
+            .store
+            .get_external_op(&draft.op_key)
+            .expect("op")
+            .is_none()
+    );
+    assert_eq!(reclaim(&fixture, &active, 199).status, IntakeStatus::Queued);
+    let mut claim = IntakeClaimRequest {
+        receipt_id: active.receipt_id.clone(),
+        attempt_id: AttemptId::new("retry").expect("retry"),
+        submission_id: None,
+        slot: active.assigned_slot,
+        session_id: None,
+        lease_until_ms: 200,
+        now_ms: 199,
+    };
+    assert!(fixture.store.claim_intake(&fixture.lease, &claim).is_err());
+    claim.lease_until_ms = 201;
+    assert!(matches!(
+        fixture
+            .store
+            .claim_intake(&fixture.lease, &claim)
+            .expect("retry"),
+        IntakeClaimOutcome::Claimed(_)
+    ));
+    fixture.finish();
+}
+
+#[test]
+fn pending_intent_survives_reopen_without_delivery() {
+    let fixture = Fixture::new("pending-reopen");
+    let (active, attempt) =
+        seed_t1_attempt(&fixture, "reopen", IntakeKind::Work);
+    let op = intent_draft(&active, &attempt, "unconfirmed", 150);
+    fixture
+        .store
+        .record_external_op_intent(&fixture.lease, &op)
+        .expect("intent");
+    let (req, _, _, key) = settle_request(&active, &attempt, 160);
+    assert!(fixture.store.settle_intake(&fixture.lease, &req).is_err());
+    let fixture = fixture.restart("reopened");
+    let snapshot = fixture
+        .store
+        .query_intake_after_restart(201)
+        .expect("snapshot");
+    assert!(
+        snapshot
+            .unresolved_external_ops
+            .iter()
+            .any(|row| row.op_key == op.op_key)
+    );
+    assert!(!fixture.store.is_followup_consumed(&key).expect("followup"));
+    let row = reclaim(&fixture, &active, 201);
+    assert_eq!(row.status, IntakeStatus::NeedsVerification);
+    assert!(row.delivery_path.is_none());
     fixture.finish();
 }

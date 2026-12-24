@@ -242,12 +242,14 @@ impl RuntimeStore {
 
         self.with_short_write_tx(|tx| {
             lease.verify_in_tx(&tx.tx, self)?;
+            let now_ms = self.intake_now_ms(draft.now_ms);
+
             let row = verify_active_attempt_in_tx(
                 &tx.tx,
                 &draft.receipt_id,
                 &draft.attempt_id,
                 None,
-                draft.now_ms,
+                now_ms,
                 "external op intent",
             )?;
             if draft.assignment_id != row.assignment_id {
@@ -288,7 +290,7 @@ impl RuntimeStore {
                             draft.attempt_id.as_str(),
                             &draft.action_kind,
                             &draft.target_summary,
-                            draft.now_ms,
+                            now_ms,
                             draft.op_key.as_str(),
                             existing.receipt_id.as_str(),
                             existing.attempt_id.as_str(),
@@ -319,13 +321,13 @@ impl RuntimeStore {
                             &draft.action_kind,
                             &draft.target_summary,
                             &digest_hex,
-                            draft.now_ms,
+                            now_ms,
                         ],
                     )
                     .map_err(StoreError::from_sqlite)?;
             }
 
-            bump_visible_revision_in_tx(&tx.tx, draft.now_ms)?;
+            bump_visible_revision_in_tx(&tx.tx, now_ms)?;
             query_external_op_by_key(&tx.tx, &draft.op_key)?.ok_or_else(|| {
                 StoreError::InvalidOperationState {
                     op_key: draft.op_key.as_str().to_owned(),

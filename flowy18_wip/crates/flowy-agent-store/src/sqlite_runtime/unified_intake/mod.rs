@@ -30,6 +30,23 @@ const INTAKE_COLUMNS: &str = "receipt_id, kind, root_session_id, scope_key, requ
     error_summary, created_at_ms, updated_at_ms";
 
 impl RuntimeStore {
+    // Sample only after BEGIN IMMEDIATE. A wait for either lock can outlive
+    // the lease, and a wall-clock rollback must not predate the request.
+    fn intake_now_ms(&self, requested_ms: i64) -> i64 {
+        requested_ms.max((self.intake_clock)())
+    }
+
+    /// Override the epoch-millisecond clock before sharing a store. Lease
+    /// deadlines and request timestamps must use this same time domain.
+    #[must_use]
+    pub fn with_intake_clock(
+        mut self,
+        clock: impl Fn() -> i64 + Send + Sync + 'static,
+    ) -> Self {
+        self.intake_clock = Box::new(clock);
+        self
+    }
+
     /// Atomically accepts a user input or background work item into `unified_intake`
     /// + `intake_payloads` within a single `WAL + FULL` short write transaction.
     ///
@@ -295,16 +312,18 @@ impl RuntimeStore {
         lease: &HostExecutionLease,
         req: &IntakeClaimRequest,
     ) -> StoreResult<IntakeClaimOutcome> {
-        if req.lease_until_ms <= req.now_ms {
-            return Err(StoreError::InvalidIdentifier {
-                kind: "lease_until_ms",
-                reason: "lease_until_ms must be strictly greater than now_ms"
-                    .to_owned(),
-            });
-        }
-
         self.with_short_write_tx(|tx| {
             lease.verify_in_tx(&tx.tx, self)?;
+            let now_ms = self.intake_now_ms(req.now_ms);
+            if req.lease_until_ms <= now_ms {
+                return Err(StoreError::InvalidIdentifier {
+                    kind: "lease_until_ms",
+                    reason:
+                        "lease_until_ms must be strictly greater than now_ms"
+                            .to_owned(),
+                });
+            }
+
             let Some(row) = query_intake_by_id(&tx.tx, &req.receipt_id)? else {
                 return Ok(IntakeClaimOutcome::NotClaimable {
                     reason: "not_found",
@@ -315,7 +334,7 @@ impl RuntimeStore {
                     reason: "not_queued",
                 });
             }
-            if row.available_at_ms > req.now_ms {
+            if row.available_at_ms > now_ms {
                 return Ok(IntakeClaimOutcome::NotClaimable {
                     reason: "not_due_yet",
                 });
@@ -401,7 +420,7 @@ impl RuntimeStore {
                         req.attempt_id.as_str(),
                         req.submission_id.as_deref(),
                         req.lease_until_ms,
-                        req.now_ms,
+                        now_ms,
                         req.receipt_id.as_str(),
                         stop_floor_db,
                         auth_floor_db,
@@ -414,7 +433,7 @@ impl RuntimeStore {
                 });
             }
 
-            bump_visible_revision_in_tx(&tx.tx, req.now_ms)?;
+            bump_visible_revision_in_tx(&tx.tx, now_ms)?;
             let updated = query_intake_by_id(&tx.tx, &req.receipt_id)?
                 .ok_or_else(|| StoreError::IntakeConflict {
                     reason: "claimed intake row disappeared".to_owned(),
