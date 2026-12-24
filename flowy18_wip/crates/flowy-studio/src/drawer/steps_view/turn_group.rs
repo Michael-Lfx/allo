@@ -51,7 +51,6 @@ impl WorkbenchDrawer {
                     .px(self.theme.space(10.))
                     .py(self.theme.space(12.))
                     .rounded(self.theme.radius_card())
-                    .bg(self.theme.soft().opacity(0.45))
                     .font(theme::ui_font())
                     .text_size(self.theme.helper_size())
                     .text_color(self.theme.muted())
@@ -80,12 +79,15 @@ impl WorkbenchDrawer {
                     .text_color(self.theme.muted())
                     .child(self.t("drawer.steps_summary_title")),
             )
-            .child(div().text_xs().text_color(self.theme.muted()).child(
-                self.tf(
-                    "drawer.step_count",
-                    &[("count", &total_steps.to_string())],
-                ),
-            ));
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(self.theme.muted())
+                    .child(self.tf(
+                        "drawer.step_count",
+                        &[("count", &total_steps.to_string())],
+                    )),
+            );
 
         let latest_turn_ix = turns.last().map(|t| t.turn_ix);
         let focus = self
@@ -163,7 +165,7 @@ impl WorkbenchDrawer {
         .py(self.theme.space(8.))
         .rounded(self.theme.radius_control())
         .cursor_pointer()
-        .hover(|style| style.bg(self.theme.soft().opacity(0.6)))
+        .hover(|style| style.bg(self.theme.hover_bg()))
         .flex()
         .items_center()
         .gap(self.theme.space(8.))
@@ -172,8 +174,6 @@ impl WorkbenchDrawer {
                 .flex_none()
                 .px(px(6.))
                 .py(px(1.))
-                .rounded(self.theme.radius_control())
-                .bg(self.theme.soft())
                 .font(theme::ui_font())
                 .text_size(self.theme.caption_size())
                 .font_weight(FontWeight::MEDIUM)
@@ -252,10 +252,8 @@ impl WorkbenchDrawer {
 
         let mut card = div()
             .w_full()
-            .rounded(self.theme.radius_card())
             .border_1()
-            .border_color(self.theme.hairline())
-            .bg(self.theme.canvas())
+            .border_color(self.theme.hairline().opacity(0.))
             .flex()
             .flex_col()
             .child(header);
@@ -396,7 +394,7 @@ impl WorkbenchDrawer {
             .bg(if failed_unsettled {
                 self.theme.danger().opacity(0.06)
             } else {
-                self.theme.soft().opacity(0.45)
+                self.theme.canvas().opacity(0.)
             })
             .flex()
             .flex_col()

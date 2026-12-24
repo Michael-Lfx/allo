@@ -193,9 +193,9 @@ impl Renderer<'_> {
                             self.theme
                                 .ink()
                                 .opacity(if self.theme.dark {
-                                    0.12
+                                    0.07
                                 } else {
-                                    0.08
+                                    0.04
                                 })
                                 .into()
                         }),
@@ -558,8 +558,12 @@ impl Renderer<'_> {
                     .max_w_full()
                     .rounded(self.theme.radius_control())
                     .border_1()
-                    .border_color(self.theme.hairline())
-                    .bg(self.theme.output_soft())
+                    .border_color(self.theme.hairline().opacity(0.))
+                    .bg(self.theme.ink().opacity(if self.theme.dark {
+                        0.05
+                    } else {
+                        0.025
+                    }))
                     .p(self.theme.space(8.))
                     .when(self.interactive || !language.is_empty(), |block| {
                         block.child(

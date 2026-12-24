@@ -856,7 +856,7 @@ fn model_option(
     } else {
         theme.muted()
     };
-    let soft = theme.soft();
+    let soft = theme.hover_bg();
     let title = div()
         .min_w_0()
         .flex_1()

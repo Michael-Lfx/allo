@@ -51,7 +51,7 @@ pub fn render_folded_substeps(
             .py(px(6.))
             .rounded(theme.radius_control())
             .cursor_pointer()
-            .hover(move |s| s.bg(theme.soft()))
+            .hover(move |s| s.bg(theme.hover_bg()))
             .flex()
             .items_center()
             .justify_between()

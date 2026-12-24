@@ -97,7 +97,8 @@ impl WorkbenchDrawer {
                     })
                     .when(!active, |pill| {
                         pill.text_color(self.theme.muted()).hover(|s| {
-                            s.bg(self.theme.soft()).text_color(self.theme.ink())
+                            s.bg(self.theme.hover_bg())
+                                .text_color(self.theme.ink())
                         })
                     })
                     .child(label)

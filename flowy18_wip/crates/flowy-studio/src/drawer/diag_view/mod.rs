@@ -238,7 +238,7 @@ impl WorkbenchDrawer {
                 .py(px(6.))
                 .rounded(self.theme.radius_control())
                 .cursor_pointer()
-                .hover(|style| style.bg(self.theme.soft()))
+                .hover(|style| style.bg(self.theme.hover_bg()))
                 .flex()
                 .items_center()
                 .gap(self.theme.space(8.))

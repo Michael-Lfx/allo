@@ -798,7 +798,11 @@ impl StudioPanel {
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
     ) -> impl IntoElement {
         let theme = self.theme;
-        let bg = if selected { theme.soft() } else { theme.card() };
+        let bg = if selected {
+            theme.selected_bg()
+        } else {
+            theme.card()
+        };
         theme::interactive(id, label.clone(), &theme)
             .w_full()
             .px(theme.space(8.))
@@ -806,12 +810,23 @@ impl StudioPanel {
             .rounded(theme.radius_control())
             .bg(bg)
             .cursor_pointer()
-            .hover(|style| style.bg(theme.soft()))
+            .when(!selected, |row| {
+                row.hover(|style| style.bg(theme.hover_bg()))
+            })
             .on_click(on_click)
             .flex()
             .flex_col()
             .gap(gpui::px(2.))
-            .child(gpui::div().text_xs().text_color(theme.ink()).child(label))
+            .child(
+                gpui::div()
+                    .text_xs()
+                    .text_color(if selected {
+                        theme.selected_ink()
+                    } else {
+                        theme.ink()
+                    })
+                    .child(label),
+            )
             .child(
                 gpui::div()
                     .text_xs()

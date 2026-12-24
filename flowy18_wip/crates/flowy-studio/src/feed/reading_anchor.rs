@@ -341,7 +341,7 @@ pub(super) fn render_floating_reading_pills(
                 .items_center()
                 .gap(px(5.))
                 .cursor_pointer()
-                .hover(move |s| s.bg(theme.output_soft()))
+                .hover(move |s| s.bg(theme.hover_bg()))
                 .child(
                     div()
                         .text_xs()
@@ -403,7 +403,7 @@ pub(super) fn render_floating_reading_pills(
             .items_center()
             .gap(px(5.))
             .cursor_pointer()
-            .hover(move |s| s.bg(theme.output_soft()))
+            .hover(move |s| s.bg(theme.hover_bg()))
             .when(accent, |el| {
                 el.child(
                     div()
@@ -467,7 +467,7 @@ pub fn render_older_history_banner(
             .debug_selector(|| "chat-history-older-retry".to_owned())
             .occlude()
             .cursor_pointer()
-            .hover(move |s| s.bg(theme.output_soft()))
+            .hover(move |s| s.bg(theme.hover_bg()))
             .on_click(on_retry)
             .h(px(26.))
             .px(theme.space(12.))

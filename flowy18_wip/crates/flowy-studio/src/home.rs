@@ -231,7 +231,7 @@ impl HomeStageView {
             .gap(theme.space(8.))
             .cursor_pointer()
             .hover(move |pill| {
-                pill.bg(theme.soft()).border_color(hover_border)
+                pill.bg(theme.hover_bg()).border_color(hover_border)
             })
             .on_click(move |_, window, cx| {
                 on_toggle(window, cx);

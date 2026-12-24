@@ -23,7 +23,7 @@ impl BoardView {
         time: (u64, i32),
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let hover_bg = self.theme.soft();
+        let hover_bg = self.theme.hover_bg();
         let hover_bd = self.theme.control_border_hover();
         let reduced =
             self.theme.motion_policy() == theme::MotionPolicy::Reduced;

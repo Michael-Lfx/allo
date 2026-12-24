@@ -72,7 +72,7 @@ impl ChatFeed {
         .border_color(self.theme.hairline())
         .bg(self.theme.card())
         .cursor_pointer()
-        .hover(|style| style.bg(self.theme.output_soft()))
+        .hover(|style| style.bg(self.theme.hover_bg()))
         .child(icon)
         .child(
             div()
@@ -136,7 +136,7 @@ impl ChatFeed {
         .border_color(self.theme.hairline())
         .bg(self.theme.card())
         .cursor_pointer()
-        .hover(|style| style.bg(self.theme.output_soft()))
+        .hover(|style| style.bg(self.theme.hover_bg()))
         .child(
             theme::icons::file_text()
                 .size(px(18.))
@@ -444,7 +444,7 @@ impl ChatFeed {
             .items_center()
             .gap(self.theme.space(8.))
             .cursor_pointer()
-            .hover(|style| style.bg(self.theme.output_soft()))
+            .hover(|style| style.bg(self.theme.hover_bg()))
             .child(status_pill)
             .child(
                 div()
@@ -728,7 +728,7 @@ impl ChatFeed {
                 .rounded(self.theme.radius_control())
                 .cursor_pointer()
                 .hover(|s| {
-                    s.bg(self.theme.output_soft()).text_color(self.theme.ink())
+                    s.bg(self.theme.hover_bg()).text_color(self.theme.ink())
                 })
                 .flex()
                 .items_center()

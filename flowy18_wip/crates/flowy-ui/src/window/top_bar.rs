@@ -390,10 +390,11 @@ impl TopBarTab {
         let control_h = top_bar_control_height(&theme);
         let caption = theme.text_metrics(TextRole::Caption);
         let transparent = theme.canvas().opacity(0.);
-        let hover_bg =
-            theme.ink().opacity(if theme.dark { 0.06 } else { 0.04 });
-        let hover_ink = theme.ink();
-        let fg = if active { theme.ink() } else { theme.muted() };
+        let fg = if active {
+            theme.selected_ink()
+        } else {
+            theme.muted()
+        };
 
         let mut tab = interactive(self.id.clone(), self.label.clone(), &theme)
             .role(Role::Tab)
@@ -404,25 +405,24 @@ impl TopBarTab {
             .flex_row()
             .items_center()
             .gap(px(6.))
-            .rounded(theme.radius_control())
+            .relative()
             .border_1()
-            .border_color(if active {
-                theme.hairline()
-            } else {
-                transparent
-            })
-            .bg(if active {
-                theme.tab_selected_bg()
-            } else {
-                transparent
+            .border_color(transparent)
+            .when(active, |tab| {
+                tab.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left(px(7.))
+                        .right(px(7.))
+                        .h(px(1.))
+                        .bg(theme.ink().opacity(0.65)),
+                )
             })
             .text_color(fg)
             .when(compact_inactive, |el| el.px(px(8.)))
             .when(!compact_inactive, |el| {
                 el.pl(px(8.)).pr(if show_close { px(4.) } else { px(8.) })
-            })
-            .when(!active, |el| {
-                el.hover(move |style| style.bg(hover_bg).text_color(hover_ink))
             })
             .when_some(self.icon, |el, icon| {
                 el.child(icon.size(px(13.)).flex_none())
@@ -459,7 +459,7 @@ impl TopBarTab {
             && let Some((close_label, on_close)) = self.on_close
         {
             let close_btn = IconButton::new(
-                (self.id, "close"),
+                (self.id.clone(), "close"),
                 close_label,
                 icons::x().size(px(12.)),
             )
@@ -482,7 +482,13 @@ impl TopBarTab {
                 on_select(event, window, cx);
             });
         }
-        tab
+        crate::motion::navigation_hover(
+            self.id,
+            tab,
+            theme,
+            active,
+            theme.motion_policy(),
+        )
     }
 }
 

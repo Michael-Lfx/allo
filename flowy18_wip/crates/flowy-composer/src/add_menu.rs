@@ -323,7 +323,7 @@ impl AddMenuPopover {
         theme: ui::ResolvedTheme,
     ) -> impl IntoElement + use<> {
         let pad = theme.space(6.0);
-        let soft_bg = theme.soft();
+        let soft_bg = theme.hover_bg();
         let mounted_count = self.mounted_skill_ids.len();
         let on_back = Arc::clone(&self.on_action);
         let back_btn = ui::interactive(
@@ -616,7 +616,7 @@ fn choice_row<T: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(
         .size(px(13.))
         .flex_none()
         .text_color(spec.icon_color);
-    let soft_bg = theme.soft();
+    let soft_bg = theme.hover_bg();
 
     ui::interactive(spec.id, a11y_label, &theme)
         .w_full()

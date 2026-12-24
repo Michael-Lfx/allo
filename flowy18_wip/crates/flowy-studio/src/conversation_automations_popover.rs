@@ -65,7 +65,7 @@ impl RenderOnce for ConversationAutomationsTrigger {
         let open = self.open;
         let dot_color =
             conversation_automations_indicator_color(&self.items, theme);
-        let soft_bg = theme.soft();
+        let soft_bg = theme.hover_bg();
         let ink = theme.ink();
         let on_toggle = self.on_toggle;
         ui::anchor_trigger(

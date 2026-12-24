@@ -340,7 +340,7 @@ impl BoardView {
         .border_color(self.theme.hairline())
         .bg(self.theme.canvas())
         .hover({
-            let hover_bg = self.theme.soft();
+            let hover_bg = self.theme.hover_bg();
             let hover_border = self.theme.control_border_hover();
             move |s| s.bg(hover_bg).border_color(hover_border)
         })

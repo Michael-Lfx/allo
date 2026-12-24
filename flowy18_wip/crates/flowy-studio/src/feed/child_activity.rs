@@ -485,7 +485,7 @@ impl ChatFeed {
             .flex()
             .items_center()
             .gap(px(9.))
-            .text_color(fg)
+            .text_color(self.theme.muted())
             .child(
                 div()
                     .size(px(13.))

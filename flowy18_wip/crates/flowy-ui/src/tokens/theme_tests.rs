@@ -84,6 +84,28 @@ mod tests {
         }
     }
     #[test]
+    fn neutral_interactions_are_distinct_and_readable_in_both_modes() {
+        for dark in [false, true] {
+            let theme = ResolvedTheme::resolve(ThemeOptions::default(), dark);
+            assert_eq!(theme.dock_hover(), theme.hover_bg());
+            assert_eq!(theme.account_menu_hover(), theme.hover_bg());
+            assert_eq!(theme.tab_selected_bg(), theme.selected_bg());
+            assert_eq!(theme.dock_selected(), theme.selected_bg());
+            assert_eq!(theme.library_selected(), theme.selected_bg());
+            assert_ne!(theme.hover_bg(), theme.selected_bg());
+            assert_ne!(theme.hover_bg(), theme.soft());
+            assert!(contrast(theme.selected_ink(), theme.selected_bg()) >= 4.5);
+            assert!(contrast(theme.ink(), theme.hover_bg()) >= 4.5);
+            for variant in [ControlVariant::Secondary, ControlVariant::Ghost] {
+                assert_eq!(
+                    theme.control_colors(variant).hover,
+                    theme.hover_bg()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn primary_and_danger_controls_have_visible_hover_feedback() {
         for dark in [false, true] {
             let theme = ResolvedTheme::resolve(ThemeOptions::default(), dark);
@@ -576,8 +598,8 @@ mod reference_tests {
             false,
         );
         assert_eq!(light.tab_idle(), rgb(0x008e_8e8e));
-        assert_eq!(light.tab_selected(), rgb(0x0036_3636));
-        assert_eq!(light.tab_selected_bg(), rgb(0x00ec_ecea));
+        assert_eq!(light.tab_selected(), rgb(0x0029_2929));
+        assert_eq!(light.tab_selected_bg(), rgb(0x00eb_ebeb));
         assert_eq!(light.toolbar_icon(), rgb(0x005c_5c5c));
         assert_ne!(light.tab_selected(), light.ink());
     }
@@ -591,7 +613,7 @@ mod reference_tests {
             },
             false,
         );
-        assert_eq!(light.library_selected(), rgb(0x00f0_f0ef));
+        assert_eq!(light.library_selected(), rgb(0x00eb_ebeb));
 
         let dark = ResolvedTheme::resolve(
             ThemeOptions {
@@ -600,7 +622,7 @@ mod reference_tests {
             },
             false,
         );
-        assert_eq!(dark.library_selected(), rgb(0x0036_3632));
+        assert_eq!(dark.library_selected(), rgb(0x0041_4141));
     }
 
     #[test]
@@ -613,8 +635,8 @@ mod reference_tests {
             false,
         );
         assert_eq!(light.dock(), rgb(0x00f1_f1f1));
-        assert_eq!(light.dock_selected(), rgb(0x00e3_e3e3));
-        assert_eq!(light.dock_hover(), rgb(0x00e9_e9e9));
+        assert_eq!(light.dock_selected(), rgb(0x00eb_ebeb));
+        assert_eq!(light.dock_hover(), rgb(0x00f5_f5f5));
         assert_ne!(light.dock_selected(), light.dock_hover());
         let dark = ResolvedTheme::resolve(
             ThemeOptions {

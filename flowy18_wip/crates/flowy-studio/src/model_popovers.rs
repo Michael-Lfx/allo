@@ -191,7 +191,11 @@ impl RenderOnce for ModelMenuPopover {
             };
             let local_model = row.local_model.clone();
             let on_select_tier = Arc::clone(&self.on_select_tier);
-            let soft_bg = theme.soft();
+            let soft_bg = if selected {
+                theme.selected_bg()
+            } else {
+                theme.hover_bg()
+            };
             let title = div()
                 .flex()
                 .items_center()
@@ -260,6 +264,9 @@ impl RenderOnce for ModelMenuPopover {
                     .flex()
                     .flex_col()
                     .gap_1()
+                    .when(selected && !locked, |row| {
+                        row.bg(theme.selected_bg())
+                    })
                     .when(!locked, |row| {
                         row.cursor_pointer().hover(move |row| row.bg(soft_bg))
                     })

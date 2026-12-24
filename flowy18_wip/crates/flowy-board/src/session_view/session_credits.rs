@@ -340,7 +340,7 @@ impl BoardView {
                         && !has_untracked_footer
                         && !(row_open && has_expandable_usage);
 
-                    let turn_hover_bg = self.theme.soft();
+                    let turn_hover_bg = self.theme.hover_bg();
                     table = table.child(
                         theme::interactive(
                             ("board-turn-row", t_i as u64),

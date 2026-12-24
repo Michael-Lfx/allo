@@ -423,7 +423,11 @@ impl StudioDesk {
             pick,
         } = button;
         let theme = self.theme;
-        let ink = if active { theme.ink() } else { theme.muted() };
+        let ink = if active {
+            theme.selected_ink()
+        } else {
+            theme.muted()
+        };
         let locked = self.snapshot.automatic;
         interactive(id, label.clone(), &theme)
             .flex_1()
@@ -439,9 +443,13 @@ impl StudioDesk {
             .font(flowy_ui::ui_font())
             .text_size(self.theme.helper_size())
             .text_color(ink)
-            .when(active, |button| button.bg(theme.card()))
+            .when(active, |button| button.bg(theme.selected_bg()))
             .when(!locked, |button| {
-                let hover = theme.card();
+                let hover = if active {
+                    theme.selected_bg()
+                } else {
+                    theme.hover_bg()
+                };
                 button.cursor_pointer().hover(move |style| style.bg(hover))
             })
             .child(frame_icon(width, height, ink))

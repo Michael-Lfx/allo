@@ -202,7 +202,7 @@ impl RenderOnce for PendingCardsSlotView {
                                     .py(px(2.))
                                     .rounded(theme.radius_control())
                                     .cursor_pointer()
-                                    .hover(move |s| s.bg(theme.soft()))
+                                    .hover(move |s| s.bg(theme.hover_bg()))
                                     .text_xs()
                                     .text_color(theme.muted())
                                     .child(collapse_label)

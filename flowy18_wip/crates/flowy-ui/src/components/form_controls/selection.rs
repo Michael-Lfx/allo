@@ -142,7 +142,7 @@ impl RenderOnce for SelectField {
             theme.control_border()
         };
         let hover_border = theme.control_border_hover();
-        let hover_bg = theme.soft();
+        let hover_bg = theme.hover_bg();
         let on_click = self.on_click;
 
         let element = crate::button(
@@ -453,11 +453,18 @@ impl RenderOnce for RadioGroup {
             .px_3()
             .py_1()
             .rounded_lg()
-            .bg(if selected { theme.fill() } else { theme.soft() })
+            .bg(if selected {
+                theme.selected_bg()
+            } else {
+                theme.soft()
+            })
             .text_color(if selected {
-                theme.on_fill()
+                theme.selected_ink()
             } else {
                 theme.ink()
+            })
+            .when(!selected && !choice.disabled, |el| {
+                el.hover(|s| s.bg(theme.hover_bg()))
             })
             .child(choice.label);
             item = if self.tabs {

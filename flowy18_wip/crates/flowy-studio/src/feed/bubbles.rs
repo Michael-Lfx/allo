@@ -40,7 +40,7 @@ impl ChatFeed {
         let visible =
             is_copied || self.hovered_attachment_reply == Some(row_id);
         let (soft, ink, verified, muted) = (
-            self.theme.output_soft(),
+            self.theme.hover_bg(),
             self.theme.ink(),
             self.theme.status_verified(),
             self.theme.muted(),

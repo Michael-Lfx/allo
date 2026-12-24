@@ -199,7 +199,7 @@ impl ComposerView {
             .right_0()
             .h(px(POPUP_ROW_H))
             .rounded(self.theme.radius_control())
-            .bg(self.theme.soft());
+            .bg(self.theme.selected_bg());
         if flowy_ui::motion::travel_scale(policy) > 0.0
             && self.highlight_anim_epoch > 0
         {
@@ -358,7 +358,7 @@ impl ComposerView {
             !self.state.knowledge.is_empty(),
             !self.state.opuses.is_empty(),
         );
-        let soft = self.theme.soft();
+        let soft = self.theme.hover_bg();
         let ink = self.theme.ink();
         let active_bg = self.theme.status_active_bg();
         let active_fg = self.theme.status_active();
@@ -425,7 +425,7 @@ impl ComposerView {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let guide_label = self.t("composer.mention_bind_workspace_guide");
-        let hover_bg = self.theme.soft();
+        let hover_bg = self.theme.hover_bg();
         div()
             .id("composer-mention-bind-workspace-guide")
             .debug_selector(|| {
@@ -495,7 +495,11 @@ impl ComposerView {
             .font(theme::ui_font())
             .text_size(self.theme.helper_size())
             .when(selected, |el| el.font_weight(FontWeight::MEDIUM))
-            .text_color(self.theme.ink())
+            .text_color(if selected {
+                self.theme.selected_ink()
+            } else {
+                self.theme.ink()
+            })
             .child(item.title.clone());
         let has_hint = item.hint.is_some();
         let primary_col: AnyElement = if let Some(hint) = item.hint.clone() {

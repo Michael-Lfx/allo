@@ -215,7 +215,11 @@ impl WorkbenchDrawer {
                 div()
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(accent_color)
+                    .text_color(if expanded && can_expand {
+                        self.theme.selected_ink()
+                    } else {
+                        accent_color
+                    })
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .truncate()
@@ -246,7 +250,10 @@ impl WorkbenchDrawer {
             .py(px(6.))
             .rounded(self.theme.radius_control())
             .cursor_pointer()
-            .hover(|style| style.bg(self.theme.soft().opacity(0.6)))
+            .when(expanded, |row| row.bg(self.theme.selected_bg()))
+            .when(!expanded, |row| {
+                row.hover(|style| style.bg(self.theme.hover_bg()))
+            })
             .flex()
             .items_start()
             .gap(self.theme.space(6.))
@@ -285,7 +292,6 @@ impl WorkbenchDrawer {
             .id(SharedString::from(format!("step-{item_id}")))
             .w_full()
             .rounded(self.theme.radius_control())
-            .bg(self.theme.soft().opacity(0.45))
             .flex()
             .flex_col()
             .child(header);

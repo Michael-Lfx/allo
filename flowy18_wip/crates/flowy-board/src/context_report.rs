@@ -249,7 +249,7 @@ impl BoardView {
             let aid = report.agent_id.clone();
             let sid = session_id.to_owned();
             let kind = cat.kind;
-            let hover_bg = self.theme.soft();
+            let hover_bg = self.theme.hover_bg();
             let hover_border = self.theme.control_border_hover();
 
             let target_fraction = if cat.tokens == 0 { 0.0 } else { share };

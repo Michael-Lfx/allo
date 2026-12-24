@@ -149,7 +149,7 @@ fn bg_tasks_pill_trigger(
         .gap(theme.space(8.))
         .cursor_pointer()
         .hover(move |style| {
-            style.bg(theme.soft()).border_color(hover_border)
+            style.bg(theme.hover_bg()).border_color(hover_border)
         })
         .child(dot_el)
         .child(label_el)

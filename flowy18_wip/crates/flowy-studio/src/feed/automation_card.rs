@@ -141,7 +141,7 @@ impl ChatFeed {
         .items_center()
         .gap(self.theme.space(8.))
         .cursor_pointer()
-        .hover(|style| style.bg(self.theme.output_soft()))
+        .hover(|style| style.bg(self.theme.hover_bg()))
         .child(
             theme::icons::clock()
                 .size(px(14.))

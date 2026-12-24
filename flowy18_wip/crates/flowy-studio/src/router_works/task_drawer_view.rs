@@ -361,7 +361,11 @@ fn render_row(
                         } else {
                             FontWeight::MEDIUM
                         })
-                        .text_color(theme.ink())
+                        .text_color(if selected {
+                            theme.selected_ink()
+                        } else {
+                            theme.ink()
+                        })
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()

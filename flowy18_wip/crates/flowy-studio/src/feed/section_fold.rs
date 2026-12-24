@@ -381,7 +381,7 @@ pub(in crate::feed) fn render_section_bar(
             .items_center()
             .gap(resolved.space(8.))
             .cursor_pointer()
-            .hover(|style| style.bg(resolved.output_soft()))
+            .hover(|style| style.bg(resolved.hover_bg()))
             .child(div().flex_none().text_color(resolved.muted()).child(
                 if bar.expanded {
                     theme::icons::chevron_down().size(px(12.))

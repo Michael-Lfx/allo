@@ -59,7 +59,7 @@ impl BoardView {
                 self.theme.muted()
             };
 
-            let row_hover_bg = self.theme.soft();
+            let row_hover_bg = self.theme.hover_bg();
             let row_hover_bd = self.theme.control_border_hover();
             rows = rows.child(
                 theme::interactive(
@@ -73,12 +73,12 @@ impl BoardView {
                 .rounded(self.theme.radius_control())
                 .border_1()
                 .border_color(if is_active {
-                    self.theme.ink()
+                    self.theme.selected_ink()
                 } else {
                     self.theme.hairline().opacity(0.)
                 })
                 .bg(if is_active {
-                    self.theme.soft()
+                    self.theme.selected_bg()
                 } else {
                     self.theme.card().opacity(0.)
                 })

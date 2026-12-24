@@ -448,7 +448,11 @@ impl AiHardwareView {
         } else {
             theme.control_border()
         };
-        let surface = if active { theme.soft() } else { theme.card() };
+        let surface = if active {
+            theme.selected_bg()
+        } else {
+            theme.card()
+        };
         let mut card = div()
             .id(SharedString::from(format!(
                 "ai-hardware-device-{}",

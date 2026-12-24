@@ -166,8 +166,18 @@ impl ResolvedTheme {
     pub fn library_muted(self) -> Rgba {
         rgb(if self.dark { 0x00ad_ada8 } else { 0x0073_7373 })
     }
+    /// Neutral for neutral interactive surfaces only.
+    pub fn hover_bg(self) -> Rgba {
+        rgb(if self.dark { 0x0034_3434 } else { 0x00f5_f5f5 })
+    }
+    pub fn selected_bg(self) -> Rgba {
+        rgb(if self.dark { 0x0041_4141 } else { 0x00eb_ebeb })
+    }
+    pub fn selected_ink(self) -> Rgba {
+        rgb(if self.dark { 0x00f0_f0f0 } else { 0x0029_2929 })
+    }
     pub fn library_selected(self) -> Rgba {
-        rgb(if self.dark { 0x0036_3632 } else { 0x00f0_f0ef })
+        self.selected_bg()
     }
     /// File-type colors are identity marks, not action states.
     pub fn library_image(self) -> Rgba {
@@ -191,16 +201,16 @@ impl ResolvedTheme {
         rgb(if self.dark { 0x0024_2422 } else { 0x00f1_f1f1 })
     }
     pub fn dock_selected(self) -> Rgba {
-        rgb(if self.dark { 0x0036_3632 } else { 0x00e3_e3e3 })
+        self.selected_bg()
     }
     pub fn dock_hover(self) -> Rgba {
-        rgb(if self.dark { 0x0030_302e } else { 0x00e9_e9e9 })
+        self.hover_bg()
     }
     pub fn account_menu_surface(self) -> Rgba {
         rgb(if self.dark { 0x0033_3331 } else { 0x00f7_f7f7 })
     }
     pub fn account_menu_hover(self) -> Rgba {
-        rgb(if self.dark { 0x003b_3b38 } else { 0x00e9_e9e9 })
+        self.hover_bg()
     }
     /// Restrained notification unread badge surface (`>= 4.5:1` against [`Self::notification_badge_fg`]).
     pub fn notification_badge_bg(self) -> Rgba {
@@ -234,13 +244,13 @@ impl ResolvedTheme {
     pub fn tab_idle(self) -> Rgba {
         rgb(if self.dark { 0x00a6_a6a2 } else { 0x008e_8e8e })
     }
-    /// Selected library tab label. Dark gray, lighter than `ink`.
+    /// Selected library tab label.
     pub fn tab_selected(self) -> Rgba {
-        rgb(if self.dark { 0x00d6_d6d2 } else { 0x0036_3636 })
+        self.selected_ink()
     }
-    /// Selected library tab fill. Cooler than `soft`.
+    /// Selected library tab fill.
     pub fn tab_selected_bg(self) -> Rgba {
-        rgb(if self.dark { 0x0034_3432 } else { 0x00ec_ecea })
+        self.selected_bg()
     }
     /// Search, sort, and unselected view icons.
     pub fn toolbar_icon(self) -> Rgba {
@@ -288,11 +298,7 @@ impl ResolvedTheme {
     }
     /// Elevated 1px border when hovering or expanding interactive controls.
     pub fn control_border_hover(self) -> Rgba {
-        if self.dark {
-            rgb(0x00f4_f3ef).opacity(0.22)
-        } else {
-            rgb(0x001c_1c1a).opacity(0.24)
-        }
+        self.selected_ink().opacity(0.22)
     }
     /// Crisp 1px outer ring separating modal shells and floating surfaces from scrims.
     pub fn modal_border(self) -> Rgba {
@@ -489,14 +495,14 @@ impl ResolvedTheme {
                 background: self.card().opacity(0.),
                 foreground: self.ink(),
                 border: self.control_border(),
-                hover: self.ink().opacity(if self.dark { 0.06 } else { 0.05 }),
+                hover: self.hover_bg(),
                 hover_border: self.control_border_hover(),
             },
             ControlVariant::Ghost => ControlColors {
                 background: self.card().opacity(0.),
                 foreground: self.ink(),
                 border: self.line().opacity(0.),
-                hover: self.ink().opacity(if self.dark { 0.06 } else { 0.05 }),
+                hover: self.hover_bg(),
                 hover_border: self.line().opacity(0.),
             },
             ControlVariant::Danger => ControlColors {

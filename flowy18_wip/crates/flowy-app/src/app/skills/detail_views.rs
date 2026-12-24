@@ -580,7 +580,8 @@ fn skill_prompt_row(
     theme: ResolvedTheme,
 ) -> impl IntoElement + use<> {
     let id = SharedString::from(format!("skill-prompt-{index}"));
-    let (hover_border, hover_bg) = (theme.control_border_hover(), theme.soft());
+    let (hover_border, hover_bg) =
+        (theme.control_border_hover(), theme.hover_bg());
     let (target, label) = (skills.clone(), i18n.t(prompt));
     let pen = theme::icons::square_pen()
         .size(px(16.))

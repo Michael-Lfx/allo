@@ -105,14 +105,14 @@ pub fn render_calls_timeline(
             let fg = if active && danger {
                 palette.danger()
             } else if active {
-                palette.ink()
+                palette.selected_ink()
             } else {
                 palette.muted()
             };
             let underline = if active && danger {
                 palette.danger()
             } else if active {
-                palette.ink()
+                palette.selected_ink()
             } else {
                 palette.ink().opacity(0.0)
             };
@@ -321,7 +321,7 @@ fn render_turn_section(
     .py(px(5.))
     .rounded(palette.radius_control())
     .cursor_pointer()
-    .hover(move |s| s.bg(palette.soft().opacity(0.55)))
+    .hover(move |s| s.bg(palette.hover_bg()))
     .flex()
     .items_center()
     .gap(px(6.))
@@ -508,8 +508,7 @@ fn render_span_row(
     .py(px(6.))
     .rounded(palette.radius_control())
     .when(has_detail, |el| {
-        el.cursor_pointer()
-            .hover(move |s| s.bg(palette.soft().opacity(0.55)))
+        el.cursor_pointer().hover(move |s| s.bg(palette.hover_bg()))
     })
     .flex()
     .items_start()
@@ -601,7 +600,7 @@ fn render_span_row(
         })
         .w_full()
         .rounded(palette.radius_control())
-        .when(focused, |el| el.bg(palette.status_active_bg()))
+        .when(focused, |el| el.bg(palette.selected_bg()))
         .when(span.parent_span_id.is_some(), |el| el.pl(px(12.)))
         .flex()
         .flex_col()

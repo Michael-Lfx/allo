@@ -58,7 +58,7 @@ impl StarterSectionView {
         let scale = crate::motion::travel_scale(theme.motion_policy());
         let delay =
             crate::motion::stagger(index_u64, 24, crate::motion::MODERATE);
-        let soft = theme.soft();
+        let soft = theme.hover_bg();
         let hover_border = theme.control_border_hover();
         let starter_ink = theme.starter_ink();
         let icon_muted = if confirming {

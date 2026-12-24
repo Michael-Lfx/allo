@@ -221,7 +221,7 @@ impl BoardView {
             }
         };
 
-        let trigger_hover_bg = self.theme.soft();
+        let trigger_hover_bg = self.theme.hover_bg();
         let trigger_hover_bd = self.theme.control_border_hover();
         let scope_trigger = theme::anchor_trigger(
             theme::interactive(

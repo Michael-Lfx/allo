@@ -144,7 +144,7 @@ impl BoardView {
         let bar_pct = width_ratio.clamp(0.16, 1.0 - left_pct);
         let right_pct = (1.0 - left_pct - bar_pct).max(0.0);
 
-        let hover_bg = self.theme.soft();
+        let hover_bg = self.theme.hover_bg();
         let hover_bd = self.theme.control_border_hover();
         theme::interactive(
             ("board-gantt-row", idx as u64),
@@ -157,12 +157,12 @@ impl BoardView {
         .rounded(self.theme.radius_control())
         .border_1()
         .border_color(if selected {
-            self.theme.ink()
+            self.theme.selected_ink()
         } else {
             self.theme.hairline().opacity(0.)
         })
         .bg(if selected {
-            self.theme.soft()
+            self.theme.selected_bg()
         } else {
             self.theme.card().opacity(0.)
         })

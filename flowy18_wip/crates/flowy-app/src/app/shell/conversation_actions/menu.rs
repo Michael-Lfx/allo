@@ -279,7 +279,7 @@ fn context_menu_row(
     theme: ResolvedTheme,
     action: impl Fn(&mut App) + 'static,
 ) -> ui::InteractiveDiv {
-    let hover_bg = theme.soft();
+    let hover_bg = theme.hover_bg();
     let fg = if danger { theme.danger() } else { theme.ink() };
     ui::interactive(id, label.clone(), &theme)
         .w_full()

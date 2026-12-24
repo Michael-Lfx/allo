@@ -30,7 +30,7 @@ impl BoardView {
         let router_pct = reports.first().map_or(0, |r| r.usage_pct);
         let router_selected = selected_id == ROUTER_AGENT_ID;
         let router_free = 100_u8.saturating_sub(router_pct);
-        let hover_bg = self.theme.soft();
+        let hover_bg = self.theme.hover_bg();
         let hover_bd = self.theme.control_border_hover();
         let router_speech = self.format_agent_speech(
             &group.router_activity,

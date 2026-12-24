@@ -438,7 +438,11 @@ fn progress_step(
     } else {
         FontWeight::NORMAL
     };
-    let color = if active { theme.ink() } else { theme.muted() };
+    let color = if active {
+        theme.selected_ink()
+    } else {
+        theme.muted()
+    };
     let text = div().text_size(theme.caption_size()).font_weight(weight);
     h_flex()
         .gap_2()

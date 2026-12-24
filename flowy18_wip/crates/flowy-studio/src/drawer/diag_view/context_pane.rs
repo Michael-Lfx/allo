@@ -90,7 +90,7 @@ impl WorkbenchDrawer {
                 .pb(px(3.))
                 .border_b_2()
                 .border_color(if active {
-                    self.theme.ink()
+                    self.theme.selected_ink()
                 } else {
                     self.theme.ink().opacity(0.0)
                 })
@@ -102,7 +102,7 @@ impl WorkbenchDrawer {
                     FontWeight::MEDIUM
                 })
                 .text_color(if active {
-                    self.theme.ink()
+                    self.theme.selected_ink()
                 } else {
                     self.theme.muted()
                 })
@@ -278,7 +278,7 @@ impl WorkbenchDrawer {
             .py(px(6.))
             .rounded(self.theme.radius_control())
             .cursor_pointer()
-            .hover(|s| s.bg(self.theme.soft().opacity(0.55)))
+            .hover(|s| s.bg(self.theme.hover_bg()))
             .flex()
             .items_center()
             .gap(px(8.))

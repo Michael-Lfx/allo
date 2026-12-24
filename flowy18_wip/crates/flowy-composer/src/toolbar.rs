@@ -94,25 +94,19 @@ impl ComposerView {
             .h(side)
             .rounded(self.theme.radius_pill())
             .border_1()
-            .border_color(if open {
-                self.theme.control_border_hover()
-            } else {
-                self.theme.control_border()
-            })
+            .border_color(self.theme.control_border().opacity(0.))
             .bg(if open {
-                self.theme.soft()
+                self.theme.selected_bg()
             } else {
-                self.theme.card()
+                self.theme.card().opacity(0.)
             })
             .text_color(self.theme.ink())
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|style| {
-                style
-                    .bg(self.theme.soft())
-                    .border_color(self.theme.control_border_hover())
+            .when(!open, |el| {
+                el.hover(|style| style.bg(self.theme.hover_bg()))
             })
             .child(plus_icon)
             .on_click(cx.listener(|_, _, _, cx| {
@@ -229,15 +223,10 @@ impl ComposerView {
             self.t("permission.smart_approval")
         };
         let open = self.state.permission_menu_open;
-        let (bg, fg) = if full_access {
-            (
-                self.theme.status_attention_bg(),
-                self.theme.status_attention(),
-            )
-        } else if open {
-            (self.theme.soft(), self.theme.ink())
+        let (bg, fg) = if open {
+            (self.theme.selected_bg(), self.theme.ink())
         } else {
-            (self.theme.card(), self.theme.muted())
+            (self.theme.card().opacity(0.), self.theme.muted())
         };
         let chevron = if open {
             theme::icons::chevron_up().size(px(12.))
@@ -261,10 +250,18 @@ impl ComposerView {
             .items_center()
             .gap(px(4.))
             .cursor_pointer()
-            .hover(|style| {
-                style.bg(self.theme.soft()).text_color(self.theme.ink())
+            .when(!open, |el| {
+                el.hover(|style| {
+                    style.bg(self.theme.hover_bg()).text_color(self.theme.ink())
+                })
             })
-            .child(theme::icons::shield_check().size(px(12.)))
+            .child(
+                theme::icons::shield_check()
+                    .size(px(12.))
+                    .when(full_access, |icon| {
+                        icon.text_color(self.theme.status_attention())
+                    }),
+            )
             .child(label)
             .child(chevron)
             .on_click(cx.listener(|_, _, _, cx| {
@@ -310,7 +307,7 @@ impl ComposerView {
                 .gap(px(4.))
                 .cursor_pointer()
                 .hover(|style| {
-                    style.bg(self.theme.soft()).text_color(self.theme.ink())
+                    style.bg(self.theme.hover_bg()).text_color(self.theme.ink())
                 })
                 .child(label)
                 .child(chevron)
@@ -404,7 +401,7 @@ impl ComposerView {
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(|style| style.bg(self.theme.soft()))
+        .hover(|style| style.bg(self.theme.hover_bg()))
         .child(ring)
         .on_click(cx.listener(|_, _, _, cx| {
             cx.emit(ComposerEvent::OpenContextDiagnostics);

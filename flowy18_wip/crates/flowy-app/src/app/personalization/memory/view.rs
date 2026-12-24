@@ -597,7 +597,7 @@ pub(super) fn render_item_card(
         item.body_preview.clone()
     };
     let hover_border = theme.control_border_hover();
-    let hover_bg = theme.soft();
+    let hover_bg = theme.hover_bg();
 
     ui::interactive(card_id, item.title.clone(), &theme)
         .w_full()

@@ -127,7 +127,7 @@ fn render_scope_bar(
     for (idx, scope) in SearchScope::ALL.into_iter().enumerate() {
         let active = active_scope == scope;
         let label = i18n.t(scope.label_key());
-        let hover_bg = theme.tab_selected_bg();
+        let hover_bg = theme.hover_bg();
         let hover_ink = theme.ink();
         let on_scope = Rc::clone(on_action);
         scope_bar = scope_bar.child(

@@ -176,7 +176,7 @@ fn picker_menu_row(
     theme: ResolvedTheme,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut App) + 'static,
 ) -> ui::InteractiveDiv {
-    let hover_bg = theme.soft();
+    let hover_bg = theme.hover_bg();
     let row_h = theme.control_height(ui::ControlSize::Medium);
     ui::button(id, label.clone(), false, &theme, on_click)
         .role(gpui::Role::MenuItem)

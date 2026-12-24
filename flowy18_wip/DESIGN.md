@@ -153,9 +153,9 @@ All UI colors live in [`ResolvedTheme`](crates/flowy-ui/src/tokens/theme.rs), re
   - Under `Accent::Default`, `fill()` / `accent()` resolve to `ink()` (`#1c1c1c` Light / `#f4f3ef` Dark) and `on_fill()` / `on_accent()` resolve to `on_ink()` (`#fafaf8` Light / `#1c1c1a` Dark), giving high-contrast monochrome inversion (`16.31:1` Light, `15.37:1` Dark).
   - `ControlVariant::Primary` resolves to `fill()` + `on_fill()` (hover `fill().opacity(0.88)` under `Accent::Default`, contrast-preserving shift under user swatches), honoring user-picked `Accent::Blue|Green|Orange|Red|Purple` when explicitly selected.
 - **Unfilled Outline-First `Secondary` & `Danger`**:
-  - `ControlVariant::Secondary` rests transparent (`card().opacity(0.)`) with `1px control_border()` and `ink()` foreground; hovering lifts to translucent `ink` (`5%` Light / `6%` Dark) + `control_border_hover()`, compositing cleanly over `card()`, `canvas()`, `dock()`, and `soft()`.
+  - `ControlVariant::Secondary` rests transparent (`card().opacity(0.)`) with `1px control_border()` and `ink()` foreground; hovering uses `hover_bg()` + `control_border_hover()`, compositing cleanly over `card()`, `canvas()`, `dock()`, and `soft()`.
   - `ControlVariant::Danger` rests transparent (`card().opacity(0.)`) with `danger()` foreground and outline (`62%` Light `#9f2d2d` / `72%` Dark `#f67e7e`), hovering to translucent `danger()` fill (`8%` Light / `10%` Dark) + full `danger()` border (`>= 4.5:1` composited contrast in both resting and hover states).
-- **Calm Neutral Focus, Status, and Selection**: Routine sidebar navigation (`dock_selected`, `dock_hover`), list selection (`library_selected`), filter tabs (`tab_selected_bg`), `focus_ring()` (`#4a4843` Light / `#c8c6be` Dark), `starter_ink()` (`ink()`), and `status_active()` (`#3f434a` Light / `#c8cacf` Dark) stay calm and neutral. Semantic status hues remain strictly reserved for `status_verified` (green), `status_attention` (amber), `danger` (red), and `file_kind_*` identity badges.
+- **Neutral interaction states**: Neutral controls, navigation, menus and list rows use `hover_bg()` on hover and `selected_bg()` with `selected_ink()` for selection. Keep the execution log transparent at rest, highlighting only the hovered or expanded header. Preserve keyboard focus rings. Semantic status hues remain strictly reserved for `status_verified` (green), `status_attention` (amber), `danger` (red), and `file_kind_*` identity badges.
 - **Zero Pure `#000` or `#fff`**: Surfaces, foregrounds, icons, and scrim bases always carry a warm-ink tint so high contrast never flashes harsh pure black or stark pure white.
 
 ### Surface, Ink, Status, and Identity Tokens
@@ -164,8 +164,8 @@ All UI colors live in [`ResolvedTheme`](crates/flowy-ui/src/tokens/theme.rs), re
 | --- | --- | --- | --- |
 | `canvas()` | `#fefefe` | `#1c1c1a` | Primary application stage backdrop |
 | `dock()` | `#f1f1f1` | `#242422` | Persistent left sidebar and modal left rail |
-| `dock_hover()` | `#e9e9e9` | `#30302e` | Neutral hover elevation in sidebar / rail rows |
-| `dock_selected()` | `#e3e3e3` | `#363632` | Calm neutral active row in sidebar / rail |
+| `hover_bg()` / `dock_hover()` | `#f5f5f5` | `#343434` | Hovered neutral controls and rows |
+| `selected_bg()` / `dock_selected()` | `#ebebeb` | `#414141` | Selected rows |
 | `card()` | `#fcfcfb` | `#2c2c2a` | Modal shells, popovers, selects, object cards (never `#ffffff`) |
 | `soft()` | `#efeee9` | `#343432` | Default input wells, subtle chip surfaces, notices |
 | `pill_surface()` | `#fcfcfb` | `#282826` | Floating status capsules above composer |
@@ -174,8 +174,8 @@ All UI colors live in [`ResolvedTheme`](crates/flowy-ui/src/tokens/theme.rs), re
 | `message_ink()` | `#0a0a0a` | `#f4f3ef` | Conversation text on canvas and user bubbles |
 | `muted()` | `#52504b` | `#a8a49c` | Secondary descriptions, helper text, metadata, and input placeholder copy (`>= 4.5:1`) |
 | `toolbar_icon()` | `#5c5c5c` | `#b0b0ac` | Unselected toolbar icons and search magnifier |
-| `tab_idle()` / `tab_selected()` | `#8e8e8e` / `#363636` | `#a6a6a2` / `#d6d6d2` | Filter tab text steps |
-| `tab_selected_bg()` | `#ececea` | `#343432` | Neutral selected filter chip surface |
+| `tab_idle()` / `selected_ink()` | `#8e8e8e` / `#292929` | `#a6a6a2` / `#f0f0f0` | Filter tab text steps |
+| `tab_selected_bg()` | `#ebebeb` | `#414141` | Selected filter chip surface |
 | `accent()` / `fill()` / `auth_accent()` | `#1c1c1c` (`ink()`) | `#f4f3ef` (`ink()`) | Monochrome `Primary` CTA & auth accent under `Accent::Default` (swatches follow preference) |
 | `on_accent()` / `on_fill()` | `#fafaf8` (`on_ink()`) | `#1c1c1a` (`on_ink()`) | Text/icon on `fill()` / `accent()` (never `#ffffff` or `#000000`) |
 | `focus_ring()` | `#4a4843` | `#c8c6be` | Restrained high-contrast neutral keyboard focus border (`>= 3.0:1`) |
@@ -211,7 +211,7 @@ Data-heavy surfaces (Progress Board, sparklines, heatmaps, model/credit rings, o
 
 - **No Glow Rule**: Charts, dots, and cards never paint colored drop-shadows, glowing dot halos, heavy opaque gradients, or `.border_l_2()` colored side-stripes. Sparkline area washes cap at `13%` opacity in Light (`18%` in Dark); donut ring strokes stay slim (`7.5px-10px`).
 - **Tonal Rank vs. Categorical Hue**: Ranked bar lists representing a single metric MUST use `viz_neutral_ramp` (value communicated by length and luminance, never rainbow hues). Distinct multi-category breakdowns and multi-Work blocks draw from the 6-hue botanical subset (`Bluebell / Rain / Grass / Lavender / Acorn / Sun`) with `10%-13%` soft fills and `>= 4.5:1` darkened `700` / Botanical Dark ink (for arbitrary badge fills, switch foreground ink via WCAG relative luminance `> 0.179`).
-- **Routine Chrome Stays Ink-First**: Routine counters, account/balance chips, running pills, and selected navigation/agent rows remain calm neutral (`soft()` / `ink()` / `hairline()`), reserving botanical hues strictly for data series and genuine intervention states (`decision`, `error`, `verified`).
+- **Routine Chrome Stays Ink-First**: Routine counters, account/balance chips, and running pills remain calm neutral (`soft()` / `ink()` / `hairline()`), reserving botanical hues strictly for data series and genuine intervention states (`decision`, `error`, `verified`).
 - **Zero-Global GPUI Plot Contract**: Interactive GPUI charts (hover crosshairs, snapped data points, floating X/Y tooltips) compose stateless `gpui_kit::base::plot::{scale, shape}` primitives with window-local `window.insert_hitbox` + `on_mouse_event` + `&ResolvedTheme`. Do NOT call `gpui_kit::component::chart::*` or `gpui_kit::base::plot::hover::track_hover`, which read global `Theme::global(cx)` and break window-scoped themes and headless `#[gpui::test]`.
 
 ## Typography
@@ -279,7 +279,7 @@ All borders and separators converge to three semantic tokens in [`crates/flowy-u
 | Token / Helper | Visual Strength | Sole Applicable Surfaces |
 | --- | --- | --- |
 | `theme.hairline()` | Light `7%` warm ink (`#1c1c1a` alpha) / Dark `6%` warm ivory (`#f4f3ef` alpha) | Horizontal section/row dividers, split-modal left-rail vertical divider, light `ObjectCard` outline |
-| `theme.control_border()` / `control_border_hover()` | Light `14%` (hover `24%`) / Dark `12%` (hover `22%`) | `TextField`, `TextAreaField`, `SearchField`, `SelectField`, `Secondary` buttons |
+| `theme.control_border()` / `control_border_hover()` | Light `14%` / Dark `12%`, hover `selected_ink()` at `22%` | `TextField`, `TextAreaField`, `SearchField`, `SelectField`, `Secondary` buttons |
 | `theme.modal_border()` | Light `10%` warm ink (`#1c1c1a`) / Dark `14%` warm ivory (`#f4f3ef`) | Crisp `1px` outer outline separating modals, menus, tooltips, and popovers from `scrim()` |
 | `flowy_ui::h_divider(theme)` / `v_divider(theme)` | `w_full().h(px(1.))` / `h_full().w(px(1.))` + `bg(theme.hairline())` | Unique horizontal and vertical separator builders; never hand-code `.border_t_1()` dividers |
 
@@ -373,8 +373,8 @@ Built in [`crates/flowy-ui/src/components/button.rs`](crates/flowy-ui/src/compon
 - **Geometry**: `radius_control()` (`8px`), height locked to `theme.control_height(size)` (`Small = 28px`, `Medium = 32px`, `Large = 36px`), horizontal padding via `theme.control_padding(size)` (`Small = 10px`, `Medium = 12px`, `Large = 16px` at `Compact`, scaling `+2px` / `+4px` with `Density`), tiered typography via `theme.control_text_size(size)` + `theme.control_line_height_for(size)` (`Small = helper_size() 12px / 18px`, `Medium`/`Large = body_size() 14px / 20px`) + `FontWeight::MEDIUM`, leading/trailing icon `gap(px(6.))`, single-line centered non-wrapping label. Compact toolbar/card peers (such as scope dropdown triggers and segmented controls) MUST align to `control_height(ControlSize::Small)` and `helper_size()` (`12px`), and compact card headers pairing a variable-length badge with a summary line MUST use a fixed two-row layout with single-line badge truncation rather than `flex_wrap` height jumps.
 - **Variants (`ControlVariant`)**:
   - `Primary`: at most one per visible toolbar, card, or footer (`fill()` + `on_fill()`, `0.88` hover under `Accent::Default`; warm `#1c1c1c` / `#fafaf8` in Light and `#f4f3ef` / `#1c1c1a` in Dark, honoring user-selected preference swatches).
-  - `Secondary`: default safe outline action (`card().opacity(0.)` unfilled surface + `1px control_border()`, hovering to `ink` `5%`/`6%` + `control_border_hover()`). When multiple action buttons share a horizontal settings/action row, apply a consistent minimum width (e.g. `px(72.)`) so right edges align cleanly.
-  - `Ghost`: supporting toolbar tools, close triggers, copy/expand actions (`card().opacity(0.)` + transparent border, `ink` `5%`/`6%` hover; `IconButton` always carries a localized `a11y_label`).
+  - `Secondary`: default safe outline action (`card().opacity(0.)` unfilled surface + `1px control_border()`, hovering to `hover_bg()` + `control_border_hover()`). When multiple action buttons share a horizontal settings/action row, apply a consistent minimum width (e.g. `px(72.)`) so right edges align cleanly.
+  - `Ghost`: supporting toolbar tools, close triggers, copy/expand actions (`card().opacity(0.)` + transparent border, `hover_bg()` hover; `IconButton` always carries a localized `a11y_label`).
   - `Danger`: irreversible deletion only — unfilled red outline (`card().opacity(0.)` + `danger()` foreground + `62%`/`72%` `danger()` border, hovering to `8%`/`10%` `danger()` tint + full `danger()` border; stopping a task or closing a modal is `Secondary` or `Ghost`, not `Danger`).
 - **State Continuity**: Keep `Primary` variant visible while disabled or loading. Disabled controls leave the Tab path; loading controls preserve Tab focus, spin `loader_circle` via `MotionPolicy`, and ignore repeat clicks. Place alternative actions before `Primary` in reading order. Use `interactive()` (never bare `div().on_click()`) for navigation rows, chips, and custom cards.
 
@@ -383,6 +383,7 @@ Built in [`crates/flowy-ui/src/components/button.rs`](crates/flowy-ui/src/compon
 Defined in [`crates/flowy-ui/src/components/segmented_tabs.rs`](crates/flowy-ui/src/components/segmented_tabs.rs) and exported from `flowy_ui`:
 
 - **Geometry & Tokens**: Locked to `theme.control_height(ControlSize::Small)` (`28px`), `radius_control()` (`8px`) outer track (`theme.soft()` + `1px hairline()`, `p(2px)` + `gap(2px)`), `helper_size()` (`12px`) / `control_line_height_for(Small)` (`18px`) option typography, and elevated `px(6.)`-radius sliding active pill (`theme.card()` + `hairline()` in Light; elevated warm graphite + `control_border()` in Dark) rendered via GPU `paint_quad` underneath `interactive()` (`Role::Button`) options.
+- Primary navigation uses the same geometry with `.underlined()`. A 2px ink line follows the active label on a transparent track. Navigation hover interpolates text color and expands a thin secondary line from the center without changing layout. Reduced motion applies the end state immediately. Workbench tabs and sibling selectors share this treatment.
 - **Physics & Accessibility**: Tracks option bounds relative to the track via `PrepaintBounds` + `window.use_keyed_state`, snaps before frame-0 bounds exist, glides via `spring_crit()` under `MotionPolicy::Full` and snaps immediately under `MotionPolicy::Reduced`, and avoids `Role::MenuItemRadio` or `.aria_expanded(...)` to preserve Windows UIA `InvokePattern`.
 
 ### Unified Top Bar & Platform-Adaptive Window Chrome (`TopBar`, `TopBarTabStrip`, `WindowCaptionBar`)

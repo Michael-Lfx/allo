@@ -164,7 +164,7 @@ impl ChatFeed {
                 .rounded(self.theme.radius_control())
                 .when(has_body, |row| {
                     row.cursor_pointer()
-                        .hover(|style| style.bg(self.theme.output_soft()))
+                        .hover(|style| style.bg(self.theme.hover_bg()))
                 })
                 .when(has_body, |row| {
                     row.child(
@@ -295,7 +295,7 @@ impl ChatFeed {
                 .gap(self.theme.space(8.))
                 .when(has_target, |el| {
                     el.cursor_pointer()
-                        .hover(|style| style.bg(self.theme.output_soft()))
+                        .hover(|style| style.bg(self.theme.hover_bg()))
                 })
                 .child(status_mark)
                 .child(
@@ -550,7 +550,7 @@ impl ChatFeed {
                 .gap(self.theme.space(8.))
                 .when(expandable, |row| {
                     row.cursor_pointer()
-                        .hover(|style| style.bg(self.theme.output_soft()))
+                        .hover(|style| style.bg(self.theme.hover_bg()))
                 })
                 .child(
                     div()
@@ -717,7 +717,7 @@ impl ChatFeed {
         .items_center()
         .gap(self.theme.space(6.))
         .cursor_pointer()
-        .hover(|style| style.bg(self.theme.output_soft()))
+        .hover(|style| style.bg(self.theme.hover_bg()))
         .child(self.progress_title(summary_text, state))
         .child(div().flex_none().text_color(self.theme.muted()).child(
             if fold.expanded {

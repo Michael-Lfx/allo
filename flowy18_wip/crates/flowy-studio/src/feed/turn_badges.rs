@@ -409,7 +409,7 @@ impl ChatFeed {
                 .w_full()
                 .rounded(self.theme.radius_control())
                 .cursor_pointer()
-                .hover(|s| s.bg(self.theme.output_soft()))
+                .hover(|s| s.bg(self.theme.hover_bg()))
                 .child(content)
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(crate::ports::InspectRequest::Work {
