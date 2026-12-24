@@ -417,8 +417,7 @@ pub struct SessionRecord {
     /// filtering without mutating local history or guessing legacy scopes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub turn_context_scopes: BTreeMap<String, String>,
-    /// Last explicitly chosen session permission mode (persisted for history
-    /// indication & audit; runtime always falls back to `Auto` on cold start).
+    /// Last explicitly chosen permission mode, restored for root sessions at startup.
     #[serde(default, skip_serializing_if = "PermissionMode::is_default")]
     pub permission_mode: PermissionMode,
 }

@@ -2008,7 +2008,6 @@ impl StudioPanel {
                 &self.i18n,
             ),
             i18n: self.i18n.clone(),
-            full_access_roots: self.read_snapshot.full_access_root_ids(),
             on_action,
         }
         .into_any_element()

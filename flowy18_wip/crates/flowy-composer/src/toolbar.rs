@@ -226,7 +226,7 @@ impl ComposerView {
         let label = if full_access {
             self.t("chat.full_access")
         } else {
-            self.t("permission.smart_approval_recommended")
+            self.t("permission.smart_approval")
         };
         let open = self.state.permission_menu_open;
         let (bg, fg) = if full_access {

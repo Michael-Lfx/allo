@@ -229,9 +229,7 @@ pub(super) struct DeferredTerminalSlot {
 
 /// Process-local runtime permission state for one root session.
 ///
-/// Cold start, reconnect, and sign-out always reset `effective_mode` to
-/// [`flowy_agent_core::PermissionMode::Auto`] and clear
-/// `authorized_external_roots`.
+/// Boot restores only the chosen mode. Folder and file grants are ephemeral.
 #[derive(Clone, Debug, Default)]
 pub(super) struct SessionPermissionRuntime {
     pub(super) effective_mode: flowy_agent_core::PermissionMode,
@@ -317,7 +315,7 @@ pub(super) struct HostState {
     /// (`approved_tool_calls`, `pending_provider_approvals`, `denied_tool_turns`,
     /// `irreversible_write_bypasses`).
     pub(super) approvals: ApprovalGate,
-    /// Per-root-session runtime permission mode (`Auto` on cold start / sign-out),
+    /// Per-root-session runtime permission mode (reset on sign-out),
     /// monotonic `permission_epoch`, and session-scoped authorized external folders.
     pub(super) session_permissions:
         Mutex<HashMap<String, SessionPermissionRuntime>>,
@@ -467,6 +465,8 @@ fn env_semantic_verify_enabled() -> bool {
 }
 
 impl HostState {
+    pub(super) const INITIAL_SERVICE_EPOCH: u64 = 1;
+
     /// `web_search` bound to the network master switch and a router that is
     /// built on first use.
     pub(super) fn web_search_tool(
@@ -622,7 +622,7 @@ impl HostState {
             knowledge_bodies: Mutex::new(Arc::new(HashMap::new())),
             initializing: Mutex::new(true),
             context_generation: AtomicU64::new(0),
-            service_epoch: AtomicU64::new(1),
+            service_epoch: AtomicU64::new(Self::INITIAL_SERVICE_EPOCH),
             route_revision: AtomicU64::new(1),
             active_route: Mutex::new(ActiveServiceRoute::Unconfigured),
             confirmed_session_routes: Mutex::new(HashMap::new()),

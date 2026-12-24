@@ -750,7 +750,7 @@ impl StudioPanel {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
-        let auto_label = self.t("permission.smart_approval_recommended");
+        let auto_label = self.t("permission.smart_approval");
         let full_label = self.t("chat.full_access");
         let auto_hint = self.t("permission.smart_approval_hint");
         let full_hint = self.t("permission.full_access_hint");
