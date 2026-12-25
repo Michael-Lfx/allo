@@ -297,7 +297,6 @@ impl SegmentedControl {
     }
 
     /// Use an ink underline on a bare track without changing tab geometry.
-    #[must_use]
     pub const fn underlined(mut self) -> Self {
         self.underlined = true;
         self
@@ -442,7 +441,8 @@ impl Element for SegmentedPillTrack {
             if self.underlined && drawn.width > 0.5 {
                 let line = Bounds::new(
                     gpui::point(
-                        bounds.origin.x + px(drawn.rel_x + drawn.width * 0.25),
+                        bounds.origin.x
+                            + px(drawn.width.mul_add(0.25, drawn.rel_x)),
                         bounds.origin.y + bounds.size.height - px(2.),
                     ),
                     gpui::size(px(drawn.width * 0.5), px(2.)),
@@ -915,18 +915,17 @@ mod tests {
                     dark,
                 );
                 let ink = gpui::Hsla::from(theme.selected_ink());
+                let expected_width = f32::from(original.size.width) * 0.5;
+                let expected_center =
+                    f32::from(original.origin.x) + expected_width;
                 assert!(window.painted_quads().into_iter().any(|q| {
                     let width = q.bounds.size.width.0 / scale;
-                    let center = q.bounds.origin.x.0 / scale + width * 0.5;
+                    let center =
+                        width.mul_add(0.5, q.bounds.origin.x.0 / scale);
                     q.background.as_solid() == Some(ink)
                         && (q.bounds.size.height.0 / scale - 2.).abs() < 0.5
-                        && (width - f32::from(original.size.width) * 0.5).abs()
-                            < 1.
-                        && (center
-                            - f32::from(original.origin.x)
-                            - f32::from(original.size.width) * 0.5)
-                            .abs()
-                            < 1.
+                        && (width - expected_width).abs() < 1.
+                        && (center - expected_center).abs() < 1.
                 }));
             });
         }

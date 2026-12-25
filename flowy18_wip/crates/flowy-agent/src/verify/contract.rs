@@ -2,7 +2,7 @@
 
 mod assertion_eval;
 mod schema_rules;
-pub(crate) use schema_rules::forbids_file_outputs;
+pub use schema_rules::forbids_file_outputs;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -480,8 +480,8 @@ mod tests {
     fn file_prohibition_only_suppresses_inferred_outputs() {
         let brief = "核对十页 PPT，报价 30 万，不要创建文件。";
         let inferred = BriefContract::from_brief(brief);
-        assert!(inferred.required_items.is_empty());
-        assert!(inferred.objects.is_empty());
+        assert_eq!(inferred.required_items, []);
+        assert_eq!(inferred.objects, []);
         let explicit = RequiredDeliverable {
             filename: Some("slides.pptx".into()),
             extension: "pptx".into(),

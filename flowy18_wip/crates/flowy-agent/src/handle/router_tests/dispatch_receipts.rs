@@ -69,8 +69,8 @@ fn existing_project_dispatch_checks_the_resolved_workspace_before_enqueue() {
     ] {
         assert_eq!(f.send(req).err(), Some("PROJECT_WORKSPACE_REQUIRED"));
     }
-    assert!(f.queue.all().unwrap().is_empty());
-    assert!(f.engine().child_sessions(&f.router).is_empty());
+    assert_eq!(f.queue.all().unwrap(), []);
+    assert_eq!(f.engine().child_sessions(&f.router), []);
     let new_work = f.send(task("在当前工作区创建一个新项目", false)).unwrap();
     let continued = f
         .send(DispatchWorkRequest {

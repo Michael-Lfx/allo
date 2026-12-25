@@ -320,7 +320,7 @@ fn is_inventory_filename(clause: &str, candidate: &str) -> bool {
 
 /// A prohibition on writing files applies to inferred outputs only. A
 /// read-only *source* (e.g. "只读原表，另存报告") is not a global prohibition.
-pub(crate) fn forbids_file_outputs(brief: &str) -> bool {
+pub fn forbids_file_outputs(brief: &str) -> bool {
     let lower = brief.to_ascii_lowercase();
     [
         "不要创建文件",

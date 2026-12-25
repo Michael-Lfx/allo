@@ -266,7 +266,7 @@ pub(super) fn validate_dependency_spec(
     Ok(())
 }
 
-/// Conservative fallback for callers that predate requires_existing_project.
+/// Conservative fallback for callers that predate `requires_existing_project`.
 /// Require both a local referent and an operation on existing content.
 pub(super) fn needs_local_project(brief: &str) -> bool {
     let lower = brief.to_ascii_lowercase();
