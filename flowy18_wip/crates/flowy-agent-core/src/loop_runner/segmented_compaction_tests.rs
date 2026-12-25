@@ -5,9 +5,9 @@ use std::collections::HashSet;
 
 use rpi_agent::AgentMessage;
 use rpi_ai::types::{
-    Api, AssistantMessage, Content, StopReason, ThinkingContent,
-    ThinkingContentType, ToolCall, ToolCallType, ToolResultMessage,
-    ToolResultRole, UserContent, UserMessage,
+    Api, AssistantMessage, Content, ImageContent, ImageContentType, StopReason,
+    ThinkingContent, ThinkingContentType, ToolCall, ToolCallType,
+    ToolResultMessage, ToolResultRole, UserContent, UserMessage,
 };
 
 use super::super::checkpoint_evidence::{
@@ -995,4 +995,199 @@ fn retry_recalculates_budget_deterministically_and_recovers_after_payload_reduct
         estimate_message_tokens(&ok1[0]),
         estimate_message_tokens(&ok2[0])
     );
+}
+
+fn png_img(w: u32, h: u32, noisy: bool) -> Result<ImageContent, String> {
+    use base64::Engine as _;
+    let img = image::ImageBuffer::from_fn(w, h, |x, y| {
+        let v = if noisy {
+            ((x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(2_246_822_519))
+                >> 24) as u8
+        } else {
+            (x % 256) as u8
+        };
+        image::Rgb([v, v.wrapping_mul(3), (y % 256) as u8])
+    });
+    let mut buf = Vec::new();
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
+    Ok(ImageContent {
+        kind: ImageContentType,
+        data: std::sync::Arc::from(b64),
+        mime_type: "image/png".into(),
+    })
+}
+
+fn run_budget(
+    messages: Vec<AgentMessage>,
+    active: usize,
+    win: u64,
+    max_out: u64,
+) -> Result<Vec<AgentMessage>, super::BudgetExceededError> {
+    let prov = human_provenance(&messages);
+    prepare_budgeted_turn_messages(BudgetedCompactionInput {
+        messages,
+        initial_provenance: &prov,
+        active_turn_start: active,
+        read_only_tools: &HashSet::new(),
+        system_prompt: "",
+        tools: &[],
+        dynamic_context_tail: None,
+        context_window: win,
+        max_tokens: max_out,
+    })
+}
+
+#[test]
+fn image_budget_toolcall_multimodal_and_watermark_preserve_pairing() {
+    // 1) Same image estimates identically across User / Assistant / ToolResult.
+    let img = png_img(800, 600, false).expect("800x600");
+    let u = AgentMessage::User(UserMessage::new(
+        UserContent::Blocks(vec![Content::Image(img.clone())]),
+        0,
+    ));
+    let mut a =
+        AssistantMessage::empty(Api::Other("test".into()), "flowy", "m", 0);
+    a.content = vec![Content::Image(img.clone())];
+    let mut p = tool_pair("", "", serde_json::json!({}), "", false);
+    if let AgentMessage::ToolResult(tr) = &mut p[1] {
+        tr.content = vec![Content::Image(img.clone())];
+    }
+    assert_eq!(
+        (
+            estimate_message_tokens(&u),
+            estimate_message_tokens(&AgentMessage::Assistant(Box::new(a))),
+            estimate_message_tokens(&p[1]),
+        ),
+        (769, 769, 769)
+    );
+
+    // 2) Dense normal compressed PNG (>200KB base64) uses visual budget (258), not text.
+    let noisy = png_img(300, 300, true).expect("noisy 300");
+    let n_msg = AgentMessage::User(UserMessage::new(
+        UserContent::Blocks(vec![Content::Image(noisy.clone())]),
+        0,
+    ));
+    assert!(
+        noisy.data.len() > 200_000 && estimate_message_tokens(&n_msg) == 262
+    );
+    let kept = run_budget(vec![n_msg], 0, 16_000, 2_000).expect("noisy passes");
+    assert_eq!(estimate_message_tokens(&kept[0]), 262);
+
+    // 3) Oversized decodable PNG (>1568px) is reduced; ToolResult ToolCall counts args.
+    let wide = png_img(2_000, 1_000, false).expect("2000x1000");
+    let mut wp = tool_pair("tc1", "w", serde_json::json!({}), "", false);
+    if let AgentMessage::ToolResult(tr) = &mut wp[1] {
+        tr.content = vec![
+            Content::Image(wide),
+            Content::ToolCall(ToolCall {
+                kind: ToolCallType,
+                id: "tc1".into(),
+                name: "w".into(),
+                arguments: serde_json::json!({"p": ascii_tokens(800)}),
+                thought_signature: None,
+                namespace: None,
+                recorded: None,
+            }),
+        ];
+    }
+    assert!(estimate_message_tokens(&wp[1]) >= 2_667 + 820);
+    let red = run_budget(vec![wp[1].clone()], 0, 16_000, 2_000).expect("red");
+    assert!((2_460..3_487).contains(&estimate_message_tokens(&red[0])));
+
+    // 4) Unbounded/abnormal images: old compacted away; active blocked fail-closed.
+    let mut bomb = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    bomb.extend_from_slice(&10_000_u32.to_be_bytes());
+    bomb.extend_from_slice(&10_000_u32.to_be_bytes());
+    bomb.extend_from_slice(&[8, 2, 0, 0, 0]);
+    let crc = bomb[12..].iter().fold(!0_u32, |c, &x| {
+        (0..8).fold(c ^ u32::from(x), |a, _| {
+            (a >> 1) ^ (0xEDB8_8320 & (0_u32.wrapping_sub(a & 1)))
+        })
+    });
+    bomb.extend_from_slice(&(!crc).to_be_bytes());
+    let bomb_b64 = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        &bomb,
+    );
+    for (mime, data) in [
+        ("image/svg+xml", "PHN2Zy8+"),
+        ("image/png", "not-base64!!!"),
+        ("image/png", bomb_b64.as_str()),
+    ] {
+        let m = AgentMessage::User(UserMessage::new(
+            UserContent::Blocks(vec![Content::Image(ImageContent {
+                kind: ImageContentType,
+                data: std::sync::Arc::from(data),
+                mime_type: mime.into(),
+            })]),
+            0,
+        ));
+        assert!(estimate_message_tokens(&m) >= 3_283);
+        assert!(
+            run_budget(vec![m.clone(), user_msg("ok")], 1, 300_000, 16_000)
+                .is_ok()
+        );
+        let err = run_budget(vec![m.clone()], 0, 300_000, 16_000)
+            .expect_err("active abnormal image fails closed");
+        assert!(
+            err.unbounded_image_reason.is_some()
+                && err.to_string().contains("context_limit_exceeded")
+        );
+        assert!(
+            verify_final_outbound_budget_with_tools_tokens(
+                &[m],
+                None,
+                "",
+                0,
+                300_000,
+                16_000,
+            )
+            .is_err()
+        );
+    }
+
+    // 5) Multimodal + large tool at exact 85% trigger (10,710) vs +1 preserves pairing.
+    let mut base = vec![
+        AgentMessage::User(UserMessage::new(
+            UserContent::Blocks(vec![
+                Content::text(ascii_tokens(2_231)),
+                Content::Image(img.clone()),
+            ]),
+            0,
+        )),
+        assistant_text(&ascii_tokens(2_996)),
+    ];
+    base.extend(tool_pair(
+        "c-h",
+        "read_sheet",
+        serde_json::json!({"body": ascii_tokens(1_200)}),
+        &ascii_tokens(1_500),
+        false,
+    ));
+    let used: usize = base.iter().map(estimate_message_tokens).sum();
+    let pad = 10_710 - used - 4;
+    let mut at = base.clone();
+    at.push(user_msg(&ascii_tokens(pad)));
+    assert_eq!(run_budget(at, 4, 16_000, 2_000).expect("at 85%").len(), 5);
+
+    base.push(user_msg(&ascii_tokens(pad + 1)));
+    base.extend(tool_pair(
+        "c-mm",
+        "render",
+        serde_json::json!({}),
+        "ok",
+        false,
+    ));
+    if let AgentMessage::ToolResult(tr) = base.last_mut().expect("last") {
+        tr.content.push(Content::Image(img));
+    }
+    let out = run_budget(base, 4, 16_000, 2_000).expect("over 85%");
+    assert!(!matches!(out.get(1), Some(AgentMessage::ToolResult(_))));
+    assert!(matches!(
+        out.last(),
+        Some(AgentMessage::ToolResult(r)) if r.tool_call_id == "c-mm"
+    ));
 }

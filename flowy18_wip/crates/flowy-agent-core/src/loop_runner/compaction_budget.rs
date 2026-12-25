@@ -6,11 +6,26 @@
 //! tokenizer counts). Does not perform stratum cutting or checkpoint rendering.
 
 use std::fmt;
+use std::io::Cursor;
 use std::sync::Arc;
 
+use base64::Engine as _;
 use flowy_agent_store::BudgetPolicyTable;
+use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use rpi_agent::{AgentMessage, AgentTool};
-use rpi_ai::types::{Content, UserContent};
+use rpi_ai::types::{
+    Content, Context as RpiContext, ImageContent, Message as RpiMessage,
+    UserContent,
+};
+
+use crate::multimodal::{
+    MAX_ENCODED_IMAGE_BYTES, MAX_IMAGE_DECODE_ALLOC_BYTES, MAX_IMAGE_DIMENSION,
+    MAX_IMAGE_LONG_EDGE, MAX_IMAGE_PIXELS, MAX_IMAGE_RAW_BYTES,
+    normalize_vision_image_mime,
+};
 
 /// Conservative finite fallback window when provider `context_window == 0`.
 /// Never treated as unbounded/infinite.
@@ -26,6 +41,10 @@ const SOFT_TARGET_PERCENT: usize = 55;
 const MAX_KEEP_RECENT_TOKENS: usize = 24_000;
 /// Fixed per-tool JSON schema framing overhead in approximate token estimates.
 const TOOL_SCHEMA_OVERHEAD: usize = 16;
+/// Fixed per-tool-call JSON framing overhead in approximate token estimates.
+const TOOL_CALL_OVERHEAD: usize = 16;
+/// Conservative vision token ceiling for a max-bounded (`1568x1568`) image.
+const MAX_BOUNDED_IMAGE_TOKENS: usize = 3_279;
 /// Fixed per-message framing overhead in approximate token estimates.
 pub const MESSAGE_OVERHEAD: usize = 4;
 
@@ -196,6 +215,7 @@ pub(super) struct BudgetExceededError {
     pub(super) message_tokens: usize,
     pub(super) dynamic_tail_tokens: usize,
     pub(super) output_reserve_tokens: usize,
+    pub(super) unbounded_image_reason: Option<&'static str>,
 }
 
 impl fmt::Display for BudgetExceededError {
@@ -204,16 +224,19 @@ impl fmt::Display for BudgetExceededError {
             self.context_window,
             self.output_reserve_tokens,
         );
+        f.write_str("context_limit_exceeded: ")?;
+        if let Some(reason) = self.unbounded_image_reason {
+            write!(f, "outbound image blocked ({reason}); ")?;
+        }
         write!(
             f,
-            "context_limit_exceeded: final request estimate ({} estimated tokens including safety margin: system={}, tools={}, messages={}, dynamic_tail={}, output_reserve={}, safety_margin={}) exceeds effective context window ({} tokens) after maximum safe compaction",
+            "final request estimate ({} estimated tokens including safety margin: system={}, tools={}, messages={}, dynamic_tail={}, output_reserve={}, safety_margin={safety_margin}) exceeds effective context window ({} tokens) after maximum safe compaction",
             self.total_tokens,
             self.system_tokens,
             self.tools_tokens,
             self.message_tokens,
             self.dynamic_tail_tokens,
             self.output_reserve_tokens,
-            safety_margin,
             self.context_window,
         )
     }
@@ -293,48 +316,291 @@ pub fn output_reserve_tokens(context_window: u64, max_tokens: u64) -> usize {
     }
 }
 
+enum ImageClass {
+    Bounded(u32, u32),
+    Oversized(u32, u32, usize, Vec<u8>),
+    Unbounded(&'static str, usize),
+}
+
+/// Conservative pixel/tile vision envelope (heuristic, not an exact tokenizer):
+/// covers `ceil(w*h/750)`, 512-tile (`85+170*tx*ty`), 768-tile (`258*gx*gy`).
+fn vision_tokens_for_dims(width: u32, height: u32) -> usize {
+    let (w, h) = (u64::from(width), u64::from(height));
+    let t512 = w.div_ceil(512).saturating_mul(h.div_ceil(512));
+    let t768 = w.div_ceil(768).saturating_mul(h.div_ceil(768));
+    let est = w
+        .saturating_mul(h)
+        .div_ceil(750)
+        .max(85_u64.saturating_add(170_u64.saturating_mul(t512)))
+        .max(258_u64.saturating_mul(t768));
+    usize::try_from(est).unwrap_or(usize::MAX)
+}
+
+fn open_checked_decoder(raw: &[u8]) -> Result<impl ImageDecoder, &'static str> {
+    let mut rdr = ImageReader::new(Cursor::new(raw))
+        .with_guessed_format()
+        .map_err(|_| "unreadable_image_header")?;
+    if !matches!(
+        rdr.format(),
+        Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)
+    ) {
+        return Err("unsupported_raster_format");
+    }
+    let mut lim = Limits::default();
+    lim.max_image_width = Some(MAX_IMAGE_DIMENSION);
+    lim.max_image_height = Some(MAX_IMAGE_DIMENSION);
+    lim.max_alloc = Some(MAX_IMAGE_DECODE_ALLOC_BYTES);
+    rdr.limits(lim);
+    rdr.into_decoder()
+        .map_err(|_| "invalid_or_oversized_header")
+}
+
+fn classify_image(img: &ImageContent) -> ImageClass {
+    let bad = |reason: &'static str, dims: Option<(u32, u32)>| {
+        let d = dims.map_or(0, |(w, h)| vision_tokens_for_dims(w, h));
+        let p = if img.data.len() > MAX_ENCODED_IMAGE_BYTES.div_ceil(3) * 4 {
+            img.data.len().div_ceil(4)
+        } else {
+            estimate_text_tokens(&img.data)
+        };
+        ImageClass::Unbounded(reason, MAX_BOUNDED_IMAGE_TOKENS.max(d).max(p))
+    };
+    if normalize_vision_image_mime(&img.mime_type, None).is_none() {
+        return bad("unsupported_mime", None);
+    }
+    if img.data.is_empty()
+        || u64::try_from(img.data.len()).unwrap_or(u64::MAX)
+            > MAX_IMAGE_RAW_BYTES.div_ceil(3) * 4
+    {
+        return bad("raw_payload_exceeds_cap", None);
+    }
+    let Ok(raw) =
+        base64::engine::general_purpose::STANDARD.decode(img.data.as_bytes())
+    else {
+        return bad("invalid_base64", None);
+    };
+    if raw.is_empty() {
+        return bad("empty_image_data", None);
+    }
+    let (w, h, bytes) = match open_checked_decoder(&raw) {
+        Ok(dec) => {
+            let (w, h) = dec.dimensions();
+            (w, h, dec.total_bytes())
+        }
+        Err(reason) => return bad(reason, None),
+    };
+    if w == 0
+        || h == 0
+        || w > MAX_IMAGE_DIMENSION
+        || h > MAX_IMAGE_DIMENSION
+        || u64::from(w).saturating_mul(u64::from(h)) > MAX_IMAGE_PIXELS
+        || bytes > MAX_IMAGE_DECODE_ALLOC_BYTES
+    {
+        let dims = (w > 0 && h > 0).then_some((w, h));
+        return bad("image_exceeds_decode_limits", dims);
+    }
+    if w <= MAX_IMAGE_LONG_EDGE
+        && h <= MAX_IMAGE_LONG_EDGE
+        && raw.len() <= MAX_ENCODED_IMAGE_BYTES
+    {
+        ImageClass::Bounded(w, h)
+    } else {
+        ImageClass::Oversized(w, h, raw.len(), raw)
+    }
+}
+
+fn reduce_oversized_image(img: &mut ImageContent, raw: &[u8]) {
+    let Ok(mut dec) = open_checked_decoder(raw) else {
+        return;
+    };
+    let orient = dec.orientation().unwrap_or(Orientation::NoTransforms);
+    let Ok(mut pic) = DynamicImage::from_decoder(dec) else {
+        return;
+    };
+    pic.apply_orientation(orient);
+    if pic.width().max(pic.height()) > MAX_IMAGE_LONG_EDGE {
+        pic = pic.resize(
+            MAX_IMAGE_LONG_EDGE,
+            MAX_IMAGE_LONG_EDGE,
+            FilterType::Triangle,
+        );
+    }
+    for (edge, q) in [(None, 85), (None, 65), (None, 45), (Some(1_024), 45)] {
+        let rgb = match edge {
+            Some(e) => pic.resize(e, e, FilterType::Triangle).to_rgb8(),
+            None => pic.to_rgb8(),
+        };
+        let mut buf = Vec::new();
+        let ok = JpegEncoder::new_with_quality(&mut buf, q)
+            .encode_image(&rgb)
+            .is_ok();
+        if ok && buf.len() <= MAX_ENCODED_IMAGE_BYTES {
+            "image/jpeg".clone_into(&mut img.mime_type);
+            img.data = Arc::from(
+                base64::engine::general_purpose::STANDARD.encode(&buf),
+            );
+            return;
+        }
+    }
+}
+
+/// Conservatively reduces decodable oversized images across all roles to fit
+/// `MAX_IMAGE_LONG_EDGE` and `MAX_ENCODED_IMAGE_BYTES`.
+pub(super) fn normalize_outbound_images(messages: &mut [AgentMessage]) {
+    for msg in messages {
+        let blocks = match msg {
+            AgentMessage::User(u) => match &mut u.content {
+                UserContent::Blocks(b) => Some(b.as_mut_slice()),
+                UserContent::Text(_) => None,
+            },
+            AgentMessage::Assistant(a) => Some(a.content.as_mut_slice()),
+            AgentMessage::ToolResult(r) => Some(r.content.as_mut_slice()),
+            AgentMessage::Custom(_) => None,
+        };
+        for block in blocks.into_iter().flatten() {
+            if let Content::Image(img) = block
+                && let ImageClass::Oversized(_, _, _, raw) = classify_image(img)
+            {
+                reduce_oversized_image(img, &raw);
+            }
+        }
+    }
+}
+
+fn measure_blocks(blocks: &[Content]) -> (usize, Option<&'static str>) {
+    blocks.iter().fold((0_usize, None), |(toks, bad), b| {
+        let (t, err) = match b {
+            Content::Text(t) => (estimate_text_tokens(&t.text), None),
+            Content::Thinking(t) => (estimate_text_tokens(&t.thinking), None),
+            Content::ToolCall(c) => (
+                estimate_text_tokens(&c.id)
+                    .saturating_add(estimate_text_tokens(&c.name))
+                    .saturating_add(
+                        c.namespace.as_deref().map_or(0, estimate_text_tokens),
+                    )
+                    .saturating_add(estimate_text_tokens(
+                        &c.arguments.to_string(),
+                    ))
+                    .saturating_add(TOOL_CALL_OVERHEAD),
+                None,
+            ),
+            Content::Image(img) => match classify_image(img) {
+                ImageClass::Bounded(w, h) => {
+                    (vision_tokens_for_dims(w, h), None)
+                }
+                ImageClass::Oversized(w, h, bytes, _) => (
+                    vision_tokens_for_dims(w, h).saturating_add(
+                        bytes
+                            .saturating_sub(MAX_ENCODED_IMAGE_BYTES)
+                            .div_ceil(3),
+                    ),
+                    Some("oversized_image_unreducible"),
+                ),
+                ImageClass::Unbounded(reason, t) => (t, Some(reason)),
+            },
+        };
+        (toks.saturating_add(t), bad.or(err))
+    })
+}
+
+fn measure_user_content(
+    content: &UserContent,
+) -> (usize, Option<&'static str>) {
+    match content {
+        UserContent::Text(t) => (estimate_text_tokens(t), None),
+        UserContent::Blocks(b) => measure_blocks(b),
+    }
+}
+
+#[must_use]
+pub(super) fn first_unbounded_image(
+    messages: &[AgentMessage],
+) -> Option<&'static str> {
+    messages.iter().find_map(|msg| match msg {
+        AgentMessage::User(u) => measure_user_content(&u.content).1,
+        AgentMessage::Assistant(a) => measure_blocks(&a.content).1,
+        AgentMessage::ToolResult(r) => measure_blocks(&r.content).1,
+        AgentMessage::Custom(_) => None,
+    })
+}
+
 /// Estimates outbound token cost of one `AgentMessage`, ALWAYS counting any
-/// `Content::Thinking` currently present in the message.
+/// `Content::Thinking` present and applying role-consistent block accounting.
 #[must_use]
 pub(super) fn estimate_message_tokens(message: &AgentMessage) -> usize {
     let body = match message {
-        AgentMessage::User(user) => match &user.content {
-            UserContent::Text(text) => estimate_text_tokens(text),
-            UserContent::Blocks(blocks) => blocks
-                .iter()
-                .map(|b| match b {
-                    Content::Text(t) => estimate_text_tokens(&t.text),
-                    Content::Image(_) => 1_024,
-                    _ => 0,
-                })
-                .sum(),
-        },
-        AgentMessage::Assistant(assistant) => assistant
-            .content
-            .iter()
-            .map(|c| match c {
-                Content::Text(t) => estimate_text_tokens(&t.text),
-                Content::Thinking(t) => estimate_text_tokens(&t.thinking),
-                Content::ToolCall(call) => estimate_text_tokens(&call.name)
-                    .saturating_add(estimate_text_tokens(
-                        &call.arguments.to_string(),
-                    )),
-                Content::Image(_) => 256,
-            })
-            .sum(),
-        AgentMessage::ToolResult(result) => result
-            .content
-            .iter()
-            .map(|c| match c {
-                Content::Text(t) => estimate_text_tokens(&t.text),
-                Content::Thinking(t) => estimate_text_tokens(&t.thinking),
-                Content::ToolCall(_) => 16,
-                Content::Image(_) => 256,
-            })
-            .sum(),
+        AgentMessage::User(u) => measure_user_content(&u.content).0,
+        AgentMessage::Assistant(a) => measure_blocks(&a.content).0,
+        AgentMessage::ToolResult(r) => measure_blocks(&r.content)
+            .0
+            .saturating_add(estimate_text_tokens(&r.tool_call_id))
+            .saturating_add(estimate_text_tokens(&r.tool_name)),
         AgentMessage::Custom(_) => 0,
     };
     body.saturating_add(MESSAGE_OVERHEAD)
+}
+
+/// Pre-send guard verifying a materialized `rpi_ai::types::Context` against
+/// `hard_window` and blocking any unreduced oversized/abnormal image.
+pub(super) fn verify_rpi_context_budget(
+    context: &RpiContext,
+    context_window: u64,
+    max_tokens: u64,
+) -> Result<(), BudgetExceededError> {
+    let budget = ContextBudget::for_route(context_window, max_tokens);
+    let system_tokens =
+        estimate_system_tokens(context.system_prompt.as_deref().unwrap_or(""));
+    let tools_tokens: usize = context
+        .tools
+        .iter()
+        .map(|s| {
+            estimate_tool_schema_tokens(
+                &s.name,
+                &s.description,
+                &s.parameters.as_value().to_string(),
+            )
+        })
+        .sum();
+    let (message_tokens, unbounded_image_reason) = context
+        .messages
+        .iter()
+        .fold((0_usize, None), |(sum, bad), msg| {
+            let (body, err) = match msg {
+                RpiMessage::User(u) => measure_user_content(&u.content),
+                RpiMessage::Assistant(a) => measure_blocks(&a.content),
+                RpiMessage::ToolResult(r) => {
+                    let (t, err) = measure_blocks(&r.content);
+                    (
+                        t.saturating_add(estimate_text_tokens(&r.tool_call_id))
+                            .saturating_add(estimate_text_tokens(&r.tool_name)),
+                        err,
+                    )
+                }
+            };
+            (
+                sum.saturating_add(body.saturating_add(MESSAGE_OVERHEAD)),
+                bad.or(err),
+            )
+        });
+    let total_tokens = system_tokens
+        .saturating_add(tools_tokens)
+        .saturating_add(message_tokens)
+        .saturating_add(budget.output_reserve)
+        .saturating_add(budget.safety_margin());
+    if total_tokens <= budget.hard_window && unbounded_image_reason.is_none() {
+        Ok(())
+    } else {
+        Err(BudgetExceededError {
+            total_tokens,
+            context_window: budget.hard_window,
+            system_tokens,
+            tools_tokens,
+            message_tokens,
+            dynamic_tail_tokens: 0,
+            output_reserve_tokens: budget.output_reserve,
+            unbounded_image_reason,
+        })
+    }
 }
 
 /// Removes `Content::Thinking` blocks ONLY from completed prior turns

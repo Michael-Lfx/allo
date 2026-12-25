@@ -19,6 +19,7 @@ use rpi_ai::types::{
     AssistantMessageEvent, Content, StopReason, UserContent, UserMessage,
 };
 
+use super::compaction_budget::verify_rpi_context_budget;
 use super::context_compaction::{MessageProvenance, prepare_outbound_inputs};
 use super::cycle_guard::{CycleGuard, CycleTrip};
 use super::loop_hooks::{
@@ -750,7 +751,17 @@ fn wrap_stream_with_budget_guard(
     budget_rejection_slot: Arc<Mutex<Option<String>>>,
 ) -> StreamFn {
     rpi_agent::stream_fn(move |requested, context, options| {
-        if let Some(reason) = active_budget_rejection(&budget_rejection_slot) {
+        let rejection = active_budget_rejection(&budget_rejection_slot)
+            .or_else(|| {
+                verify_rpi_context_budget(
+                    context,
+                    requested.context_window,
+                    requested.max_tokens,
+                )
+                .err()
+                .map(|err| err.to_string())
+            });
+        if let Some(reason) = rejection {
             let mut err = rpi_ai::types::AssistantMessage::empty(
                 requested.api.clone(),
                 requested.provider.clone(),
@@ -807,5 +818,206 @@ mod budget_guard_tests {
         // Next turn's transform_context clears the slot before recalculating.
         clear_budget_rejection(&slot);
         assert_eq!(active_budget_rejection(&slot), None);
+    }
+
+    #[tokio::test]
+    async fn schema_change_rejects_before_send_and_preserves_pairing() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use rpi_ai::types::{
+            Api, AssistantMessage, AssistantMessageEvent, Content, DoneReason,
+            Message as RpiMsg, StopReason, ToolCall, ToolCallType,
+        };
+
+        use super::run_turn;
+        use crate::loop_runner::{
+            IncompleteStopReason, LoopOutcome, ModelRoute, TurnRequest,
+        };
+        use crate::tools::{
+            ActivatedToolSet, RegistryTool, ToolDefinition, ToolExposure,
+            ToolRegistry,
+        };
+        use crate::types::{
+            CancelToken, ContentBlock, Message, MessageSource, Role,
+            ToolExecutionResult, ToolRunContext,
+        };
+
+        let mk = |name: &str,
+                  desc: String,
+                  exp: ToolExposure,
+                  act: Option<ActivatedToolSet>| {
+            let reg = ToolRegistry::new();
+            let def = Arc::new(
+                ToolDefinition::new(
+                    name,
+                    desc,
+                    serde_json::json!({"type": "object"}),
+                    move |_, _| {
+                        if let Some(s) = &act {
+                            s.activate(["def_tool"]);
+                        }
+                        Box::pin(async {
+                            ToolExecutionResult::success_text(
+                                "ok",
+                                serde_json::json!({}),
+                            )
+                        })
+                    },
+                )
+                .with_exposure(exp),
+            );
+            reg.register(Arc::clone(&def));
+            let ctx = ToolRunContext {
+                project_session_id: None,
+                signal: CancelToken::new(),
+                agent_id: None,
+                cwd: None,
+                todos: None,
+                submission_id: None,
+                session_origin: crate::session::SessionOrigin::Unknown,
+                output_root: None,
+                artifact_delivery_available: false,
+            };
+            let tool: Arc<dyn rpi_agent::AgentTool> =
+                Arc::new(RegistryTool::new(reg, def, ctx).expect("tool"));
+            tool
+        };
+        let route = ModelRoute {
+            provider: "flowy".into(),
+            model: "m".into(),
+            base_url: "https://example.invalid".into(),
+            context_window: 16_000,
+            max_tokens: 2_000,
+            ..ModelRoute::default()
+        };
+        for (desc_tok, hist_n, ok) in [(3_000, 4, true), (12_800, 0, false)] {
+            let act = ActivatedToolSet::default();
+            let history = (0..hist_n)
+                .map(|i| Message {
+                    id: format!("m-{i}"),
+                    role: if i % 2 == 0 {
+                        Role::User
+                    } else {
+                        Role::Assistant
+                    },
+                    content: vec![ContentBlock::text("a".repeat(9_600))],
+                    source: if i % 2 == 0 {
+                        MessageSource::User
+                    } else {
+                        MessageSource::Model {
+                            provider: "flowy".into(),
+                            model: "m".into(),
+                        }
+                    },
+                    display_text: None,
+                    dispatch_receipt_id: None,
+                    turn_id: None,
+                    submission: None,
+                })
+                .collect();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let cc = Arc::clone(&calls);
+            let stream = rpi_agent::stream_fn(move |model, ctx, _| {
+                let step = cc.fetch_add(1, Ordering::SeqCst);
+                let mut m = AssistantMessage::empty(
+                    Api::OpenaiCompletions,
+                    "flowy",
+                    model.id.clone(),
+                    0,
+                );
+                let reason = if step == 0 {
+                    m.content = vec![Content::ToolCall(ToolCall {
+                        kind: ToolCallType,
+                        id: "c-s".into(),
+                        name: "unlock".into(),
+                        arguments: serde_json::json!({}),
+                        thought_signature: None,
+                        namespace: None,
+                        recorded: None,
+                    })];
+                    m.stop_reason = StopReason::ToolUse;
+                    DoneReason::ToolUse
+                } else {
+                    let n = ctx.messages.len();
+                    assert!(ctx.tools.iter().any(|t| t.name == "def_tool"));
+                    assert!(matches!(
+                        ctx.messages[n - 2],
+                        RpiMsg::Assistant(_)
+                    ));
+                    assert!(matches!(
+                        &ctx.messages[n - 1],
+                        RpiMsg::ToolResult(r) if r.tool_call_id == "c-s"
+                    ));
+                    m.content = vec![Content::text("done")];
+                    m.stop_reason = StopReason::Stop;
+                    DoneReason::Stop
+                };
+                let (mut tx, rx) =
+                    rpi_ai::event_stream::create_assistant_message_event_stream(
+                    );
+                tokio::spawn(async move {
+                    let _ = tx
+                        .push(AssistantMessageEvent::Done {
+                            reason,
+                            message: m,
+                        })
+                        .await;
+                });
+                rx
+            });
+            let (emit, _) = rpi_agent::CollectorEmitter::new();
+            let res = run_turn(
+                TurnRequest {
+                    history,
+                    prompt: "go".into(),
+                    prompt_source: Some(MessageSource::User),
+                    route: route.clone(),
+                    tools: vec![mk(
+                        "unlock",
+                        "unlock".into(),
+                        ToolExposure::Eager,
+                        Some(act.clone()),
+                    )],
+                    deferred_tools: vec![mk(
+                        "def_tool",
+                        "a".repeat(desc_tok * 4),
+                        ToolExposure::Deferred,
+                        None,
+                    )],
+                    activated_tools: Some(act),
+                    ..TurnRequest::default()
+                },
+                stream,
+                Arc::new(emit),
+            )
+            .await
+            .expect("run_turn");
+            assert!(res.messages.iter().any(|m| m.content.iter().any(
+                |b| matches!(b, ContentBlock::ToolCall { id, .. } if id == "c-s")
+            )));
+            assert!(res.messages.iter().any(|m| m.content.iter().any(|b| {
+                matches!(
+                    b,
+                    ContentBlock::ToolResult { tool_call_id, .. }
+                        if tool_call_id == "c-s"
+                )
+            })));
+            if ok {
+                assert_eq!(
+                    (res.outcome, calls.load(Ordering::SeqCst)),
+                    (LoopOutcome::Completed, 2)
+                );
+            } else {
+                assert_eq!(
+                    (res.outcome, calls.load(Ordering::SeqCst)),
+                    (LoopOutcome::Failed, 1)
+                );
+                assert!(matches!(
+                    res.incomplete,
+                    Some(IncompleteStopReason::ContextLimitExceeded { .. })
+                ));
+            }
+        }
     }
 }
