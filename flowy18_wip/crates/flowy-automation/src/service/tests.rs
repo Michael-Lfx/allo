@@ -789,3 +789,43 @@ async fn t5c_five_minutes_late_is_currently_missed() {
         assert_eq!(h.executor.calls.load(Ordering::SeqCst), 0);
     }
 }
+
+async fn check_pending(access: Access) {
+    let h = harness(Some(RunOutcome::Succeeded), LONG);
+    let task = h
+        .service
+        .create_pending(
+            "r-1",
+            AutomationInput {
+                access,
+                ..agent_task()
+            },
+        )
+        .unwrap();
+    h.service.set_signed_in(true);
+    assert!(matches!(
+        h.service.retry_run(task.id),
+        Err(ServiceError::NotVerified)
+    ));
+    let result = h.service.run_now(task.id);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        (
+            matches!(result, Err(ServiceError::NotVerified)),
+            h.service.history(task.id, 10).unwrap().len(),
+            h.executor.calls.load(Ordering::SeqCst)
+        ),
+        (true, 0, 0),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn t3d_pending_read() {
+    check_pending(Access::Read).await;
+}
+
+#[tokio::test]
+async fn t3d_pending_write() {
+    check_pending(Access::Write).await;
+}
