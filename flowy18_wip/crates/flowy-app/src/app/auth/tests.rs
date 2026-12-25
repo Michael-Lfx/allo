@@ -575,3 +575,92 @@ fn codex_r2_select_tier_install_failure_preserves_route_config_and_ui_consistenc
     drop(app);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn t8a_switch_does_not_import_previous_accounts_runs(cx: &TestAppContext) {
+    use crate::notifications::{
+        NotificationItem, NotificationStore, NotificationTab,
+    };
+    use flowy_automation::{
+        Access, Action, AutomationInput, AutomationStore, Run, RunStatus,
+        schedule::TriggerSpec,
+    };
+    use flowy_studio::AutomationView;
+
+    let root = test_root("switch-run-inbox");
+    let account = |id| crate::session::Session {
+        access_token: format!("test-{id}"),
+        email: format!("{id}@example.com"),
+        display_name: format!("User {id}"),
+        user_id: Some(id),
+    };
+    let a = account(101);
+    let b = account(202);
+    let store = NotificationStore::new(root.clone());
+    for session in [&a, &b] {
+        let key =
+            crate::disk::account_storage_key(session.user_id, &session.email);
+        let _ = store.load_or_init(&key, 1);
+    }
+    SessionStore::new(root.clone()).save(&a).unwrap();
+    let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
+    app.update(&mut vcx, |app, cx| {
+        let owner = app.studio.read(cx).agent.create_router_session().unwrap();
+        let service = app.automations.read(cx).service().unwrap().clone();
+        let task = service
+            .create_pending_in_scope(
+                &owner,
+                AutomationInput {
+                    title: "A only".into(),
+                    action: Action::Reminder {
+                        text: "Private".into(),
+                    },
+                    trigger: TriggerSpec::Once {
+                        scheduled_at_ms: 9_000_000_000_000,
+                    },
+                    access: Access::Read,
+                },
+                &serde_json::to_string(&flowy_agent::TurnScope::project(
+                    None,
+                    root.clone(),
+                ))
+                .unwrap(),
+            )
+            .unwrap();
+        let db =
+            AutomationStore::open(&root.join("automation/automations.sqlite3"))
+                .unwrap();
+        let mut run = Run::started(task.id, 10);
+        run.status = RunStatus::Succeeded;
+        run.finished_at_ms = Some(11);
+        db.save_run(&run).unwrap();
+        let key = NotificationItem::automation_run_key(&run.id.to_string());
+        app.load_account_notifications(false, cx);
+        let has_run = |app: &FlowyApp| {
+            app.notifications
+                .items(NotificationTab::All)
+                .iter()
+                .any(|item| item.event_key == key)
+        };
+        assert!(has_run(app));
+        app.activate_notification_by_key(&key, cx);
+        assert_eq!(
+            app.automations.read(cx).test_page().view,
+            AutomationView::Run(run.id)
+        );
+
+        app.auth
+            .update(cx, |auth, _| auth.set_session_for_test(Some(b.clone())));
+        app.on_auth_event(&super::AuthEvent::SignedIn(b), cx);
+        assert!(!has_run(app));
+        app.load_account_notifications(false, cx);
+        assert!(!has_run(app));
+        app.activate_notification_by_key(&key, cx);
+        assert_eq!(
+            app.automations.read(cx).test_page().view,
+            AutomationView::List
+        );
+    });
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}

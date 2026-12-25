@@ -62,6 +62,13 @@ pub fn context_scope_key(scope: &TurnScope) -> Option<String> {
     )
 }
 
+/// Recheck the stored owner workspace before revealing a run from a
+/// notification. Never substitute the currently selected project.
+#[must_use]
+pub fn automation_scope_is_valid(automation: &Automation) -> bool {
+    validated_automation_scope(automation).is_some()
+}
+
 /// Parses and live-validates an automation's persisted scope before dispatch,
 /// delivery, reminder append, or readiness gating.
 fn validated_automation_scope(

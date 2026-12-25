@@ -250,11 +250,12 @@ impl FlowyApp {
 
     pub(in crate::app) fn load_account_notifications(
         &mut self,
+        signed_in_now: bool,
         cx: &mut Context<'_, Self>,
     ) {
         let session = self.auth.read(cx).session().cloned();
         self.with_notification_sync(cx, |center, sync| {
-            center.load_account(session.as_ref(), sync)
+            center.load_account(session.as_ref(), sync, signed_in_now)
         });
     }
 
@@ -324,6 +325,7 @@ impl FlowyApp {
             self.store.root(),
             event_key,
             active.as_deref(),
+            self.auth.read(cx).session(),
         );
         match effect {
             Some(notifications::NotificationNavEffect::OutsideChat) => {
@@ -334,15 +336,22 @@ impl FlowyApp {
             }
             Some(notifications::NotificationNavEffect::AutomationRun(
                 run_id,
+                conversation_id,
             )) => {
-                self.automations.update(cx, |rt, _| {
-                    rt.set_view(flowy_studio::AutomationView::Run(run_id));
-                });
-                if self.section == Section::Automation {
-                    self.refresh_automation(cx);
-                    self.mark_automation_notifications_read(cx);
-                } else {
-                    self.push_section(Section::Automation, cx);
+                if self.screen == super::Screen::Main
+                    && let Some(page) = self
+                        .automations
+                        .read(cx)
+                        .notification_page(run_id, &conversation_id)
+                    && self.studio.read(cx).agent.list_sessions().iter().any(
+                        |session| {
+                            session.id == conversation_id && !session.archived
+                        },
+                    )
+                {
+                    self.open_notification_page(page, cx);
+                    self.notifications
+                        .mark_automation_read(self.store.root(), event_key);
                 }
             }
             Some(notifications::NotificationNavEffect::SettingsAbout) => {
@@ -395,15 +404,6 @@ impl FlowyApp {
             .notifications
             .mark_session_read(self.store.root(), root_session_id)
         {
-            cx.notify();
-        }
-    }
-
-    pub(in crate::app) fn mark_automation_notifications_read(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.notifications.mark_automation_read(self.store.root()) {
             cx.notify();
         }
     }

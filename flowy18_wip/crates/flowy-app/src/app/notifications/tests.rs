@@ -199,13 +199,14 @@ fn historical_notifications_and_search_never_replace_the_active_root(
             },
             false
         ));
+        let before = app.section;
         app.activate_notification_by_key(&run_key, cx);
-        assert_eq!(app.section, crate::app::Section::Automation);
+        assert_eq!(app.section, before);
         assert_eq!(
             agent.active_session_id().as_deref(),
             Some(current.as_str())
         );
-        assert_eq!(app.notifications.session_unread_summary(&old).total, 1);
+        assert_eq!(app.notifications.session_unread_summary(&old).total, 2);
     });
     drop(app);
     let _ = std::fs::remove_dir_all(root);
@@ -217,9 +218,22 @@ enum RunTarget {
     AcrossProjects,
     Historical,
     Missing,
+    WrongAccount,
+    OfflineStore,
+    LostDirectory,
+    LegacyScope,
 }
 
-fn check_run_target(cx: &TestAppContext, target: RunTarget) {
+fn test_session(user_id: i64) -> flowy_auth::Session {
+    flowy_auth::Session {
+        access_token: "test-token".into(),
+        email: format!("test-{user_id}@example.com"),
+        display_name: "test".into(),
+        user_id: Some(user_id),
+    }
+}
+
+fn check_run_target(cx: &TestAppContext, target: RunTarget, sample: usize) {
     use crate::app::Section;
     use flowy_automation::{
         Access, Action, Automation, AutomationId, AutomationStore, Run,
@@ -239,175 +253,327 @@ fn check_run_target(cx: &TestAppContext, target: RunTarget) {
     }
     let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
     settle_frames(&mut vcx);
-    let (owner, current, ids, cross) = app.update(&mut vcx, |app, cx| {
-        app.screen = Screen::Main;
-        app.section = Section::Studio;
-        app.stop_automation_runtime(cx);
-        let agent = app.studio.read(cx).agent.clone();
-        let owner = agent.create_router_session().unwrap();
-        let current =
-            if matches!(target, RunTarget::Historical | RunTarget::Missing) {
-                agent.create_router_session().unwrap()
-            } else {
-                owner.clone()
-            };
-        app.studio.update(cx, |panel, cx| {
-            panel.open_session(&current, cx);
-            panel.bind_draft_workspace(&a, cx).unwrap();
-        });
-        let scope = flowy_agent::TurnScope::project(None, a.clone());
-        let store =
-            AutomationStore::open(&root.join("automation/automations.sqlite3"))
-                .unwrap();
-        let ids = [1, 2].map(|i| {
-            let task = Automation {
-                id: AutomationId::generate(),
-                conversation_id: owner.clone(),
-                title: "Scheduled".into(),
-                action: Action::Reminder {
-                    text: "Hello".into(),
-                },
-                trigger: TriggerSpec::Once { scheduled_at_ms: i },
-                access: Access::Read,
-                enabled: false,
-                paused_reason: None,
-                grant: None,
-                next_run_at_ms: None,
-                created_at_ms: i,
-                updated_at_ms: i,
-                context_scope_json: Some(
-                    serde_json::to_string(&scope).unwrap(),
-                ),
-            };
-            store.save(&task).unwrap();
-            let mut run = Run::started(task.id, i * 10);
-            run.finished_at_ms = Some(i * 10 + 1);
-            run.status = RunStatus::Succeeded;
-            if i != 1 || !matches!(target, RunTarget::Missing) {
-                store.save_run(&run).unwrap();
-            }
-            run.id
-        });
-        drop(store);
-        app.start_automation(cx);
-        let service = app.automations.read(cx).service().unwrap().clone();
-        assert_eq!(
-            service.run(ids[0]).unwrap().is_none(),
-            matches!(target, RunTarget::Missing)
-        );
-        assert!(service.run(ids[1]).unwrap().is_some());
-        let cross = matches!(target, RunTarget::AcrossProjects);
-        if cross {
-            app.studio.update(cx, |panel, cx| {
-                panel.bind_draft_workspace(&b, cx).unwrap();
-                panel.fill_prompt("B draft", cx);
-                panel.attach_staged_file(
-                    flowy_agent::AttachmentReference {
-                        path: b.join("测试记录.md"),
-                        display_name: "测试记录.md".into(),
-                        mime: "text/markdown".into(),
-                        byte_len: "已全部通过（B-819）".len() as u64,
-                        staged: false,
-                    },
-                    cx,
-                );
+    let (current, ids, workspace, scope_key) =
+        app.update(&mut vcx, |app, cx| {
+            app.screen = Screen::Main;
+            app.section = Section::Studio;
+            app.stop_automation_runtime(cx);
+            app.auth.update(cx, |auth, _| {
+                auth.set_session_for_test(Some(test_session(1)));
             });
-        }
-        (owner, current, ids, cross)
-    });
-    settle_frames(&mut vcx);
-    let (section, page, reads, preserved) = app.update(&mut vcx, |app, cx| {
-        let agent = app.studio.read(cx).agent.clone();
-        let keys =
-            ids.map(|id| NotificationItem::automation_run_key(&id.to_string()));
-        for (i, key) in keys.iter().enumerate() {
-            assert!(app.notifications.inbox_mut().ingest(
-                NotificationItem {
-                    event_key: key.clone(),
-                    kind: NotificationKind::AutomationFinished,
+            app.load_account_notifications(false, cx);
+            let baseline =
+                i64::try_from(app.notifications.inbox_mut().baseline_ms())
+                    .unwrap();
+            let agent = app.studio.read(cx).agent.clone();
+            let owner = agent.create_router_session().unwrap();
+            let current =
+                if matches!(target, RunTarget::Historical | RunTarget::Missing)
+                {
+                    agent.create_router_session().unwrap()
+                } else {
+                    owner.clone()
+                };
+            let mut workspace = app.studio.update(cx, |panel, cx| {
+                panel.open_session(&current, cx);
+                panel.bind_draft_workspace(&a, cx).unwrap()
+            });
+            let scope =
+                flowy_agent::TurnScope::project(None, workspace.clone());
+            let store = AutomationStore::open(
+                &root.join("automation/automations.sqlite3"),
+            )
+            .unwrap();
+            let ids = [1, 2].map(|i| {
+                let task = Automation {
+                    id: AutomationId::generate(),
+                    conversation_id: owner.clone(),
                     title: "Scheduled".into(),
-                    summary: "Finished".into(),
-                    created_at_ms: 9_000_000_000_000
-                        + u64::try_from(i).unwrap(),
-                    read: false,
-                    root_session_id: Some(owner.clone()),
-                    action: NotificationAction::AutomationRun {
-                        run_id: ids[i].to_string(),
-                        conversation_id: Some(owner.clone())
-                    }
-                },
-                false
-            ));
-        }
-        let reads = |app: &crate::app::FlowyApp| {
-            keys.each_ref().map(|key| {
-                app.notifications
-                    .items(NotificationTab::All)
-                    .into_iter()
-                    .find(|item| item.event_key == *key)
-                    .unwrap()
-                    .read
-            })
-        };
-        if cross {
-            let draft = app.studio.read(cx).compiled_draft_submission(cx);
-            assert_eq!(draft.text, "B draft", "before activation");
+                    action: Action::Reminder {
+                        text: "Hello".into(),
+                    },
+                    trigger: TriggerSpec::Once { scheduled_at_ms: i },
+                    access: Access::Read,
+                    enabled: false,
+                    paused_reason: None,
+                    grant: None,
+                    next_run_at_ms: None,
+                    created_at_ms: i,
+                    updated_at_ms: i,
+                    context_scope_json: (!matches!(
+                        target,
+                        RunTarget::LegacyScope
+                    ))
+                    .then(|| serde_json::to_string(&scope).unwrap()),
+                };
+                store.save(&task).unwrap();
+                let mut run = Run::started(task.id, baseline + i * 10);
+                run.finished_at_ms = Some(baseline + i * 10 + 1);
+                run.status = RunStatus::Succeeded;
+                store.save_run(&run).unwrap();
+                run.id
+            });
+            drop(store);
+            app.start_automation(cx);
+            let service = app.automations.read(cx).service().unwrap().clone();
+            assert_ne!(ids[0], ids[1]);
+            for id in ids {
+                assert!(service.run(id).unwrap().is_some());
+            }
+            if matches!(target, RunTarget::AcrossProjects) {
+                workspace = app.studio.update(cx, |panel, cx| {
+                    let dir = panel.bind_draft_workspace(&b, cx).unwrap();
+                    panel.fill_prompt("B draft", cx);
+                    panel.attach_staged_file(
+                        flowy_agent::AttachmentReference {
+                            path: b.join("测试记录.md"),
+                            display_name: "测试记录.md".into(),
+                            mime: "text/markdown".into(),
+                            byte_len: "已全部通过（B-819）".len() as u64,
+                            staged: false,
+                        },
+                        cx,
+                    );
+                    dir
+                });
+            }
+            // Reload from the SQLite runtime via production sync, then from the account inbox.
+            app.load_account_notifications(false, cx);
+            (current, ids, workspace, agent.active_context_scope_key())
+        });
+    settle_frames(&mut vcx);
+    let keys =
+        ids.map(|id| NotificationItem::automation_run_key(&id.to_string()));
+    let reads = |app: &crate::app::FlowyApp| {
+        keys.each_ref().map(|key| {
+            let items = app.notifications.items(NotificationTab::All);
+            let mut matched =
+                items.into_iter().filter(|item| item.event_key == *key);
+            let item =
+                matched.next().expect("persisted run must reach the inbox");
+            assert!(matched.next().is_none(), "duplicate run notification");
+            assert_eq!(item.title, "Scheduled");
+            item.read
+        })
+    };
+    let assert_context = |app: &crate::app::FlowyApp, cx: &gpui::App| {
+        let panel = app.studio.read(cx);
+        assert_eq!(
+            panel.agent.active_session_id().as_deref(),
+            Some(current.as_str())
+        );
+        if matches!(target, RunTarget::AcrossProjects) {
+            assert_eq!(panel.draft_workspace.as_ref(), Some(&workspace));
+            assert_eq!(
+                flowy_core::fs::canonicalize(&workspace).unwrap(),
+                flowy_core::fs::canonicalize(&b).unwrap()
+            );
+            assert_eq!(panel.agent.active_context_scope_key(), scope_key);
+            let draft = panel.compiled_draft_submission(cx);
+            assert_eq!(draft.text, "B draft");
             assert_eq!(draft.attachments.len(), 1);
             assert_eq!(draft.attachments[0].path, b.join("测试记录.md"));
         }
+    };
+    let index = sample % 2;
+    let success = matches!(
+        target,
+        RunTarget::Same | RunTarget::AcrossProjects | RunTarget::Historical
+    );
+    let before = app.update(&mut vcx, |app, cx| {
         assert_eq!(reads(app), [false, false]);
-        app.activate_notification_by_key(&keys[0], cx);
-        assert_eq!(
-            agent.active_session_id().as_deref(),
-            Some(current.as_str())
-        );
-        let draft = app.studio.read(cx).compiled_draft_submission(cx);
-        let preserved = !cross
-            || (draft.text == "B draft"
-                && draft.attachments.len() == 1
-                && draft.attachments[0].path == b.join("测试记录.md"));
-        (
-            app.section,
-            app.automations.read(cx).test_page(),
-            reads(app),
-            preserved,
-        )
+        match target {
+            RunTarget::Missing => {
+                let service =
+                    app.automations.read(cx).service().unwrap().clone();
+                service
+                    .delete(service.run(ids[0]).unwrap().unwrap().automation_id)
+                    .unwrap();
+                assert!(service.run(ids[0]).unwrap().is_none());
+            }
+            RunTarget::WrongAccount => app.auth.update(cx, |auth, _| {
+                auth.set_session_for_test(Some(test_session(2)));
+            }),
+            RunTarget::OfflineStore => app.stop_automation_runtime(cx),
+            RunTarget::LostDirectory => {
+                std::fs::rename(&a, root.join("moved")).unwrap();
+            }
+            _ => {}
+        }
+        match sample {
+            1 => app.select_navigation("automation", Section::Automation, cx),
+            2 => app.select_navigation("library", Section::Library, cx),
+            3 => {
+                app.stop_automation_runtime(cx);
+                app.start_automation(cx);
+                app.load_account_notifications(false, cx);
+            }
+            _ => {}
+        }
+        let expected = match sample {
+            1 => Section::Automation,
+            2 => Section::Library,
+            _ => Section::Studio,
+        };
+        assert_eq!(app.section, expected);
+        assert_context(app, cx);
+        assert_eq!(reads(app), [false, false]);
+        let before = app.automation_view.read(cx).test_page().cloned();
+        app.activate_notification_by_key(&keys[index], cx);
+        before
     });
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |app, cx| {
+        assert_context(app, cx);
+        let delivered = app.automation_view.read(cx).test_page();
+        if !success {
+            assert_eq!(
+                (app.section, reads(app)),
+                (Section::Studio, [false, false])
+            );
+            assert_eq!(delivered, before.as_ref());
+            return;
+        }
+        let page = app.automations.read(cx).test_page();
+        assert_eq!(
+            delivered,
+            Some(&page),
+            "PageUpdated must reach the manager"
+        );
+        assert_eq!(app.section, Section::Automation);
+        assert_eq!(page.view, AutomationView::Run(ids[index]));
+        assert_eq!(page.error, None);
+        assert!(!page.loading);
+        assert_eq!(
+            page.runs.iter().map(|run| run.id).collect::<Vec<_>>(),
+            vec![ids[index]]
+        );
+        assert_eq!(reads(app), [index == 0, index == 1]);
+    });
+    if success {
+        app.update(&mut vcx, |app, cx| {
+            app.load_account_notifications(false, cx);
+            assert_eq!(reads(app), [index == 0, index == 1]);
+            app.activate_notification_by_key(&keys[index], cx);
+            app.reconcile_notifications(cx);
+        });
+        settle_frames(&mut vcx);
+        app.read_with(&vcx, |app, cx| {
+            assert_context(app, cx);
+            assert_eq!(reads(app), [index == 0, index == 1]);
+            assert_eq!(
+                app.automation_view.read(cx).test_page().unwrap().view,
+                AutomationView::Run(ids[index])
+            );
+            let service = app.automations.read(cx).service().unwrap();
+            for id in ids {
+                let run = service.run(id).unwrap().unwrap();
+                assert_eq!(
+                    service.history(run.automation_id, 2).unwrap(),
+                    vec![run]
+                );
+            }
+        });
+        let other = 1 - index;
+        app.update(&mut vcx, |app, cx| {
+            app.activate_notification_by_key(&keys[other], cx);
+        });
+        settle_frames(&mut vcx);
+        app.read_with(&vcx, |app, cx| {
+            assert_context(app, cx);
+            assert_eq!(app.section, Section::Automation);
+            let page = app.automation_view.read(cx).test_page().unwrap();
+            assert_eq!(page.view, AutomationView::Run(ids[other]));
+            assert_eq!(page.runs.len(), 1);
+            assert_eq!(page.runs[0].id, ids[other]);
+            assert_eq!(reads(app), [true, true]);
+        });
+    }
     drop(app);
     let _ = std::fs::remove_dir_all(root);
-    if matches!(target, RunTarget::Missing) {
-        assert_eq!((section, reads), (Section::Studio, [false, false]));
-        return;
-    }
-    let loaded = page.runs.iter().map(|run| run.id).collect::<Vec<_>>();
-    assert_eq!(
-        (section, page.view, loaded, reads, preserved),
-        (
-            Section::Automation,
-            AutomationView::Run(ids[0]),
-            vec![ids[0]],
-            [true, false],
-            true
-        )
-    );
 }
 
 #[gpui::test]
 fn t1_same_project(cx: &TestAppContext) {
-    check_run_target(cx, RunTarget::Same);
+    check_run_target(cx, RunTarget::Same, 0);
+}
+
+#[gpui::test]
+fn t1_same_project_from_list(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::Same, 1);
+}
+
+#[gpui::test]
+fn t1_same_project_from_library(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::Same, 2);
+}
+
+#[gpui::test]
+fn t1_same_project_runtime_restart(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::Same, 3);
 }
 
 #[gpui::test]
 fn t1_across_projects(cx: &TestAppContext) {
-    check_run_target(cx, RunTarget::AcrossProjects);
+    check_run_target(cx, RunTarget::AcrossProjects, 0);
+}
+
+#[gpui::test]
+fn t1_across_projects_from_list(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::AcrossProjects, 1);
+}
+
+#[gpui::test]
+fn t1_across_projects_from_library(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::AcrossProjects, 2);
+}
+
+#[gpui::test]
+fn t1_across_projects_runtime_restart(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::AcrossProjects, 3);
 }
 
 #[gpui::test]
 fn t1_historical(cx: &TestAppContext) {
-    check_run_target(cx, RunTarget::Historical);
+    check_run_target(cx, RunTarget::Historical, 0);
+}
+
+#[gpui::test]
+fn t1_historical_from_list(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::Historical, 1);
+}
+
+#[gpui::test]
+fn t1_historical_from_library(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::Historical, 2);
+}
+
+#[gpui::test]
+fn t1_historical_runtime_restart(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::Historical, 3);
 }
 
 #[gpui::test]
 fn t1_missing(cx: &TestAppContext) {
-    check_run_target(cx, RunTarget::Missing);
+    check_run_target(cx, RunTarget::Missing, 0);
+}
+
+#[gpui::test]
+fn t8a_wrong_account(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::WrongAccount, 0);
+}
+
+#[gpui::test]
+fn t8a_unavailable_store(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::OfflineStore, 0);
+}
+
+#[gpui::test]
+fn t8a_lost_directory(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::LostDirectory, 0);
+}
+
+#[gpui::test]
+fn t8a_legacy_scope(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::LegacyScope, 0);
 }

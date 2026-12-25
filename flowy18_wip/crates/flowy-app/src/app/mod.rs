@@ -181,7 +181,8 @@ impl FlowyApp {
         self.cloud_sync
             .update(cx, runtime::cloud_sync::CloudSyncRuntime::reset);
         self.local_engine.update(cx, |rt, _| rt.stop());
-        self.automations.read(cx).pause_all_for_service_switch();
+        self.automations
+            .update(cx, |rt, _| rt.pause_all_for_service_switch());
         self.studio.update(cx, |panel, cx| {
             panel.prepare_for_sign_out(Self::disconnected_config(), cx);
         });
@@ -254,7 +255,7 @@ impl FlowyApp {
                     );
                 }
                 self.set_automation_signed_in(true, cx);
-                self.load_account_notifications(cx);
+                self.load_account_notifications(true, cx);
                 self.notice = None;
                 self.screen = Screen::Main;
                 self.sync_studio_shell_nav(cx);

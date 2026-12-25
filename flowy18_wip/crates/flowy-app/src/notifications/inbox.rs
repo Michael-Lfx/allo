@@ -165,6 +165,9 @@ pub struct NotificationState {
     /// session or automation completions with `created_at_ms <= baseline_ms`
     /// are ignored so pre-existing history never floods unread counters.
     pub baseline_ms: u64,
+    /// Only import runs started after the most recent explicit sign-in.
+    /// Older inbox files default to zero and keep the first-boot watermark.
+    pub automation_baseline_ms: u64,
     pub items: Vec<NotificationItem>,
     /// Ordered FIFO keys already acknowledged as read, kept durable across
     /// restarts so reconciliation never resurrects a cleared unread badge.
@@ -211,6 +214,7 @@ impl NotificationInbox {
                 version: SCHEMA_VERSION,
                 min_reader_version: SCHEMA_VERSION,
                 baseline_ms,
+                automation_baseline_ms: 0,
                 items: Vec::new(),
                 read_keys: Vec::new(),
                 dismissed_keys: Vec::new(),
@@ -255,6 +259,18 @@ impl NotificationInbox {
     #[must_use]
     pub const fn baseline_ms(&self) -> u64 {
         self.state.baseline_ms
+    }
+
+    #[must_use]
+    pub fn automation_baseline_ms(&self) -> u64 {
+        self.state.automation_baseline_ms.max(self.baseline_ms())
+    }
+
+    pub fn advance_automation_baseline(&mut self, now_ms: u64) {
+        if now_ms > self.automation_baseline_ms() {
+            self.state.automation_baseline_ms = now_ms;
+            self.dirty = true;
+        }
     }
 
     #[must_use]
@@ -405,15 +421,11 @@ impl NotificationInbox {
         changed
     }
 
+    /// Visiting a conversation never acknowledges individual run details.
     pub fn mark_session_read(&mut self, root_session_id: &str) -> bool {
         self.mark_matching_read(|item| {
-            item.root_session_id.as_deref() == Some(root_session_id)
-        })
-    }
-
-    pub fn mark_all_automations_read(&mut self) -> bool {
-        self.mark_matching_read(|item| {
-            item.kind == NotificationKind::AutomationFinished
+            item.kind == NotificationKind::SessionCompleted
+                && item.root_session_id.as_deref() == Some(root_session_id)
         })
     }
 
@@ -495,6 +507,7 @@ impl NotificationInbox {
             version: SCHEMA_VERSION,
             min_reader_version: SCHEMA_VERSION,
             baseline_ms: now_ms,
+            automation_baseline_ms: 0,
             items: Vec::new(),
             read_keys: Vec::new(),
             dismissed_keys: Vec::new(),

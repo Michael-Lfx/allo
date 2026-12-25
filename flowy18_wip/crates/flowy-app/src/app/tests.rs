@@ -2078,7 +2078,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
         assert_eq!(app.notifications.session_unread_summary(&conv_a).total, 2);
     });
 
-    // 3. A notification owned by the current conversation keeps that root.
+    // 3. An invalid run ID cannot navigate or consume either run, even in its own conversation.
     app.update(cx, |app, cx| {
         app.studio
             .update(cx, |panel, cx| panel.open_session(&conv_a, cx));
@@ -2090,14 +2090,18 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
     });
     draw(cx);
     app.read_with(cx, |app, cx| {
-        assert_eq!(app.section, Section::Studio);
+        assert_eq!(app.section, Section::Skills);
         assert_eq!(
             app.studio.read(cx).agent.active_session_id().as_deref(),
             Some(conv_a.as_str())
         );
-        assert_eq!(app.notifications.session_unread_summary(&conv_a).total, 0);
+        assert_eq!(app.notifications.session_unread_summary(&conv_a).total, 2);
     });
-    assert!(cx.debug_bounds("a2-avatar-unread-dot").is_none());
+    assert!(cx.debug_bounds("a2-avatar-unread-dot").is_some());
+    app.update(cx, |app, cx| {
+        app.select_navigation("chat", Section::Studio, cx);
+    });
+    draw(cx);
 
     // 4. Retry error mapping & Chat notice forwarding + NotVerified opens ⏰ N popover.
     let task_input = |title: &str| AutomationInput {

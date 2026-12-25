@@ -354,8 +354,9 @@ fn session_unread_counts_distinguish_automation_and_session_items() {
 
     assert!(inbox.mark_session_read("s1"));
     let s1_after = inbox.session_unread_summary("s1");
-    assert_eq!(s1_after.total, 0);
-    assert_eq!(s1_after.automation, 0);
+    assert_eq!(s1_after.total, 2);
+    assert_eq!(s1_after.automation, 2);
+    assert!(!inbox.mark_session_read("s1"));
     assert_eq!(inbox.session_unread_summary("s2").total, 1);
 }
 

@@ -23,7 +23,7 @@ use crate::session::Session;
 pub(in crate::app) enum NotificationNavEffect {
     Session,
     OutsideChat,
-    AutomationRun(RunId),
+    AutomationRun(RunId, String),
     SettingsAbout,
 }
 
@@ -100,6 +100,7 @@ impl NotificationCenter {
         &mut self,
         session: Option<&Session>,
         sync: &NotificationSyncContext<'_>,
+        signed_in_now: bool,
     ) -> bool {
         let Some(session) = session else {
             self.clear_for_sign_out();
@@ -107,7 +108,13 @@ impl NotificationCenter {
         };
         let key = account_storage_key(session.user_id, &session.email);
         let store = NotificationStore::new(sync.store_root.to_path_buf());
-        self.inbox = store.load_or_init(&key, now_epoch_ms());
+        let now = now_epoch_ms();
+        self.inbox = store.load_or_init(&key, now);
+        // The local run store spans accounts. A new login must not backfill
+        // another account's runs. A cold start keeps the saved watermark.
+        if signed_in_now {
+            self.inbox.advance_automation_baseline(now);
+        }
         self.last_automation_runs_rev = 0;
         let _ = self.reconcile(sync);
         true
@@ -161,42 +168,54 @@ impl NotificationCenter {
         root: &Path,
         event_key: &str,
         active_session: Option<&str>,
+        session: Option<&Session>,
     ) -> Option<NotificationNavEffect> {
         self.popover_open = false;
-        let action = self
+        let item = self
             .inbox
             .items(NotificationTab::All)
             .into_iter()
-            .find(|item| item.event_key == event_key)?
-            .action
-            .clone();
-        // Resolve the destination before consuming the unread notification.
-        let effect = match action {
-            NotificationAction::Session { root_session_id } => {
+            .find(|item| item.event_key == event_key)?;
+        let effect = match (&item.kind, &item.action) {
+            (
+                NotificationKind::SessionCompleted,
+                NotificationAction::Session { root_session_id },
+            ) => {
                 if active_session != Some(root_session_id.as_str()) {
                     return Some(NotificationNavEffect::OutsideChat);
                 }
-                let _ = self.inbox.mark_session_read(&root_session_id);
                 NotificationNavEffect::Session
             }
-            NotificationAction::AutomationRun {
-                run_id,
-                conversation_id,
-            } => {
-                if let Some(id) = conversation_id.filter(|id| {
-                    !id.trim().is_empty() && active_session == Some(id.as_str())
-                }) {
-                    let _ = self.inbox.mark_session_read(&id);
-                    NotificationNavEffect::Session
-                } else if let Ok(run) = RunId::parse(&run_id) {
-                    NotificationNavEffect::AutomationRun(run)
-                } else {
-                    return Some(NotificationNavEffect::OutsideChat);
+            (
+                NotificationKind::AutomationFinished,
+                NotificationAction::AutomationRun {
+                    run_id,
+                    conversation_id: Some(owner),
+                },
+            ) => {
+                let session = session?;
+                let key = account_storage_key(session.user_id, &session.email);
+                let run = RunId::parse(run_id).ok()?;
+                if key == "local"
+                    || self.inbox.account_key() != Some(key.as_str())
+                    || owner.trim().is_empty()
+                    || item.root_session_id.as_deref() != Some(owner.as_str())
+                    || run.to_string() != *run_id
+                    || NotificationItem::automation_run_key(run_id) != event_key
+                {
+                    return None;
                 }
+                // Do not consume until the host has opened this exact run.
+                return Some(NotificationNavEffect::AutomationRun(
+                    run,
+                    owner.clone(),
+                ));
             }
-            NotificationAction::SettingsAbout => {
-                NotificationNavEffect::SettingsAbout
-            }
+            (
+                NotificationKind::AppUpdate,
+                NotificationAction::SettingsAbout,
+            ) => NotificationNavEffect::SettingsAbout,
+            _ => return None,
         };
         let _ = self.inbox.mark_read(event_key);
         self.persist(root);
@@ -240,8 +259,12 @@ impl NotificationCenter {
         let c = self.inbox.mark_session_read(session_id);
         self.persist_if(root, c)
     }
-    pub(in crate::app) fn mark_automation_read(&mut self, root: &Path) -> bool {
-        let c = self.inbox.mark_all_automations_read();
+    pub(in crate::app) fn mark_automation_read(
+        &mut self,
+        root: &Path,
+        event_key: &str,
+    ) -> bool {
+        let c = self.inbox.mark_read(event_key);
         self.persist_if(root, c)
     }
     pub(in crate::app) fn mark_ota_read(
@@ -299,10 +322,7 @@ impl NotificationCenter {
             return false;
         };
         self.last_automation_runs_rev = rev;
-        let baseline_ms = self.inbox.baseline_ms();
-        let viewing_auto = sync.window_active
-            && sync.active_screen == Screen::Main
-            && sync.active_section == Section::Automation;
+        let baseline_ms = self.inbox.automation_baseline_ms();
         let mut changed = false;
         for auto in automations {
             let Ok(runs) = service.history(auto.id, 5) else {
@@ -314,12 +334,6 @@ impl NotificationCenter {
                 redact_trace_text(auto.title.trim())
             };
             let conv_id = &auto.conversation_id;
-            let active_scope = sync.agent.active_context_scope_key();
-            let same_space = active_scope.is_some()
-                && flowy_agent::automation_context_scope_key(&auto).as_deref()
-                    == active_scope.as_deref();
-            let viewing = viewing_auto
-                || (is_viewing_session(sync, conv_id) && same_space);
             for run in runs {
                 let item = automation_run_item(
                     sync.i18n,
@@ -329,7 +343,9 @@ impl NotificationCenter {
                     &run,
                 );
                 if let Some(item) = item {
-                    changed |= self.inbox.ingest(item, viewing);
+                    // Neither an open conversation nor the automation list
+                    // proves that this particular run has been viewed.
+                    changed |= self.inbox.ingest(item, false);
                 }
             }
         }
@@ -422,7 +438,10 @@ fn automation_run_item(
     };
     let ts = run.finished_at_ms.unwrap_or(run.created_at_ms);
     let created_at_ms = u64::try_from(ts).ok()?;
-    if created_at_ms <= baseline_ms {
+    // A run started before the account boundary may settle afterwards.
+    if created_at_ms <= baseline_ms
+        || u64::try_from(run.created_at_ms).ok()? <= baseline_ms
+    {
         return None;
     }
     let status_text = i18n.t(status_key);

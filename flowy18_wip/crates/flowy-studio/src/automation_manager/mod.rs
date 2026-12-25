@@ -107,6 +107,13 @@ impl AutomationManagerView {
         cx.notify();
     }
 
+    /// Snapshot delivered to the manager by the host, independent of runtime queries.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub const fn test_page(&self) -> Option<&AutomationPage> {
+        self.page.as_ref()
+    }
+
     pub fn set_page(
         &mut self,
         page: Option<AutomationPage>,

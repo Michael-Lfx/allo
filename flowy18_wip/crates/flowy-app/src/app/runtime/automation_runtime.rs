@@ -170,7 +170,8 @@ impl AutomationRuntime {
     /// Cancels in-flight runs and durably pauses all enabled automations on
     /// sign-out or account/service switch so re-signing in (including
     /// `A -> B -> A`) NEVER auto-revives prior automations.
-    pub(in crate::app) fn pause_all_for_service_switch(&self) {
+    pub(in crate::app) fn pause_all_for_service_switch(&mut self) {
+        self.set_view(AutomationView::List);
         let Some(service) = &self.service else {
             return;
         };
@@ -295,11 +296,37 @@ impl AutomationRuntime {
         self.automation_page()
     }
 
-    /// Builds the full [`AutomationPage`] snapshot for the active `view` and
-    /// `feedback`.
-    #[must_use]
+    /// Resolve the exact persisted result without changing the current view.
+    /// A different active workspace is fine. Never substitute it for an
+    /// unavailable owner scope or fall back to the latest run.
+    pub(in crate::app) fn notification_page(
+        &self,
+        run_id: flowy_automation::RunId,
+        conversation_id: &str,
+    ) -> Option<AutomationPage> {
+        let mut page = self.load_page(AutomationView::Run(run_id));
+        let [run] = page.runs.as_slice() else {
+            return None;
+        };
+        if page.error.is_some() || run.id != run_id || !run.status.is_final() {
+            return None;
+        }
+        let task = page.automations.iter().find(|task| {
+            task.id == run.automation_id
+                && task.conversation_id == conversation_id
+        })?;
+        if !flowy_agent::automation_scope_is_valid(task) {
+            return None;
+        }
+        page.feedback = None;
+        Some(page)
+    }
+
     fn automation_page(&self) -> AutomationPage {
-        let view = self.view();
+        self.load_page(self.view())
+    }
+
+    fn load_page(&self, view: AutomationView) -> AutomationPage {
         let mut page = AutomationPage {
             view,
             feedback: self.feedback,
