@@ -237,6 +237,7 @@ fn is_dynamic_context_tail_message(text: &str) -> bool {
         || trimmed.starts_with("[ConfirmedSingleFileTarget]")
         || trimmed.starts_with("[DependencyContext]")
         || trimmed.starts_with("[DeferredToolsAvailable]")
+        || trimmed.starts_with("[FoldedHistoryBoundary:")
 }
 
 pub enum MockReply {

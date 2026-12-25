@@ -830,6 +830,8 @@ fn w29a_router_announcement_cache_prefix_is_byte_identical() {
         "ask_user_choice",
         "inspect_file",
         "schedule_plan",
+        "search_history",
+        "read_history",
         "write_plan",
     ] {
         let decision = hook("call-deny", forbidden, &serde_json::json!({}));

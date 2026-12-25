@@ -220,7 +220,9 @@ fn router_and_readonly_worker_never_invoke_or_expose_providers_while_router_sees
             "dispatch_work",
             "inspect_file",
             "query_work_status",
+            "read_history",
             "schedule_plan",
+            "search_history",
             "write_plan",
         ]
     );
@@ -443,6 +445,8 @@ fn provider_shadowing_reserved_tools_and_delivery_forgery_fail_closed() {
                 "edit_xlsx",
                 TOOL_SEARCH_NAME,
                 "dispatch_work",
+                "search_history",
+                "read_history",
                 " padded_tool ",
                 "shared_ext",
             ] {
@@ -498,7 +502,7 @@ fn provider_shadowing_reserved_tools_and_delivery_forgery_fail_closed() {
         access_mode: WorkAccessMode::ReadWrite,
         active_skill_ids: &[],
     };
-    let _mounted =
+    let mounted =
         super::guards::mount_tool_providers(&registry, &providers, &ctx);
 
     assert_eq!(
@@ -511,6 +515,13 @@ fn provider_shadowing_reserved_tools_and_delivery_forgery_fail_closed() {
     assert!(registry.get(" padded_tool ").is_none());
     assert!(registry.get("dispatch_work").is_none());
     assert!(registry.get(TOOL_SEARCH_NAME).is_none());
+    for name in ["search_history", "read_history"] {
+        assert!(registry.get(name).is_none(), "provider claimed {name}");
+        assert!(
+            !mounted.provenance.contains_key(name),
+            "provider provenance recorded reserved tool {name}"
+        );
+    }
 
     let shared = registry.get("shared_ext").expect("first provider wins");
     assert_eq!(shared.source(), &ToolSource::Provider("first".into()));

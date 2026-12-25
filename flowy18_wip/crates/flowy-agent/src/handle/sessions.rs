@@ -828,11 +828,49 @@ impl AgentHandle {
         message_limit: usize,
         state_labels: &[(ChildWorkState, &str)],
     ) -> PreciseSearchResults {
-        if work_limit == 0 && message_limit == 0 {
-            return PreciseSearchResults::default();
-        }
         self.inner
-            .state
+            .search_precise_with_scope(
+                query,
+                work_limit,
+                message_limit,
+                state_labels,
+                None,
+            )
+            .results
+    }
+}
+
+/// Optional host-enforced pre-truncation filter for Router `search_history`.
+pub(in crate::handle) struct PreciseSearchScope<'a> {
+    pub(in crate::handle) allowed_sessions: &'a HashSet<String>,
+    pub(in crate::handle) required_scope_key: &'a str,
+    pub(in crate::handle) exclude_submission_id: Option<&'a str>,
+}
+
+/// Host-scoped search result pairing matched hits with whether any projected
+/// rows lacked a verifiable message ID and were omitted fail-closed.
+pub(in crate::handle) struct ScopedPreciseSearchResults {
+    pub(in crate::handle) results: PreciseSearchResults,
+    pub(in crate::handle) omitted_unverified_id_rows: bool,
+}
+
+impl AgentRuntime {
+    #[must_use]
+    pub(in crate::handle) fn search_precise_with_scope(
+        &self,
+        query: &str,
+        work_limit: usize,
+        message_limit: usize,
+        state_labels: &[(ChildWorkState, &str)],
+        scope: Option<&PreciseSearchScope<'_>>,
+    ) -> ScopedPreciseSearchResults {
+        if work_limit == 0 && message_limit == 0 {
+            return ScopedPreciseSearchResults {
+                results: PreciseSearchResults::default(),
+                omitted_unverified_id_rows: false,
+            };
+        }
+        self.state
             .search_precise_calls
             .fetch_add(1, Ordering::Relaxed);
         let tokens: Vec<String> = query
@@ -889,14 +927,18 @@ impl AgentHandle {
         let mut worker_live: HashMap<String, WorkerLiveSnap> = HashMap::new();
         let mut candidates: Vec<CandidateMessage> = Vec::new();
         let mut candidate_sessions: HashSet<String> = HashSet::new();
-        let store = self.inner.state.artifact_store.get();
+        let mut unverified_id_sessions: HashSet<(String, String)> =
+            HashSet::new();
+        let store = self.state.artifact_store.get();
 
         // Keep `state.live` strictly lock-only (zero `fs::exists` / disk I/O
         // inside the mutex). Deletion-plan filtering runs immediately after drop.
         {
-            let live = lock(&self.inner.state.live);
+            let live = lock(&self.state.live);
             for (id, session) in live.iter() {
-                if session.role != SessionRole::Worker {
+                if session.role != SessionRole::Worker
+                    && scope.is_none_or(|s| s.allowed_sessions.contains(id))
+                {
                     valid_roots.insert(id.clone());
                 }
             }
@@ -908,6 +950,9 @@ impl AgentHandle {
                     .iter()
                     .filter_map(|(id, session)| {
                         (session.role == SessionRole::Worker
+                            && scope.is_none_or(|s| {
+                                s.allowed_sessions.contains(id)
+                            })
                             && session.root_session_id.as_deref().is_some_and(
                                 |root_id| valid_roots.contains(root_id),
                             ))
@@ -928,6 +973,9 @@ impl AgentHandle {
 
             let mut scanned_lines = 0_u64;
             for (id, session) in live.iter() {
+                if scope.is_some_and(|s| !s.allowed_sessions.contains(id)) {
+                    continue;
+                }
                 if session.role == SessionRole::Worker {
                     let Some(root_id) = session.root_session_id.as_deref()
                     else {
@@ -978,21 +1026,28 @@ impl AgentHandle {
                     let title_lower = safe_title.to_lowercase();
                     scanned_lines += session.projection.lines.len() as u64;
                     let before_candidates = candidates.len();
-                    let (body_score, body_snippet) = scan_worker_lines_fused(
-                        &MessageScanSession {
-                            session_id: id,
-                            root_session_id: root_id,
-                            work_id: Some(id),
-                            session_title: &safe_title,
-                            updated_at: session.updated_at,
-                            lines: &session.projection.lines,
-                        },
-                        &title_lower,
-                        &query_tokens,
-                        check_worker,
-                        collect_messages,
-                        &mut candidates,
-                    );
+                    let (body_score, body_snippet, saw_unverified_id_row) =
+                        scan_worker_lines_fused(
+                            &MessageScanSession {
+                                session_id: id,
+                                root_session_id: root_id,
+                                work_id: Some(id),
+                                session_title: &safe_title,
+                                updated_at: session.updated_at,
+                                lines: &session.projection.lines,
+                                exclude_submission_id: scope
+                                    .and_then(|s| s.exclude_submission_id),
+                            },
+                            &title_lower,
+                            &query_tokens,
+                            check_worker,
+                            collect_messages,
+                            &mut candidates,
+                        );
+                    if saw_unverified_id_row {
+                        unverified_id_sessions
+                            .insert((id.clone(), root_id.to_owned()));
+                    }
                     if candidates.len() > before_candidates {
                         candidate_sessions.insert(id.clone());
                     }
@@ -1039,7 +1094,7 @@ impl AgentHandle {
                     let safe_title = title::redact_search_text(&session.title);
                     scanned_lines += session.projection.lines.len() as u64;
                     let before = candidates.len();
-                    collect_message_candidates(
+                    if collect_message_candidates(
                         &MessageScanSession {
                             session_id: id,
                             root_session_id: id,
@@ -1047,10 +1102,14 @@ impl AgentHandle {
                             session_title: &safe_title,
                             updated_at: session.updated_at,
                             lines: &session.projection.lines,
+                            exclude_submission_id: scope
+                                .and_then(|s| s.exclude_submission_id),
                         },
                         &query_tokens,
                         &mut candidates,
-                    );
+                    ) {
+                        unverified_id_sessions.insert((id.clone(), id.clone()));
+                    }
                     if candidates.len() > before {
                         candidate_sessions.insert(id.clone());
                     }
@@ -1058,16 +1117,14 @@ impl AgentHandle {
             }
             drop(live);
             if scanned_lines > 0 {
-                self.inner
-                    .state
+                self.state
                     .search_lines_scanned
                     .fetch_add(scanned_lines, Ordering::Relaxed);
             }
         }
 
         let deleted_ids = if let Some(store) = store {
-            self.inner
-                .state
+            self.state
                 .search_deletion_plan_fs_checks
                 .fetch_add(1, Ordering::Relaxed);
             store.active_deletion_plan_ids()
@@ -1085,15 +1142,22 @@ impl AgentHandle {
                     && valid_roots.contains(&cand.root_session_id)
             });
             candidate_sessions.retain(|id| !deleted_ids.contains(id));
+            unverified_id_sessions.retain(|(sid, root_id)| {
+                !deleted_ids.contains(sid) && valid_roots.contains(root_id)
+            });
         }
 
         let mut work_hits: Vec<WorkSearchHit> = Vec::new();
         let mut hidden_ids: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut scoped_visibility: HashMap<
+            String,
+            super::router::history::VisibleMessageFilter,
+        > = HashMap::new();
         let mut matched_worker_records: Vec<SessionRecord> = Vec::new();
         let mut object_only_ids: Vec<String> = Vec::new();
         let mut active_ids_snapshot: HashSet<String> = HashSet::new();
 
-        let engine = lock(&self.inner.engine).clone();
+        let engine = lock(&self.engine).clone();
         if let Some(engine) = engine {
             let check_objects = work_limit > 0 && !tokens.is_empty();
             engine.with_sessions_snapshot(|records, active_ids| {
@@ -1101,6 +1165,11 @@ impl AgentHandle {
                     active_ids_snapshot.clone_from(active_ids);
                     for rec in records {
                         if rec.role != SessionRole::Worker {
+                            continue;
+                        }
+                        if scope
+                            .is_some_and(|s| !s.allowed_sessions.contains(&rec.id))
+                        {
                             continue;
                         }
                         if deleted_ids.contains(&rec.id) {
@@ -1134,6 +1203,17 @@ impl AgentHandle {
                         if !candidate_sessions.contains(&rec.id) {
                             continue;
                         }
+                        if let Some(sc) = scope {
+                            scoped_visibility.insert(
+                                rec.id.clone(),
+                                super::router::history::visible_message_filter_for_record(
+                                    rec,
+                                    sc.required_scope_key,
+                                    sc.exclude_submission_id,
+                                ),
+                            );
+                            continue;
+                        }
                         let mut excluded: HashSet<String> = HashSet::new();
                         for msg in &rec.messages {
                             if matches!(
@@ -1154,7 +1234,7 @@ impl AgentHandle {
         }
 
         if !object_only_ids.is_empty() {
-            let live = lock(&self.inner.state.live);
+            let live = lock(&self.state.live);
             for wid in &object_only_ids {
                 if let Some(session) = live.get(wid)
                     && let Some(root_id) = session.root_session_id.as_deref()
@@ -1185,12 +1265,11 @@ impl AgentHandle {
         }
 
         if !matched_worker_records.is_empty() {
-            let all_receipts =
-                AcceptanceQueue::new(self.inner.state.root.clone())
-                    .all()
-                    .unwrap_or_default();
+            let all_receipts = AcceptanceQueue::new(self.state.root.clone())
+                .all()
+                .unwrap_or_default();
             let overrides = crate::delivery::DeliveryStore::new(
-                self.inner.state.root.join("delivery"),
+                self.state.root.join("delivery"),
             )
             .override_index()
             .ok();
@@ -1217,8 +1296,7 @@ impl AgentHandle {
                 }
             }
             for (root_id, children) in by_root {
-                self.inner
-                    .state
+                self.state
                     .search_workers_materialized
                     .fetch_add(children.len() as u64, Ordering::Relaxed);
                 // Search uses the formal state and title only.
@@ -1306,15 +1384,35 @@ impl AgentHandle {
         let needs_space_doc =
             candidates.iter().any(|cand| cand.work_id.is_none());
         let space_doc = needs_space_doc.then(|| {
-            space_state::load_space_doc(&self.inner.state.root)
-                .unwrap_or_default()
+            space_state::load_space_doc(&self.state.root).unwrap_or_default()
         });
 
         let mut boundaries_cache: HashMap<String, Vec<super::FoldBoundary>> =
             HashMap::new();
+        let mut omitted_unverified_id_rows =
+            scope.is_some() && !unverified_id_sessions.is_empty();
         let mut message_hits: Vec<MessageSearchHit> = Vec::new();
-        for cand in candidates {
-            if let Some(raw_id) = cand.raw_message_id.as_deref()
+        for mut cand in candidates {
+            if scope.is_some() {
+                let Some(vis) = scoped_visibility.get(&cand.session_id) else {
+                    continue;
+                };
+                let Some(raw_id) = cand
+                    .raw_message_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                else {
+                    omitted_unverified_id_rows = true;
+                    continue;
+                };
+                let Some(resolved_id) =
+                    vis.resolve_allowed_message_id(Some(raw_id))
+                else {
+                    continue;
+                };
+                cand.raw_message_id = Some(resolved_id);
+            } else if let Some(raw_id) = cand.raw_message_id.as_deref()
                 && hidden_ids
                     .get(&cand.session_id)
                     .is_some_and(|set| set.contains(raw_id))
@@ -1378,12 +1476,17 @@ impl AgentHandle {
         });
         message_hits.truncate(message_limit);
 
-        PreciseSearchResults {
-            works: work_hits,
-            messages: message_hits,
+        ScopedPreciseSearchResults {
+            results: PreciseSearchResults {
+                works: work_hits,
+                messages: message_hits,
+            },
+            omitted_unverified_id_rows,
         }
     }
+}
 
+impl AgentHandle {
     /// Monotonic revision bumped whenever sessions, messages, artifacts,
     /// skills, or fold boundaries change, allowing Quick Search caches to
     /// validate freshness in a single atomic load.
@@ -1567,6 +1670,7 @@ struct MessageScanSession<'a> {
     session_title: &'a str,
     updated_at: u64,
     lines: &'a [ChatLine],
+    exclude_submission_id: Option<&'a str>,
 }
 
 struct CandidateMessage {
@@ -1734,9 +1838,10 @@ fn scan_worker_lines_fused(
     score_body: bool,
     collect_messages: bool,
     out: &mut Vec<CandidateMessage>,
-) -> (u32, Option<String>) {
+) -> (u32, Option<String>, bool) {
     let mut best_body_score = 0_u32;
     let mut best_body_snippet: Option<String> = None;
+    let mut saw_unverified_id_row = false;
     let mut next_turn = 0_usize;
     let mut current_turn: Option<usize> = None;
     let mut owning_user_turn_id: Option<String> = None;
@@ -1750,6 +1855,12 @@ fn scan_worker_lines_fused(
                 message_id.as_deref(),
                 turn,
             ));
+        }
+        if scan
+            .exclude_submission_id
+            .is_some_and(|sub| owning_user_turn_id.as_deref() == Some(sub))
+        {
+            continue;
         }
         let (row_kind, raw_text, raw_message_id) = match line {
             ChatLine::User {
@@ -1780,6 +1891,9 @@ fn scan_worker_lines_fused(
                     .map(str::to_owned),
             ),
             ChatLine::AutomationResult { text, .. } => {
+                if space_state::is_internal_hidden_line_text(text) {
+                    continue;
+                }
                 (ChatHistoryRowKind::AutomationResult, text.as_str(), None)
             }
             _ => continue,
@@ -1788,6 +1902,12 @@ fn scan_worker_lines_fused(
             title::redact_search_text(&title::strip_markdown_inline(raw_text));
         if cleaned.is_empty() {
             continue;
+        }
+        if collect_messages
+            && raw_message_id.is_none()
+            && !space_state::is_internal_hidden_line_text(raw_text)
+        {
+            saw_unverified_id_row = true;
         }
         let lower = cleaned.to_lowercase();
         let all_in_line =
@@ -1838,14 +1958,15 @@ fn scan_worker_lines_fused(
         }
     }
 
-    (best_body_score, best_body_snippet)
+    (best_body_score, best_body_snippet, saw_unverified_id_row)
 }
 
 fn collect_message_candidates(
     scan: &MessageScanSession<'_>,
     query: &PreciseQueryTokens<'_>,
     out: &mut Vec<CandidateMessage>,
-) {
+) -> bool {
+    let mut saw_unverified_id_row = false;
     let mut next_turn = 0_usize;
     let mut current_turn: Option<usize> = None;
     let mut owning_user_turn_id: Option<String> = None;
@@ -1858,6 +1979,12 @@ fn collect_message_candidates(
                 message_id.as_deref(),
                 turn,
             ));
+        }
+        if scan
+            .exclude_submission_id
+            .is_some_and(|sub| owning_user_turn_id.as_deref() == Some(sub))
+        {
+            continue;
         }
         let (row_kind, raw_text, raw_message_id) = match line {
             ChatLine::User {
@@ -1888,6 +2015,9 @@ fn collect_message_candidates(
                     .map(str::to_owned),
             ),
             ChatLine::AutomationResult { text, .. } => {
+                if space_state::is_internal_hidden_line_text(text) {
+                    continue;
+                }
                 (ChatHistoryRowKind::AutomationResult, text.as_str(), None)
             }
             _ => continue,
@@ -1896,6 +2026,11 @@ fn collect_message_candidates(
             title::redact_search_text(&title::strip_markdown_inline(raw_text));
         if cleaned.is_empty() {
             continue;
+        }
+        if raw_message_id.is_none()
+            && !space_state::is_internal_hidden_line_text(raw_text)
+        {
+            saw_unverified_id_row = true;
         }
         let lower = cleaned.to_lowercase();
         if !query.tokens.iter().all(|tok| lower.contains(tok.as_str())) {
@@ -1923,6 +2058,7 @@ fn collect_message_candidates(
             score,
         });
     }
+    saw_unverified_id_row
 }
 
 fn score_work_summary(

@@ -21,6 +21,9 @@ mod dispatch_tool;
 mod fast_lane;
 #[cfg(test)]
 mod fix01_cross_project_context_tests;
+pub(super) mod history;
+#[cfg(test)]
+mod history_tests;
 mod managed_plan;
 mod ownership_guard;
 #[cfg(test)]

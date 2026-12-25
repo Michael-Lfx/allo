@@ -18,8 +18,9 @@ pub(super) use super::compaction_budget::{
     BudgetExceededError, CompactionPolicy, estimate_message_tokens,
 };
 use super::compaction_budget::{
-    MESSAGE_OVERHEAD, estimate_system_tokens, estimate_text_tokens,
-    estimate_tools_tokens, output_reserve_tokens, strip_old_thinking_blocks,
+    ContextBudget, estimate_dynamic_tail_tokens, estimate_system_tokens,
+    estimate_tools_tokens, first_unbounded_image, normalize_outbound_images,
+    strip_old_thinking_blocks,
 };
 use super::context_compaction::{
     MessageProvenance, sanitize_outbound_messages,
@@ -38,16 +39,28 @@ pub(super) struct BudgetedCompactionInput<'a> {
     pub(super) max_tokens: u64,
 }
 
-/// Two-stage compaction + full-request budget planner for `turn_executor`:
-/// 1. Runs prefix-stable stratum compaction independent of volatile
-///    `dynamic_context_tail`, clamped strictly to `active_turn_start`.
-/// 2. Re-verifies full final request tokens (`system + tools + images + text +
-///    actual checkpoint + dynamic_tail + output_reserve`). If over window:
-///    first strips old completed-turn `Content::Thinking` and re-measures;
-///    then re-cuts prior history up to `active_turn_start`; if still over
-///    window, returns `Err(BudgetExceededError)` for fail-closed rejection.
+/// Two-stage compaction + full-request approximate budget planner for
+/// `turn_executor`, recalculated fresh on every outbound model request:
+/// 1. Runs prefix-stable stratum compaction against 85%/55% of available input
+///    budget `B` (counting stable `system + tools + messages`, independent of
+///    volatile `dynamic_context_tail`), clamped strictly to `active_turn_start`.
+/// 2. Re-verifies the full estimated request envelope (`system + tools +
+///    messages + dynamic_tail + single output_reserve + safety_margin`) against
+///    effective hard window `W = min(trusted_window, 300_000)` (or conservative fallback when
+///    `context_window == 0`). If over `W`: strips old completed-turn
+///    `Content::Thinking` and re-measures; re-cuts prior history along safe
+///    boundaries up to `active_turn_start`; if still over `W`, returns
+///    `Err(BudgetExceededError)` for fail-closed rejection.
 pub(super) fn prepare_budgeted_turn_messages(
     input: BudgetedCompactionInput<'_>,
+) -> Result<Vec<AgentMessage>, BudgetExceededError> {
+    let tools_tokens = estimate_tools_tokens(input.tools);
+    prepare_budgeted_turn_messages_with_tools_tokens(input, tools_tokens)
+}
+
+pub(super) fn prepare_budgeted_turn_messages_with_tools_tokens(
+    input: BudgetedCompactionInput<'_>,
+    tools_tokens: usize,
 ) -> Result<Vec<AgentMessage>, BudgetExceededError> {
     let BudgetedCompactionInput {
         mut messages,
@@ -55,34 +68,36 @@ pub(super) fn prepare_budgeted_turn_messages(
         active_turn_start,
         read_only_tools,
         system_prompt,
-        tools,
+        tools: _,
         dynamic_context_tail,
         context_window,
         max_tokens,
     } = input;
 
     sanitize_outbound_messages(&mut messages);
-    let policy = CompactionPolicy::for_context_window(context_window);
+    normalize_outbound_images(&mut messages);
+    let budget = ContextBudget::for_route(context_window, max_tokens);
+    let limit = budget.hard_window;
+    let policy = budget.policy;
+    let output_reserve = budget.output_reserve;
     let system_tokens = estimate_system_tokens(system_prompt);
-    let tools_tokens = estimate_tools_tokens(tools);
-    let dynamic_tail_tokens = dynamic_context_tail.map_or(0, |tail| {
-        estimate_text_tokens(tail).saturating_add(MESSAGE_OVERHEAD)
-    });
-    let output_reserve = output_reserve_tokens(context_window, max_tokens);
-    let fixed_overhead = system_tokens
-        .saturating_add(tools_tokens)
+    let dynamic_tail_tokens =
+        estimate_dynamic_tail_tokens(dynamic_context_tail);
+    let stable_input_overhead = system_tokens.saturating_add(tools_tokens);
+    let fixed_overhead = stable_input_overhead
         .saturating_add(dynamic_tail_tokens)
-        .saturating_add(output_reserve);
-    let hard_limit = (context_window > 0)
-        .then(|| usize::try_from(context_window).unwrap_or(usize::MAX));
+        .saturating_add(output_reserve)
+        .saturating_add(budget.safety_margin());
     let hard_max_cut = active_turn_start.min(messages.len().saturating_sub(1));
 
-    // Stage 1: prefix-stable stratum cut independent of dynamic_context_tail.
+    // Stage 1: prefix-stable stratum cut using stable `system + tools + messages`,
+    // independent of volatile `dynamic_context_tail`.
     let (stage1_cut, stage1_checkpoint) = solve_stage1_cut(
         &messages,
         initial_provenance,
         read_only_tools,
         policy,
+        stable_input_overhead,
         active_turn_start,
     );
     let token_lens: Vec<usize> =
@@ -90,11 +105,9 @@ pub(super) fn prepare_budgeted_turn_messages(
     let stage1_msg_tokens =
         cut_message_tokens(&token_lens, stage1_cut, stage1_checkpoint.as_ref());
     let stage1_total = fixed_overhead.saturating_add(stage1_msg_tokens);
+    let stage1_bad_image = first_unbounded_image(&messages[stage1_cut..]);
 
-    let Some(limit) = hard_limit else {
-        return Ok(materialize_cut(messages, stage1_cut, stage1_checkpoint));
-    };
-    if stage1_total <= limit {
+    if stage1_total <= limit && stage1_bad_image.is_none() {
         return Ok(materialize_cut(messages, stage1_cut, stage1_checkpoint));
     }
 
@@ -113,7 +126,7 @@ pub(super) fn prepare_budgeted_turn_messages(
     );
     let after_strip_total =
         fixed_overhead.saturating_add(after_strip_msg_tokens);
-    if after_strip_total <= limit {
+    if after_strip_total <= limit && stage1_bad_image.is_none() {
         return Ok(materialize_cut(messages, stage1_cut, stage1_checkpoint));
     }
 
@@ -121,6 +134,11 @@ pub(super) fn prepare_budgeted_turn_messages(
     // to `hard_max_cut <= active_turn_start` so the active turn is never cut).
     let remaining_history_budget = limit.saturating_sub(fixed_overhead);
     let mut best_msg_tokens = after_strip_msg_tokens;
+    let mut unresolved_bad_image = if fixed_overhead < limit {
+        stage1_bad_image
+    } else {
+        first_unbounded_image(&messages[hard_max_cut..])
+    };
     if fixed_overhead < limit && stage1_cut < hard_max_cut {
         let mut prefix_sum = vec![0_usize; updated_lens.len() + 1];
         for (idx, &toks) in updated_lens.iter().enumerate() {
@@ -131,8 +149,13 @@ pub(super) fn prepare_budgeted_turn_messages(
             if !is_safe_cut_boundary(&messages, candidate) {
                 continue;
             }
+            let candidate_bad_image =
+                first_unbounded_image(&messages[candidate..]);
+            unresolved_bad_image = candidate_bad_image;
             let suffix_tokens = total_raw.saturating_sub(prefix_sum[candidate]);
-            if suffix_tokens > remaining_history_budget {
+            if candidate_bad_image.is_some()
+                || suffix_tokens > remaining_history_budget
+            {
                 continue;
             }
             let cp = make_checkpoint_message(
@@ -149,7 +172,8 @@ pub(super) fn prepare_budgeted_turn_messages(
         }
     }
 
-    // Stage 2c: still exceeds hard context window — explicitly reject before send.
+    // Stage 2c: still exceeds effective hard window `W` or retains an
+    // unbounded/oversized image — explicitly reject before send.
     Err(BudgetExceededError {
         total_tokens: fixed_overhead.saturating_add(best_msg_tokens),
         context_window: limit,
@@ -158,7 +182,67 @@ pub(super) fn prepare_budgeted_turn_messages(
         message_tokens: best_msg_tokens,
         dynamic_tail_tokens,
         output_reserve_tokens: output_reserve,
+        unbounded_image_reason: unresolved_bad_image,
     })
+}
+
+/// Re-verifies the final outbound request envelope after `PromptCacheFence`
+/// materializes `trailing_dynamic_block`, ensuring added framing or dynamic
+/// reminders cannot silently exceed effective hard window `W`.
+pub(super) fn verify_final_outbound_budget(
+    stable_messages: &[AgentMessage],
+    trailing_dynamic_block: Option<&str>,
+    system_prompt: &str,
+    tools: &[Arc<dyn AgentTool>],
+    context_window: u64,
+    max_tokens: u64,
+) -> Result<(), BudgetExceededError> {
+    let tools_tokens = estimate_tools_tokens(tools);
+    verify_final_outbound_budget_with_tools_tokens(
+        stable_messages,
+        trailing_dynamic_block,
+        system_prompt,
+        tools_tokens,
+        context_window,
+        max_tokens,
+    )
+}
+
+pub(super) fn verify_final_outbound_budget_with_tools_tokens(
+    stable_messages: &[AgentMessage],
+    trailing_dynamic_block: Option<&str>,
+    system_prompt: &str,
+    tools_tokens: usize,
+    context_window: u64,
+    max_tokens: u64,
+) -> Result<(), BudgetExceededError> {
+    let budget = ContextBudget::for_route(context_window, max_tokens);
+    let system_tokens = estimate_system_tokens(system_prompt);
+    let dynamic_tail_tokens =
+        estimate_dynamic_tail_tokens(trailing_dynamic_block);
+    let message_tokens: usize =
+        stable_messages.iter().map(estimate_message_tokens).sum();
+    let unbounded_image_reason = first_unbounded_image(stable_messages);
+    let total_tokens = system_tokens
+        .saturating_add(tools_tokens)
+        .saturating_add(message_tokens)
+        .saturating_add(dynamic_tail_tokens)
+        .saturating_add(budget.output_reserve)
+        .saturating_add(budget.safety_margin());
+    if total_tokens <= budget.hard_window && unbounded_image_reason.is_none() {
+        Ok(())
+    } else {
+        Err(BudgetExceededError {
+            total_tokens,
+            context_window: budget.hard_window,
+            system_tokens,
+            tools_tokens,
+            message_tokens,
+            dynamic_tail_tokens,
+            output_reserve_tokens: budget.output_reserve,
+            unbounded_image_reason,
+        })
+    }
 }
 
 /// Standalone provenance-aware segmented history compaction for unit tests.
@@ -171,12 +255,14 @@ pub(super) fn compact_segmented_history_with_provenance(
     policy: CompactionPolicy,
 ) -> Vec<AgentMessage> {
     sanitize_outbound_messages(&mut messages);
+    normalize_outbound_images(&mut messages);
     let active_turn_start = messages.len().saturating_sub(1);
     let (cut, checkpoint) = solve_stage1_cut(
         &messages,
         provenances,
         read_only_tools,
         policy,
+        0,
         active_turn_start,
     );
     materialize_cut(messages, cut, checkpoint)
@@ -187,6 +273,7 @@ fn solve_stage1_cut(
     provenances: &[MessageProvenance],
     read_only_tools: &HashSet<String>,
     policy: CompactionPolicy,
+    stable_input_overhead: usize,
     active_turn_start: usize,
 ) -> (usize, Option<AgentMessage>) {
     let hard_max_cut = active_turn_start.min(messages.len().saturating_sub(1));
@@ -197,11 +284,18 @@ fn solve_stage1_cut(
     let token_lens: Vec<usize> =
         messages.iter().map(estimate_message_tokens).collect();
     let total_tokens: usize = token_lens.iter().sum();
-    if total_tokens <= policy.trigger {
+    let msg_trigger = policy.trigger.saturating_sub(stable_input_overhead);
+    if total_tokens <= msg_trigger {
         return (0, None);
     }
 
-    let segment_budget = policy.segment_budget();
+    let msg_target = policy.target.saturating_sub(stable_input_overhead);
+    let segment_budget = if stable_input_overhead <= policy.target {
+        policy.segment_budget()
+    } else {
+        let delta = msg_trigger.saturating_sub(msg_target);
+        if delta == 0 { 1 } else { delta }
+    };
     let mut prefix_sum = vec![0_usize; messages.len() + 1];
     for (idx, &toks) in token_lens.iter().enumerate() {
         prefix_sum[idx + 1] = prefix_sum[idx].saturating_add(toks);
@@ -210,15 +304,31 @@ fn solve_stage1_cut(
     let preferred_max_cut = hard_max_cut.min(messages.len().saturating_sub(2));
     let mut cut = 0_usize;
 
-    let checkpoint_reserve = (policy.trigger / 10).min(1_200);
-    let max_suffix_tokens = policy.trigger.saturating_sub(checkpoint_reserve);
+    let checkpoint_reserve = (msg_trigger / 10).min(1_200);
+    let max_suffix_tokens = msg_trigger.saturating_sub(checkpoint_reserve);
+    let keep_recent = policy.keep_recent.min(max_suffix_tokens);
+    let Some(max_safe_cut) = (1..=hard_max_cut)
+        .rev()
+        .find(|&idx| is_safe_cut_boundary(messages, idx))
+    else {
+        return (0, None);
+    };
+    let min_projected = total_tokens
+        .saturating_sub(prefix_sum[max_safe_cut])
+        .saturating_add(checkpoint_reserve);
+    let recent_tail_projected = keep_recent.saturating_add(checkpoint_reserve);
+    let stop_target = if msg_target < min_projected.max(recent_tail_projected) {
+        msg_trigger
+    } else {
+        msg_target
+    };
     let solver = StratumSolver {
         messages,
         prefix_sum: &prefix_sum,
         segment_budget,
         preferred_max_cut,
         hard_max_cut,
-        keep_recent: policy.keep_recent,
+        keep_recent,
         total_tokens,
         max_suffix_tokens,
     };
@@ -229,7 +339,7 @@ fn solve_stage1_cut(
         } else {
             suffix_tokens.saturating_add(checkpoint_reserve)
         };
-        if projected <= policy.trigger {
+        if projected <= stop_target {
             break;
         }
         let Some(next_cut) = solver.next_cut(cut) else {
@@ -246,14 +356,14 @@ fn solve_stage1_cut(
     }
 
     // Re-measure the ACTUAL generated checkpoint size so a denser checkpoint
-    // than `checkpoint_reserve` never silently overflows `policy.trigger`.
+    // than `checkpoint_reserve` never silently overflows `msg_trigger`.
     let mut checkpoint =
         make_checkpoint_message(&messages[..cut], provenances, read_only_tools);
     while cut < hard_max_cut {
         let suffix_tokens = total_tokens.saturating_sub(prefix_sum[cut]);
         let actual_total =
             estimate_message_tokens(&checkpoint).saturating_add(suffix_tokens);
-        if actual_total <= policy.trigger {
+        if actual_total <= msg_trigger {
             break;
         }
         let Some(next_cut) = next_safe_cut_after(messages, cut, hard_max_cut)
@@ -266,6 +376,13 @@ fn solve_stage1_cut(
             provenances,
             read_only_tools,
         );
+    }
+
+    let final_suffix = total_tokens.saturating_sub(prefix_sum[cut]);
+    let final_total =
+        estimate_message_tokens(&checkpoint).saturating_add(final_suffix);
+    if final_total >= total_tokens {
+        return (0, None);
     }
 
     (cut, Some(checkpoint))

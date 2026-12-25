@@ -149,6 +149,25 @@ pub(in crate::handle) fn router_tool_registry_for_scope(
         router_id.clone(),
         inspect_scope.clone(),
     ));
+    let history_binding = (!is_announcement)
+        .then(|| {
+            plan_submission
+                .clone()
+                .zip(inspect_scope.confirmed_turn_scope.clone())
+                .and_then(|(submission_id, confirmed_scope)| {
+                    super::history::HistoryAccessBinding::capture(
+                        &harness,
+                        &router_id,
+                        submission_id,
+                        &inspect_scope.turn_scope,
+                        confirmed_scope,
+                    )
+                })
+        })
+        .flatten();
+    let history_ledger = Arc::new(std::sync::Mutex::new(
+        super::history::HistoryHitLedger::new(),
+    ));
     registry.register(super::schedule_plan::tool(
         text_plan,
         Weak::clone(&harness),
@@ -156,6 +175,16 @@ pub(in crate::handle) fn router_tool_registry_for_scope(
         plan_submission
             .filter(|_| !is_announcement)
             .zip(inspect_scope.confirmed_turn_scope.clone()),
+    ));
+    registry.register(super::history::search_history_tool(
+        Weak::clone(&harness),
+        history_binding.clone(),
+        Arc::clone(&history_ledger),
+    ));
+    registry.register(super::history::read_history_tool(
+        Weak::clone(&harness),
+        history_binding,
+        history_ledger,
     ));
     registry.register(router_write_plan_tool(
         harness,
@@ -169,7 +198,8 @@ pub(in crate::handle) fn router_tool_registry_for_scope(
 /// announcement turns so Breakpoint #1 L0 tool definitions stay byte-identical
 /// while physically permitting ONLY read-only `query_work_status` and rejecting
 /// every other tool (`dispatch_work`, `control_work`, `ask_user_choice`,
-/// `inspect_file`, `schedule_plan`, `write_plan`) with `ANNOUNCEMENT_TOOL_FORBIDDEN`.
+/// `inspect_file`, `schedule_plan`, `search_history`, `read_history`,
+/// `write_plan`) with `ANNOUNCEMENT_TOOL_FORBIDDEN`.
 pub(in crate::handle) fn build_announcement_pre_tool_hook() -> PreToolHook {
     Arc::new(
         |_call_id: &str, tool_name: &str, _args: &serde_json::Value| {

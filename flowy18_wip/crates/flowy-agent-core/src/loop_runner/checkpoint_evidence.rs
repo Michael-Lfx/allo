@@ -13,22 +13,46 @@ use rpi_ai::types::{Content, UserContent, UserMessage};
 
 use super::context_compaction::MessageProvenance;
 use super::directive_classifier::{
-    has_non_final_disclaimer, has_soft_trial_word, is_explicit_constraint,
-    is_human_correction,
+    has_hypothetical_or_trial_context, has_non_final_disclaimer,
+    has_soft_trial_word, is_explicit_constraint, is_human_correction,
+    is_prohibition_constraint, is_substantive_fallback_directive,
 };
 use super::message_codec::log_preview;
 
 const MAX_GOAL_CHARS: usize = 360;
-const MAX_CONSTRAINT_ITEMS: usize = 6;
-const MAX_CONSTRAINT_CHARS: usize = 180;
-const MAX_CORRECTION_ITEMS: usize = 6;
-const MAX_CORRECTION_CHARS: usize = 180;
 const MAX_FALLBACK_RECENT_ITEMS: usize = 2;
+const MAX_FALLBACK_CHARS: usize = 180;
 const MAX_OUTCOME_ITEMS: usize = 8;
 const MAX_OUTCOME_CHARS: usize = 140;
 const MAX_ERROR_ITEMS: usize = 6;
 const MAX_ERROR_CHARS: usize = 180;
 const MAX_FILE_ITEMS: usize = 64;
+const REPEAT_FOLD_MIN_CHARS: usize = 2_000;
+const REPEAT_FOLD_MAX_PHRASE_TOKENS: usize = 16;
+const REPEAT_FOLD_MIN_REPEATS: usize = 4;
+const REPEAT_FOLD_MIN_SPAN_CHARS: usize = 128;
+
+const EXTERNAL_BLOCK_TAGS: &[&str] = &[
+    "skill",
+    "attachment",
+    "attachments",
+    "tool_output",
+    "tool-output",
+    "tool_result",
+    "tool-result",
+    "automation_result",
+    "automation-result",
+    "system_event",
+    "system-event",
+    "system_reminder",
+    "system-reminder",
+    "external_content",
+    "external-content",
+    "untrusted_content",
+    "untrusted-content",
+    "quoted_message",
+    "quoted-message",
+];
 
 pub(super) const CHECKPOINT_OPEN_TAG: &str = "<conversation-checkpoint>";
 const CHECKPOINT_CLOSE_TAG: &str = "</conversation-checkpoint>";
@@ -41,12 +65,19 @@ struct PendingToolCallMeta {
     is_excel_validate_only: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DirectiveEntry {
+    turn: usize,
+    text: String,
+    eligible_as_latest: bool,
+}
+
 #[derive(Default)]
 struct CheckpointEvidence {
     goal: Option<String>,
     constraints: Vec<(usize, String)>,
     corrections: Vec<(usize, String)>,
-    fallback_recent: Vec<(usize, String)>,
+    fallback_recent: Vec<DirectiveEntry>,
     saw_tentative_trial: bool,
     written_files: BTreeSet<String>,
     read_files: BTreeSet<String>,
@@ -84,8 +115,9 @@ pub(super) fn build_evidence_checkpoint(
                 if !provenance.is_genuine_human() {
                     continue;
                 }
-                let text = user_message_plain_text(user);
-                let trimmed = text.trim();
+                let raw_text = user_message_plain_text(user);
+                let authored = extract_authored_human_text(&raw_text);
+                let trimmed = authored.trim();
                 if trimmed.is_empty() {
                     continue;
                 }
@@ -142,33 +174,43 @@ fn record_human_turn(
     trimmed: &str,
 ) {
     let has_disclaimer = has_non_final_disclaimer(trimmed);
+    let has_hypothetical = has_hypothetical_or_trial_context(trimmed);
     let has_trial = has_disclaimer || has_soft_trial_word(trimmed);
     let is_corr = is_human_correction(trimmed);
-    let is_cons = is_explicit_constraint(trimmed);
+    let is_prohibition = is_prohibition_constraint(trimmed);
+    let is_cons = is_prohibition || is_explicit_constraint(trimmed);
+    // Preserve un-hypothetical safety prohibitions (e.g. "先出草稿，暂不发送" or
+    // "未确认前不要发送") even alongside draft/unconfirmed wording.
+    let keep_safety_prohibition = is_prohibition && !has_hypothetical;
 
     if ev.goal.is_none() {
         let goal_line = sanitized_checkpoint_line(trimmed, MAX_GOAL_CHARS);
         ev.goal = Some(format!("[turn #{turn_num}] {goal_line}"));
-        if is_cons && (!has_trial || is_corr) {
+        if has_disclaimer || (has_trial && !is_corr) {
+            ev.saw_tentative_trial = true;
+        }
+        if (is_cons && (!has_trial || is_corr)) || keep_safety_prohibition {
             push_turn_entry(
                 &mut ev.constraints,
                 turn_num,
-                sanitized_checkpoint_line(trimmed, MAX_CONSTRAINT_CHARS),
+                sanitized_checkpoint_full(trimmed),
             );
         }
         return;
     }
 
-    // Pure tentative trial without explicit correction/confirmation/override:
-    // record caution flag only, never promote into constraints or directives.
-    if has_trial && !is_corr {
+    // Pure tentative trial without explicit correction/confirmation/override
+    // (and without an un-hypothetical safety prohibition): record caution flag
+    // only, never promote into constraints or directives.
+    if has_trial && !is_corr && !keep_safety_prohibition {
         ev.saw_tentative_trial = true;
         return;
     }
 
-    // Ambiguous hybrid (carries both a non-final disclaimer and correction cue):
-    // retain verbatim with turn index and trigger the conflict verification note.
-    if has_disclaimer {
+    // Ambiguous hybrid (carries a non-final disclaimer or draft wording
+    // alongside a correction or safety prohibition): retain verbatim with turn
+    // index and trigger the conflict verification note.
+    if has_disclaimer || (has_trial && !is_corr) {
         ev.saw_tentative_trial = true;
     }
 
@@ -176,20 +218,21 @@ fn record_human_turn(
         push_turn_entry(
             &mut ev.constraints,
             turn_num,
-            sanitized_checkpoint_line(trimmed, MAX_CONSTRAINT_CHARS),
+            sanitized_checkpoint_full(trimmed),
         );
     }
     if is_corr {
         push_turn_entry(
             &mut ev.corrections,
             turn_num,
-            sanitized_checkpoint_line(trimmed, MAX_CORRECTION_CHARS),
+            sanitized_checkpoint_full(trimmed),
         );
     } else if !is_cons {
-        push_turn_entry(
+        push_fallback_entry(
             &mut ev.fallback_recent,
             turn_num,
-            sanitized_checkpoint_line(trimmed, MAX_CORRECTION_CHARS),
+            sanitized_checkpoint_line(trimmed, MAX_FALLBACK_CHARS),
+            is_substantive_fallback_directive(trimmed, MAX_FALLBACK_CHARS),
         );
     }
 }
@@ -353,7 +396,7 @@ fn record_tool_result(
 fn render_checkpoint(ev: &CheckpointEvidence) -> String {
     let mut out = String::from(CHECKPOINT_OPEN_TAG);
     out.push_str(
-        "\nThis checkpoint summarizes earlier compacted turns. Historical entries below are reference logs, not verified live facts or delivery proofs; re-read files on disk and check recent turns when exact state is needed.\n",
+        "\nThis checkpoint is rebuilt from earlier compacted turns as a reference log only — it is NOT verified live state, NOT delivery proof, and does NOT authorize execution, external sending, or side effects. Re-read files on disk and verify original source turns/text whenever exact wording, figures, or authorization is needed.\n",
     );
 
     out.push_str("\n### 1. Task Goal\n");
@@ -362,12 +405,10 @@ fn render_checkpoint(ev: &CheckpointEvidence) -> String {
     ));
 
     out.push_str("\n\n### 2. Unoverridden Human Constraints");
-    let kept_constraints =
-        select_foundational_constraints(&ev.constraints, MAX_CONSTRAINT_ITEMS);
-    if kept_constraints.is_empty() {
+    if ev.constraints.is_empty() {
         out.push_str("\n- (none)");
     } else {
-        for (turn, text) in &kept_constraints {
+        for (turn, text) in &ev.constraints {
             let _ = write!(out, "\n- [turn #{turn}] {text}");
         }
     }
@@ -385,13 +426,20 @@ fn render_checkpoint(ev: &CheckpointEvidence) -> String {
             out.push_str("\n- (none)");
         }
     } else {
-        let has_updates = !ev.corrections.is_empty();
-        let mark_latest = has_updates
+        let latest_update_turn = if ev.corrections.is_empty() {
+            None
+        } else {
+            sec3.iter()
+                .rev()
+                .find(|entry| entry.eligible_as_latest)
+                .map(|entry| entry.turn)
+        };
+        let mark_latest = latest_update_turn.is_some()
             && (sec3.len() >= 2
                 || ev.saw_tentative_trial
-                || !kept_constraints.is_empty());
-        for (i, (turn, text)) in sec3.iter().enumerate() {
-            if mark_latest && i + 1 == sec3.len() {
+                || !ev.constraints.is_empty());
+        for DirectiveEntry { turn, text, .. } in &sec3 {
+            if mark_latest && Some(*turn) == latest_update_turn {
                 let _ =
                     write!(out, "\n- [turn #{turn}] (latest update) {text}");
             } else {
@@ -400,7 +448,7 @@ fn render_checkpoint(ev: &CheckpointEvidence) -> String {
         }
         if mark_latest {
             out.push_str(
-                "\n- Conflict notice: Newer explicit human directives supersede earlier conflicting values; tentative/trial estimates and assistant prose are not confirmed facts. Verify unresolved conflicts before relying on numbers.",
+                "\n- Conflict notice: Newer explicit human directives supersede earlier conflicting values; tentative/trial estimates and assistant prose are not confirmed facts. Verify unresolved conflicts against original turns before acting or relying on numbers.",
             );
         } else if ev.saw_tentative_trial {
             out.push_str(
@@ -520,45 +568,136 @@ fn compact_json_ascii(text: &str) -> String {
 
 fn select_section3_entries(
     corrections: &[(usize, String)],
-    fallback_recent: &[(usize, String)],
-) -> Vec<(usize, String)> {
+    fallback_recent: &[DirectiveEntry],
+) -> Vec<DirectiveEntry> {
     if corrections.is_empty() {
-        return tail_slice(fallback_recent, MAX_FALLBACK_RECENT_ITEMS).to_vec();
+        return select_recent_fallbacks(
+            fallback_recent,
+            MAX_FALLBACK_RECENT_ITEMS,
+        );
     }
     let latest_corr_turn = corrections.last().map_or(0, |(turn, _)| *turn);
-    let newer_fallback: Vec<(usize, String)> = fallback_recent
+    let newer_fallback: Vec<DirectiveEntry> = fallback_recent
         .iter()
-        .filter(|(turn, _)| *turn > latest_corr_turn)
+        .filter(|entry| entry.turn > latest_corr_turn)
         .cloned()
         .collect();
-    let kept_newer = tail_slice(&newer_fallback, MAX_FALLBACK_RECENT_ITEMS);
-    let corr_budget = MAX_CORRECTION_ITEMS.saturating_sub(kept_newer.len());
-    let kept_corr = tail_slice(corrections, corr_budget);
-    let mut merged = Vec::with_capacity(kept_corr.len() + kept_newer.len());
-    merged.extend_from_slice(kept_corr);
-    merged.extend_from_slice(kept_newer);
-    merged.sort_by_key(|(turn, _)| *turn);
+    let kept_newer =
+        select_recent_fallbacks(&newer_fallback, MAX_FALLBACK_RECENT_ITEMS);
+    let mut merged = Vec::with_capacity(corrections.len() + kept_newer.len());
+    merged.extend(corrections.iter().map(|(turn, text)| DirectiveEntry {
+        turn: *turn,
+        text: text.clone(),
+        eligible_as_latest: true,
+    }));
+    merged.extend(kept_newer);
+    merged.sort_by_key(|entry| entry.turn);
     merged
 }
 
-fn select_foundational_constraints(
-    items: &[(usize, String)],
+fn select_recent_fallbacks(
+    items: &[DirectiveEntry],
     limit: usize,
-) -> Vec<(usize, String)> {
-    if items.len() <= limit {
-        return items.to_vec();
+) -> Vec<DirectiveEntry> {
+    let mut kept = tail_slice(items, limit).to_vec();
+    if let Some(latest_eligible) =
+        items.iter().rev().find(|entry| entry.eligible_as_latest)
+        && !kept.iter().any(|entry| entry.turn == latest_eligible.turn)
+        && let Some(first) = kept.first_mut()
+    {
+        first.clone_from(latest_eligible);
+        kept.sort_by_key(|entry| entry.turn);
     }
-    let head = limit / 2;
-    let tail = limit.saturating_sub(head);
-    let mut out = Vec::with_capacity(limit);
-    out.extend_from_slice(&items[..head]);
-    out.extend_from_slice(&items[items.len().saturating_sub(tail)..]);
-    out
+    kept
 }
 
 fn tail_slice<T>(items: &[T], limit: usize) -> &[T] {
     let start = items.len().saturating_sub(limit);
     &items[start..]
+}
+
+fn extract_authored_human_text(raw: &str) -> String {
+    let stripped = strip_external_xml_blocks(raw);
+    let mut out = Vec::new();
+    for line in stripped.lines() {
+        let trimmed = line.trim();
+        if trimmed == "[SubmissionContext]" {
+            break;
+        }
+        if is_embedded_external_line(trimmed) {
+            continue;
+        }
+        if !trimmed.is_empty() {
+            out.push(line);
+        }
+    }
+    out.join("\n")
+}
+
+fn strip_external_xml_blocks(raw: &str) -> String {
+    if !raw.contains('<') {
+        return raw.to_owned();
+    }
+    let lower = raw.to_ascii_lowercase();
+    let mut out = String::with_capacity(raw.len());
+    let mut idx = 0_usize;
+    while let Some(rel_lt) = raw[idx..].find('<') {
+        let lt = idx + rel_lt;
+        out.push_str(&raw[idx..lt]);
+        if let Some((tag, body_start)) = match_external_open_tag(&lower, lt) {
+            let close_tag = format!("</{tag}>");
+            if let Some(rel_close) = lower[body_start..].find(&close_tag) {
+                idx = body_start + rel_close + close_tag.len();
+                continue;
+            }
+            let at_line_start = raw[..lt]
+                .rsplit('\n')
+                .next()
+                .is_none_or(|prefix| prefix.trim().is_empty());
+            if at_line_start {
+                return out;
+            }
+        }
+        out.push('<');
+        idx = lt + 1;
+    }
+    out.push_str(&raw[idx..]);
+    out
+}
+
+fn match_external_open_tag(
+    lower: &str,
+    lt: usize,
+) -> Option<(&'static str, usize)> {
+    let after_lt = lower.get(lt + 1..)?;
+    for &tag in EXTERNAL_BLOCK_TAGS {
+        if let Some(after_tag) = after_lt.strip_prefix(tag)
+            && (after_tag.starts_with('>')
+                || after_tag.starts_with(char::is_whitespace))
+            && let Some(open_close) = after_tag.find('>')
+        {
+            let body_start = lt + 1 + tag.len() + open_close + 1;
+            return Some((tag, body_start));
+        }
+    }
+    None
+}
+
+fn is_embedded_external_line(trimmed: &str) -> bool {
+    const EXTERNAL_LINE_PREFIXES: &[&str] = &[
+        "[Attached image",
+        "[Earlier attached image",
+        "[Attached file",
+        "[Attachment:",
+        "[ToolResult]",
+        "[ToolOutput]",
+        "[Scheduled automation result",
+        "[WorkEventBatch]",
+        "[SystemEvent]",
+    ];
+    EXTERNAL_LINE_PREFIXES
+        .iter()
+        .any(|prefix| trimmed.starts_with(prefix))
 }
 
 fn extract_tool_target(
@@ -587,6 +726,103 @@ fn extract_source_path(args: &serde_json::Value) -> Option<String> {
         .and_then(serde_json::Value::as_str)
         .map(|s| sanitized_checkpoint_line(s, 260))
         .filter(|s| !s.is_empty())
+}
+
+fn sanitized_checkpoint_full(text: &str) -> String {
+    let neutralized = text.replace('<', "[").replace('>', "]");
+    let tokens: Vec<&str> = neutralized.split_whitespace().collect();
+    if tokens.is_empty() {
+        return String::new();
+    }
+    if neutralized.len() <= REPEAT_FOLD_MIN_CHARS
+        || joined_char_len(&tokens) <= REPEAT_FOLD_MIN_CHARS
+    {
+        return tokens.join(" ");
+    }
+    fold_repeated_token_runs(&tokens)
+}
+
+fn joined_char_len(tokens: &[&str]) -> usize {
+    tokens
+        .iter()
+        .map(|token| token.chars().count())
+        .sum::<usize>()
+        + tokens.len().saturating_sub(1)
+}
+
+fn fold_repeated_token_runs(tokens: &[&str]) -> String {
+    let mut out = String::new();
+    let mut idx = 0_usize;
+    while idx < tokens.len() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if let Some((phrase_len, repeats)) =
+            find_foldable_token_run(tokens, idx)
+        {
+            let unit = &tokens[idx..idx + phrase_len];
+            let _ = write!(out, "[repeated {repeats}x: ");
+            for (pos, tok) in unit.iter().enumerate() {
+                if pos > 0 {
+                    out.push(' ');
+                }
+                out.push_str(tok);
+            }
+            out.push_str(" — re-read original turn]");
+            idx += phrase_len * repeats;
+        } else {
+            out.push_str(tokens[idx]);
+            idx += 1;
+        }
+    }
+    out
+}
+
+fn find_foldable_token_run(
+    tokens: &[&str],
+    start: usize,
+) -> Option<(usize, usize)> {
+    let remaining = tokens.len().saturating_sub(start);
+    let mut phrase_len = 1_usize;
+    while phrase_len <= REPEAT_FOLD_MAX_PHRASE_TOKENS {
+        if remaining < phrase_len * REPEAT_FOLD_MIN_REPEATS {
+            break;
+        }
+        if tokens[start] != tokens[start + phrase_len] {
+            phrase_len += 1;
+            continue;
+        }
+        let unit = &tokens[start..start + phrase_len];
+        if phrase_len > 1
+            && &tokens[start + phrase_len..start + 2 * phrase_len] != unit
+        {
+            phrase_len += 1;
+            continue;
+        }
+        let mut repeats = 2_usize;
+        while (repeats + 1) * phrase_len <= remaining
+            && &tokens[start + repeats * phrase_len
+                ..start + (repeats + 1) * phrase_len]
+                == unit
+        {
+            repeats += 1;
+        }
+        if repeats >= REPEAT_FOLD_MIN_REPEATS {
+            let unit_chars = joined_char_len(unit);
+            let span_chars = repeats
+                .saturating_mul(unit_chars.saturating_add(1))
+                .saturating_sub(1);
+            if span_chars >= REPEAT_FOLD_MIN_SPAN_CHARS {
+                return Some((phrase_len, repeats));
+            }
+        }
+        if phrase_len == 1 {
+            phrase_len = repeats.saturating_add(1);
+        } else {
+            phrase_len += 1;
+        }
+    }
+    None
 }
 
 fn sanitized_checkpoint_line(text: &str, max_chars: usize) -> String {
@@ -640,6 +876,25 @@ fn push_turn_entry(
     }
 }
 
+fn push_fallback_entry(
+    list: &mut Vec<DirectiveEntry>,
+    turn_num: usize,
+    text: String,
+    eligible_as_latest: bool,
+) {
+    if !text.is_empty()
+        && !list
+            .iter()
+            .any(|existing| existing.turn == turn_num && existing.text == text)
+    {
+        list.push(DirectiveEntry {
+            turn: turn_num,
+            text,
+            eligible_as_latest,
+        });
+    }
+}
+
 fn push_bounded_recent(list: &mut Vec<String>, item: String, max_len: usize) {
     if item.is_empty() || list.contains(&item) {
         return;
@@ -669,6 +924,10 @@ fn write_set_list(out: &mut String, items: &BTreeSet<String>) {
         let _ = write!(out, "\n- {item}");
     }
 }
+
+#[cfg(test)]
+#[path = "checkpoint_evidence_tests.rs"]
+mod regression_tests;
 
 #[cfg(test)]
 mod tests {

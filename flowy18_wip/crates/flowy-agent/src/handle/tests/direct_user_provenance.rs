@@ -403,3 +403,268 @@ fn dm22_direct_user_provenance_distinguishes_same_text_worker_and_invalidates_on
     drop(restarted);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn dm22_archived_session_invalidates_verified_direct_user_provenance() {
+    let root = prov_test_dir("dm22-archived");
+    let handle = AgentHandle::with_config(root.clone(), LlmConfig::default());
+    let router_id = handle.create_router_session().expect("create router");
+    let gen0 = handle.context_generation();
+
+    let raw_text = "归档前已验证的用户原话";
+    let digest = sha256_bytes(raw_text.as_bytes());
+    let sub_id: u128 = 0x2222_0001;
+    let sid = handle
+        .submit_router_direct_submission_if_active(
+            sub_id,
+            PromptSubmission {
+                text: raw_text.to_owned(),
+                display_text: None,
+                skills: Vec::new(),
+                references: Vec::new(),
+                attachments: Vec::new(),
+                quote: None,
+            },
+            Some(digest),
+            Some(&router_id),
+            gen0,
+            None,
+        )
+        .expect("submit direct");
+    assert_eq!(sid, router_id);
+    wait_idle(&handle, &router_id);
+
+    let msg_id = format!("submission-{sub_id:032x}");
+    let verified = handle
+        .verify_direct_user_message(&router_id, &msg_id)
+        .expect("direct plain-text message must verify before archiving");
+    assert_eq!(verified.raw_text, raw_text);
+    assert_eq!(verified.sha256, digest);
+    assert_eq!(verified.service_epoch, handle.service_epoch());
+
+    handle
+        .set_session_archived(&router_id, true)
+        .expect("archive router session");
+    assert!(
+        handle.inner.is_session_archived(&router_id),
+        "router session must report archived"
+    );
+    assert_eq!(
+        handle.verify_direct_user_message(&router_id, &msg_id),
+        None,
+        "verified provenance must become invalid after archiving"
+    );
+
+    // Even if a current-epoch attestation entry exists, archived sessions stay rejected.
+    lock(&handle.inner.state.direct_user_provenance).record(
+        router_id.clone(),
+        msg_id.clone(),
+        digest,
+        handle.service_epoch(),
+    );
+    assert_eq!(
+        handle.verify_direct_user_message(&router_id, &msg_id),
+        None,
+        "archived router session must stay rejected even with current-epoch ledger entry"
+    );
+
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn dm22_direct_user_provenance_rejects_five_contaminated_sources() {
+    let root = prov_test_dir("dm22-contamination");
+    let handle = AgentHandle::with_config(root.clone(), LlmConfig::default());
+
+    let route_a = ServiceRouteDescriptor {
+        channel: "byok".to_owned(),
+        issuer: "local-test".to_owned(),
+        service: "openai".to_owned(),
+        endpoint: "http://127.0.0.1:1/v1".to_owned(),
+        verified_subject: Some("uid:test-a".to_owned()),
+        billing_identity: "byok".to_owned(),
+        credential_ref_version: CredentialRefVersion::from_secret("key-a"),
+    };
+    let route_b = ServiceRouteDescriptor {
+        channel: "byok".to_owned(),
+        issuer: "local-test".to_owned(),
+        service: "openai".to_owned(),
+        endpoint: "http://127.0.0.1:2/v1".to_owned(),
+        verified_subject: Some("uid:test-b".to_owned()),
+        billing_identity: "byok".to_owned(),
+        credential_ref_version: CredentialRefVersion::from_secret("key-b"),
+    };
+    handle
+        .apply_config_with_route(LlmConfig::default(), Some(route_a))
+        .expect("apply route A");
+
+    let router_a = handle.create_router_session().expect("create router A");
+    let valid_text = "方案二最终报价 18 万";
+    let valid_digest = sha256_bytes(valid_text.as_bytes());
+    let sub_valid: u128 = 0x2222_0101;
+    handle
+        .submit_router_direct_submission_if_active(
+            sub_valid,
+            PromptSubmission {
+                text: valid_text.to_owned(),
+                display_text: None,
+                skills: Vec::new(),
+                references: Vec::new(),
+                attachments: Vec::new(),
+                quote: None,
+            },
+            Some(valid_digest),
+            Some(&router_a),
+            handle.context_generation(),
+            None,
+        )
+        .expect("submit valid direct message");
+    wait_idle(&handle, &router_a);
+
+    let valid_msg_id = format!("submission-{sub_valid:032x}");
+    assert!(
+        handle
+            .verify_direct_user_message(&router_a, &valid_msg_id)
+            .is_some(),
+        "baseline direct user message must verify under route A"
+    );
+
+    // Source 1: Unattested internal router message carrying identical text.
+    let sub_internal: u128 = 0x2222_0102;
+    handle
+        .submit_router_message(&router_a, sub_internal, valid_text)
+        .expect("submit internal router message");
+    wait_idle(&handle, &router_a);
+    let internal_msg_id = format!("submission-{sub_internal:032x}");
+    assert_eq!(
+        handle.verify_direct_user_message(&router_a, &internal_msg_id),
+        None,
+        "source 1: unattested internal message with identical text must be rejected"
+    );
+
+    // Source 2: Rewritten/structured display_text submission, even with forged ledger entry.
+    let sub_rewritten: u128 = 0x2222_0103;
+    let rewritten_text = "结构化卡片正文";
+    let rewritten_digest = sha256_bytes(rewritten_text.as_bytes());
+    handle
+        .submit_router_direct_submission_if_active(
+            sub_rewritten,
+            PromptSubmission {
+                text: rewritten_text.to_owned(),
+                display_text: Some("卡片改写展示".to_owned()),
+                skills: Vec::new(),
+                references: Vec::new(),
+                attachments: Vec::new(),
+                quote: None,
+            },
+            Some(rewritten_digest),
+            Some(&router_a),
+            handle.context_generation(),
+            None,
+        )
+        .expect("submit rewritten display_text message");
+    wait_idle(&handle, &router_a);
+    let rewritten_msg_id = format!("submission-{sub_rewritten:032x}");
+    lock(&handle.inner.state.direct_user_provenance).record(
+        router_a.clone(),
+        rewritten_msg_id.clone(),
+        rewritten_digest,
+        handle.service_epoch(),
+    );
+    assert_eq!(
+        handle.verify_direct_user_message(&router_a, &rewritten_msg_id),
+        None,
+        "source 2: rewritten display_text source must be rejected even with ledger entry"
+    );
+
+    // Source 3: Worker child session, even with forged current-epoch ledger entry.
+    let mut no_ws = None;
+    let worker_id = handle
+        .inner
+        .create_session_with_role_inner(
+            SessionOrigin::Home,
+            &mut no_ws,
+            false,
+            SessionRole::Worker,
+            Some(router_a.clone()),
+            WorkAccessMode::ReadOnly,
+        )
+        .expect("create worker session");
+    lock(&handle.inner.state.direct_user_provenance).record(
+        worker_id.clone(),
+        valid_msg_id.clone(),
+        valid_digest,
+        handle.service_epoch(),
+    );
+    assert_eq!(
+        handle.verify_direct_user_message(&worker_id, &valid_msg_id),
+        None,
+        "source 3: worker session source must be rejected even with ledger entry"
+    );
+
+    // Source 4: Cross-session, stale-epoch, and byte-mutated replay on another Router session.
+    let router_b = handle.create_router_session().expect("create router B");
+    let sub_other: u128 = 0x2222_0104;
+    handle
+        .submit_router_message(&router_b, sub_other, valid_text)
+        .expect("submit message on router B");
+    wait_idle(&handle, &router_b);
+    let other_msg_id = format!("submission-{sub_other:032x}");
+    assert_eq!(
+        handle.verify_direct_user_message(&router_b, &valid_msg_id),
+        None,
+        "source 4a: cross-session message ID replay must be rejected"
+    );
+    lock(&handle.inner.state.direct_user_provenance).record(
+        router_b.clone(),
+        other_msg_id.clone(),
+        valid_digest,
+        handle.service_epoch().wrapping_sub(1),
+    );
+    assert_eq!(
+        handle.verify_direct_user_message(&router_b, &other_msg_id),
+        None,
+        "source 4b: stale-epoch forged attestation on another router must be rejected"
+    );
+    lock(&handle.inner.state.direct_user_provenance).record(
+        router_b.clone(),
+        other_msg_id.clone(),
+        sha256_bytes("方案二最终报价 18万".as_bytes()),
+        handle.service_epoch(),
+    );
+    assert_eq!(
+        handle.verify_direct_user_message(&router_b, &other_msg_id),
+        None,
+        "source 4c: byte-mismatched forged attestation must be rejected"
+    );
+
+    // Source 5: Cross-account / disallowed service route after route switch,
+    // even if a current-epoch attestation is re-injected into memory.
+    handle
+        .apply_config_with_route(LlmConfig::default(), Some(route_b))
+        .expect("apply route B");
+    assert!(
+        !handle.inner.is_session_route_allowed(&router_a),
+        "router A created under route A must be disallowed under route B"
+    );
+    assert_eq!(
+        handle.verify_direct_user_message(&router_a, &valid_msg_id),
+        None,
+        "source 5a: route switch must invalidate prior verified provenance"
+    );
+    lock(&handle.inner.state.direct_user_provenance).record(
+        router_a.clone(),
+        valid_msg_id.clone(),
+        valid_digest,
+        handle.service_epoch(),
+    );
+    assert_eq!(
+        handle.verify_direct_user_message(&router_a, &valid_msg_id),
+        None,
+        "source 5b: disallowed route session must stay rejected even with current-epoch ledger entry"
+    );
+
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&root);
+}
