@@ -64,9 +64,9 @@ impl StudioDesk {
             row = row.child(
                 Button::new(
                     SharedString::from(format!("recover-{recover}")),
-                    self.labels.recover.clone(),
+                    self.labels.retry_shot.clone(),
                 )
-                .ghost()
+                .primary()
                 .size(ControlSize::Small)
                 .theme(self.theme)
                 .on_click(cx.listener(
@@ -491,6 +491,9 @@ impl StudioDesk {
             }
             "auth" => self.labels.fault_auth.to_string(),
             "cancelled" => self.labels.fault_cancelled.to_string(),
+            "download failed" | "download retrying" => {
+                self.labels.fault_download.to_string()
+            }
             _ if trimmed.is_empty() && picture => {
                 self.labels.fail_picture.to_string()
             }

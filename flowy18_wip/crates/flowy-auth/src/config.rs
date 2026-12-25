@@ -7,7 +7,8 @@ pub const EMAIL_OTP_LENGTH: usize = 6;
 pub const EMAIL_OTP_COOLDOWN_SECS: u64 = 60;
 pub const REQUEST_TIMEOUT_SECS: u64 = 30;
 /// Image and video submits can wait on the model before a task id returns.
-pub const MEDIA_REQUEST_TIMEOUT_SECS: u64 = 180;
+/// 1.7.7 kept a long ceiling for the same class of calls.
+pub const MEDIA_REQUEST_TIMEOUT_SECS: u64 = 300;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {

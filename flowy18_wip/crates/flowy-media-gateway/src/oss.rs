@@ -2,6 +2,7 @@
 //!
 //! `url` is the short-lived PUT target. Generation inputs use `public_url`.
 //! The PUT must send `required_headers` verbatim; the signature binds them.
+//! The live CDN may return `publicUrl` as `http` or `https`; both are kept.
 
 use serde_json::{Value, json};
 
@@ -45,7 +46,7 @@ pub fn parse_presign(bytes: &[u8]) -> Result<PresignGrant, &'static str> {
         return Err("presign");
     }
     let upload_url = https_field(&data, "url")?;
-    let public_url = https_field(&data, "publicUrl")?;
+    let public_url = public_field(&data, "publicUrl")?;
     if upload_url == public_url {
         return Err("presign");
     }
@@ -110,15 +111,33 @@ fn header_value<'a>(
 }
 
 fn https_field(value: &Value, key: &str) -> Result<String, &'static str> {
+    let text = text_field(value, key)?;
+    if text.starts_with("https://") {
+        Ok(text)
+    } else {
+        Err("presign")
+    }
+}
+
+fn public_field(value: &Value, key: &str) -> Result<String, &'static str> {
+    let text = text_field(value, key)?;
+    if text.starts_with("https://") || text.starts_with("http://") {
+        Ok(text)
+    } else {
+        Err("presign")
+    }
+}
+
+fn text_field(value: &Value, key: &str) -> Result<String, &'static str> {
     let text = value
         .get(key)
         .and_then(Value::as_str)
         .ok_or("presign")?
         .trim();
-    if text.starts_with("https://") {
-        Ok(text.to_string())
-    } else {
+    if text.is_empty() {
         Err("presign")
+    } else {
+        Ok(text.to_string())
     }
 }
 
@@ -183,5 +202,25 @@ mod tests {
             }
         }"#;
         assert_eq!(parse_presign(body), Err("presign"));
+    }
+
+    #[test]
+    fn http_public_url_from_the_cdn_is_kept() {
+        let body = br#"{
+            "code": 200,
+            "data": {
+                "method": "PUT",
+                "url": "https://oss.example/put/obj.png",
+                "requiredHeaders": { "Content-Type": "image/png" },
+                "publicUrl": "http://download.example/obj.png"
+            }
+        }"#;
+        let grant = parse_presign(body);
+        assert!(grant.is_ok());
+        let Ok(grant) = grant else {
+            return;
+        };
+        assert_eq!(grant.upload_url, "https://oss.example/put/obj.png");
+        assert_eq!(grant.public_url, "http://download.example/obj.png");
     }
 }

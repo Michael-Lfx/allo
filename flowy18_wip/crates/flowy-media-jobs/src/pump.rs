@@ -28,10 +28,14 @@ use crate::port::{MediaPort, PortFault};
 pub struct PumpReport {
     pub submitted: u32,
     pub downloaded: u32,
+    pub retried: u32,
     pub failed: u32,
     pub exported: u32,
     pub missing_ffmpeg: bool,
 }
+
+/// Download attempts across pump passes, including the first try.
+const DOWNLOAD_GIVE_UP: i64 = 6;
 
 enum Outcome {
     Poll { upstream_id: i64 },
@@ -48,9 +52,11 @@ pub fn pump_all(
 ) -> Result<PumpReport, StoreError> {
     store.reconcile()?;
     store.dismiss_resolved_tasks()?;
+    resume_delivery(store)?;
     let mut report = PumpReport {
         submitted: 0,
         downloaded: 0,
+        retried: 0,
         failed: 0,
         exported: 0,
         missing_ffmpeg: false,
@@ -61,10 +67,16 @@ pub fn pump_all(
             TaskStage::Downloading | TaskStage::Saving
                 if task.result_url.is_some() =>
             {
-                if download_task(store, port, ffmpeg, task)? {
-                    report.downloaded = report.downloaded.saturating_add(1);
-                } else {
-                    report.failed = report.failed.saturating_add(1);
+                match download_task(store, port, ffmpeg, task)? {
+                    DownloadPass::Saved => {
+                        report.downloaded = report.downloaded.saturating_add(1);
+                    }
+                    DownloadPass::Retry => {
+                        report.retried = report.retried.saturating_add(1);
+                    }
+                    DownloadPass::Failed => {
+                        report.failed = report.failed.saturating_add(1);
+                    }
                 }
             }
             TaskStage::Polling if !poll_task(store, port, task)? => {
@@ -478,27 +490,69 @@ fn poll_task(
     Ok(true)
 }
 
+enum DownloadPass {
+    Saved,
+    Retry,
+    Failed,
+}
+
+fn resume_delivery(store: &ProductionStore) -> Result<(), StoreError> {
+    for task in store.open_tasks()? {
+        if task.stage == TaskStage::Failed
+            && task.fault == Some(TaskFault::DeliveryFailed)
+            && task.result_url.is_some()
+            && task.attempts < DOWNLOAD_GIVE_UP
+        {
+            store.resume_download(&task.id)?;
+        }
+    }
+    Ok(())
+}
+
 fn download_task(
     store: &ProductionStore,
     port: &dyn MediaPort,
     ffmpeg: Option<&Path>,
     task: &TaskRow,
-) -> Result<bool, StoreError> {
+) -> Result<DownloadPass, StoreError> {
     let Some(url) = task.result_url.clone() else {
         store.fail_task(
             &task.id,
             TaskFault::DeliveryFailed,
             "no result url",
         )?;
-        return Ok(false);
+        return Ok(DownloadPass::Failed);
     };
-    if let Ok(bytes) = port.download(&url) {
-        store_bytes(store, &task.id, &bytes, ffmpeg)?;
-        return Ok(true);
+    match port.download(&url) {
+        Ok(bytes) if !bytes.is_empty() => {
+            store_bytes(store, &task.id, &bytes, ffmpeg)?;
+            Ok(DownloadPass::Saved)
+        }
+        Ok(_) | Err(PortFault::Transport | PortFault::Auth) => {
+            if task.attempts.saturating_add(1) >= DOWNLOAD_GIVE_UP {
+                store.finish_delivery_attempts(&task.id, DOWNLOAD_GIVE_UP)?;
+                store.fail_task(
+                    &task.id,
+                    TaskFault::DeliveryFailed,
+                    "download failed",
+                )?;
+                let _ = store.push_wake(0, 1);
+                return Ok(DownloadPass::Failed);
+            }
+            store.note_delivery_retry(&task.id)?;
+            Ok(DownloadPass::Retry)
+        }
+        Err(PortFault::Body) => {
+            store.finish_delivery_attempts(&task.id, DOWNLOAD_GIVE_UP)?;
+            store.fail_task(
+                &task.id,
+                TaskFault::DeliveryFailed,
+                "download failed",
+            )?;
+            let _ = store.push_wake(0, 1);
+            Ok(DownloadPass::Failed)
+        }
     }
-    store.fail_task(&task.id, TaskFault::DeliveryFailed, "download failed")?;
-    let _ = store.push_wake(0, 1);
-    Ok(false)
 }
 
 fn store_bytes(
@@ -659,10 +713,18 @@ fn presign_put(
     if !(200..300).contains(&response.status) {
         return Err(PortFault::Body);
     }
-    let grant = parse_presign(&response.bytes).map_err(|_| PortFault::Body)?;
+    let grant = parse_presign(&response.bytes).map_err(|fault| {
+        if fault == "auth" {
+            PortFault::Auth
+        } else {
+            PortFault::Body
+        }
+    })?;
     let headers = put_headers(&grant, mime);
     port.put_bytes(&grant.upload_url, &headers, bytes)?;
-    if !grant.public_url.starts_with("https://") {
+    if !(grant.public_url.starts_with("https://")
+        || grant.public_url.starts_with("http://"))
+    {
         return Err(PortFault::Body);
     }
     Ok(grant.public_url)

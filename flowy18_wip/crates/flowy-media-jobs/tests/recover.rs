@@ -13,6 +13,7 @@ struct Script {
     downloads: Mutex<u32>,
     fail_post: bool,
     fail_download: bool,
+    fail_downloads: Mutex<u32>,
     status: u16,
 }
 
@@ -70,6 +71,13 @@ impl MediaPort for Script {
         if self.fail_download {
             return Err(PortFault::Transport);
         }
+        let mut left = self.fail_downloads.lock().expect("fail_downloads");
+        if *left > 0 {
+            *left -= 1;
+            drop(left);
+            return Err(PortFault::Transport);
+        }
+        drop(left);
         if std::path::Path::new(url)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
@@ -131,6 +139,7 @@ fn a_recorded_video_lands_in_the_opus_folder() {
         downloads: Mutex::new(0),
         fail_post: false,
         fail_download: false,
+        fail_downloads: Mutex::new(0),
         status: 200,
     };
     pump_all(&store, &port, None).expect("submit");
@@ -171,6 +180,7 @@ fn a_lost_submit_is_not_sent_again() {
         downloads: Mutex::new(0),
         fail_post: true,
         fail_download: false,
+        fail_downloads: Mutex::new(0),
         status: 200,
     };
     pump_all(&store, &port, None).expect("pump");
@@ -198,6 +208,7 @@ fn credits_stop_the_batch() {
         downloads: Mutex::new(0),
         fail_post: false,
         fail_download: false,
+        fail_downloads: Mutex::new(0),
         status: 402,
     };
     pump_all(&store, &port, None).expect("pump");
@@ -231,9 +242,93 @@ fn a_failed_download_can_resume() {
         downloads: Mutex::new(0),
         fail_post: false,
         fail_download: false,
+        fail_downloads: Mutex::new(0),
         status: 200,
     };
     pump_all(&store, &port, None).expect("download");
+    assert_eq!(store.task(&task).expect("task").stage, TaskStage::Completed);
+    assert_eq!(*port.posts.lock().expect("posts"), 0);
+    assert_eq!(*port.downloads.lock().expect("downloads"), 1);
+}
+
+#[test]
+fn a_transient_download_failure_is_retried() {
+    let store = store();
+    let episode = store
+        .ensure_episode(1, "第一集", "剧本/ep01.md")
+        .expect("ep");
+    let segment = store
+        .insert_segment(&flowy_production::SegmentDraft {
+            episode_id: &episode,
+            number: 1,
+            title: "雨",
+            shot_type: "中景",
+            angle: "平视",
+            movement: "固定",
+            description: "林晚说：「站住。」",
+            atmosphere: "",
+            video_prompt: "@林晚 walks",
+            duration_secs: 8,
+            scene_bible_id: None,
+            join_mode: "independent",
+        })
+        .expect("segment");
+    store
+        .enqueue_payload(
+            "video",
+            Some(&episode),
+            Some(&segment),
+            None,
+            r#"{"prompt":"rain"}"#,
+            false,
+        )
+        .expect("queue");
+    let port = Script {
+        posts: Mutex::new(0),
+        downloads: Mutex::new(0),
+        fail_post: false,
+        fail_download: false,
+        fail_downloads: Mutex::new(1),
+        status: 200,
+    };
+    pump_all(&store, &port, None).expect("submit");
+    pump_all(&store, &port, None).expect("poll");
+    pump_all(&store, &port, None).expect("first download");
+    let waiting = store.open_tasks().expect("open");
+    assert_eq!(waiting[0].stage, TaskStage::Downloading);
+    pump_all(&store, &port, None).expect("second download");
+    assert_eq!(store.takes(&segment).expect("takes").len(), 1);
+    assert_eq!(*port.downloads.lock().expect("downloads"), 2);
+}
+
+#[test]
+fn a_stored_download_failure_resumes_without_a_new_submit() {
+    let store = store();
+    let task = store
+        .enqueue_payload(
+            "video",
+            None,
+            None,
+            None,
+            r#"{"prompt":"rain"}"#,
+            false,
+        )
+        .expect("queue");
+    store
+        .note_result_url(&task, "https://cdn.example/a.mp4")
+        .expect("url");
+    store
+        .fail_task(&task, TaskFault::DeliveryFailed, "download failed")
+        .expect("fail");
+    let port = Script {
+        posts: Mutex::new(0),
+        downloads: Mutex::new(0),
+        fail_post: false,
+        fail_download: false,
+        fail_downloads: Mutex::new(0),
+        status: 200,
+    };
+    pump_all(&store, &port, None).expect("resume");
     assert_eq!(store.task(&task).expect("task").stage, TaskStage::Completed);
     assert_eq!(*port.posts.lock().expect("posts"), 0);
     assert_eq!(*port.downloads.lock().expect("downloads"), 1);
@@ -268,7 +363,7 @@ impl MediaPort for OssPort {
             }
             return Ok(PortResponse {
                 status: 200,
-                bytes: br#"{"code":200,"data":{"method":"PUT","url":"https://oss.example/put/ref.png","requiredHeaders":{"Content-Type":"image/png","x-oss-meta-kind":"frame"},"publicUrl":"https://cdn.example/ref.png"}}"#.to_vec(),
+                bytes: br#"{"code":200,"data":{"method":"PUT","url":"https://oss.example/put/ref.png","requiredHeaders":{"Content-Type":"image/png","x-oss-meta-kind":"frame"},"publicUrl":"http://cdn.example/ref.png"}}"#.to_vec(),
             });
         }
         Ok(PortResponse {
@@ -370,7 +465,7 @@ fn video_submit_uploads_reference_images_and_posts_the_public_url() {
     let encoded = video.to_string();
     assert_eq!(
         video["content"][1]["image_url"]["url"],
-        "https://cdn.example/ref.png"
+        "http://cdn.example/ref.png"
     );
     assert!(!encoded.contains("data:image"));
     assert!(!encoded.contains("base64"));
