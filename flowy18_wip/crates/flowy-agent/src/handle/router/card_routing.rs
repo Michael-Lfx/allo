@@ -30,7 +30,20 @@ pub(in crate::handle) fn build_router_pre_tool_hook(
     origin_message_id: Option<String>,
     authoritative_turn_scope: Option<TurnScope>,
 ) -> PreToolHook {
+    let bound_account = harness
+        .upgrade()
+        .map(|h| super::history::BoundAccountContext::capture(&h));
     Arc::new(move |_call_id: &str, tool_name: &str, args: &Value| {
+        if matches!(tool_name, "search_history" | "read_history") {
+            return super::history::evaluate_history_pre_tool_hook(
+                &harness,
+                &router_id,
+                caller_submission_id.as_deref(),
+                origin_message_id.as_deref(),
+                authoritative_turn_scope.as_ref(),
+                bound_account,
+            );
+        }
         if tool_name != "ask_user_choice" {
             return PreToolDecision::Allow;
         }

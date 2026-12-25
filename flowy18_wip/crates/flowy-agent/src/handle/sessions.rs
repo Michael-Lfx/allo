@@ -828,11 +828,37 @@ impl AgentHandle {
         message_limit: usize,
         state_labels: &[(ChildWorkState, &str)],
     ) -> PreciseSearchResults {
+        self.inner.search_precise_with_scope(
+            query,
+            work_limit,
+            message_limit,
+            state_labels,
+            None,
+        )
+    }
+}
+
+/// Optional host-enforced pre-truncation filter for Router `search_history`.
+pub(in crate::handle) struct PreciseSearchScope<'a> {
+    pub(in crate::handle) allowed_sessions: &'a HashSet<String>,
+    pub(in crate::handle) required_scope_key: &'a str,
+    pub(in crate::handle) exclude_submission_id: Option<&'a str>,
+}
+
+impl AgentRuntime {
+    #[must_use]
+    pub(in crate::handle) fn search_precise_with_scope(
+        &self,
+        query: &str,
+        work_limit: usize,
+        message_limit: usize,
+        state_labels: &[(ChildWorkState, &str)],
+        scope: Option<&PreciseSearchScope<'_>>,
+    ) -> PreciseSearchResults {
         if work_limit == 0 && message_limit == 0 {
             return PreciseSearchResults::default();
         }
-        self.inner
-            .state
+        self.state
             .search_precise_calls
             .fetch_add(1, Ordering::Relaxed);
         let tokens: Vec<String> = query
@@ -889,14 +915,16 @@ impl AgentHandle {
         let mut worker_live: HashMap<String, WorkerLiveSnap> = HashMap::new();
         let mut candidates: Vec<CandidateMessage> = Vec::new();
         let mut candidate_sessions: HashSet<String> = HashSet::new();
-        let store = self.inner.state.artifact_store.get();
+        let store = self.state.artifact_store.get();
 
         // Keep `state.live` strictly lock-only (zero `fs::exists` / disk I/O
         // inside the mutex). Deletion-plan filtering runs immediately after drop.
         {
-            let live = lock(&self.inner.state.live);
+            let live = lock(&self.state.live);
             for (id, session) in live.iter() {
-                if session.role != SessionRole::Worker {
+                if session.role != SessionRole::Worker
+                    && scope.is_none_or(|s| s.allowed_sessions.contains(id))
+                {
                     valid_roots.insert(id.clone());
                 }
             }
@@ -908,6 +936,9 @@ impl AgentHandle {
                     .iter()
                     .filter_map(|(id, session)| {
                         (session.role == SessionRole::Worker
+                            && scope.is_none_or(|s| {
+                                s.allowed_sessions.contains(id)
+                            })
                             && session.root_session_id.as_deref().is_some_and(
                                 |root_id| valid_roots.contains(root_id),
                             ))
@@ -928,6 +959,9 @@ impl AgentHandle {
 
             let mut scanned_lines = 0_u64;
             for (id, session) in live.iter() {
+                if scope.is_some_and(|s| !s.allowed_sessions.contains(id)) {
+                    continue;
+                }
                 if session.role == SessionRole::Worker {
                     let Some(root_id) = session.root_session_id.as_deref()
                     else {
@@ -1058,16 +1092,14 @@ impl AgentHandle {
             }
             drop(live);
             if scanned_lines > 0 {
-                self.inner
-                    .state
+                self.state
                     .search_lines_scanned
                     .fetch_add(scanned_lines, Ordering::Relaxed);
             }
         }
 
         let deleted_ids = if let Some(store) = store {
-            self.inner
-                .state
+            self.state
                 .search_deletion_plan_fs_checks
                 .fetch_add(1, Ordering::Relaxed);
             store.active_deletion_plan_ids()
@@ -1089,11 +1121,15 @@ impl AgentHandle {
 
         let mut work_hits: Vec<WorkSearchHit> = Vec::new();
         let mut hidden_ids: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut scoped_visibility: HashMap<
+            String,
+            super::router::history::VisibleMessageFilter,
+        > = HashMap::new();
         let mut matched_worker_records: Vec<SessionRecord> = Vec::new();
         let mut object_only_ids: Vec<String> = Vec::new();
         let mut active_ids_snapshot: HashSet<String> = HashSet::new();
 
-        let engine = lock(&self.inner.engine).clone();
+        let engine = lock(&self.engine).clone();
         if let Some(engine) = engine {
             let check_objects = work_limit > 0 && !tokens.is_empty();
             engine.with_sessions_snapshot(|records, active_ids| {
@@ -1101,6 +1137,11 @@ impl AgentHandle {
                     active_ids_snapshot.clone_from(active_ids);
                     for rec in records {
                         if rec.role != SessionRole::Worker {
+                            continue;
+                        }
+                        if scope
+                            .is_some_and(|s| !s.allowed_sessions.contains(&rec.id))
+                        {
                             continue;
                         }
                         if deleted_ids.contains(&rec.id) {
@@ -1134,6 +1175,17 @@ impl AgentHandle {
                         if !candidate_sessions.contains(&rec.id) {
                             continue;
                         }
+                        if let Some(sc) = scope {
+                            scoped_visibility.insert(
+                                rec.id.clone(),
+                                super::router::history::visible_message_filter_for_record(
+                                    rec,
+                                    sc.required_scope_key,
+                                    sc.exclude_submission_id,
+                                ),
+                            );
+                            continue;
+                        }
                         let mut excluded: HashSet<String> = HashSet::new();
                         for msg in &rec.messages {
                             if matches!(
@@ -1154,7 +1206,7 @@ impl AgentHandle {
         }
 
         if !object_only_ids.is_empty() {
-            let live = lock(&self.inner.state.live);
+            let live = lock(&self.state.live);
             for wid in &object_only_ids {
                 if let Some(session) = live.get(wid)
                     && let Some(root_id) = session.root_session_id.as_deref()
@@ -1185,12 +1237,11 @@ impl AgentHandle {
         }
 
         if !matched_worker_records.is_empty() {
-            let all_receipts =
-                AcceptanceQueue::new(self.inner.state.root.clone())
-                    .all()
-                    .unwrap_or_default();
+            let all_receipts = AcceptanceQueue::new(self.state.root.clone())
+                .all()
+                .unwrap_or_default();
             let overrides = crate::delivery::DeliveryStore::new(
-                self.inner.state.root.join("delivery"),
+                self.state.root.join("delivery"),
             )
             .override_index()
             .ok();
@@ -1217,8 +1268,7 @@ impl AgentHandle {
                 }
             }
             for (root_id, children) in by_root {
-                self.inner
-                    .state
+                self.state
                     .search_workers_materialized
                     .fetch_add(children.len() as u64, Ordering::Relaxed);
                 // Search uses the formal state and title only.
@@ -1306,15 +1356,26 @@ impl AgentHandle {
         let needs_space_doc =
             candidates.iter().any(|cand| cand.work_id.is_none());
         let space_doc = needs_space_doc.then(|| {
-            space_state::load_space_doc(&self.inner.state.root)
-                .unwrap_or_default()
+            space_state::load_space_doc(&self.state.root).unwrap_or_default()
         });
 
         let mut boundaries_cache: HashMap<String, Vec<super::FoldBoundary>> =
             HashMap::new();
         let mut message_hits: Vec<MessageSearchHit> = Vec::new();
-        for cand in candidates {
-            if let Some(raw_id) = cand.raw_message_id.as_deref()
+        for mut cand in candidates {
+            if scope.is_some() {
+                let Some(vis) = scoped_visibility.get(&cand.session_id) else {
+                    continue;
+                };
+                let Some(resolved_id) = vis.resolve_allowed_message_id(
+                    cand.raw_message_id.as_deref(),
+                    cand.owning_user_turn_id.as_deref(),
+                    cand.row_kind,
+                ) else {
+                    continue;
+                };
+                cand.raw_message_id = Some(resolved_id);
+            } else if let Some(raw_id) = cand.raw_message_id.as_deref()
                 && hidden_ids
                     .get(&cand.session_id)
                     .is_some_and(|set| set.contains(raw_id))
@@ -1383,7 +1444,9 @@ impl AgentHandle {
             messages: message_hits,
         }
     }
+}
 
+impl AgentHandle {
     /// Monotonic revision bumped whenever sessions, messages, artifacts,
     /// skills, or fold boundaries change, allowing Quick Search caches to
     /// validate freshness in a single atomic load.
