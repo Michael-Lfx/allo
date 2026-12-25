@@ -286,7 +286,7 @@ impl ResolvedTheme {
         self.soft()
     }
     pub fn line(self) -> Rgba {
-        rgb(if self.dark { 0x003a_3a3a } else { 0x00e2_e6ec })
+        rgb(if self.dark { 0x003a_3a3a } else { 0x00e2_e6eb })
     }
     pub fn border_strong(self) -> Rgba {
         rgb(if self.dark { 0x0096_9696 } else { 0x007d_838b })
