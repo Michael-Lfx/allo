@@ -319,7 +319,7 @@ fn replay(progress: bool) {
                                         &panel.i18n,
                                     );
                                 panel.working.update(cx, |w, cx| {
-                                    w.set_elapsed(duration, cx);
+                                    w.set_progress(duration, false, cx);
                                 });
                             }
                             cx.notify();

@@ -109,6 +109,8 @@ fn bg_tasks_pill_trigger(
         theme.motion_policy(),
     );
     let text_el = div()
+        .min_w_0()
+        .truncate()
         .font(theme::ui_font())
         .text_size(theme.helper_size())
         .font_weight(FontWeight::MEDIUM)
@@ -141,7 +143,8 @@ fn bg_tasks_pill_trigger(
         .border_1()
         .border_color(border_color)
         .bg(theme.pill_surface())
-        .shadow_sm()
+        .max_w_full()
+        .min_w_0()
         .px(theme.space(12.))
         .py(px(3.))
         .flex()
@@ -192,6 +195,7 @@ fn bg_tasks_dock_slot(
     let scale = crate::motion::travel_scale(theme.motion_policy());
     let has_pill = pill.is_some();
     let left = div()
+        .max_w_full()
         .flex()
         .items_center()
         .gap(theme.space(6.))
@@ -214,10 +218,11 @@ fn bg_tasks_dock_slot(
         .px(theme.space(32.))
         .flex()
         .items_center()
+        .flex_wrap()
         .justify_between()
         .gap(theme.space(8.))
-        .when(has_pill, |row| row.child(left))
-        .child(working);
+        .child(working)
+        .when(has_pill, |row| row.child(left));
     div()
         .id("bg-tasks-slot")
         .bg(theme.canvas())

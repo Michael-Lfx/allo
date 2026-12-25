@@ -415,11 +415,7 @@ impl ComposerView {
             .flex_1()
             .min_w_0()
             .max_w(px(COMPOSER_STAGE_MAX_W))
-            .rounded(if chat {
-                self.theme.radius_composer() + px(2.)
-            } else {
-                self.theme.radius_composer()
-            })
+            .rounded(self.theme.radius_composer())
             .border_1()
             .border_color(if chat {
                 if editor_focused {
@@ -433,15 +429,13 @@ impl ComposerView {
                 self.theme.control_border()
             })
             .bg(self.theme.card())
-            .shadow(if chat {
+            .shadow(if chat && self.theme.dark {
+                Vec::new()
+            } else if chat {
                 vec![BoxShadow {
-                    color: self
-                        .theme
-                        .ink()
-                        .opacity(if self.theme.dark { 0.18 } else { 0.06 })
-                        .into(),
+                    color: self.theme.ink().opacity(0.045).into(),
                     offset: point(px(0.), px(3.)),
-                    blur_radius: px(18.),
+                    blur_radius: px(10.),
                     spread_radius: px(-3.),
                     inset: false,
                 }]

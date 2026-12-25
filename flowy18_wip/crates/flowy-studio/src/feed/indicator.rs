@@ -17,6 +17,7 @@ impl gpui::EventEmitter<WorkingIndicatorEvent> for WorkingIndicator {}
 pub struct WorkingIndicator {
     pub(super) label: String,
     elapsed: Option<String>,
+    waiting: bool,
     pub(super) visible: bool,
     pub(super) error: bool,
     pub(super) retry: bool,
@@ -40,6 +41,7 @@ impl WorkingIndicator {
         Self {
             label: String::new(),
             elapsed: None,
+            waiting: false,
             visible: false,
             error: false,
             retry: false,
@@ -88,12 +90,14 @@ impl WorkingIndicator {
         }
     }
 
-    pub(crate) fn set_elapsed(
+    pub(crate) fn set_progress(
         &mut self,
         elapsed: Option<String>,
+        waiting: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.elapsed != elapsed {
+        if self.elapsed != elapsed || self.waiting != waiting {
+            self.waiting = waiting;
             self.elapsed = elapsed;
             cx.notify();
         }
@@ -178,112 +182,140 @@ impl Render for WorkingIndicator {
             self.copy_error_label.clone()
         };
         let inspect_label = self.inspect_error_label.clone();
-        div().id("chat-working").min_w_0().max_w_full().when(
-            self.visible,
-            |element| {
-                element
-                    .debug_selector(|| "chat-working".to_owned())
-                    .min_h(self.theme.space(28.))
-                    .flex()
-                    .items_center()
-                    .gap(self.theme.space(8.))
-                    .font(theme::ui_font())
-                    .text_size(self.theme.helper_size())
-                    .text_color(if self.error {
-                        self.theme.danger()
-                    } else {
-                        self.theme.muted()
-                    })
-                    .when(self.error, |row| {
-                        row.child(
-                            theme::icons::circle_alert()
-                                .flex_none()
-                                .size(px(14.))
-                                .text_color(self.theme.danger()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("chat-working-label")
-                            .role(gpui::Role::Status)
-                            .aria_label(self.label.clone())
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(crate::selectable::label(
-                                self.label.clone(),
-                            )),
-                    )
-                    // Keep the clock outside the status node for screen readers.
-                    .when_some(self.elapsed.clone(), |row, elapsed| {
-                        row.child(div().flex_none().child(format!("· {elapsed}")))
-                    })
-                    .when(show_error_actions, |row| {
-                        row.child(
-                            div()
-                                .flex_none()
-                                .debug_selector(|| {
-                                    "chat-working-copy-error".to_owned()
-                                })
-                                .child(
-                                    theme::Button::new(
-                                        "chat-working-copy-error",
-                                        copy_label,
-                                    )
-                                    .size(theme::ControlSize::Small)
-                                    .variant(theme::ControlVariant::Secondary)
-                                    .icon(if copied {
-                                        theme::icons::check().size(px(12.))
-                                    } else {
-                                        theme::icons::copy().size(px(12.))
+        let t = self.theme;
+        let root = div().id("chat-working").min_w_0().max_w_full();
+        if !self.visible {
+            return root;
+        }
+        let icon = if self.error {
+            theme::icons::circle_alert().text_color(t.danger())
+        } else if self.waiting {
+            theme::icons::clock().text_color(t.status_attention())
+        } else {
+            theme::icons::loader_circle()
+                .spinning(t.motion_policy())
+                .text_color(t.status_active())
+        };
+        let label = div()
+            .id("chat-working-label")
+            .role(gpui::Role::Status)
+            .aria_label(self.label.clone())
+            .min_w_0()
+            .truncate()
+            .child(crate::selectable::label(self.label.clone()));
+        // Keep the clock outside the status node for screen readers.
+        let status = div()
+            .min_w_0()
+            .max_w_full()
+            .flex()
+            .items_center()
+            .gap(t.space(8.))
+            .text_size(t.helper_size())
+            .text_color(if self.error { t.danger() } else { t.muted() })
+            .child(icon.flex_none().size(px(14.)))
+            .child(label)
+            .when_some(self.elapsed.clone(), |row, elapsed| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .font(theme::mono_font())
+                        .text_size(t.caption_size())
+                        .text_color(t.muted())
+                        .child(elapsed),
+                )
+            });
+        root.debug_selector(|| "chat-working".to_owned())
+            .font(theme::ui_font())
+            .flex()
+            .flex_col()
+            .justify_center()
+            .min_h(t.space(32.))
+            .gap(t.space(6.))
+            .when(self.error, |el| {
+                el.w_full()
+                    .mb(t.space(8.))
+                    .bg(t.card())
+                    .border_1()
+                    .border_color(t.hairline())
+                    .rounded(t.radius_card())
+                    .px(t.space(12.))
+                    .py(t.space(10.))
+            })
+            .child(status)
+            .when(show_error_actions || retry, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(t.space(6.))
+                        .when(show_error_actions, |row| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .debug_selector(|| {
+                                        "chat-working-copy-error".to_owned()
                                     })
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(
+                                    .child(
+                                        theme::Button::new(
+                                            "chat-working-copy-error",
+                                            copy_label,
+                                        )
+                                        .size(theme::ControlSize::Small)
+                                        .variant(
+                                            theme::ControlVariant::Secondary,
+                                        )
+                                        .icon(if copied {
+                                            theme::icons::check().size(px(12.))
+                                        } else {
+                                            theme::icons::copy().size(px(12.))
+                                        })
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(
                                             WorkingIndicatorEvent::CopyError,
                                         );
-                                    })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .debug_selector(|| {
-                                    "chat-working-inspect-error".to_owned()
-                                })
-                                .child(
-                                    theme::Button::new(
-                                        "chat-working-inspect-error",
-                                        inspect_label,
-                                    )
-                                    .size(theme::ControlSize::Small)
-                                    .variant(theme::ControlVariant::Ghost)
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(
+                                        })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .debug_selector(|| {
+                                        "chat-working-inspect-error".to_owned()
+                                    })
+                                    .child(
+                                        theme::Button::new(
+                                            "chat-working-inspect-error",
+                                            inspect_label,
+                                        )
+                                        .size(theme::ControlSize::Small)
+                                        .variant(theme::ControlVariant::Ghost)
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(
                                             WorkingIndicatorEvent::InspectError,
                                         );
-                                    })),
-                                ),
-                        )
-                    })
-                    .when(retry, |row| {
-                        row.child(
-                            theme::Button::new(
-                                "chat-retry-delivery",
-                                retry_label,
+                                        })),
+                                    ),
                             )
-                            .size(theme::ControlSize::Small)
-                            .variant(theme::ControlVariant::Secondary)
-                            .on_click(cx.listener(
-                                |_, _, _, cx| {
-                                    cx.emit(
+                        })
+                        .when(retry, |row| {
+                            row.child(
+                                theme::Button::new(
+                                    "chat-retry-delivery",
+                                    retry_label,
+                                )
+                                .size(theme::ControlSize::Small)
+                                .variant(theme::ControlVariant::Secondary)
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| {
+                                        cx.emit(
                                         WorkingIndicatorEvent::RetryDelivery,
                                     );
-                                },
-                            )),
-                        )
-                    })
-            },
-        )
+                                    }),
+                                ),
+                            )
+                        }),
+                )
+            })
     }
 }

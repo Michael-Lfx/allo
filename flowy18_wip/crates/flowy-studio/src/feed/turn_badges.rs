@@ -102,7 +102,7 @@ impl ChatFeed {
             .collect()
     }
 
-    pub(super) fn phase_color(&self, phase: QuestionTurnPhase) -> gpui::Rgba {
+    fn phase_color(&self, phase: QuestionTurnPhase) -> gpui::Rgba {
         match phase {
             QuestionTurnPhase::Running
             | QuestionTurnPhase::Processing
@@ -121,140 +121,90 @@ impl ChatFeed {
         &self,
         index: usize,
         row_id: u64,
-        question: &str,
         cx: &Context<'_, Self>,
     ) -> Option<gpui::AnyElement> {
         let turn = self.user_turn_ordinals.get(&index)?;
         let statuses = self.turn_question_statuses.get(turn)?;
-        let branches: Vec<_> = statuses
+        let tasks: Vec<_> = statuses
             .iter()
-            .filter_map(|qs| {
-                self.child_badge(index, row_id, qs, cx)
-                    .map(|node| (qs.phase, node))
+            .filter(|qs| {
+                if qs.phase == QuestionTurnPhase::Processing {
+                    return false;
+                }
+                match (
+                    qs.origin_key.strip_prefix("msg:"),
+                    self.lines.get(index),
+                ) {
+                    (
+                        Some(expected),
+                        Some(flowy_agent::ChatLine::User {
+                            message_id: Some(actual),
+                            ..
+                        }),
+                    ) => actual == expected,
+                    _ => true,
+                }
             })
             .collect();
-        if branches.is_empty() {
+        let total = tasks.len();
+        if total == 0 {
             return None;
         }
         let t = self.theme;
-        let running = branches
-            .iter()
-            .filter(|(p, _)| {
-                matches!(
-                    p,
-                    QuestionTurnPhase::Running | QuestionTurnPhase::Retrying
-                )
-            })
-            .count();
-        let total = branches.len();
-        let title = if question.trim().is_empty() {
-            self.t("drawer.section_works")
-        } else {
-            question.trim().lines().next()?.chars().take(140).collect()
-        };
-        let count =
-            self.tf("board.branch_count", &[("count", &total.to_string())]);
-        let subtitle = format!("{} · {count}", self.t("drawer.section_works"));
-        let all_done = branches
-            .iter()
-            .all(|(p, _)| *p == QuestionTurnPhase::Completed);
-        let meter = if all_done {
-            self.t("studio.status_completed")
-        } else {
-            self.tf("dock.chief_working", &[("count", &running.to_string())])
-        };
-        let header = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(13.))
-            .child(
-                div()
-                    .size(px(9.))
-                    .mx(px(3.))
-                    .rounded_full()
-                    .flex_none()
-                    .bg(t.ink()),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(t.ink())
-                    .child(title),
-            );
-        let split = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(13.))
-            .text_size(t.caption_size())
-            .text_color(t.muted())
-            .child(icons::workflow().size(px(15.)).flex_none())
-            .child(div().flex_1().min_w_0().truncate().child(subtitle))
-            .when(running > 0 || all_done, |el| {
-                el.child(
+        let mut list =
+            div().w_full().max_w(px(560.)).min_w_0().flex().flex_col();
+        if total > 1 {
+            let done = tasks
+                .iter()
+                .filter(|qs| qs.phase == QuestionTurnPhase::Completed)
+                .count();
+            let progress = div()
+                .flex_none()
+                .w(t.space(64.))
+                .h(px(4.))
+                .rounded_full()
+                .bg(t.control_border())
+                .child(
                     div()
-                        .flex_none()
-                        .rounded(t.radius_pill())
-                        .px(px(9.))
-                        .py(px(2.))
-                        .text_color(if all_done {
+                        .w(gpui::relative(done as f32 / total as f32))
+                        .h_full()
+                        .rounded_full()
+                        .bg(if done == total {
                             t.status_verified()
                         } else {
-                            t.viz_blue_ink()
-                        })
-                        .bg(if all_done {
-                            t.status_verified_bg()
-                        } else {
-                            t.viz_blue_bg()
-                        })
-                        .child(motion::counter_roll_reveal(
-                            SharedString::from(format!(
-                                "run-{row_id}-{running}"
-                            )),
-                            self.effective_motion_policy(cx),
-                            meter,
-                        )),
-                )
-            });
-        let tree = div().w_full().min_w_0().pl(px(7.)).child(
-            div()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .border_l_1()
-                .border_color(t.hairline())
-                .children(branches.into_iter().map(|(_, node)| node)),
-        );
-        let card = div()
-            .w_full()
-            .max_w(px(610.))
-            .min_w_0()
-            .p(px(16.))
-            .border_1()
-            .border_color(t.hairline())
-            .rounded(t.radius_card())
-            .bg(t.canvas())
-            .flex()
-            .flex_col()
-            .child(header)
-            .child(
+                            t.ink()
+                        }),
+                );
+            list = list.child(
                 div()
-                    .ml(px(7.))
-                    .my(px(3.))
-                    .h(px(12.))
-                    .w(px(1.))
-                    .bg(t.hairline()),
-            )
-            .child(split)
-            .child(div().pt(px(6.)).child(tree));
-        Some(div().w_full().child(card).into_any_element())
+                    .debug_selector(|| "chat-task-summary".to_owned())
+                    .flex()
+                    .items_center()
+                    .gap(t.space(10.))
+                    .px(t.space(6.))
+                    .pb(t.space(8.))
+                    .text_size(t.caption_size())
+                    .text_color(t.muted())
+                    .child(icons::workflow().size(px(16.)).flex_none())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(self.t("drawer.section_works")),
+                    )
+                    .child(progress)
+                    .child(format!("{done} / {total}")),
+            );
+        }
+        let compact = total > 1;
+        for task in tasks {
+            if let Some(node) =
+                self.child_badge(index, row_id, task, compact, cx)
+            {
+                list = list.child(node);
+            }
+        }
+        Some(div().w_full().child(list).into_any_element())
     }
 
     fn child_badge(
@@ -262,44 +212,36 @@ impl ChatFeed {
         index: usize,
         row_id: u64,
         qs: &flowy_agent::QuestionTurnStatus,
+        compact: bool,
         cx: &Context<'_, Self>,
     ) -> Option<gpui::AnyElement> {
-        if let Some(expected_id) = qs.origin_key.strip_prefix("msg:")
-            && let Some(flowy_agent::ChatLine::User {
-                message_id: Some(actual_id),
-                ..
-            }) = self.lines.get(index)
-            && actual_id != expected_id
-        {
-            return None;
-        }
+        let phase_text = match qs.phase {
+            // The panel owns foreground feedback, including the first
+            // frame before the user row exists. Keep child task badges here.
+            QuestionTurnPhase::Processing => return None,
+            QuestionTurnPhase::Queued => self.t("chat.bg_work_queued"),
+            QuestionTurnPhase::Running => qs
+                .stage_hint
+                .as_deref()
+                .and_then(|raw| {
+                    crate::pending_card::sanitize_public_progress_segment(
+                        raw,
+                        &|k| self.t(k),
+                    )
+                })
+                .unwrap_or_else(|| self.t("chat.status_running")),
+            QuestionTurnPhase::Retrying => self.t("chat.question_retrying"),
+            QuestionTurnPhase::WaitingForUser => {
+                self.t("chat.status_waiting_for_user")
+            }
+            QuestionTurnPhase::Completed => self.t("chat.status_completed"),
+            QuestionTurnPhase::Stopped => self.t("chat.status_stopped"),
+            QuestionTurnPhase::Failed => self.t("chat.status_error"),
+            QuestionTurnPhase::NeedsVerification => {
+                self.t("chat.status_needs_verification")
+            }
+        };
         let status_label = {
-            let phase_text = match qs.phase {
-                // The panel owns foreground feedback, including the first
-                // frame before the user row exists. Keep child task badges here.
-                QuestionTurnPhase::Processing => return None,
-                QuestionTurnPhase::Queued => self.t("chat.bg_work_queued"),
-                QuestionTurnPhase::Running => qs
-                    .stage_hint
-                    .as_deref()
-                    .and_then(|raw| {
-                        crate::pending_card::sanitize_public_progress_segment(
-                            raw,
-                            &|k| self.t(k),
-                        )
-                    })
-                    .unwrap_or_else(|| self.t("chat.status_running")),
-                QuestionTurnPhase::Retrying => self.t("chat.question_retrying"),
-                QuestionTurnPhase::WaitingForUser => {
-                    self.t("chat.status_waiting_for_user")
-                }
-                QuestionTurnPhase::Completed => self.t("chat.status_completed"),
-                QuestionTurnPhase::Stopped => self.t("chat.status_stopped"),
-                QuestionTurnPhase::Failed => self.t("chat.status_error"),
-                QuestionTurnPhase::NeedsVerification => {
-                    self.t("chat.status_needs_verification")
-                }
-            };
             if qs.work_id.is_some() || qs.goal.is_some() {
                 let clean_goal =
                     qs.goal.as_deref().map(str::trim).filter(|g| !g.is_empty());
@@ -314,7 +256,7 @@ impl ChatFeed {
                 );
                 format!("{scheduled} · {phase_text}")
             } else {
-                phase_text
+                phase_text.clone()
             }
         };
         let policy = self.effective_motion_policy(cx);
@@ -333,67 +275,64 @@ impl ChatFeed {
             QuestionTurnPhase::Retrying => icons::refresh_cw(),
             _ => icons::clock(),
         }
-        .size(px(14.))
+        .size(px(16.))
         .flex_none()
         .text_color(color);
         let plain_title =
             qs.goal.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let title = if matches!(
-            qs.phase,
-            QuestionTurnPhase::Running
-                | QuestionTurnPhase::Completed
-                | QuestionTurnPhase::Retrying
-        ) {
-            plain_title.unwrap_or(&status_label).to_owned()
-        } else {
-            status_label.clone()
-        };
-        let elapsed = target.and_then(|id| self.child_time(id, cx));
+        let title = plain_title.unwrap_or(&phase_text).to_owned();
+        let elapsed = target.and_then(|id| self.child_time(id));
+        let (toggle, details) = target
+            .and_then(|id| self.child_timeline(index, row_id, id, compact, cx))
+            .unzip();
+        let has_steps = toggle.is_some();
+        let show_phase = plain_title.is_some()
+            && match qs.phase {
+                QuestionTurnPhase::Completed => false,
+                QuestionTurnPhase::Running => {
+                    !has_steps || qs.stage_hint.is_some()
+                }
+                _ => true,
+            };
         let content = div()
             .w_full()
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(11.))
-            .py(px(5.))
+            .gap(self.theme.space(10.))
+            .px(self.theme.space(6.))
+            .py(self.theme.space(4.))
             .child(leading)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(self.theme.caption_size())
-                    .font_weight(gpui::FontWeight::NORMAL)
-                    .text_color(
-                        if matches!(qs.phase, QuestionTurnPhase::Failed) {
-                            color
-                        } else {
-                            self.theme.ink()
-                        },
-                    )
+                    .text_size(self.theme.body_size())
+                    .font_weight(gpui::FontWeight(450.))
+                    .text_color(self.theme.ink())
                     .child(title),
             )
-            .when(
-                qs.phase == QuestionTurnPhase::Retrying
-                    && plain_title.is_some(),
-                |el| {
-                    el.child(
-                        div()
-                            .flex_none()
-                            .text_size(self.theme.caption_size())
-                            .text_color(self.theme.danger())
-                            .child(self.t("chat.question_retrying")),
-                    )
-                },
-            )
-            .when_some(elapsed, |el, time| {
+            .when(show_phase, |el| {
                 el.child(
                     div()
+                        .min_w_0()
+                        .max_w(gpui::relative(0.4))
+                        .truncate()
+                        .text_size(self.theme.caption_size())
+                        .text_color(color)
+                        .child(phase_text),
+                )
+            })
+            .when_some(elapsed, |el, time| {
+                el.child(div().flex_none().child(time))
+            })
+            .when(target.is_some() && !has_steps, |el| {
+                el.child(
+                    icons::chevron_right()
+                        .size(px(12.))
                         .flex_none()
-                        .w(px(70.))
-                        .flex()
-                        .justify_end()
-                        .child(time),
+                        .text_color(self.theme.muted()),
                 )
             });
         #[cfg(test)]
@@ -429,44 +368,29 @@ impl ChatFeed {
                 .child(content)
                 .into_any_element()
         };
-        let elbow = div()
-            .flex_none()
-            .ml(px(-1.))
-            .w(px(19.))
-            .h(px(16.))
-            .mt(px(-16.))
-            .border_l_1()
-            .border_b_1()
-            .border_color(color)
-            .rounded_bl(px(9.));
-        let header = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(elbow)
-            .child(badge);
         Some(
             div()
                 .w_full()
                 .min_w_0()
-                .pt(px(13.))
-                .pb(px(3.))
                 .flex()
                 .flex_col()
                 .items_start()
+                .py(self.theme.space(6.))
                 .child(motion::settled_collapse_reveal(
                     SharedString::from(format!("{key}-header")),
                     policy,
-                    header,
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(self.theme.space(4.))
+                        .child(div().flex_1().min_w_0().child(badge))
+                        .when_some(toggle, |line, toggle| {
+                            line.child(div().flex_none().child(toggle))
+                        }),
                 ))
-                .when_some(
-                    target.and_then(|id| {
-                        self.child_timeline(index, row_id, id, cx)
-                    }),
-                    gpui::ParentElement::child,
-                )
+                .children(details)
                 .when_some(
                     target.and_then(|id| {
                         self.child_conclusion_without_steps(id, cx)
@@ -534,6 +458,7 @@ mod tests {
         cx.simulate_click(badge.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         assert!(events.borrow().is_empty());
+        assert!(cx.debug_bounds("chat-task-summary").is_none());
 
         history.question_statuses[0].work_id = Some("child-story".into());
         for phase in [
@@ -564,6 +489,7 @@ mod tests {
             feed.sync_history(Some("root".into()), history.clone(), cx);
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("chat-task-summary").is_some());
         for (expected, selector) in [
             ("child-story", "child-child-story"),
             ("second", "child-second"),
@@ -587,7 +513,14 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        for open in [false, true] {
+        // A running sibling should stay compact until its steps are requested.
+        for (phase, open) in [
+            (QuestionTurnPhase::Running, false),
+            (QuestionTurnPhase::Running, true),
+            (QuestionTurnPhase::Completed, false),
+            (QuestionTurnPhase::Completed, true),
+        ] {
+            history.question_statuses[1].phase = phase;
             feed.update(cx, |feed, cx| {
                 feed.sync_history_inner(
                     Some("root".into()),

@@ -118,7 +118,7 @@ impl ChatFeed {
         };
         let origin_pills = self.origin_attention_pills(index, row_id, cx);
 
-        let status = self.question_status_badge(index, row_id, &clean, cx);
+        let status = self.question_status_badge(index, row_id, cx);
         let card = div()
             .debug_selector(|| "chat-user-bubble".to_owned())
             .flex_shrink(1.)
@@ -160,7 +160,7 @@ impl ChatFeed {
                 )
             });
 
-        div()
+        let message = div()
             .id(("chat-user", row_id))
             .group(hover_group.clone())
             .w_full()
@@ -195,7 +195,13 @@ impl ChatFeed {
                 quote_payload,
                 true,
                 cx,
-            ))
+            ));
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(message)
             .when_some(status, gpui::ParentElement::child)
             .into_any_element()
     }
