@@ -332,6 +332,15 @@ fn dm15_entry_preserves_legacy_profile_and_knowledge_and_opens_memory_management
         app.personalization.read(cx).is_memory_management_open()
     }));
 
+    app.update(&mut vcx, |app, cx| {
+        app.push_section(Section::Studio, cx);
+        let paused = ctrl.read(cx).subjects_epoch;
+        app.open_memory_management(cx);
+        assert_eq!(ctrl.read(cx).subjects_epoch, paused.wrapping_add(1));
+        assert_eq!(ctrl.read(cx).load_state, MemoryLoadState::Refreshing);
+    });
+    wait_for_ready(&ctrl, &mut vcx, "return to memory management");
+
     drop(app);
     let _ = std::fs::remove_dir_all(root);
 }

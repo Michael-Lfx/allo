@@ -850,6 +850,10 @@ impl FlowyApp {
             return;
         }
         self.push_section(Section::More, cx);
+        // Returning to an open memory page already reloads it in on_section_changed.
+        if self.personalization.read(cx).is_memory_management_open() {
+            return;
+        }
         self.personalization.update(
             cx,
             personalization::PersonalizationController::open_memory_management,

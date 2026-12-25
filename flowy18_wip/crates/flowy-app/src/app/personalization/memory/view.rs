@@ -459,7 +459,7 @@ fn render_self_view(
                     ),
                 ));
         }
-        MemoryLoadState::Ready => {
+        MemoryLoadState::Ready | MemoryLoadState::Refreshing => {
             if ctrl.items.is_empty() {
                 content = content.child(render_empty_items_state(
                     controller,

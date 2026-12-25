@@ -609,6 +609,52 @@ mod tests {
     }
 
     #[gpui::test]
+    fn primary_nav_roundtrip(cx: &gpui::TestAppContext) {
+        use crate::app::test_support::{
+            open_sized_app, settle_frames, test_root,
+        };
+        let root = test_root("nav-roundtrip");
+        let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+        app.update(&mut vcx, |app, cx| {
+            app.screen = crate::app::Screen::Main;
+            app.ota.update(cx, |ota, _| ota.set_checked(true));
+            cx.notify();
+        });
+        settle_frames(&mut vcx);
+        let agent =
+            app.read_with(&vcx, |app, cx| app.studio.read(cx).agent.clone());
+        let router = agent
+            .ensure_primary_router_session()
+            .expect("primary router");
+        app.update(&mut vcx, |app, cx| {
+            app.studio
+                .update(cx, |panel, cx| panel.open_session(&router, cx));
+        });
+        let generation = agent.context_generation();
+        for (id, section) in [
+            ("memory", Section::More),
+            ("chat", Section::Studio),
+            ("library", Section::Library),
+            ("ai-hardware", Section::AiHardware),
+            ("chat", Section::Studio),
+        ] {
+            app.update(&mut vcx, |app, cx| {
+                app.select_navigation(id, section, cx);
+            });
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(app.read_with(&vcx, |app, _| app.section), section);
+            assert_eq!(
+                agent.context_generation(),
+                generation,
+                "top bar reselected the live session on {id}"
+            );
+        }
+        drop(agent);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
     fn a2_shell_top_bar_paints_primary_controls_and_opens_task_drawer(
         cx: &mut gpui::TestAppContext,
     ) {

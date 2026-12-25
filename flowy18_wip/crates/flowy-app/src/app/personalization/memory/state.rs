@@ -99,6 +99,8 @@ pub(super) enum MemoryLoadState {
     #[default]
     Idle,
     Loading,
+    /// Reopening the same scope while its previous list is still visible.
+    Refreshing,
     Ready,
     Error(MemoryLoadErrorKind),
 }

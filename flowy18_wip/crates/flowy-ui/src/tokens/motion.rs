@@ -160,8 +160,8 @@ pub const fn spring_crit() -> SpringConfig {
 }
 
 /// Fast critically damped spring (`omega_0 = 45 rad/s`, `zeta = 1.0`) for
-/// composer height transitions (`~135–160ms`, zero overshoot).
-const fn spring_composer_height() -> SpringConfig {
+/// navigation and composer height transitions (`~135–160ms`, zero overshoot).
+pub(crate) const fn spring_fast_crit() -> SpringConfig {
     SpringConfig::new(2025.0, 90.0, 1.0)
 }
 
@@ -853,7 +853,7 @@ pub fn soft_wrap_spring(
         .child(content)
         .with_spring(
             id,
-            SpringAnimation::new(spring_composer_height())
+            SpringAnimation::new(spring_fast_crit())
                 .to(clamped)
                 .with_epsilon(0.35),
             |el, height| el.h(px(clamp_composer_height(height))),

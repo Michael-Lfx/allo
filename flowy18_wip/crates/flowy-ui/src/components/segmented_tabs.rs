@@ -652,6 +652,15 @@ impl RenderOnce for SegmentedControl {
         };
 
         let spring_driver = if animate && let Some(target) = target_rect {
+            // Stop scheduling frames once the underline is within a quarter pixel.
+            let spring = || {
+                if self.underlined {
+                    SpringAnimation::new(crate::motion::spring_fast_crit())
+                        .with_epsilon(0.25)
+                } else {
+                    SpringAnimation::new(crate::motion::spring_crit())
+                }
+            };
             let start = last_drawn.unwrap_or(target);
             let id_x = (self.id.clone(), "pill-x");
             let id_w = (self.id, "pill-w");
@@ -662,36 +671,28 @@ impl RenderOnce for SegmentedControl {
                     .w_0()
                     .h_0()
                     .overflow_hidden()
-                    .child(
-                        div().w_0().h_0().with_spring(
-                            id_x,
-                            SpringAnimation::new(crate::motion::spring_crit())
-                                .to(target.rel_x)
-                                .from(start.rel_x),
-                            move |el, pill_x| {
-                                let (_, cur_w) = pos_for_x
-                                    .get()
-                                    .unwrap_or((pill_x, start.width));
-                                pos_for_x.set(Some((pill_x, cur_w)));
-                                el
-                            },
-                        ),
-                    )
-                    .child(
-                        div().w_0().h_0().with_spring(
-                            id_w,
-                            SpringAnimation::new(crate::motion::spring_crit())
-                                .to(target.width)
-                                .from(start.width),
-                            move |el, pill_w| {
-                                let (cur_x, _) = pos_for_w
-                                    .get()
-                                    .unwrap_or((start.rel_x, pill_w));
-                                pos_for_w.set(Some((cur_x, pill_w)));
-                                el
-                            },
-                        ),
-                    )
+                    .child(div().w_0().h_0().with_spring(
+                        id_x,
+                        spring().to(target.rel_x).from(start.rel_x),
+                        move |el, pill_x| {
+                            let (_, cur_w) = pos_for_x
+                                .get()
+                                .unwrap_or((pill_x, start.width));
+                            pos_for_x.set(Some((pill_x, cur_w)));
+                            el
+                        },
+                    ))
+                    .child(div().w_0().h_0().with_spring(
+                        id_w,
+                        spring().to(target.width).from(start.width),
+                        move |el, pill_w| {
+                            let (cur_x, _) = pos_for_w
+                                .get()
+                                .unwrap_or((start.rel_x, pill_w));
+                            pos_for_w.set(Some((cur_x, pill_w)));
+                            el
+                        },
+                    ))
                     .into_any_element(),
             )
         } else {
@@ -880,6 +881,77 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear(cx));
         }
         assert!(cx.debug_bounds("navigation-hover-line").is_none());
+    }
+
+    #[gpui::test]
+    fn underline_glides_and_retargets_without_a_long_tail(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = cx.add_window_view(|_, _| SegmentedHarness {
+            active: "day",
+            container_width: None,
+            offset_x: 24.,
+            offset_y: 8.,
+            policy: MotionPolicy::Full,
+            dark: false,
+            underlined: true,
+            clicks: Rc::new(Cell::new(0)),
+        });
+        let theme =
+            ResolvedTheme::resolve(crate::ThemeOptions::default(), false);
+        let ink = gpui::Hsla::from(theme.selected_ink());
+        let line_center = |window: &Window| {
+            let scale = window.scale_factor();
+            let line = window
+                .painted_quads()
+                .into_iter()
+                .find(|q| {
+                    q.background.as_solid() == Some(ink)
+                        && (q.bounds.size.height.0 / scale - 2.).abs() < 0.5
+                })
+                .expect("active underline");
+            line.bounds
+                .size
+                .width
+                .0
+                .mul_add(0.5, line.bounds.origin.x.0)
+                / scale
+        };
+        let (day, month) = cx.update(|window, _| {
+            (
+                button_bounds(window, "Day").center(),
+                button_bounds(window, "Monthly Summary").center(),
+            )
+        });
+        cx.simulate_click(month, gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let mut frame = || {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.update(Window::simulate_next_frame);
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                line_center(window)
+            })
+        };
+        let first = frame();
+        let mid = frame();
+        let start = f32::from(day.x);
+        let end = f32::from(month.x);
+        assert!(start < first && first < mid && mid < end);
+        assert!(mid > (end - start).mul_add(0.3, start), "slow start: {mid}");
+        cx.simulate_click(day, gpui::Modifiers::default());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!((line_center(window) - mid).abs() < 1.);
+        });
+        for _ in 0..12 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.update(Window::simulate_next_frame);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        assert!(
+            (cx.update(|window, _| line_center(window)) - start).abs() < 1.
+        );
     }
 
     #[gpui::test]
