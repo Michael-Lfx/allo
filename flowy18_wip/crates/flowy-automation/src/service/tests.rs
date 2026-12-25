@@ -77,16 +77,23 @@ struct Harness {
 }
 
 fn harness(outcome: Option<RunOutcome>, run_timeout: Duration) -> Harness {
+    timed_harness(outcome, run_timeout, Duration::from_secs(3600), now_ms)
+}
+
+fn timed_harness(
+    outcome: Option<RunOutcome>,
+    run_timeout: Duration,
+    tick: Duration,
+    clock: fn() -> i64,
+) -> Harness {
     let store = Arc::new(AutomationStore::open_in_memory().unwrap());
     let executor = FakeExecutor::returning(outcome);
-    let worker = Worker::start(
+    let worker = Worker::start_with_clock(
         Arc::clone(&store),
         executor.clone(),
-        WorkerConfig {
-            tick: Duration::from_secs(3600),
-            run_timeout,
-        },
+        WorkerConfig { tick, run_timeout },
         Handle::current(),
+        clock,
     );
     Harness {
         service: AutomationService::new(Arc::clone(&store), worker),
@@ -750,4 +757,35 @@ async fn retry_run_enforces_fail_closed_matrix_and_preserves_schedule() {
     assert_eq!(after_manual.next_run_at_ms, None);
     assert!(h.service.cancel(manual_run.id));
     wait_runs(&h.service, manual.id, any_final).await;
+}
+
+fn late_inputs() -> [AutomationInput; 2] {
+    [
+        agent_task(),
+        AutomationInput {
+            action: Action::Reminder {
+                text: "Stand-up".into(),
+            },
+            ..agent_task()
+        },
+    ]
+}
+
+#[tokio::test]
+async fn t5c_five_minutes_late_is_currently_missed() {
+    for input in late_inputs() {
+        let h = timed_harness(
+            Some(RunOutcome::Succeeded),
+            LONG,
+            Duration::from_secs(30),
+            now_ms,
+        );
+        let task = h.service.create("r-1", input).unwrap();
+        make_due_ago(&h, &task, 300_000);
+        h.service.set_signed_in(true);
+        let runs = wait_runs(&h.service, task.id, any_final).await;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].status, RunStatus::Missed);
+        assert_eq!(h.executor.calls.load(Ordering::SeqCst), 0);
+    }
 }
