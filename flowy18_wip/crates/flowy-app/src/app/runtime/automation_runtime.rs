@@ -290,6 +290,11 @@ impl AutomationRuntime {
         }
     }
 
+    #[cfg(test)]
+    pub(in crate::app) fn test_page(&self) -> AutomationPage {
+        self.automation_page()
+    }
+
     /// Builds the full [`AutomationPage`] snapshot for the active `view` and
     /// `feedback`.
     #[must_use]
