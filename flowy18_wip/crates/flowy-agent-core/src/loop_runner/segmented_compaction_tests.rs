@@ -1042,7 +1042,8 @@ fn run_budget(
 
 #[test]
 fn image_budget_toolcall_multimodal_and_watermark_preserve_pairing() {
-    // 1) Same image estimates identically across User / Assistant / ToolResult.
+    // 1) Same image estimates identically across User / Assistant / ToolResult
+    // with the shared 1,024 per-image floor + 4 message framing overhead = 1,028.
     let img = png_img(800, 600, false).expect("800x600");
     let u = AgentMessage::User(UserMessage::new(
         UserContent::Blocks(vec![Content::Image(img.clone())]),
@@ -1061,20 +1062,21 @@ fn image_budget_toolcall_multimodal_and_watermark_preserve_pairing() {
             estimate_message_tokens(&AgentMessage::Assistant(Box::new(a))),
             estimate_message_tokens(&p[1]),
         ),
-        (769, 769, 769)
+        (1_028, 1_028, 1_028)
     );
 
-    // 2) Dense normal compressed PNG (>200KB base64) uses visual budget (258), not text.
+    // 2) Dense normal compressed PNG (>200KB base64) uses visual budget floor
+    // (1,024 + 4 = 1,028), not base64 text cost.
     let noisy = png_img(300, 300, true).expect("noisy 300");
     let n_msg = AgentMessage::User(UserMessage::new(
         UserContent::Blocks(vec![Content::Image(noisy.clone())]),
         0,
     ));
     assert!(
-        noisy.data.len() > 200_000 && estimate_message_tokens(&n_msg) == 262
+        noisy.data.len() > 200_000 && estimate_message_tokens(&n_msg) == 1_028
     );
     let kept = run_budget(vec![n_msg], 0, 16_000, 2_000).expect("noisy passes");
-    assert_eq!(estimate_message_tokens(&kept[0]), 262);
+    assert_eq!(estimate_message_tokens(&kept[0]), 1_028);
 
     // 3) Oversized decodable PNG (>1568px) is reduced; ToolResult ToolCall counts args.
     let wide = png_img(2_000, 1_000, false).expect("2000x1000");
