@@ -503,10 +503,10 @@ impl ComposerView {
             flowy_ui::motion::send_launch(
                 ("composer-send-launch", self.host.send_launch_epoch()),
                 self.theme.motion_policy(),
-                theme::icons::arrow_up().size(px(14.)),
+                theme::icons::arrow_up().size(px(16.)),
             )
         } else {
-            theme::icons::arrow_up().size(px(14.)).into_any_element()
+            theme::icons::arrow_up().size(px(16.)).into_any_element()
         };
         let has_memory_preview = !self.host.memory_preview().is_empty();
         let send_label = if has_memory_preview {
@@ -534,7 +534,9 @@ impl ComposerView {
         .justify_center()
         .bg(btn_bg)
         .text_color(btn_fg)
-        .when(!has_draft, |el| el.opacity(0.4))
+        .when(!has_draft, |el| {
+            el.bg(self.theme.soft()).text_color(self.theme.muted())
+        })
         .when(has_draft, move |el| {
             el.hover(move |style| style.bg(btn_hover))
         });

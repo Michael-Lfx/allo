@@ -50,9 +50,9 @@ fn work_stage_streaming_markdown_switches_to_settled(cx: &mut TestAppContext) {
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let code = cx.debug_bounds("markdown-code-wrap").expect("code block");
-    // Each side has a 1px border and 24px of horizontal padding.
-    assert_eq!(code.left(), px(25.));
-    assert_eq!(code.right(), px(320. - 25.));
+    // Each side has a 1px border and 16px of horizontal padding.
+    assert_eq!(code.left(), px(17.));
+    assert_eq!(code.right(), px(320. - 17.));
     // Crossing the legacy streaming limit retains both Markdown blocks.
     view.update(cx, |cards, cx| {
         cards.lines[1] = ChatLine::Assistant {

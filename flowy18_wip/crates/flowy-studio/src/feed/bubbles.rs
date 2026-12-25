@@ -537,8 +537,8 @@ impl ChatFeed {
                 markdown_body,
                 640.,
                 (
-                    if follows_summary { 0. } else { 8. },
-                    if show_actions || live { 8. } else { 12. },
+                    if follows_summary { 0. } else { 4. },
+                    if show_actions || live { 4. } else { 8. },
                 ),
                 "chat-final-bubble",
                 cx,

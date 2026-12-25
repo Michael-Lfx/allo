@@ -300,8 +300,8 @@ impl ChatFeed {
             .flex()
             .items_center()
             .gap(self.theme.space(10.))
-            .px(self.theme.space(6.))
-            .py(self.theme.space(4.))
+            .px(px(6.))
+            .py(px(5.))
             .child(leading)
             .child(
                 div()
@@ -309,7 +309,7 @@ impl ChatFeed {
                     .min_w_0()
                     .truncate()
                     .text_size(self.theme.body_size())
-                    .font_weight(gpui::FontWeight(450.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(self.theme.ink())
                     .child(title),
             )

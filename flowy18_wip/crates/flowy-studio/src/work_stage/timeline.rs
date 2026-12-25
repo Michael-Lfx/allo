@@ -879,7 +879,7 @@ impl WorkStageCanvasView {
                 .id(id)
                 .min_w_0()
                 .w_full()
-                .px(theme.space(24.))
+                .px(theme.space(16.))
                 .py(theme.space(12.))
                 .rounded(theme.radius_card())
                 .border_1()
@@ -887,20 +887,33 @@ impl WorkStageCanvasView {
                 .bg(bg)
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(theme.space(8.))
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
                         .text_size(theme.caption_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted())
+                        .child(
+                            if from_router {
+                                theme::icons::workflow()
+                            } else {
+                                theme::icons::sparkles()
+                            }
+                            .size(px(14.))
+                            .flex_none(),
+                        )
                         .child(role_label),
                 )
                 .child(
                     div()
                         .w_full()
                         .min_w_0()
-                        .text_sm()
-                        .text_color(theme.ink())
+                        .text_size(theme.body_size())
+                        .line_height(theme.multiline_line_height())
+                        .text_color(theme.message_ink())
                         .whitespace_normal()
                         .child(body),
                 )

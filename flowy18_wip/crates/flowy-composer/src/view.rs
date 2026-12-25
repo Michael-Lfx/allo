@@ -265,10 +265,9 @@ impl ComposerView {
 
     pub(crate) fn composer_card_shadow(&self, focused: bool) -> Vec<BoxShadow> {
         let base = self.theme.ink();
-        if !focused {
-            let ambient = if self.theme.dark { 0.18 } else { 0.05 };
+        if self.theme.dark && !focused {
             return vec![BoxShadow {
-                color: base.opacity(ambient).into(),
+                color: base.opacity(0.18).into(),
                 offset: point(px(0.), px(2.)),
                 blur_radius: px(8.),
                 spread_radius: px(-2.),
@@ -277,8 +276,10 @@ impl ComposerView {
         }
         let (ambient, key) = if self.theme.dark {
             (0.28, 0.16)
+        } else if focused {
+            (0.10, 0.055)
         } else {
-            (0.09, 0.05)
+            (0.055, 0.03)
         };
         vec![
             BoxShadow {
@@ -417,13 +418,7 @@ impl ComposerView {
             .max_w(px(COMPOSER_STAGE_MAX_W))
             .rounded(self.theme.radius_composer())
             .border_1()
-            .border_color(if chat {
-                if editor_focused {
-                    self.theme.control_border()
-                } else {
-                    self.theme.control_border().opacity(0.65)
-                }
-            } else if editor_focused {
+            .border_color(if editor_focused {
                 self.theme.focus_ring()
             } else {
                 self.theme.control_border()
@@ -431,14 +426,6 @@ impl ComposerView {
             .bg(self.theme.card())
             .shadow(if chat && self.theme.dark {
                 Vec::new()
-            } else if chat {
-                vec![BoxShadow {
-                    color: self.theme.ink().opacity(0.045).into(),
-                    offset: point(px(0.), px(3.)),
-                    blur_radius: px(10.),
-                    spread_radius: px(-3.),
-                    inset: false,
-                }]
             } else {
                 self.composer_card_shadow(editor_focused)
             })
