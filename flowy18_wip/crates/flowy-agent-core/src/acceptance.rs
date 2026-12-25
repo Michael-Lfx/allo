@@ -269,7 +269,9 @@ impl AcceptReceiptRequest<'_> {
 }
 
 impl AcceptedMessage {
-    fn is_claimable(&self, now_ms: u64) -> bool {
+    /// Whether this receipt is currently claimable at `now_ms`.
+    #[must_use]
+    pub fn is_claimable(&self, now_ms: u64) -> bool {
         !self.dead
             && !self.cancelled
             && !self.quarantined
@@ -445,6 +447,9 @@ impl AcceptedMessage {
     }
 }
 
+type PendingAndVisibleReceipts =
+    (Vec<AcceptedMessage>, Vec<(AcceptedMessage, ReceiptState)>);
+
 #[derive(Clone, Debug)]
 pub struct AcceptanceQueue {
     root: PathBuf,
@@ -474,6 +479,28 @@ impl AcceptanceQueue {
             before,
             after: receipt.snapshot()?,
         }])
+    }
+    fn get_in_store(
+        store: &RuntimeStore,
+        id: &str,
+    ) -> io::Result<Option<AcceptedMessage>> {
+        store
+            .receipt_snapshot(id)
+            .map_err(io::Error::other)?
+            .map(AcceptedMessage::decode)
+            .transpose()
+    }
+    fn save_in_store(
+        store: &RuntimeStore,
+        before: Option<String>,
+        receipt: &AcceptedMessage,
+    ) -> io::Result<()> {
+        store
+            .apply_receipt_changes(&[ReceiptChange {
+                before,
+                after: receipt.snapshot()?,
+            }])
+            .map_err(io::Error::other)
     }
     // Serialize local read/modify/write operations. SQL also compares the exact
     // previous body in the write transaction for other handles or processes.
@@ -626,11 +653,7 @@ impl AcceptanceQueue {
         let Some(store) = self.store(false)? else {
             return Ok(None);
         };
-        store
-            .receipt_snapshot(id)
-            .map_err(io::Error::other)?
-            .map(AcceptedMessage::decode)
-            .transpose()
+        Self::get_in_store(&store, id)
     }
 
     /// Look up the latest non-cancelled receipt scoped to `router_session_id`
@@ -855,6 +878,22 @@ impl AcceptanceQueue {
         Ok(visible)
     }
 
+    /// `pending` and `visible` evaluated together at a caller-supplied clock
+    /// from the same `visible_at` snapshot, sorted by `created_at_ms`
+    /// ascending.
+    pub fn pending_and_visible_at(
+        &self,
+        now_ms: u64,
+    ) -> io::Result<PendingAndVisibleReceipts> {
+        let visible = self.visible_at(now_ms)?;
+        let pending = visible
+            .iter()
+            .filter(|(receipt, _)| receipt.is_claimable(now_ms))
+            .map(|(receipt, _)| receipt.clone())
+            .collect();
+        Ok((pending, visible))
+    }
+
     /// Requeue a `Dead` receipt as a fresh receipt ID and atomically supersede
     /// the original dead record so it exits `visible` and cannot be retried
     /// twice across restarts or double-clicks.
@@ -947,17 +986,43 @@ impl AcceptanceQueue {
     ) -> io::Result<Option<AcceptedMessage>> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(mut receipt) = self.get(id)?.filter(|receipt| {
-            !receipt.is_assignment() && receipt.is_claimable(now_ms)
-        }) else {
+        let Some(store) = self.store(false)? else {
             return Ok(None);
         };
-        self.take_locked(&mut receipt, attempt_id, now_ms, lease_ms)?;
+        let Some(mut receipt) =
+            Self::get_in_store(&store, id)?.filter(|receipt| {
+                !receipt.is_assignment() && receipt.is_claimable(now_ms)
+            })
+        else {
+            return Ok(None);
+        };
+        Self::take_locked_in_store(
+            &store,
+            &mut receipt,
+            attempt_id,
+            now_ms,
+            lease_ms,
+        )?;
         Ok(Some(receipt))
     }
 
     fn take_locked(
         &self,
+        receipt: &mut AcceptedMessage,
+        attempt_id: &str,
+        now_ms: u64,
+        lease_ms: u64,
+    ) -> io::Result<()> {
+        let store = self
+            .store(true)?
+            .ok_or_else(|| io::Error::other("receipt store unavailable"))?;
+        Self::take_locked_in_store(
+            &store, receipt, attempt_id, now_ms, lease_ms,
+        )
+    }
+
+    fn take_locked_in_store(
+        store: &RuntimeStore,
         receipt: &mut AcceptedMessage,
         attempt_id: &str,
         now_ms: u64,
@@ -978,7 +1043,7 @@ impl AcceptanceQueue {
             expires_at_ms: lease_until_ms,
         }));
 
-        self.save(Some(before), receipt)
+        Self::save_in_store(store, Some(before), receipt)
     }
     /// Persist the target engine session and submission id for an active claim
     /// before execution begins, so recovery can check committed engine state.
@@ -992,7 +1057,10 @@ impl AcceptanceQueue {
     ) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(mut receipt) = self.get(id)? else {
+        let Some(store) = self.store(false)? else {
+            return Ok(false);
+        };
+        let Some(mut receipt) = Self::get_in_store(&store, id)? else {
             return Ok(false);
         };
         if receipt.completed_at_ms.is_some()
@@ -1022,7 +1090,7 @@ impl AcceptanceQueue {
         let before = receipt.body()?;
         receipt.target_session_id = Some(session_id.to_owned());
         receipt.submission_id = Some(submission_id.to_owned());
-        self.save(Some(before), &receipt)?;
+        Self::save_in_store(&store, Some(before), &receipt)?;
         Ok(true)
     }
 
@@ -1037,7 +1105,10 @@ impl AcceptanceQueue {
     ) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(mut receipt) = self.get(id)? else {
+        let Some(store) = self.store(false)? else {
+            return Ok(false);
+        };
+        let Some(mut receipt) = Self::get_in_store(&store, id)? else {
             return Ok(false);
         };
         if receipt.completed_at_ms.is_some()
@@ -1055,7 +1126,7 @@ impl AcceptanceQueue {
             lease.expires_at_ms =
                 lease.expires_at_ms.max(now_ms.saturating_add(lease_ms));
         }
-        self.save(Some(before), &receipt)?;
+        Self::save_in_store(&store, Some(before), &receipt)?;
         Ok(true)
     }
 
@@ -1064,7 +1135,10 @@ impl AcceptanceQueue {
     pub fn cancel(&self, id: &str, _now_ms: u64) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(mut receipt) = self.get(id)? else {
+        let Some(store) = self.store(false)? else {
+            return Ok(false);
+        };
+        let Some(mut receipt) = Self::get_in_store(&store, id)? else {
             return Ok(false);
         };
         if receipt.completed_at_ms.is_some()
@@ -1076,7 +1150,7 @@ impl AcceptanceQueue {
         let before = receipt.body()?;
         receipt.cancelled = true;
         receipt.lease = None;
-        self.save(Some(before), &receipt)?;
+        Self::save_in_store(&store, Some(before), &receipt)?;
         Ok(true)
     }
 
@@ -1090,7 +1164,10 @@ impl AcceptanceQueue {
     ) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(mut receipt) = self.get(id)? else {
+        let Some(store) = self.store(false)? else {
+            return Ok(false);
+        };
+        let Some(mut receipt) = Self::get_in_store(&store, id)? else {
             return Ok(false);
         };
         if receipt.completed_at_ms.is_some()
@@ -1105,7 +1182,7 @@ impl AcceptanceQueue {
         let before = receipt.body()?;
         receipt.completed_at_ms = Some(now_ms);
         receipt.lease = None;
-        self.save(Some(before), &receipt)?;
+        Self::save_in_store(&store, Some(before), &receipt)?;
         Ok(true)
     }
 
@@ -1197,7 +1274,10 @@ impl AcceptanceQueue {
     ) -> io::Result<Option<ReceiptState>> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(mut receipt) = self.get(id)? else {
+        let Some(store) = self.store(false)? else {
+            return Ok(None);
+        };
+        let Some(mut receipt) = Self::get_in_store(&store, id)? else {
             return Ok(None);
         };
         if receipt.is_assignment()
@@ -1219,7 +1299,7 @@ impl AcceptanceQueue {
         let before = receipt.body()?;
         receipt.release_attempt(now_ms, retry_after_ms, true);
         let next_state = receipt.state_at(now_ms);
-        self.save(Some(before), &receipt)?;
+        Self::save_in_store(&store, Some(before), &receipt)?;
         Ok(Some(next_state))
     }
 
@@ -1244,7 +1324,10 @@ impl AcceptanceQueue {
     ) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(mut receipt) = self.get(id)? else {
+        let Some(store) = self.store(false)? else {
+            return Ok(false);
+        };
+        let Some(mut receipt) = Self::get_in_store(&store, id)? else {
             return Ok(false);
         };
         if receipt.completed_at_ms.is_some()
@@ -1266,7 +1349,7 @@ impl AcceptanceQueue {
         receipt.failure_class = Some(note.failure_class);
         receipt.needs_verification = note.needs_verification;
         receipt.last_error = (!note.error.is_empty()).then_some(note.error);
-        self.save(Some(before), &receipt)?;
+        Self::save_in_store(&store, Some(before), &receipt)?;
         Ok(true)
     }
 
@@ -1280,7 +1363,10 @@ impl AcceptanceQueue {
     ) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(mut receipt) = self.get(id)? else {
+        let Some(store) = self.store(false)? else {
+            return Ok(false);
+        };
+        let Some(mut receipt) = Self::get_in_store(&store, id)? else {
             return Ok(false);
         };
         if receipt.completed_at_ms.is_some()
@@ -1304,7 +1390,7 @@ impl AcceptanceQueue {
         }
         let before = receipt.body()?;
         receipt.pending_effects.push(effect);
-        self.save(Some(before), &receipt)?;
+        Self::save_in_store(&store, Some(before), &receipt)?;
         Ok(true)
     }
 
@@ -1320,7 +1406,10 @@ impl AcceptanceQueue {
     ) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(mut receipt) = self.get(id)? else {
+        let Some(store) = self.store(false)? else {
+            return Ok(false);
+        };
+        let Some(mut receipt) = Self::get_in_store(&store, id)? else {
             return Ok(false);
         };
         if receipt.completed_at_ms.is_some()
@@ -1346,7 +1435,7 @@ impl AcceptanceQueue {
         {
             effect.outcome = outcome;
         }
-        self.save(Some(before), &receipt)?;
+        Self::save_in_store(&store, Some(before), &receipt)?;
         Ok(true)
     }
 
@@ -1436,7 +1525,10 @@ impl AcceptanceQueue {
     ) -> io::Result<bool> {
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(mut receipt) = self.get(id)? else {
+        let Some(store) = self.store(false)? else {
+            return Ok(false);
+        };
+        let Some(mut receipt) = Self::get_in_store(&store, id)? else {
             return Ok(false);
         };
         if receipt.completed_at_ms.is_some()
@@ -1469,7 +1561,7 @@ impl AcceptanceQueue {
                 receipt.is_assignment() && receipt.submission_id.is_none(),
             );
         }
-        self.save(Some(before), &receipt)?;
+        Self::save_in_store(&store, Some(before), &receipt)?;
         Ok(true)
     }
 }

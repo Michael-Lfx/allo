@@ -124,6 +124,14 @@ impl AgentRuntime {
         if !self.can_run_turns() {
             return None;
         }
+        let Ok(Some(_receipt_store)) =
+            flowy_agent_store::RuntimeStore::shared_receipt_store(
+                &self.state.root,
+                false,
+            )
+        else {
+            return None;
+        };
         let full = self.in_flight_work_count() >= self.max_concurrent_works();
         let engine = lock(&self.engine).clone();
         let active_claim_ids: std::collections::HashSet<String> =
@@ -357,6 +365,14 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
     awaiting_result: &mut std::collections::BTreeSet<String>,
 ) -> Vec<(String, ReceiptState)> {
     let mut reconciled = Vec::new();
+    let Ok(Some(_receipt_store)) =
+        flowy_agent_store::RuntimeStore::shared_receipt_store(
+            &state.root,
+            false,
+        )
+    else {
+        return reconciled;
+    };
     let queue = AcceptanceQueue::new(state.root.clone());
     let Ok(receipts) = queue.reconciliation_receipts() else {
         return reconciled;

@@ -247,6 +247,15 @@ impl AgentRuntime {
         {
             return Err("notice.session_storage_failed");
         }
+        let Some(receipt_store) =
+            flowy_agent_store::RuntimeStore::shared_receipt_store(
+                &self.state.root,
+                false,
+            )
+            .map_err(|_| "notice.session_storage_failed")?
+        else {
+            return Ok(None);
+        };
         let engine = lock(&self.engine).clone();
         let mut awaiting_result = std::collections::BTreeSet::new();
         if let Some(engine) = engine {
@@ -272,33 +281,35 @@ impl AgentRuntime {
         let active_claim_ids: std::collections::HashSet<String> =
             lock(&state.active_claims).keys().cloned().collect();
         let queue = AcceptanceQueue::new(state.root.clone());
-        let pending = queue
-            .pending()
+        let mut active = queue
+            .active()
             .map_err(|_| "notice.session_storage_failed")?;
-        let verification_blocked = if pending.iter().any(|r| r.strict_target) {
-            queue
-                .active()
-                .map_err(|_| "notice.session_storage_failed")?
-                .iter()
-                .filter_map(unsettled_effect_owner)
-                .map(str::to_owned)
-                .collect::<std::collections::HashSet<_>>()
-        } else {
-            std::collections::HashSet::new()
-        };
+        let selection_now = now_ms();
+        let mut pending_indices = Vec::new();
+        let mut verification_blocked = std::collections::HashSet::new();
+        for (idx, receipt) in active.iter().enumerate() {
+            if let Some(owner) = unsettled_effect_owner(receipt) {
+                verification_blocked.insert(owner.to_owned());
+            }
+            if receipt.is_claimable(selection_now) {
+                pending_indices.push(idx);
+            }
+        }
+        pending_indices.sort_by_key(|&idx| active[idx].created_at_ms);
         let engine = lock(&self.engine).clone();
         let store = state.artifact_store.get();
         let full = self.in_flight_work_count() >= self.max_concurrent_works();
-        let mut selected: Option<AcceptedMessage> = None;
-        for receipt in pending {
+        let mut selected_idx: Option<usize> = None;
+        for idx in pending_indices {
+            let receipt = &active[idx];
             if active_claim_ids.contains(&receipt.id)
                 || awaiting_result.contains(&receipt.id)
-                || !self.receipt_ready_for_assignment(&receipt)
+                || !self.receipt_ready_for_assignment(receipt)
             {
                 continue;
             }
-            if self.strict_target_missing(&receipt)
-                || self.receipt_version_stale(&receipt)
+            if self.strict_target_missing(receipt)
+                || self.receipt_version_stale(receipt)
             {
                 if queue.cancel(&receipt.id, now_ms()).unwrap_or(false) {
                     state.work_pool.settle_task_status(
@@ -306,13 +317,13 @@ impl AgentRuntime {
                         flowy_agent_store::WorkQueueStatus::Cancelled,
                     );
                     state.push_update(AgentUpdate::Receipt {
-                        id: receipt.id,
+                        id: receipt.id.clone(),
                         state: ReceiptState::Cancelled,
                     });
                 }
                 continue;
             }
-            if selected.is_some() {
+            if selected_idx.is_some() {
                 continue;
             }
             let explicit_target = receipt
@@ -321,10 +332,10 @@ impl AgentRuntime {
                 .or(receipt.session_hint.as_deref());
             let resolved_primary = explicit_target
                 .is_none()
-                .then(|| self.resolve_unbound_router_readiness_target(&receipt))
+                .then(|| self.resolve_unbound_router_readiness_target(receipt))
                 .flatten();
             let target = explicit_target.or(resolved_primary.as_deref());
-            if full && !self.is_main_receipt(&receipt, target) {
+            if full && !self.is_main_receipt(receipt, target) {
                 continue;
             }
             let ready = match target {
@@ -340,7 +351,7 @@ impl AgentRuntime {
                         || !self.is_session_route_allowed(sid)
                         || self.is_session_busy_or_active(sid)
                         || self.is_blocking_waiting_for_user(sid)
-                        || self.is_receipt_workspace_locked(&receipt))
+                        || self.is_receipt_workspace_locked(receipt))
                 }
                 None => self.can_send_new_session_route(),
             };
@@ -348,7 +359,7 @@ impl AgentRuntime {
                 && engine.as_ref().is_none_or(|eng| {
                     let Some(dep) =
                         crate::handle::work::effective_receipt_dependency(
-                            eng, &receipt,
+                            eng, receipt,
                         )
                     else {
                         return true;
@@ -361,12 +372,14 @@ impl AgentRuntime {
                     )
                 });
             if ready {
-                selected = Some(receipt);
+                selected_idx = Some(idx);
             }
         }
-        let Some(next) = selected else {
+        let Some(selected_idx) = selected_idx else {
             return Ok(None);
         };
+        let next = active.swap_remove(selected_idx);
+        drop(active);
         let mut bytes = [0_u8; 16];
         getrandom::fill(&mut bytes).map_err(|_| "notice.agent_failed")?;
         let submission = u128::from_le_bytes(bytes);
@@ -852,6 +865,7 @@ impl AgentRuntime {
                     drop(dispatch);
                 }
             };
+        drop(receipt_store);
         #[cfg(test)]
         {
             let hook = lock(&state.before_accepted_bind_hook).clone();

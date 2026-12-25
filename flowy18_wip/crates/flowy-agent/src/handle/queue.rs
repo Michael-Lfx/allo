@@ -38,6 +38,9 @@ pub(super) fn settle_finished_assignment(
     super::router_tasks::settlement::settle(state, engine, &saved)
 }
 
+type PendingAndVisibleAcceptances =
+    (Vec<AcceptedMessage>, Vec<(AcceptedMessage, ReceiptState)>);
+
 impl AgentHandle {
     /// Accept a prompt that cannot run yet, and hand back a durable receipt.
     ///
@@ -410,6 +413,18 @@ impl AgentHandle {
     pub fn visible_acceptances(&self) -> Vec<(AcceptedMessage, ReceiptState)> {
         AcceptanceQueue::new(self.inner.state.root.clone())
             .visible()
+            .unwrap_or_default()
+    }
+
+    /// Both claimable pending receipts and all non-terminal visible receipts
+    /// evaluated against a single clock snapshot, sorted by `created_at_ms`
+    /// ascending.
+    #[must_use]
+    pub fn pending_and_visible_acceptances(
+        &self,
+    ) -> PendingAndVisibleAcceptances {
+        AcceptanceQueue::new(self.inner.state.root.clone())
+            .pending_and_visible_at(now_ms())
             .unwrap_or_default()
     }
 

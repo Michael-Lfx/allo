@@ -787,9 +787,9 @@ impl StudioPanel {
     /// and all non-terminal visible receipts (`Queued`/`Running`/`Retrying`/
     /// `Quarantined`/`Dead`) from the kernel's durable journal.
     pub(crate) fn sync_receipts(&mut self) {
-        self.pending_receipts = self.agent.pending_acceptances();
-        self.visible_receipts =
-            std::sync::Arc::new(self.agent.visible_acceptances());
+        let (pending, visible) = self.agent.pending_and_visible_acceptances();
+        self.pending_receipts = pending;
+        self.visible_receipts = std::sync::Arc::new(visible);
         self.dismissed_receipt_ids = self.agent.dismissed_receipt_ids();
         self.work_stage.revisions.reconcile_from_live(
             &self.agent,

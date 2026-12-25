@@ -1176,3 +1176,236 @@ fn mark_needs_verification_clears_lease_and_blocks_stale_writes_and_reclaim() {
 
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn pending_and_visible_at_matches_separate_queries_across_lifecycle_states() {
+    fn pending_ids(items: &[AcceptedMessage]) -> Vec<&str> {
+        items.iter().map(|r| r.id.as_str()).collect()
+    }
+
+    fn visible_states(
+        items: &[(AcceptedMessage, ReceiptState)],
+    ) -> Vec<(&str, ReceiptState)> {
+        items
+            .iter()
+            .map(|(r, state)| (r.id.as_str(), *state))
+            .collect()
+    }
+
+    let root = temp_root("pending-visible-snapshot");
+    let queue = AcceptanceQueue::new(&root);
+
+    // Empty / missing store matches separate queries.
+    let (empty_pending, empty_visible) =
+        queue.pending_and_visible_at(1_000).unwrap();
+    assert_eq!(empty_pending.len(), 0);
+    assert_eq!(empty_visible.len(), 0);
+    assert_eq!(empty_pending, queue.pending_at(1_000).unwrap());
+    assert_eq!(empty_visible, queue.visible_at(1_000).unwrap());
+
+    // Queued
+    let queued = queue.accept(Some("s-q"), "queued", 1_000).unwrap();
+
+    // Active lease (expires at 2_100) and shorter lease (expires at 1_500)
+    let leased_active =
+        queue.accept(Some("s-run"), "active lease", 1_010).unwrap();
+    assert!(
+        queue
+            .take(&leased_active.id, "att-run", 1_100, 1_000)
+            .unwrap()
+            .is_some()
+    );
+
+    let leased_expired =
+        queue.accept(Some("s-exp"), "expired lease", 1_020).unwrap();
+    assert!(
+        queue
+            .take(&leased_expired.id, "att-exp", 1_100, 400)
+            .unwrap()
+            .is_some()
+    );
+
+    // Backoff: released retry (available at 2_000) and unstarted release
+    // (available at 1_800)
+    let backoff_retrying =
+        queue.accept(Some("s-bo"), "backoff retry", 1_030).unwrap();
+    assert!(
+        queue
+            .take(&backoff_retrying.id, "att-bo", 1_100, 5_000)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        queue
+            .release(&backoff_retrying.id, "att-bo", 1_200, 800)
+            .unwrap()
+    );
+
+    let backoff_unstarted = queue
+        .accept(Some("s-bo0"), "backoff unstarted", 1_035)
+        .unwrap();
+    assert!(
+        queue
+            .take(&backoff_unstarted.id, "att-bo0", 1_100, 5_000)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        queue
+            .release_unstarted(&backoff_unstarted.id, "att-bo0", 1_200, 600)
+            .unwrap(),
+        Some(ReceiptState::Queued)
+    );
+
+    // Terminal states: completed, cancelled, dead, superseded dead (+ retried),
+    // plus non-claimable needs_verification hold
+    let completed = queue.accept(Some("s-done"), "completed", 1_040).unwrap();
+    assert!(
+        queue
+            .take(&completed.id, "att-done", 1_100, 5_000)
+            .unwrap()
+            .is_some()
+    );
+    assert!(queue.complete(&completed.id, "att-done", 1_150).unwrap());
+
+    let cancelled = queue.accept(Some("s-can"), "cancelled", 1_050).unwrap();
+    assert!(queue.cancel(&cancelled.id, 1_160).unwrap());
+
+    let dead = queue.accept(Some("s-dead"), "dead", 1_060).unwrap();
+    assert!(
+        queue
+            .take(&dead.id, "att-dead", 1_100, 5_000)
+            .unwrap()
+            .is_some()
+    );
+    assert!(queue.give_up(&dead.id, "att-dead", 1_170).unwrap());
+
+    let needs_verify =
+        queue.accept(Some("s-nv"), "needs verify", 1_070).unwrap();
+    assert!(
+        queue
+            .take(&needs_verify.id, "att-nv", 1_100, 5_000)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        queue
+            .mark_needs_verification(&needs_verify.id, "unknown", 1_180)
+            .unwrap()
+    );
+
+    let dead_superseded = queue
+        .accept(Some("s-sup"), "dead superseded", 1_080)
+        .unwrap();
+    assert!(
+        queue
+            .take(&dead_superseded.id, "att-sup", 1_100, 5_000)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        queue
+            .give_up(&dead_superseded.id, "att-sup", 1_190)
+            .unwrap()
+    );
+    let retried = queue
+        .retry_dead(&dead_superseded.id, 1_250)
+        .unwrap()
+        .unwrap();
+
+    for now in [1_499_u64, 1_500, 1_799, 1_800, 1_999, 2_000, 2_099, 2_100] {
+        let (pending, visible) = queue.pending_and_visible_at(now).unwrap();
+        assert_eq!(pending, queue.pending_at(now).unwrap(), "pending at {now}");
+        assert_eq!(visible, queue.visible_at(now).unwrap(), "visible at {now}");
+    }
+
+    let (pending_before, visible_before) =
+        queue.pending_and_visible_at(1_499).unwrap();
+    assert_eq!(
+        pending_ids(&pending_before),
+        [queued.id.as_str(), retried.id.as_str()]
+    );
+    assert_eq!(
+        visible_states(&visible_before),
+        [
+            (queued.id.as_str(), ReceiptState::Queued),
+            (leased_active.id.as_str(), ReceiptState::Running),
+            (leased_expired.id.as_str(), ReceiptState::Running),
+            (backoff_retrying.id.as_str(), ReceiptState::Retrying),
+            (backoff_unstarted.id.as_str(), ReceiptState::Queued),
+            (dead.id.as_str(), ReceiptState::Dead),
+            (needs_verify.id.as_str(), ReceiptState::Retrying),
+            (retried.id.as_str(), ReceiptState::Queued),
+        ]
+    );
+    for terminal_id in [
+        completed.id.as_str(),
+        cancelled.id.as_str(),
+        dead_superseded.id.as_str(),
+    ] {
+        assert!(!visible_before.iter().any(|(r, _)| r.id == terminal_id));
+        assert!(!pending_before.iter().any(|r| r.id == terminal_id));
+    }
+
+    let (pending_at_1500, _) = queue.pending_and_visible_at(1_500).unwrap();
+    assert_eq!(
+        pending_ids(&pending_at_1500),
+        [
+            queued.id.as_str(),
+            leased_expired.id.as_str(),
+            retried.id.as_str(),
+        ]
+    );
+
+    let (pending_at_1800, _) = queue.pending_and_visible_at(1_800).unwrap();
+    assert_eq!(
+        pending_ids(&pending_at_1800),
+        [
+            queued.id.as_str(),
+            leased_expired.id.as_str(),
+            backoff_unstarted.id.as_str(),
+            retried.id.as_str(),
+        ]
+    );
+
+    let (pending_at_2000, _) = queue.pending_and_visible_at(2_000).unwrap();
+    assert_eq!(
+        pending_ids(&pending_at_2000),
+        [
+            queued.id.as_str(),
+            leased_expired.id.as_str(),
+            backoff_retrying.id.as_str(),
+            backoff_unstarted.id.as_str(),
+            retried.id.as_str(),
+        ]
+    );
+
+    let (pending_after, visible_after) =
+        queue.pending_and_visible_at(2_100).unwrap();
+    assert_eq!(
+        pending_ids(&pending_after),
+        [
+            queued.id.as_str(),
+            leased_active.id.as_str(),
+            leased_expired.id.as_str(),
+            backoff_retrying.id.as_str(),
+            backoff_unstarted.id.as_str(),
+            retried.id.as_str(),
+        ]
+    );
+    assert_eq!(
+        visible_states(&visible_after),
+        [
+            (queued.id.as_str(), ReceiptState::Queued),
+            (leased_active.id.as_str(), ReceiptState::Retrying),
+            (leased_expired.id.as_str(), ReceiptState::Retrying),
+            (backoff_retrying.id.as_str(), ReceiptState::Retrying),
+            (backoff_unstarted.id.as_str(), ReceiptState::Queued),
+            (dead.id.as_str(), ReceiptState::Dead),
+            (needs_verify.id.as_str(), ReceiptState::Retrying),
+            (retried.id.as_str(), ReceiptState::Queued),
+        ]
+    );
+
+    fs::remove_dir_all(root).unwrap();
+}
