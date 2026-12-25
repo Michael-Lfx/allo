@@ -98,7 +98,11 @@ fn existing_project_dispatch_checks_the_resolved_workspace_before_enqueue() {
         .dispatch_work_from_router(&project, task(scan, true))
         .unwrap();
     let worker = f.engine().session(&bound.work_id).unwrap();
-    assert_eq!(worker.workspace.as_ref().unwrap().root, root);
+    // Windows temp paths can contain an 8.3 alias for the user directory.
+    assert_eq!(
+        worker.workspace.as_ref().unwrap().root,
+        crate::resolve_safe_local_dir(&root).unwrap()
+    );
 }
 
 impl DispatchFixture {
