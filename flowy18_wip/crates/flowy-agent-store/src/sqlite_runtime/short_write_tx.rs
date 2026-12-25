@@ -11,9 +11,13 @@ use super::persistence_records::{
     QuotaReservationKind, TaskScopeRecord, WorkQueueItem, WorkQueueStatus,
     query_approval_ticket, read_work_queue_row,
 };
+use super::unified_intake::{LEGACY_SCOPE, bump_visible_revision_in_tx};
 use crate::capability::{ActionReversibility, HostImmutableConfig};
-use crate::ids::{BootId, TaskId, TaskScopeId, TicketId, WorkSlotId};
+use crate::ids::{BootId, TaskId, TicketId, WorkSlotId};
 use crate::store_error::{StoreError, StoreResult};
+use crate::{
+    AttemptId, ContentDigest, IntakeDraft, IntakeKind, IntakeStatus, ReceiptId,
+};
 
 /// Synchronous short-lived write transaction handle yielded by [`super::RuntimeStore::with_short_write_tx`].
 pub struct ShortWriteTx<'a> {
@@ -59,36 +63,45 @@ impl<'a> ShortWriteTx<'a> {
                         .to_owned(),
             });
         }
-        self.ensure_queue_has_capacity()?;
-
-        self.tx
-            .execute(
-                "INSERT INTO work_queue (
-                    task_id, session_id, task_scope_id, status, priority,
-                    assigned_slot, payload_json, created_at_ms, updated_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    item.task_id.as_str(),
-                    item.session_id.as_str(),
-                    item.task_scope_id.as_ref().map(TaskScopeId::as_str),
-                    item.status.as_db_str(),
-                    item.priority,
-                    Option::<i64>::None,
-                    &item.payload_json,
-                    item.created_at_ms,
-                    item.updated_at_ms,
-                ],
-            )
-            .map_err(StoreError::from_sqlite)?;
+        let draft = IntakeDraft {
+            receipt_id: ReceiptId::new(item.task_id.as_str())?,
+            kind: IntakeKind::Work,
+            root_session_id: item.session_id.to_string(),
+            scope_key: LEGACY_SCOPE.to_owned(),
+            request_key: item.task_id.to_string(),
+            payload_body: item.payload_json.clone(),
+            board_task_id: None,
+            assignment_id: None,
+            operation_key: None,
+            goal_rev: 1,
+            priority: item.priority,
+            session_id: Some(item.session_id.clone()),
+            initial_status: IntakeStatus::Queued,
+            available_at_ms: item.created_at_ms,
+            now_ms: item.created_at_ms,
+        };
+        let digest = ContentDigest::from_bytes(item.payload_json.as_bytes());
+        if !matches!(
+            super::RuntimeStore::insert_intake(
+                self,
+                &draft,
+                &digest,
+                i64::try_from(item.payload_json.len()).unwrap_or(i64::MAX),
+                1
+            )?,
+            super::AcceptOutcome::Accepted(_)
+        ) {
+            return Err(StoreError::RouterTaskConflict);
+        }
         Ok(())
     }
 
-    fn ensure_queue_has_capacity(&self) -> StoreResult<()> {
+    pub(super) fn ensure_queue_has_capacity(&self) -> StoreResult<()> {
         let limit = self.config.security().max_queued_work();
         let queued_count: i64 = self
             .tx
             .query_row(
-                "SELECT COUNT(*) FROM work_queue WHERE status = 'queued'",
+                "SELECT COUNT(*) FROM unified_intake WHERE kind='work' AND status IN ('prepared','queued')",
                 [],
                 |row| row.get(0),
             )
@@ -107,110 +120,41 @@ impl<'a> ShortWriteTx<'a> {
         slot: WorkSlotId,
         now_ms: i64,
     ) -> StoreResult<Option<WorkQueueItem>> {
-        let slot_busy: i64 = self
-            .tx
-            .query_row(
-                "SELECT COUNT(*) FROM work_queue
-                 WHERE status = 'running' AND assigned_slot = ?1",
-                params![i64::from(slot.as_u8())],
-                |row| row.get(0),
-            )
-            .map_err(StoreError::from_sqlite)?;
-        if slot_busy > 0 {
-            return Ok(None);
+        let id=self.tx.query_row("SELECT receipt_id FROM unified_intake WHERE kind='work' AND scope_key=?1 AND status='queued' AND assignment_id IS NULL ORDER BY priority DESC,created_at_ms,rowid LIMIT 1",[LEGACY_SCOPE],|row|row.get::<_,String>(0)).optional()?;
+        match id {
+            Some(raw) => self.claim_specific_queued_work(
+                &TaskId::new(raw)?,
+                slot,
+                now_ms,
+            ),
+            None => Ok(None),
         }
-
-        let next = self
-            .tx
-            .query_row(
-                "SELECT task_id, session_id, task_scope_id, status, priority,
-                        assigned_slot, payload_json, created_at_ms, updated_at_ms
-                 FROM work_queue
-                 WHERE status = 'queued'
-                   AND NOT EXISTS(SELECT 1 FROM task_assignments a WHERE a.receipt_id=work_queue.task_id)
-                 ORDER BY priority DESC, created_at_ms ASC
-                 LIMIT 1",
-                [],
-                read_work_queue_row,
-            )
-            .optional()
-            .map_err(StoreError::from_sqlite)?;
-
-        let Some(item_result) = next else {
-            return Ok(None);
-        };
-        let mut item = item_result?;
-
-        let updated = self
-            .tx
-            .execute(
-                "UPDATE work_queue
-                 SET status = 'running', assigned_slot = ?1, updated_at_ms = ?2
-                 WHERE task_id = ?3 AND status = 'queued'",
-                params![i64::from(slot.as_u8()), now_ms, item.task_id.as_str()],
-            )
-            .map_err(StoreError::from_sqlite)?;
-
-        if updated == 0 {
-            return Ok(None);
-        }
-
-        item.status = WorkQueueStatus::Running;
-        item.assigned_slot = Some(slot);
-        item.updated_at_ms = now_ms;
-        Ok(Some(item))
     }
 
-    /// Atomically claims one specific queued work item onto `slot` without
-    /// mutating any skipped or blocked head rows.
-    ///
-    /// Returns `Ok(None)` if `slot` already owns a running task, `target` is
-    /// not currently `queued`, or `target` is managed by `task_assignments`.
+    /// The low-level queue API is isolated from all host and assignment receipts.
     pub fn claim_specific_queued_work(
         &mut self,
         target: &TaskId,
         slot: WorkSlotId,
         now_ms: i64,
     ) -> StoreResult<Option<WorkQueueItem>> {
-        let slot_busy: i64 = self
-            .tx
-            .query_row(
-                "SELECT COUNT(*) FROM work_queue
-                 WHERE status = 'running' AND assigned_slot = ?1",
-                params![i64::from(slot.as_u8())],
-                |row| row.get(0),
-            )
-            .map_err(StoreError::from_sqlite)?;
-        if slot_busy > 0 {
+        let changed=self.tx.execute("UPDATE unified_intake SET status='running',assigned_slot=?1,updated_at_ms=?2,
+                attempt_id=?3,lease_until_ms=?4,attempts=attempts+1
+                WHERE receipt_id=?5 AND scope_key=?6 AND kind='work' AND assignment_id IS NULL AND status='queued'
+                AND NOT EXISTS(SELECT 1 FROM unified_intake WHERE assigned_slot=?1 AND status IN ('running','claimed'))",
+                params![slot.as_u8(),now_ms,AttemptId::generate().as_str(),i64::MAX,target.as_str(),LEGACY_SCOPE])?;
+        if changed == 0 {
             return Ok(None);
         }
-
-        let updated = self
-            .tx
-            .execute(
-                "UPDATE work_queue
-                 SET status = 'running', assigned_slot = ?1, updated_at_ms = ?2
-                 WHERE task_id = ?3
-                   AND status = 'queued'
-                   AND NOT EXISTS(SELECT 1 FROM task_assignments a WHERE a.receipt_id = work_queue.task_id)",
-                params![i64::from(slot.as_u8()), now_ms, target.as_str()],
-            )
-            .map_err(StoreError::from_sqlite)?;
-        if updated == 0 {
-            return Ok(None);
-        }
-
-        let item = self
-            .tx
-            .query_row(
-                "SELECT task_id, session_id, task_scope_id, status, priority,
-                        assigned_slot, payload_json, created_at_ms, updated_at_ms
-                 FROM work_queue
-                 WHERE task_id = ?1",
-                params![target.as_str()],
-                read_work_queue_row,
-            )
-            .map_err(StoreError::from_sqlite)??;
+        bump_visible_revision_in_tx(&self.tx, now_ms)?;
+        let item = self.tx.query_row(
+            &format!(
+                "{} AND u.receipt_id=?1",
+                super::read_queries::SELECT_WORK
+            ),
+            [target.as_str()],
+            read_work_queue_row,
+        )??;
         Ok(Some(item))
     }
 
@@ -236,8 +180,8 @@ impl<'a> ShortWriteTx<'a> {
         let existing_status: Option<String> = self
             .tx
             .query_row(
-                "SELECT status FROM work_queue WHERE task_id = ?1",
-                params![task_id.as_str()],
+                "SELECT status FROM unified_intake WHERE receipt_id=?1 AND scope_key=?2 AND kind='work' AND assignment_id IS NULL",
+                params![task_id.as_str(),LEGACY_SCOPE],
                 |row| row.get(0),
             )
             .optional()
@@ -256,29 +200,14 @@ impl<'a> ShortWriteTx<'a> {
             return Ok(false);
         }
 
-        if status == WorkQueueStatus::Queued {
-            if current != WorkQueueStatus::Queued {
-                self.ensure_queue_has_capacity()?;
-            }
-            let affected = self
-                .tx
-                .execute(
-                    "UPDATE work_queue
-                     SET status = 'queued', assigned_slot = NULL, updated_at_ms = ?1
-                     WHERE task_id = ?2",
-                    params![now_ms, task_id.as_str()],
-                )
-                .map_err(StoreError::from_sqlite)?;
-            return Ok(affected > 0);
+        if status == WorkQueueStatus::Queued
+            && current != WorkQueueStatus::Queued
+        {
+            self.ensure_queue_has_capacity()?;
         }
-
-        let affected = self
-            .tx
-            .execute(
-                "UPDATE work_queue SET status = ?1, updated_at_ms = ?2 WHERE task_id = ?3",
-                params![status.as_db_str(), now_ms, task_id.as_str()],
-            )
-            .map_err(StoreError::from_sqlite)?;
+        let affected=self.tx.execute("UPDATE unified_intake SET status=?1,updated_at_ms=?2,assigned_slot=NULL,lease_until_ms=NULL WHERE receipt_id=?3 AND scope_key=?4",
+            params![status.as_db_str(),now_ms,task_id.as_str(),LEGACY_SCOPE])?;
+        bump_visible_revision_in_tx(&self.tx, now_ms)?;
         Ok(affected > 0)
     }
 

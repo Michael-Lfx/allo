@@ -6,13 +6,13 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use crate::store_error::{StoreError, StoreResult};
 
 /// Latest schema version created by this binary.
-pub const CURRENT_SCHEMA_VERSION: u32 = 8;
+pub const CURRENT_SCHEMA_VERSION: u32 = 9;
 
 /// Highest `min_reader_version` supported by this binary.
-pub const READER_SCHEMA_VERSION: u32 = 8;
+pub const READER_SCHEMA_VERSION: u32 = 9;
 
 /// Minimum reader version stamped into newly initialized databases.
-pub const INITIAL_MIN_READER_VERSION: u32 = 8;
+pub const INITIAL_MIN_READER_VERSION: u32 = 9;
 
 /// Protocol 5 proves the writer held the shared lock across a prepared mutation.
 /// Schema-only upgrades must preserve recovery of these existing WAL entries.
@@ -251,6 +251,15 @@ pub(crate) fn apply_migrations(
             params![8_i64, "v8_unified_intake", now_ms],
         )
         .map_err(StoreError::from_sqlite)?;
+    }
+
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=9)",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        tx.execute_batch(include_str!("v9_receipt_snapshots.sql"))?;
+        tx.execute("INSERT INTO schema_migrations(version,name,applied_at_ms) VALUES(9,'v9_receipt_snapshots',?1)",[now_ms])?;
     }
 
     tx.execute(

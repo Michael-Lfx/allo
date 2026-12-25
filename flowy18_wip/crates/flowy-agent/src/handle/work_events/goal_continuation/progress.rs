@@ -77,10 +77,15 @@ impl AgentHandle {
             GoalPhase::Done => return ("notice.goal_done", None),
             GoalPhase::Active => {}
         }
-        let Ok(receipts) = flowy_agent_core::AcceptanceQueue::new(
+        let queue = flowy_agent_core::AcceptanceQueue::new(
             self.inner.state.root.clone(),
-        )
-        .all() else {
+        );
+        let Ok(receipts) = super::load_goal_receipts(
+            &queue,
+            &router,
+            &[],
+            std::slice::from_ref(goal),
+        ) else {
             return (CHECK, None);
         };
         if interrupted(&record, goal, &receipts) {

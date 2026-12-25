@@ -848,8 +848,8 @@ fn earliest_child_lease_expiry_ms(
     child_ids: &[String],
     now_before: u64,
 ) -> io::Result<Option<u64>> {
-    let all_receipts = AcceptanceQueue::new(root.to_path_buf()).all()?;
-    let by_owner = crate::handle::index_receipts_by_owner(&all_receipts);
+    let active_receipts = AcceptanceQueue::new(root.to_path_buf()).active()?;
+    let by_owner = crate::handle::index_receipts_by_owner(&active_receipts);
     Ok(child_ids
         .iter()
         .filter_map(|cid| by_owner.get(cid.as_str()))
@@ -923,7 +923,14 @@ fn refresh_cached_child_works(
                 }
             }
         }
-        hash_file_stat(&mut h, &AcceptanceQueue::path(root));
+        match handle.inner.state.work_pool.existing_runtime_store() {
+            Ok(Some(store)) => match store.visible_revision() {
+                Ok(revision) => revision.hash(&mut h),
+                Err(_) => ok = false,
+            },
+            Ok(None) => 0_u64.hash(&mut h),
+            Err(_) => ok = false,
+        }
         hash_file_stat(&mut h, &root.join("delivery").join("events.jsonl"));
         hash_file_stat(&mut h, &root.join("delivery").join("reports.jsonl"));
         let store = handle.inner.state.artifact_store.get();

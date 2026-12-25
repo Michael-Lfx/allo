@@ -233,10 +233,11 @@ mod tests {
         SubmissionAttribution,
     };
     use flowy_agent_store::{
-        AssignmentAttempt, AssignmentDraft, AssignmentOutcome, BootId,
-        ContentDigest, HostImmutableConfig, RouterTaskDraft, RouterTaskScope,
-        RuntimeStore, SessionId, TaskId, WorkQueueItem, WorkQueueStatus,
-        WorkSlotId,
+        AssignmentDraft, AssignmentOutcome, BootId, ContentDigest,
+        HostImmutableConfig, IntakeClaimOutcome, IntakeClaimRequest,
+        IntakeSettleRequest, IntakeStatus, ReceiptId, RouterTaskDraft,
+        RouterTaskScope, RuntimeStore, SessionId, TaskId, WorkQueueItem,
+        WorkQueueStatus, WorkSlotId,
     };
 
     type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -308,17 +309,28 @@ mod tests {
             active_task_version: Some(19),
             ..SessionRecord::default()
         };
-        for (id, attempt) in [("z-old", "first"), ("a-current", "second")] {
-            row = store.claim_assignment(
-                &scope,
-                &row,
-                &AssignmentAttempt {
-                    attempt_id: attempt.into(),
-                    submission_id: id.into(),
-                    slot: WorkSlotId::new(0)?,
-                    now_ms: 2,
-                },
-            )?;
+        let (lease, _) = store.acquire_execution_authority()?;
+        for id in ["z-old", "a-current"] {
+            let IntakeClaimOutcome::Claimed(claim) = store
+                .claim_work_assignment(
+                    &lease,
+                    &scope,
+                    &row,
+                    &IntakeClaimRequest {
+                        receipt_id: ReceiptId::new("receipt")?,
+                        submission_id: Some(id.into()),
+                        session_id: Some(SessionId::new("worker")?),
+                        slot: Some(WorkSlotId::new(0)?),
+                        now_ms: 2,
+                        lease_until_ms: i64::MAX,
+                    },
+                )?
+            else {
+                return Err("claim lost".into());
+            };
+            row = store.assignment(&scope, &row.assignment_id)?;
+            let attempt = claim.attempt_id.as_ref().ok_or("no attempt")?;
+            assert_eq!(row.attempt_id.as_deref(), Some(attempt.as_str()));
             worker.submission_revisions.insert(id.into(), 7);
             worker.submission_attributions.insert(
                 id.into(),
@@ -330,10 +342,26 @@ mod tests {
                         "req:{}",
                         row.assignment_id.as_str()
                     )),
-                    attempt_id: Some(attempt.into()),
+                    attempt_id: Some(attempt.to_string()),
                 },
             );
             if id == "z-old" {
+                store.settle_intake(
+                    &lease,
+                    &IntakeSettleRequest {
+                        receipt_id: claim.receipt_id.clone(),
+                        attempt_id: attempt.clone(),
+                        goal_rev: claim.goal_rev,
+                        auth_epoch: claim.auth_epoch,
+                        stop_epoch: claim.stop_epoch,
+                        terminal_status: IntakeStatus::Failed,
+                        delivery_path: None,
+                        delivery_sha256: None,
+                        error_summary: None,
+                        followup_key: None,
+                        now_ms: 3,
+                    },
+                )?;
                 row = store.settle_assignment(
                     &scope,
                     &row,
@@ -382,12 +410,22 @@ mod tests {
         worker.delivery_commits.push(commit("other"));
         let records = assignment_history(&home(), &row, &worker)?;
         assert_eq!(records.len(), 2);
-        let current =
-            records.iter().find(|s| s.attempt_id == "second").unwrap();
+        let current = records
+            .iter()
+            .find(|s| Some(s.attempt_id) == row.attempt_id.as_deref())
+            .unwrap();
         assert_eq!(current.submission_id, "a-current");
         assert_eq!(current.revision, 7);
         assert!(current.outcome.is_none() && current.delivery.is_none());
-        let old = records.iter().find(|s| s.attempt_id == "first").unwrap();
+        let old = records
+            .iter()
+            .find(|s| {
+                Some(s.attempt_id)
+                    == worker.submission_attributions["z-old"]
+                        .attempt_id
+                        .as_deref()
+            })
+            .unwrap();
         assert_eq!(old.submission_id, "z-old");
         assert!(matches!(
             old.outcome,
@@ -403,8 +441,10 @@ mod tests {
         );
         worker.delivery_commits.push(commit("a-current"));
         let records = assignment_history(&home(), &row, &worker)?;
-        let current =
-            records.iter().find(|s| s.attempt_id == "second").unwrap();
+        let current = records
+            .iter()
+            .find(|s| Some(s.attempt_id) == row.attempt_id.as_deref())
+            .unwrap();
         assert_eq!(
             current.outcome,
             Some(&worker.submission_outcomes["a-current"])
@@ -587,6 +627,13 @@ mod tests {
                 "mutation {i}"
             );
         }
+        let mut duplicate = worker.clone();
+        duplicate
+            .submission_attributions
+            .get_mut("z-old")
+            .unwrap()
+            .attempt_id = row.attempt_id.clone();
+        assert!(assignment_history(&home(), &row, &duplicate).is_err());
         let corrupt: &[fn(&mut SubmissionAttribution)] = &[
             |a| a.router_session_id = Some("other".into()),
             |a| a.origin_message_id = Some("other".into()),
@@ -594,7 +641,6 @@ mod tests {
             |a| a.receipt_id = Some("other".into()),
             |a| a.attempt_id = None,
             |a| a.attempt_id = Some(" ".into()),
-            |a| a.attempt_id = Some("second".into()),
         ];
         for (i, change) in corrupt.iter().enumerate() {
             let mut broken = worker.clone();

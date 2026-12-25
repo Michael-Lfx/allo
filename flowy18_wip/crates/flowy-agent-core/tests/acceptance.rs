@@ -1,8 +1,8 @@
 //! Black-box public-API integration tests extracted from `src/acceptance_tests.rs`.
 
+use flowy_agent_store::sqlite_runtime::{ReceiptChange, RuntimeStore};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
 
 use flowy_agent_core::acceptance::{
@@ -91,7 +91,7 @@ fn empty_queue_reads_as_empty_not_missing() {
     let queue = AcceptanceQueue::new(&root);
     assert_eq!(queue.pending().expect("pending"), Vec::new());
     assert!(
-        !flowy_core::fs::exists(AcceptanceQueue::path(&root)).unwrap_or(false)
+        !flowy_core::fs::exists(root.join("runtime.sqlite")).unwrap_or(false)
     );
     fs::remove_dir_all(&root).expect("cleanup");
 }
@@ -108,71 +108,84 @@ fn receipts_are_unique_across_accepts_in_the_same_millisecond() {
 }
 
 #[test]
-fn the_journal_only_ever_grows_and_keeps_earlier_lines() {
+fn accepting_another_receipt_does_not_rewrite_history() {
     let root = temp_root("append");
     let queue = AcceptanceQueue::new(&root);
-    queue.accept(Some("home"), "first", 1_000).expect("first");
-    let after_first =
-        fs::read_to_string(AcceptanceQueue::path(&root)).expect("read");
-
-    queue.accept(Some("home"), "second", 2_000).expect("second");
-    let after_second =
-        fs::read_to_string(AcceptanceQueue::path(&root)).expect("read");
-
-    // The earlier bytes are still there, unchanged, as a prefix. A snapshot
-    // file could not make this promise.
+    let first = queue.accept(Some("home"), "first", 1000).unwrap();
+    let second = queue.accept(Some("home"), "second", 2000).unwrap();
+    assert_eq!(queue.all().unwrap(), vec![first, second]);
     assert!(
-        after_second.starts_with(&after_first),
-        "appending must not rewrite history"
+        !flowy_core::fs::exists(root.join("acceptance/journal.jsonl"))
+            .unwrap_or(false)
     );
-    assert_eq!(after_second.lines().count(), 2);
-    assert_eq!(queue.all().expect("all").len(), 2);
 
     fs::remove_dir_all(&root).expect("cleanup");
 }
 
 #[test]
-fn a_truncated_final_line_is_tolerated() {
+fn conflicting_transaction_rolls_back_earlier_update() {
+    let root = temp_root("conflicting-tx");
+    let queue = AcceptanceQueue::new(&root);
+    let a = queue.accept(None, "a", 1000).unwrap();
+    let b = queue.accept(None, "b", 2000).unwrap();
+    let store = RuntimeStore::shared_receipt_store(&root, false)
+        .unwrap()
+        .unwrap();
+    let mut first = store.receipt_snapshot(&a.id).unwrap().unwrap();
+    let before = first.body.clone();
+    first.status = "cancelled".into();
+    let mut doc: serde_json::Value = serde_json::from_str(&first.body).unwrap();
+    doc["receipt"]["cancelled"] = true.into();
+    first.body = doc.to_string();
+    let second = store.receipt_snapshot(&b.id).unwrap().unwrap();
+    assert!(
+        store
+            .apply_receipt_changes(&[
+                ReceiptChange {
+                    before: Some(before),
+                    after: first
+                },
+                ReceiptChange {
+                    before: Some("stale".into()),
+                    after: second
+                }
+            ])
+            .is_err()
+    );
+    drop(store);
+    assert_eq!(queue.pending().unwrap(), vec![a, b]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn write_legacy_tail(root: &std::path::Path) -> std::io::Result<()> {
+    fs::create_dir_all(root.join("acceptance"))?;
+    fs::write(
+        root.join("acceptance/journal.jsonl"),
+        br#"{"event":"accepted","id":"torn"#,
+    )?;
+    Ok(())
+}
+
+#[test]
+fn legacy_torn_tail_cannot_override_current_receipts() -> std::io::Result<()> {
     let root = temp_root("truncated");
     let queue = AcceptanceQueue::new(&root);
     queue.accept(None, "complete", 1_000).expect("accept");
-    let path = AcceptanceQueue::path(&root);
-    let mut handle = fs::OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .expect("open");
-    handle
-        .write_all(br#"{"event":"accepted","id":"acc"#)
-        .expect("partial write");
-    drop(handle);
-
-    // The torn tail is dropped; the complete record survives.
+    write_legacy_tail(&root)?;
     let pending = queue.pending().expect("pending");
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].text, "complete");
 
     fs::remove_dir_all(&root).expect("cleanup");
+    Ok(())
 }
 
 #[test]
-fn a_torn_line_does_not_hide_receipts_appended_after_it() {
+fn legacy_torn_tail_does_not_hide_new_receipts() -> std::io::Result<()> {
     let root = temp_root("torn-middle");
     let queue = AcceptanceQueue::new(&root);
     queue.accept(None, "first", 1_000).expect("first");
-    let path = AcceptanceQueue::path(&root);
-    // Simulate a crash in the middle of an append: a partial record with no
-    // terminating newline.
-    let mut handle = fs::OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .expect("open");
-    handle
-        .write_all(br#"{"event":"accepted","id":"torn"#)
-        .expect("partial write");
-    drop(handle);
-
-    // The next accept must start on its own line; the torn line is skipped
-    // instead of hiding everything after it.
+    write_legacy_tail(&root)?;
     let second = queue.accept(None, "second", 2_000).expect("second");
     let pending = queue.pending().expect("pending");
     assert_eq!(pending.len(), 2);
@@ -180,6 +193,7 @@ fn a_torn_line_does_not_hide_receipts_appended_after_it() {
     assert_eq!(pending[1].text, "second");
 
     fs::remove_dir_all(&root).expect("cleanup");
+    Ok(())
 }
 
 #[test]
@@ -407,28 +421,19 @@ fn two_threads_cannot_claim_the_same_receipt() {
 }
 
 #[test]
-fn an_old_taken_line_is_read_as_an_expired_lease() {
+fn expired_claim_is_retryable_after_reopening() {
     let root = temp_root("lease-old-line");
     let queue = AcceptanceQueue::new(&root);
     let accepted = queue.accept(None, "old line", 1_000).expect("accept");
-    let path = AcceptanceQueue::path(&root);
-    let mut handle = fs::OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .expect("open");
-    let old = serde_json::json!({
-        "event": "taken",
-        "id": &accepted.id,
-        "at_ms": 2_000
-    });
-    writeln!(handle, "{old}").expect("old line");
-    drop(handle);
-
+    queue
+        .take(&accepted.id, "expired", 2000, 10)
+        .unwrap()
+        .unwrap();
     assert_eq!(queue.pending_at(3_000).expect("pending").len(), 1);
     let claimed = queue
         .take(&accepted.id, "attempt-new", 3_000, 100)
         .expect("take");
-    let claimed = claimed.expect("old taken line is retryable");
+    let claimed = claimed.expect("expired receipt is retryable");
     assert_eq!(
         claimed
             .lease
@@ -569,42 +574,24 @@ fn kernel_review_corrupt_middle_terminal_event_never_reclaims_completed_receipt(
     );
     let second = queue.accept(None, "second work", 2_000).expect("accept b");
 
-    // Corrupt the interior `completed` line for `first` while keeping the
-    // subsequent valid `accepted` line for `second`.
-    let path = AcceptanceQueue::path(&root);
-    let raw = fs::read_to_string(&path).expect("read journal");
-    let mut mutated: Vec<String> = raw.lines().map(str::to_owned).collect();
-    let completed_idx = mutated
-        .iter()
-        .position(|line| line.contains("\"completed\""))
-        .expect("completed line");
-    mutated[completed_idx] = r#"{"event":"completed","corrupt"#.to_owned();
-    fs::write(&path, format!("{}\n", mutated.join("\n")))
-        .expect("rewrite journal");
-
-    assert!(
-        queue.has_interior_corruption().expect("corruption flag"),
-        "interior corrupt line must be flagged"
-    );
-    let first_after = queue.get(&first.id).expect("get a").expect("found");
-    assert!(first_after.quarantined);
-    assert_eq!(first_after.state_at(9_999), ReceiptState::Quarantined);
-    assert!(
-        queue
-            .take(&first.id, "attempt-2", 9_999, 1_000)
-            .expect("take a after corruption")
-            .is_none(),
-        "corrupted terminal line must never allow silent re-claim"
-    );
-    // Subsequent valid receipts remain claimable and completable.
-    let pending = queue.pending_at(9_999).expect("pending");
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].id, second.id);
-    assert!(
-        queue
-            .take(&second.id, "attempt-b", 9_999, 1_000)
-            .expect("take b")
-            .is_some()
+    let store = RuntimeStore::shared_receipt_store(&root, false)
+        .unwrap()
+        .unwrap();
+    let mut row = store.receipt_snapshot(&first.id).unwrap().unwrap();
+    let before = row.body.clone();
+    row.body.pop();
+    store
+        .apply_receipt_changes(&[ReceiptChange {
+            before: Some(before),
+            after: row,
+        }])
+        .unwrap_err();
+    drop(store);
+    assert_eq!(queue.pending_at(5000).unwrap(), vec![second]);
+    assert!(queue.take(&first.id, "stale", 5000, 100).unwrap().is_none());
+    assert_eq!(
+        queue.get(&first.id).unwrap().unwrap().completed_at_ms,
+        Some(1020)
     );
 
     fs::remove_dir_all(&root).expect("cleanup");
@@ -720,7 +707,7 @@ fn retry_dead_supersedes_original_and_is_idempotent_across_reopen() {
 }
 
 #[test]
-fn torn_tail_repaired_in_place_never_quarantines_earlier_taken_receipt() {
+fn torn_legacy_tail_cannot_quarantine_a_live_receipt() -> std::io::Result<()> {
     let root = temp_root("torn-tail-repair");
     let queue = AcceptanceQueue::new(&root);
     let first = queue.accept(None, "first", 1_000).expect("accept first");
@@ -728,21 +715,9 @@ fn torn_tail_repaired_in_place_never_quarantines_earlier_taken_receipt() {
         .take(&first.id, "att-1", 1_010, 5_000)
         .expect("take")
         .expect("claimed");
-    // Append an incomplete non-newline crash tail.
-    let path = AcceptanceQueue::path(&root);
-    let mut handle = fs::OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .expect("open");
-    handle
-        .write_all(br#"{"event":"renewed","id":"torn"#)
-        .expect("torn write");
-    drop(handle);
-
-    // Next append must truncate the torn tail instead of promoting it into
-    // an interior corrupt line that permanently quarantines `first`.
+    write_legacy_tail(&root)?;
     let second = queue.accept(None, "second", 2_000).expect("accept second");
-    assert!(!queue.has_interior_corruption().expect("corrupt flag"));
+
     let first_after = queue.get(&first.id).expect("get").expect("present");
     assert!(
         !first_after.quarantined,
@@ -758,6 +733,7 @@ fn torn_tail_repaired_in_place_never_quarantines_earlier_taken_receipt() {
         ReceiptState::Queued
     );
     fs::remove_dir_all(&root).expect("cleanup");
+    Ok(())
 }
 
 #[test]
@@ -807,7 +783,7 @@ fn release_uncommitted_leases_moves_dead_predecessor_running_to_retrying() {
 }
 
 #[test]
-fn draft_target_survives_journal_replay_and_retry_dead_across_reopen() {
+fn draft_target_survives_snapshot_read_and_retry_dead_across_reopen() {
     let root = temp_root("draft-target");
     let queue = AcceptanceQueue::new(&root);
     let target = DraftTarget {
@@ -854,37 +830,20 @@ fn draft_target_survives_journal_replay_and_retry_dead_across_reopen() {
 }
 
 #[test]
-fn compaction_skips_corrupt_journals_preserving_quarantine_flag() {
-    let root = temp_root("compact-corrupt-skip");
+fn corrupt_runtime_does_not_create_an_empty_store_or_accept_work() {
+    let root = temp_root("broken-db");
+    let db = root.join("runtime.sqlite");
+    let bytes = b"not a SQLite database";
+    fs::write(&db, bytes).unwrap();
     let queue = AcceptanceQueue::new(&root);
-    let first = queue.accept(None, "in-flight", 1_000).expect("first");
-    queue
-        .take(&first.id, "att-1", 1_010, 5_000)
-        .expect("take")
-        .expect("claimed");
-    let path = AcceptanceQueue::path(&root);
-    {
-        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
-        writeln!(f, r#"{{"event":"broken""#).unwrap();
-    }
-    for i in 0..10_u64 {
-        let r = queue.accept(None, &format!("ok-{i}"), 2_000 + i).unwrap();
-        queue.take(&r.id, "a", 2_010 + i, 5_000).unwrap().unwrap();
-        queue.complete(&r.id, "a", 2_020 + i).unwrap();
-    }
-    assert!(queue.has_interior_corruption().unwrap());
-    assert!(
-        !queue
-            .compact_with_thresholds(1, 1)
-            .expect("must skip corrupt journal")
-    );
-    assert!(queue.has_interior_corruption().unwrap());
-    assert!(queue.get(&first.id).unwrap().unwrap().quarantined);
-    fs::remove_dir_all(&root).expect("cleanup");
+    assert!(queue.all().is_err());
+    assert!(queue.accept(None, "unsafe", 100).is_err());
+    assert_eq!(fs::read(&db).unwrap(), bytes);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
-fn stage3_multi_action_replay_evidence_survives_compaction() {
+fn stage3_multi_action_replay_evidence_survives_reopen() {
     use flowy_agent_core::{RetrySafetyDecision, evaluate_retry_safety};
 
     let root = temp_root("multi-effect");
@@ -946,7 +905,7 @@ fn stage3_multi_action_replay_evidence_survives_compaction() {
             .unwrap(),
         "a late error cannot erase an observed successful action"
     );
-    queue.compact_with_thresholds(1, 0).unwrap();
+
     let reopened = AcceptanceQueue::new(&root)
         .get(&receipt.id)
         .unwrap()

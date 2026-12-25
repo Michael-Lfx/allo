@@ -216,7 +216,10 @@ fn s4_orphan_requires_explicit_replacement_and_rejects_late_binding() {
 
 #[test]
 fn s4_expired_bound_attempt_requires_failure_before_reclaim() {
-    use flowy_agent_store::{AssignmentAttempt, WorkSlotId};
+    use flowy_agent_store::{
+        IntakeClaimOutcome, IntakeClaimRequest, IntakeSettleRequest,
+        IntakeStatus, ReceiptId, SessionId, WorkSlotId,
+    };
     let gate = PromptGate::new();
     let b = Batch::with_gate(1, false, false, Some(gate.clone()));
     b.refill();
@@ -230,23 +233,40 @@ fn s4_expired_bound_attempt_requires_failure_before_reclaim() {
     let queue = AcceptanceQueue::new(b.dir.to_path_buf());
     let id = row.receipt_id.as_deref().unwrap();
     let worker = row.work_id.as_deref().unwrap();
-    let attempt = AssignmentAttempt {
-        attempt_id: "attempt-lost".into(),
-        submission_id: "submission-lost".into(),
-        slot: WorkSlotId::new(0).unwrap(),
+    let req = IntakeClaimRequest {
+        receipt_id: ReceiptId::new(id).unwrap(),
+        submission_id: Some("submission-lost".into()),
+        session_id: Some(SessionId::new(worker).unwrap()),
+        slot: Some(WorkSlotId::new(0).unwrap()),
         now_ms: 101,
+        lease_until_ms: i64::MAX,
     };
-    let old_id = &attempt.attempt_id;
+    let pool = &b.host.inner.state.work_pool;
+    let IntakeClaimOutcome::Claimed(claim) = pool
+        .with_execution_lease(|store, lease| {
+            store.claim_work_assignment(lease, &scope, &row, &req)
+        })
+        .unwrap()
+    else {
+        panic!("claim lost")
+    };
+    let old_id = claim.attempt_id.as_ref().unwrap().as_str();
     queue
         .take_assignment(row.assignment_id.as_str(), id, old_id, 100, 40)
         .unwrap()
         .unwrap();
     assert!(
         queue
-            .bind(id, old_id, worker, &attempt.submission_id, 101)
+            .bind(
+                id,
+                old_id,
+                worker,
+                req.submission_id.as_deref().unwrap(),
+                101
+            )
             .unwrap()
     );
-    let old = db.claim_assignment(&scope, &row, &attempt).unwrap();
+    let old = db.assignment(&scope, &row.assignment_id).unwrap();
     let expired = b.receipt(&old);
     assert_eq!(expired.lease.as_ref().unwrap().expires_at_ms, 140);
     assert_eq!(expired.last_attempt_id, old.attempt_id);
@@ -258,6 +278,25 @@ fn s4_expired_bound_attempt_requires_failure_before_reclaim() {
     // Model a confirmed failure before the worker produced any effects.
     // Expiry alone above must never authorize a second execution.
     assert!(queue.release(id, old_id, 150, 0).unwrap());
+    pool.with_execution_lease(|store, lease| {
+        store.settle_intake(
+            lease,
+            &IntakeSettleRequest {
+                receipt_id: claim.receipt_id.clone(),
+                attempt_id: claim.attempt_id.clone().unwrap(),
+                goal_rev: claim.goal_rev,
+                auth_epoch: claim.auth_epoch,
+                stop_epoch: claim.stop_epoch,
+                terminal_status: IntakeStatus::Failed,
+                delivery_path: None,
+                delivery_sha256: None,
+                error_summary: None,
+                followup_key: None,
+                now_ms: 150,
+            },
+        )
+    })
+    .unwrap();
     db.settle_assignment(&scope, &old, AssignmentOutcome::Failed)
         .unwrap();
     let run = b.host.run_accepted_once().unwrap().unwrap();

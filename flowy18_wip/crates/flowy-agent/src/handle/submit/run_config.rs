@@ -1,5 +1,8 @@
 //! Role-scoped `EngineConfig`, `ToolRegistry`, provider mounting, and `PreToolHook` construction.
 
+mod card_resume_scope;
+#[cfg(test)]
+mod card_resume_scope_tests;
 mod read_delegate;
 #[cfg(test)]
 mod read_delegate_tests;
@@ -102,6 +105,7 @@ pub(super) struct RunConfigBuildInput<'a> {
     /// The already verified submission-time `TurnScope` from admission. This is
     /// the single source of truth for outbound context, tools and plan roots.
     pub(super) confirmed_turn_scope: Option<&'a flowy_agent_core::TurnScope>,
+    pub(super) reserved_slot: Option<crate::handle::work::WorkSlotLease>,
     pub(super) pending_claim: &'a mut Option<AcceptedClaim>,
     pub(super) prepared_attachments:
         &'a mut Option<crate::session_attachments::PreparedAttachmentPromotion>,
@@ -124,7 +128,195 @@ pub(super) enum RunConfigOutcome {
     ParkedDisambiguation(String),
 }
 
+fn worker_scope(
+    worker: &SessionRecord,
+) -> Result<flowy_agent_store::RouterTaskScope, &'static str> {
+    let changed = "notice.target_changed_reselect";
+    if worker.role != SessionRole::Worker || worker.archived {
+        return Err(changed);
+    }
+    Ok(flowy_agent_store::RouterTaskScope {
+        root_session_id: worker.root_session_id.clone().ok_or(changed)?,
+        scope_key: router::space_state::canonical_context_scope_key(
+            &worker.origin,
+            worker.workspace.as_ref().map(|w| w.root.as_path()),
+        )
+        .ok_or(changed)?,
+    })
+}
+
+fn pending_effects_allow_worker_slot_claim(
+    receipt: &flowy_agent_core::AcceptedMessage,
+) -> bool {
+    if receipt.pending_effects.is_empty() {
+        return true;
+    }
+    let Some(last_attempt_id) = receipt
+        .last_attempt_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+    else {
+        return false;
+    };
+    receipt.pending_effects.iter().all(|effect| {
+        effect.isolated_staging
+            && effect.attempt_id == last_attempt_id
+            && !effect.outcome_unobserved()
+    }) && matches!(
+        flowy_agent_core::evaluate_retry_safety(
+            receipt.last_error.as_deref(),
+            None,
+            &receipt.pending_effects,
+            None,
+        ),
+        flowy_agent_core::RetrySafetyDecision::SafeRetry
+    )
+}
+
 impl AgentRuntime {
+    pub(in crate::handle) fn claim_worker_slot(
+        &self,
+        receipt: &flowy_agent_core::AcceptedMessage,
+        worker: &str,
+        submission_id: &str,
+    ) -> Result<
+        (
+            crate::handle::work::WorkSlotLease,
+            flowy_agent_store::IntakeRecord,
+        ),
+        &'static str,
+    > {
+        self.claim_worker_slot_inner(receipt, worker, submission_id, None)
+    }
+
+    fn claim_assignment_slot_locked(
+        &self,
+        receipt: &flowy_agent_core::AcceptedMessage,
+        worker: &str,
+        submission_id: &str,
+        attempt_id: &str,
+    ) -> Result<
+        (
+            crate::handle::work::WorkSlotLease,
+            flowy_agent_store::IntakeRecord,
+        ),
+        &'static str,
+    > {
+        let changed = "notice.target_changed_reselect";
+        if !receipt.is_assignment()
+            || receipt.last_attempt_id.as_deref() != Some(attempt_id)
+            || receipt.submission_id.as_deref() != Some(submission_id)
+            || !receipt.pending_effects.is_empty()
+            || receipt.lease.as_ref().is_none_or(|lease| {
+                lease.attempt_id != attempt_id
+                    || lease.expires_at_ms <= crate::handle::now_ms()
+            })
+        {
+            return Err(changed);
+        }
+        self.claim_worker_slot_inner(
+            receipt,
+            worker,
+            submission_id,
+            Some(attempt_id),
+        )
+    }
+
+    fn claim_worker_slot_inner(
+        &self,
+        receipt: &flowy_agent_core::AcceptedMessage,
+        worker: &str,
+        submission_id: &str,
+        explicit_attempt_id: Option<&str>,
+    ) -> Result<
+        (
+            crate::handle::work::WorkSlotLease,
+            flowy_agent_store::IntakeRecord,
+        ),
+        &'static str,
+    > {
+        let changed = "notice.target_changed_reselect";
+        let engine = lock(&self.engine)
+            .clone()
+            .ok_or("notice.session_storage_failed")?;
+        let record = engine.session(worker).ok_or(changed)?;
+        let scope = worker_scope(&record)?;
+        if receipt
+            .target_session_id
+            .as_deref()
+            .or(receipt.session_hint.as_deref())
+            != Some(worker)
+            || receipt.router_session_id.as_ref()
+                != Some(&scope.root_session_id)
+            || receipt.dead
+            || receipt.cancelled
+            || receipt.completed_at_ms.is_some()
+            || receipt.needs_verification
+            || receipt.quarantined
+            || receipt.failure_class
+                == Some(flowy_agent_core::FailureClass::Deterministic)
+            || !pending_effects_allow_worker_slot_claim(receipt)
+        {
+            return Err(changed);
+        }
+        crate::handle::queue::ensure_work_effects_settled(
+            &self.state.root,
+            worker,
+        )?;
+        let plan = receipt
+            .is_assignment()
+            .then(|| self.receipt_plan(receipt))
+            .transpose()?;
+        if let Some(ref plan) = plan {
+            if plan.scope != scope
+                || plan.row.phase != flowy_agent_store::AssignmentPhase::Bound
+                || !plan.row.ready
+            {
+                return Err(changed);
+            }
+            plan.check_inputs(&self.state, &engine)?;
+        }
+        let mut lease = self
+            .state
+            .work_pool
+            .claim_slot_for_task(
+                &receipt.id,
+                worker,
+                Some(&self.resolve_session_cwd(worker, &record)),
+                record.access_mode != WorkAccessMode::ReadOnly,
+                self.max_concurrent_works(),
+            )?
+            .ok_or("notice.agent_busy")?;
+        let lease_ms =
+            self.state.accepted_lease_ms.load(Ordering::Acquire).max(50);
+        let row = match (plan.as_ref(), explicit_attempt_id) {
+            (Some(plan), Some(attempt_id)) => lease.claim_assignment_work(
+                &scope,
+                worker,
+                submission_id,
+                &plan.row,
+                attempt_id,
+                lease_ms,
+            )?,
+            (plan, None) => lease.claim_work(
+                &scope,
+                worker,
+                submission_id,
+                plan.map(|p| &p.row),
+                lease_ms,
+            )?,
+            (None, Some(_)) => return Err(changed),
+        };
+        if plan.is_none()
+            && receipt
+                .expected_task_version
+                .is_some_and(|v| u64::from(v.max(1)) != row.goal_rev)
+        {
+            return Err(changed);
+        }
+        Ok((lease, row))
+    }
+
     pub(in crate::handle) fn resolve_session_cwd(
         &self,
         session_id: &str,
@@ -261,6 +453,7 @@ impl AgentRuntime {
             workspace_lock_scope,
             confirmed_turn_scope,
             pending_claim,
+            reserved_slot,
             prepared_attachments,
         } = input;
         let state = &self.state;
@@ -283,8 +476,114 @@ impl AgentRuntime {
             crate::publish_tool::StagedIntentLog,
         > = None;
         let mut recorded_router_context_key: Option<String> = None;
-        let mut work_slot_lease: Option<crate::handle::work::WorkSlotLease> =
-            None;
+        let mut work_slot_lease = reserved_slot;
+        let mut verified_direct_scope: Option<
+            flowy_agent_store::RouterTaskScope,
+        > = None;
+        if core_session.role == SessionRole::Worker {
+            if pending_claim.is_none() {
+                if work_slot_lease.is_some() {
+                    return Err("notice.target_changed_reselect");
+                }
+                let scope = card_resume_scope::resolve_direct_worker_scope(
+                    self,
+                    card_resume_scope::DirectWorkerScopeInput {
+                        engine,
+                        worker: core_session,
+                        cwd: &cwd,
+                        cwd_key: &cwd_key,
+                        prompt_source,
+                        turn_dispatch_receipt_id: turn_dispatch_receipt_id
+                            .as_deref(),
+                        turn_attribution,
+                        pre_resolved_contract: pre_resolved_contract.as_ref(),
+                    },
+                )?;
+                let mut lease = state
+                    .work_pool
+                    .claim_slot_for_task(
+                        &pool_task_id,
+                        &id,
+                        Some(&cwd),
+                        core_session.access_mode != WorkAccessMode::ReadOnly,
+                        self.max_concurrent_works(),
+                    )?
+                    .ok_or("notice.agent_busy")?;
+                let revision = compute_worker_fallback_revision(
+                    core_session,
+                    None,
+                    matches!(prompt_source, MessageSource::CardResume)
+                        || pre_resolved_contract.is_some(),
+                    skip_contract_evolve,
+                );
+                let body = serde_json::json!({"kind":"direct_worker","worker_id":id,"submission":submission.map(|s|format!("submission-{s:032x}")),"receipt_id":turn_dispatch_receipt_id,"text":text}).to_string();
+                state
+                    .work_pool
+                    .accept_verified_direct_worker_payload(
+                        &pool_task_id,
+                        core_session,
+                        &scope,
+                        u64::from(revision),
+                        body,
+                    )
+                    .map_err(|err| {
+                        if matches!(
+                            err,
+                            flowy_agent_store::StoreError::RouterTaskConflict
+                        ) {
+                            "notice.target_changed_reselect"
+                        } else {
+                            "notice.session_storage_failed"
+                        }
+                    })?;
+                lease.claim_work(
+                    &scope,
+                    &id,
+                    &pool_task_id,
+                    None,
+                    state.accepted_lease_ms.load(Ordering::Acquire).max(50),
+                )?;
+                verified_direct_scope = Some(scope);
+                work_slot_lease = Some(lease);
+            } else if work_slot_lease.is_none()
+                && let Some(claim) = pending_claim.as_ref()
+                && claim.receipt_id.starts_with("assignment-accepted-")
+            {
+                let receipt =
+                    flowy_agent_core::AcceptanceQueue::new(state.root.clone())
+                        .get(&claim.receipt_id)
+                        .map_err(|_| "notice.session_storage_failed")?
+                        .ok_or("notice.target_changed_reselect")?;
+                let (lease, _) = self.claim_assignment_slot_locked(
+                    &receipt,
+                    &id,
+                    &claim.submission_id,
+                    &claim.attempt_id,
+                )?;
+                work_slot_lease = Some(lease);
+            }
+            if !work_slot_lease.as_ref().is_some_and(|lease| {
+                verified_direct_scope.as_ref().map_or_else(
+                    || {
+                        lease.matches_worker(
+                            core_session,
+                            pending_claim.as_ref(),
+                        )
+                    },
+                    |scope| {
+                        lease.matches_worker_in_scope(
+                            core_session,
+                            scope,
+                            pending_claim.as_ref(),
+                        )
+                    },
+                )
+            }) {
+                return Err("notice.target_changed_reselect");
+            }
+        } else if work_slot_lease.is_some() {
+            return Err("notice.target_changed_reselect");
+        }
         let mut direct_business_write: Option<
             flowy_agent_store::ScopedBusinessWrite,
         > = None;
@@ -405,21 +704,6 @@ impl AgentRuntime {
                 recorded_router_context_key = Some(sub_key);
             }
         } else if core_session.access_mode == WorkAccessMode::ReadOnly {
-            if core_session.role == SessionRole::Worker
-                || pending_claim.is_some()
-            {
-                let lease = state
-                    .work_pool
-                    .claim_slot_for_task(
-                        &pool_task_id,
-                        &id,
-                        Some(&cwd),
-                        false,
-                        self.max_concurrent_works(),
-                    )?
-                    .ok_or("notice.agent_busy")?;
-                work_slot_lease = Some(lease);
-            }
             run_config.registry = read_only_tool_registry_with_attachments(
                 &cwd,
                 skills,
@@ -492,20 +776,7 @@ impl AgentRuntime {
                         .approvals
                         .consume_irreversible_write_bypass(&bypass_sid, target_key)
                 });
-            let write_root = if core_session.role == SessionRole::Worker
-                || pending_claim.is_some()
-            {
-                let lease = state
-                    .work_pool
-                    .claim_slot_for_task(
-                        &pool_task_id,
-                        &id,
-                        Some(&cwd),
-                        true,
-                        self.max_concurrent_works(),
-                    )
-                    .map_err(map_capability_err)?
-                    .ok_or("notice.agent_busy")?;
+            let write_root = if let Some(lease) = work_slot_lease.as_ref() {
                 let business_write =
                     lease.business_write().ok_or_else(|| {
                         map_capability_err("project.folder_unavailable")
@@ -522,6 +793,14 @@ impl AgentRuntime {
                 if let Some(scope) = revision_scope.as_ref() {
                     guarded_write = scope.restrict(guarded_write);
                 }
+                let active = lease.attempt_guard()?;
+                let guarded_write: flowy_agent_core::tools::GuardedWriteHook =
+                    Arc::new(move |target| {
+                        if !active() {
+                            return Err("notice.target_changed_reselect".into());
+                        }
+                        guarded_write(target)
+                    });
                 let guarded_write = write_fence.guard(Some(guarded_write));
                 #[cfg(test)]
                 let observer = lock(&state.write_hook_observer).clone();
@@ -539,7 +818,9 @@ impl AgentRuntime {
                     authorized_attachments,
                     Some(guarded_write),
                 );
-                work_slot_lease = Some(lease);
+                if normalize_cwd_key(&ws_root) != cwd_key {
+                    return Err("notice.target_changed_reselect");
+                }
                 ws_root
             } else {
                 let cap = crate::handle::work::issue_task_business_write(
@@ -966,6 +1247,12 @@ impl AgentRuntime {
                 &step_goal_note(goal),
             );
         }
+        if let Some(lease) = work_slot_lease.as_ref() {
+            let active = lease.attempt_guard()?;
+            run_config.registry.add_guard(Arc::new(move |_| {
+                (!active()).then(|| "notice.target_changed_reselect".to_owned())
+            }));
+        }
         Ok(RunConfigOutcome::Ready(Box::new(BuiltRunConfig {
             write_fence,
             run_config,
@@ -997,9 +1284,113 @@ pub(in crate::handle) fn map_capability_workspace_err(
 
 #[cfg(test)]
 mod tests {
-    use super::compute_worker_fallback_revision;
-    use flowy_agent_core::SessionRecord;
+    use super::{
+        compute_worker_fallback_revision,
+        pending_effects_allow_worker_slot_claim,
+    };
+    use crate::config::LlmConfig;
+    use crate::handle::{AgentHandle, lock};
+    use flowy_agent_core::{
+        AcceptanceQueue, AcceptedMessage, DispatchOrigin, EffectOutcome,
+        FailureClass, PendingExternalEffect, SessionIndex, SessionOrigin,
+        SessionRecord, SessionRole, WorkAccessMode,
+    };
+    use flowy_agent_store::WorkQueueStatus;
     use std::collections::BTreeMap;
+
+    fn sample_effect(
+        attempt_id: &str,
+        call_id: &str,
+        tool_name: &str,
+        isolated_staging: bool,
+        outcome: EffectOutcome,
+    ) -> PendingExternalEffect {
+        PendingExternalEffect {
+            attempt_id: attempt_id.to_owned(),
+            call_id: call_id.to_owned(),
+            tool_name: tool_name.to_owned(),
+            target_summary: "outputs/export.txt".to_owned(),
+            args_hash: String::new(),
+            isolated_staging,
+            outcome,
+        }
+    }
+
+    fn base_worker_receipt() -> AcceptedMessage {
+        AcceptedMessage {
+            id: "accepted-slot-test".to_owned(),
+            assignment_id: None,
+            assignment_acknowledged: false,
+            session_hint: Some("w-slot".to_owned()),
+            text: "export summary".to_owned(),
+            created_at_ms: 1_000,
+            taken_at_ms: Some(1_010),
+            lease: None,
+            completed_at_ms: None,
+            available_at_ms: Some(1_020),
+            attempts: 1,
+            dead: false,
+            cancelled: false,
+            quarantined: false,
+            last_attempt_id: Some("att-1".to_owned()),
+            target_session_id: Some("w-slot".to_owned()),
+            submission_id: Some("sub-1".to_owned()),
+            strict_target: true,
+            dispatch_request_id: Some("req-slot".to_owned()),
+            router_session_id: Some("r-slot".to_owned()),
+            origin_message_id: None,
+            dispatch_identity: Some("req:req-slot".to_owned()),
+            dispatch_fingerprint: None,
+            draft_target: None,
+            failure_class: None,
+            needs_verification: false,
+            last_error: None,
+            pending_effects: Vec::new(),
+            expected_task_version: Some(1),
+            dependency: None,
+            expected_deliverables: Vec::new(),
+            expected_write_paths: Vec::new(),
+            submission: None,
+        }
+    }
+
+    fn seed_home_router_and_worker(root: &std::path::Path) {
+        let index = SessionIndex {
+            active: Some("r-slot".to_owned()),
+            sessions: vec![
+                SessionRecord {
+                    id: "r-slot".to_owned(),
+                    title: "Slot Router".to_owned(),
+                    titled: true,
+                    updated_at: 500,
+                    origin: SessionOrigin::Home,
+                    role: SessionRole::Router,
+                    ..SessionRecord::default()
+                },
+                SessionRecord {
+                    id: "w-slot".to_owned(),
+                    title: "Slot Worker".to_owned(),
+                    titled: true,
+                    updated_at: 510,
+                    origin: SessionOrigin::Home,
+                    role: SessionRole::Worker,
+                    root_session_id: Some("r-slot".to_owned()),
+                    access_mode: WorkAccessMode::ReadWrite,
+                    active_task_version: Some(1),
+                    ..SessionRecord::default()
+                },
+            ],
+            ..SessionIndex::default()
+        };
+        let legacy_path = SessionIndex::legacy_history_path(root);
+        std::fs::create_dir_all(legacy_path.parent().expect("sessions dir"))
+            .expect("create sessions dir");
+        std::fs::write(
+            &legacy_path,
+            serde_json::to_vec(&index).expect("serialize sessions"),
+        )
+        .expect("write history.json");
+    }
 
     #[test]
     fn worker_fallback_revision_uses_current_task_version_and_honors_pins() {
@@ -1044,6 +1435,415 @@ mod tests {
         assert_eq!(
             compute_worker_fallback_revision(&session, None, false, false),
             10
+        );
+    }
+
+    #[test]
+    fn pending_effects_slot_gate_allows_only_safe_isolated_staging() {
+        let clean = base_worker_receipt();
+        assert!(pending_effects_allow_worker_slot_claim(&clean));
+
+        let mut staged_applied = base_worker_receipt();
+        staged_applied.pending_effects = vec![
+            sample_effect(
+                "att-1",
+                "call-write",
+                "write_file",
+                true,
+                EffectOutcome::Applied,
+            ),
+            sample_effect(
+                "att-1",
+                "call-pub",
+                "publish_file",
+                true,
+                EffectOutcome::ConfirmedNotApplied,
+            ),
+        ];
+        assert!(pending_effects_allow_worker_slot_claim(&staged_applied));
+
+        // Real external effects remain blocked regardless of outcome.
+        for outcome in [
+            EffectOutcome::Applied,
+            EffectOutcome::ConfirmedNotApplied,
+            EffectOutcome::Unknown,
+        ] {
+            let mut real_only = base_worker_receipt();
+            real_only.pending_effects = vec![sample_effect(
+                "att-1",
+                "call-real",
+                "write_file",
+                false,
+                outcome,
+            )];
+            assert!(!pending_effects_allow_worker_slot_claim(&real_only));
+
+            let mut mixed = base_worker_receipt();
+            mixed.pending_effects = vec![
+                sample_effect(
+                    "att-1",
+                    "call-stage",
+                    "write_file",
+                    true,
+                    EffectOutcome::Applied,
+                ),
+                sample_effect(
+                    "att-1",
+                    "call-real",
+                    "write_file",
+                    false,
+                    outcome,
+                ),
+            ];
+            assert!(!pending_effects_allow_worker_slot_claim(&mixed));
+        }
+
+        // Unobserved outcomes (Unknown or empty call_id) remain blocked even in isolated staging.
+        let mut staged_unknown = base_worker_receipt();
+        staged_unknown.pending_effects = vec![sample_effect(
+            "att-1",
+            "call-stage",
+            "write_file",
+            true,
+            EffectOutcome::Unknown,
+        )];
+        assert!(!pending_effects_allow_worker_slot_claim(&staged_unknown));
+
+        let mut staged_mixed_unknown = base_worker_receipt();
+        staged_mixed_unknown.pending_effects = vec![
+            sample_effect(
+                "att-1",
+                "call-ok",
+                "write_file",
+                true,
+                EffectOutcome::Applied,
+            ),
+            sample_effect(
+                "att-1",
+                "call-unk",
+                "publish_file",
+                true,
+                EffectOutcome::Unknown,
+            ),
+        ];
+        assert!(!pending_effects_allow_worker_slot_claim(
+            &staged_mixed_unknown
+        ));
+
+        let mut missing_call_id = base_worker_receipt();
+        missing_call_id.pending_effects = vec![sample_effect(
+            "att-1",
+            "",
+            "write_file",
+            true,
+            EffectOutcome::Applied,
+        )];
+        assert!(!pending_effects_allow_worker_slot_claim(&missing_call_id));
+
+        // Missing or mismatched attempt lineage fails closed.
+        let mut no_last_attempt = staged_applied.clone();
+        no_last_attempt.last_attempt_id = None;
+        assert!(!pending_effects_allow_worker_slot_claim(&no_last_attempt));
+
+        let mut stale_attempt = base_worker_receipt();
+        stale_attempt.pending_effects = vec![sample_effect(
+            "att-other",
+            "call-stage",
+            "write_file",
+            true,
+            EffectOutcome::Applied,
+        )];
+        assert!(!pending_effects_allow_worker_slot_claim(&stale_attempt));
+
+        // Deterministic stop recorded on receipt fails closed.
+        let mut det_err = staged_applied;
+        det_err.last_error =
+            Some("DELIVERY_UNVERIFIED: NEEDS_VERIFICATION".to_owned());
+        assert!(!pending_effects_allow_worker_slot_claim(&det_err));
+    }
+
+    #[test]
+    fn claim_worker_slot_reclaims_safe_isolated_staging_and_blocks_unsafe_or_frozen()
+     {
+        let root =
+            crate::handle::router_tests::common::temp_dir("claim-slot-staging");
+        seed_home_router_and_worker(&root);
+        let handle = AgentHandle::with_config(
+            root.to_path_buf(),
+            LlmConfig {
+                api_key: None,
+                ..LlmConfig::default()
+            },
+        );
+        let worker_record = lock(&handle.inner.engine)
+            .clone()
+            .expect("engine")
+            .session("w-slot")
+            .expect("worker");
+        let queue = AcceptanceQueue::new(root.to_path_buf());
+        let now = 1_760_000_000_000_u64;
+
+        let accept_and_enqueue = |req_id: &str, at: u64| {
+            let receipt = queue
+                .accept_strict_with_origin(
+                    "w-slot",
+                    "produce export",
+                    Some(req_id),
+                    DispatchOrigin {
+                        router_session_id: Some("r-slot".to_owned()),
+                        dispatch_identity: Some(format!("req:{req_id}")),
+                        expected_task_version: Some(1),
+                        ..DispatchOrigin::default()
+                    },
+                    at,
+                )
+                .expect("accept strict worker receipt");
+            handle
+                .inner
+                .state
+                .work_pool
+                .enqueue_worker(&receipt, &worker_record)
+                .expect("enqueue worker intake");
+            receipt
+        };
+
+        // 1. Positive: safe isolated staging survives release and reclaims slot,
+        //    then `queue.take` (`take_locked`) clears prior effects on retry.
+        let staged = accept_and_enqueue("req-staged-ok", now);
+        let (mut lease1, row1) = handle
+            .inner
+            .claim_worker_slot(&staged, "w-slot", "sub-1")
+            .expect("initial claim");
+        let att1 = row1.attempt_id.expect("attempt 1").as_str().to_owned();
+        assert!(
+            queue
+                .take(&staged.id, &att1, now + 1, 60_000)
+                .expect("take 1")
+                .is_some()
+        );
+        assert!(
+            queue
+                .bind(&staged.id, &att1, "w-slot", "sub-1", now + 1)
+                .expect("bind 1")
+        );
+        lease1.bind_execution().expect("bind execution 1");
+        lease1.mark_started();
+        for (call_id, tool_name) in [
+            ("call-stage-write", "write_file"),
+            ("call-stage-pub", "publish_file"),
+        ] {
+            assert!(
+                queue
+                    .record_effect_dispatched(
+                        &staged.id,
+                        &att1,
+                        sample_effect(
+                            &att1,
+                            call_id,
+                            tool_name,
+                            true,
+                            EffectOutcome::Unknown,
+                        ),
+                        now + 2,
+                    )
+                    .expect("record dispatched")
+            );
+            assert!(
+                queue
+                    .record_effect_settled(
+                        &staged.id,
+                        &att1,
+                        call_id,
+                        tool_name,
+                        EffectOutcome::Applied,
+                        now + 3,
+                    )
+                    .expect("record settled")
+            );
+        }
+        assert!(
+            queue
+                .release(&staged.id, &att1, now + 4, 0)
+                .expect("release after dependency supersede")
+        );
+        assert!(lease1.settle(WorkQueueStatus::Queued));
+
+        let released = queue
+            .get(&staged.id)
+            .expect("reload released")
+            .expect("present");
+        assert_eq!(released.pending_effects.len(), 2);
+
+        // Frozen variants of the exact same safe isolated staging receipt stay blocked.
+        for frozen in [
+            {
+                let mut r = released.clone();
+                r.needs_verification = true;
+                r
+            },
+            {
+                let mut r = released.clone();
+                r.quarantined = true;
+                r
+            },
+            {
+                let mut r = released.clone();
+                r.dead = true;
+                r
+            },
+            {
+                let mut r = released.clone();
+                r.cancelled = true;
+                r
+            },
+            {
+                let mut r = released.clone();
+                r.completed_at_ms = Some(now + 5);
+                r
+            },
+            {
+                let mut r = released.clone();
+                r.failure_class = Some(FailureClass::Deterministic);
+                r
+            },
+        ] {
+            assert_eq!(
+                handle
+                    .inner
+                    .claim_worker_slot(&frozen, "w-slot", "sub-frozen")
+                    .err(),
+                Some("notice.target_changed_reselect")
+            );
+        }
+
+        let (mut lease2, row2) = handle
+            .inner
+            .claim_worker_slot(&released, "w-slot", "sub-2")
+            .expect("safe isolated staging must reclaim worker slot");
+        let att2 = row2.attempt_id.expect("attempt 2").as_str().to_owned();
+        assert_ne!(att2, att1);
+        let claimed2 = queue
+            .take(&staged.id, &att2, now + 6, 60_000)
+            .expect("take 2")
+            .expect("claimed 2");
+        assert_eq!(claimed2.pending_effects.len(), 0);
+        assert_eq!(claimed2.attempts, 2);
+        assert!(
+            queue
+                .bind(&staged.id, &att2, "w-slot", "sub-2", now + 6)
+                .expect("bind 2")
+        );
+        assert!(
+            queue
+                .complete(&staged.id, &att2, now + 7)
+                .expect("complete")
+        );
+        lease2.bind_execution().expect("bind execution 2");
+        lease2.mark_started();
+        assert!(lease2.settle(WorkQueueStatus::Completed));
+
+        // 2. Negative: real external effect, mixed effects, and unknown isolated staging
+        //    must be rejected without clearing `pending_effects`.
+        type EffectSpec = (bool, Option<EffectOutcome>);
+        type NegativeRetryCase = (&'static str, Vec<EffectSpec>);
+        let cases: [NegativeRetryCase; 3] = [
+            ("req-real", vec![(false, Some(EffectOutcome::Applied))]),
+            (
+                "req-mixed",
+                vec![
+                    (true, Some(EffectOutcome::Applied)),
+                    (false, Some(EffectOutcome::Applied)),
+                ],
+            ),
+            ("req-unknown", vec![(true, None)]),
+        ];
+        for (idx, (req_id, specs)) in cases.into_iter().enumerate() {
+            let t = now + 100 + u64::try_from(idx).expect("idx") * 20;
+            let r = accept_and_enqueue(req_id, t);
+            let (mut lease, row) = handle
+                .inner
+                .claim_worker_slot(&r, "w-slot", &format!("sub-init-{idx}"))
+                .expect("claim initial negative case");
+            let att = row.attempt_id.expect("att").as_str().to_owned();
+            assert!(
+                queue
+                    .take(&r.id, &att, t + 1, 60_000)
+                    .expect("take")
+                    .is_some()
+            );
+            lease.bind_execution().expect("bind exec");
+            lease.mark_started();
+            for (cidx, (isolated, settled)) in specs.into_iter().enumerate() {
+                let call_id = format!("call-{idx}-{cidx}");
+                assert!(
+                    queue
+                        .record_effect_dispatched(
+                            &r.id,
+                            &att,
+                            sample_effect(
+                                &att,
+                                &call_id,
+                                "write_file",
+                                isolated,
+                                EffectOutcome::Unknown,
+                            ),
+                            t + 2,
+                        )
+                        .expect("dispatch")
+                );
+                if let Some(outcome) = settled {
+                    assert!(
+                        queue
+                            .record_effect_settled(
+                                &r.id,
+                                &att,
+                                &call_id,
+                                "write_file",
+                                outcome,
+                                t + 3,
+                            )
+                            .expect("settle")
+                    );
+                }
+            }
+            assert!(queue.release(&r.id, &att, t + 4, 0).expect("release"));
+            assert!(lease.settle(WorkQueueStatus::Queued));
+            let released_neg =
+                queue.get(&r.id).expect("reload").expect("present");
+            assert_eq!(
+                handle
+                    .inner
+                    .claim_worker_slot(
+                        &released_neg,
+                        "w-slot",
+                        &format!("sub-retry-{idx}"),
+                    )
+                    .err(),
+                Some("notice.target_changed_reselect")
+            );
+            let persisted = queue.get(&r.id).expect("recheck").expect("kept");
+            assert_eq!(persisted.pending_effects, released_neg.pending_effects);
+        }
+
+        // 3. Negative: another dead `needs_verification` receipt freezes the worker
+        //    even when the new receipt itself is clean.
+        let buried = accept_and_enqueue("req-buried", now + 300);
+        assert!(
+            queue
+                .bury_needs_verification(
+                    &buried.id,
+                    "unverified external write",
+                    now + 301,
+                )
+                .expect("bury needs verification")
+        );
+        let after_freeze = accept_and_enqueue("req-after-freeze", now + 302);
+        assert_eq!(
+            handle
+                .inner
+                .claim_worker_slot(&after_freeze, "w-slot", "sub-after-freeze")
+                .err(),
+            Some("notice.retry_needs_verification")
         );
     }
 }

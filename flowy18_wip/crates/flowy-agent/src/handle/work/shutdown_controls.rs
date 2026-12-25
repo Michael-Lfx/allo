@@ -218,7 +218,37 @@ impl AgentHandle {
         &self,
         root_session_id: &str,
     ) -> Result<usize, &'static str> {
+        let pool = &self.inner.state.work_pool;
+        let (generation, workers) = pool.freeze_root(root_session_id);
+        self.inner.revoke_worker_writes(&workers);
         let targets = self.session_stop_targets(root_session_id);
+        // The local ban stays in force on every persistence failure.
+        let mut failed = pool
+            .with_execution_lease(|store, lease| {
+                let now =
+                    i64::try_from(crate::handle::now_ms()).unwrap_or(i64::MAX);
+                let snapshot = store.query_intake_after_restart(now)?;
+                let scopes = snapshot
+                    .active_or_pending
+                    .into_iter()
+                    .chain(snapshot.expired_leases)
+                    .filter(|r| {
+                        r.kind == flowy_agent_store::IntakeKind::Work
+                            && r.root_session_id == root_session_id
+                    })
+                    .map(|r| r.scope_key)
+                    .collect::<BTreeSet<_>>();
+                for scope in scopes {
+                    store.persist_stop_scope(
+                        lease,
+                        root_session_id,
+                        &scope,
+                        now,
+                    )?;
+                }
+                Ok(())
+            })
+            .is_err();
         let mut count = 0_usize;
         for entry in targets {
             if entry.is_root
@@ -227,6 +257,8 @@ impl AgentHandle {
             {
                 if self.stop_router_reply(root_session_id).is_ok() {
                     count += 1;
+                } else {
+                    failed = true;
                 }
             } else {
                 match entry.target {
@@ -236,16 +268,25 @@ impl AgentHandle {
                     {
                         if self.cancel_work(root_session_id, &sid).is_ok() {
                             count += 1;
+                        } else {
+                            failed = true;
                         }
                     }
                     other => {
                         if self.cancel_task(other).is_ok() {
                             count += 1;
+                        } else {
+                            failed = true;
                         }
                     }
                 }
             }
         }
+        if failed {
+            self.inner.state.report_storage_error();
+            return Err("notice.session_storage_failed");
+        }
+        pool.thaw_root(root_session_id, generation);
         Ok(count)
     }
 
@@ -271,6 +312,8 @@ impl AgentHandle {
             .autonomous_drain
             .store(false, Ordering::Release);
         self.inner.state.drain_cancel.cancel();
+        let workers = self.inner.state.work_pool.revoke_slots(None, None, None);
+        self.inner.revoke_worker_writes(&workers);
         // Persist immediately so index updates survive even if the host exits
         // before child-process reaping completes.
         let _ = persist_index(&self.inner.state);
@@ -334,7 +377,10 @@ impl AgentHandle {
         let engine_idle = engine
             .as_ref()
             .is_none_or(|eng| eng.active_session_ids().is_empty());
-        if all_idle && engine_idle {
+        if all_idle
+            && engine_idle
+            && self.inner.state.work_pool.can_mark_clean_exit()
+        {
             if let Err(err) =
                 self.inner.state.work_pool.mark_execution_clean_exit()
             {

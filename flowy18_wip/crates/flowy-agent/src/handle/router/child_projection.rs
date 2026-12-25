@@ -26,8 +26,37 @@ impl AgentRuntime {
         if children.is_empty() {
             return Vec::new();
         }
-        let all_receipts = AcceptanceQueue::new(self.state.root.clone())
-            .all()
+        let gaps = engine
+            .with_session(root_session_id, |router| {
+                router
+                    .question_results
+                    .iter()
+                    .filter(|r| !r.missing_items.is_empty())
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let mut owner_roots = Vec::with_capacity(1 + children.len());
+        owner_roots.push(root_session_id);
+        owner_roots.extend(children.iter().map(|rec| rec.id.as_str()));
+        let resume_receipt_ids: Vec<&str> = if gaps.is_empty() {
+            Vec::new()
+        } else {
+            children
+                .iter()
+                .filter_map(|rec| {
+                    let sub =
+                        crate::handle::work::latest_session_submission_id(rec)?;
+                    let attr = rec.submission_attributions.get(&sub)?;
+                    attr.attempt_id
+                        .is_none()
+                        .then_some(attr.receipt_id.as_deref())
+                        .flatten()
+                })
+                .collect()
+        };
+        let child_receipts = AcceptanceQueue::new(self.state.root.clone())
+            .child_work_receipts(&owner_roots, &resume_receipt_ids)
             .unwrap_or_default();
         let store = self.state.artifact_store.get();
         let active_ids: HashSet<String> =
@@ -68,18 +97,8 @@ impl AgentRuntime {
         .override_index()
         .ok();
         let receipts_by_owner =
-            crate::handle::index_receipts_by_owner(&all_receipts);
+            crate::handle::index_receipts_by_owner(&child_receipts);
         let child_refs: Vec<&SessionRecord> = children.iter().collect();
-        let gaps = engine
-            .with_session(root_session_id, |router| {
-                router
-                    .question_results
-                    .iter()
-                    .filter(|r| !r.missing_items.is_empty())
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
         build_child_works_from_records(
             (root_session_id, &gaps),
             &child_refs,

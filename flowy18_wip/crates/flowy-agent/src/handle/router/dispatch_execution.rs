@@ -43,7 +43,8 @@ impl AgentRuntime {
         engine: &flowy_agent_core::Engine,
     ) {
         let _dispatch = lock(&self.state.dispatch);
-        let Ok(receipts) = AcceptanceQueue::new(self.state.root.clone()).all()
+        let Ok(receipts) = AcceptanceQueue::new(self.state.root.clone())
+            .non_cancelled_work_receipts(None)
         else {
             self.state.report_storage_error();
             return;
@@ -682,15 +683,19 @@ impl AgentRuntime {
                             }
                         }
                     };
+                    let worker_title = resolve_worker_title(&req, brief);
                     if engine
                         .insert_session(flowy_agent_core::SessionRecord {
                             id: worker_id.clone(),
+                            title: worker_title.clone(),
+                            titled: true,
                             updated_at: now,
                             origin: origin.clone(),
                             workspace: session_workspace.clone(),
                             role: SessionRole::Worker,
                             root_session_id: Some(router_id.to_owned()),
                             access_mode: mode,
+                            active_task_version: Some(1),
                             worker_provenance: if req
                                 .automation_turn_scope
                                 .is_some()
@@ -711,12 +716,11 @@ impl AgentRuntime {
                         }
                         return Err("STORAGE_ERROR");
                     }
-                    let worker_title = resolve_worker_title(&req, brief);
                     lock(&self.state.live).insert(
                         worker_id.clone(),
                         LiveSessionState {
                             projection: ChatProjection::new(),
-                            title: worker_title.clone(),
+                            title: worker_title,
                             titled: true,
                             pinned: false,
                             archived: false,
@@ -744,11 +748,6 @@ impl AgentRuntime {
                                 self.service_epoch(),
                             ),
                         },
-                    );
-                    let _ = engine.set_session_title(
-                        &worker_id,
-                        worker_title,
-                        true,
                     );
                     if persist_index(&self.state).is_err() {
                         self.state.report_storage_error();
@@ -802,7 +801,6 @@ impl AgentRuntime {
                 ),
             };
             if created_new {
-                let _ = engine.initialize_worker_task_version(&worker_id, 1);
                 lock(&self.state.worker_task_versions)
                     .insert(worker_id.clone(), 1);
             }
@@ -912,25 +910,18 @@ impl AgentRuntime {
                             s.workspace.as_ref().map(|ws| ws.root.clone())
                         })
                 });
-            let payload_json = serde_json::json!({
-                "kind": "dispatch_work",
-                "router_id": router_id,
-                "worker_id": &worker_id,
-                "access_mode": access_mode,
-            })
-            .to_string();
             if let Some(planned) = &mut plan {
+                let payload_json = serde_json::to_string(&receipt)
+                    .map_err(|_| "STORAGE_ERROR")?;
                 planned.bind(
                     self,
                     &receipt,
                     worker_ws_root.as_deref(),
                     payload_json,
                 )?;
-            } else if let Err(err) = self.state.work_pool.enqueue_task(
-                &receipt.id,
-                &worker_id,
-                worker_ws_root.as_deref(),
-                payload_json,
+            } else if let Err(err) = self.state.work_pool.enqueue_worker(
+                &receipt,
+                &engine.session(&worker_id).ok_or("STORAGE_ERROR")?,
             ) {
                 let _ = queue.cancel(&receipt.id, now_ms());
                 rollback_new_worker();
@@ -1082,4 +1073,122 @@ fn resolve_worker_title(req: &DispatchWorkRequest, brief: &str) -> String {
         &crate::title::fallback_title(brief, crate::title::TITLE_MAX_CHARS),
         crate::title::TITLE_MAX_CHARS,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DispatchWorkRequest;
+    use crate::config::LlmConfig;
+    use crate::handle::{AgentHandle, lock};
+    use flowy_agent_core::{SessionIndex, SessionRole, WorkAccessMode};
+
+    #[test]
+    fn new_worker_dispatch_persists_initial_title_and_version_in_snapshot() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let handle = AgentHandle::with_config(
+            dir.path().to_path_buf(),
+            LlmConfig::default(),
+        );
+        handle.set_autonomous_drain(false);
+        let router = handle.create_router_session().expect("create router");
+
+        let sent = handle
+            .inner
+            .dispatch_work_from_router(
+                &router,
+                DispatchWorkRequest {
+                    title: Some("Inspect metrics".to_owned()),
+                    brief: "inspect metrics".to_owned(),
+                    requested_mode: Some(WorkAccessMode::ReadOnly),
+                    request_id: Some("req-single-snapshot".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .expect("dispatch new worker");
+        assert!(!sent.deduplicated);
+
+        // Brand-new Worker creation persists title, titled=true, and
+        // active_task_version=Some(1) in the initial Snapshot (1 write),
+        // followed only by the post-enqueue receipt attribution MetadataPatch
+        // (2 JSONL entries total instead of 4).
+        let log_path =
+            SessionIndex::session_log_path(dir.path(), &sent.work_id);
+        let raw =
+            flowy_core::fs::read_to_string(&log_path).expect("read worker log");
+        let entries: Vec<serde_json::Value> = raw
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("parse jsonl entry"))
+            .collect();
+        assert_eq!(
+            entries.len(),
+            2,
+            "new worker log should contain only initial snapshot + receipt attribution patch"
+        );
+        assert_eq!(entries[0]["op"].as_str(), Some("snapshot"));
+        assert_eq!(
+            entries[0]["record"]["title"].as_str(),
+            Some("Inspect metrics")
+        );
+        assert_eq!(entries[0]["record"]["titled"].as_bool(), Some(true));
+        assert_eq!(
+            entries[0]["record"]["active_task_version"].as_u64(),
+            Some(1)
+        );
+        assert_eq!(entries[1]["op"].as_str(), Some("metadata_patch"));
+
+        // Reloading from disk preserves all creation metadata and receipt attribution.
+        let reloaded = SessionIndex::load(dir.path()).expect("reload index");
+        let worker = reloaded.get(&sent.work_id).expect("worker persisted");
+        assert_eq!(worker.role, SessionRole::Worker);
+        assert_eq!(worker.root_session_id.as_deref(), Some(router.as_str()));
+        assert_eq!(worker.title, "Inspect metrics");
+        assert!(worker.titled);
+        assert_eq!(worker.active_task_version, Some(1));
+        assert!(worker.receipt_attributions.contains_key(&sent.receipt_id));
+
+        assert_eq!(
+            lock(&handle.inner.state.worker_task_versions)
+                .get(&sent.work_id)
+                .copied(),
+            Some(1)
+        );
+        let works = handle.child_works(&router);
+        assert_eq!(works.len(), 1);
+        assert_eq!(works[0].work_id, sent.work_id);
+        assert_eq!(works[0].title, "Inspect metrics");
+        assert_eq!(works[0].contract_revision, Some(1));
+
+        // Reusing an existing Worker preserves its original title and version.
+        let reused = handle
+            .inner
+            .dispatch_work_from_router(
+                &router,
+                DispatchWorkRequest {
+                    title: Some("Follow-up title ignored".to_owned()),
+                    brief: "follow-up check".to_owned(),
+                    requested_mode: Some(WorkAccessMode::ReadOnly),
+                    target_work_id: Some(sent.work_id.clone()),
+                    request_id: Some("req-reuse-worker".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .expect("dispatch reused worker");
+        assert_eq!(reused.work_id, sent.work_id);
+        let reloaded_after =
+            SessionIndex::load(dir.path()).expect("reload index after reuse");
+        let reused_worker = reloaded_after
+            .get(&sent.work_id)
+            .expect("reused worker persisted");
+        assert_eq!(reused_worker.title, "Inspect metrics");
+        assert!(reused_worker.titled);
+        assert_eq!(reused_worker.active_task_version, Some(1));
+        assert!(
+            reused_worker
+                .receipt_attributions
+                .contains_key(&reused.receipt_id)
+        );
+
+        handle.prepare_shutdown();
+        drop(handle);
+    }
 }

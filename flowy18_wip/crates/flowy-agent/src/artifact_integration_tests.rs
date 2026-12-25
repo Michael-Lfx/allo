@@ -951,24 +951,37 @@ fn kernel_review_failed_turn_on_restart_stays_retryable_not_completed() {
     );
 }
 
+fn receipt_test_db(root: &std::path::Path) -> rusqlite::Connection {
+    let path = flowy_core::persistence::windows_extended_path(
+        &root.join("runtime.sqlite"),
+    );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "isolated fixture uses windows_extended_path"
+    )]
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn
+}
+
 #[test]
 fn forced_breakpoint_1_bind_failure_and_stale_lease_never_dispatch_engine() {
     use flowy_agent_core::AcceptanceQueue;
 
-    // Subcase A: journal write failure during `queue.bind` -> zero provider calls.
+    // Subcase A: SQLite write failure during `queue.bind` -> zero provider calls.
     let scratch = Scratch::new();
     let provider = ProviderFixture::start_delayed_text(10, "should not run");
     let handle = AgentHandle::with_config(scratch.0.clone(), provider.config());
     let _session = handle.create_home_session().unwrap();
-    let _receipt = handle
+    let receipt = handle
         .accept_deferred("must not run on bind error")
         .unwrap();
-    let journal_path = AcceptanceQueue::path(&scratch.0);
-    let orig_perms = fs::metadata(&journal_path).unwrap().permissions();
+    let root = scratch.0.clone();
     handle.set_before_accepted_bind_hook(Some(Arc::new(move |_| {
-        let mut perms = fs::metadata(&journal_path).unwrap().permissions();
-        perms.set_readonly(true);
-        fs::set_permissions(&journal_path, perms).unwrap();
+        receipt_test_db(&root).execute_batch(
+            "CREATE TRIGGER reject_receipt_binding BEFORE UPDATE ON receipt_snapshots
+             WHEN json_extract(NEW.body,'$.receipt.submission_id') IS NOT NULL
+             BEGIN SELECT RAISE(ABORT,'simulated bind failure'); END;"
+        ).unwrap();
     })));
     let err = handle
         .run_accepted_once()
@@ -979,9 +992,14 @@ fn forced_breakpoint_1_bind_failure_and_stale_lease_never_dispatch_engine() {
         "failed bind must result in zero engine/provider invocations"
     );
     assert!(!handle.has_active_claim());
-    // Restore original permissions so Scratch cleanup succeeds on Windows.
-    let journal_path = AcceptanceQueue::path(&scratch.0);
-    fs::set_permissions(&journal_path, orig_perms).unwrap();
+    assert!(
+        AcceptanceQueue::new(&scratch.0)
+            .get(&receipt.id)
+            .unwrap()
+            .unwrap()
+            .submission_id
+            .is_none()
+    );
     drop(handle);
     drop(provider);
 
@@ -1121,23 +1139,24 @@ fn long_running_accepted_turn_renews_lease_past_initial_expiry() {
     let receipt = handle
         .accept_deferred("slow turn needing heartbeat")
         .unwrap();
+    let db = receipt_test_db(&scratch.0);
+    db.execute_batch("CREATE TABLE lease_evidence(receipt_id TEXT,until_ms INTEGER);
+        CREATE TRIGGER observe_lease AFTER UPDATE ON receipt_snapshots
+        WHEN NEW.lease_until_ms IS NOT NULL AND (OLD.lease_until_ms IS NULL OR NEW.lease_until_ms>OLD.lease_until_ms)
+        BEGIN INSERT INTO lease_evidence VALUES(NEW.receipt_id,NEW.lease_until_ms); END;").unwrap();
     let _run = handle
         .run_accepted_once()
         .expect("dispatch")
         .expect("claimed");
 
-    let initial_lease_until_ms =
-        fs::read_to_string(AcceptanceQueue::path(&scratch.0))
-            .expect("read acceptance journal after claim")
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .find(|entry| {
-                entry.get("event").and_then(Value::as_str) == Some("taken")
-            })
-            .and_then(|entry| {
-                entry.get("lease_until_ms").and_then(Value::as_u64)
-            })
-            .expect("taken journal entry must record initial lease_until_ms");
+    let initial_lease_until_ms:u64 = db.query_row(
+        "SELECT until_ms FROM lease_evidence WHERE receipt_id=?1 ORDER BY rowid LIMIT 1",
+        [&receipt.id],|row|row.get(0)).unwrap();
+    let renewal_count = || {
+        db.query_row(
+        "SELECT count(*) FROM lease_evidence WHERE receipt_id=?1 AND until_ms>?2",
+        rusqlite::params![receipt.id,initial_lease_until_ms],|row|row.get::<_,u64>(0)).unwrap()
+    };
 
     let now_ms = || {
         u64::try_from(
@@ -1161,10 +1180,7 @@ fn long_running_accepted_turn_renews_lease_past_initial_expiry() {
             .receipt_by_id(&receipt.id)
             .and_then(|msg| msg.lease)
             .is_some_and(|lease| lease.expires_at_ms > initial_lease_until_ms);
-        let periodic_renewals =
-            fs::read_to_string(AcceptanceQueue::path(&scratch.0)).is_ok_and(
-                |journal| journal.matches(r#""event":"renewed""#).count() >= 2,
-            );
+        let periodic_renewals = renewal_count() >= 2;
         if past_initial && lease_extended && periodic_renewals {
             renewed_past_initial = true;
             break;
@@ -1199,11 +1215,14 @@ fn long_running_accepted_turn_renews_lease_past_initial_expiry() {
         handle.receipt_state(&receipt.id),
         Some(ReceiptState::Completed)
     );
-    let journal =
-        fs::read_to_string(AcceptanceQueue::path(&scratch.0)).unwrap();
+    assert!(renewal_count() >= 2, "must persist two distinct extensions");
     assert!(
-        journal.matches(r#""event":"renewed""#).count() >= 2,
-        "acceptance journal must contain periodic lease renewal entries: {journal}"
+        AcceptanceQueue::new(&scratch.0)
+            .get(&receipt.id)
+            .unwrap()
+            .unwrap()
+            .lease
+            .is_none()
     );
 }
 
@@ -1419,7 +1438,7 @@ fn forced_breakpoint_3_history_commit_without_marker_recovers_marker_and_audit_w
     drop(store);
 
     // Persist durable history commit + Completed outcome WITHOUT Library marker
-    // and WITHOUT Completed in acceptance journal (simulated crash right after
+    // and WITHOUT Completed in receipt storage (simulated crash right after
     // history.json save).
     let mut record = SessionRecord {
         id: session_id.clone(),
@@ -1897,13 +1916,12 @@ fn visible_acceptances_surfaces_backoff_dead_and_quarantined_and_emits_quarantin
     let scratch = Scratch::new();
     let queue = AcceptanceQueue::new(&scratch.0);
 
-    // 1) Pre-corruption taken receipt whose completion line gets corrupted -> Quarantined.
+    // 1) A persisted quarantine must remain visible but unclaimable.
     let quarantined = queue.accept(None, "corrupt job", 1_000).unwrap();
     queue
         .take(&quarantined.id, "att-q", 1_010, 500)
         .unwrap()
         .unwrap();
-    assert!(queue.complete(&quarantined.id, "att-q", 1_020).unwrap());
 
     // 2) Dead receipt persisted across restart.
     let dead = queue.accept(None, "dead job", 2_000).unwrap();
@@ -1930,18 +1948,28 @@ fn visible_acceptances_surfaces_backoff_dead_and_quarantined_and_emits_quarantin
     let cancelled = queue.accept(None, "cancelled job", 4_000).unwrap();
     assert!(queue.cancel(&cancelled.id, 4_010).unwrap());
 
-    // Inject interior corruption on `quarantined`'s completed line while keeping later lines valid.
-    let journal_path = AcceptanceQueue::path(&scratch.0);
-    let raw = fs::read_to_string(&journal_path).unwrap();
-    let mut lines: Vec<String> = raw.lines().map(str::to_owned).collect();
-    let idx = lines
-        .iter()
-        .position(|line| {
-            line.contains("\"completed\"") && line.contains(&quarantined.id)
-        })
-        .expect("completed line");
-    lines[idx] = r#"{"event":"completed","broken"#.to_owned();
-    fs::write(&journal_path, format!("{}\n", lines.join("\n"))).unwrap();
+    // Seed the recovery state in both the receipt and user input transaction.
+    {
+        use flowy_agent_store::sqlite_runtime::{ReceiptChange, RuntimeStore};
+        let store = RuntimeStore::shared_receipt_store(&scratch.0, false)
+            .unwrap()
+            .unwrap();
+        let mut after =
+            store.receipt_snapshot(&quarantined.id).unwrap().unwrap();
+        let before = after.body.clone();
+        let mut data: Value = serde_json::from_str(&before).unwrap();
+        data["receipt"]["quarantined"] = true.into();
+        data["receipt"]["lease"] = Value::Null;
+        after.lease_until_ms = None;
+        after.status = "needs_verification".into();
+        after.body = data.to_string();
+        store
+            .apply_receipt_changes(&[ReceiptChange {
+                before: Some(before),
+                after,
+            }])
+            .unwrap();
+    }
 
     let handle =
         AgentHandle::with_config(scratch.0.clone(), LlmConfig::default());

@@ -2,7 +2,21 @@
 //! ready-queue scan, and targeted conditional claim.
 
 mod control;
+
+pub(super) fn cancel_receipt(
+    conn: &rusqlite::Connection,
+    receipt: &str,
+    now: i64,
+) -> StoreResult<()> {
+    conn.execute("UPDATE external_op_intents SET state='unknown',updated_at_ms=?2 WHERE receipt_id=?1 AND state='intent'",params![receipt,now])?;
+    conn.execute("UPDATE unified_intake SET status=CASE WHEN EXISTS(SELECT 1 FROM external_op_intents WHERE receipt_id=?1 AND state='unknown') THEN 'needs_verification' ELSE 'cancelled' END,assigned_slot=NULL,lease_until_ms=NULL,updated_at_ms=?2
+        WHERE receipt_id=?1 AND status IN ('prepared','queued','claimed','running')",params![receipt,now])?;
+    Ok(())
+}
+
 mod lifecycle;
+mod receipt_state;
+pub use receipt_state::{ReceiptChange, ReceiptSnapshot};
 mod types;
 
 pub use control::{ExternalOpReconciliationProof, ExternalOpSettleRequest};
@@ -23,16 +37,26 @@ use crate::ids::{
 };
 use crate::store_error::{StoreError, StoreResult};
 
+pub(super) const LEGACY_SCOPE: &str = "__local_work_queue_v1";
 const INTAKE_COLUMNS: &str = "receipt_id, kind, root_session_id, scope_key, request_key,
     payload_digest, board_task_id, assignment_id, operation_key, goal_rev, auth_epoch,
     stop_epoch, priority, status, assigned_slot, session_id, attempt_id, submission_id,
     lease_until_ms, available_at_ms, attempts, delivery_path, delivery_sha256,
     error_summary, created_at_ms, updated_at_ms";
 
+impl IntakeRecord {
+    /// Returns `true` when this row belongs to the legacy low-level
+    /// `work_queue` compatibility scope rather than a real session/project scope.
+    #[must_use]
+    pub fn is_legacy_work_scope(&self) -> bool {
+        self.scope_key == LEGACY_SCOPE
+    }
+}
+
 impl RuntimeStore {
     // Sample only after BEGIN IMMEDIATE. A wait for either lock can outlive
     // the lease, and a wall-clock rollback must not predate the request.
-    fn intake_now_ms(&self, requested_ms: i64) -> i64 {
+    pub(super) fn intake_now_ms(&self, requested_ms: i64) -> i64 {
         requested_ms.max((self.intake_clock)())
     }
 
@@ -59,6 +83,29 @@ impl RuntimeStore {
         lease: &HostExecutionLease,
         draft: &IntakeDraft,
     ) -> StoreResult<AcceptOutcome> {
+        self.accept_with_scope(lease, draft, None)
+    }
+
+    pub fn accept_scoped_work(
+        &self,
+        lease: &HostExecutionLease,
+        draft: &IntakeDraft,
+        resource: &super::TaskScopeRecord,
+    ) -> StoreResult<AcceptOutcome> {
+        if draft.kind != IntakeKind::Work
+            || resource.task_id.as_str() != draft.receipt_id.as_str()
+        {
+            return Err(StoreError::RouterTaskConflict);
+        }
+        self.accept_with_scope(lease, draft, Some(resource))
+    }
+
+    fn accept_with_scope(
+        &self,
+        lease: &HostExecutionLease,
+        draft: &IntakeDraft,
+        resource: Option<&super::TaskScopeRecord>,
+    ) -> StoreResult<AcceptOutcome> {
         validate_scope_text("root_session_id", &draft.root_session_id)?;
         validate_scope_text("scope_key", &draft.scope_key)?;
         validate_scope_text("request_key", &draft.request_key)?;
@@ -80,8 +127,16 @@ impl RuntimeStore {
             });
         }
 
+        if draft.assignment_id.is_some() {
+            return Err(StoreError::IntakeConflict {
+                reason: "assignment intake requires bind_assignment".to_owned(),
+            });
+        }
+        if draft.scope_key == LEGACY_SCOPE {
+            return Err(StoreError::RouterTaskConflict);
+        }
         let digest = ContentDigest::from_bytes(draft.payload_body.as_bytes());
-        let digest_hex = digest.to_hex();
+
         let payload_bytes =
             i64::try_from(draft.payload_body.len()).unwrap_or(i64::MAX);
         let goal_rev_db = i64::try_from(draft.goal_rev).unwrap_or(i64::MAX);
@@ -89,8 +144,37 @@ impl RuntimeStore {
         self.with_short_write_tx(|tx| {
             lease.verify_in_tx(&tx.tx, self)?;
 
-            if draft.board_task_id.is_some() || draft.assignment_id.is_some() {
-                let owns_task: bool = tx.tx.query_row(
+            let outcome=Self::insert_intake(tx, draft, &digest, payload_bytes, goal_rev_db)?;
+            if let Some(record)=resource{
+                if matches!(outcome, AcceptOutcome::Accepted(_)){tx.register_task_scope(record)?;}
+                else if !tx.tx.query_row("SELECT EXISTS(SELECT 1 FROM task_scopes WHERE task_id=?1 AND root_locator=?2 AND members_json=?3 AND resource_kind=?4)",params![outcome.record().receipt_id.as_str(),record.root_locator,record.members_json,record.resource_kind.as_db_str()],|r|r.get::<_,bool>(0))?{
+                    return Err(StoreError::RouterTaskConflict);
+                }
+            }
+            if resource.is_none() && matches!(outcome,AcceptOutcome::Replayed(_)) && draft.kind==IntakeKind::Work
+                && tx.tx.query_row("SELECT EXISTS(SELECT 1 FROM task_scopes WHERE task_id=?1)",[outcome.record().receipt_id.as_str()],|r|r.get::<_,bool>(0))?{
+                return Err(StoreError::RouterTaskConflict);
+            }
+            Ok(outcome)
+        })
+    }
+
+    pub(super) fn insert_intake(
+        tx: &super::ShortWriteTx<'_>,
+        draft: &IntakeDraft,
+        digest: &ContentDigest,
+        payload_bytes: i64,
+        goal_rev_db: i64,
+    ) -> StoreResult<AcceptOutcome> {
+        let conflicts=tx.tx.query_row("SELECT EXISTS(SELECT 1 FROM receipt_snapshots WHERE receipt_id=?1 AND
+            (work<>?2 OR (root_session_id IS NOT NULL AND root_session_id<>?3) OR assignment_id IS NOT ?4))",
+            params![draft.receipt_id.as_str(),draft.kind==IntakeKind::Work,draft.root_session_id,draft.assignment_id.as_ref().map(AssignmentId::as_str)],|r|r.get::<_,bool>(0))?;
+        if conflicts {
+            return Err(StoreError::RouterTaskConflict);
+        }
+        let digest_hex = digest.to_hex();
+        if draft.board_task_id.is_some() || draft.assignment_id.is_some() {
+            let owns_task: bool = tx.tx.query_row(
                     "SELECT EXISTS (
                         SELECT 1 FROM router_tasks t
                         WHERE t.task_id = COALESCE(?1, (SELECT task_id FROM task_assignments WHERE assignment_id = ?2))
@@ -105,38 +189,48 @@ impl RuntimeStore {
                         draft.root_session_id, draft.scope_key],
                     |row| row.get(0),
                 ).map_err(StoreError::from_sqlite)?;
-                if !owns_task {
-                    return Err(StoreError::IntakeConflict {
+            if !owns_task {
+                return Err(StoreError::IntakeConflict {
                         reason: "intake task or assignment does not belong to the requested scope".to_owned(),
                     });
-                }
             }
-            if let Some(existing) = query_intake_by_request_key(
-                &tx.tx,
-                &draft.root_session_id,
-                &draft.scope_key,
-                &draft.request_key,
-            )? {
-                if existing.payload_digest == digest {
-                    return Ok(AcceptOutcome::Replayed(existing));
-                }
-                return Err(StoreError::PayloadConflict {
-                    scope_key: draft.scope_key.clone(),
-                    request_key: draft.request_key.clone(),
-                });
+        }
+        if let Some(existing) = query_intake_by_request_key(
+            &tx.tx,
+            &draft.root_session_id,
+            &draft.scope_key,
+            &draft.request_key,
+        )? {
+            if existing.payload_digest == *digest
+                && existing.kind == draft.kind
+                && existing.assignment_id == draft.assignment_id
+                && existing.board_task_id == draft.board_task_id
+                && existing.goal_rev == draft.goal_rev
+                && existing.operation_key == draft.operation_key
+                && (draft.kind != IntakeKind::Work
+                    || draft.session_id.is_none()
+                    || existing.session_id == draft.session_id)
+            {
+                return Ok(AcceptOutcome::Replayed(existing));
             }
+            return Err(StoreError::PayloadConflict {
+                scope_key: draft.scope_key.clone(),
+                request_key: draft.request_key.clone(),
+            });
+        }
 
-            let ctrl = read_scope_control_in_tx(
-                &tx.tx,
-                &draft.root_session_id,
-                &draft.scope_key,
-            )?;
-            let stop_epoch_db =
-                i64::try_from(ctrl.stop_epoch).unwrap_or(i64::MAX);
-            let auth_epoch_db =
-                i64::try_from(ctrl.auth_epoch).unwrap_or(i64::MAX);
+        if draft.kind == IntakeKind::Work {
+            tx.ensure_queue_has_capacity()?;
+        }
+        let ctrl = read_scope_control_in_tx(
+            &tx.tx,
+            &draft.root_session_id,
+            &draft.scope_key,
+        )?;
+        let stop_epoch_db = i64::try_from(ctrl.stop_epoch).unwrap_or(i64::MAX);
+        let auth_epoch_db = i64::try_from(ctrl.auth_epoch).unwrap_or(i64::MAX);
 
-            tx.tx
+        tx.tx
                 .execute(
                     "INSERT INTO unified_intake (
                         receipt_id, kind, root_session_id, scope_key, request_key,
@@ -175,26 +269,25 @@ impl RuntimeStore {
                 )
                 .map_err(StoreError::from_sqlite)?;
 
-            tx.tx
-                .execute(
-                    "INSERT INTO intake_payloads (receipt_id, body, payload_bytes)
+        tx.tx
+            .execute(
+                "INSERT INTO intake_payloads (receipt_id, body, payload_bytes)
                      VALUES (?1, ?2, ?3)",
-                    params![
-                        draft.receipt_id.as_str(),
-                        &draft.payload_body,
-                        payload_bytes
-                    ],
-                )
-                .map_err(StoreError::from_sqlite)?;
+                params![
+                    draft.receipt_id.as_str(),
+                    &draft.payload_body,
+                    payload_bytes
+                ],
+            )
+            .map_err(StoreError::from_sqlite)?;
 
-            bump_visible_revision_in_tx(&tx.tx, draft.now_ms)?;
+        bump_visible_revision_in_tx(&tx.tx, draft.now_ms)?;
 
-            let inserted = query_intake_by_id(&tx.tx, &draft.receipt_id)?
-                .ok_or_else(|| StoreError::IntakeConflict {
-                    reason: "inserted intake row disappeared".to_owned(),
-                })?;
-            Ok(AcceptOutcome::Accepted(inserted))
-        })
+        let inserted = query_intake_by_id(&tx.tx, &draft.receipt_id)?
+            .ok_or_else(|| StoreError::IntakeConflict {
+                reason: "inserted intake row disappeared".to_owned(),
+            })?;
+        Ok(AcceptOutcome::Accepted(inserted))
     }
 
     /// Transitions a `Prepared` receipt to `Queued` if its stop/auth epochs remain valid.
@@ -274,7 +367,7 @@ impl RuntimeStore {
             "SELECT {INTAKE_COLUMNS}
              FROM unified_intake
              WHERE status = 'queued'
-               AND kind = ?1
+               AND kind = ?1 AND scope_key <> '{LEGACY_SCOPE}'
                AND available_at_ms <= ?2
                AND NOT EXISTS (
                    SELECT 1 FROM session_control_state c
@@ -335,6 +428,45 @@ impl RuntimeStore {
         lease: &HostExecutionLease,
         req: &IntakeClaimRequest,
     ) -> StoreResult<IntakeClaimOutcome> {
+        self.claim_checked(lease, req, None, None)
+    }
+
+    /// The assignment snapshot and the durable lease must win the same transaction.
+    pub fn claim_work_assignment(
+        &self,
+        lease: &HostExecutionLease,
+        scope: &super::RouterTaskScope,
+        assignment: &super::RouterAssignment,
+        req: &IntakeClaimRequest,
+    ) -> StoreResult<IntakeClaimOutcome> {
+        self.claim_checked(lease, req, Some((scope, assignment)), None)
+    }
+
+    /// Claims a work assignment using a fresh `AttemptId` already fenced in
+    /// `receipt_snapshots`, preserving the `dispatch`-time SQL start fence.
+    pub fn claim_work_assignment_with_attempt(
+        &self,
+        lease: &HostExecutionLease,
+        scope: &super::RouterTaskScope,
+        assignment: &super::RouterAssignment,
+        req: &IntakeClaimRequest,
+        attempt_id: &AttemptId,
+    ) -> StoreResult<IntakeClaimOutcome> {
+        self.claim_checked(
+            lease,
+            req,
+            Some((scope, assignment)),
+            Some(attempt_id),
+        )
+    }
+
+    fn claim_checked(
+        &self,
+        lease: &HostExecutionLease,
+        req: &IntakeClaimRequest,
+        assignment: Option<(&super::RouterTaskScope, &super::RouterAssignment)>,
+        explicit_attempt_id: Option<&AttemptId>,
+    ) -> StoreResult<IntakeClaimOutcome> {
         self.with_short_write_tx(|tx| {
             lease.verify_in_tx(&tx.tx, self)?;
             let now_ms = self.intake_now_ms(req.now_ms);
@@ -352,9 +484,24 @@ impl RuntimeStore {
                     reason: "not_found",
                 });
             };
-            if row.status != IntakeStatus::Queued {
+            if row.status != IntakeStatus::Queued && !(assignment.is_some() && row.status==IntakeStatus::Failed) {
                 return Ok(IntakeClaimOutcome::NotClaimable {
                     reason: "not_queued",
+                });
+            }
+            if let Some((scope, a)) = assignment {
+                if let Some(attempt) = explicit_attempt_id
+                    && (row.attempt_id.as_ref() == Some(attempt)
+                        || a.attempt_id.as_deref() == Some(attempt.as_str()))
+                {
+                    return Err(StoreError::RouterTaskConflict);
+                }
+                super::assignments::check_claim(&tx.tx, scope, a, req, &row)?;
+            } else if row.assignment_id.is_some()
+                || row.scope_key == LEGACY_SCOPE
+            {
+                return Ok(IntakeClaimOutcome::NotClaimable {
+                    reason: "assignment_required",
                 });
             }
             if row.available_at_ms > now_ms {
@@ -420,6 +567,9 @@ impl RuntimeStore {
                 i64::try_from(ctrl.stop_epoch).unwrap_or(i64::MAX);
             let auth_floor_db =
                 i64::try_from(ctrl.auth_epoch).unwrap_or(i64::MAX);
+            let chosen_attempt = explicit_attempt_id
+                .cloned()
+                .unwrap_or_else(AttemptId::generate);
             let affected = tx
                 .tx
                 .execute(
@@ -433,14 +583,14 @@ impl RuntimeStore {
                          attempts = attempts + 1,
                          updated_at_ms = ?6
                      WHERE receipt_id = ?7
-                       AND status = 'queued'
+                       AND (status='queued' OR (status='failed' AND assignment_id IS NOT NULL))
                        AND available_at_ms <= ?6
                        AND stop_epoch >= ?8
                        AND auth_epoch >= ?9",
                     params![
                         slot_db,
                         req.session_id.as_ref().map(SessionId::as_str),
-                        AttemptId::generate().as_str(),
+                        chosen_attempt.as_str(),
                         req.submission_id.as_deref(),
                         req.lease_until_ms,
                         now_ms,
@@ -461,6 +611,9 @@ impl RuntimeStore {
                 .ok_or_else(|| StoreError::IntakeConflict {
                     reason: "claimed intake row disappeared".to_owned(),
                 })?;
+            if let Some((_,a))=assignment{
+                super::assignments::record_claim(&tx.tx,a,&updated)?;
+            }
             Ok(IntakeClaimOutcome::Claimed(Box::new(updated)))
         })
     }
@@ -550,7 +703,7 @@ fn verify_active_attempt_in_tx(
     Ok(row)
 }
 
-fn bump_visible_revision_in_tx(
+pub(super) fn bump_visible_revision_in_tx(
     tx: &Transaction<'_>,
     now_ms: i64,
 ) -> StoreResult<u64> {
@@ -571,7 +724,7 @@ fn bump_visible_revision_in_tx(
     Ok(u64::try_from(rev).unwrap_or(0))
 }
 
-fn read_scope_control_in_tx(
+pub(super) fn read_scope_control_in_tx(
     conn: &rusqlite::Connection,
     root_session_id: &str,
     scope_key: &str,

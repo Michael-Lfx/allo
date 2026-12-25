@@ -368,6 +368,33 @@ fn continuation_id(router_id: &str, goal: &OpenGoal) -> Option<u128> {
     Some(u128::from_le_bytes(hash.finalize()[..16].try_into().ok()?))
 }
 
+fn load_goal_receipts(
+    queue: &flowy_agent_core::AcceptanceQueue,
+    router_id: &str,
+    workers: &[SessionRecord],
+    open_goals: &[OpenGoal],
+) -> std::io::Result<Vec<AcceptedMessage>> {
+    let mut roots = Vec::with_capacity(1 + workers.len());
+    roots.push(router_id);
+    roots.extend(workers.iter().map(|worker| worker.id.as_str()));
+    let mut receipt_ids: Vec<&str> = workers
+        .iter()
+        .flat_map(|worker| worker.revision_ledger.iter())
+        .filter_map(|rev| rev.receipt_id.as_deref())
+        .collect();
+    for goal in open_goals {
+        for step in &goal.steps {
+            if let Some(id) = step.receipt_id.as_deref() {
+                receipt_ids.push(id);
+            }
+            if let Some(id) = step.revision_receipt_id.as_deref() {
+                receipt_ids.push(id);
+            }
+        }
+    }
+    queue.receipts_for_roots(&roots, &receipt_ids)
+}
+
 impl AgentRuntime {
     /// Called under the dispatch lock. On new work preserve proven results
     /// before a reused worker can overwrite the (origin, worker) result slot.
@@ -379,8 +406,13 @@ impl AgentRuntime {
         queue: &flowy_agent_core::AcceptanceQueue,
         new_dispatch: bool,
     ) -> Result<(), &'static str> {
-        let receipts = queue.all().map_err(|_| "STORAGE_ERROR")?;
         let workers = engine.child_sessions(router_id);
+        let open_goals = engine
+            .with_session(router_id, |record| record.open_goals.clone())
+            .unwrap_or_default();
+        let receipts =
+            load_goal_receipts(queue, router_id, &workers, &open_goals)
+                .map_err(|_| "STORAGE_ERROR")?;
         engine
             .update_open_goals(router_id, |record| {
                 if new_dispatch {
@@ -665,13 +697,14 @@ fn drive_selected_goal(
     {
         return;
     }
+    let workers = engine.child_sessions(router_id);
+    let queue =
+        flowy_agent_core::AcceptanceQueue::new(harness.state.root.clone());
     let Ok(receipts) =
-        flowy_agent_core::AcceptanceQueue::new(harness.state.root.clone())
-            .all()
+        load_goal_receipts(&queue, router_id, &workers, &current.open_goals)
     else {
         return;
     };
-    let workers = engine.child_sessions(router_id);
     if engine
         .update_open_goals(router_id, |record| {
             refresh_goals(record, &receipts, &workers)

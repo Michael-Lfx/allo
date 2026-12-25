@@ -32,13 +32,21 @@ pub struct PreparedPinCandidate {
     pub has_running_work: bool,
 }
 
+// Project the public WorkQueueItem DTO from receipts; payloads are fetched only for full item reads.
+pub(super) const SELECT_WORK:&str="SELECT u.receipt_id,u.session_id,
+    (SELECT scope_id FROM task_scopes s WHERE s.task_id=u.receipt_id ORDER BY created_at_ms LIMIT 1),
+    CASE u.status WHEN 'claimed' THEN 'running' WHEN 'prepared' THEN 'queued'
+        WHEN 'dead' THEN 'failed' WHEN 'needs_verification' THEN 'failed' ELSE u.status END,
+    u.priority,u.assigned_slot,p.body,u.created_at_ms,u.updated_at_ms
+    FROM unified_intake u JOIN intake_payloads p USING(receipt_id) WHERE u.kind='work'";
+
 impl RuntimeStore {
-    /// Counts currently queued (`status = 'queued'`) items in `work_queue`.
+    /// Counts currently queued (`status = 'queued'`) items in the Work projection.
     pub fn pending_work_count(&self) -> StoreResult<usize> {
         let conn = self.lock_conn()?;
         let count: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM work_queue WHERE status = 'queued'",
+                "SELECT COUNT(*) FROM unified_intake WHERE kind='work' AND status IN ('prepared','queued')",
                 [],
                 |row| row.get(0),
             )
@@ -55,9 +63,9 @@ impl RuntimeStore {
         let conn = self.lock_conn()?;
         let row = conn
             .query_row(
-                "SELECT task_id, session_id, task_scope_id, status, priority,
-                        assigned_slot, payload_json, created_at_ms, updated_at_ms
-                 FROM work_queue WHERE task_id = ?1",
+                &format!("{SELECT_WORK} AND u.receipt_id=?1 UNION ALL
+                    SELECT task_id,session_id,task_scope_id,status,priority,assigned_slot,payload_json,created_at_ms,updated_at_ms
+                    FROM work_queue WHERE task_id=?1 AND NOT EXISTS(SELECT 1 FROM unified_intake WHERE receipt_id=?1)"),
                 params![task_id.as_str()],
                 read_work_queue_row,
             )
@@ -72,11 +80,7 @@ impl RuntimeStore {
         let conn = self.lock_conn()?;
         let mut stmt = conn
             .prepare(
-                "SELECT task_id, session_id, task_scope_id, status, priority,
-                        assigned_slot, payload_json, created_at_ms, updated_at_ms
-                 FROM work_queue
-                 WHERE status = 'running'
-                 ORDER BY created_at_ms ASC",
+                &format!("{SELECT_WORK} AND u.status IN ('claimed','running') ORDER BY u.created_at_ms ASC"),
             )
             .map_err(StoreError::from_sqlite)?;
         let mut rows = stmt.query([]).map_err(StoreError::from_sqlite)?;
@@ -233,7 +237,7 @@ impl RuntimeStore {
         Ok(entries)
     }
 
-    /// Lists all `task_id` values in `work_queue` owned by `session_id`, newest first.
+    /// Lists all `task_id` values in the Work projection owned by `session_id`, newest first.
     pub fn list_task_ids_for_session(
         &self,
         session_id: &str,
@@ -241,8 +245,8 @@ impl RuntimeStore {
         let conn = self.lock_conn()?;
         let mut stmt = conn
             .prepare(
-                "SELECT task_id FROM work_queue
-                 WHERE session_id = ?1
+                "SELECT receipt_id FROM unified_intake
+                 WHERE kind='work' AND session_id = ?1
                  ORDER BY updated_at_ms DESC, rowid DESC",
             )
             .map_err(StoreError::from_sqlite)?;
@@ -587,9 +591,9 @@ impl RuntimeStore {
                               AND rp.state IN ('planned', 'in_progress')
                         ),
                         EXISTS(
-                            SELECT 1 FROM work_queue wq
-                            WHERE wq.task_id = w.task_id
-                              AND wq.status = 'running'
+                            SELECT 1 FROM unified_intake wq
+                            WHERE wq.receipt_id=w.task_id AND wq.kind='work'
+                              AND wq.status IN ('claimed','running')
                         )
                  FROM mutation_wal w
                  LEFT JOIN wal_rollback_pins p

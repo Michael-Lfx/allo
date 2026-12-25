@@ -46,9 +46,6 @@ impl AgentRuntime {
             // settle (e.g. disambiguation cards) without occupying a slot.
             let max_passes = max_slots.saturating_add(16);
             for _ in 0..max_passes {
-                if harness.in_flight_work_count() >= max_slots {
-                    break;
-                }
                 let h = Arc::clone(&harness);
                 match tokio::task::spawn_blocking(move || h.run_accepted_once())
                     .await
@@ -64,9 +61,6 @@ impl AgentRuntime {
                         break;
                     }
                 }
-            }
-            if harness.in_flight_work_count() >= max_slots {
-                return;
             }
             let delay_ms = harness.next_autonomous_wakeup_delay_ms();
             let Some(delay_ms) = delay_ms else {
@@ -130,11 +124,15 @@ impl AgentRuntime {
         if !self.can_run_turns() {
             return None;
         }
-        if self.in_flight_work_count() >= self.max_concurrent_works() {
-            // Every concurrency slot is occupied; a finishing turn will call
-            // `kick_autonomous_drain` upon completion.
+        let Ok(Some(_receipt_store)) =
+            flowy_agent_store::RuntimeStore::shared_receipt_store(
+                &self.state.root,
+                false,
+            )
+        else {
             return None;
-        }
+        };
+        let full = self.in_flight_work_count() >= self.max_concurrent_works();
         let engine = lock(&self.engine).clone();
         let active_claim_ids: std::collections::HashSet<String> =
             lock(&self.state.active_claims).keys().cloned().collect();
@@ -142,7 +140,7 @@ impl AgentRuntime {
         let now = now_ms();
         let queue_for_wakeup = AcceptanceQueue::new(self.state.root.clone());
         let store_for_wakeup = self.state.artifact_store.get();
-        let receipts = queue_for_wakeup.all().ok()?;
+        let receipts = queue_for_wakeup.active().ok()?;
         let verification_blocked: std::collections::HashSet<String> = receipts
             .iter()
             .filter_map(unsettled_effect_owner)
@@ -170,6 +168,9 @@ impl AgentRuntime {
                     .then(|| self.resolve_unbound_router_readiness_target(r))
                     .flatten();
                 let target = explicit_target.or(resolved_primary.as_deref());
+                if full && !self.is_main_receipt(r, target) {
+                    return false;
+                }
                 if target.is_none() && !self.can_send_new_session_route() {
                     return false;
                 }
@@ -364,40 +365,228 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
     awaiting_result: &mut std::collections::BTreeSet<String>,
 ) -> Vec<(String, ReceiptState)> {
     let mut reconciled = Vec::new();
+    let Ok(Some(_receipt_store)) =
+        flowy_agent_store::RuntimeStore::shared_receipt_store(
+            &state.root,
+            false,
+        )
+    else {
+        return reconciled;
+    };
     let queue = AcceptanceQueue::new(state.root.clone());
-    let Ok(receipts) = queue.replay() else {
+    let Ok(receipts) = queue.reconciliation_receipts() else {
         return reconciled;
     };
     let now = now_ms();
-    let durable_history = std::cell::OnceCell::new();
-    let pool_status_for_completed = |receipt: &AcceptedMessage| {
-        let failed_outcome = receipt
-            .target_session_id
-            .as_deref()
-            .and_then(|sid| engine.session(sid))
-            .zip(receipt.submission_id.as_deref())
-            .is_some_and(|(rec, sub)| {
-                use flowy_agent_core::SubmissionOutcome;
-                match rec.submission_outcomes.get(sub) {
-                    Some(SubmissionOutcome::Partial { .. }) => {
-                        !crate::handle::submit::committed_partial_worker(
-                            &rec, sub,
-                        )
-                    }
-                    Some(
-                        SubmissionOutcome::Failed { .. }
-                        | SubmissionOutcome::Aborted,
-                    ) => true,
-                    _ => false,
-                }
-            });
+    let mut durable_history = std::cell::OnceCell::new();
+    let pool_status_for_record = |record: &flowy_agent_core::SessionRecord,
+                                  sub: &str| {
+        use flowy_agent_core::SubmissionOutcome;
+        let failed_outcome = match record.submission_outcomes.get(sub) {
+            Some(SubmissionOutcome::Partial { .. }) => {
+                !crate::handle::submit::committed_partial_worker(record, sub)
+            }
+            Some(
+                SubmissionOutcome::Failed { .. } | SubmissionOutcome::Aborted,
+            ) => true,
+            _ => false,
+        };
         if failed_outcome {
             flowy_agent_store::WorkQueueStatus::Failed
         } else {
             flowy_agent_store::WorkQueueStatus::Completed
         }
     };
+    let pool_status_for_completed = |receipt: &AcceptedMessage| {
+        receipt
+            .target_session_id
+            .as_deref()
+            .and_then(|sid| engine.session(sid))
+            .zip(receipt.submission_id.as_deref())
+            .map_or(
+                flowy_agent_store::WorkQueueStatus::Completed,
+                |(rec, sub)| pool_status_for_record(&rec, sub),
+            )
+    };
+    let assignment_pool_status = |record: &flowy_agent_core::SessionRecord,
+                                  sub: &str| {
+        use flowy_agent_core::SubmissionOutcome;
+        match record.submission_outcomes.get(sub) {
+            Some(SubmissionOutcome::Aborted) => {
+                flowy_agent_store::WorkQueueStatus::Cancelled
+            }
+            Some(SubmissionOutcome::Failed { .. }) => {
+                flowy_agent_store::WorkQueueStatus::Failed
+            }
+            _ => flowy_agent_store::WorkQueueStatus::Completed,
+        }
+    };
+    let active_work_intake =
+        |receipt_id: &str| -> Option<flowy_agent_store::IntakeRecord> {
+            let rid = flowy_agent_store::ReceiptId::new(receipt_id).ok()?;
+            state
+                .work_pool
+                .existing_runtime_store()
+                .ok()
+                .flatten()
+                .and_then(|store| store.get_intake(&rid).ok().flatten())
+                .filter(|row| {
+                    row.kind == flowy_agent_store::IntakeKind::Work
+                        && !row.is_legacy_work_scope()
+                        && matches!(
+                            row.status,
+                            flowy_agent_store::IntakeStatus::Claimed
+                                | flowy_agent_store::IntakeStatus::Running
+                        )
+                })
+        };
+    let verified_ordinary_work_status =
+        |durable_history: &std::cell::OnceCell<
+            std::io::Result<flowy_agent_core::SessionIndex>,
+        >,
+         receipt: &AcceptedMessage,
+         intake: &flowy_agent_store::IntakeRecord,
+         attempt_id: &str,
+         session_id: &str,
+         submission_id: &str|
+         -> Option<flowy_agent_store::WorkQueueStatus> {
+            if receipt.needs_verification
+                || receipt.pending_effects.iter().any(
+                    flowy_agent_core::PendingExternalEffect::outcome_unobserved,
+                )
+                || state.work_pool.is_boot_recovery_deferred()
+                || state.work_pool.active_slot_task_ids().contains(&receipt.id)
+                || live_attempts
+                    .iter()
+                    .any(|(id, att)| id == &receipt.id && att == attempt_id)
+                || intake.assignment_id.is_some()
+                || intake
+                    .attempt_id
+                    .as_ref()
+                    .map(flowy_agent_store::AttemptId::as_str)
+                    != Some(attempt_id)
+                || intake
+                    .session_id
+                    .as_ref()
+                    .map(flowy_agent_store::SessionId::as_str)
+                    != Some(session_id)
+                || intake.submission_id.as_deref() != Some(submission_id)
+            {
+                return None;
+            }
+            let record = engine.session(session_id)?;
+            let saved = durable_history
+                .get_or_init(|| {
+                    flowy_agent_core::SessionIndex::load(&state.root)
+                })
+                .as_ref()
+                .ok()?
+                .get(session_id)?;
+            if record.role != SessionRole::Worker
+                || saved.role != SessionRole::Worker
+                || saved.root_session_id != record.root_session_id
+                || saved.root_session_id.as_deref()
+                    != Some(intake.root_session_id.as_str())
+                || receipt.router_session_id.as_deref()
+                    != Some(intake.root_session_id.as_str())
+            {
+                return None;
+            }
+            let expected_scope =
+                crate::handle::router::space_state::canonical_context_scope_key(
+                    &saved.origin,
+                    saved.workspace.as_ref().map(|ws| ws.root.as_path()),
+                );
+            if expected_scope.as_deref() != Some(intake.scope_key.as_str()) {
+                return None;
+            }
+            let expected_goal_rev =
+                u64::from(receipt.expected_task_version.unwrap_or(1).max(1));
+            if intake.goal_rev != expected_goal_rev
+                || receipt.expected_task_version.is_some_and(|expected| {
+                    saved
+                        .submission_revisions
+                        .get(submission_id)
+                        .is_some_and(|&rev| rev != expected)
+                })
+            {
+                return None;
+            }
+            if let Some(attr) = saved.submission_attributions.get(submission_id)
+                && (attr
+                    .receipt_id
+                    .as_deref()
+                    .is_some_and(|id| id != receipt.id)
+                    || attr
+                        .attempt_id
+                        .as_deref()
+                        .is_some_and(|id| id != attempt_id)
+                    || attr
+                        .router_session_id
+                        .as_deref()
+                        .is_some_and(|id| id != intake.root_session_id))
+            {
+                return None;
+            }
+            if !saved.submission_outcomes.contains_key(submission_id)
+                || saved.submission_outcomes.get(submission_id)
+                    != record.submission_outcomes.get(submission_id)
+            {
+                return None;
+            }
+            Some(pool_status_for_record(saved, submission_id))
+        };
     for receipt in receipts {
+        if receipt.is_assignment()
+            && !receipt.assignment_acknowledged
+            && receipt.completed_at_ms.is_some()
+            && receipt.lease.is_none()
+            && !receipt.cancelled
+            && !receipt.dead
+            && !receipt.quarantined
+            && !receipt.needs_verification
+            && receipt.pending_effects.is_empty()
+            && !state.work_pool.is_boot_recovery_deferred()
+            && !state.work_pool.active_slot_task_ids().contains(&receipt.id)
+            && let (Some(attempt_id), Some(session_id), Some(submission_id)) = (
+                receipt.last_attempt_id.as_deref(),
+                receipt.target_session_id.as_deref(),
+                receipt.submission_id.as_deref(),
+            )
+            && !live_attempts
+                .iter()
+                .any(|(id, att)| id == &receipt.id && att == attempt_id)
+            && active_work_intake(&receipt.id).is_some()
+            && let Some(record) = engine.session(session_id)
+            && let Some(saved) = durable_history
+                .get_or_init(|| {
+                    flowy_agent_core::SessionIndex::load(&state.root)
+                })
+                .as_ref()
+                .ok()
+                .and_then(|disk| disk.get(session_id))
+            && saved.root_session_id == record.root_session_id
+            && saved.submission_outcomes.contains_key(submission_id)
+            && saved.submission_outcomes.get(submission_id)
+                == record.submission_outcomes.get(submission_id)
+        {
+            let target_status = assignment_pool_status(&record, submission_id);
+            if state
+                .work_pool
+                .reconcile_committed_assignment_attempt(
+                    &receipt.id,
+                    attempt_id,
+                    session_id,
+                    submission_id,
+                    target_status,
+                )
+                .is_err()
+            {
+                awaiting_result.insert(receipt.id.clone());
+                state.report_storage_error();
+                continue;
+            }
+        }
         if receipt.is_assignment()
             && crate::handle::router_tasks::settlement::settle(
                 state, engine, &receipt,
@@ -407,6 +596,50 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
             awaiting_result.insert(receipt.id.clone());
         }
         if receipt.completed_at_ms.is_some() {
+            if !receipt.is_assignment()
+                && let Some(intake) = active_work_intake(&receipt.id)
+            {
+                if receipt.lease.is_none()
+                    && !receipt.cancelled
+                    && !receipt.dead
+                    && !receipt.quarantined
+                    && let (
+                        Some(attempt_id),
+                        Some(session_id),
+                        Some(submission_id),
+                    ) = (
+                        receipt.last_attempt_id.as_deref(),
+                        receipt.target_session_id.as_deref(),
+                        receipt.submission_id.as_deref(),
+                    )
+                    && let Some(target_status) = verified_ordinary_work_status(
+                        &durable_history,
+                        &receipt,
+                        &intake,
+                        attempt_id,
+                        session_id,
+                        submission_id,
+                    )
+                {
+                    if state
+                        .work_pool
+                        .reconcile_committed_work_attempt(
+                            &receipt.id,
+                            attempt_id,
+                            session_id,
+                            submission_id,
+                            target_status,
+                        )
+                        .is_err()
+                    {
+                        awaiting_result.insert(receipt.id.clone());
+                        state.report_storage_error();
+                    }
+                } else {
+                    awaiting_result.insert(receipt.id.clone());
+                }
+                continue;
+            }
             state.work_pool.reconcile_non_terminal_task_status(
                 &receipt.id,
                 pool_status_for_completed(&receipt),
@@ -421,10 +654,14 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
             continue;
         }
         if receipt.dead {
-            state.work_pool.reconcile_non_terminal_task_status(
-                &receipt.id,
-                flowy_agent_store::WorkQueueStatus::Failed,
-            );
+            if !receipt.needs_verification
+                && active_work_intake(&receipt.id).is_none()
+            {
+                state.work_pool.reconcile_non_terminal_task_status(
+                    &receipt.id,
+                    flowy_agent_store::WorkQueueStatus::Failed,
+                );
+            }
             continue;
         }
         // Respect explicit `Released` retries (`lease.is_none() && !quarantined`),
@@ -439,6 +676,7 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
             if live_attempts
                 .iter()
                 .any(|(id, att)| id == &receipt.id && att == attempt_id)
+                || state.work_pool.active_slot_task_ids().contains(&receipt.id)
             {
                 return None;
             }
@@ -494,7 +732,7 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
                                 | flowy_agent_core::SubmissionOutcome::Aborted
                         )
                     );
-                let saved = crate::handle::work_events::commit_result(
+                let commit_outcome = crate::handle::work_events::commit_result(
                     engine,
                     state,
                     crate::handle::work_events::CommitResultInput {
@@ -507,8 +745,12 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
                         error_body: None,
                     },
                     receipt.is_assignment(),
-                )
-                .and_then(|result| {
+                );
+                // `commit_result` may persist updated session outcomes to disk
+                // (including partial writes before an error); invalidate any
+                // cached snapshot before checking disk or later receipts.
+                let _ = durable_history.take();
+                let saved = commit_outcome.and_then(|result| {
                     // A mismatched callback cannot publish an answer. Before
                     // retiring a duplicate lease without a write, prove the
                     // Worker turn itself survived on disk. Read once per pass.
@@ -553,6 +795,54 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
                     continue;
                 }
             }
+            let mut reconciled_active_intake = false;
+            if receipt.is_assignment() {
+                let target_status =
+                    assignment_pool_status(&record, submission_id);
+                if state
+                    .work_pool
+                    .reconcile_committed_assignment_attempt(
+                        &receipt.id,
+                        attempt_id,
+                        session_id,
+                        submission_id,
+                        target_status,
+                    )
+                    .is_err()
+                {
+                    awaiting_result.insert(receipt.id);
+                    state.report_storage_error();
+                    continue;
+                }
+            } else if let Some(intake) = active_work_intake(&receipt.id) {
+                let Some(target_status) = verified_ordinary_work_status(
+                    &durable_history,
+                    &receipt,
+                    &intake,
+                    attempt_id,
+                    session_id,
+                    submission_id,
+                ) else {
+                    awaiting_result.insert(receipt.id);
+                    continue;
+                };
+                if state
+                    .work_pool
+                    .reconcile_committed_work_attempt(
+                        &receipt.id,
+                        attempt_id,
+                        session_id,
+                        submission_id,
+                        target_status,
+                    )
+                    .is_err()
+                {
+                    awaiting_result.insert(receipt.id);
+                    state.report_storage_error();
+                    continue;
+                }
+                reconciled_active_intake = true;
+            }
             match queue.complete_reconciled(&receipt.id, attempt_id, now) {
                 Ok(true) => {
                     if receipt.is_assignment()
@@ -564,10 +854,12 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
                     {
                         awaiting_result.insert(receipt.id.clone());
                     }
-                    state.work_pool.reconcile_non_terminal_task_status(
-                        &receipt.id,
-                        pool_status_for_completed(&receipt),
-                    );
+                    if !receipt.is_assignment() && !reconciled_active_intake {
+                        state.work_pool.reconcile_non_terminal_task_status(
+                            &receipt.id,
+                            pool_status_for_completed(&receipt),
+                        );
+                    }
                     reconciled
                         .push((receipt.id.clone(), ReceiptState::Completed));
                     tracing::info!(

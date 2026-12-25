@@ -322,6 +322,10 @@ pub(super) struct HostState {
     pub(super) active: Mutex<Option<String>>,
     /// Active acceptance receipt claims keyed by `receipt_id`.
     pub(super) active_claims: Mutex<HashMap<String, AcceptedClaim>>,
+    /// Consecutive unstarted pre-start storage rollback counts per ordinary
+    /// receipt ID, capping unstarted rollbacks so persistent storage faults
+    /// still consume durable retry budget and terminate cleanly. Strict leaf lock.
+    pub(super) unstarted_storage_rollbacks: Mutex<HashMap<String, u32>>,
     /// Normalized directory-level read/write leases across all running turns.
     pub(super) workspace_locks: WorkspaceLockTable,
     /// Persistent 4-slot homogeneous Work pool & Wave 0 SQLite bounded queue.
@@ -562,6 +566,7 @@ impl HostState {
             external_tickets: Mutex::default(),
             active: Mutex::new(None),
             active_claims: Mutex::new(HashMap::new()),
+            unstarted_storage_rollbacks: Mutex::new(HashMap::new()),
             workspace_locks: WorkspaceLockTable::new(),
             work_pool: Arc::new(work::WorkPoolCoordinator::new(root)),
             latest_verify_refs: Mutex::new(HashMap::new()),

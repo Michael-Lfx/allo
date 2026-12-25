@@ -61,7 +61,7 @@ fn a_binding_failure_rolls_back_both_queue_and_workspace() -> Test {
     assert!(!store.assignment_eligible(&scope, &read)?);
     assert!(
         store
-            .claim_assignment(&scope, &read, &attempt("premature", 0)?)
+            .take_for_test(&scope, &read, &attempt("premature", 0)?)
             .is_err()
     );
     assert!(!read.ready && read.attempt_id.is_none());
@@ -100,24 +100,24 @@ fn occupied_slot_or_already_running_does_not_confer_an_attempt() -> Test {
     assert_eq!(first.task_id, ordinary.task_id);
     assert!(
         store
-            .claim_assignment(&scope, &a, &attempt("full", 0)?)
+            .take_for_test(&scope, &a, &attempt("full", 0)?)
             .is_err()
     );
     assert_eq!(store.assignment(&scope, &a.assignment_id)?, a);
-    let claimed = store.claim_assignment(&scope, &a, &attempt("left", 1)?)?;
+    let claimed = store.take_for_test(&scope, &a, &attempt("left", 1)?)?;
     assert!(
         store
-            .claim_assignment(&scope, &a, &attempt("lost", 2)?)
+            .take_for_test(&scope, &a, &attempt("lost", 2)?)
             .is_err()
     );
     assert!(
         store
-            .claim_assignment(&scope, &claimed, &attempt("lost", 2)?)
+            .take_for_test(&scope, &claimed, &attempt("lost", 2)?)
             .is_err()
     );
     assert!(
         store
-            .claim_assignment(&scope, &b, &attempt("occupied", 1)?)
+            .take_for_test(&scope, &b, &attempt("occupied", 1)?)
             .is_err()
     );
     assert_eq!(store.assignment(&scope, &b.assignment_id)?, b);
@@ -141,17 +141,34 @@ fn rejected_start_rolls_back_only_the_owning_attempt() -> Test {
     let task = &plan(&store, &scope, 1)?[0];
     let row = ready(&store, &prepare(&store, task, "one")?, "w", "one")?;
     let first = attempt("first", 0)?;
-    let claimed = store.claim_assignment(&scope, &row, &first)?;
-    store.rollback_unstarted_assignment("one", "wrong")?;
+    let claimed = store.take_for_test(&scope, &row, &first)?;
+    let (lease, _) = store.acquire_execution_authority()?;
+    let receipt = ReceiptId::new("one")?;
+    let issued = AttemptId::new(claimed.attempt_id.as_deref().unwrap())?;
+    assert!(
+        store
+            .rollback_unstarted_intake(
+                &lease,
+                &receipt,
+                &AttemptId::new("wrong")?
+            )
+            .is_err()
+    );
     assert_eq!(store.assignment(&scope, &row.assignment_id)?, claimed);
-    store.rollback_unstarted_assignment("one", &first.attempt_id)?;
+    store.rollback_unstarted_intake(&lease, &receipt, &issued)?;
+    lease.mark_clean_exit(&store)?;
     let unstarted = store.assignment(&scope, &row.assignment_id)?;
     assert!(
         unstarted.attempt_id.is_none() && unstarted.submission_id.is_none()
     );
     let second =
-        store.claim_assignment(&scope, &unstarted, &attempt("second", 0)?)?;
-    store.rollback_unstarted_assignment("one", &first.attempt_id)?;
+        store.take_for_test(&scope, &unstarted, &attempt("second", 0)?)?;
+    let (lease, _) = store.acquire_execution_authority()?;
+    assert!(
+        store
+            .rollback_unstarted_intake(&lease, &receipt, &issued)
+            .is_err()
+    );
     assert_eq!(store.assignment(&scope, &row.assignment_id)?, second);
     Ok(())
 }
@@ -163,7 +180,7 @@ fn changed_goal_is_blocked_until_old_effects_are_accounted_for() -> Test {
     let scope = home();
     let task = &plan(&store, &scope, 1)?[0];
     let row = ready(&store, &prepare(&store, task, "old")?, "w", "original")?;
-    let original = store.claim_assignment(&scope, &row, &attempt("old", 0)?)?;
+    let original = store.take_for_test(&scope, &row, &attempt("old", 0)?)?;
     let changed = store.change_router_task(
         &scope,
         &task.task_id,
@@ -177,7 +194,7 @@ fn changed_goal_is_blocked_until_old_effects_are_accounted_for() -> Test {
     )?;
     assert!(
         store
-            .settle_assignment(&scope, &original, AssignmentOutcome::Verified)
+            .finish_for_test(&scope, &original, AssignmentOutcome::Verified)
             .is_err()
     );
     let replacement = prepare(&store, &changed, "new")?;

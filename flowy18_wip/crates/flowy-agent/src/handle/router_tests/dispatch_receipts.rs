@@ -163,13 +163,20 @@ impl DispatchFixture {
         &self,
         accepted: &DispatchWorkResult,
         n: u32,
-    ) -> (String, String) {
+    ) -> (work::WorkSlotLease, String, String) {
         assert!(!accepted.deduplicated);
         let engine = self.engine();
         let id = &accepted.work_id;
         let receipt = &accepted.receipt_id;
-        let attempt = format!("attempt-{n}");
         let submission = format!("submission-{:032x}", 100 + n);
+        let mut worker = engine.session(id).unwrap();
+        let (lease, attempt) = self
+            .handle
+            .inner
+            .state
+            .work_pool
+            .claim_work_for_test(&worker, receipt, &submission, 60_000)
+            .unwrap();
         let claim = self
             .queue
             .take(receipt, &attempt, now_ms(), 60_000)
@@ -181,7 +188,6 @@ impl DispatchFixture {
                 .bind(receipt, &attempt, id, &submission, now_ms())
                 .unwrap()
         );
-        let mut worker = engine.session(id).unwrap();
         let mut attr = worker.receipt_attributions[receipt].clone();
         assert_eq!(attr.origin_message_id.as_deref(), Some(ORIGIN));
         assert_eq!(attr.receipt_id.as_ref(), Some(receipt));
@@ -220,11 +226,11 @@ impl DispatchFixture {
                 },
             )
             .unwrap();
-        (attempt, submission)
+        (lease, attempt, submission)
     }
 
     fn fail(&self, accepted: &DispatchWorkResult, n: u32) {
-        let (attempt, submission) = self.failed_attempt(accepted, n);
+        let (mut lease, attempt, submission) = self.failed_attempt(accepted, n);
         let engine = self.engine();
         let id = &accepted.work_id;
         let receipt = &accepted.receipt_id;
@@ -254,6 +260,7 @@ impl DispatchFixture {
         assert_eq!(committed.submission_id.as_ref(), Some(&submission));
         assert_eq!(commit().result_key, committed.result_key);
         assert!(self.queue.give_up(receipt, &attempt, now_ms()).unwrap());
+        assert!(lease.settle(flowy_agent_store::WorkQueueStatus::Failed));
     }
 
     fn assert_exhausted(&self, next: DispatchWorkRequest) {
@@ -497,12 +504,13 @@ fn rollback_cancel_and_reclaimed_attempts_do_not_spend_extra_retries() {
     // The engine persisted an error, but the receipt was released for retry.
     // Only its final bound attempt and its one committed result count.
     let first = f.send(request(2, false)).unwrap();
-    let (old, _) = f.failed_attempt(&first, 1);
+    let (mut old_lease, old, _) = f.failed_attempt(&first, 1);
     assert!(
         f.queue
             .release(&first.receipt_id, &old, now_ms(), 0)
             .unwrap()
     );
+    assert!(old_lease.settle(flowy_agent_store::WorkQueueStatus::Queued));
     f.fail(&first, 2);
     assert_eq!(f.queue.get(&first.receipt_id).unwrap().unwrap().attempts, 2);
     assert_eq!(

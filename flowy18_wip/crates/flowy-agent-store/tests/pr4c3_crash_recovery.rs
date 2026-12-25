@@ -1072,8 +1072,8 @@ fn recover_unmutated_prepared_edges_tail_identity_races_and_quota_pool_reusable(
             "mark_running" => {
                 racer_conn
                     .execute(
-                        "UPDATE work_queue SET status = 'running', assigned_slot = 1, updated_at_ms = 999
-                         WHERE task_id = ?1",
+                        "UPDATE unified_intake SET status='running',assigned_slot=1,updated_at_ms=999,attempt_id='race',lease_until_ms=2000
+                         WHERE receipt_id=?1",
                         [rtid.as_str()],
                     )
                     .expect("race mark running");

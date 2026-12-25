@@ -17,11 +17,88 @@ use crate::handle::router_submission::PreparedPrimaryRouter;
 use crate::handle::sessions::validate_turn_scope;
 use crate::handle::{
     AcceptanceQueue, AcceptedClaim, AcceptedMessage, AcceptedRun, AgentRuntime,
-    AgentUpdate, AgentWorkspace, Arc, CancelToken, Ordering,
+    AgentUpdate, AgentWorkspace, Arc, CancelToken, HostState, Ordering,
     PrimaryRouterStatus, RECEIPT_SUPERSEDED_ERR, ReceiptState, lock, now_ms,
 };
 
+const MAX_UNSTARTED_STORAGE_ROLLBACKS: u32 = 3;
+const MAX_TRACKED_UNSTARTED_ROLLBACK_KEYS: usize = 1024;
+
+fn try_rollback_unstarted_storage_failure(
+    state: &HostState,
+    queue: &AcceptanceQueue,
+    claimed: &AcceptedMessage,
+    attempt_id: &str,
+    error: &'static str,
+) -> bool {
+    if claimed.is_assignment() {
+        return false;
+    }
+    let prestart_failures = {
+        let mut counts = lock(&state.unstarted_storage_rollbacks);
+        if counts.len() >= MAX_TRACKED_UNSTARTED_ROLLBACK_KEYS
+            && !counts.contains_key(&claimed.id)
+        {
+            counts.clear();
+        }
+        let count = counts.entry(claimed.id.clone()).or_insert(0);
+        *count = count.saturating_add(1);
+        let prestart_failures = *count;
+        drop(counts);
+        prestart_failures
+    };
+    if prestart_failures > MAX_UNSTARTED_STORAGE_ROLLBACKS {
+        return false;
+    }
+    let backoff_ms = super::retry_backoff::release_backoff_for_state(
+        state,
+        prestart_failures,
+    )
+    .max(1);
+    let Ok(Some(next_state)) =
+        queue.release_unstarted(&claimed.id, attempt_id, now_ms(), backoff_ms)
+    else {
+        return false;
+    };
+    state.work_pool.settle_task_status(
+        &claimed.id,
+        flowy_agent_store::WorkQueueStatus::Queued,
+    );
+    state.push_update(AgentUpdate::Receipt {
+        id: claimed.id.clone(),
+        state: next_state,
+    });
+    tracing::warn!(
+        target: "flowy.timeline",
+        event = "submit_unstarted_storage_rollback",
+        receipt_id = %claimed.id,
+        attempt_id = %attempt_id,
+        claimed_attempts = claimed.attempts,
+        prestart_failures,
+        backoff_ms,
+        error,
+        "rolled back unstarted claim attempt after pre-start storage failure"
+    );
+    true
+}
+
 impl AgentRuntime {
+    pub(super) fn is_main_receipt(
+        &self,
+        receipt: &AcceptedMessage,
+        target: Option<&str>,
+    ) -> bool {
+        target.map_or_else(
+            || {
+                receipt
+                    .draft_target
+                    .as_deref()
+                    .is_some_and(|d| d.role == SessionRole::Router)
+            },
+            |id| self.session_role(id) == SessionRole::Router,
+        )
+    }
+
     pub(super) fn is_receipt_workspace_locked(
         &self,
         receipt: &AcceptedMessage,
@@ -162,7 +239,6 @@ impl AgentRuntime {
         probe_clock_jump(&self.state.drain_sleep_until_ms);
         if self.state.shutdown_requested.load(Ordering::Acquire)
             || !self.can_run_turns()
-            || self.in_flight_work_count() >= self.max_concurrent_works()
         {
             return Ok(None);
         }
@@ -171,6 +247,15 @@ impl AgentRuntime {
         {
             return Err("notice.session_storage_failed");
         }
+        let Some(receipt_store) =
+            flowy_agent_store::RuntimeStore::shared_receipt_store(
+                &self.state.root,
+                false,
+            )
+            .map_err(|_| "notice.session_storage_failed")?
+        else {
+            return Ok(None);
+        };
         let engine = lock(&self.engine).clone();
         let mut awaiting_result = std::collections::BTreeSet::new();
         if let Some(engine) = engine {
@@ -196,32 +281,35 @@ impl AgentRuntime {
         let active_claim_ids: std::collections::HashSet<String> =
             lock(&state.active_claims).keys().cloned().collect();
         let queue = AcceptanceQueue::new(state.root.clone());
-        let pending = queue
-            .pending()
+        let mut active = queue
+            .active()
             .map_err(|_| "notice.session_storage_failed")?;
-        let verification_blocked = if pending.iter().any(|r| r.strict_target) {
-            queue
-                .all()
-                .map_err(|_| "notice.session_storage_failed")?
-                .iter()
-                .filter_map(unsettled_effect_owner)
-                .map(str::to_owned)
-                .collect::<std::collections::HashSet<_>>()
-        } else {
-            std::collections::HashSet::new()
-        };
+        let selection_now = now_ms();
+        let mut pending_indices = Vec::new();
+        let mut verification_blocked = std::collections::HashSet::new();
+        for (idx, receipt) in active.iter().enumerate() {
+            if let Some(owner) = unsettled_effect_owner(receipt) {
+                verification_blocked.insert(owner.to_owned());
+            }
+            if receipt.is_claimable(selection_now) {
+                pending_indices.push(idx);
+            }
+        }
+        pending_indices.sort_by_key(|&idx| active[idx].created_at_ms);
         let engine = lock(&self.engine).clone();
         let store = state.artifact_store.get();
-        let mut selected: Option<AcceptedMessage> = None;
-        for receipt in pending {
+        let full = self.in_flight_work_count() >= self.max_concurrent_works();
+        let mut selected_idx: Option<usize> = None;
+        for idx in pending_indices {
+            let receipt = &active[idx];
             if active_claim_ids.contains(&receipt.id)
                 || awaiting_result.contains(&receipt.id)
-                || !self.receipt_ready_for_assignment(&receipt)
+                || !self.receipt_ready_for_assignment(receipt)
             {
                 continue;
             }
-            if self.strict_target_missing(&receipt)
-                || self.receipt_version_stale(&receipt)
+            if self.strict_target_missing(receipt)
+                || self.receipt_version_stale(receipt)
             {
                 if queue.cancel(&receipt.id, now_ms()).unwrap_or(false) {
                     state.work_pool.settle_task_status(
@@ -229,13 +317,13 @@ impl AgentRuntime {
                         flowy_agent_store::WorkQueueStatus::Cancelled,
                     );
                     state.push_update(AgentUpdate::Receipt {
-                        id: receipt.id,
+                        id: receipt.id.clone(),
                         state: ReceiptState::Cancelled,
                     });
                 }
                 continue;
             }
-            if selected.is_some() {
+            if selected_idx.is_some() {
                 continue;
             }
             let explicit_target = receipt
@@ -244,9 +332,12 @@ impl AgentRuntime {
                 .or(receipt.session_hint.as_deref());
             let resolved_primary = explicit_target
                 .is_none()
-                .then(|| self.resolve_unbound_router_readiness_target(&receipt))
+                .then(|| self.resolve_unbound_router_readiness_target(receipt))
                 .flatten();
             let target = explicit_target.or(resolved_primary.as_deref());
+            if full && !self.is_main_receipt(receipt, target) {
+                continue;
+            }
             let ready = match target {
                 // A receipt belongs to the session it was bound/submitted
                 // from. While that session is running, reaping after cancel,
@@ -260,7 +351,7 @@ impl AgentRuntime {
                         || !self.is_session_route_allowed(sid)
                         || self.is_session_busy_or_active(sid)
                         || self.is_blocking_waiting_for_user(sid)
-                        || self.is_receipt_workspace_locked(&receipt))
+                        || self.is_receipt_workspace_locked(receipt))
                 }
                 None => self.can_send_new_session_route(),
             };
@@ -268,7 +359,7 @@ impl AgentRuntime {
                 && engine.as_ref().is_none_or(|eng| {
                     let Some(dep) =
                         crate::handle::work::effective_receipt_dependency(
-                            eng, &receipt,
+                            eng, receipt,
                         )
                     else {
                         return true;
@@ -281,17 +372,47 @@ impl AgentRuntime {
                     )
                 });
             if ready {
-                selected = Some(receipt);
+                selected_idx = Some(idx);
             }
         }
-        let Some(next) = selected else {
+        let Some(selected_idx) = selected_idx else {
             return Ok(None);
         };
+        let next = active.swap_remove(selected_idx);
+        drop(active);
         let mut bytes = [0_u8; 16];
         getrandom::fill(&mut bytes).map_err(|_| "notice.agent_failed")?;
         let submission = u128::from_le_bytes(bytes);
-        let attempt_id = format!("attempt-{submission:032x}");
         let submission_id = format!("submission-{submission:032x}");
+        let worker = next
+            .target_session_id
+            .as_deref()
+            .or(next.session_hint.as_deref())
+            .filter(|sid| self.session_role(sid) == SessionRole::Worker);
+        let (reserved_slot, attempt_id) = if let Some(worker) = worker {
+            if next.is_assignment() {
+                // Assignment activation owns the SQLite claim + start fence
+                // under `dispatch` so pre-activation revocations and edits
+                // observe the exact unstarted assignment revision.
+                (
+                    None,
+                    flowy_agent_store::AttemptId::generate()
+                        .as_str()
+                        .to_owned(),
+                )
+            } else {
+                let (slot, row) =
+                    self.claim_worker_slot(&next, worker, &submission_id)?;
+                let attempt =
+                    row.attempt_id.ok_or("notice.session_storage_failed")?;
+                (Some(slot), attempt.as_str().to_owned())
+            }
+        } else {
+            if next.is_assignment() {
+                return Err("notice.target_changed_reselect");
+            }
+            (None, format!("attempt-{submission:032x}"))
+        };
         let lease_ms = state.accepted_lease_ms.load(Ordering::Acquire).max(50);
         let now = now_ms();
         let take = match next.assignment_id.as_deref() {
@@ -742,6 +863,7 @@ impl AgentRuntime {
                     drop(dispatch);
                 }
             };
+        drop(receipt_store);
         #[cfg(test)]
         {
             let hook = lock(&state.before_accepted_bind_hook).clone();
@@ -770,6 +892,15 @@ impl AgentRuntime {
                 rollback_prepared_primary(&mut prepared_primary);
                 if claimed.is_assignment() {
                     release_unstarted()?;
+                    return Err("notice.session_storage_failed");
+                }
+                if try_rollback_unstarted_storage_failure(
+                    state,
+                    &queue,
+                    &claimed,
+                    &attempt_id,
+                    "notice.session_storage_failed",
+                ) {
                     return Err("notice.session_storage_failed");
                 }
                 settle_and_notify_failed_attempt(
@@ -835,6 +966,7 @@ impl AgentRuntime {
                 text: &claimed.text,
                 submission: Some(submission),
                 pending_claim: Some(pending_claim),
+                reserved_slot,
                 turn_scope: claimed_turn_scope,
                 ..Default::default()
             },
@@ -843,11 +975,6 @@ impl AgentRuntime {
             let started = heartbeat_cancel.is_cancelled();
             heartbeat_cancel.cancel();
             if claimed.is_assignment() && !started {
-                state
-                    .work_pool
-                    .runtime_store()?
-                    .rollback_unstarted_assignment(&claimed.id, &attempt_id)
-                    .map_err(|_| "notice.session_storage_failed")?;
                 release_unstarted()?;
                 return match error {
                     RECEIPT_SUPERSEDED_ERR
@@ -859,6 +986,7 @@ impl AgentRuntime {
                 };
             }
             if error == RECEIPT_SUPERSEDED_ERR {
+                lock(&state.unstarted_storage_rollbacks).remove(&claimed.id);
                 rollback_prepared_primary(&mut prepared_primary);
                 return Ok(None);
             }
@@ -897,6 +1025,18 @@ impl AgentRuntime {
                 }
                 return Ok(None);
             }
+            if !started
+                && error == "notice.session_storage_failed"
+                && try_rollback_unstarted_storage_failure(
+                    state,
+                    &queue,
+                    &claimed,
+                    &attempt_id,
+                    error,
+                )
+            {
+                return Err(error);
+            }
             settle_and_notify_failed_attempt_with_error(
                 state,
                 &queue,
@@ -907,6 +1047,7 @@ impl AgentRuntime {
             );
             return Err(error);
         }
+        lock(&state.unstarted_storage_rollbacks).remove(&claimed.id);
         if let Some(notify_id) = prepared_primary
             .as_mut()
             .and_then(|prep| prep.notify_fold_router.take())

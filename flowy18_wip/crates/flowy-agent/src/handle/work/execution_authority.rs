@@ -60,6 +60,25 @@ impl ExecutionAuthorityGate {
         Ok(())
     }
 
+    /// Hold the lease through one short store operation. The callback cannot
+    /// acquire pool locks or perform work outside the store.
+    pub(super) fn with_lease<T>(
+        &self,
+        action: impl FnOnce(&HostExecutionLease) -> StoreResult<T>,
+    ) -> StoreResult<T> {
+        let guard = lock(&self.lease);
+        let lease =
+            guard
+                .as_ref()
+                .filter(|_| !self.is_denied())
+                .ok_or_else(|| StoreError::ExecutionAuthorityRequired {
+                    reason: "execution authority revoked or closed".to_owned(),
+                })?;
+        let result = action(lease);
+        drop(guard);
+        result
+    }
+
     pub(super) fn has_authority(&self) -> bool {
         !self.denied.load(Ordering::Acquire) && lock(&self.lease).is_some()
     }

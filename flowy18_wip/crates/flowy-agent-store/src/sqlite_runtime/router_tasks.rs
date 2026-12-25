@@ -226,11 +226,22 @@ impl RuntimeStore {
                     return Err(StoreError::RouterTaskConflict);
                 }
             } else if pending != 0 {
-                tx.tx.execute("UPDATE work_queue SET status='cancelled' WHERE status IN ('queued','running') AND task_id IN
-                    (SELECT a.receipt_id FROM task_assignments a JOIN router_tasks t USING(task_id)
-                     WHERE t.root_session_id=?1)",[root_session_id])?;
+                let now=self.intake_now_ms(0);
+                let receipts=tx.tx.prepare("SELECT receipt_id FROM unified_intake WHERE root_session_id=?1 AND status IN ('prepared','queued','claimed','running')")?
+                    .query_map([root_session_id],|row|row.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
+                for receipt in receipts{
+                    super::unified_intake::cancel_receipt(&tx.tx,&receipt,now)?;
+                }
+                super::unified_intake::bump_visible_revision_in_tx(&tx.tx,now)?;
+                // Retain the assignment chain when receipts or operation evidence reference it.
+                tx.tx.execute("UPDATE task_assignments SET phase='cancelled',ready=0,row_rev=row_rev+1
+                    WHERE task_id IN (SELECT task_id FROM router_tasks WHERE root_session_id=?1)
+                    AND phase IN ('prepared','reserved','bound')",[root_session_id])?;
                 tx.tx.execute("DELETE FROM task_assignments WHERE task_id IN
-                    (SELECT task_id FROM router_tasks WHERE root_session_id=?1)",[root_session_id])?;
+                    (SELECT task_id FROM router_tasks WHERE root_session_id=?1)
+                    AND NOT EXISTS (SELECT 1 FROM task_assignments a WHERE a.task_id=task_assignments.task_id AND
+                       (EXISTS(SELECT 1 FROM unified_intake u WHERE u.assignment_id=a.assignment_id)
+                        OR EXISTS(SELECT 1 FROM external_op_intents e WHERE e.assignment_id=a.assignment_id)))",[root_session_id])?;
                 // Empty scope keys are never admitted. This avoids transient
                 // uniqueness collisions with arbitrary local item keys.
                 let changed = tx.tx.execute(

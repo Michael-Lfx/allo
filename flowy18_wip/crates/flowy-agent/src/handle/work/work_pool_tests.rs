@@ -271,6 +271,7 @@ fn out_of_order_claim_behind_locked_head_preserves_head_and_allows_16_queued() {
         )
         .unwrap()
         .expect("slot 0 claimed for t-free");
+    start_test_slot(&mut lease_free, "sess-free");
     assert_eq!(
         pool.task_status_for_test("t-free"),
         Some(WorkQueueStatus::Running)
@@ -332,6 +333,7 @@ fn requeue_at_16_of_16_releases_running_slot_without_sqlite_slot_poisoning() {
         )
         .unwrap()
         .expect("slot 0 claimed");
+    start_test_slot(&mut lease_run, "sess-run");
     assert_eq!(lease_run.slot().as_u8(), 0);
     assert_eq!(
         pool.task_status_for_test("t-run"),
@@ -369,6 +371,7 @@ fn requeue_at_16_of_16_releases_running_slot_without_sqlite_slot_poisoning() {
         )
         .unwrap()
         .expect("slot 0 must be reusable without poisoning");
+    start_test_slot(&mut lease_next, "sess-q-1");
     assert_eq!(lease_next.slot().as_u8(), 0);
     assert_eq!(
         pool.task_status_for_test("q-1"),
@@ -531,7 +534,18 @@ fn boot_reconciles_orphaned_sqlite_running_rows_and_frees_slots() {
     // Seed a live AcceptanceQueue receipt (`t-queued`) plus a crashed orphan (`t-orphan`),
     // and mark BOTH `status = 'running'` on slots 0 and 1 in `runtime.sqlite`.
     let q = AcceptanceQueue::new(&root);
-    let live_receipt = q.accept(None, "still queued after crash", 10).unwrap();
+    let live_receipt = q
+        .accept_strict_with_origin(
+            "sess-live",
+            "still queued after crash",
+            Some("req-orphan-sqlite-running"),
+            flowy_agent_core::DispatchOrigin {
+                router_session_id: Some("sess-live".into()),
+                ..Default::default()
+            },
+            10,
+        )
+        .unwrap();
     {
         let store = RuntimeStore::open(
             root.join("runtime.sqlite"),
@@ -595,6 +609,7 @@ fn boot_reconciles_orphaned_sqlite_running_rows_and_frees_slots() {
         )
         .unwrap()
         .expect("slot 0 must be claimable after orphan recovery");
+    start_test_slot(&mut lease, "sess-fresh");
     assert_eq!(lease.slot().as_u8(), 0);
     assert_eq!(
         pool.task_status_for_test("t-fresh"),
@@ -605,53 +620,275 @@ fn boot_reconciles_orphaned_sqlite_running_rows_and_frees_slots() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+fn test_scope() -> flowy_agent_store::RouterTaskScope {
+    flowy_agent_store::RouterTaskScope {
+        root_session_id: "test-root".into(),
+        scope_key: "home".into(),
+    }
+}
+
+fn start_test_slot(lease: &mut super::WorkSlotLease, session_id: &str) {
+    lease
+        .claim_work(&test_scope(), session_id, "sub-test", None, 30000)
+        .unwrap();
+    lease.bind_execution().unwrap();
+}
+
 #[test]
 fn claim_target_work_in_tx_returns_false_when_sqlite_slot_is_busy() {
     use flowy_agent_store::{
-        BootId, RuntimeStore, SessionId, TaskId, WorkQueueItem, WorkSlotId,
+        IntakeClaimOutcome, IntakeClaimRequest, ReceiptId, SessionId,
+        WorkSlotId,
     };
-
-    let store = RuntimeStore::open_in_memory(
-        BootId::generate(),
-        HostImmutableConfig::default(),
-    )
-    .expect("open in-memory store");
-    store
-        .with_short_write_tx(|tx| {
-            for id in ["t-occupant", "t-contender"] {
-                tx.enqueue_work(&WorkQueueItem {
-                    task_id: TaskId::new(id)?,
-                    session_id: SessionId::new("sess-slot")?,
-                    task_scope_id: None,
-                    status: WorkQueueStatus::Queued,
-                    priority: 0,
-                    assigned_slot: None,
-                    payload_json: "{}".to_owned(),
-                    created_at_ms: 1,
-                    updated_at_ms: 1,
-                })?;
-            }
-            let claimed = tx
-                .claim_next_queued_work(WorkSlotId::new(0)?, 2)?
-                .expect("claim occupant");
-            assert_eq!(claimed.task_id.as_str(), "t-occupant");
-            Ok(())
+    let pool = Arc::new(
+        WorkPoolCoordinator::new_in_memory(scratch_dir("slot-busy")).unwrap(),
+    );
+    for id in ["t-occupant", "t-contender"] {
+        pool.enqueue_task(id, "sess-slot", None, "{}".to_owned())
+            .unwrap();
+    }
+    let mut slot = pool
+        .claim_slot_for_task("t-occupant", "sess-slot", None, false, 4)
+        .unwrap()
+        .unwrap();
+    start_test_slot(&mut slot, "sess-slot");
+    let now = i64::try_from(crate::handle::now_ms()).unwrap();
+    let outcome = pool
+        .with_execution_lease(|store, lease| {
+            store.claim_intake(
+                lease,
+                &IntakeClaimRequest {
+                    receipt_id: ReceiptId::new("t-contender")?,
+                    slot: Some(WorkSlotId::new(0)?),
+                    session_id: Some(SessionId::new("sess-slot")?),
+                    submission_id: Some("contender".into()),
+                    now_ms: now,
+                    lease_until_ms: now + 30000,
+                },
+            )
         })
         .unwrap();
-
-    // Contending for already-busy Slot 0 MUST return false (never swallow error as true).
-    let contender = TaskId::new("t-contender").unwrap();
-    let ok = super::work_queue_sync::claim_target_work_in_tx(
-        &store,
-        &contender,
-        WorkSlotId::new(0).unwrap(),
-        3,
-    )
-    .expect("claim_target_work_in_tx should not error");
-    assert!(!ok, "busy slot must fail closed and return false");
+    assert!(matches!(
+        outcome,
+        IntakeClaimOutcome::NotClaimable {
+            reason: "slot_busy"
+        }
+    ));
     assert_eq!(
-        store.get_work_item(&contender).unwrap().unwrap().status,
-        WorkQueueStatus::Queued
+        pool.task_status_for_test("t-contender"),
+        Some(WorkQueueStatus::Queued)
+    );
+}
+
+#[test]
+fn r10_control_four_slots_freeze_without_waiting_for_sqlite() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    let pool = Arc::new(
+        WorkPoolCoordinator::new_in_memory(scratch_dir("freeze-four")).unwrap(),
+    );
+    let mut slots = Vec::new();
+    let mut guards = Vec::new();
+    for n in 0..4 {
+        let task = format!("freeze-{n}");
+        let worker = format!("worker-{n}");
+        pool.enqueue_task(&task, &worker, None, "{}".to_owned())
+            .unwrap();
+        let mut lease = pool
+            .claim_slot_for_task(&task, &worker, None, false, 4)
+            .unwrap()
+            .unwrap();
+        start_test_slot(&mut lease, &worker);
+        lease.mark_started();
+        let guard = lease.attempt_guard().unwrap();
+        assert!(guard());
+        guards.push(guard);
+        slots.push(lease);
+    }
+    assert_eq!(pool.active_slot_count(), 4);
+    pool.revoke_slots(Some("other-root"), Some("worker-2"), None);
+    assert!(guards[2]());
+    pool.revoke_slots(None, Some("worker-1"), None);
+    assert!(guards[0]() && !guards[1]() && guards[2]() && guards[3]());
+    let (locked, wait) = channel();
+    let (done, release) = channel();
+    std::thread::scope(|threads| {
+        let held = Arc::clone(&pool);
+        threads.spawn(move || {
+            held.with_execution_lease(|store, _| {
+                store.with_short_write_tx(|_| {
+                    locked.send(()).unwrap();
+                    release.recv_timeout(Duration::from_secs(3)).unwrap();
+                    Ok(())
+                })
+            })
+            .unwrap();
+        });
+        wait.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (generation, frozen) = pool.freeze_root("test-root");
+        assert_eq!(frozen.len(), 4);
+        assert!(guards.iter().all(|guard| !guard()));
+        assert!(!pool.can_mark_clean_exit());
+        let (newer, _) = pool.freeze_root("test-root");
+        pool.thaw_root("test-root", generation);
+        assert!(pool.root_frozen("test-root"));
+        done.send(()).unwrap();
+        pool.thaw_root("test-root", newer);
+    });
+    assert!(guards.iter().all(|guard| !guard()));
+    assert_eq!(pool.active_slot_count(), 4);
+    for mut slot in slots {
+        assert!(slot.settle(WorkQueueStatus::Cancelled));
+    }
+    assert!(pool.can_mark_clean_exit());
+}
+
+#[test]
+fn stale_thaw_cannot_clear_new_freeze_after_prior_generation_removed() {
+    let root = scratch_dir("freeze-stale-thaw-aba");
+    let pool = WorkPoolCoordinator::new_in_memory(root.clone())
+        .expect("open in-memory work pool");
+
+    let (gen_a, _) = pool.freeze_root("test-root");
+    assert!(pool.root_frozen("test-root"));
+
+    let (gen_b, _) = pool.freeze_root("test-root");
+    pool.thaw_root("test-root", gen_b);
+    assert!(
+        !pool.root_frozen("test-root"),
+        "B thaw must clear freeze on test-root"
+    );
+
+    // C freezes the same root and keeps it frozen (e.g. persistence failed).
+    let (gen_c, _) = pool.freeze_root("test-root");
+    assert!(
+        pool.root_frozen("test-root"),
+        "C freeze must hold test-root frozen"
+    );
+
+    // A's delayed thaw must not clear C's newer freeze generation.
+    pool.thaw_root("test-root", gen_a);
+    assert!(
+        pool.root_frozen("test-root"),
+        "stale thaw from A must not clear C's newer freeze"
+    );
+
+    pool.thaw_root("test-root", gen_c);
+    assert!(
+        !pool.root_frozen("test-root"),
+        "C thaw must clear freeze on test-root"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn r10_claim_r13_duplicate_and_missing_receipts_never_start() {
+    use std::sync::{
+        Barrier,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let pool = Arc::new(
+        WorkPoolCoordinator::new_in_memory(scratch_dir("claim-race")).unwrap(),
+    );
+    pool.enqueue_task("same", "worker", None, "{}".to_owned())
+        .unwrap();
+    let barrier = Barrier::new(2);
+    let starts = AtomicUsize::new(0);
+    std::thread::scope(|threads| {
+        for _ in 0..2 {
+            threads.spawn(|| {
+                let mut slot = pool
+                    .claim_slot_for_task("same", "worker", None, false, 4)
+                    .unwrap()
+                    .unwrap();
+                barrier.wait();
+                if slot
+                    .claim_work(
+                        &test_scope(),
+                        "worker",
+                        "submission",
+                        None,
+                        30000,
+                    )
+                    .is_ok()
+                {
+                    slot.bind_execution().unwrap();
+                    slot.mark_started();
+                    starts.fetch_add(1, Ordering::SeqCst);
+                    assert!(slot.settle(WorkQueueStatus::Completed));
+                }
+            });
+        }
+    });
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        pool.task_status_for_test("same"),
+        Some(WorkQueueStatus::Completed)
+    );
+    let mut missing = pool
+        .claim_slot_for_task("missing", "worker", None, false, 4)
+        .unwrap()
+        .unwrap();
+    assert!(
+        missing
+            .claim_work(&test_scope(), "worker", "submission", None, 30000)
+            .is_err()
+    );
+    assert!(missing.bind_execution().is_err());
+    drop(missing);
+    assert_eq!(pool.active_slot_count(), 0);
+}
+
+#[test]
+fn r10_claim_rollback_reissues_attempt_and_rejects_cross_scope() {
+    let pool = Arc::new(
+        WorkPoolCoordinator::new_in_memory(scratch_dir("claim-rollback"))
+            .unwrap(),
+    );
+    pool.enqueue_task("retry", "worker", None, "{}".to_owned())
+        .unwrap();
+    let reserve = || {
+        pool.claim_slot_for_task("retry", "worker", None, false, 4)
+            .unwrap()
+            .unwrap()
+    };
+    let mut first = reserve();
+    let mut other = test_scope();
+    other.scope_key = "elsewhere".into();
+    assert!(
+        first
+            .claim_work(&other, "worker", "sub", None, 30000)
+            .is_err()
+    );
+    let old = first
+        .claim_work(&test_scope(), "worker", "sub", None, 30000)
+        .unwrap();
+    let first_guard = first.attempt_guard().unwrap();
+    assert!(!first_guard());
+    first.bind_execution().unwrap();
+    assert!(first_guard());
+    drop(first);
+    assert_eq!(
+        pool.task_status_for_test("retry"),
+        Some(WorkQueueStatus::Queued)
+    );
+    let mut second = reserve();
+    let fresh = second
+        .claim_work(&test_scope(), "worker", "sub2", None, 30000)
+        .unwrap();
+    assert_ne!(old.attempt_id, fresh.attempt_id);
+    second.bind_execution().unwrap();
+    second.mark_started();
+    assert!(!first_guard());
+    let second_guard = second.attempt_guard().unwrap();
+    assert!(second_guard());
+    pool.cancel_tasks(["retry"]).unwrap();
+    assert!(!second_guard());
+    assert!(second.settle(WorkQueueStatus::Completed));
+    assert_eq!(
+        pool.task_status_for_test("retry"),
+        Some(WorkQueueStatus::Cancelled)
     );
 }
 
@@ -961,21 +1198,10 @@ fn reconcile_running_only_frees_running_rows_and_finish_accepted_reports_unsettl
         )
         .unwrap()
         .expect("claim slot 0");
+    start_test_slot(&mut lease, "sess-1");
     pool.settle_task_status("t-cancelled", WorkQueueStatus::Cancelled);
 
-    pool.reconcile_running_task_status(
-        "t-stuck-run",
-        WorkQueueStatus::Completed,
-    );
-    pool.reconcile_running_task_status(
-        "t-cancelled",
-        WorkQueueStatus::Completed,
-    );
-    pool.reconcile_running_task_status(
-        "t-still-queued",
-        WorkQueueStatus::Failed,
-    );
-
+    assert!(lease.settle(WorkQueueStatus::Completed));
     assert_eq!(
         pool.task_status_for_test("t-stuck-run"),
         Some(WorkQueueStatus::Completed)
@@ -990,7 +1216,7 @@ fn reconcile_running_only_frees_running_rows_and_finish_accepted_reports_unsettl
         Some(WorkQueueStatus::Queued),
         "running-only reconciliation must not clobber Queued"
     );
-    lease.release_slot_after_sqlite_settled();
+    assert_eq!(pool.active_slot_count(), 0);
     drop(handle);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -3187,7 +3413,16 @@ fn boot_writer_lock_preserves_live_peer_recovers_after_wouldblock_and_isolates_u
         .unwrap_or(u64::MAX);
         let aq = flowy_agent_core::AcceptanceQueue::new(root.clone());
         let accepted = aq
-            .accept(Some("sess-live"), "live write", now)
+            .accept_strict_with_origin(
+                "sess-live",
+                "live write",
+                Some("req-f4a-live-peer-lock"),
+                flowy_agent_core::DispatchOrigin {
+                    router_session_id: Some("sess-live".into()),
+                    ..Default::default()
+                },
+                now,
+            )
             .expect("accept");
         let taken = aq
             .take(&accepted.id, "att-live", now, 600_000)
@@ -3483,5 +3718,1049 @@ fn boot_writer_lock_preserves_live_peer_recovers_after_wouldblock_and_isolates_u
         drop(exec2);
         drop(reopened);
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn boot_reconciles_non_legacy_claimed_and_running_orphans_preserving_effects_assignment_terminal_and_freeing_slots()
+ {
+    use flowy_agent_core::{AcceptanceQueue, DispatchOrigin, ReceiptState};
+    use flowy_agent_store::{
+        AssignmentDraft, AssignmentPhase, ContentDigest, ExternalOpIntentDraft,
+        ExternalOpState, IntakeClaimOutcome, IntakeClaimRequest, IntakeDraft,
+        IntakeKind, IntakeSettleRequest, IntakeStatus, OperationKey, ReceiptId,
+        RouterTaskDraft, RouterTaskScope, RuntimeStore, SessionId, TaskId,
+        WorkQueueItem, WorkSlotId,
+    };
+
+    let root = scratch_dir("boot-non-legacy-orphans");
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let now_u64 = crate::handle::now_ms();
+    let now = i64::try_from(now_u64).unwrap_or(i64::MAX - 120_000);
+    let scope = RouterTaskScope {
+        root_session_id: "root-crash".to_owned(),
+        scope_key: "home".to_owned(),
+    };
+
+    let (r1_id, att1, r2_id, op2_key, r3_id, assign_id, assign_before, done_id) = {
+        let q = AcceptanceQueue::new(&root);
+        let r1 = q
+            .accept_strict_with_origin(
+                "worker-1",
+                "crashed ordinary non-legacy work",
+                Some("req-nl-boot-1"),
+                DispatchOrigin {
+                    router_session_id: Some("root-crash".into()),
+                    ..Default::default()
+                },
+                now_u64,
+            )
+            .expect("accept r1");
+        let r2 = q
+            .accept_strict_with_origin(
+                "worker-2",
+                "crashed work with unresolved external op",
+                Some("req-nl-boot-2"),
+                DispatchOrigin {
+                    router_session_id: Some("root-crash".into()),
+                    ..Default::default()
+                },
+                now_u64,
+            )
+            .expect("accept r2");
+
+        let store = RuntimeStore::shared_receipt_store(&root, true)
+            .expect("open shared store")
+            .expect("store exists");
+        let (lease, _) = store
+            .acquire_execution_authority()
+            .expect("acquire predecessor lease");
+
+        // Orphan 1: non-legacy `Running` ordinary Work on Slot 0 with unexpired lease.
+        let r1_rid = ReceiptId::new(&r1.id).expect("r1 rid");
+        store
+            .accept_intake(
+                &lease,
+                &IntakeDraft {
+                    receipt_id: r1_rid.clone(),
+                    kind: IntakeKind::Work,
+                    root_session_id: "root-crash".to_owned(),
+                    scope_key: "home".to_owned(),
+                    request_key: r1.id.clone(),
+                    payload_body: "{}".to_owned(),
+                    board_task_id: None,
+                    assignment_id: None,
+                    operation_key: None,
+                    goal_rev: 1,
+                    priority: 0,
+                    session_id: Some(SessionId::new("worker-1").expect("w1")),
+                    initial_status: IntakeStatus::Queued,
+                    available_at_ms: now,
+                    now_ms: now,
+                },
+            )
+            .expect("accept r1 intake");
+        let IntakeClaimOutcome::Claimed(c1) = store
+            .claim_intake(
+                &lease,
+                &IntakeClaimRequest {
+                    receipt_id: r1_rid.clone(),
+                    submission_id: Some("sub-boot-1".to_owned()),
+                    slot: Some(WorkSlotId::new(0).expect("slot 0")),
+                    session_id: Some(SessionId::new("worker-1").expect("w1")),
+                    lease_until_ms: now + 60_000,
+                    now_ms: now,
+                },
+            )
+            .expect("claim r1")
+        else {
+            panic!("expected r1 claim");
+        };
+        let att1 = c1.attempt_id.clone().expect("att1");
+        store
+            .bind_intake_execution(
+                &lease,
+                &r1_rid,
+                &att1,
+                &SessionId::new("worker-1").expect("w1"),
+                "sub-boot-1",
+                now,
+            )
+            .expect("bind r1");
+        assert!(
+            q.take(&r1.id, att1.as_str(), now_u64, 60_000)
+                .expect("take r1")
+                .is_some()
+        );
+
+        // Orphan 2: non-legacy `Claimed` Work on Slot 1 with unresolved `external_op_intents`.
+        let r2_rid = ReceiptId::new(&r2.id).expect("r2 rid");
+        store
+            .accept_intake(
+                &lease,
+                &IntakeDraft {
+                    receipt_id: r2_rid.clone(),
+                    kind: IntakeKind::Work,
+                    root_session_id: "root-crash".to_owned(),
+                    scope_key: "home".to_owned(),
+                    request_key: r2.id.clone(),
+                    payload_body: "{}".to_owned(),
+                    board_task_id: None,
+                    assignment_id: None,
+                    operation_key: None,
+                    goal_rev: 1,
+                    priority: 0,
+                    session_id: Some(SessionId::new("worker-2").expect("w2")),
+                    initial_status: IntakeStatus::Queued,
+                    available_at_ms: now,
+                    now_ms: now,
+                },
+            )
+            .expect("accept r2 intake");
+        let IntakeClaimOutcome::Claimed(c2) = store
+            .claim_intake(
+                &lease,
+                &IntakeClaimRequest {
+                    receipt_id: r2_rid.clone(),
+                    submission_id: Some("sub-boot-2".to_owned()),
+                    slot: Some(WorkSlotId::new(1).expect("slot 1")),
+                    session_id: Some(SessionId::new("worker-2").expect("w2")),
+                    lease_until_ms: now + 60_000,
+                    now_ms: now,
+                },
+            )
+            .expect("claim r2")
+        else {
+            panic!("expected r2 claim");
+        };
+        let att2 = c2.attempt_id.clone().expect("att2");
+        let op2_key = OperationKey::new("op-boot-orphan-2").expect("op2");
+        store
+            .record_external_op_intent(
+                &lease,
+                &ExternalOpIntentDraft {
+                    op_key: op2_key.clone(),
+                    receipt_id: r2_rid.clone(),
+                    assignment_id: None,
+                    attempt_id: att2.clone(),
+                    action_kind: "send_webhook".to_owned(),
+                    target_summary: "https://example.invalid/hook".to_owned(),
+                    args_digest: ContentDigest::from_bytes(b"hook-payload"),
+                    now_ms: now,
+                },
+            )
+            .expect("record op2");
+        assert!(
+            q.take(&r2.id, att2.as_str(), now_u64, 60_000)
+                .expect("take r2")
+                .is_some()
+        );
+
+        // Orphan 3: non-legacy Assignment `Claimed` on Slot 2 with unexpired lease.
+        let jobs = store
+            .save_router_tasks(
+                &scope,
+                "origin-crash",
+                None,
+                &[RouterTaskDraft {
+                    item_key: "assign-job".to_owned(),
+                    title: "Assign Job".to_owned(),
+                    acceptance: "Verify".to_owned(),
+                    depends_on: Vec::new(),
+                }],
+            )
+            .expect("save task");
+        let prepared = store
+            .prepare_assignments(
+                &scope,
+                &jobs[0].task_id,
+                jobs[0].goal_rev,
+                &[AssignmentDraft {
+                    slot_key: "worker-slot".to_owned(),
+                    required: true,
+                    operation_key: "op-assign-boot-3".to_owned(),
+                    grant_id: "origin-crash".to_owned(),
+                    origin_id: "origin-crash".to_owned(),
+                    fingerprint: ContentDigest::from_bytes(b"assign-boot"),
+                }],
+            )
+            .expect("prepare");
+        let reserved = store
+            .reserve_assignment(&scope, &prepared[0], "worker-3", 1)
+            .expect("reserve");
+        let r3_rid =
+            ReceiptId::new("assignment-accepted-boot-3").expect("r3 rid");
+        let bound = store
+            .bind_assignment(
+                &scope,
+                &reserved,
+                &WorkQueueItem {
+                    task_id: TaskId::new(r3_rid.as_str()).expect("r3 tid"),
+                    session_id: SessionId::new("worker-3").expect("w3"),
+                    task_scope_id: None,
+                    status: WorkQueueStatus::Queued,
+                    priority: 0,
+                    assigned_slot: None,
+                    payload_json: "{}".to_owned(),
+                    created_at_ms: now,
+                    updated_at_ms: now,
+                },
+                None,
+                "[]",
+            )
+            .expect("bind assignment");
+        let published = store
+            .publish_assignment(&scope, &bound)
+            .expect("publish assignment");
+        let IntakeClaimOutcome::Claimed(_) = store
+            .claim_work_assignment(
+                &lease,
+                &scope,
+                &published,
+                &IntakeClaimRequest {
+                    receipt_id: r3_rid.clone(),
+                    submission_id: Some("sub-assign-boot-3".to_owned()),
+                    slot: Some(WorkSlotId::new(2).expect("slot 2")),
+                    session_id: Some(SessionId::new("worker-3").expect("w3")),
+                    lease_until_ms: now + 60_000,
+                    now_ms: now,
+                },
+            )
+            .expect("claim assignment")
+        else {
+            panic!("expected assignment claim");
+        };
+        let assign_before = store
+            .assignment(&scope, &published.assignment_id)
+            .expect("assignment before crash");
+        assert_eq!(assign_before.phase, AssignmentPhase::Bound);
+        assert!(assign_before.attempt_id.is_some());
+        assert_eq!(assign_before.outcome, None);
+
+        // Terminal Completed row on Slot 3 (settled before crash; must remain Completed).
+        let done_rid = ReceiptId::new("nl-boot-terminal-done").expect("done");
+        store
+            .accept_intake(
+                &lease,
+                &IntakeDraft {
+                    receipt_id: done_rid.clone(),
+                    kind: IntakeKind::Work,
+                    root_session_id: "root-crash".to_owned(),
+                    scope_key: "home".to_owned(),
+                    request_key: "nl-boot-terminal-done".to_owned(),
+                    payload_body: "{}".to_owned(),
+                    board_task_id: None,
+                    assignment_id: None,
+                    operation_key: None,
+                    goal_rev: 1,
+                    priority: 0,
+                    session_id: Some(
+                        SessionId::new("worker-done").expect("wd"),
+                    ),
+                    initial_status: IntakeStatus::Queued,
+                    available_at_ms: now,
+                    now_ms: now,
+                },
+            )
+            .expect("accept done");
+        let IntakeClaimOutcome::Claimed(cd) = store
+            .claim_intake(
+                &lease,
+                &IntakeClaimRequest {
+                    receipt_id: done_rid.clone(),
+                    submission_id: Some("sub-done".to_owned()),
+                    slot: Some(WorkSlotId::new(3).expect("slot 3")),
+                    session_id: Some(
+                        SessionId::new("worker-done").expect("wd"),
+                    ),
+                    lease_until_ms: now + 60_000,
+                    now_ms: now,
+                },
+            )
+            .expect("claim done")
+        else {
+            panic!("expected done claim");
+        };
+        let att_done = cd.attempt_id.clone().expect("att_done");
+        store
+            .settle_intake(
+                &lease,
+                &IntakeSettleRequest {
+                    receipt_id: done_rid.clone(),
+                    attempt_id: att_done,
+                    goal_rev: cd.goal_rev,
+                    auth_epoch: cd.auth_epoch,
+                    stop_epoch: cd.stop_epoch,
+                    terminal_status: IntakeStatus::Completed,
+                    delivery_path: None,
+                    delivery_sha256: None,
+                    error_summary: None,
+                    followup_key: None,
+                    now_ms: now,
+                },
+            )
+            .expect("settle done");
+
+        // Drop lease WITHOUT mark_clean_exit to simulate an abrupt process crash!
+        (
+            r1_rid,
+            att1,
+            r2_rid,
+            op2_key,
+            r3_rid,
+            published.assignment_id,
+            assign_before,
+            done_rid,
+        )
+    };
+
+    // Successor host boots: must reconcile all 3 non-legacy orphans without auto-resending,
+    // preserve unknown effects, assignment state, and terminal Completed row, and free slots 0..3.
+    let handle = crate::AgentHandle::with_config(
+        root.clone(),
+        crate::LlmConfig::default(),
+    );
+    let pool = handle.work_pool();
+    assert!(pool.observed_unclean_prev_host());
+    let rt = pool.ensure_store().expect("successor store");
+
+    let row1 = rt.get_intake(&r1_id).expect("r1").expect("r1 exists");
+    assert_eq!(row1.status, IntakeStatus::Failed);
+    assert_eq!(row1.assigned_slot, None);
+    assert_eq!(row1.lease_until_ms, None);
+    assert_eq!(row1.attempt_id, Some(att1));
+    assert_eq!(
+        handle.receipt_state(r1_id.as_str()),
+        Some(ReceiptState::Dead),
+        "crashed non-legacy Work must not be auto-requeued into Retrying"
+    );
+
+    let row2 = rt.get_intake(&r2_id).expect("r2").expect("r2 exists");
+    assert_eq!(row2.status, IntakeStatus::NeedsVerification);
+    assert_eq!(row2.assigned_slot, None);
+    assert_eq!(row2.lease_until_ms, None);
+    let op2_after = rt.get_external_op(&op2_key).expect("op2").expect("op2");
+    assert_eq!(op2_after.state, ExternalOpState::Unknown);
+    assert!(op2_after.reconciliation_evidence.is_some());
+    let receipt2 = handle.receipt_by_id(r2_id.as_str()).expect("receipt2");
+    assert!(receipt2.dead && receipt2.needs_verification);
+    assert!(receipt2.lease.is_none());
+
+    let row3 = rt.get_intake(&r3_id).expect("r3").expect("r3 exists");
+    assert_eq!(row3.status, IntakeStatus::Failed);
+    assert_eq!(row3.assigned_slot, None);
+    assert_eq!(row3.lease_until_ms, None);
+    let assign_after = rt.assignment(&scope, &assign_id).expect("assign after");
+    assert_eq!(
+        assign_after, assign_before,
+        "boot orphan reconciliation must not mutate or clear task_assignments"
+    );
+    assert!(
+        !rt.assignment_eligible(&scope, &assign_after)
+            .expect("eligible")
+    );
+
+    assert_eq!(
+        rt.get_intake(&done_id).expect("done").unwrap().status,
+        IntakeStatus::Completed,
+        "terminal Completed row must never be overwritten at boot"
+    );
+
+    // Slots 0, 1, 2 must all be immediately claimable by fresh non-legacy Work!
+    let mut fresh_leases = Vec::new();
+    for idx in 0..3 {
+        let tid = format!("fresh-after-boot-{idx}");
+        let sid = format!("sess-fresh-{idx}");
+        pool.enqueue_task(&tid, &sid, Some(&ws), "{}".to_owned())
+            .expect("enqueue fresh");
+        let mut slot_lease = pool
+            .claim_slot_for_task(
+                &tid,
+                &sid,
+                Some(&ws),
+                true,
+                WORK_POOL_MAX_SLOTS,
+            )
+            .expect("claim slot")
+            .expect("slot must be free");
+        assert_eq!(usize::from(slot_lease.slot().as_u8()), idx);
+        start_test_slot(&mut slot_lease, &sid);
+        fresh_leases.push(slot_lease);
+    }
+    for mut slot_lease in fresh_leases {
+        assert!(slot_lease.settle(WorkQueueStatus::Completed));
+    }
+
+    drop(rt);
+    handle.prepare_shutdown();
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn reconcile_orphaned_running_preserves_live_slot_and_frozen_root_propagates_errors_and_reports_true_count()
+ {
+    use flowy_agent_store::{
+        IntakeClaimOutcome, IntakeClaimRequest, IntakeDraft, IntakeKind,
+        IntakeStatus, ReceiptId, SessionId, WorkSlotId,
+    };
+    use std::collections::BTreeSet;
+
+    let root = scratch_dir("orphan-live-frozen-err-count");
+    let pool = Arc::new(WorkPoolCoordinator::new(root.clone()));
+    pool.acquire_execution_authority()
+        .expect("acquire execution authority");
+
+    let now =
+        i64::try_from(crate::handle::now_ms()).unwrap_or(i64::MAX - 120_000);
+
+    // 1. Active live slot on Slot 0 (`t-live`) MUST NOT be disturbed or counted.
+    pool.enqueue_task("t-live", "w-live", None, "{}".to_owned())
+        .expect("enqueue live");
+    let mut live_lease = pool
+        .claim_slot_for_task(
+            "t-live",
+            "w-live",
+            None,
+            false,
+            WORK_POOL_MAX_SLOTS,
+        )
+        .expect("claim live slot")
+        .expect("slot 0");
+    start_test_slot(&mut live_lease, "w-live");
+    live_lease.mark_started();
+    let live_guard = live_lease.attempt_guard().expect("live guard");
+    assert!(live_guard());
+
+    // 2. Seed two non-legacy orphans NOT backed by `self.slots`:
+    //    - `t-orphan` on Slot 1 (Running)
+    //    - `t-frozen` on Slot 2 (Claimed, under frozen root `frozen-root`)
+    //    plus an already-terminal `Completed` row `t-done`.
+    pool.enqueue_task("t-orphan", "w-orphan", None, "{}".to_owned())
+        .expect("enqueue orphan");
+    pool.enqueue_task("t-done", "w-done", None, "{}".to_owned())
+        .expect("enqueue done");
+    pool.settle_task_status("t-done", WorkQueueStatus::Completed);
+
+    pool.with_execution_lease(|store, lease| {
+        let orphan_rid = ReceiptId::new("t-orphan")?;
+        let IntakeClaimOutcome::Claimed(co) = store.claim_intake(
+            lease,
+            &IntakeClaimRequest {
+                receipt_id: orphan_rid.clone(),
+                submission_id: Some("sub-orphan".to_owned()),
+                slot: Some(WorkSlotId::new(1)?),
+                session_id: Some(SessionId::new("w-orphan")?),
+                lease_until_ms: now + 60_000,
+                now_ms: now,
+            },
+        )?
+        else {
+            panic!("expected orphan claim");
+        };
+        store.bind_intake_execution(
+            lease,
+            &orphan_rid,
+            co.attempt_id.as_ref().expect("att"),
+            &SessionId::new("w-orphan")?,
+            "sub-orphan",
+            now,
+        )?;
+
+        let frozen_rid = ReceiptId::new("t-frozen")?;
+        store.accept_intake(
+            lease,
+            &IntakeDraft {
+                receipt_id: frozen_rid.clone(),
+                kind: IntakeKind::Work,
+                root_session_id: "frozen-root".to_owned(),
+                scope_key: "home".to_owned(),
+                request_key: "t-frozen".to_owned(),
+                payload_body: "{}".to_owned(),
+                board_task_id: None,
+                assignment_id: None,
+                operation_key: None,
+                goal_rev: 1,
+                priority: 0,
+                session_id: Some(SessionId::new("w-frozen")?),
+                initial_status: IntakeStatus::Queued,
+                available_at_ms: now,
+                now_ms: now,
+            },
+        )?;
+        let IntakeClaimOutcome::Claimed(_) = store.claim_intake(
+            lease,
+            &IntakeClaimRequest {
+                receipt_id: frozen_rid,
+                submission_id: Some("sub-frozen".to_owned()),
+                slot: Some(WorkSlotId::new(2)?),
+                session_id: Some(SessionId::new("w-frozen")?),
+                lease_until_ms: now + 60_000,
+                now_ms: now,
+            },
+        )?
+        else {
+            panic!("expected frozen claim");
+        };
+        Ok(())
+    })
+    .expect("seed orphans");
+
+    let (frozen_gen, _) = pool.freeze_root("frozen-root");
+    let queued_set: BTreeSet<String> = ["t-orphan", "t-frozen", "t-live"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let count = pool
+        .reconcile_orphaned_running_rows(&queued_set)
+        .expect("reconcile orphans");
+    assert_eq!(
+        count, 2,
+        "count must reflect ONLY truly reconciled orphans (t-orphan + t-frozen), excluding live & terminal rows"
+    );
+    // Second run must report 0 (idempotent, never over-counts).
+    assert_eq!(
+        pool.reconcile_orphaned_running_rows(&queued_set)
+            .expect("second reconcile"),
+        0
+    );
+
+    assert!(
+        live_guard(),
+        "concurrent live in-process slot must remain valid after orphan reconcile"
+    );
+    assert_eq!(
+        pool.task_status_for_test("t-live"),
+        Some(WorkQueueStatus::Running)
+    );
+    assert_eq!(
+        pool.task_status_for_test("t-done"),
+        Some(WorkQueueStatus::Completed)
+    );
+    assert!(pool.root_frozen("frozen-root"));
+    let store = pool.ensure_store().expect("store");
+    let row_orphan = store
+        .get_intake(&ReceiptId::new("t-orphan").expect("rid"))
+        .expect("get")
+        .unwrap();
+    assert_eq!(row_orphan.status, IntakeStatus::Failed);
+    assert_eq!(row_orphan.assigned_slot, None);
+    let row_frozen = store
+        .get_intake(&ReceiptId::new("t-frozen").expect("rid"))
+        .expect("get")
+        .unwrap();
+    assert_eq!(row_frozen.status, IntakeStatus::Failed);
+    assert_eq!(row_frozen.assigned_slot, None);
+
+    // 3. Error propagation: SQLite write failure MUST return Err (never swallowed or counted as Ok).
+    pool.enqueue_task("t-err", "w-err", None, "{}".to_owned())
+        .expect("enqueue t-err");
+    pool.with_execution_lease(|st, lease| {
+        let IntakeClaimOutcome::Claimed(_) = st.claim_intake(
+            lease,
+            &IntakeClaimRequest {
+                receipt_id: ReceiptId::new("t-err")?,
+                submission_id: Some("sub-err".to_owned()),
+                slot: Some(WorkSlotId::new(1)?),
+                session_id: Some(SessionId::new("w-err")?),
+                lease_until_ms: now + 60_000,
+                now_ms: now,
+            },
+        )?
+        else {
+            panic!("expected t-err claim");
+        };
+        Ok(())
+    })
+    .expect("seed t-err orphan");
+
+    let db_path = flowy_core::persistence::windows_extended_path(
+        &root.join("runtime.sqlite"),
+    );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture opens sqlite via windows_extended_path"
+    )]
+    let raw = rusqlite::Connection::open(&db_path).expect("open raw sqlite");
+    raw.execute_batch(
+        "CREATE TRIGGER forbid_t_err_reconcile
+         BEFORE UPDATE ON unified_intake
+         WHEN OLD.receipt_id = 't-err'
+         BEGIN
+             SELECT RAISE(ABORT, 'injected sqlite write failure');
+         END;",
+    )
+    .expect("install fail trigger");
+    drop(raw);
+
+    let err = pool
+        .reconcile_orphaned_running_rows(&BTreeSet::new())
+        .expect_err(
+            "SQLite failure during orphan reconcile must propagate Err",
+        );
+    assert!(
+        matches!(err, StoreError::Sqlite(_)),
+        "expected propagated StoreError::Sqlite, got {err:?}"
+    );
+    assert_eq!(
+        store
+            .get_intake(&ReceiptId::new("t-err").expect("rid"))
+            .expect("get t-err")
+            .unwrap()
+            .status,
+        IntakeStatus::Claimed
+    );
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture opens sqlite via windows_extended_path"
+    )]
+    let raw = rusqlite::Connection::open(&db_path).expect("reopen raw sqlite");
+    raw.execute_batch("DROP TRIGGER forbid_t_err_reconcile;")
+        .expect("drop trigger");
+    drop(raw);
+
+    // 4. Revoked execution authority must fail closed with ExecutionAuthorityRequired.
+    assert!(live_lease.settle(WorkQueueStatus::Completed));
+    pool.thaw_root("frozen-root", frozen_gen);
+    pool.revoke_execution_authority_without_unlocking();
+    let auth_err = pool
+        .reconcile_orphaned_running_rows(&BTreeSet::new())
+        .expect_err("revoked host authority must fail closed");
+    assert!(matches!(
+        auth_err,
+        StoreError::ExecutionAuthorityRequired { .. }
+    ));
+    assert_eq!(
+        store
+            .get_intake(&ReceiptId::new("t-err").expect("rid"))
+            .expect("get t-err after revoke")
+            .unwrap()
+            .status,
+        IntakeStatus::Claimed
+    );
+
+    drop(store);
+    pool.release_execution_authority_on_drop();
+    drop(pool);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Offline local measurement for real Main durable acceptance
+/// (`accept_deferred_router`) and four-slot-saturated
+/// `stop_all_in_conversation` in-memory freeze vs full stop return.
+///
+/// Reuses the real `AgentHandle`, `WorkPoolCoordinator`, SQLite
+/// `RuntimeStore` / `AcceptanceQueue`, and `RouterMockServer` loopback
+/// fixture (matching `tests/r10_control.rs`) with zero production edits.
+/// Default mode runs a single smoke sample; set `R10_CONTROL_PERF=1` to run
+/// 3 rounds x (1 warmup + 100 independent samples).
+mod r10_control_perf {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use flowy_agent_core::{AcceptanceQueue, ReceiptState};
+    use serde_json::{Value, json};
+
+    use super::super::work_pool::WORK_POOL_MAX_SLOTS;
+    use crate::handle::router_tests::common::{
+        MockReply, PromptGate, RouterMockServer, effective_wait_timeout,
+        is_router_req, temp_dir,
+    };
+    use crate::{AgentHandle, ChatLine, ChildWorkState};
+
+    const WAIT_LIMIT: Duration = Duration::from_secs(30);
+    const FORMAL_ROUNDS: usize = 3;
+    const FORMAL_SAMPLES_PER_ROUND: usize = 100;
+    const ACCEPT_PROBE_TEXT: &str = "accept-probe";
+    const ACCEPT_PROBE_REPLY: &str = "accept-probe-reply";
+
+    struct ReleaseGateOnDrop(Arc<PromptGate>);
+
+    impl Drop for ReleaseGateOnDrop {
+        fn drop(&mut self) {
+            self.0.release_all();
+        }
+    }
+
+    struct FlagOnDrop<'a>(&'a AtomicBool);
+
+    impl Drop for FlagOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    fn wait_fast(
+        timeout: Duration,
+        mut condition: impl FnMut() -> bool,
+        description: &str,
+    ) {
+        let effective = effective_wait_timeout(timeout);
+        let deadline = Instant::now() + effective;
+        while Instant::now() < deadline {
+            if condition() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        panic!("timed out waiting for: {description} (after {effective:?})");
+    }
+
+    fn running_child_work_count(host: &AgentHandle, router_id: &str) -> usize {
+        host.child_works(router_id)
+            .into_iter()
+            .filter(|work| work.state == ChildWorkState::Running)
+            .count()
+    }
+
+    fn measure_single_sample() -> Value {
+        // Declaration order ensures reverse Drop order on both normal return
+        // and panic unwind: release parked mock worker threads first, then
+        // drop `AgentHandle` (closing Tokio + SQLite handles), then join
+        // `RouterMockServer`, and finally remove the scratch directory.
+        let root = temp_dir("r10-ctrl-perf");
+        let gate = PromptGate::new();
+        let server = RouterMockServer::start(
+            Arc::clone(&gate),
+            Arc::new(|req, work_gate| {
+                if !is_router_req(req) {
+                    let key = req.last_user.trim().to_owned();
+                    work_gate.enter_and_wait(&key);
+                    return MockReply::Text(format!("work-done:{key}"));
+                }
+                if req.last_user.starts_with("occupy-")
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        format!("call-{}", req.last_user),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": req.last_user,
+                            "mode": "read_only",
+                            "request_id": req.last_user,
+                        }),
+                    )]);
+                }
+                if req.last_user == ACCEPT_PROBE_TEXT {
+                    return MockReply::Text(ACCEPT_PROBE_REPLY.into());
+                }
+                MockReply::Text("accepted".into())
+            }),
+        );
+        let host =
+            AgentHandle::with_config(root.to_path_buf(), server.config());
+        let _release_gate = ReleaseGateOnDrop(Arc::clone(&gate));
+        host.set_autonomous_drain(true);
+        assert_eq!(host.max_concurrent_works(), WORK_POOL_MAX_SLOTS);
+
+        // Phase 1: Occupy all four real Work slots under one Router session.
+        let router = host
+            .create_router_session()
+            .expect("create real router session");
+        for slot_idx in 0..WORK_POOL_MAX_SLOTS {
+            host.submit_router_message(
+                &router,
+                u128::try_from(slot_idx + 1).expect("slot index fits u128"),
+                &format!("occupy-{slot_idx}"),
+            )
+            .expect("submit router dispatch message");
+            wait_fast(
+                WAIT_LIMIT,
+                || !host.session_status(&router).is_busy(),
+                "router dispatch turn settled",
+            );
+        }
+        gate.wait_for_arrivals(WORK_POOL_MAX_SLOTS, WAIT_LIMIT);
+        let pool = Arc::clone(&host.inner.state.work_pool);
+        wait_fast(
+            WAIT_LIMIT,
+            || {
+                running_child_work_count(&host, &router) == WORK_POOL_MAX_SLOTS
+                    && host.active_claim_count() == WORK_POOL_MAX_SLOTS
+                    && pool.active_slot_count() == WORK_POOL_MAX_SLOTS
+            },
+            "all four real work slots occupied",
+        );
+        assert_eq!(gate.arrived_count(), WORK_POOL_MAX_SLOTS);
+        assert_eq!(pool.active_slot_count(), WORK_POOL_MAX_SLOTS);
+        assert_eq!(host.active_claim_count(), WORK_POOL_MAX_SLOTS);
+        assert!(
+            !pool.root_frozen(&router),
+            "root must not be frozen before stop_all_in_conversation"
+        );
+
+        // Phase 2: Measure real Main `accept_deferred_router` to durable
+        // acceptance return while all four Work slots remain occupied, then
+        // verify durable SQLite persistence outside the timer.
+        let accept_start = Instant::now();
+        let receipt = host
+            .accept_deferred_router(&router, ACCEPT_PROBE_TEXT)
+            .expect("accept_deferred_router must succeed with four full slots");
+        let accept_return_us = accept_start.elapsed().as_micros();
+
+        let durable_receipt = AcceptanceQueue::new(root.to_path_buf())
+            .get(&receipt.id)
+            .expect("read durable acceptance receipt from SQLite")
+            .expect("durable acceptance receipt must exist after return");
+        assert_eq!(durable_receipt.id, receipt.id);
+        assert_eq!(durable_receipt.text, ACCEPT_PROBE_TEXT);
+        assert!(durable_receipt.strict_target);
+        assert_eq!(
+            durable_receipt.target_session_id.as_deref(),
+            Some(router.as_str())
+        );
+        assert!(!durable_receipt.cancelled);
+        let snapshot = pool
+            .ensure_store()
+            .expect("open runtime store for receipt verification")
+            .receipt_snapshot(&receipt.id)
+            .expect("query SQLite receipt_snapshots")
+            .expect("durable SQLite receipt snapshot must exist after return");
+        assert_eq!(snapshot.id, receipt.id);
+        assert!(!snapshot.work);
+        let immediate_state = host.receipt_state(&receipt.id);
+        assert!(
+            matches!(
+                immediate_state,
+                Some(
+                    ReceiptState::Queued
+                        | ReceiptState::Running
+                        | ReceiptState::Completed
+                )
+            ),
+            "unexpected receipt state right after accept_deferred_router: {immediate_state:?}"
+        );
+
+        // Wait for the deferred Main receipt to complete while all four Work
+        // slots remain occupied so Phase 3 starts with an idle Router and four
+        // full Work slots.
+        wait_fast(
+            WAIT_LIMIT,
+            || {
+                host.receipt_state(&receipt.id) == Some(ReceiptState::Completed)
+                    && !host.session_status(&router).is_busy()
+            },
+            "deferred Main receipt completed while four work slots occupied",
+        );
+        assert!(
+            host.session_lines(&router).iter().any(|line| {
+                matches!(
+                    line,
+                    ChatLine::Assistant { text, .. }
+                        if text.contains(ACCEPT_PROBE_REPLY)
+                )
+            }),
+            "Main reply for deferred receipt must be projected"
+        );
+        assert_eq!(
+            running_child_work_count(&host, &router),
+            WORK_POOL_MAX_SLOTS
+        );
+        assert_eq!(pool.active_slot_count(), WORK_POOL_MAX_SLOTS);
+        assert_eq!(host.active_claim_count(), WORK_POOL_MAX_SLOTS);
+        assert_eq!(gate.arrived_count(), WORK_POOL_MAX_SLOTS);
+
+        // Phase 3: Measure `stop_all_in_conversation` across the four occupied
+        // real Work slots, distinguishing call start (`t0`), concurrent
+        // observation of `work_pool.root_frozen(&router)` (before SQLite
+        // persistence finishes), and full `stop_all_in_conversation` return.
+        assert!(
+            !pool.root_frozen(&router),
+            "root must be unfrozen immediately before stop_all_in_conversation"
+        );
+        let ready = Barrier::new(2);
+        let stop_armed = AtomicBool::new(false);
+        let stop_finished = AtomicBool::new(false);
+
+        let (stop_start, freeze_observed_at, stop_return_at, stop_result) =
+            thread::scope(|scope| {
+                let pool_ref = &pool;
+                let router_ref = router.as_str();
+                let ready_ref = &ready;
+                let armed_ref = &stop_armed;
+                let finished_ref = &stop_finished;
+                let observer = scope.spawn(move || {
+                    ready_ref.wait();
+                    while !armed_ref.load(Ordering::Acquire)
+                        && !finished_ref.load(Ordering::Acquire)
+                    {
+                        std::hint::spin_loop();
+                    }
+                    while !finished_ref.load(Ordering::Acquire) {
+                        if pool_ref.root_frozen(router_ref) {
+                            return Some(Instant::now());
+                        }
+                        for _ in 0..32 {
+                            std::hint::spin_loop();
+                        }
+                    }
+                    pool_ref.root_frozen(router_ref).then(Instant::now)
+                });
+
+                let _finish_guard = FlagOnDrop(&stop_finished);
+                ready.wait();
+                let stop_start = Instant::now();
+                stop_armed.store(true, Ordering::Release);
+                let stop_result = host.stop_all_in_conversation(&router);
+                let stop_return_at = Instant::now();
+                stop_finished.store(true, Ordering::Release);
+                let freeze_observed_at = observer
+                    .join()
+                    .expect("freeze observer thread must not panic");
+                (stop_start, freeze_observed_at, stop_return_at, stop_result)
+            });
+
+        let stopped_targets =
+            stop_result.expect("stop_all_in_conversation must succeed");
+        assert_eq!(stopped_targets, WORK_POOL_MAX_SLOTS);
+        assert!(
+            !pool.root_frozen(&router),
+            "root must thaw after stop_all_in_conversation succeeds"
+        );
+
+        let stop_return_us = stop_return_at
+            .saturating_duration_since(stop_start)
+            .as_micros();
+        let observed_at = freeze_observed_at.expect(
+            "observer thread must observe in-memory root_frozen before thaw",
+        );
+        let stop_freeze_observed_us = observed_at
+            .saturating_duration_since(stop_start)
+            .as_micros();
+        let stop_freeze_before_return = observed_at <= stop_return_at;
+        let stop_freeze_upper_bound_us =
+            stop_freeze_observed_us.min(stop_return_us);
+        let stop_post_freeze_to_return_us = stop_return_at
+            .saturating_duration_since(observed_at)
+            .as_micros();
+
+        let control_state = pool
+            .ensure_store()
+            .expect("open runtime store for stop_epoch verification")
+            .get_session_control_state(&router, "home")
+            .expect("read persisted session_control_state");
+        assert!(
+            control_state.stop_epoch > 0,
+            "stop_all_in_conversation must persist stop_epoch > 0"
+        );
+
+        // Release parked mock HTTP handler threads and confirm all four real
+        // Work slots and claims finish tearing down cleanly before drop.
+        gate.release_all();
+        wait_fast(
+            WAIT_LIMIT,
+            || {
+                let works = host.child_works(&router);
+                works.len() == WORK_POOL_MAX_SLOTS
+                    && works.iter().all(|w| w.state == ChildWorkState::Stopped)
+                    && host.active_claim_count() == 0
+                    && pool.active_slot_count() == 0
+            },
+            "all four stopped works and slots settled after stop_all_in_conversation",
+        );
+
+        json!({
+            "occupied_slots": WORK_POOL_MAX_SLOTS,
+            "accept_return_us": accept_return_us,
+            "accept_durable_verified": true,
+            "stop_call_origin_us": 0,
+            "stop_freeze_observed": true,
+            "stop_freeze_before_return": stop_freeze_before_return,
+            "stop_freeze_observed_us": stop_freeze_observed_us,
+            "stop_freeze_upper_bound_us": stop_freeze_upper_bound_us,
+            "stop_return_us": stop_return_us,
+            "stop_post_freeze_to_return_us": stop_post_freeze_to_return_us,
+            "stopped_targets": stopped_targets,
+            "stop_epoch_persisted": true,
+            "freeze_observation_scope": "frozen_roots_polling_upper_bound",
+        })
+    }
+
+    #[test]
+    fn real_accept_and_four_slot_stop_freeze() {
+        let formal = std::env::var("R10_CONTROL_PERF").as_deref() == Ok("1");
+        let (rounds, samples) = if formal {
+            (FORMAL_ROUNDS, FORMAL_SAMPLES_PER_ROUND)
+        } else {
+            (
+                1,
+                std::env::var("R10_CONTROL_PERF_SMOKE").map_or(1, |value| {
+                    value.parse::<usize>().expect(
+                        "R10_CONTROL_PERF_SMOKE must be a positive integer",
+                    )
+                }),
+            )
+        };
+        assert!(samples > 0, "sample count must be greater than zero");
+        let mode = if formal { "formal" } else { "smoke" };
+
+        for round in 1..=rounds {
+            for sample in usize::from(!formal)..=samples {
+                let warmup = sample == 0;
+                let outcome = std::panic::catch_unwind(measure_single_sample);
+                let (mut row, failure) = match outcome {
+                    Ok(mut metrics) => {
+                        metrics["failed"] = json!(false);
+                        (metrics, None)
+                    }
+                    Err(panic_payload) => {
+                        (json!({ "failed": true }), Some(panic_payload))
+                    }
+                };
+                row["mode"] = json!(mode);
+                row["round"] = json!(round);
+                row["sample"] = json!(sample);
+                row["warmup"] = json!(warmup);
+                println!("R10_CONTROL_PERF {row}");
+                if let Some(panic_payload) = failure {
+                    std::panic::resume_unwind(panic_payload);
+                }
+            }
+        }
     }
 }

@@ -1,10 +1,17 @@
 //! The durable execution gate. Each transition checks the exact previous row.
 use super::{
-    AssignmentAttempt, AssignmentOutcome, AssignmentPhase, Connection,
-    RouterAssignment, RouterTaskScope, RuntimeStore, StoreError, StoreResult,
-    checked, get, params, progress, require, validate_key,
+    AssignmentOutcome, AssignmentPhase, Connection, RouterAssignment,
+    RouterTaskScope, RuntimeStore, StoreError, StoreResult, checked, get,
+    params, progress, require, validate_key,
 };
-use crate::{TaskScopeRecord, WorkQueueItem};
+use crate::sqlite_runtime::{
+    AcceptOutcome, IntakeClaimRequest, IntakeDraft, IntakeKind, IntakeRecord,
+    IntakeStatus, unified_intake::bump_visible_revision_in_tx,
+};
+use crate::{
+    ContentDigest, OperationKey, ReceiptId, TaskScopeRecord, WorkQueueItem,
+    WorkQueueStatus,
+};
 
 const SCHEDULED_SLOT: &str = "scheduled-read-v1";
 
@@ -40,10 +47,48 @@ fn eligible(
     )?;
     recheck(conn, scope, a)?;
     available(conn, a)?;
-    let queued:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM work_queue WHERE task_id=?1 AND session_id=?2
+    let queued:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM unified_intake WHERE kind='work' AND receipt_id=?1 AND session_id=?2
         AND (status='queued' OR (status='failed' AND ?3)))",
         params![a.receipt_id,a.work_id,a.outcome==Some(AssignmentOutcome::Failed)],|row|row.get(0))?;
     require(queued)
+}
+
+pub(in crate::sqlite_runtime) fn check_claim(
+    conn: &Connection,
+    scope: &RouterTaskScope,
+    a: &RouterAssignment,
+    req: &IntakeClaimRequest,
+    row: &IntakeRecord,
+) -> StoreResult<()> {
+    let submission = req
+        .submission_id
+        .as_deref()
+        .ok_or(StoreError::RouterTaskConflict)?;
+    validate_key(submission)?;
+    require(
+        row.kind == IntakeKind::Work
+            && row.root_session_id == scope.root_session_id
+            && row.scope_key == scope.scope_key
+            && row.assignment_id.as_ref() == Some(&a.assignment_id)
+            && row.board_task_id.as_ref() == Some(&a.task_id)
+            && row.goal_rev == a.goal_rev
+            && row.session_id == req.session_id
+            && a.work_id.as_deref()
+                == row.session_id.as_ref().map(crate::SessionId::as_str)
+            && a.receipt_id.as_deref() == Some(req.receipt_id.as_str())
+            && a.submission_id.as_deref() != Some(submission),
+    )?;
+    eligible(conn, scope, a)
+}
+
+pub(in crate::sqlite_runtime) fn record_claim(
+    conn: &Connection,
+    a: &RouterAssignment,
+    row: &IntakeRecord,
+) -> StoreResult<()> {
+    require(conn.execute("UPDATE task_assignments SET attempt_id=?3,submission_id=?4,outcome=NULL,row_rev=row_rev+1
+        WHERE assignment_id=?1 AND row_rev=?2 AND phase='bound' AND ready=1",
+        params![a.assignment_id.as_str(),a.row_rev,row.attempt_id.as_ref().map(crate::AttemptId::as_str),row.submission_id])?==1)
 }
 
 fn updated(
@@ -107,10 +152,12 @@ impl RuntimeStore {
             require(conn.execute("UPDATE task_assignments SET phase='cancelled',ready=0,outcome='cancelled',row_rev=row_rev+1
                 WHERE assignment_id=?1 AND row_rev=?2 AND attempt_id=?3 AND submission_id=?4",
                 params![a.assignment_id.as_str(),a.row_rev,a.attempt_id,a.submission_id])?==1)?;
-            require(conn.execute("UPDATE work_queue SET status='cancelled' WHERE task_id=?1 AND session_id=?2",
-                params![a.receipt_id,a.work_id])?==1)
+            require(conn.execute("UPDATE unified_intake SET status='cancelled',assigned_slot=NULL,lease_until_ms=NULL WHERE kind='work' AND receipt_id=?1 AND session_id=?2 AND NOT EXISTS(SELECT 1 FROM external_op_intents WHERE receipt_id=?1 AND state IN ('intent','unknown'))",params![a.receipt_id,a.work_id])?==1)?;
+            bump_visible_revision_in_tx(conn,self.intake_now_ms(0))?;
+            Ok(())
         })
     }
+
     pub fn reserve_assignment(
         &self,
         scope: &RouterTaskScope,
@@ -143,14 +190,34 @@ impl RuntimeStore {
     ) -> StoreResult<RouterAssignment> {
         require(
             a.phase == AssignmentPhase::Reserved
+                && item.status == WorkQueueStatus::Queued
+                && item.assigned_slot.is_none()
                 && a.work_id.as_deref() == Some(item.session_id.as_str())
                 && item.task_scope_id.as_ref() == resource.map(|s| &s.scope_id)
                 && resource.is_none_or(|s| s.task_id == item.task_id),
         )?;
+        let draft = IntakeDraft {
+            receipt_id: ReceiptId::new(item.task_id.as_str())?,
+            kind: IntakeKind::Work,
+            root_session_id: scope.root_session_id.clone(),
+            scope_key: scope.scope_key.clone(),
+            request_key: format!("assignment:{}", a.assignment_id.as_str()),
+            payload_body: item.payload_json.clone(),
+            board_task_id: Some(a.task_id.clone()),
+            assignment_id: Some(a.assignment_id.clone()),
+            operation_key: Some(OperationKey::new(a.operation_key.clone())?),
+            goal_rev: a.goal_rev,
+            priority: item.priority,
+            session_id: Some(item.session_id.clone()),
+            initial_status: IntakeStatus::Prepared,
+            available_at_ms: item.created_at_ms,
+            now_ms: item.created_at_ms,
+        };
+        let digest = ContentDigest::from_bytes(item.payload_json.as_bytes());
         self.with_short_write_tx(|tx|{
             recheck(&tx.tx,scope,a)?;
             available(&tx.tx,a)?;
-            tx.enqueue_work(item)?;
+            require(matches!(Self::insert_intake(tx,&draft,&digest,i64::try_from(item.payload_json.len()).unwrap_or(i64::MAX),i64::try_from(a.goal_rev).unwrap_or(i64::MAX))?,AcceptOutcome::Accepted(_)))?;
             if let Some(record)=resource{tx.register_task_scope(record)?;}
             let changed=tx.tx.execute("UPDATE task_assignments SET phase='bound',receipt_id=?3,requirements=?4,row_rev=row_rev+1
                 WHERE assignment_id=?1 AND row_rev=?2 AND phase='reserved'",params![a.assignment_id.as_str(),a.row_rev,item.task_id.as_str(),requirements])?;
@@ -169,6 +236,9 @@ impl RuntimeStore {
             let conn = &tx.tx;
             recheck(conn, scope, a)?;
             available(conn, a)?;
+            let now_ms=self.intake_now_ms(0);
+            require(conn.execute("UPDATE unified_intake SET status='queued',updated_at_ms=?1 WHERE receipt_id=?2 AND assignment_id=?3 AND status='prepared' AND NOT EXISTS (SELECT 1 FROM session_control_state c WHERE c.root_session_id=unified_intake.root_session_id AND c.scope_key=unified_intake.scope_key AND (c.auth_epoch>unified_intake.auth_epoch OR c.stop_epoch>unified_intake.stop_epoch))",params![now_ms,a.receipt_id,a.assignment_id.as_str()])?==1)?;
+            bump_visible_revision_in_tx(conn,now_ms)?;
             let changed = conn.execute(
                 "UPDATE task_assignments SET ready=1,row_rev=row_rev+1
                 WHERE assignment_id=?1 AND row_rev=?2 AND ready=0",
@@ -193,50 +263,7 @@ impl RuntimeStore {
         }
     }
 
-    /// Running on an arbitrary slot is never evidence of owning this attempt.
-    pub fn claim_assignment(
-        &self,
-        scope: &RouterTaskScope,
-        a: &RouterAssignment,
-        attempt: &AssignmentAttempt,
-    ) -> StoreResult<RouterAssignment> {
-        validate_key(&attempt.attempt_id)?;
-        validate_key(&attempt.submission_id)?;
-        require(
-            a.attempt_id.as_ref() != Some(&attempt.attempt_id)
-                && a.submission_id.as_ref() != Some(&attempt.submission_id),
-        )?;
-        self.with_short_write_tx(|tx|{
-            let conn=&tx.tx;
-            eligible(conn,scope,a)?;
-            require(conn.execute("UPDATE work_queue SET status='running',assigned_slot=?3,updated_at_ms=?4
-                WHERE task_id=?1 AND session_id=?2 AND status IN ('queued','failed')
-                AND NOT EXISTS (SELECT 1 FROM work_queue WHERE status='running' AND assigned_slot=?3)",
-                params![a.receipt_id,a.work_id,attempt.slot.as_u8(),attempt.now_ms])?==1)?;
-            let changed=conn.execute("UPDATE task_assignments SET attempt_id=?3,submission_id=?4,outcome=NULL,row_rev=row_rev+1
-                WHERE assignment_id=?1 AND row_rev=?2 AND phase='bound' AND ready=1",
-                params![a.assignment_id.as_str(),a.row_rev,attempt.attempt_id,attempt.submission_id])?;
-            updated(conn,scope,a,changed)
-        })
-    }
-
-    /// Engine startup failed synchronously. Never clear a different attempt.
-    pub fn rollback_unstarted_assignment(
-        &self,
-        receipt: &str,
-        attempt: &str,
-    ) -> StoreResult<()> {
-        self.with_short_write_tx(|tx| {
-            let changed = tx.tx.execute("UPDATE task_assignments SET attempt_id=NULL,submission_id=NULL,row_rev=row_rev+1
-                WHERE receipt_id=?1 AND attempt_id=?2 AND outcome IS NULL AND phase='bound'",
-                params![receipt,attempt])?;
-            if changed == 1 {
-                require(tx.tx.execute("UPDATE work_queue SET status='queued',assigned_slot=NULL WHERE task_id=?1 AND status IN ('queued','running','failed')",[receipt])? == 1)?;
-            }
-            Ok(())
-        })
-    }
-
+    /// Business evaluation can only account for a terminal execution of the exact submission.
     pub fn settle_assignment(
         &self,
         scope: &RouterTaskScope,
@@ -251,7 +278,7 @@ impl RuntimeStore {
             AssignmentOutcome::Missing => ("missing", "completed"),
             AssignmentOutcome::Failed => ("failed", "failed"),
             AssignmentOutcome::Cancelled => ("cancelled", "cancelled"),
-            AssignmentOutcome::Uncertain => ("uncertain", "failed"),
+            AssignmentOutcome::Uncertain => ("uncertain", "needs_verification"),
         };
         self.with_short_write_tx(|tx|{
             let conn=&tx.tx;
@@ -259,7 +286,7 @@ impl RuntimeStore {
             let changed=conn.execute("UPDATE task_assignments SET outcome=?5,row_rev=row_rev+1
                 WHERE assignment_id=?1 AND row_rev=?2 AND attempt_id=?3 AND submission_id=?4 AND phase='bound'",
                 params![a.assignment_id.as_str(),a.row_rev,a.attempt_id,a.submission_id,value])?;
-            require(conn.execute("UPDATE work_queue SET status=?3 WHERE task_id=?1 AND session_id=?2",params![a.receipt_id,a.work_id,status])?==1)?;
+            require(conn.query_row("SELECT EXISTS(SELECT 1 FROM unified_intake WHERE receipt_id=?1 AND session_id=?2 AND status=?3 AND attempt_id=?4 AND submission_id=?5 AND assignment_id=?6 AND goal_rev=?7)",params![a.receipt_id,a.work_id,status,a.attempt_id,a.submission_id,a.assignment_id.as_str(),a.goal_rev],|row|row.get(0))?)?;
             updated(conn,scope,a,changed)
         })
     }

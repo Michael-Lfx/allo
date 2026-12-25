@@ -1,5 +1,5 @@
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use flowy_agent::delivery::DeliveryStore;
@@ -511,23 +511,28 @@ fn typed_invalid_tail_does_not_quarantine_a_live_receipt_after_the_next_append()
     let fixture = Fixture::new();
     let old_queue = AcceptanceQueue::new(&fixture.old);
     let receipt = old_queue.accept(None, "fixture", 1).unwrap();
-    assert!(
-        old_queue
-            .take(&receipt.id, "before", 2, 10)
-            .unwrap()
-            .is_some()
-    );
-    let path = AcceptanceQueue::path(&fixture.old);
-    OpenOptions::new()
-        .append(true)
-        .open(path)
-        .unwrap()
-        .write_all(br#"{"event":"taken"}"#)
-        .unwrap();
+    let taken = old_queue.take(&receipt.id, "before", 2, 10).unwrap();
+    assert!(taken.is_some());
+    let path = "acceptance/journal.jsonl";
+    let legacy_tail = br#"{"event":"taken"}"#;
+    write(&fixture.old, path, legacy_tail);
     drop(prepare(&fixture.new, &fixture.old).unwrap());
+    assert!(flowy_core::fs::is_file(fixture.new.join("runtime.sqlite")));
     let queue = AcceptanceQueue::new(&fixture.new);
-    queue.accept(None, "next", 100).unwrap();
-    assert!(queue.take(&receipt.id, "after", 101, 10).unwrap().is_some());
+    let migrated = queue.active().unwrap();
+    assert_eq!(migrated.len(), 1);
+    assert_eq!(migrated.first(), taken.as_ref());
+    assert!(!migrated[0].quarantined);
+    assert_eq!(queue.get(&receipt.id).unwrap(), taken);
+    let next = queue.accept(None, "next", 100).unwrap();
+    assert_eq!(queue.get(&next.id).unwrap(), Some(next));
+    assert_eq!(queue.get(&receipt.id).unwrap(), taken);
+    let retaken = queue.take(&receipt.id, "after", 101, 10).unwrap();
+    assert!(retaken.is_some());
+    assert_eq!(queue.get(&receipt.id).unwrap(), retaken);
+    assert!(!retaken.unwrap().quarantined);
+    assert_eq!(fs::read(fixture.new.join(path)).unwrap(), legacy_tail);
+    assert_eq!(fs::read(fixture.old.join(path)).unwrap(), legacy_tail);
 }
 
 #[test]

@@ -379,7 +379,7 @@ fn legacy_committed_deletion_retries_after_busy_runtime() {
 
 fn recover_root_deletion(committed: bool, block_first_boot: bool) {
     let dir = temp_dir("plan-interrupted-delete");
-    let (router, blocker) = {
+    let router = {
         let host =
             AgentHandle::with_config(dir.to_path_buf(), LlmConfig::default());
         let router = host.ensure_primary_router_session().unwrap();
@@ -392,6 +392,7 @@ fn recover_root_deletion(committed: bool, block_first_boot: bool) {
             .unwrap();
         let engine = lock(&host.inner.engine).clone().unwrap();
         engine.remove_session(&router).unwrap();
+        drop(engine);
         // Interrupt either side of the old host's artifact-only commit.
         if committed {
             let marker = host
@@ -406,19 +407,26 @@ fn recover_root_deletion(committed: bool, block_first_boot: bool) {
             plan.as_object_mut().unwrap().remove("router_tasks_retired");
             fs::write(marker, serde_json::to_vec(&plan).unwrap()).unwrap();
         }
-        (router, host.inner.state.work_pool.runtime_store().unwrap())
+        let db = Arc::downgrade(
+            &host.inner.state.work_pool.runtime_store().unwrap(),
+        );
+        host.prepare_shutdown();
+        drop(host);
+        wait_until(
+            Duration::from_secs(5),
+            || db.upgrade().is_none(),
+            "the original runtime store must close",
+        );
+        router
     };
     if block_first_boot {
-        // Hold a real SQLite write transaction on a second connection until
-        // startup has tried to persist the index and finalize the deletion.
-        let first = blocker
-            .with_short_write_tx(|_| {
-                Ok(AgentHandle::with_config(
-                    dir.to_path_buf(),
-                    LlmConfig::default(),
-                ))
-            })
-            .unwrap();
+        // Hold a real SQLite write transaction on a second independent
+        // physical connection until startup has tried to persist the index
+        // and finalize the deletion.
+        let blocker = crate::handle::open_existing_test_runtime_db(&dir);
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let first =
+            AgentHandle::with_config(dir.to_path_buf(), LlmConfig::default());
         assert!(
             first
                 .artifact_store()
@@ -427,8 +435,11 @@ fn recover_root_deletion(committed: bool, block_first_boot: bool) {
             "lost the retry marker while runtime.sqlite was busy"
         );
         assert!(first.router_task_page(&router, None, 1).is_err());
+        first.prepare_shutdown();
+        drop(first);
+        blocker.execute_batch("ROLLBACK").unwrap();
+        drop(blocker);
     }
-    drop(blocker);
     let host =
         AgentHandle::with_config(dir.to_path_buf(), LlmConfig::default());
     assert!(

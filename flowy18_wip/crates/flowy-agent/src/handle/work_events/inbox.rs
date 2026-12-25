@@ -81,6 +81,7 @@ fn fallback_backoff(attempt: usize) -> Duration {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct EventKey {
     worker_id: String,
+    result_key: Option<String>,
     submission_id: Option<String>,
 }
 
@@ -88,7 +89,12 @@ impl EventKey {
     fn from_event(event: &WorkEvent) -> Self {
         Self {
             worker_id: event.worker_id.clone(),
-            submission_id: event.submission_id.clone(),
+            result_key: event.result_key.clone(),
+            submission_id: event
+                .result_key
+                .is_none()
+                .then(|| event.submission_id.clone())
+                .flatten(),
         }
     }
 }
@@ -189,8 +195,7 @@ impl RouterInbox {
     fn requeue(&mut self, events: Vec<WorkEvent>) {
         for event in events.into_iter().rev() {
             let superseded = self.events.iter().any(|item| {
-                item.worker_id == event.worker_id
-                    && item.submission_id == event.submission_id
+                EventKey::from_event(item) == EventKey::from_event(&event)
             });
             if !superseded {
                 self.events.push_front(event);
@@ -202,8 +207,7 @@ impl RouterInbox {
         for event in events {
             let key = EventKey::from_event(event);
             let still_queued = self.events.iter().any(|item| {
-                item.worker_id == event.worker_id
-                    && item.submission_id == event.submission_id
+                EventKey::from_event(item) == EventKey::from_event(event)
             });
             if !still_queued {
                 self.scopes.remove(&key);
@@ -334,10 +338,11 @@ fn push_work_event_with_scope(
     {
         return;
     }
-    if let Some(existing) = inbox.events.iter_mut().find(|item| {
-        item.worker_id == event.worker_id
-            && item.submission_id == event.submission_id
-    }) {
+    if let Some(existing) = inbox
+        .events
+        .iter_mut()
+        .find(|item| EventKey::from_event(item) == EventKey::from_event(&event))
+    {
         *existing = event;
         // A worker revision update must not re-attribute an already accepted
         // event. Only a previously unscoped legacy event may be upgraded.
@@ -1030,8 +1035,7 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
             .into_iter()
             .filter(|old| {
                 !drained.iter().any(|kept| {
-                    kept.worker_id == old.worker_id
-                        && kept.submission_id == old.submission_id
+                    EventKey::from_event(kept)==EventKey::from_event(old)
                 })
             })
             .collect();
@@ -1625,6 +1629,28 @@ mod tests {
         let remaining = inbox.events.drain(..).collect::<Vec<_>>();
         inbox.remove_scopes_for(&remaining);
         assert_eq!(inbox.scopes.len(), 0);
+    }
+
+    #[test]
+    fn r10_route_replay_keeps_two_receipts_and_coalesces_the_same_receipt() {
+        let mut inbox = RouterInbox::default();
+        let first = WorkEvent {
+            result_key: Some("receipt:one".into()),
+            submission_id: None,
+            ..event("worker")
+        };
+        let second = WorkEvent {
+            result_key: Some("receipt:two".into()),
+            ..first.clone()
+        };
+        let replay = WorkEvent {
+            submission_id: Some("sub".into()),
+            ..first.clone()
+        };
+        inbox.requeue(vec![first, second.clone()]);
+        inbox.requeue(vec![replay]);
+        assert_eq!(inbox.events.len(), 2);
+        assert_eq!(inbox.events.back(), Some(&second));
     }
 
     #[test]

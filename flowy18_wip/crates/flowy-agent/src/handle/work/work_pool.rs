@@ -5,15 +5,17 @@
 //! lifecycle decoupling (persistent pool -> per-task `ScopedBusinessWrite` ->
 //! P0 clean context teardown), and host-only terminal `done` verification gate.
 
+mod intake;
+pub(in crate::handle) use self::intake::LEGACY_CARD_RESUME_SCOPE_PREFIX;
+
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use flowy_agent_store::{
-    BootId, DEFAULT_MAX_QUEUED_WORK, DEFAULT_WAL_CHECKPOINT_THRESHOLD_FRAMES,
-    HostExecutionLease, HostImmutableConfig, MAX_WORK_SLOTS, RuntimeStore,
-    ScopedBusinessWrite, StoreError, StoreResult, TaskId, TaskScopeId,
-    VerificationPolicyTable, WorkQueueStatus, WorkSlotId,
+    BootId, DEFAULT_MAX_QUEUED_WORK, HostExecutionLease, HostImmutableConfig,
+    MAX_WORK_SLOTS, RuntimeStore, ScopedBusinessWrite, StoreError, StoreResult,
+    TaskId, TaskScopeId, VerificationPolicyTable, WorkQueueStatus, WorkSlotId,
 };
 
 use super::execution_authority::ExecutionAuthorityGate;
@@ -147,8 +149,9 @@ pub(in crate::handle) fn evaluate_host_terminal_done(
 #[derive(Clone, Debug)]
 struct ActiveSlotEntry {
     task_id: String,
-    #[cfg(test)]
     session_id: String,
+    root_session_id: Option<String>,
+    revoked: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
     workspace_root: Option<PathBuf>,
 }
@@ -163,7 +166,10 @@ pub(in crate::handle) struct WorkPoolCoordinator {
     store: Mutex<Option<Arc<RuntimeStore>>>,
     authority: ExecutionAuthorityGate,
     initialized_store_ever: std::sync::atomic::AtomicBool,
+    unsettled_workspaces:
+        Mutex<Vec<crate::handle::workspace_lock::WorkspaceLease>>,
     slots: Mutex<[Option<ActiveSlotEntry>; WORK_POOL_MAX_SLOTS]>,
+    frozen_roots: Mutex<std::collections::HashMap<String, Arc<()>>>,
     memory_probe: Mutex<Arc<dyn MemoryPressureProbe>>,
     last_enqueue_ts_ms: std::sync::atomic::AtomicI64,
     teardown_count: std::sync::atomic::AtomicU64,
@@ -184,9 +190,12 @@ pub(in crate::handle) struct WorkSlotLease {
     pool: Arc<WorkPoolCoordinator>,
     slot: WorkSlotId,
     task_id: String,
-    in_store: bool,
+    session_id: String,
+    claim: Option<Box<flowy_agent_store::IntakeRecord>>,
+    heartbeat: Option<tokio::task::JoinHandle<()>>,
+    started: bool,
+    revoked: Arc<std::sync::atomic::AtomicBool>,
     business_write: Option<ScopedBusinessWrite>,
-    default_drop_status: WorkQueueStatus,
     settled: bool,
 }
 
@@ -214,82 +223,12 @@ impl WorkSlotLease {
         self.business_write.as_ref()
     }
 
-    pub(in crate::handle) fn activate_assignment(
-        &mut self,
-        scope: &flowy_agent_store::RouterTaskScope,
-        row: &flowy_agent_store::RouterAssignment,
-        attempt_id: &str,
-        submission_id: &str,
-    ) -> Result<(), &'static str> {
-        if self.settled
-            || self.in_store
-            || row.receipt_id.as_ref() != Some(&self.task_id)
-        {
-            return Err("notice.target_changed_reselect");
-        }
-        self.pool
-            .runtime_store()?
-            .claim_assignment(
-                scope,
-                row,
-                &flowy_agent_store::AssignmentAttempt {
-                    attempt_id: attempt_id.to_owned(),
-                    submission_id: submission_id.to_owned(),
-                    slot: self.slot,
-                    now_ms: current_timestamp_i64(),
-                },
-            )
-            .map_err(|_| "notice.agent_busy")?;
-        self.in_store = true;
-        Ok(())
-    }
-
     pub(in crate::handle) const fn mark_started(&mut self) {
-        self.default_drop_status = WorkQueueStatus::Failed;
+        self.started = true;
     }
 
-    /// Revokes `ScopedBusinessWrite` immediately after turn execution while
-    /// keeping the in-memory slot reserved until SQLite settles out of `Running`.
     pub(in crate::handle) fn revoke_business_write(&mut self) {
         drop(self.business_write.take());
-    }
-
-    /// Returns `(task_id, in_store)` while this lease is still unsettled so the
-    /// caller can settle SQLite inside `spawn_blocking` before releasing the slot.
-    #[must_use]
-    pub(in crate::handle) fn sqlite_target(&self) -> Option<(String, bool)> {
-        (!self.settled).then(|| (self.task_id.clone(), self.in_store))
-    }
-
-    /// Releases the in-memory slot AFTER SQLite `work_queue` settlement completes.
-    pub(in crate::handle) fn release_slot_after_sqlite_settled(&mut self) {
-        if self.settled {
-            return;
-        }
-        self.settled = true;
-        drop(self.business_write.take());
-        self.pool.release_slot_entry(self.slot, &self.task_id);
-    }
-
-    /// Drops `ScopedBusinessWrite`, settles SQLite out of `Running` FIRST, and
-    /// THEN frees the in-memory slot so no concurrent claim can collide on the
-    /// same `assigned_slot`.
-    pub(in crate::handle) fn settle(&mut self, status: WorkQueueStatus) {
-        if self.settled {
-            return;
-        }
-        self.settled = true;
-        drop(self.business_write.take());
-        if self.in_store {
-            self.pool.settle_task_status(&self.task_id, status);
-        }
-        self.pool.release_slot_entry(self.slot, &self.task_id);
-    }
-}
-
-impl Drop for WorkSlotLease {
-    fn drop(&mut self) {
-        self.settle(self.default_drop_status);
     }
 }
 
@@ -313,7 +252,9 @@ impl WorkPoolCoordinator {
             initialized_store_ever: std::sync::atomic::AtomicBool::new(
                 initialized,
             ),
+            unsettled_workspaces: Mutex::new(Vec::new()),
             slots: Mutex::new(std::array::from_fn(|_| None)),
+            frozen_roots: Mutex::new(std::collections::HashMap::new()),
             memory_probe: Mutex::new(default_probe),
             last_enqueue_ts_ms: std::sync::atomic::AtomicI64::new(0),
             teardown_count: std::sync::atomic::AtomicU64::new(0),
@@ -446,23 +387,19 @@ impl WorkPoolCoordinator {
                 });
             }
             let db_path = self.root.join("runtime.sqlite");
-            let store = if self
+            let opened = if self
                 .initialized_store_ever
                 .load(std::sync::atomic::Ordering::Acquire)
             {
-                RuntimeStore::open_existing_after_init(
+                Arc::new(RuntimeStore::open_existing_after_init(
                     &db_path,
                     BootId::generate(),
                     HostImmutableConfig::default(),
-                )?
+                )?)
             } else {
-                RuntimeStore::open(
-                    &db_path,
-                    BootId::generate(),
-                    HostImmutableConfig::default(),
-                )?
+                RuntimeStore::shared_receipt_store(&self.root, true)?
+                    .ok_or(StoreError::RouterTaskConflict)?
             };
-            let opened = Arc::new(store);
             self.bind_execution_lease_to_store(&opened)?;
             *guard = Some(Arc::clone(&opened));
             drop(guard);
@@ -517,6 +454,50 @@ impl WorkPoolCoordinator {
         lock(&self.slots).iter().filter(|s| s.is_some()).count()
     }
 
+    #[must_use]
+    pub(in crate::handle) fn active_slot_task_ids(
+        &self,
+    ) -> std::collections::HashSet<String> {
+        lock(&self.slots)
+            .iter()
+            .filter_map(|slot| slot.as_ref().map(|entry| entry.task_id.clone()))
+            .collect()
+    }
+
+    pub(in crate::handle) fn classify_receipts_for_orphan_reconcile(
+        receipts: &[flowy_agent_core::AcceptedMessage],
+        waiting_sessions: &std::collections::BTreeSet<String>,
+    ) -> (
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeSet<String>,
+    ) {
+        let mut queued_ids = std::collections::BTreeSet::new();
+        let mut needs_verification_ids = std::collections::BTreeSet::new();
+        for receipt in receipts {
+            if receipt.completed_at_ms.is_some() || receipt.cancelled {
+                continue;
+            }
+            if receipt.needs_verification || !receipt.pending_effects.is_empty()
+            {
+                needs_verification_ids.insert(receipt.id.clone());
+                continue;
+            }
+            let in_waiting_session = receipt
+                .target_session_id
+                .as_deref()
+                .or(receipt.session_hint.as_deref())
+                .is_some_and(|sid| waiting_sessions.contains(sid));
+            if !receipt.dead
+                && !receipt.quarantined
+                && !receipt.is_assignment()
+                && !in_waiting_session
+            {
+                queued_ids.insert(receipt.id.clone());
+            }
+        }
+        (queued_ids, needs_verification_ids)
+    }
+
     #[cfg(test)]
     #[must_use]
     pub(in crate::handle) fn pending_queued_count(&self) -> usize {
@@ -563,8 +544,7 @@ impl WorkPoolCoordinator {
         Ok(())
     }
 
-    /// Enqueues a background Work task into Wave 0 SQLite `work_queue` (bounded
-    /// at 16 queued items) and registers its `TaskScopeRecord` when bound.
+    #[cfg(test)]
     pub(in crate::handle) fn enqueue_task(
         &self,
         task_id: &str,
@@ -572,17 +552,14 @@ impl WorkPoolCoordinator {
         workspace_root: Option<&Path>,
         payload_json: String,
     ) -> StoreResult<()> {
-        self.ensure_authority_for_store_write()?;
-        let store = self.ensure_store()?;
-        super::work_queue_sync::enqueue_task_in_store(
-            &store,
-            task_id,
-            session_id,
-            workspace_root,
-            payload_json,
-            self.next_enqueue_timestamp_ms(),
-            current_timestamp_i64(),
-        )
+        let worker = flowy_agent_core::SessionRecord {
+            id: session_id.to_owned(),
+            root_session_id: Some("test-root".to_owned()),
+            origin: flowy_agent_core::SessionOrigin::Home,
+            ..Default::default()
+        };
+        let _ = workspace_root;
+        self.accept_worker_payload(task_id, &worker, 1, payload_json)
     }
 
     pub(in crate::handle) fn bind_assignment(
@@ -595,6 +572,9 @@ impl WorkPoolCoordinator {
         requirements: &str,
     ) -> StoreResult<flowy_agent_store::RouterAssignment> {
         self.ensure_authority_for_store_write()?;
+        if self.root_frozen(&scope.root_session_id) {
+            return Err(StoreError::RouterTaskConflict);
+        }
         let worker = row
             .work_id
             .as_deref()
@@ -628,13 +608,6 @@ impl WorkPoolCoordinator {
     pub(in crate::handle) fn claim_slot_for_task(
         self: &Arc<Self>,
         task_id: &str,
-        #[cfg_attr(
-            not(test),
-            expect(
-                unused_variables,
-                reason = "session_id is stored on ActiveSlotEntry only under #[cfg(test)]"
-            )
-        )]
         session_id: &str,
         workspace_root: Option<&Path>,
         mount_business_write: bool,
@@ -656,21 +629,20 @@ impl WorkPoolCoordinator {
             if let Some(store) = store_opt
                 && let Ok(Some(guard)) = store.try_lock_writer_exclusive()
             {
-                let queued_ids: std::collections::BTreeSet<String> =
+                let receipts =
                     flowy_agent_core::AcceptanceQueue::new(self.root.clone())
                         .all()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|r| {
-                            r.completed_at_ms.is_none()
-                                && !r.cancelled
-                                && !r.dead
-                                && !r.needs_verification
-                        })
-                        .map(|r| r.id)
-                        .collect();
-                if let Err(err) =
-                    self.reconcile_orphaned_running_rows(&queued_ids)
+                        .map_err(|_| "notice.session_storage_failed")?;
+                let (queued_ids, needs_verification_ids) =
+                    Self::classify_receipts_for_orphan_reconcile(
+                        &receipts,
+                        &std::collections::BTreeSet::new(),
+                    );
+                if let Err(err) = self
+                    .reconcile_orphaned_running_rows_with_verification(
+                        &queued_ids,
+                        &needs_verification_ids,
+                    )
                 {
                     tracing::error!(
                         target: "flowy.storage",
@@ -695,6 +667,7 @@ impl WorkPoolCoordinator {
         } else {
             None
         };
+        let revoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let reserved_slot = {
             let mut guard = lock(&self.slots);
             let occupied = guard.iter().filter(|s| s.is_some()).count();
@@ -702,7 +675,8 @@ impl WorkPoolCoordinator {
                 guard.iter().position(Option::is_none).map(|idx| {
                     guard[idx] = Some(ActiveSlotEntry {
                         task_id: task_id.to_owned(),
-                        #[cfg(test)]
+                        root_session_id: None,
+                        revoked: Arc::clone(&revoked),
                         session_id: session_id.to_owned(),
                         #[cfg(test)]
                         workspace_root: canonical_ws.clone(),
@@ -721,27 +695,16 @@ impl WorkPoolCoordinator {
             drop(business_write);
             return Ok(None);
         };
-        // A plan lease is provisional until the exact attempt is authorized
-        // just before engine start, after workspace and route admission.
-        let in_store = if task_id.starts_with("assignment-accepted-") {
-            false
-        } else {
-            match self.try_mark_sqlite_running(task_id, slot) {
-                Ok(marked) => marked,
-                Err(err) => {
-                    drop(business_write);
-                    self.release_slot_entry(slot, task_id);
-                    return Err(err);
-                }
-            }
-        };
         Ok(Some(WorkSlotLease {
             pool: Arc::clone(self),
             slot,
             task_id: task_id.to_owned(),
-            in_store,
+            session_id: session_id.to_owned(),
+            claim: None,
+            heartbeat: None,
+            started: false,
+            revoked,
             business_write,
-            default_drop_status: WorkQueueStatus::Queued,
             settled: false,
         }))
     }
@@ -757,22 +720,17 @@ impl WorkPoolCoordinator {
                 .initialized_store_ever
                 .load(std::sync::atomic::Ordering::Acquire)
             {
-                Some(RuntimeStore::open_existing_after_init(
+                Some(Arc::new(RuntimeStore::open_existing_after_init(
                     &db_path,
                     BootId::generate(),
                     HostImmutableConfig::default(),
-                )?)
+                )?))
             } else {
-                RuntimeStore::open_existing(
-                    &db_path,
-                    BootId::generate(),
-                    HostImmutableConfig::default(),
-                )?
+                RuntimeStore::shared_receipt_store(&self.root, false)?
             };
-            let Some(store) = found else {
+            let Some(opened) = found else {
                 return Ok(None);
             };
-            let opened = Arc::new(store);
             self.bind_execution_lease_to_store(&opened)?;
             *guard = Some(Arc::clone(&opened));
             drop(guard);
@@ -783,27 +741,35 @@ impl WorkPoolCoordinator {
         Ok(Some(opened))
     }
 
-    fn existing_task(
-        &self,
-        task_id: &str,
-    ) -> StoreResult<Option<(Arc<RuntimeStore>, TaskId)>> {
-        let Some(store) = self.existing_store()? else {
-            return Ok(None);
-        };
-        let Ok(tid) = TaskId::new(task_id) else {
-            return Ok(None);
-        };
-        Ok(Some((store, tid)))
-    }
-
     #[cfg(test)]
     #[must_use]
     pub(in crate::handle) fn task_status_for_test(
         &self,
         task_id: &str,
     ) -> Option<WorkQueueStatus> {
-        let (store, tid) = self.existing_task(task_id).ok().flatten()?;
-        store.get_work_item(&tid).ok().flatten().map(|i| i.status)
+        use flowy_agent_store::IntakeStatus;
+        let store = self.existing_store().ok()??;
+        if let Some(row) = store
+            .get_intake(&flowy_agent_store::ReceiptId::new(task_id).ok()?)
+            .ok()?
+        {
+            return Some(match row.status {
+                IntakeStatus::Queued | IntakeStatus::Prepared => {
+                    WorkQueueStatus::Queued
+                }
+                IntakeStatus::Claimed | IntakeStatus::Running => {
+                    WorkQueueStatus::Running
+                }
+                IntakeStatus::Completed => WorkQueueStatus::Completed,
+                IntakeStatus::Cancelled => WorkQueueStatus::Cancelled,
+                _ => WorkQueueStatus::Failed,
+            });
+        }
+        store
+            .get_work_item(&TaskId::new(task_id).ok()?)
+            .ok()
+            .flatten()
+            .map(|i| i.status)
     }
 
     #[cfg(test)]
@@ -811,59 +777,65 @@ impl WorkPoolCoordinator {
         *lock(&self.store) = None;
     }
 
+    #[cfg(test)]
+    pub(in crate::handle) fn claim_work_for_test(
+        self: &Arc<Self>,
+        worker: &flowy_agent_core::SessionRecord,
+        receipt_id: &str,
+        submission_id: &str,
+        lease_ms: u64,
+    ) -> Result<(WorkSlotLease, String), &'static str> {
+        let root_session_id = worker
+            .root_session_id
+            .clone()
+            .ok_or("notice.target_changed_reselect")?;
+        let ws = worker.workspace.as_ref().map(|ws| ws.root.as_path());
+        let scope_key =
+            crate::handle::router::space_state::canonical_context_scope_key(
+                &worker.origin,
+                ws,
+            )
+            .ok_or("notice.target_changed_reselect")?;
+        let scope = flowy_agent_store::RouterTaskScope {
+            root_session_id,
+            scope_key,
+        };
+        let mut lease = self
+            .claim_slot_for_task(
+                receipt_id,
+                &worker.id,
+                ws,
+                false,
+                WORK_POOL_MAX_SLOTS,
+            )?
+            .ok_or("notice.agent_busy")?;
+        let row = lease.claim_work(
+            &scope,
+            &worker.id,
+            submission_id,
+            None,
+            lease_ms,
+        )?;
+        let attempt_id = row
+            .attempt_id
+            .ok_or("notice.session_storage_failed")?
+            .as_str()
+            .to_owned();
+        lease.bind_execution()?;
+        lease.mark_started();
+        Ok((lease, attempt_id))
+    }
+
     /// Returns `true` iff `task_id` is currently stored as `Queued` in SQLite.
     #[must_use]
     pub(in crate::handle) fn is_task_queued(&self, task_id: &str) -> bool {
-        match self.existing_task(task_id) {
-            Ok(Some((store, tid))) => {
-                super::work_queue_sync::is_task_queued_in_store(&store, &tid)
-            }
-            Ok(None) => false,
-            Err(err) => {
-                tracing::error!(
-                    target: "flowy.storage",
-                    task_id,
-                    error = %err,
-                    "failed to query runtime store for queued status"
-                );
-                false
-            }
-        }
-    }
-
-    fn try_mark_sqlite_running(
-        &self,
-        task_id: &str,
-        slot: WorkSlotId,
-    ) -> Result<bool, &'static str> {
-        let Some((store, tid)) =
-            self.existing_task(task_id).map_err(|err| {
-                tracing::error!(
-                    target: "flowy.storage",
-                    task_id,
-                    error = %err,
-                    "failed to open runtime store while claiming slot"
-                );
-                "notice.session_storage_failed"
-            })?
-        else {
-            return Ok(false);
-        };
-        super::work_queue_sync::claim_target_work_in_tx(
-            &store,
-            &tid,
-            slot,
-            current_timestamp_i64(),
-        )
-        .map_err(|err| {
-            tracing::error!(
-                target: "flowy.storage",
-                task_id,
-                error = %err,
-                "failed to claim target work item in sqlite"
-            );
-            "notice.session_storage_failed"
-        })
+        flowy_agent_store::ReceiptId::new(task_id)
+            .and_then(|id| self.ensure_store()?.get_intake(&id))
+            .is_ok_and(|row| {
+                row.is_some_and(|r| {
+                    r.status == flowy_agent_store::IntakeStatus::Queued
+                })
+            })
     }
 
     fn release_slot_entry(&self, slot: WorkSlotId, task_id: &str) {
@@ -883,131 +855,146 @@ impl WorkPoolCoordinator {
         task_id: &str,
         status: WorkQueueStatus,
     ) {
-        if let Err(err) = self.ensure_authority_for_store_write() {
-            tracing::warn!(
-                target: "flowy.storage",
-                task_id,
-                error = %err,
-                "skipping work_queue settlement without execution authority"
-            );
-            return;
-        }
-        match self.existing_task(task_id) {
-            Ok(Some((store, tid))) => {
-                super::work_queue_sync::settle_work_status_in_store(
-                    &store,
-                    &tid,
-                    status,
-                    current_timestamp_i64(),
-                );
-                let _ = store.checkpoint_passive_if_needed(
-                    DEFAULT_WAL_CHECKPOINT_THRESHOLD_FRAMES,
-                );
-            }
-            Ok(None) => {}
-            Err(err) => {
-                tracing::error!(
-                    target: "flowy.storage",
-                    task_id,
-                    error = %err,
-                    "failed to open runtime store while settling task status"
-                );
-            }
-        }
+        self.reconcile_non_terminal_task_status(task_id, status);
     }
 
+    /// A callback without an attempt token can only reconcile unclaimed work.
     pub(in crate::handle) fn reconcile_non_terminal_task_status(
         &self,
         task_id: &str,
         status: WorkQueueStatus,
     ) {
-        if let Err(err) = self.ensure_authority_for_store_write() {
-            tracing::warn!(
-                target: "flowy.storage",
-                task_id,
-                error = %err,
-                "skipping non-terminal work_queue reconcile without execution authority"
-            );
-            return;
-        }
-        match self.existing_task(task_id) {
-            Ok(Some((store, tid))) => {
-                super::work_queue_sync::reconcile_non_terminal_status_in_store(
-                    &store,
-                    &tid,
-                    status,
-                    current_timestamp_i64(),
-                );
-            }
-            Ok(None) => {}
-            Err(err) => {
-                tracing::error!(
-                    target: "flowy.storage",
-                    task_id,
-                    error = %err,
-                    "failed to open runtime store while reconciling non-terminal task"
-                );
-            }
+        use flowy_agent_store::IntakeStatus;
+        let target = match status {
+            WorkQueueStatus::Completed => IntakeStatus::Completed,
+            WorkQueueStatus::Failed => IntakeStatus::Failed,
+            WorkQueueStatus::Cancelled => IntakeStatus::Cancelled,
+            WorkQueueStatus::Queued | WorkQueueStatus::Running => return,
+        };
+        if let Err(err) = self.with_execution_lease(|store, lease| {
+            store.reconcile_pending_work(
+                lease,
+                &flowy_agent_store::ReceiptId::new(task_id)?,
+                target,
+            )
+        }) {
+            tracing::error!(target:"flowy.storage",error=%err,"pending Work reconciliation failed");
         }
     }
 
-    /// Transitions `task_id` to `status` ONLY when SQLite still holds `Running`,
-    /// freeing a stuck slot without overwriting concurrent `Cancelled`/terminal state.
-    pub(in crate::handle) fn reconcile_running_task_status(
+    pub(in crate::handle) fn reconcile_committed_work_attempt(
         &self,
-        task_id: &str,
+        receipt_id: &str,
+        attempt_id: &str,
+        session_id: &str,
+        submission_id: &str,
         status: WorkQueueStatus,
-    ) {
-        if let Err(err) = self.ensure_authority_for_store_write() {
-            tracing::warn!(
-                target: "flowy.storage",
-                task_id,
-                error = %err,
-                "skipping running work_queue reconcile without execution authority"
-            );
-            return;
-        }
-        match self.existing_task(task_id) {
-            Ok(Some((store, tid))) => {
-                super::work_queue_sync::reconcile_running_status_in_store(
-                    &store,
-                    &tid,
-                    status,
-                    current_timestamp_i64(),
-                );
+    ) -> StoreResult<()> {
+        use flowy_agent_store::{
+            AttemptId, IntakeStatus, ReceiptId, SessionId,
+        };
+        let target = match status {
+            WorkQueueStatus::Completed => IntakeStatus::Completed,
+            WorkQueueStatus::Failed => IntakeStatus::Failed,
+            WorkQueueStatus::Cancelled => IntakeStatus::Cancelled,
+            WorkQueueStatus::Queued | WorkQueueStatus::Running => {
+                return Err(StoreError::RouterTaskConflict);
             }
-            Ok(None) => {}
-            Err(err) => {
-                tracing::error!(
-                    target: "flowy.storage",
-                    task_id,
-                    error = %err,
-                    "failed to open runtime store while reconciling running task"
-                );
-            }
-        }
+        };
+        let rid = ReceiptId::new(receipt_id)?;
+        let att = AttemptId::new(attempt_id)?;
+        let sid = SessionId::new(session_id)?;
+        self.with_execution_lease(|store, lease| {
+            store.reconcile_committed_work_attempt(
+                lease,
+                &rid,
+                &att,
+                &sid,
+                submission_id,
+                target,
+            )?;
+            Ok(())
+        })
     }
 
-    /// Reconciles orphaned SQLite `status = 'running'` rows not backed by any
-    /// active in-process slot claim, preventing crash-poisoned slots on boot.
+    pub(in crate::handle) fn reconcile_committed_assignment_attempt(
+        &self,
+        receipt_id: &str,
+        attempt_id: &str,
+        session_id: &str,
+        submission_id: &str,
+        status: WorkQueueStatus,
+    ) -> StoreResult<()> {
+        self.reconcile_committed_work_attempt(
+            receipt_id,
+            attempt_id,
+            session_id,
+            submission_id,
+            status,
+        )
+    }
+
+    /// Reconciles orphaned SQLite `claimed`/`running` Work rows not backed by
+    /// any active in-process slot claim, preventing crash-poisoned slots on boot.
+    #[cfg(test)]
     pub(in crate::handle) fn reconcile_orphaned_running_rows(
         &self,
         queued_in_acceptance: &std::collections::BTreeSet<String>,
+    ) -> StoreResult<usize> {
+        self.reconcile_orphaned_running_rows_with_verification(
+            queued_in_acceptance,
+            &std::collections::BTreeSet::new(),
+        )
+    }
+
+    pub(in crate::handle) fn reconcile_orphaned_running_rows_with_verification(
+        &self,
+        queued_in_acceptance: &std::collections::BTreeSet<String>,
+        needs_verification_ids: &std::collections::BTreeSet<String>,
     ) -> StoreResult<usize> {
         self.ensure_authority_for_store_write()?;
         let Some(store) = self.existing_store()? else {
             return Ok(0);
         };
-        let active_ids: std::collections::HashSet<String> = lock(&self.slots)
-            .iter()
-            .filter_map(|slot| slot.as_ref().map(|entry| entry.task_id.clone()))
+        let now = current_timestamp_i64();
+        // Snapshot candidate `claimed`/`running` Work rows from SQLite BEFORE
+        // reading `self.slots` so a concurrent in-process claim (which reserves
+        // `self.slots` before writing `claimed` to SQLite) can never be
+        // misclassified as a predecessor orphan.
+        let candidates: Vec<flowy_agent_store::IntakeRecord> = store
+            .query_intake_after_restart(now)?
+            .active_or_pending
+            .into_iter()
+            .filter(|row| {
+                row.kind == flowy_agent_store::IntakeKind::Work
+                    && matches!(
+                        row.status,
+                        flowy_agent_store::IntakeStatus::Claimed
+                            | flowy_agent_store::IntakeStatus::Running
+                    )
+            })
             .collect();
-        super::work_queue_sync::reconcile_orphaned_running_in_store(
-            &store,
-            &active_ids,
+        if candidates.is_empty() {
+            return Ok(0);
+        }
+        let active_ids = self.active_slot_task_ids();
+        let frozen_roots: std::collections::HashSet<String> =
+            lock(&self.frozen_roots).keys().cloned().collect();
+        let filter = super::work_queue_sync::OrphanReconcileFilter {
+            active_task_ids: &active_ids,
+            frozen_roots: &frozen_roots,
             queued_in_acceptance,
-            current_timestamp_i64(),
-        )
+            needs_verification_ids,
+        };
+        self.authority.with_lease(|lease| {
+            super::work_queue_sync::reconcile_orphaned_running_in_store(
+                &store,
+                lease,
+                &candidates,
+                &filter,
+                now,
+            )
+        })
     }
 
     /// Marks every receipt ID in `task_ids` as `Cancelled` in SQLite `work_queue`.
@@ -1016,21 +1003,35 @@ impl WorkPoolCoordinator {
         task_ids: impl IntoIterator<Item = &'a str>,
     ) -> StoreResult<()> {
         self.ensure_authority_for_store_write()?;
-        let ids: Vec<TaskId> = task_ids
+        let ids = task_ids
             .into_iter()
-            .filter_map(|raw| TaskId::new(raw).ok())
-            .collect();
-        if ids.is_empty() {
-            return Ok(());
+            .map(flowy_agent_store::ReceiptId::new)
+            .collect::<StoreResult<Vec<_>>>()?;
+        if !ids.is_empty() {
+            self.with_execution_lease(|store, lease| {
+                let mut work = Vec::new();
+                for id in ids {
+                    match store.get_intake(&id)? {
+                        Some(row)
+                            if row.kind
+                                == flowy_agent_store::IntakeKind::Work =>
+                        {
+                            work.push(id);
+                        }
+                        Some(_) => {}
+                        None if store
+                            .receipt_snapshot(id.as_str())?
+                            .is_some_and(|r| !r.work) => {}
+                        None => return Err(StoreError::RouterTaskNotFound),
+                    }
+                }
+                if work.is_empty() {
+                    return Ok(());
+                }
+                store.cancel_work_intakes(lease, &work)
+            })?;
         }
-        let Some(store) = self.existing_store()? else {
-            return Ok(());
-        };
-        super::work_queue_sync::cancel_tasks_in_store(
-            &store,
-            &ids,
-            current_timestamp_i64(),
-        )
+        Ok(())
     }
 
     /// Tier 3 (P0) clean context teardown immediately on Work completion

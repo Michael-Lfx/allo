@@ -169,18 +169,21 @@ fn accepted_without_binding_waits_for_exact_recovery_after_capacity_returns() {
     assert_eq!(p.receipt(), receipt);
     assert_eq!(receipt.attempts, 0);
     assert_eq!(posts(&p.server), 0);
-    p.store()
-        .with_short_write_tx(|tx| {
-            for i in 0..DEFAULT_MAX_QUEUED_WORK {
-                assert!(tx.update_work_status(
-                    &TaskId::new(format!("occupant-{i}"))?,
-                    WorkQueueStatus::Cancelled,
-                    2
-                )?);
-            }
-            Ok(())
-        })
+    let occupants: Vec<String> = (0..DEFAULT_MAX_QUEUED_WORK)
+        .map(|i| format!("occupant-{i}"))
+        .collect();
+    p.host
+        .inner
+        .state
+        .work_pool
+        .cancel_tasks(occupants.iter().map(String::as_str))
         .unwrap();
+    for id in &occupants {
+        assert_eq!(
+            p.host.inner.state.work_pool.task_status_for_test(id),
+            Some(WorkQueueStatus::Cancelled)
+        );
+    }
     let p = p.restart();
     assert!(p.host.run_accepted_once().unwrap().is_none());
     assert_eq!(p.read(), reserved);

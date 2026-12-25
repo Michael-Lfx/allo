@@ -1,4 +1,4 @@
-//! Integration tests for PR1 unified SQLite runtime store (§5.1 & §5.2):
+//! Integration tests for PR1 unified SQLite runtime store (搂5.1 & 搂5.2):
 //! error propagation, zero-side-effect probing, unique execution authority
 //! (same-process, path aliases, dual-process race, clean exit vs OS kill),
 //! Schema v8 unified intake short transactions, stop scope & recovery,
@@ -14,8 +14,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use flowy_agent_store::{
-    AcceptOutcome, AssignmentAttempt, AssignmentDraft, AssignmentOutcome,
-    AssignmentPhase, AttemptId, BootId, CURRENT_SCHEMA_VERSION, ContentDigest,
+    AcceptOutcome, AssignmentDraft, AssignmentOutcome, AssignmentPhase,
+    AttemptId, BootId, CURRENT_SCHEMA_VERSION, ContentDigest,
     ExternalOpIntentDraft, ExternalOpReconciliationProof,
     ExternalOpSettleRequest, ExternalOpState, HostExecutionLease,
     HostExecutionState, HostImmutableConfig, IntakeClaimOutcome,
@@ -157,12 +157,12 @@ fn pr1_counterexample_wal_full_and_schema_v8_baseline() {
     );
     assert!(pragmas.foreign_keys);
     assert_eq!(pragmas.mmap_size, 0);
-    assert_eq!(CURRENT_SCHEMA_VERSION, 8);
-    assert_eq!(store.schema_metadata().current_version, 8);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 9);
+    assert_eq!(store.schema_metadata().current_version, 9);
 }
 
 // =========================================================================
-// §5.1.1 Error propagation & zero-side-effect open probe
+// 搂5.1.1 Error propagation & zero-side-effect open probe
 // =========================================================================
 
 #[test]
@@ -413,7 +413,7 @@ fn permission_denied_directory_fails_closed_without_creating_db() {
 }
 
 // =========================================================================
-// §5.1.2 Unique execution authority (same-process, aliases, dual-process, crash-kill)
+// 搂5.1.2 Unique execution authority (same-process, aliases, dual-process, crash-kill)
 // =========================================================================
 
 #[test]
@@ -756,7 +756,7 @@ fn dual_process_execution_race_and_crash_kill_takeover() {
 }
 
 // =========================================================================
-// §5.1.3 Same-DB unified intake lifecycle, idempotency, race, blocked head, external ops
+// 搂5.1.3 Same-DB unified intake lifecycle, idempotency, race, blocked head, external ops
 // =========================================================================
 
 #[test]
@@ -879,7 +879,7 @@ fn unified_intake_full_lifecycle_idempotency_race_blocked_head_and_external_ops(
         1_020,
     );
     second.board_task_id = Some(board_task_id.clone());
-    second.assignment_id = Some(assignment.assignment_id);
+    second.assignment_id = Some(assignment.assignment_id.clone());
     second.operation_key =
         Some(OperationKey::new("op-work-second").expect("op"));
     let revision = store.visible_revision().expect("revision");
@@ -934,7 +934,36 @@ fn unified_intake_full_lifecycle_idempotency_race_blocked_head_and_external_ops(
         store.accept_intake(&lease, &mismatch),
         Err(StoreError::IntakeConflict { .. })
     ));
-    store.accept_intake(&lease, &second).expect("accept second");
+    assert!(matches!(
+        store.accept_intake(&lease, &second),
+        Err(StoreError::IntakeConflict { .. })
+    ));
+    let reserved = store
+        .reserve_assignment(&rt_scope, &assignment, "sess-worker-1", 1)
+        .expect("reserve");
+    let bound = store
+        .bind_assignment(
+            &rt_scope,
+            &reserved,
+            &WorkQueueItem {
+                task_id: TaskId::new(second.receipt_id.as_str())
+                    .expect("task id"),
+                session_id: SessionId::new("sess-worker-1").expect("session"),
+                task_scope_id: None,
+                status: WorkQueueStatus::Queued,
+                priority: second.priority,
+                assigned_slot: None,
+                payload_json: second.payload_body.clone(),
+                created_at_ms: second.now_ms,
+                updated_at_ms: second.now_ms,
+            },
+            None,
+            "[]",
+        )
+        .expect("bind");
+    let published = store
+        .publish_assignment(&rt_scope, &bound)
+        .expect("publish");
 
     // Ready list returns head first, then second, without loading payloads.
     let ready = store
@@ -966,11 +995,15 @@ fn unified_intake_full_lifecycle_idempotency_race_blocked_head_and_external_ops(
         let l = Arc::clone(&lease);
         let b = Arc::clone(&barrier);
         let w = Arc::clone(&won_claims);
+        let scope = rt_scope.clone();
+        let plan = published.clone();
         handles.push(thread::spawn(move || {
             b.wait();
             let outcome = s
-                .claim_intake(
+                .claim_work_assignment(
                     &l,
+                    &scope,
+                    &plan,
                     &IntakeClaimRequest {
                         receipt_id: ReceiptId::new("receipt-work-second")
                             .expect("rid"),
@@ -1017,7 +1050,7 @@ fn unified_intake_full_lifecycle_idempotency_race_blocked_head_and_external_ops(
             &claimed.receipt_id,
             &attempt1,
             &SessionId::new("sess-worker-1").expect("sid"),
-            "sub-bound-1",
+            claimed.submission_id.as_deref().expect("submission"),
             1_200,
         )
         .expect("bind");
@@ -1091,9 +1124,14 @@ fn unified_intake_full_lifecycle_idempotency_race_blocked_head_and_external_ops(
 
     // Second attempt claims at t=9_100, records external op intent, blocks blind retry,
     // marks unknown with evidence, and verifies NeedsVerification.
+    let retry = store
+        .assignment(&rt_scope, &published.assignment_id)
+        .expect("retry");
     let IntakeClaimOutcome::Claimed(claimed2) = store
-        .claim_intake(
+        .claim_work_assignment(
             &lease,
+            &rt_scope,
+            &retry,
             &IntakeClaimRequest {
                 receipt_id: running.receipt_id,
                 submission_id: Some("sub-2".to_owned()),
@@ -1299,7 +1337,7 @@ fn unified_intake_full_lifecycle_idempotency_race_blocked_head_and_external_ops(
 }
 
 // =========================================================================
-// §5.1.4 Stop scope & crash/restart recovery
+// 搂5.1.4 Stop scope & crash/restart recovery
 // =========================================================================
 
 #[test]
@@ -1450,37 +1488,14 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
     let pub_row = store
         .publish_assignment(&rt_scope, &bound_row)
         .expect("publish inflight");
-    let claimed_assign = store
-        .claim_assignment(
+    let running_id = ReceiptId::new("receipt-stop-running").expect("rid");
+    let IntakeClaimOutcome::Claimed(issued) = store
+        .claim_work_assignment(
+            &lease,
             &rt_scope,
             &pub_row,
-            &AssignmentAttempt {
-                attempt_id: "att-running".to_owned(),
-                submission_id: "sub-running".to_owned(),
-                slot: WorkSlotId::new(1).expect("slot 1"),
-                now_ms: 1_045,
-            },
-        )
-        .expect("claim inflight");
-
-    let mut d_running = sample_draft(
-        "receipt-stop-running",
-        IntakeKind::Work,
-        "scope-s",
-        "k-running",
-        "running body",
-        1_040,
-    );
-    d_running.board_task_id = Some(created_tasks[1].task_id.clone());
-    d_running.assignment_id = Some(claimed_assign.assignment_id.clone());
-    store
-        .accept_intake(&lease, &d_running)
-        .expect("accept running");
-    let IntakeClaimOutcome::Claimed(issued) = store
-        .claim_intake(
-            &lease,
             &IntakeClaimRequest {
-                receipt_id: d_running.receipt_id.clone(),
+                receipt_id: running_id.clone(),
                 submission_id: Some("sub-running".to_owned()),
                 slot: Some(WorkSlotId::new(1).expect("slot 1")),
                 session_id: Some(SessionId::new("sess-r").expect("sid")),
@@ -1496,7 +1511,7 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
     store
         .bind_intake_execution(
             &lease,
-            &d_running.receipt_id,
+            &running_id,
             &att_running,
             &SessionId::new("sess-r").expect("sid"),
             "sub-running",
@@ -1510,8 +1525,8 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
             &lease,
             &ExternalOpIntentDraft {
                 op_key: op_key.clone(),
-                receipt_id: d_running.receipt_id.clone(),
-                assignment_id: Some(claimed_assign.assignment_id),
+                receipt_id: running_id.clone(),
+                assignment_id: Some(pub_row.assignment_id),
                 attempt_id: att_running.clone(),
                 action_kind: "create_remote_ticket".to_owned(),
                 target_summary: "ticket#42".to_owned(),
@@ -1545,7 +1560,7 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
     // Receipt with in-flight external op transitions to NeedsVerification so
     // restart recovery keeps surfacing it alongside the unresolved op.
     let running_after = store
-        .get_intake(&d_running.receipt_id)
+        .get_intake(&running_id)
         .expect("get running")
         .expect("exists");
     assert_eq!(running_after.status, IntakeStatus::NeedsVerification);
@@ -1597,7 +1612,7 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
             .renew_intake_lease(
                 &lease,
                 &IntakeLeaseRenewRequest {
-                    receipt_id: d_running.receipt_id.clone(),
+                    receipt_id: running_id.clone(),
                     attempt_id: att_running.clone(),
                     goal_rev: 1,
                     auth_epoch: 1,
@@ -1613,7 +1628,7 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
             .settle_intake(
                 &lease,
                 &IntakeSettleRequest {
-                    receipt_id: d_running.receipt_id.clone(),
+                    receipt_id: running_id.clone(),
                     attempt_id: att_running.clone(),
                     goal_rev: 1,
                     auth_epoch: 1,
@@ -1711,10 +1726,7 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
         1,
         "only the NeedsVerification receipt with an unresolved external op may remain visible; cancelled pre-stop tasks must not resurrect"
     );
-    assert_eq!(
-        snapshot.active_or_pending[0].receipt_id,
-        d_running.receipt_id
-    );
+    assert_eq!(snapshot.active_or_pending[0].receipt_id, running_id);
     assert_eq!(
         snapshot.active_or_pending[0].status,
         IntakeStatus::NeedsVerification
@@ -1739,7 +1751,7 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
             &lease2,
             &ExternalOpSettleRequest {
                 op_key: op_key.clone(),
-                receipt_id: d_running.receipt_id,
+                receipt_id: running_id,
                 attempt_id: att_running,
                 state: ExternalOpState::ConfirmedNotApplied,
                 remote_id: None,
@@ -1819,7 +1831,7 @@ fn persist_stop_scope_cancels_all_four_states_preserves_evidence_and_allows_post
 }
 
 // =========================================================================
-// §5.2 v7->v8 migration, interrupted v8 rollback, disk-full, lock contention
+// 搂5.2 v7->v8 migration, interrupted v8 rollback, disk-full, lock contention
 // =========================================================================
 
 #[test]
@@ -1922,7 +1934,7 @@ fn v7_upgrade_interrupted_v8_rolls_back_and_fences_stale_v7_writers() {
         1
     );
 
-    // Drop trigger -> upgrade cleanly to v8.
+    // Drop trigger -> upgrade through v8 to v9.
     conn.execute_batch("DROP TRIGGER interrupt_v8;")
         .expect("drop");
     let upgraded = RuntimeStore::open(
@@ -1930,8 +1942,8 @@ fn v7_upgrade_interrupted_v8_rolls_back_and_fences_stale_v7_writers() {
         BootId::new("boot-v8-ok").expect("boot"),
         HostImmutableConfig::default(),
     )
-    .expect("upgrade v7 -> v8");
-    assert_eq!(upgraded.schema_metadata().current_version, 8);
+    .expect("upgrade v7 -> v9");
+    assert_eq!(upgraded.schema_metadata().current_version, 9);
     assert_eq!(
         upgraded
             .get_work_item(&TaskId::new("v7-work").expect("tid"))
@@ -1941,6 +1953,10 @@ fn v7_upgrade_interrupted_v8_rolls_back_and_fences_stale_v7_writers() {
         2
     );
 
+    assert!(matches!(
+        upgraded.acquire_execution_authority(),
+        Err(StoreError::ExecutionAuthorityRequired { .. })
+    ));
     // Stale open v7 connection is fenced out from writing to v7 and v8 tables!
     for stmt in [
         "UPDATE work_queue SET priority = 3 WHERE task_id='v7-work'",
@@ -2101,4 +2117,149 @@ fn simulated_disk_full_and_outer_busy_contention_fail_safely_with_zero_fake_rece
         "checkpoint must clear once long reader exits: {clean_cp:?}"
     );
     lease.mark_clean_exit(&store).expect("clean exit");
+}
+
+#[test]
+fn r10_claim_interrupted_v9_rolls_back_then_fences_stale_v8() {
+    let dir = ScratchDir::new("r10-v9");
+    let db = dir.path("runtime.sqlite");
+    let store = RuntimeStore::open(
+        &db,
+        BootId::generate(),
+        HostImmutableConfig::default(),
+    )
+    .unwrap();
+    drop(store);
+    let conn = open_raw_sqlite(&db);
+    conn.create_scalar_function(
+        "flowy_store_writer_version",
+        0,
+        rusqlite::functions::FunctionFlags::SQLITE_UTF8
+            | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
+        |_| Ok(8_i64),
+    )
+    .unwrap();
+    let triggers=conn.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'v9_*'").unwrap()
+        .query_map([],|r|r.get::<_,String>(0)).unwrap().collect::<Result<Vec<_>,_>>().unwrap();
+    for name in triggers {
+        conn.execute_batch(&format!("DROP TRIGGER {name}")).unwrap();
+    }
+    conn.execute_batch("DROP TABLE receipt_snapshots; DROP INDEX work_by_session; DELETE FROM schema_migrations WHERE version=9;
+        UPDATE schema_meta SET current_version=8,min_reader_version=8;
+        CREATE TRIGGER interrupt_v9 BEFORE INSERT ON schema_migrations WHEN NEW.version=9 BEGIN SELECT RAISE(ABORT,'interrupt v9');END;").unwrap();
+    let open = || {
+        RuntimeStore::open(
+            &db,
+            BootId::generate(),
+            HostImmutableConfig::default(),
+        )
+    };
+    assert!(open().unwrap_err().to_string().contains("interrupt v9"));
+    assert_eq!(
+        conn.query_row("SELECT current_version FROM schema_meta", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        8
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name='receipt_snapshots'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    conn.execute_batch("DROP TRIGGER interrupt_v9;").unwrap();
+    let store = open().unwrap();
+    assert_eq!(store.schema_metadata().min_reader_version, 9);
+    for sql in [
+        "UPDATE runtime_revisions SET visible_revision=2",
+        "INSERT INTO work_queue VALUES('stale','s',NULL,'queued',0,NULL,'{}',1,1)",
+    ] {
+        assert!(
+            conn.execute(sql, [])
+                .unwrap_err()
+                .to_string()
+                .contains("v9 store writer")
+        );
+    }
+}
+
+#[test]
+fn r10_claim_full_queue_rollback_releases_slot_and_fences_retry()
+-> Result<(), StoreError> {
+    let dir = ScratchDir::new("r10-full");
+    let db = dir.path("runtime.sqlite");
+    let store = RuntimeStore::open(
+        &db,
+        BootId::generate(),
+        HostImmutableConfig::default(),
+    )?
+    .with_intake_clock(|| 1);
+    let (lease, _) = store.acquire_execution_authority()?;
+    let mut draft =
+        sample_draft("work", IntakeKind::Work, "home", "req", "body", 1);
+    draft.session_id = Some(SessionId::new("worker")?);
+    store.accept_intake(&lease, &draft)?;
+    let req = IntakeClaimRequest {
+        receipt_id: draft.receipt_id.clone(),
+        session_id: draft.session_id.clone(),
+        submission_id: Some("sub".into()),
+        slot: Some(WorkSlotId::new(0)?),
+        lease_until_ms: 1000,
+        now_ms: 2,
+    };
+    let IntakeClaimOutcome::Claimed(first) =
+        store.claim_intake(&lease, &req)?
+    else {
+        panic!("first claim")
+    };
+    let id = &draft.receipt_id;
+    let attempt = first.attempt_id.as_ref().expect("issued attempt");
+    assert!(
+        store
+            .reconcile_pending_work(&lease, id, IntakeStatus::Completed)
+            .is_err()
+    );
+    for i in 0..16 {
+        let key = format!("queued-{i}");
+        store.accept_intake(
+            &lease,
+            &sample_draft(&key, IntakeKind::Work, "home", &key, "body", 1),
+        )?;
+    }
+    store.rollback_unstarted_intake(&lease, id, attempt)?;
+    assert_eq!(store.pending_work_count()?, 16);
+    assert_eq!(store.list_running_work_items()?.len(), 0);
+    assert_eq!(
+        store.get_intake(id)?.expect("receipt").status,
+        IntakeStatus::Failed
+    );
+    assert!(matches!(
+        store.requeue_failed_work(&lease, id, attempt),
+        Err(StoreError::QueueFull { .. })
+    ));
+    let other = ReceiptId::new("queued-0")?;
+    store.reconcile_pending_work(&lease, &other, IntakeStatus::Cancelled)?;
+    assert!(
+        store
+            .reconcile_pending_work(&lease, &other, IntakeStatus::Completed)
+            .is_err()
+    );
+    store.requeue_failed_work(&lease, id, attempt)?;
+    let IntakeClaimOutcome::Claimed(second) =
+        store.claim_intake(&lease, &req)?
+    else {
+        panic!("retry")
+    };
+    assert_ne!(first.attempt_id, second.attempt_id);
+    assert!(
+        store
+            .rollback_unstarted_intake(&lease, id, attempt)
+            .is_err()
+    );
+    assert_eq!(store.get_intake(id)?.expect("unchanged"), *second);
+    lease.mark_clean_exit(&store)?;
+    Ok(())
 }

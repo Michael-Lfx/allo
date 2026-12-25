@@ -14,6 +14,15 @@ impl AgentRuntime {
         &self,
         target: TaskTarget,
     ) -> Result<CancelOutcome, &'static str> {
+        let workers = match &target {
+            TaskTarget::Session(id) => {
+                self.state.work_pool.revoke_slots(None, Some(id), None)
+            }
+            TaskTarget::Receipt(id) => {
+                self.state.work_pool.revoke_slots(None, None, Some(id))
+            }
+        };
+        self.revoke_worker_writes(&workers);
         self.state.work_pool.ensure_execution_authority()?;
         let (target_kind, target_id) = match &target {
             TaskTarget::Session(id) => ("session", id.clone()),
@@ -63,6 +72,12 @@ impl AgentRuntime {
         root_session_id: &str,
         worker_id: &str,
     ) -> Result<StopWorkResult, &'static str> {
+        let workers = self.state.work_pool.revoke_slots(
+            Some(root_session_id),
+            Some(worker_id),
+            None,
+        );
+        self.revoke_worker_writes(&workers);
         self.state.work_pool.ensure_execution_authority()?;
         let (result, reap_wait) = {
             let _dispatch = lock(&self.state.dispatch);
@@ -96,11 +111,9 @@ impl AgentRuntime {
                     committed_artifact_ids,
                 });
             }
-            let mut cancelled_receipt_ids =
-                crate::handle::observer::cancel_receipts_for_sessions(
-                    &self.state,
-                    std::iter::once(worker_id),
-                );
+            let mut cancelled_receipt_ids = self
+                .state
+                .try_cancel_receipts_for_sessions(std::iter::once(worker_id))?;
             let (session_outcome, reap_wait) =
                 self.cancel_session_locked(worker_id)?;
             for id in &cancelled_receipt_ids {
@@ -306,10 +319,24 @@ impl AgentRuntime {
         }
     }
 
+    pub(super) fn revoke_worker_writes(&self, workers: &[String]) {
+        let fences = {
+            let fences = lock(&self.state.write_fences);
+            workers
+                .iter()
+                .filter_map(|id| fences.get(id).map(|(_, fence)| fence.clone()))
+                .collect::<Vec<_>>()
+        };
+        for fence in fences {
+            fence.revoke();
+        }
+    }
+
     pub(super) fn cancel_session_locked(
         &self,
         id: &str,
     ) -> Result<(CancelOutcome, Option<ReapTarget>), &'static str> {
+        self.state.work_pool.revoke_slots(None, Some(id), None);
         if let Some((_, fence)) = lock(&self.state.write_fences).get(id) {
             fence.revoke();
         }
@@ -432,11 +459,20 @@ impl AgentRuntime {
         for claim in matching_claims {
             claim.heartbeat_cancel.cancel();
             let queue = AcceptanceQueue::new(self.state.root.clone());
-            if queue.cancel(&claim.receipt_id, now_ms()).unwrap_or(false) {
-                self.state.work_pool.settle_task_status(
-                    &claim.receipt_id,
-                    flowy_agent_store::WorkQueueStatus::Cancelled,
-                );
+            if self
+                .state
+                .work_pool
+                .cancel_tasks([claim.receipt_id.as_str()])
+                .is_err()
+            {
+                self.state.report_storage_error();
+                storage_err = Some("notice.session_storage_failed");
+                continue;
+            }
+            if queue
+                .cancel(&claim.receipt_id, now_ms())
+                .map_err(|_| "notice.session_storage_failed")?
+            {
                 self.state.push_update(AgentUpdate::Receipt {
                     id: claim.receipt_id,
                     state: ReceiptState::Cancelled,
@@ -473,6 +509,10 @@ impl AgentRuntime {
         let queue = AcceptanceQueue::new(self.state.root.clone());
         match queue.cancel(receipt_id, now_ms()) {
             Ok(true) => {
+                self.state
+                    .work_pool
+                    .cancel_tasks([receipt_id])
+                    .map_err(|_| "notice.session_storage_failed")?;
                 if receipt_id.starts_with("assignment-accepted-")
                     && let Some(receipt) = queue
                         .get(receipt_id)
@@ -487,10 +527,6 @@ impl AgentRuntime {
                         &receipt,
                     )?;
                 }
-                self.state.work_pool.settle_task_status(
-                    receipt_id,
-                    flowy_agent_store::WorkQueueStatus::Cancelled,
-                );
                 self.state.push_update(AgentUpdate::Receipt {
                     id: receipt_id.to_owned(),
                     state: ReceiptState::Cancelled,

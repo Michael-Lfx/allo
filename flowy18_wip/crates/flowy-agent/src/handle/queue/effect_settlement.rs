@@ -15,7 +15,9 @@ pub(in crate::handle) fn ensure_work_effects_settled(
     session_id: &str,
 ) -> Result<(), &'static str> {
     let queue = AcceptanceQueue::new(root.to_path_buf());
-    let receipts = queue.all().map_err(|_| "notice.session_storage_failed")?;
+    let receipts = queue
+        .active()
+        .map_err(|_| "notice.session_storage_failed")?;
     if receipts
         .iter()
         .any(|r| unsettled_effect_owner(r) == Some(session_id))
@@ -47,6 +49,8 @@ pub(super) fn unsettled_effect_owner(
 pub(in crate::handle) struct FinishAcceptedOutcome {
     pub(in crate::handle) gave_up: bool,
     pub(in crate::handle) sqlite_settled: bool,
+    pub(in crate::handle) pool_status:
+        Option<flowy_agent_store::WorkQueueStatus>,
 }
 
 impl AgentRuntime {
@@ -54,8 +58,22 @@ impl AgentRuntime {
         &self,
         completed: bool,
     ) -> Result<bool, &'static str> {
-        self.finish_accepted_locked(None, None, completed, None, None)
-            .map(|outcome| outcome.gave_up)
+        let (outcome, settled_receipt_id) =
+            self.finish_accepted_locked(None, None, completed, None, None)?;
+        if let Some(receipt_id) = settled_receipt_id
+            .as_deref()
+            .filter(|id| id.starts_with("assignment-accepted-"))
+        {
+            let engine = lock(&self.engine)
+                .clone()
+                .ok_or("notice.session_storage_failed")?;
+            super::settle_finished_assignment(
+                &self.state,
+                &engine,
+                receipt_id,
+            )?;
+        }
+        Ok(outcome.gave_up)
     }
 
     pub(in crate::handle) fn has_owned_claim(
@@ -88,6 +106,7 @@ impl AgentRuntime {
             error_hint,
             pool_status_override,
         )
+        .map(|(outcome, _)| outcome)
     }
 
     fn finish_accepted_locked(
@@ -97,12 +116,12 @@ impl AgentRuntime {
         completed: bool,
         error_hint: Option<&str>,
         pool_status_override: Option<flowy_agent_store::WorkQueueStatus>,
-    ) -> Result<FinishAcceptedOutcome, &'static str> {
+    ) -> Result<(FinishAcceptedOutcome, Option<String>), &'static str> {
         let _drain = lock(&self.state.accept_drain);
         let _dispatch = lock(&self.state.dispatch);
         let claim = if let Some(session_id) = expected_session {
             let Some(submission_id) = expected_submission else {
-                return Ok(FinishAcceptedOutcome::default());
+                return Ok((FinishAcceptedOutcome::default(), None));
             };
             lock(&self.state.active_claims)
                 .values()
@@ -115,7 +134,7 @@ impl AgentRuntime {
             self.primary_claim()
         };
         let Some(claim) = claim else {
-            return Ok(FinishAcceptedOutcome::default());
+            return Ok((FinishAcceptedOutcome::default(), None));
         };
         let queue = AcceptanceQueue::new(self.state.root.clone());
         let now = now_ms();
@@ -333,6 +352,7 @@ impl AgentRuntime {
         } else {
             queue.release(&claim.receipt_id, &claim.attempt_id, now, backoff_ms)
         };
+        let mut requested_status = None;
         if let Ok(applied) = result {
             claim.heartbeat_cancel.cancel();
             if applied {
@@ -352,8 +372,16 @@ impl AgentRuntime {
                         ReceiptState::Retrying,
                     )
                 };
-                let pool_status =
-                    pool_status_override.unwrap_or(default_pool_status);
+                // A released retry keeps the unified Work row queued for its
+                // next attempt; terminal pool overrides apply only once the
+                // receipt itself reaches a terminal state.
+                let pool_status = if settled_completed || gave_up {
+                    lock(&self.state.unstarted_storage_rollbacks)
+                        .remove(&claim.receipt_id);
+                    pool_status_override.unwrap_or(default_pool_status)
+                } else {
+                    default_pool_status
+                };
                 if verified_settled {
                     if let Some(eng) = &engine {
                         let _ = eng.clear_pending_cards(
@@ -377,28 +405,7 @@ impl AgentRuntime {
                         id: claim.session_id.clone(),
                     });
                 }
-                // Settle SQLite `work_queue` BEFORE pushing `AgentUpdate::Receipt`
-                // so observers woken by the receipt event see SQLite already
-                // updated (`existing_store()` is a no-op when untracked).
-                self.state
-                    .work_pool
-                    .settle_task_status(&claim.receipt_id, pool_status);
-                if receipt_on_disk
-                    .as_ref()
-                    .is_some_and(AcceptedMessage::is_assignment)
-                {
-                    let saved = queue
-                        .get(&claim.receipt_id)
-                        .map_err(|_| "notice.session_storage_failed")?
-                        .ok_or("notice.session_storage_failed")?;
-                    crate::handle::router_tasks::settlement::settle(
-                        &self.state,
-                        engine
-                            .as_deref()
-                            .ok_or("notice.session_storage_failed")?,
-                        &saved,
-                    )?;
-                }
+                requested_status = Some(pool_status);
                 self.state.push_update(AgentUpdate::Receipt {
                     id: claim.receipt_id.clone(),
                     state: next_state,
@@ -437,10 +444,14 @@ impl AgentRuntime {
                     "settled attempt and determined retry policy"
                 );
             }
-            Ok(FinishAcceptedOutcome {
-                gave_up: applied && gave_up,
-                sqlite_settled: applied,
-            })
+            Ok((
+                FinishAcceptedOutcome {
+                    gave_up: applied && gave_up,
+                    sqlite_settled: applied,
+                    pool_status: requested_status,
+                },
+                applied.then_some(claim.receipt_id),
+            ))
         } else {
             if let Some(restored) = removed_claim {
                 lock(&self.state.active_claims)
@@ -505,6 +516,9 @@ pub(super) fn settle_and_notify_failed_attempt_with_error(
         "claim submission failed before completion"
     );
     if let Some(next_state) = next_state {
+        if next_state == ReceiptState::Dead {
+            lock(&state.unstarted_storage_rollbacks).remove(receipt_id);
+        }
         let pool_status = match next_state {
             ReceiptState::Dead => flowy_agent_store::WorkQueueStatus::Failed,
             ReceiptState::Retrying | ReceiptState::Queued => {

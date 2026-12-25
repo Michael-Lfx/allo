@@ -686,7 +686,9 @@ pub(super) fn gate_same_production_goal(
     else {
         return Ok(());
     };
-    let receipts = queue.all().map_err(|_| "STORAGE_ERROR")?;
+    let receipts = queue
+        .non_cancelled_work_receipts(Some(&parent.id))
+        .map_err(|_| "STORAGE_ERROR")?;
     let children = engine.child_sessions(&parent.id);
     let by_id: std::collections::BTreeMap<_, _> =
         children.iter().map(|child| (&child.id, child)).collect();
@@ -840,5 +842,170 @@ mod tests {
             },
         ];
         assert_eq!(production_goal_block("plan_open", &steps), None);
+    }
+
+    #[test]
+    fn production_goal_gate_and_open_goal_recovery_keep_completed_work_and_isolate_routers()
+     {
+        use super::{
+            DispatchWorkRequest, dispatch_goal_key, gate_same_production_goal,
+        };
+        use crate::config::LlmConfig;
+        use crate::handle::{AgentHandle, lock, now_ms};
+        use flowy_agent_core::{
+            AcceptanceQueue, ContentBlock, Message, MessageSource, Role,
+            SessionOrigin, SubmissionOutcome, WorkAccessMode,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let handle = AgentHandle::with_config(
+            dir.path().to_path_buf(),
+            LlmConfig::default(),
+        );
+        handle.set_autonomous_drain(false);
+        let r1 = handle.create_router_session().unwrap();
+        let r2 = handle.create_router_session().unwrap();
+        let engine = lock(&handle.inner.engine).clone().unwrap();
+        let origin = "submission-origin-prod-goal";
+        for router in [&r1, &r2] {
+            assert!(
+                engine
+                    .append_message(
+                        router,
+                        Message {
+                            id: origin.to_owned(),
+                            role: Role::User,
+                            source: MessageSource::User,
+                            content: vec![ContentBlock::text("assemble video")],
+                            display_text: None,
+                            dispatch_receipt_id: None,
+                            turn_id: None,
+                            submission: None,
+                        },
+                    )
+                    .unwrap()
+            );
+        }
+
+        let queue = AcceptanceQueue::new(dir.path().to_path_buf());
+        for i in 0..30_u64 {
+            let noise = queue.accept(None, "cancelled noise", 1 + i).unwrap();
+            assert!(queue.cancel(&noise.id, 1 + i).unwrap());
+        }
+
+        for (idx, (req_id, brief)) in [
+            ("fail-1", "first assemble attempt"),
+            ("fail-2", "second assemble attempt"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let sent = handle
+                .inner
+                .dispatch_work_from_router(
+                    &r1,
+                    DispatchWorkRequest {
+                        brief: brief.to_owned(),
+                        requested_mode: Some(WorkAccessMode::ReadOnly),
+                        goal_capability: Some("assemble_run".to_owned()),
+                        request_id: Some(req_id.to_owned()),
+                        caller_submission_id: Some(origin.to_owned()),
+                        completes_request: false,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let attempt = format!("att-fail-{idx}");
+            let sub = format!("submission-fail-{idx}");
+            queue
+                .take(&sent.receipt_id, &attempt, now_ms(), 60_000)
+                .unwrap()
+                .unwrap();
+            assert!(
+                queue
+                    .bind(
+                        &sent.receipt_id,
+                        &attempt,
+                        &sent.work_id,
+                        &sub,
+                        now_ms()
+                    )
+                    .unwrap()
+            );
+            assert!(
+                queue
+                    .complete(&sent.receipt_id, &attempt, now_ms())
+                    .unwrap()
+            );
+            let mut worker = engine.session(&sent.work_id).unwrap();
+            let mut attr =
+                worker.receipt_attributions[&sent.receipt_id].clone();
+            attr.attempt_id = Some(attempt);
+            worker.submission_attributions.insert(sub.clone(), attr);
+            worker.submission_outcomes.insert(
+                sub,
+                SubmissionOutcome::Failed {
+                    message: "tool failed".to_owned(),
+                },
+            );
+            engine.insert_session(worker).unwrap();
+        }
+
+        let req = DispatchWorkRequest {
+            brief: "third assemble attempt".to_owned(),
+            requested_mode: Some(WorkAccessMode::ReadOnly),
+            goal_capability: Some("assemble_run".to_owned()),
+            caller_submission_id: Some(origin.to_owned()),
+            ..Default::default()
+        };
+        let scope = super::super::ownership_guard::EffectiveDispatchScope {
+            origin: SessionOrigin::Home,
+            workspace: None,
+            confirmed_scope: true,
+        };
+        let goal_key = dispatch_goal_key(&req, &scope).unwrap();
+
+        let parent_r1 = engine.session(&r1).unwrap();
+        let blocked = gate_same_production_goal(
+            &engine,
+            &parent_r1,
+            &queue,
+            Some(origin),
+            &req,
+            &goal_key,
+        );
+        assert!(
+            blocked
+                .err()
+                .is_some_and(|reason| reason.contains("GOAL_RETRY_EXHAUSTED"))
+        );
+
+        // Cross-router isolation: `r2` is unaffected by `r1`'s completed failures.
+        let parent_r2 = engine.session(&r2).unwrap();
+        assert_eq!(
+            gate_same_production_goal(
+                &engine,
+                &parent_r2,
+                &queue,
+                Some(origin),
+                &req,
+                &goal_key,
+            ),
+            Ok(())
+        );
+
+        // `recover_open_goals` rebuilds completed non-cancelled work steps despite cancelled noise.
+        engine
+            .update_open_goals(&r1, |record| {
+                record.open_goals.clear();
+                true
+            })
+            .unwrap();
+        assert_eq!(engine.session(&r1).unwrap().open_goals.len(), 0);
+        handle.inner.recover_open_goals(&engine);
+        let recovered_r1 = engine.session(&r1).unwrap();
+        assert_eq!(recovered_r1.open_goals.len(), 1);
+        assert_eq!(recovered_r1.open_goals[0].steps.len(), 2);
+        assert_eq!(engine.session(&r2).unwrap().open_goals.len(), 0);
     }
 }

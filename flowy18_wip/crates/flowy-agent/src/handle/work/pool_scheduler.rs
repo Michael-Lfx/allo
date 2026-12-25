@@ -245,6 +245,11 @@ impl AgentRuntime {
                 latest_targets,
                 &mut correction,
             );
+            self.state.work_pool.revoke_slots(
+                Some(root_session_id),
+                Some(worker_id),
+                None,
+            );
             // No new version may be observed until the old attempt has lost
             // its final-replace permit. Registration failure cannot restore it.
             if let Some((_, fence)) =
@@ -292,11 +297,9 @@ impl AgentRuntime {
                 };
                 origin_matches.then_some(receipt.submission).flatten()
             });
-            let _cancelled_prior =
-                crate::handle::observer::cancel_receipts_for_sessions(
-                    &self.state,
-                    std::iter::once(worker_id),
-                );
+            let _cancelled_prior = self
+                .state
+                .try_cancel_receipts_for_sessions(std::iter::once(worker_id))?;
             let (_cancel_outcome, reap_wait) =
                 self.cancel_session_locked(worker_id)?;
             if !worker.pending_cards.is_empty()
@@ -471,18 +474,9 @@ impl AgentRuntime {
                 self.state.report_storage_error();
                 "notice.session_storage_failed"
             })?;
-            let payload_json = serde_json::json!({
-                "kind": "revise_work",
-                "router_id": root_session_id,
-                "worker_id": worker_id,
-            })
-            .to_string();
-            if let Err(err) = self.state.work_pool.enqueue_task(
-                &receipt.id,
-                worker_id,
-                worker.workspace.as_ref().map(|ws| ws.root.as_path()),
-                payload_json,
-            ) {
+            if let Err(err) =
+                self.state.work_pool.enqueue_worker(&receipt, &worker)
+            {
                 let _ = queue.cancel(&receipt.id, now_ms());
                 let _ = engine.cancel_work_correction(worker_id, &corr_id);
                 return Err(

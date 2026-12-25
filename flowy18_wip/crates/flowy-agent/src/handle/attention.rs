@@ -1457,10 +1457,12 @@ impl AgentHandle {
                 })
                 .collect()
         };
-        let all_receipts = AcceptanceQueue::new(self.inner.state.root.clone())
-            .all()
-            .unwrap_or_default();
-        let receipts_by_owner = super::index_receipts_by_owner(&all_receipts);
+        let active_receipts =
+            AcceptanceQueue::new(self.inner.state.root.clone())
+                .active()
+                .unwrap_or_default();
+        let receipts_by_owner =
+            super::index_receipts_by_owner(&active_receipts);
         let artifact_snapshot =
             self.inner.state.artifact_store.get().map(|store| {
                 store
@@ -1476,7 +1478,7 @@ impl AgentHandle {
                 records,
                 record_by_id: &record_by_id,
                 known_ids: None,
-                all_receipts: &all_receipts,
+                all_receipts: &active_receipts,
                 receipts_by_owner: &receipts_by_owner,
                 artifacts: artifact_snapshot
                     .as_ref()
@@ -1584,10 +1586,12 @@ impl AgentHandle {
         if scope_ids.is_empty() {
             return Vec::new();
         }
-        let all_receipts = AcceptanceQueue::new(self.inner.state.root.clone())
-            .all()
-            .unwrap_or_default();
-        let receipts_by_owner = super::index_receipts_by_owner(&all_receipts);
+        let active_receipts =
+            AcceptanceQueue::new(self.inner.state.root.clone())
+                .active()
+                .unwrap_or_default();
+        let receipts_by_owner =
+            super::index_receipts_by_owner(&active_receipts);
         let artifact_map = self.inner.state.artifact_store.get().map(|store| {
             let mut map = HashMap::with_capacity(needed_artifact_ids.len());
             for aid in &needed_artifact_ids {
@@ -1658,7 +1662,7 @@ impl AgentHandle {
                 items.extend(collect_orphan_receipt_attentions(
                     target_rec,
                     &known_ids,
-                    &all_receipts,
+                    &active_receipts,
                     verifier.as_ref(),
                 ));
             }

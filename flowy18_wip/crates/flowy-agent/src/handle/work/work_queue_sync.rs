@@ -1,39 +1,14 @@
-//! Atomic SQLite `work_queue` claim, out-of-order bypass, and non-poisoning
-//! settlement synchronization for [`super::work_pool::WorkPoolCoordinator`].
+//! Atomic SQLite Work queue record construction and host-leased orphan
+//! reconciliation for [`super::work_pool::WorkPoolCoordinator`].
 
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use flowy_agent_store::{
-    RuntimeStore, SessionId, StoreError, StoreResult, TaskId, TaskResourceKind,
-    TaskScopeId, TaskScopeRecord, WorkQueueItem, WorkQueueStatus, WorkSlotId,
+    HostExecutionLease, IntakeKind, IntakeRecord, IntakeStatus, RuntimeStore,
+    SessionId, StoreError, StoreResult, TaskId, TaskResourceKind, TaskScopeId,
+    TaskScopeRecord, WorkQueueItem, WorkQueueStatus,
 };
-
-/// Enqueues a task + optional filesystem `TaskScopeRecord` inside one short tx.
-pub(super) fn enqueue_task_in_store(
-    store: &RuntimeStore,
-    task_id: &str,
-    session_id: &str,
-    workspace_root: Option<&Path>,
-    payload_json: String,
-    now: i64,
-    scope_created_at_ms: i64,
-) -> StoreResult<()> {
-    let (item, scope) = queue_records(
-        task_id,
-        session_id,
-        workspace_root,
-        payload_json,
-        now,
-        scope_created_at_ms,
-    )?;
-    store.with_short_write_tx(|tx| {
-        tx.enqueue_work(&item)?;
-        if let Some(scope_rec) = &scope {
-            tx.register_task_scope(scope_rec)?;
-        }
-        Ok(())
-    })
-}
 
 pub(super) fn queue_records(
     task_id: &str,
@@ -67,188 +42,64 @@ pub(super) fn queue_records(
     Ok((item, scope))
 }
 
-/// Atomically claims `target` from SQLite `work_queue` onto `slot` without
-/// mutating any skipped or blocked head rows.
-pub(super) fn claim_target_work_in_tx(
-    store: &RuntimeStore,
-    target: &TaskId,
-    slot: WorkSlotId,
-    now: i64,
-) -> StoreResult<bool> {
-    let Some(item) = store.get_work_item(target)? else {
-        return Ok(false);
-    };
-    if item.status != WorkQueueStatus::Queued {
-        return Ok(item.status == WorkQueueStatus::Running);
-    }
-    let claimed = store.with_short_write_tx(|tx| {
-        tx.claim_specific_queued_work(target, slot, now)
-    })?;
-    Ok(claimed.is_some())
+pub(super) struct OrphanReconcileFilter<'a> {
+    pub(super) active_task_ids: &'a HashSet<String>,
+    pub(super) frozen_roots: &'a HashSet<String>,
+    pub(super) queued_in_acceptance: &'a BTreeSet<String>,
+    pub(super) needs_verification_ids: &'a BTreeSet<String>,
 }
 
-/// Updates a tracked task's status in SQLite `work_queue`.
-///
-/// When transitioning a `Running` task back to `Queued` fails with
-/// [`StoreError::QueueFull`] (queue already saturated at 16/16), falls back to
-/// `Failed` so the SQLite `assigned_slot` is never left permanently poisoned as
-/// `Running` while `AcceptanceQueue` tracks retry scheduling.
-pub(super) fn settle_work_status_in_store(
-    store: &RuntimeStore,
-    tid: &TaskId,
-    status: WorkQueueStatus,
-    now: i64,
-) {
-    let res = store.with_short_write_tx(|tx| {
-        let _ = tx.update_work_status(tid, status, now)?;
-        Ok(())
-    });
-    if status == WorkQueueStatus::Queued
-        && matches!(res, Err(StoreError::QueueFull { .. }))
-    {
-        if let Err(err) = store.with_short_write_tx(|tx| {
-            let _ = tx.update_work_status(tid, WorkQueueStatus::Failed, now)?;
-            Ok(())
-        }) {
-            tracing::error!(
-                target: "flowy.storage",
-                task_id = %tid,
-                error = %err,
-                "failed fallback status update to Failed after QueueFull"
-            );
-        }
-    } else if let Err(err) = res {
-        tracing::error!(
-            target: "flowy.storage",
-            task_id = %tid,
-            error = %err,
-            "failed to settle work_queue status"
-        );
-    }
-}
-
-/// Reconciles `tid` to `status` ONLY if SQLite currently holds a non-terminal
-/// status (`Queued` or `Running`). Already-terminal rows (`Completed`, `Failed`,
-/// `Cancelled`) are left untouched so periodic drain reconciliation never
-/// overwrites a host-verified `Failed` status back to `Completed` and avoids
-/// redundant SQLite write transactions on historical receipts.
-pub(super) fn reconcile_non_terminal_status_in_store(
-    store: &RuntimeStore,
-    tid: &TaskId,
-    status: WorkQueueStatus,
-    now: i64,
-) {
-    let item = match store.get_work_item(tid) {
-        Ok(Some(item)) => item,
-        Ok(None) => return,
-        Err(err) => {
-            tracing::error!(
-                target: "flowy.storage",
-                task_id = %tid,
-                error = %err,
-                "failed to read work_queue item before non-terminal reconcile"
-            );
-            return;
-        }
-    };
-    if matches!(
-        item.status,
-        WorkQueueStatus::Queued | WorkQueueStatus::Running
-    ) {
-        settle_work_status_in_store(store, tid, status, now);
-    }
-}
-
-/// Reconciles `tid` to `status` ONLY if SQLite currently still holds
-/// `WorkQueueStatus::Running`. Already-settled (`Queued`, `Completed`, `Failed`,
-/// `Cancelled`) rows are left untouched so fallback slot release can free any
-/// stuck `running` slot without clobbering concurrent cancellation or terminal state.
-pub(super) fn reconcile_running_status_in_store(
-    store: &RuntimeStore,
-    tid: &TaskId,
-    status: WorkQueueStatus,
-    now: i64,
-) {
-    let item = match store.get_work_item(tid) {
-        Ok(Some(item)) => item,
-        Ok(None) => return,
-        Err(err) => {
-            tracing::error!(
-                target: "flowy.storage",
-                task_id = %tid,
-                error = %err,
-                "failed to read work_queue item before running reconcile"
-            );
-            return;
-        }
-    };
-    if item.status == WorkQueueStatus::Running {
-        settle_work_status_in_store(store, tid, status, now);
-    }
-}
-
-/// Marks every valid task ID as `Cancelled` inside one short SQLite transaction.
-pub(super) fn cancel_tasks_in_store(
-    store: &RuntimeStore,
-    ids: &[TaskId],
-    now: i64,
-) -> StoreResult<()> {
-    if ids.is_empty() {
-        return Ok(());
-    }
-    store.with_short_write_tx(|tx| {
-        for tid in ids {
-            let _ =
-                tx.update_work_status(tid, WorkQueueStatus::Cancelled, now)?;
-        }
-        Ok(())
-    })
-}
-
-/// Returns `true` iff `tid` is currently persisted in SQLite `work_queue` with
-/// status `Queued`.
-pub(super) fn is_task_queued_in_store(
-    store: &RuntimeStore,
-    tid: &TaskId,
-) -> bool {
-    match store.get_work_item(tid) {
-        Ok(Some(item)) => item.status == WorkQueueStatus::Queued,
-        Ok(None) => false,
-        Err(err) => {
-            tracing::error!(
-                target: "flowy.storage",
-                task_id = %tid,
-                error = %err,
-                "failed to query work_queue item queued state"
-            );
-            false
-        }
-    }
-}
-
-/// Clears orphaned `status = 'running'` rows left behind by a crashed process
-/// (or any row not backed by an active in-process slot claim), transitioning
-/// them to `Queued` if still live in `AcceptanceQueue` (falling back to
-/// `Failed` if queue is saturated) or `Failed` otherwise, freeing `assigned_slot`.
+/// Reconciles confirmed-orphaned `Claimed`/`Running` Work rows through the
+/// host-leased `unified_intake` recovery API, propagating every storage error
+/// and counting strictly the rows actually transitioned out of active slots.
 pub(super) fn reconcile_orphaned_running_in_store(
     store: &RuntimeStore,
-    active_task_ids: &std::collections::HashSet<String>,
-    queued_in_acceptance: &std::collections::BTreeSet<String>,
+    lease: &HostExecutionLease,
+    candidates: &[IntakeRecord],
+    filter: &OrphanReconcileFilter<'_>,
     now: i64,
 ) -> StoreResult<usize> {
-    let running = store.list_running_work_items()?;
     let mut reconciled = 0_usize;
-    for item in running {
-        if active_task_ids.contains(item.task_id.as_str()) {
+    for row in candidates {
+        if row.kind != IntakeKind::Work
+            || !matches!(
+                row.status,
+                IntakeStatus::Claimed | IntakeStatus::Running
+            )
+        {
             continue;
         }
-        let next = if queued_in_acceptance.contains(item.task_id.as_str()) {
-            WorkQueueStatus::Queued
-        } else {
-            WorkQueueStatus::Failed
-        };
-        settle_work_status_in_store(store, &item.task_id, next, now);
-        reconciled = reconciled.saturating_add(1);
+        let rid = row.receipt_id.as_str();
+        if filter.active_task_ids.contains(rid) {
+            continue;
+        }
+        let attempt_id = row.attempt_id.as_ref().ok_or_else(|| {
+            StoreError::IntakeConflict {
+                reason: format!(
+                    "active work intake '{rid}' missing attempt_id during orphan reconcile"
+                ),
+            }
+        })?;
+        let force_needs_verification =
+            filter.needs_verification_ids.contains(rid);
+        let requeue_legacy_at_ms = (row.is_legacy_work_scope()
+            && !force_needs_verification
+            && !filter.frozen_roots.contains(&row.root_session_id)
+            && filter.queued_in_acceptance.contains(rid))
+        .then_some(now);
+        if store
+            .reclaim_orphaned_work_attempt(
+                lease,
+                &row.receipt_id,
+                attempt_id,
+                force_needs_verification,
+                requeue_legacy_at_ms,
+                now,
+            )?
+            .is_some()
+        {
+            reconciled = reconciled.saturating_add(1);
+        }
     }
     Ok(reconciled)
 }

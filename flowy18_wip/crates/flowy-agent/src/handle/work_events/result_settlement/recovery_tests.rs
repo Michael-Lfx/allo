@@ -2,7 +2,11 @@
 
 use flowy_agent_core::{
     DispatchOrigin, DispatchRecord, RequiredDeliverable, SessionIndex,
-    SubmissionAttribution, SubmissionOutcome, WorkContract,
+    SessionOrigin, SubmissionAttribution, SubmissionOutcome, WorkContract,
+};
+use flowy_agent_store::{
+    IntakeClaimOutcome, IntakeClaimRequest, ReceiptId, SessionId, StoreError,
+    WorkSlotId,
 };
 
 use crate::handle::{
@@ -11,6 +15,7 @@ use crate::handle::{
     Message, MessageSource, QuestionTurnPhase, Role, SessionRecord,
     SessionRole, TurnState, now_ms,
     router::{DispatchWorkRequest, dispatch_fingerprint},
+    work::WorkPoolCoordinator,
 };
 
 const ROUTER: &str = "settlement-router";
@@ -72,10 +77,13 @@ fn seed_recovery(
     let root = dir.path();
     flowy_core::fs::create_dir_all(root.join("sessions")).unwrap();
     let queue = AcceptanceQueue::new(root.to_path_buf());
+    let pool = WorkPoolCoordinator::new(root.to_path_buf());
+    pool.acquire_execution_authority().unwrap();
     let past = now_ms().saturating_sub(120_000);
     let mut router = SessionRecord {
         id: ROUTER.into(),
         role: SessionRole::Router,
+        origin: SessionOrigin::Home,
         messages: vec![
             message(FIRST, Role::User, "Give the count."),
             message(SECOND, Role::User, "Revise the count."),
@@ -87,6 +95,7 @@ fn seed_recovery(
         title: "Count".into(),
         titled: true,
         role: SessionRole::Worker,
+        origin: SessionOrigin::Home,
         root_session_id: Some(ROUTER.into()),
         status: TurnState::Completed,
         active_task_version: Some(2),
@@ -110,9 +119,9 @@ fn seed_recovery(
     };
     let [first_request, second_request] =
         request_ids.unwrap_or([FIRST, SECOND]);
-    for (sub, origin, revision, required, request) in [
-        (OLD, FIRST, version, declared, first_request),
-        (NEW, SECOND, Some(2), current, second_request),
+    for (slot, sub, origin, revision, required, request) in [
+        (0_u8, OLD, FIRST, version, declared, first_request),
+        (1_u8, NEW, SECOND, Some(2), current, second_request),
     ] {
         let past = past + u64::from(request_ids.is_some() && sub == NEW);
         let receipt = queue
@@ -141,8 +150,43 @@ fn seed_recovery(
                 past,
             )
             .unwrap();
-        queue.take(&receipt.id, origin, past, 10).unwrap().unwrap();
-        assert!(queue.bind(&receipt.id, origin, WORKER, sub, past).unwrap());
+        pool.enqueue_worker(&receipt, &worker).unwrap();
+        let now = i64::try_from(now_ms()).unwrap_or(i64::MAX - 60_000);
+        let attempt = pool
+            .with_execution_lease(|store, lease| {
+                let rid = ReceiptId::new(&receipt.id)?;
+                let sid = SessionId::new(WORKER)?;
+                let IntakeClaimOutcome::Claimed(claimed) = store.claim_intake(
+                    lease,
+                    &IntakeClaimRequest {
+                        receipt_id: rid.clone(),
+                        submission_id: Some(sub.to_owned()),
+                        slot: Some(WorkSlotId::new(slot)?),
+                        session_id: Some(sid.clone()),
+                        lease_until_ms: now + 60_000,
+                        now_ms: now,
+                    },
+                )?
+                else {
+                    return Err(StoreError::RouterTaskConflict);
+                };
+                let attempt =
+                    claimed.attempt_id.ok_or(StoreError::RouterTaskConflict)?;
+                store.bind_intake_execution(
+                    lease, &rid, &attempt, &sid, sub, now,
+                )?;
+                Ok(attempt.as_str().to_owned())
+            })
+            .unwrap();
+        queue
+            .take(&receipt.id, &attempt, past, 10)
+            .unwrap()
+            .unwrap();
+        assert!(
+            queue
+                .bind(&receipt.id, &attempt, WORKER, sub, past)
+                .unwrap()
+        );
         if let Some(fingerprint) = receipt.dispatch_fingerprint {
             router.dispatch_requests.insert(
                 request.into(),
@@ -164,12 +208,15 @@ fn seed_recovery(
             sub.into(),
             SubmissionAttribution {
                 receipt_id: Some(receipt.id),
+                attempt_id: Some(attempt),
                 router_session_id: Some(ROUTER.into()),
                 origin_message_id: Some(origin.into()),
                 ..Default::default()
             },
         );
     }
+    pool.release_execution_authority_on_drop();
+    drop(pool);
     SessionIndex {
         active: Some(ROUTER.into()),
         sessions: vec![router, worker],
