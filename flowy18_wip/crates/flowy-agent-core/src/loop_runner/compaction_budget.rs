@@ -323,16 +323,22 @@ enum ImageClass {
 }
 
 /// Conservative pixel/tile vision envelope (heuristic, not an exact tokenizer):
-/// covers `ceil(w*h/750)`, 512-tile (`85+170*tx*ty`), 768-tile (`258*gx*gy`).
+/// covers `ceil(w*h/750)`, 512-tile (`85+170*tx*ty`), 768-tile (`258*gx*gy`),
+/// with a shared `1_024` per-image floor.
 fn vision_tokens_for_dims(width: u32, height: u32) -> usize {
     let (w, h) = (u64::from(width), u64::from(height));
     let t512 = w.div_ceil(512).saturating_mul(h.div_ceil(512));
     let t768 = w.div_ceil(768).saturating_mul(h.div_ceil(768));
+    // User, Assistant, and ToolResult images share the same conservative 1,024
+    // per-image floor (keeping the larger estimate) to protect the original
+    // 4,096 small-window 4-image rejection contract: 4 images >= 4,096 tokens
+    // plus output reserve/text exceed 4,096 and must be rejected before send.
     let est = w
         .saturating_mul(h)
         .div_ceil(750)
         .max(85_u64.saturating_add(170_u64.saturating_mul(t512)))
-        .max(258_u64.saturating_mul(t768));
+        .max(258_u64.saturating_mul(t768))
+        .max(1_024);
     usize::try_from(est).unwrap_or(usize::MAX)
 }
 
