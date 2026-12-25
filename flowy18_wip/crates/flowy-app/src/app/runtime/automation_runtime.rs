@@ -136,6 +136,10 @@ impl AutomationRuntime {
             });
         }
         let service = Arc::new(AutomationService::new(store, worker));
+        if let Err(error) = service.require_write_review_on_upgrade() {
+            tracing::warn!(%error,"cannot verify legacy write grants");
+            return;
+        }
         service.set_signed_in(signed_in);
         agent.set_automation_service(Some(Arc::clone(&service)));
         self.generation = self.generation.wrapping_add(1);
@@ -241,6 +245,7 @@ impl AutomationRuntime {
                     .ok()
                     .and_then(|runs| runs.into_iter().next());
                 ConversationAutomation {
+                    review: service.review(&automation),
                     automation,
                     last_run,
                 }
@@ -385,7 +390,7 @@ impl AutomationRuntime {
             A::Retry(_)
                 | A::RunNow(_)
                 | A::Cancel(_)
-                | A::Confirm(_)
+                | A::Confirm(..)
                 | A::Pause(_)
                 | A::Resume(_)
         );
@@ -422,8 +427,35 @@ impl AutomationRuntime {
             A::Retry(id) => {
                 service.retry_run(*id).map(|_| "auto.retry_started")
             }
-            A::Confirm(id) => service.confirm(*id).map(|_| "auto.saved"),
-            A::Navigate(_) | A::OpenConversation(_) => return Vec::new(),
+            A::Confirm(id, card) => service.get(*id).and_then(|task| {
+                if Some(task.conversation_id.as_str()) != active_session_id
+                    || active_scope_key.is_none()
+                    || automation_context_scope_key(&task).as_deref()
+                        != active_scope_key
+                {
+                    return Err(ServiceError::NotVerified);
+                }
+                service
+                    .approve(*id, card.ok_or(ServiceError::NotVerified)?)
+                    .map(|run| {
+                        if run.is_some() {
+                            "auto.running"
+                        } else {
+                            "auto.saved"
+                        }
+                    })
+            }),
+            A::DismissReview(id) => {
+                service.dismiss_review(*id);
+                return self.refresh(
+                    active_session_id,
+                    active_scope_key,
+                    on_automation_section,
+                );
+            }
+            A::StartupSettings | A::Navigate(_) | A::OpenConversation(_) => {
+                return Vec::new();
+            }
         };
         let saved = matches!(action, A::Save(..)) && result.is_ok();
         let retry_target = match action {
@@ -816,12 +848,41 @@ mod tests {
             Some(&key),
             false,
         );
+        let _ = runtime.handle_automation_action(
+            &super::AutomationUiAction::RunNow(task.id),
+            Some("r-main"),
+            Some(&key),
+            true,
+        );
         std::thread::sleep(std::time::Duration::from_millis(100));
         let actual = (
             runtime.feedback(),
             service.history(task.id, 10).unwrap().len(),
             executor.runs.load(Ordering::SeqCst),
         );
+        let card = runtime.conversation_automations(Some("r-main"), Some(&key))
+            [0]
+        .review
+        .unwrap();
+        let confirm = super::AutomationUiAction::Confirm(task.id, Some(card));
+        for (session, scope) in [("other", key.as_str()), ("r-main", "other")] {
+            let _ = runtime.handle_automation_action(
+                &confirm,
+                Some(session),
+                Some(scope),
+                false,
+            );
+            assert_eq!(service.history(task.id, 10).unwrap().len(), 0);
+        }
+        for _ in 0..2 {
+            let _ = runtime.handle_automation_action(
+                &confirm,
+                Some("r-main"),
+                Some(&key),
+                false,
+            );
+        }
+        assert_eq!(service.history(task.id, 10).unwrap().len(), 1);
         runtime.stop();
         drop(handle);
         let _ = std::fs::remove_dir_all(root);

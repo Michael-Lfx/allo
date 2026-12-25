@@ -1754,6 +1754,7 @@ fn t3e_partial_is_not_success() {
 }
 
 fn run_trial(
+    deliver: bool,
     access: Access,
     prompt: &str,
     reply: &'static str,
@@ -1764,7 +1765,33 @@ fn run_trial(
     let scratch = Scratch::new("automation-trial");
     let server = RouterMockServer::start(
         PromptGate::new(),
-        Arc::new(move |_, _| MockReply::Text(reply.into())),
+        Arc::new(move |req, _| {
+            if deliver {
+                if req.last_tool_result.is_none() {
+                    let path =
+                        std::path::Path::new(req.turn_output_dir().unwrap())
+                            .join("summary.md");
+                    return MockReply::ToolCalls(vec![(
+                        "write-trial".into(),
+                        "write_file".into(),
+                        serde_json::json!({"path":path,"content":reply}),
+                    )]);
+                }
+                if !req
+                    .last_tool_result
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("staged")
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "publish-trial".into(),
+                        "publish_file".into(),
+                        serde_json::json!({"path":"summary.md","display_name":"summary.md","delivery_key":"summary"}),
+                    )]);
+                }
+            }
+            MockReply::Text(reply.into())
+        }),
     );
     let handle = AgentHandle::with_config(scratch.0.clone(), server.config());
     handle.set_autonomous_drain(true);
@@ -1791,7 +1818,10 @@ fn run_trial(
         )
         .unwrap();
     assert!(!task.enabled && task.next_run_at_ms.is_none());
-    let trial = service.run_now(task.id).unwrap();
+    let trial = service
+        .approve(task.id, service.review(&task).unwrap())
+        .unwrap()
+        .unwrap();
     let run = await_delivery(&service, trial.id);
     let workers = handle.child_works(&router);
     let worker = workers
@@ -1812,11 +1842,14 @@ fn t3e_partial_keeps_result_and_stays_disabled() {
     // though automation dispatch supplies no explicit expected_files.
     let reply = "甲地 7 人。\n缺项：乙地名单";
     let (state, record, run, after) = run_trial(
+        false,
         Access::Write,
         "分别统计甲地和乙地人数，生成并交付文件 summary.xlsx 和 detail.xlsx。",
         reply,
     );
     assert_eq!(state, ChildWorkState::Partial, "invalid partial fixture");
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(run.error.as_deref(), Some("partial"));
     let outcomes = &record.submission_outcomes;
     assert_eq!(outcomes.len(), 1);
     let Some(flowy_agent_core::SubmissionOutcome::Partial { missing }) =
@@ -1844,11 +1877,35 @@ fn t3e_partial_keeps_result_and_stays_disabled() {
 fn t3e_complete_enables_and_keeps_result() {
     let reply = "甲地 7 人。乙地 5 人。";
     let (state, _, run, after) =
-        run_trial(Access::Read, "分别统计甲地和乙地人数。", reply);
+        run_trial(false, Access::Read, "分别统计甲地和乙地人数。", reply);
     assert!(matches!(
         state,
         ChildWorkState::Completed | ChildWorkState::Delivered
     ));
+    assert_eq!(run.status, RunStatus::Succeeded);
+    assert!(after.enabled && after.next_run_at_ms.is_some());
+    assert!(
+        run.output
+            .as_deref()
+            .is_some_and(|text| text.contains(reply))
+    );
+}
+
+#[test]
+fn t3e_write_complete_enables_and_keeps_result() {
+    let reply = "甲地 7 人。乙地 5 人。";
+    let (state, record, run, after) = run_trial(
+        true,
+        Access::Write,
+        "分别统计甲地和乙地人数，生成并交付文件 summary.md。",
+        reply,
+    );
+    assert_eq!(
+        state,
+        ChildWorkState::Delivered,
+        "{run:?} {:?}",
+        record.submission_outcomes
+    );
     assert_eq!(run.status, RunStatus::Succeeded);
     assert!(after.enabled && after.next_run_at_ms.is_some());
     assert!(

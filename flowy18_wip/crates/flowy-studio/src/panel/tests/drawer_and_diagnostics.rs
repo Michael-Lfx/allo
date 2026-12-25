@@ -669,6 +669,7 @@ fn conversation_automations_trigger_dot_priority_popover_cancel_and_open_helper(
         panel.set_surface(StudioSurface::Chat, cx);
         panel.set_conversation_automations(
             vec![crate::ConversationAutomation {
+                review: None,
                 automation: healthy.clone(),
                 last_run: Some(healthy_run),
             }],
@@ -698,14 +699,17 @@ fn conversation_automations_trigger_dot_priority_popover_cancel_and_open_helper(
         panel.set_conversation_automations(
             vec![
                 crate::ConversationAutomation {
+                    review: None,
                     automation: failed.clone(),
                     last_run: Some(make_run(failed.id, RunStatus::Failed)),
                 },
                 crate::ConversationAutomation {
+                    review: None,
                     automation: unconfirmed,
                     last_run: None,
                 },
                 crate::ConversationAutomation {
+                    review: None,
                     automation: running_auto,
                     last_run: Some(running_run),
                 },

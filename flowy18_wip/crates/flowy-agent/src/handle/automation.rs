@@ -611,23 +611,21 @@ impl RunExecutor for AgentRunExecutor {
             }
             // A test run that succeeded on the current definition enables
             // the automation, before the result reaches the conversation.
-            if run.status == RunStatus::Succeeded
+            if let Some(epoch) = expected_epoch
                 && matches!(automation.action, Action::AgentTask { .. })
             {
                 let id = automation.id;
-                let conv_id = automation.conversation_id.clone();
+                let run_id = run.id;
                 let confirmed = self
                     .blocking(move |harness| {
-                        let valid = match expected_epoch {
-                            Some(epoch) => harness.service_epoch() == epoch,
-                            None => harness.is_session_route_allowed(&conv_id),
-                        };
-                        if !valid {
+                        if harness.service_epoch() != epoch {
                             return false;
                         }
                         let service = lock(&harness.state.automation).clone();
-                        if let Some(service) = service {
-                            let _ = service.confirm_if_verified(id);
+                        if let Some(service) = service
+                            && let Err(error) = service.finish_trial(id, run_id)
+                        {
+                            tracing::warn!(%error, %run_id, "trial could not be enabled");
                         }
                         true
                     })
@@ -750,35 +748,42 @@ impl AgentRunExecutor {
         let outcome = self
             .wait(&automation.conversation_id, &work_id, run_epoch, cancel)
             .await;
-        let output = if outcome == RunOutcome::Succeeded {
-            let work = work_id.clone();
-            self.blocking(move |harness| {
-                (harness.service_epoch() == run_epoch)
-                    .then(|| harness.run_output(&work))
-                    .flatten()
-            })
-            .await
-            .flatten()
-        } else {
-            None
-        };
-        let final_outcome = if outcome == RunOutcome::Succeeded {
-            let still_same_epoch = self
-                .blocking(move |harness| harness.service_epoch() == run_epoch)
+        let output =
+            if matches!(outcome, RunOutcome::Succeeded | RunOutcome::Partial) {
+                let work = work_id.clone();
+                self.blocking(move |harness| {
+                    (harness.service_epoch() == run_epoch)
+                        .then(|| harness.run_output(&work))
+                        .flatten()
+                })
                 .await
-                .unwrap_or(false);
-            if still_same_epoch {
-                outcome
+                .flatten()
             } else {
-                RunOutcome::Cancelled
-            }
-        } else {
-            outcome
-        };
+                None
+            };
+        let final_outcome =
+            if matches!(outcome, RunOutcome::Succeeded | RunOutcome::Partial) {
+                let still_same_epoch = self
+                    .blocking(move |harness| {
+                        harness.service_epoch() == run_epoch
+                    })
+                    .await
+                    .unwrap_or(false);
+                if still_same_epoch {
+                    outcome
+                } else {
+                    RunOutcome::Cancelled
+                }
+            } else {
+                outcome
+            };
         RunReport {
-            output: (final_outcome == RunOutcome::Succeeded)
-                .then_some(output)
-                .flatten(),
+            output: matches!(
+                final_outcome,
+                RunOutcome::Succeeded | RunOutcome::Partial
+            )
+            .then_some(output)
+            .flatten(),
             ..report(Some(work_id), final_outcome)
         }
     }
@@ -844,9 +849,10 @@ impl AgentRunExecutor {
 /// queued or running.
 fn settled(state: ChildWorkState) -> Option<RunOutcome> {
     Some(match state {
-        ChildWorkState::Completed
-        | ChildWorkState::Delivered
-        | ChildWorkState::Partial => RunOutcome::Succeeded,
+        ChildWorkState::Completed | ChildWorkState::Delivered => {
+            RunOutcome::Succeeded
+        }
+        ChildWorkState::Partial => RunOutcome::Partial,
         ChildWorkState::Failed => failed("the work failed"),
         ChildWorkState::Stopped => RunOutcome::Cancelled,
         ChildWorkState::Running

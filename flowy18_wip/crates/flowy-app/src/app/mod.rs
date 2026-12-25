@@ -647,6 +647,10 @@ impl FlowyApp {
         action: &flowy_studio::AutomationUiAction,
         cx: &mut Context<'_, Self>,
     ) {
+        if matches!(action, flowy_studio::AutomationUiAction::StartupSettings) {
+            self.open_settings_page(settings::Page::General, cx);
+            return;
+        }
         let agent = self.studio.read(cx).agent.clone();
         let active_session = agent.active_session_id();
         let active_scope = agent.active_context_scope_key();

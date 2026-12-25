@@ -126,6 +126,9 @@ pub struct Grant {
     pub prompt_digest: String,
     pub access: Access,
     pub confirmed_at_ms: i64,
+    /// Absent in legacy grants, which cannot prove full completion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial_run_id: Option<RunId>,
 }
 
 impl Grant {
@@ -135,6 +138,7 @@ impl Grant {
             prompt_digest: digest(action.text()),
             access,
             confirmed_at_ms: now_ms,
+            trial_run_id: None,
         }
     }
 

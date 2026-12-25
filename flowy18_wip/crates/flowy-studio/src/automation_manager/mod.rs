@@ -44,12 +44,15 @@ pub enum AutomationUiAction {
     /// card without touching its schedule or auto-confirming unreviewed edits.
     Retry(AutomationId),
     /// The user has reviewed the prompt and access and allows the task to run.
-    Confirm(AutomationId),
+    Confirm(AutomationId, Option<flowy_automation::service::ReviewCard>),
+    DismissReview(AutomationId),
+    StartupSettings,
 }
 
 /// One automation as the conversation's task list shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConversationAutomation {
+    pub review: Option<flowy_automation::service::ReviewCard>,
     pub automation: Automation,
     /// Most recent run. A `Running` status means the task is running now,
     /// and its result is only written to the conversation once it ends.

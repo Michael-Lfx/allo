@@ -143,9 +143,14 @@ impl Worker {
         self.cancel_inflight(|automation| automation == id);
     }
 
-    /// Starts one run now, through the same executor as a scheduled run.
-    /// The schedule is left unchanged.
-    pub fn run_now(&self, automation: &Automation) -> Result<Run, StartError> {
+    pub(crate) fn is_active(&self) -> bool {
+        self.inner.active.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn run_now(
+        &self,
+        automation: &Automation,
+    ) -> Result<Run, StartError> {
         self.inner.start_now(automation)
     }
 
@@ -283,6 +288,7 @@ impl WorkerState {
         run.output = report.output;
         run.finished_at_ms = Some((self.clock)());
         (run.status, run.error) = match report.outcome {
+            RunOutcome::Partial => (RunStatus::Failed, Some("partial".into())),
             RunOutcome::Succeeded => (RunStatus::Succeeded, None),
             RunOutcome::Failed(message) => (RunStatus::Failed, Some(message)),
             RunOutcome::Cancelled => (RunStatus::Cancelled, None),
@@ -324,9 +330,7 @@ impl WorkerState {
             self.executor.run(automation, run_id, cancel).await
         };
         timer.abort();
-        if report.outcome == RunOutcome::Cancelled
-            && timed_out.load(Ordering::Acquire)
-        {
+        if timed_out.load(Ordering::Acquire) {
             report.outcome = RunOutcome::Failed("timed out".to_owned());
         }
         report

@@ -16,6 +16,7 @@ pub type DeliverFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunOutcome {
     Succeeded,
+    Partial,
     Failed(String),
     Cancelled,
 }

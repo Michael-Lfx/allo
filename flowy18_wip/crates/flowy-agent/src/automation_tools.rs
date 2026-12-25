@@ -38,12 +38,12 @@ const TOOLS: [(Op, &str, &str); 10] = [
     (
         Op::Create,
         "create",
-        "Create a scheduled automation in this conversation. When it is due, an agent_task runs as new work in this conversation and its result is announced here; a reminder is posted here. An agent_task is saved paused and unscheduled; call automation_run_now right after saving. When a test run of its current definition succeeds, the host confirms and enables it automatically, so never ask the user to confirm it; if the test fails, fix it with automation_update and test again. A reminder is saved paused until the user confirms it in the scheduled-task list. Saving does not run it, and you must not perform the task yourself.",
+        "Save a pending scheduled task or fixed reminder. Tell the user to review it in the conversation task list. Only a host click can start a trial or enable a reminder. Never run the task yourself or retry automatically. Clarify ambiguous requests and use ordinary work for one-off immediate actions.",
     ),
     (
         Op::RunNow,
         "run_now",
-        "Run an automation once now as a test, through the same path as a scheduled run, without changing its schedule. Call it right after saving an agent_task to test it, or when the user asks to run it now. A successful test of a not-yet-confirmed agent_task enables it. It returns at once with the run; the run is new work in this conversation and its result is announced here when it ends. Do not perform the task yourself; use automation_history for the run status.",
+        "Run an already confirmed automation once on explicit user request. Cannot approve or test a pending definition. Check automation_history for results.",
     ),
     (
         Op::List,
