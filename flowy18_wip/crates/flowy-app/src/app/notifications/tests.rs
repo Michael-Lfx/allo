@@ -376,7 +376,7 @@ fn check_run_target(cx: &TestAppContext, target: RunTarget) {
     drop(app);
     let _ = std::fs::remove_dir_all(root);
     if matches!(target, RunTarget::Missing) {
-        assert_eq!(reads, [false, false]);
+        assert_eq!((section, reads), (Section::Studio, [false, false]));
         return;
     }
     let loaded = page.runs.iter().map(|run| run.id).collect::<Vec<_>>();
