@@ -722,7 +722,23 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
         );
     });
 
-    // Closed-drawer mid-turn telemetry path: when `telemetry_revision` drifts
+    // GPUI can park before the agent thread finishes. Consume the real turn
+    // transition first: a status change legitimately rebuilds the Board.
+    super::dialogue_memory_preview::wait_until(
+        &mut vcx,
+        "composer turn settles before telemetry-only update",
+        |vcx| {
+            panel.update(vcx, |panel, cx| {
+                panel.refresh_chat(cx);
+                !panel.submission_pending
+                    && !panel.agent.has_active_claim()
+                    && !panel.agent.turn_status().is_busy()
+                    && !panel.status.is_busy()
+            })
+        },
+    );
+
+    // Closed-drawer telemetry path: when `telemetry_revision` drifts
     // ahead of `last_context_telemetry_revision`, a non-structural Session
     // update with unchanged status must refresh `cached_active_context_reports`
     // and re-sync the composer context ring without rebuilding the full global

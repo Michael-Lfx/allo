@@ -5286,7 +5286,7 @@ fn automation_result_card_collapses_expands_retries_and_falls_back_for_legacy(
     let _ = ok_feed;
 
     // 2. Failed card: collapsed row exposes 1-click Retry button and emits
-    //    `RetryAutomation(automation_id)` without expanding the card.
+    //    both IDs from that exact result without expanding the card.
     let (fail_feed, fail_vcx, _) = mount_test_feed(
         cx,
         "auto-card-fail",
@@ -5310,7 +5310,7 @@ fn automation_result_card_collapses_expands_retries_and_falls_back_for_legacy(
     let retried_sink = std::rc::Rc::clone(&retried);
     fail_vcx.update(|_, cx| {
         cx.subscribe(&fail_feed, move |_, e: &RetryAutomation, _| {
-            retried_sink.borrow_mut().push(e.0.clone());
+            retried_sink.borrow_mut().push(e.clone());
         })
         .detach();
     });
@@ -5319,7 +5319,13 @@ fn automation_result_card_collapses_expands_retries_and_falls_back_for_legacy(
     assert!(fail_vcx.debug_bounds("chat-auto-expanded").is_none());
     click_sel(fail_vcx, "chat-auto-retry");
     draw_feed(fail_vcx);
-    assert_eq!(retried.borrow().as_slice(), &["auto-fail-42"]);
+    assert_eq!(
+        retried.borrow().as_slice(),
+        &[RetryAutomation {
+            automation_id: "auto-fail-42".into(),
+            run_id: "run-fail-42".into(),
+        }]
+    );
     assert!(
         fail_vcx.debug_bounds("chat-auto-expanded").is_none(),
         "clicking inline Retry must not accidentally toggle card expansion"
@@ -5533,6 +5539,22 @@ fn automation_result_card_redacts_secrets_internal_codes_and_preserves_untitled_
         automation_card::resolve_card_body("", &int_meta, &t),
         zh.t("notifications.automation_interrupted"),
         "empty Interrupted body must resolve directly from typed meta.outcome"
+    );
+
+    for outcome in [
+        AutomationRunOutcome::Partial,
+        AutomationRunOutcome::ScheduleExpired,
+    ] {
+        let meta = make_meta("Trial", outcome);
+        assert_eq!(
+            automation_card::resolve_card_body("Saved 1 of 2", &meta, &t),
+            "Saved 1 of 2"
+        );
+    }
+    let partial_meta = make_meta("Trial", AutomationRunOutcome::Partial);
+    assert_eq!(
+        automation_card::resolve_card_body("", &partial_meta, &t),
+        zh.t("chat.status_partial")
     );
 
     let untitled_meta = make_meta("", AutomationRunOutcome::Succeeded);

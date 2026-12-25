@@ -29,7 +29,7 @@ impl Drop for Scratch {
 
 /// No API key: turns run through the local echo stream.
 fn echo_handle(root: &std::path::Path) -> AgentHandle {
-    AgentHandle::with_config(
+    let handle = AgentHandle::with_config(
         root.to_path_buf(),
         LlmConfig {
             api_key: None,
@@ -38,11 +38,14 @@ fn echo_handle(root: &std::path::Path) -> AgentHandle {
             provider: String::new(),
             ..LlmConfig::default()
         },
-    )
+    );
+    handle.set_automation_account(Some("test-a".into()));
+    handle
 }
 
 /// Installs a service whose worker never ticks, so only the host is tested.
 fn install_service(handle: &AgentHandle) {
+    handle.set_automation_account(Some("test-a".into()));
     let store = Arc::new(AutomationStore::open_in_memory().unwrap());
     let worker = Worker::start(
         Arc::clone(&store),
@@ -61,6 +64,7 @@ fn install_service(handle: &AgentHandle) {
 fn automation(conversation: &str, access: Access) -> Automation {
     let now = now_ms();
     Automation {
+        owner_key: Some("test-a".into()),
         id: AutomationId::generate(),
         conversation_id: conversation.to_owned(),
         title: "Morning summary".to_owned(),
@@ -234,6 +238,40 @@ fn a_run_does_not_inherit_the_conversation_history() {
             .all(|message| !message.text().contains("SECRET-EARLIER-CHAT"))
     );
     assert_eq!(worker.messages.len(), 0);
+}
+
+#[test]
+fn t3c_foreign_account_blocks_agent_and_reminder_even_with_an_allowed_session()
+{
+    let root = Scratch::new("account");
+    let handle = echo_handle(&root.0);
+    let router = handle.create_router_session().unwrap();
+    let executor = handle.automation_executor();
+    let reminder = Automation {
+        action: Action::Reminder {
+            text: "Private".into(),
+        },
+        ..automation(&router, Access::Read)
+    };
+    assert!(executor.is_ready(&reminder));
+    for account in [Some("test-b".to_owned()), None] {
+        handle.set_automation_account(account);
+        for task in [
+            &reminder,
+            &automation(&router, Access::Read),
+            &automation(&router, Access::Write),
+        ] {
+            assert!(!executor.is_ready(task));
+            let report = handle.runtime_handle().block_on(executor.run(
+                task,
+                RunId::generate(),
+                RunCancel::default(),
+            ));
+            assert!(matches!(report.outcome, RunOutcome::Failed(_)));
+        }
+    }
+    assert_eq!(handle.child_works(&router).len(), 0);
+    assert_eq!(handle.session_lines(&router).len(), 0);
 }
 
 #[test]
@@ -547,6 +585,15 @@ fn conversation_automations_report_host_state_for_the_router() {
         assert_eq!(titles, title.into_iter().collect::<Vec<_>>());
     }
 
+    handle.set_automation_account(Some("test-b".into()));
+    assert_eq!(
+        handle
+            .inner
+            .conversation_automations(&router_id, &home_outbound)
+            .len(),
+        0
+    );
+    handle.set_automation_account(Some("test-a".into()));
     handle.set_automation_service(None);
     assert_eq!(
         handle
@@ -1001,6 +1048,32 @@ fn mid_turn_reminder_appears_immediately_and_backfills_history_without_duplicati
         1,
         "cold rebuild after deleting index.json must restore the exact single reminder"
     );
+}
+
+#[test]
+fn trial_outcomes_do_not_leak_machine_errors_to_card_body() {
+    let root = Scratch::new("trial-outcomes");
+    let handle = echo_handle(&root.0);
+    let router = handle.create_router_session().unwrap();
+    let task = automation(&router, Access::Write);
+    for (status, code, outcome) in [
+        (RunStatus::Failed, "partial", AutomationRunOutcome::Partial),
+        (
+            RunStatus::Succeeded,
+            "schedule_expired",
+            AutomationRunOutcome::ScheduleExpired,
+        ),
+    ] {
+        let run = Run {
+            status,
+            error: Some(code.into()),
+            ..Run::started(task.id, now_ms())
+        };
+        assert!(handle.inner.deliver_run(&task, &run).unwrap());
+        assert!(handle.session_lines(&router).iter().any(|line| matches!(line,
+            ChatLine::AutomationResult {text, meta: Some(meta)} if text.is_empty() && meta.outcome == outcome
+        )));
+    }
 }
 
 #[test]
@@ -1514,6 +1587,7 @@ fn automation_completes_once_after_ledger_eviction_and_reopen() {
         }),
     );
     let handle = AgentHandle::with_config(root.0.clone(), server.config());
+    handle.set_automation_account(Some("test-a".into()));
     handle.set_autonomous_drain(true);
     let router = handle.ensure_primary_router_session().unwrap();
     handle.rename_session(&router, "Automation test").unwrap();
@@ -1659,4 +1733,258 @@ impl AgentHandle {
             "deferred reminder is durable before reopening",
         );
     }
+}
+
+fn await_delivery(service: &AutomationService, run_id: RunId) -> Run {
+    let deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(Duration::from_secs(15));
+    loop {
+        let run = service.run(run_id).unwrap().unwrap();
+        if run.delivered_at_ms.is_some() {
+            return run;
+        }
+        assert!(std::time::Instant::now() < deadline, "undelivered: {run:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn ab_relative_read_uses_persisted_project() {
+    use crate::handle::router_tests::common::{
+        MockReply, PromptGate, RouterMockServer,
+    };
+    use flowy_agent_core::TurnScope;
+
+    let scratch = Scratch::new("relative-read");
+    let a = scratch.0.join("A");
+    let b = scratch.0.join("B");
+    let files = [
+        (a.join("测试记录.md"), "离线重试仍然失败（A-472）"),
+        (b.join("测试记录.md"), "已全部通过（B-819）"),
+    ];
+    for (path, body) in &files {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    let observed = Arc::new(std::sync::Mutex::new(None));
+    let result = observed.clone();
+    let server = RouterMockServer::start(
+        PromptGate::new(),
+        Arc::new(move |req, _| {
+            if let Some(text) = &req.last_tool_result {
+                *result.lock().unwrap() = Some(text.clone());
+                MockReply::Text("检查完成。".into())
+            } else {
+                MockReply::ToolCalls(vec![(
+                    "ab-read".into(),
+                    "read_file".into(),
+                    serde_json::json!({"path":"测试记录.md"}),
+                )])
+            }
+        }),
+    );
+    let handle = AgentHandle::with_config(scratch.0.clone(), server.config());
+    handle.set_autonomous_drain(true);
+    install_service(&handle);
+    let service = lock(&handle.inner.state.automation).clone().unwrap();
+    service.set_signed_in(true);
+    let router = handle.ensure_primary_router_session().unwrap();
+    handle.rename_session(&router, "AB").unwrap();
+    let scope = TurnScope::project(Some("alpha".into()), a);
+    let task = service
+        .create_in_scope(
+            &router,
+            flowy_automation::AutomationInput {
+                title: "AB".into(),
+                action: Action::AgentTask {
+                    prompt: "读取测试记录.md".into(),
+                },
+                trigger: TriggerSpec::Once {
+                    scheduled_at_ms: now_ms() + 3_600_000,
+                },
+                access: Access::Read,
+            },
+            &serde_json::to_string(&scope).unwrap(),
+        )
+        .unwrap();
+    handle.set_workspace_for_new_sessions(Some(
+        crate::AgentWorkspace::for_root(b),
+    ));
+    let run = service.run_now(task.id).unwrap();
+    await_delivery(&service, run.id);
+    for (path, body) in files {
+        assert_eq!(std::fs::read_to_string(path).unwrap(), body);
+    }
+    let text = observed.lock().unwrap().clone().expect("read_file result");
+    assert!(text.contains("A-472") && !text.contains("B-819"), "{text}");
+}
+
+#[test]
+fn t3e_partial_is_not_success() {
+    assert_ne!(
+        settled(ChildWorkState::Partial),
+        Some(RunOutcome::Succeeded)
+    );
+}
+
+fn run_trial(
+    deliver: bool,
+    access: Access,
+    prompt: &str,
+    reply: &'static str,
+) -> (ChildWorkState, SessionRecord, Run, Automation) {
+    use crate::handle::router_tests::common::{
+        MockReply, PromptGate, RouterMockServer,
+    };
+    let scratch = Scratch::new("automation-trial");
+    let server = RouterMockServer::start(
+        PromptGate::new(),
+        Arc::new(move |req, _| {
+            if deliver {
+                if req.last_tool_result.is_none() {
+                    let path =
+                        std::path::Path::new(req.turn_output_dir().unwrap())
+                            .join("summary.md");
+                    return MockReply::ToolCalls(vec![(
+                        "write-trial".into(),
+                        "write_file".into(),
+                        serde_json::json!({"path":path,"content":reply}),
+                    )]);
+                }
+                if !req
+                    .last_tool_result
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("staged")
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "publish-trial".into(),
+                        "publish_file".into(),
+                        serde_json::json!({"path":"summary.md","display_name":"summary.md","delivery_key":"summary"}),
+                    )]);
+                }
+            }
+            MockReply::Text(reply.into())
+        }),
+    );
+    let handle = AgentHandle::with_config(scratch.0.clone(), server.config());
+    handle.set_autonomous_drain(true);
+    install_service(&handle);
+    let service = lock(&handle.inner.state.automation).clone().unwrap();
+    service.set_signed_in(true);
+    let router = handle.ensure_primary_router_session().unwrap();
+    handle.rename_session(&router, "Trial").unwrap();
+    let task = service
+        .create_pending_in_scope(
+            &router,
+            flowy_automation::AutomationInput {
+                title: "统计人数".into(),
+                action: Action::AgentTask {
+                    prompt: prompt.into(),
+                },
+                trigger: TriggerSpec::Once {
+                    scheduled_at_ms: now_ms() + 3_600_000,
+                },
+                access,
+            },
+            &serde_json::to_string(&flowy_agent_core::TurnScope::home())
+                .unwrap(),
+        )
+        .unwrap();
+    assert!(!task.enabled && task.next_run_at_ms.is_none());
+    let trial = service
+        .approve(task.id, service.review(&task).unwrap())
+        .unwrap()
+        .unwrap();
+    let run = await_delivery(&service, trial.id);
+    let workers = handle.child_works(&router);
+    let worker = workers
+        .iter()
+        .find(|w| Some(&w.work_id) == run.work_id.as_ref())
+        .unwrap();
+    (
+        worker.state,
+        record(&handle, &worker.work_id),
+        run,
+        service.get(task.id).unwrap(),
+    )
+}
+
+#[test]
+fn t3e_partial_keeps_result_and_stays_disabled() {
+    // The Home write path derives required files from the prompt even
+    // though automation dispatch supplies no explicit expected_files.
+    let reply = "甲地 7 人。\n缺项：乙地名单";
+    let (state, record, run, after) = run_trial(
+        false,
+        Access::Write,
+        "分别统计甲地和乙地人数，生成并交付文件 summary.xlsx 和 detail.xlsx。",
+        reply,
+    );
+    assert_eq!(state, ChildWorkState::Partial, "invalid partial fixture");
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(run.error.as_deref(), Some("partial"));
+    let outcomes = &record.submission_outcomes;
+    assert_eq!(outcomes.len(), 1);
+    let Some(flowy_agent_core::SubmissionOutcome::Partial { missing }) =
+        outcomes.values().next()
+    else {
+        panic!("expected a partial submission, got {outcomes:?}");
+    };
+    for file in ["summary.xlsx", "detail.xlsx"] {
+        assert!(missing.iter().any(|name| name == file), "{missing:?}");
+    }
+    assert_eq!(
+        (
+            after.enabled,
+            after.next_run_at_ms,
+            run.output
+                .as_deref()
+                .is_some_and(|text| text.contains(reply))
+        ),
+        (false, None, true),
+        "worker={state:?}, run={run:?}"
+    );
+}
+
+#[test]
+fn t3e_complete_enables_and_keeps_result() {
+    let reply = "甲地 7 人。乙地 5 人。";
+    let (state, _, run, after) =
+        run_trial(false, Access::Read, "分别统计甲地和乙地人数。", reply);
+    assert!(matches!(
+        state,
+        ChildWorkState::Completed | ChildWorkState::Delivered
+    ));
+    assert_eq!(run.status, RunStatus::Succeeded);
+    assert!(after.enabled && after.next_run_at_ms.is_some());
+    assert!(
+        run.output
+            .as_deref()
+            .is_some_and(|text| text.contains(reply))
+    );
+}
+
+#[test]
+fn t3e_write_complete_enables_and_keeps_result() {
+    let reply = "甲地 7 人。乙地 5 人。";
+    let (state, record, run, after) = run_trial(
+        true,
+        Access::Write,
+        "分别统计甲地和乙地人数，生成并交付文件 summary.md。",
+        reply,
+    );
+    assert_eq!(
+        state,
+        ChildWorkState::Delivered,
+        "{run:?} {:?}",
+        record.submission_outcomes
+    );
+    assert_eq!(run.status, RunStatus::Succeeded);
+    assert!(after.enabled && after.next_run_at_ms.is_some());
+    assert!(
+        run.output
+            .as_deref()
+            .is_some_and(|text| text.contains(reply))
+    );
 }

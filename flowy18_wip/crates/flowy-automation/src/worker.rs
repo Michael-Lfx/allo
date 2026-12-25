@@ -58,6 +58,7 @@ impl std::fmt::Debug for Worker {
 }
 
 struct WorkerState {
+    clock: fn() -> i64,
     store: Arc<AutomationStore>,
     executor: Arc<dyn RunExecutor>,
     config: WorkerConfig,
@@ -75,7 +76,29 @@ impl Worker {
         config: WorkerConfig,
         runtime: Handle,
     ) -> Self {
+        Self::start_inner(store, executor, config, runtime, now_ms)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_with_clock(
+        store: Arc<AutomationStore>,
+        executor: Arc<dyn RunExecutor>,
+        config: WorkerConfig,
+        runtime: Handle,
+        clock: fn() -> i64,
+    ) -> Self {
+        Self::start_inner(store, executor, config, runtime, clock)
+    }
+
+    fn start_inner(
+        store: Arc<AutomationStore>,
+        executor: Arc<dyn RunExecutor>,
+        config: WorkerConfig,
+        runtime: Handle,
+        clock: fn() -> i64,
+    ) -> Self {
         let inner = Arc::new(WorkerState {
+            clock,
             store,
             executor,
             config,
@@ -120,9 +143,21 @@ impl Worker {
         self.cancel_inflight(|automation| automation == id);
     }
 
-    /// Starts one run now, through the same executor as a scheduled run.
-    /// The schedule is left unchanged.
-    pub fn run_now(&self, automation: &Automation) -> Result<Run, StartError> {
+    pub(crate) fn account_key(&self) -> Option<String> {
+        self.inner
+            .executor
+            .account_key()
+            .filter(|key| !key.trim().is_empty())
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.inner.active.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn run_now(
+        &self,
+        automation: &Automation,
+    ) -> Result<Run, StartError> {
         self.inner.start_now(automation)
     }
 
@@ -175,9 +210,14 @@ impl WorkerState {
     /// is long overdue is recorded as `Missed` and not run; one whose
     /// automation is still running is recorded as `Skipped`.
     fn start_due(self: &Arc<Self>) -> Result<(), StoreError> {
-        let now = now_ms();
+        let now = (self.clock)();
         for automation in self.store.due(now)? {
-            if !self.executor.is_ready(&automation) {
+            if !automation.enabled
+                || automation.paused_reason.is_some()
+                || !automation
+                    .authorized(self.executor.account_key().as_deref())
+                || !self.executor.is_ready(&automation)
+            {
                 continue;
             }
             let next = automation.trigger.next_after(now).ok().flatten();
@@ -223,10 +263,13 @@ impl WorkerState {
         if !self.active.load(Ordering::Acquire) {
             return Err(StartError::SignedOut);
         }
-        if !self.executor.is_ready(automation) {
+        if automation.owner_key.is_none()
+            || automation.owner_key != self.executor.account_key()
+            || !self.executor.is_ready(automation)
+        {
             return Err(StartError::NotReady);
         }
-        let run = Run::started(automation.id, now_ms());
+        let run = Run::started(automation.id, (self.clock)());
         let cancel = CancelToken::default();
         {
             let mut inflight = self.inflight();
@@ -258,8 +301,9 @@ impl WorkerState {
 
         run.work_id = report.work_id;
         run.output = report.output;
-        run.finished_at_ms = Some(now_ms());
+        run.finished_at_ms = Some((self.clock)());
         (run.status, run.error) = match report.outcome {
+            RunOutcome::Partial => (RunStatus::Failed, Some("partial".into())),
             RunOutcome::Succeeded => (RunStatus::Succeeded, None),
             RunOutcome::Failed(message) => (RunStatus::Failed, Some(message)),
             RunOutcome::Cancelled => (RunStatus::Cancelled, None),
@@ -270,7 +314,8 @@ impl WorkerState {
         }
         if run.status != RunStatus::Cancelled
             && self.executor.deliver(&automation, &run).await
-            && let Err(error) = self.store.mark_delivered(run.id, now_ms())
+            && let Err(error) =
+                self.store.mark_delivered(run.id, (self.clock)())
         {
             tracing::warn!(%error, run = %run.id, "recording delivery failed");
         }
@@ -294,15 +339,15 @@ impl WorkerState {
                 cancel.cancel();
             })
         };
-        let mut report = if cancel.is_cancelled() {
+        let mut report = if cancel.is_cancelled()
+            || automation.owner_key != self.executor.account_key()
+        {
             RunReport::new(None, RunOutcome::Cancelled)
         } else {
             self.executor.run(automation, run_id, cancel).await
         };
         timer.abort();
-        if report.outcome == RunOutcome::Cancelled
-            && timed_out.load(Ordering::Acquire)
-        {
+        if timed_out.load(Ordering::Acquire) {
             report.outcome = RunOutcome::Failed("timed out".to_owned());
         }
         report

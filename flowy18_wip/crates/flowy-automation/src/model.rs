@@ -126,6 +126,12 @@ pub struct Grant {
     pub prompt_digest: String,
     pub access: Access,
     pub confirmed_at_ms: i64,
+    /// Absent in legacy grants, which cannot prove full completion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial_run_id: Option<RunId>,
+    /// Result cards through this SQLite insertion sequence are obsolete.
+    #[serde(default)]
+    pub(crate) retry_floor: i64,
 }
 
 impl Grant {
@@ -135,6 +141,8 @@ impl Grant {
             prompt_digest: digest(action.text()),
             access,
             confirmed_at_ms: now_ms,
+            trial_run_id: None,
+            retry_floor: 0,
         }
     }
 
@@ -200,9 +208,21 @@ pub struct Automation {
     /// library does not interpret it; the agent validates it before execution.
     #[serde(default, skip_serializing)]
     pub context_scope_json: Option<String>,
+    /// Host-only identity. Retained across revocation and definition edits.
+    #[serde(skip)]
+    pub owner_key: Option<String>,
 }
 
 impl Automation {
+    pub(crate) fn authorized(&self, key: Option<&str>) -> bool {
+        key.is_some()
+            && self.owner_key.as_deref() == key
+            && self
+                .grant
+                .as_ref()
+                .is_some_and(|g| g.covers(&self.action, self.access))
+    }
+
     pub fn input(&self) -> AutomationInput {
         AutomationInput {
             title: self.title.clone(),

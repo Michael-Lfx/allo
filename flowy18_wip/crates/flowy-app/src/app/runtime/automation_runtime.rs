@@ -136,6 +136,14 @@ impl AutomationRuntime {
             });
         }
         let service = Arc::new(AutomationService::new(store, worker));
+        let mut show_upgrade_notice =
+            match service.require_write_review_on_upgrade() {
+                Ok(changed) => changed,
+                Err(error) => {
+                    tracing::warn!(%error, "cannot verify legacy grants");
+                    return;
+                }
+            };
         service.set_signed_in(signed_in);
         agent.set_automation_service(Some(Arc::clone(&service)));
         self.generation = self.generation.wrapping_add(1);
@@ -148,6 +156,11 @@ impl AutomationRuntime {
                     .update(cx, |rt, cx| {
                         if rt.generation != generation {
                             return false;
+                        }
+                        if std::mem::take(&mut show_upgrade_notice) {
+                            cx.emit(AutomationRuntimeEvent::Notice(
+                                "auto.upgrade_review",
+                            ));
                         }
                         cx.emit(AutomationRuntimeEvent::PollTick);
                         true
@@ -175,18 +188,8 @@ impl AutomationRuntime {
             return;
         };
         service.set_signed_in(false);
-        if let Ok(items) = service.list() {
-            for item in items {
-                if item.enabled
-                    && let Err(error) = service.pause(item.id)
-                {
-                    tracing::warn!(
-                        %error,
-                        automation = %item.id,
-                        "could not pause automation on service switch"
-                    );
-                }
-            }
+        if let Err(error) = service.invalidate_account() {
+            tracing::warn!(%error, "could not revoke automations on service switch");
         }
     }
 
@@ -232,8 +235,9 @@ impl AutomationRuntime {
             .unwrap_or_default()
             .into_iter()
             .filter(|automation| {
-                automation_context_scope_key(automation).as_deref()
-                    == Some(active_scope_key)
+                (automation.owner_key.is_none() || service.owns(automation))
+                    && automation_context_scope_key(automation).as_deref()
+                        == Some(active_scope_key)
             })
             .map(|automation| {
                 let last_run = service
@@ -241,6 +245,7 @@ impl AutomationRuntime {
                     .ok()
                     .and_then(|runs| runs.into_iter().next());
                 ConversationAutomation {
+                    review: service.review(&automation),
                     automation,
                     last_run,
                 }
@@ -305,13 +310,22 @@ impl AutomationRuntime {
             return page;
         };
         let loaded = service.list().and_then(|automations| {
-            page.automations = automations;
+            page.automations = automations
+                .into_iter()
+                .filter(|task| task.owner_key.is_none() || service.owns(task))
+                .collect();
+            let visible =
+                |id| page.automations.iter().any(|task| task.id == id);
             page.runs = match view {
-                AutomationView::List => Vec::new(),
-                AutomationView::Detail(id) => service.history(id, KEEP_RUNS)?,
-                AutomationView::Run(run_id) => {
-                    service.run(run_id)?.into_iter().collect()
+                AutomationView::Detail(id) if visible(id) => {
+                    service.history(id, KEEP_RUNS)?
                 }
+                AutomationView::Run(run_id) => service
+                    .run(run_id)?
+                    .filter(|run| visible(run.automation_id))
+                    .into_iter()
+                    .collect(),
+                AutomationView::List | AutomationView::Detail(_) => Vec::new(),
             };
             Ok(())
         });
@@ -382,10 +396,10 @@ impl AutomationRuntime {
         }
         let chat_action = matches!(
             action,
-            A::Retry(_)
+            A::Retry(..)
                 | A::RunNow(_)
                 | A::Cancel(_)
-                | A::Confirm(_)
+                | A::Confirm(..)
                 | A::Pause(_)
                 | A::Resume(_)
         );
@@ -398,6 +412,32 @@ impl AutomationRuntime {
             return Vec::new();
         };
         let result = match action {
+            A::OpenReview(id) => {
+                let items = self.conversation_automations(
+                    active_session_id,
+                    active_scope_key,
+                );
+                let Some(item) = items.iter().find(|item| {
+                    item.automation.id == *id && item.review.is_some()
+                }) else {
+                    return vec![AutomationRuntimeEvent::Notice(
+                        "auto.unavailable",
+                    )];
+                };
+                let session_id = item.automation.conversation_id.clone();
+                return vec![
+                    AutomationRuntimeEvent::OpenConversation(
+                        session_id.clone(),
+                    ),
+                    AutomationRuntimeEvent::ConversationAutomationsUpdated(
+                        items,
+                    ),
+                    AutomationRuntimeEvent::OpenAutomationsPopover {
+                        session_id,
+                        target: Some(*id),
+                    },
+                ];
+            }
             A::Save(id, input) => {
                 service.update(*id, input.clone()).map(|_| "auto.saved")
             }
@@ -419,15 +459,42 @@ impl AutomationRuntime {
                     "auto.retry_started"
                 }
             }),
-            A::Retry(id) => {
-                service.retry_run(*id).map(|_| "auto.retry_started")
+            A::Retry(id, run_id) => service
+                .retry_result(*id, *run_id)
+                .map(|_| "auto.retry_started"),
+            A::Confirm(id, card) => service.get(*id).and_then(|task| {
+                if Some(task.conversation_id.as_str()) != active_session_id
+                    || active_scope_key.is_none()
+                    || automation_context_scope_key(&task).as_deref()
+                        != active_scope_key
+                {
+                    return Err(ServiceError::NotVerified);
+                }
+                service
+                    .approve(*id, card.ok_or(ServiceError::NotVerified)?)
+                    .map(|run| {
+                        if run.is_some() {
+                            "auto.running"
+                        } else {
+                            "auto.saved"
+                        }
+                    })
+            }),
+            A::DismissReview(id) => {
+                service.dismiss_review(*id);
+                return self.refresh(
+                    active_session_id,
+                    active_scope_key,
+                    on_automation_section,
+                );
             }
-            A::Confirm(id) => service.confirm(*id).map(|_| "auto.saved"),
-            A::Navigate(_) | A::OpenConversation(_) => return Vec::new(),
+            A::StartupSettings | A::Navigate(_) | A::OpenConversation(_) => {
+                return Vec::new();
+            }
         };
         let saved = matches!(action, A::Save(..)) && result.is_ok();
         let retry_target = match action {
-            A::Retry(id) => Some(*id),
+            A::Retry(id, _) => Some(*id),
             _ => None,
         };
         let is_retry = retry_target.is_some();
@@ -588,6 +655,10 @@ mod tests {
     }
 
     impl RunExecutor for CountingExecutor {
+        fn account_key(&self) -> Option<String> {
+            Some("test-a".into())
+        }
+
         fn run<'a>(
             &'a self,
             _automation: &'a Automation,
@@ -618,6 +689,7 @@ mod tests {
     ) {
         let store = Arc::new(AutomationStore::open_in_memory().unwrap());
         let task = Automation {
+            owner_key: Some("test-a".into()),
             id: AutomationId::generate(),
             conversation_id: "conv-boot".to_owned(),
             title: "Boot Task".to_owned(),
@@ -689,6 +761,7 @@ mod tests {
     fn conversation_topbar_filters_by_active_scope_and_hides_legacy_rows() {
         let store = Arc::new(AutomationStore::open_in_memory().unwrap());
         let make = |scope: Option<&TurnScope>| Automation {
+            owner_key: Some("test-a".into()),
             id: AutomationId::generate(),
             conversation_id: "r-main".into(),
             title: "task".into(),
@@ -776,5 +849,116 @@ mod tests {
         drop(runtime);
         drop(handle);
         let _ = std::fs::remove_dir_all(helper_root);
+    }
+    fn check_pending(access: Access) {
+        use super::AutomationRuntimeEvent as E;
+        let root = crate::app::test_support::test_root("pending-action");
+        let handle =
+            AgentHandle::with_config(root.clone(), LlmConfig::default());
+        let executor = Arc::new(CountingExecutor::default());
+        let store = Arc::new(AutomationStore::open_in_memory().unwrap());
+        let worker = Worker::start(
+            store.clone(),
+            executor.clone(),
+            WorkerConfig::default(),
+            handle.runtime_handle(),
+        );
+        let service = Arc::new(AutomationService::new(store, worker));
+        let task = service
+            .create_pending_in_scope(
+                "r-main",
+                flowy_automation::AutomationInput {
+                    title: "Daily".into(),
+                    action: Action::AgentTask {
+                        prompt: "inspect notes".into(),
+                    },
+                    access,
+                    trigger: TriggerSpec::Once {
+                        scheduled_at_ms: flowy_automation::now_ms() + 3_600_000,
+                    },
+                },
+                &serde_json::to_string(&TurnScope::home()).unwrap(),
+            )
+            .unwrap();
+        let key = flowy_agent::automation_context_scope_key(&task).unwrap();
+        service.set_signed_in(true);
+        let mut runtime = AutomationRuntime::new(root.clone());
+        runtime.service = Some(service.clone());
+        let _ = runtime.handle_automation_action(
+            &super::AutomationUiAction::RunNow(task.id),
+            Some("r-main"),
+            Some(&key),
+            false,
+        );
+        let _ = runtime.handle_automation_action(
+            &super::AutomationUiAction::RunNow(task.id),
+            Some("r-main"),
+            Some(&key),
+            true,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let actual = (
+            runtime.feedback(),
+            service.history(task.id, 10).unwrap().len(),
+            executor.runs.load(Ordering::SeqCst),
+        );
+        let card = runtime.conversation_automations(Some("r-main"), Some(&key))
+            [0]
+        .review
+        .unwrap();
+        let review = super::AutomationUiAction::OpenReview(task.id);
+        let events = runtime.handle_automation_action(
+            &review,
+            Some("r-main"),
+            Some(&key),
+            true,
+        );
+        assert!(matches!(events.as_slice(), [
+            E::OpenConversation(session),
+            E::ConversationAutomationsUpdated(_),
+            E::OpenAutomationsPopover {target:Some(id), ..},
+        ] if session == "r-main" && *id == task.id));
+        let confirm = super::AutomationUiAction::Confirm(task.id, Some(card));
+        for (session, scope) in [("other", key.as_str()), ("r-main", "other")] {
+            assert_eq!(
+                runtime.handle_automation_action(
+                    &review,
+                    Some(session),
+                    Some(scope),
+                    true
+                ),
+                vec![E::Notice("auto.unavailable")]
+            );
+            let _ = runtime.handle_automation_action(
+                &confirm,
+                Some(session),
+                Some(scope),
+                false,
+            );
+            assert_eq!(service.history(task.id, 10).unwrap().len(), 0);
+        }
+        for _ in 0..2 {
+            let _ = runtime.handle_automation_action(
+                &confirm,
+                Some("r-main"),
+                Some(&key),
+                false,
+            );
+        }
+        assert_eq!(service.history(task.id, 10).unwrap().len(), 1);
+        runtime.stop();
+        drop(handle);
+        let _ = std::fs::remove_dir_all(root);
+        assert_eq!(actual, (Some("auto.not_verified"), 0, 0));
+    }
+
+    #[test]
+    fn t3d_pending_read() {
+        check_pending(Access::Read);
+    }
+
+    #[test]
+    fn t3d_pending_write() {
+        check_pending(Access::Write);
     }
 }

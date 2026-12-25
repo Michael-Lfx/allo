@@ -147,8 +147,15 @@ impl ConversationAutomationsPopover {
 impl RenderOnce for ConversationAutomationsPopover {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let rows: Vec<_> = self
-            .items
+        // Keep cancellation in reach even when another task has a long review.
+        let mut items = self.items;
+        items.sort_by_key(|item| {
+            !item
+                .last_run
+                .as_ref()
+                .is_some_and(|run| run.status == RunStatus::Running)
+        });
+        let rows: Vec<_> = items
             .iter()
             .enumerate()
             .map(|(index, item)| {
@@ -163,13 +170,19 @@ impl RenderOnce for ConversationAutomationsPopover {
                 let status = item
                     .last_run
                     .as_ref()
-                    .map(|run| self.i18n.t(status_key(run.status)));
+                    .map(|run| self.i18n.t(status_key(run)));
                 let unconfirmed = automation.paused_reason
                     == Some(flowy_automation::PausedReason::Unconfirmed);
+                let trial = unconfirmed
+                    && matches!(automation.action, Action::AgentTask { .. });
                 let (toggle_label, toggle_action) = if unconfirmed {
                     (
-                        self.i18n.t("auto.confirm"),
-                        AutomationUiAction::Confirm(id),
+                        if trial {
+                            self.i18n.t("auto.approve_trial")
+                        } else {
+                            self.i18n.t("auto.confirm")
+                        },
+                        AutomationUiAction::Confirm(id,item.review),
                     )
                 } else if automation.enabled {
                     (self.i18n.t("auto.pause"), AutomationUiAction::Pause(id))
@@ -240,10 +253,28 @@ impl RenderOnce for ConversationAutomationsPopover {
                         )
                     })
                     .when(unconfirmed, |col| {
+                        let scope = automation.context_scope_json.as_deref()
+                            .and_then(|json| serde_json::from_str::<flowy_agent::TurnScope>(json).ok())
+                            .and_then(|scope| scope.workspace)
+                            .map_or_else(
+                                || self.i18n.t("dock.home"),
+                                |workspace| workspace.root.display().to_string(),
+                            );
+                        let col = col.child(
+                            div().text_size(theme.caption_size()).whitespace_normal().child(scope),
+                        ).when(trial && automation.access == Access::Write, |col| {
+                            col.child(
+                                div()
+                                    .text_color(theme.danger())
+                                    .text_size(theme.caption_size())
+                                    .whitespace_normal()
+                                    .child(self.i18n.t("auto.trial_write")),
+                            )
+                        });
                         col.child(
                             div().text_size(theme.caption_size()).text_color(theme.ink()).child(
                                 crate::selectable::label(
-                                    self.i18n.t("auto.needs_confirm"),
+                                    self.i18n.t("auto.review_conditions"),
                                 ),
                             ),
                         )
@@ -278,11 +309,31 @@ impl RenderOnce for ConversationAutomationsPopover {
                                 )),
                                 toggle_label,
                                 toggle_action,
-                                false,
+                                unconfirmed && (running || item.review.is_none()),
                                 ControlVariant::Secondary,
                                 &self.on_action,
                             ))
-                            .child(popover_action_button(
+                            .when(unconfirmed, |row| {
+                                row.when(!running, |row| {
+                                    row.child(popover_action_button(
+                                        SharedString::from(format!("dismiss-review-{id}")),
+                                        self.i18n.t("more.cancel"),
+                                        AutomationUiAction::DismissReview(id),
+                                        false,
+                                        ControlVariant::Secondary,
+                                        &self.on_action,
+                                    ))
+                                })
+                                .child(popover_action_button(
+                                    SharedString::from(format!("startup-settings-{id}")),
+                                    self.i18n.t("settings.general"),
+                                    AutomationUiAction::StartupSettings,
+                                    false,
+                                    ControlVariant::Secondary,
+                                    &self.on_action,
+                                ))
+                            })
+                            .when(automation.enabled, |row| row.child(popover_action_button(
                                 SharedString::from(format!(
                                     "conversation-automation-run-{id}"
                                 )),
@@ -291,7 +342,7 @@ impl RenderOnce for ConversationAutomationsPopover {
                                 running,
                                 ControlVariant::Secondary,
                                 &self.on_action,
-                            ))
+                            )))
                             .when_some(running_run_id, |row, run_id| {
                                 row.child(
                                     div()
@@ -446,8 +497,14 @@ pub fn action_text(action: &Action) -> &str {
     }
 }
 
-pub const fn state_key(item: &Automation) -> &'static str {
-    if item.enabled {
+pub fn state_key(item: &Automation) -> &'static str {
+    if flowy_agent::automation_context_scope_key(item).is_none() {
+        "auto.recreate"
+    } else if item.paused_reason
+        == Some(flowy_automation::PausedReason::Unconfirmed)
+    {
+        "auto.pending_review"
+    } else if item.enabled {
         "auto.state_enabled"
     } else {
         "auto.state_paused"
@@ -461,8 +518,11 @@ pub const fn access_key(access: Access) -> &'static str {
     }
 }
 
-pub const fn status_key(status: RunStatus) -> &'static str {
-    match status {
+pub fn status_key(run: &flowy_automation::Run) -> &'static str {
+    match run.status {
+        RunStatus::Failed if run.error.as_deref() == Some("partial") => {
+            "chat.status_partial"
+        }
         RunStatus::Running => "auto.running",
         RunStatus::Succeeded => "auto.succeeded",
         RunStatus::Failed => "auto.failed",

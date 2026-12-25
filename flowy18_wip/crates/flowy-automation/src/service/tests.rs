@@ -13,6 +13,7 @@ use crate::schedule::{CalendarFrequency, CalendarRule, TriggerSpec};
 use crate::worker::WorkerConfig;
 
 struct FakeExecutor {
+    account: Mutex<String>,
     calls: AtomicUsize,
     ready: AtomicBool,
     /// Conversation each run was dispatched into.
@@ -24,6 +25,7 @@ struct FakeExecutor {
 impl Default for FakeExecutor {
     fn default() -> Self {
         Self {
+            account: Mutex::new("A".into()),
             calls: AtomicUsize::new(0),
             ready: AtomicBool::new(true),
             conversations: Mutex::new(Vec::new()),
@@ -42,6 +44,10 @@ impl FakeExecutor {
 }
 
 impl RunExecutor for FakeExecutor {
+    fn account_key(&self) -> Option<String> {
+        Some(self.account.lock().unwrap().clone())
+    }
+
     fn is_ready(&self, _automation: &Automation) -> bool {
         self.ready.load(Ordering::Acquire)
     }
@@ -77,16 +83,23 @@ struct Harness {
 }
 
 fn harness(outcome: Option<RunOutcome>, run_timeout: Duration) -> Harness {
+    timed_harness(outcome, run_timeout, Duration::from_secs(3600), now_ms)
+}
+
+fn timed_harness(
+    outcome: Option<RunOutcome>,
+    run_timeout: Duration,
+    tick: Duration,
+    clock: fn() -> i64,
+) -> Harness {
     let store = Arc::new(AutomationStore::open_in_memory().unwrap());
     let executor = FakeExecutor::returning(outcome);
-    let worker = Worker::start(
+    let worker = Worker::start_with_clock(
         Arc::clone(&store),
         executor.clone(),
-        WorkerConfig {
-            tick: Duration::from_secs(3600),
-            run_timeout,
-        },
+        WorkerConfig { tick, run_timeout },
         Handle::current(),
+        clock,
     );
     Harness {
         service: AutomationService::new(Arc::clone(&store), worker),
@@ -413,16 +426,12 @@ async fn an_agent_created_automation_waits_for_confirmation_before_running() {
         Err(ServiceError::Invalid(_))
     ));
 
-    // An agent task cannot be confirmed before a test run has succeeded.
-    assert!(matches!(
-        h.service.confirm(pending.id),
-        Err(ServiceError::NotVerified)
-    ));
+    assert!(h.service.review(&pending).is_none());
     h.service.set_signed_in(true);
-    h.service.run_now(pending.id).unwrap();
+    let run = start_trial(&h.service, pending.id);
     wait_runs(&h.service, pending.id, any_final).await;
-
-    let confirmed = h.service.confirm(pending.id).unwrap();
+    let confirmed =
+        h.service.finish_trial(pending.id, run.id).unwrap().unwrap();
     assert!(confirmed.enabled);
     assert_eq!(confirmed.paused_reason, None);
     assert!(confirmed.grant.is_some());
@@ -434,15 +443,20 @@ async fn a_failed_test_run_does_not_let_the_automation_be_confirmed() {
     let h = harness(Some(RunOutcome::Failed("exit 1".to_owned())), LONG);
     h.service.set_signed_in(true);
     let pending = h.service.create_pending("r-1", agent_task()).unwrap();
-    h.service.run_now(pending.id).unwrap();
+    let trial = start_trial(&h.service, pending.id);
     let runs = wait_runs(&h.service, pending.id, any_final).await;
     assert_eq!(runs[0].status, RunStatus::Failed);
+    // Even a dispatch failure with no delivery callback permits a fresh review.
+    let next = h.service.review(&pending).unwrap();
 
-    assert!(matches!(
-        h.service.confirm(pending.id),
-        Err(ServiceError::NotVerified)
-    ));
+    assert!(
+        h.service
+            .finish_trial(pending.id, trial.id)
+            .unwrap()
+            .is_none()
+    );
     let still = h.service.get(pending.id).unwrap();
+    assert_eq!(h.service.review(&still), Some(next));
     assert!(!still.enabled);
     assert_eq!(still.paused_reason, Some(PausedReason::Unconfirmed));
     assert_eq!(still.next_run_at_ms, None);
@@ -453,12 +467,8 @@ async fn editing_the_prompt_after_a_good_test_requires_a_new_test() {
     let h = harness(Some(RunOutcome::Succeeded), LONG);
     h.service.set_signed_in(true);
     let pending = h.service.create_pending("r-1", agent_task()).unwrap();
-    h.service.run_now(pending.id).unwrap();
+    let trial = start_trial(&h.service, pending.id);
     wait_runs(&h.service, pending.id, any_final).await;
-    // Runs are ordered by millisecond timestamps; keep the edit strictly
-    // after the test run.
-    tokio::time::sleep(Duration::from_millis(5)).await;
-
     h.service
         .update(
             pending.id,
@@ -470,28 +480,36 @@ async fn editing_the_prompt_after_a_good_test_requires_a_new_test() {
             },
         )
         .unwrap();
-    assert!(matches!(
-        h.service.confirm(pending.id),
-        Err(ServiceError::NotVerified)
-    ));
+    assert!(
+        h.service
+            .finish_trial(pending.id, trial.id)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn confirm_if_verified_enables_only_after_a_successful_test_run() {
+async fn finish_trial_enables_only_after_a_successful_test_run() {
     let h = harness(Some(RunOutcome::Succeeded), LONG);
     h.service.set_signed_in(true);
     let pending = h.service.create_pending("r-1", agent_task()).unwrap();
 
+    let trial = Run::started(pending.id, now_ms());
     // No test run yet: nothing happens and it stays paused.
-    assert!(h.service.confirm_if_verified(pending.id).unwrap().is_none());
+    assert!(
+        h.service
+            .finish_trial(pending.id, trial.id)
+            .unwrap()
+            .is_none()
+    );
     assert!(!h.service.get(pending.id).unwrap().enabled);
 
-    h.service.run_now(pending.id).unwrap();
+    let trial = start_trial(&h.service, pending.id);
     wait_runs(&h.service, pending.id, any_final).await;
 
     let confirmed = h
         .service
-        .confirm_if_verified(pending.id)
+        .finish_trial(pending.id, trial.id)
         .unwrap()
         .expect("a verified automation is confirmed");
     assert!(confirmed.enabled);
@@ -499,7 +517,12 @@ async fn confirm_if_verified_enables_only_after_a_successful_test_run() {
     assert!(confirmed.next_run_at_ms.is_some());
 
     // Already confirmed: a later test run does nothing more.
-    assert!(h.service.confirm_if_verified(pending.id).unwrap().is_none());
+    assert!(
+        h.service
+            .finish_trial(pending.id, trial.id)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -517,7 +540,15 @@ async fn a_reminder_can_be_confirmed_without_a_test_run() {
             },
         )
         .unwrap();
-    assert!(h.service.confirm(pending.id).unwrap().enabled);
+    h.service.set_signed_in(true);
+    assert!(
+        h.service
+            .approve(pending.id, h.service.review(&pending).unwrap())
+            .unwrap()
+            .is_none()
+    );
+    assert!(h.service.get(pending.id).unwrap().enabled);
+    assert_eq!(h.service.history(pending.id, 1).unwrap().len(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -560,16 +591,14 @@ async fn changing_the_prompt_needs_confirmation_but_the_title_does_not() {
         Err(ServiceError::Invalid(_))
     ));
 
-    // The edited prompt is a new definition: it needs its own test run.
-    assert!(matches!(
-        h.service.confirm(created.id),
-        Err(ServiceError::NotVerified)
-    ));
     h.service.set_signed_in(true);
-    h.service.run_now(created.id).unwrap();
+    let trial = start_trial(&h.service, created.id);
     wait_runs(&h.service, created.id, any_final).await;
-
-    let confirmed = h.service.confirm(created.id).unwrap();
+    let confirmed = h
+        .service
+        .finish_trial(created.id, trial.id)
+        .unwrap()
+        .unwrap();
     assert!(confirmed.enabled);
     assert_eq!(confirmed.paused_reason, None);
     assert!(confirmed.next_run_at_ms.is_some());
@@ -736,18 +765,453 @@ async fn retry_run_enforces_fail_closed_matrix_and_preserves_schedule() {
     assert!(h.service.cancel(run.id));
     wait_runs(&h.service, active.id, any_final).await;
 
-    // 8. Manually paused (PausedReason::User) -> runs once and preserves PausedReason::User + next_run_at_ms = None.
+    // 8. A user pause blocks both tools and old cards.
     let manual = h.service.create("r-manual", agent_task()).unwrap();
     let paused = h.service.pause(manual.id).unwrap();
     assert_eq!(paused.paused_reason, Some(PausedReason::User));
     assert_eq!(paused.next_run_at_ms, None);
-    let manual_run = h.service.retry_run(manual.id).unwrap();
-    assert_eq!(manual_run.status, RunStatus::Running);
-    wait_executor_calls(&h.executor, 2).await;
+    assert!(h.service.retry_run(manual.id).is_err());
+    assert!(h.service.run_now(manual.id).is_err());
     let after_manual = h.service.get(manual.id).unwrap();
     assert!(!after_manual.enabled);
     assert_eq!(after_manual.paused_reason, Some(PausedReason::User));
     assert_eq!(after_manual.next_run_at_ms, None);
-    assert!(h.service.cancel(manual_run.id));
-    wait_runs(&h.service, manual.id, any_final).await;
+    assert_eq!(h.service.history(manual.id, 1).unwrap().len(), 0);
+}
+
+fn late_inputs() -> [AutomationInput; 2] {
+    [
+        agent_task(),
+        AutomationInput {
+            action: Action::Reminder {
+                text: "Stand-up".into(),
+            },
+            ..agent_task()
+        },
+    ]
+}
+
+#[tokio::test]
+async fn t5c_five_minutes_late_is_currently_missed() {
+    for input in late_inputs() {
+        let h = timed_harness(
+            Some(RunOutcome::Succeeded),
+            LONG,
+            Duration::from_secs(30),
+            now_ms,
+        );
+        let task = h.service.create("r-1", input).unwrap();
+        make_due_ago(&h, &task, 300_000);
+        h.service.set_signed_in(true);
+        let runs = wait_runs(&h.service, task.id, any_final).await;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].status, RunStatus::Missed);
+        assert_eq!(h.executor.calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+async fn check_pending(access: Access) {
+    let h = harness(Some(RunOutcome::Succeeded), LONG);
+    let task = h
+        .service
+        .create_pending(
+            "r-1",
+            AutomationInput {
+                access,
+                ..agent_task()
+            },
+        )
+        .unwrap();
+    h.service.set_signed_in(true);
+    assert!(matches!(
+        h.service.retry_run(task.id),
+        Err(ServiceError::NotVerified)
+    ));
+    let result = h.service.run_now(task.id);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        (
+            matches!(result, Err(ServiceError::NotVerified)),
+            h.service.history(task.id, 10).unwrap().len(),
+            h.executor.calls.load(Ordering::SeqCst)
+        ),
+        (true, 0, 0),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn t3d_pending_read() {
+    check_pending(Access::Read).await;
+}
+
+#[tokio::test]
+async fn t3d_pending_write() {
+    check_pending(Access::Write).await;
+}
+
+fn start_trial(service: &AutomationService, id: AutomationId) -> Run {
+    let task = service.get(id).unwrap();
+    service
+        .approve(id, service.review(&task).unwrap())
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t3_stale_cards_double_click_and_late_success() {
+    for access in [Access::Read, Access::Write] {
+        for change in [
+            "pause",
+            "switch",
+            "archive",
+            "edit",
+            "cancel",
+            "permission",
+            "trigger",
+            "rename",
+        ] {
+            let h = harness(Some(RunOutcome::Succeeded), LONG);
+            h.service.set_signed_in(true);
+            let task = h
+                .service
+                .create_pending(
+                    "owner",
+                    AutomationInput {
+                        access,
+                        ..agent_task()
+                    },
+                )
+                .unwrap();
+            let id = task.id;
+            let card = h.service.review(&task).unwrap();
+            let run = h.service.approve(id, card).unwrap().unwrap();
+            wait_runs(&h.service, id, any_final).await;
+            assert!(h.service.approve(id, card).is_err());
+            assert_eq!(h.executor.calls.load(Ordering::SeqCst), 1);
+            assert!(
+                h.service.review(&task).is_none(),
+                "completion still pending"
+            );
+            let mut input = task.input();
+            match change {
+                "pause" => {
+                    h.service.pause(id).unwrap();
+                }
+                "switch" => {
+                    h.service.set_signed_in(false);
+                    h.service.set_signed_in(true);
+                }
+                "archive" => {
+                    h.service.archive_conversation("owner").unwrap();
+                }
+                "cancel" => {
+                    h.service.cancel(run.id);
+                }
+                _ => {
+                    match change {
+                        "permission" => {
+                            input.access = if access == Access::Read {
+                                Access::Write
+                            } else {
+                                Access::Read
+                            }
+                        }
+                        "trigger" => {
+                            input.trigger = TriggerSpec::Once {
+                                scheduled_at_ms: now_ms() + 60000,
+                            }
+                        }
+                        "rename" => input.title = "New name".into(),
+                        _ => {
+                            input.action = Action::AgentTask {
+                                prompt: "edited".into(),
+                            }
+                        }
+                    }
+                    h.service.update(id, input).unwrap();
+                }
+            }
+            assert_eq!(
+                h.service.finish_trial(id, run.id).unwrap().is_some(),
+                change == "rename",
+                "{change}"
+            );
+            assert!(h.service.approve(id, card).is_err());
+            assert_eq!(h.service.get(id).unwrap().enabled, change == "rename");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t3f_old_write_grants_and_historical_success_do_not_authorize() {
+    let h = harness(Some(RunOutcome::Succeeded), LONG);
+    let write = h
+        .service
+        .create(
+            "owner",
+            AutomationInput {
+                access: Access::Write,
+                ..agent_task()
+            },
+        )
+        .unwrap();
+    let read = h
+        .service
+        .create(
+            "owner",
+            AutomationInput {
+                access: Access::Read,
+                ..agent_task()
+            },
+        )
+        .unwrap();
+    let mut old = Run::started(write.id, now_ms());
+    old.status = RunStatus::Succeeded;
+    h.store.save_run(&old).unwrap();
+    h.service.require_write_review_on_upgrade().unwrap();
+    assert!(h.service.get(read.id).unwrap().enabled);
+    assert!(!h.service.get(write.id).unwrap().enabled);
+    assert!(h.service.finish_trial(write.id, old.id).unwrap().is_none());
+    assert!(h.service.resume(write.id).is_err());
+    h.service.set_signed_in(true);
+    let trial = start_trial(&h.service, write.id);
+    wait_runs(&h.service, write.id, |runs| {
+        runs.iter().any(|r| r.id == trial.id && r.status.is_final())
+    })
+    .await;
+    h.service.finish_trial(write.id, trial.id).unwrap().unwrap();
+    h.service.require_write_review_on_upgrade().unwrap();
+    assert!(h.service.get(write.id).unwrap().enabled);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t3e_non_success_or_revocation_never_enables() {
+    for access in [Access::Read, Access::Write] {
+        for (case, outcome) in [
+            ("partial", Some(RunOutcome::Partial)),
+            ("failure", Some(RunOutcome::Failed("failed".into()))),
+            ("cancel", Some(RunOutcome::Cancelled)),
+            ("timeout", None),
+            ("interrupt", None),
+            ("revoke", Some(RunOutcome::Succeeded)),
+        ] {
+            let h = harness(
+                outcome,
+                if case == "timeout" {
+                    Duration::from_millis(50)
+                } else {
+                    LONG
+                },
+            );
+            h.service.set_signed_in(true);
+            let task = h
+                .service
+                .create_pending(
+                    "owner",
+                    AutomationInput {
+                        access,
+                        ..agent_task()
+                    },
+                )
+                .unwrap();
+            let trial = start_trial(&h.service, task.id);
+            if case == "interrupt" {
+                h.store.mark_running_interrupted(now_ms()).unwrap();
+            }
+            let runs = wait_runs(&h.service, task.id, any_final).await;
+            assert_eq!(runs.len(), 1);
+            match case {
+                "interrupt" => {
+                    assert_eq!(runs[0].status, RunStatus::Interrupted);
+                }
+                "revoke" => {
+                    assert_eq!(runs[0].status, RunStatus::Succeeded);
+                    h.service.pause(task.id).unwrap();
+                }
+                "timeout" => {
+                    assert_eq!(runs[0].error.as_deref(), Some("timed out"));
+                }
+                "partial" => {
+                    assert_eq!(runs[0].error.as_deref(), Some("partial"));
+                }
+                "cancel" => assert_eq!(runs[0].status, RunStatus::Cancelled),
+                _ => assert_eq!(runs[0].status, RunStatus::Failed),
+            }
+            assert!(
+                h.service.finish_trial(task.id, trial.id).unwrap().is_none()
+            );
+            let after = h.service.get(task.id).unwrap();
+            assert!(
+                !after.enabled
+                    && after.next_run_at_ms.is_none()
+                    && after.grant.is_none()
+            );
+            assert_eq!(h.service.history(task.id, 10).unwrap().len(), 1);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t3d_dismiss_or_double_click_consumes_card_once() {
+    for access in [Access::Read, Access::Write] {
+        let h = harness(Some(RunOutcome::Succeeded), LONG);
+        h.service.set_signed_in(true);
+        let task = h
+            .service
+            .create_pending(
+                "owner",
+                AutomationInput {
+                    access,
+                    ..agent_task()
+                },
+            )
+            .unwrap();
+        let card = h.service.review(&task).unwrap();
+        h.service.dismiss_review(task.id);
+        assert!(h.service.approve(task.id, card).is_err());
+        assert_eq!(h.service.history(task.id, 10).unwrap().len(), 0);
+        assert_eq!(h.executor.calls.load(Ordering::SeqCst), 0);
+        let card = h.service.review(&task).unwrap();
+        std::thread::scope(|scope| {
+            let approve = || h.service.approve(task.id, card).is_ok();
+            let first = scope.spawn(approve);
+            let second = scope.spawn(approve);
+            assert_ne!(first.join().unwrap(), second.join().unwrap());
+        });
+        let runs = wait_runs(&h.service, task.id, any_final).await;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(h.executor.calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn t3c_pause_and_account_switch_invalidate_result_cards() {
+    for input in [
+        agent_task(),
+        AutomationInput {
+            access: Access::Write,
+            ..agent_task()
+        },
+        late_inputs()[1].clone(),
+    ] {
+        let h = harness(Some(RunOutcome::Failed("failure".into())), LONG);
+        let service = &h.service;
+        service.set_signed_in(true);
+        let task = service.create("owner", input.clone()).unwrap();
+        let id = task.id;
+        let old = service.run_now(id).unwrap();
+        wait_runs(service, id, any_final).await;
+        let retry = service.retry_result(id, old.id).unwrap();
+        wait_runs(service, id, |runs| {
+            runs.iter().any(|r| r.id == retry.id && r.status.is_final())
+        })
+        .await;
+        service.pause(id).unwrap();
+        assert!(service.retry_result(id, old.id).is_err());
+        assert!(service.run_now(id).is_err());
+        service.resume(id).unwrap();
+        assert!(service.retry_result(id, retry.id).is_err());
+        let pending = service.create_pending("owner", input).unwrap();
+        let card = service.review(&pending).unwrap();
+        *h.executor.account.lock().unwrap() = "B".into();
+        assert!(service.approve(pending.id, card).is_err());
+        assert!(service.run_now(id).is_err());
+        assert!(service.retry_run(id).is_err());
+        // A later, authorized occurrence proves the scheduler processed
+        // this batch, even on a slow host.
+        make_due_ago(&h, &service.get(id).unwrap(), 2_000);
+        let other = service.create("other", agent_task()).unwrap();
+        make_due(&h, &other);
+        wait_runs(service, other.id, any_final).await;
+        assert_eq!(service.history(id, 10).unwrap().len(), 2);
+        service.pause(id).unwrap();
+        assert!(service.resume(id).is_err());
+        service.invalidate_account().unwrap();
+        for account in ["B", "A"] {
+            *h.executor.account.lock().unwrap() = account.into();
+            service.set_signed_in(true);
+            assert!(service.approve(pending.id, card).is_err());
+            assert!(service.run_now(id).is_err());
+            assert!(service.retry_result(id, retry.id).is_err());
+            assert!(service.resume(id).is_err());
+            let revoked = service.get(id).unwrap();
+            assert!(revoked.grant.is_none());
+            assert_eq!(service.review(&revoked).is_some(), account == "A");
+            assert_eq!(h.executor.calls.load(Ordering::SeqCst), 3);
+        }
+    }
+}
+
+#[tokio::test]
+async fn interrupted_result_can_retry_only_its_original_task() {
+    let h = harness(Some(RunOutcome::Succeeded), LONG);
+    h.service.set_signed_in(true);
+    let first = h.service.create("owner", agent_task()).unwrap();
+    let other = h.service.create("owner", agent_task()).unwrap();
+    let interrupted = Run::not_run(first.id, RunStatus::Interrupted, now_ms());
+    h.store.save_run(&interrupted).unwrap();
+    assert!(h.service.retry_result(other.id, interrupted.id).is_err());
+    let retry = h.service.retry_result(first.id, interrupted.id).unwrap();
+    wait_runs(&h.service, first.id, |runs| {
+        runs.iter().any(|r| r.id == retry.id && r.status.is_final())
+    })
+    .await;
+    assert!(h.service.retry_result(first.id, retry.id).is_err());
+    assert_eq!(h.executor.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn legacy_file_reopens_with_dormant_grants_revoked_once() {
+    let path = std::env::temp_dir()
+        .join(format!("automation-{}.sqlite3", AutomationId::generate()));
+    let store = Arc::new(AutomationStore::open(&path).unwrap());
+    let worker = Worker::start(
+        Arc::clone(&store),
+        FakeExecutor::returning(None),
+        WorkerConfig::default(),
+        Handle::current(),
+    );
+    let service = AutomationService::new(Arc::clone(&store), worker);
+    for reason in [None, Some(PausedReason::User), Some(PausedReason::Archived)]
+    {
+        let mut old = service
+            .create(
+                "owner",
+                AutomationInput {
+                    access: Access::Write,
+                    ..agent_task()
+                },
+            )
+            .unwrap();
+        old.owner_key = None;
+        old.enabled = reason.is_none();
+        old.paused_reason = reason;
+        store.save(&old).unwrap();
+    }
+    drop(service);
+    drop(store);
+    let store = Arc::new(AutomationStore::open(&path).unwrap());
+    let worker = Worker::start(
+        Arc::clone(&store),
+        FakeExecutor::returning(None),
+        WorkerConfig::default(),
+        Handle::current(),
+    );
+    let service = AutomationService::new(store, worker);
+    assert!(service.require_write_review_on_upgrade().unwrap());
+    assert!(!service.require_write_review_on_upgrade().unwrap());
+    let tasks = service.list().unwrap();
+    assert_eq!(tasks.len(), 3);
+    for task in tasks {
+        assert_eq!(task.paused_reason, Some(PausedReason::Unconfirmed));
+        assert!(
+            task.grant.is_none()
+                && !task.enabled
+                && task.next_run_at_ms.is_none()
+        );
+    }
+    drop(service);
+    tokio::task::yield_now().await;
+    flowy_core::fs::remove_file(&path).unwrap();
 }

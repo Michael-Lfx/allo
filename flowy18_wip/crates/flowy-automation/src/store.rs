@@ -96,6 +96,18 @@ pub enum StoreError {
     Io(#[from] std::io::Error),
 }
 
+/// Keep the owner even when the grant is revoked. Existing v4 rows
+/// contain either a bare grant or NULL, neither of which proves ownership.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Authorization {
+    Bound {
+        owner_key: String,
+        grant: Option<Grant>,
+    },
+    Legacy(Grant),
+}
+
 pub struct AutomationStore {
     conn: Mutex<Connection>,
     runs_revision: AtomicU64,
@@ -181,11 +193,14 @@ impl AutomationStore {
     pub fn save(&self, automation: &Automation) -> Result<(), StoreError> {
         let action = serde_json::to_string(&automation.action)?;
         let trigger = serde_json::to_string(&automation.trigger)?;
-        let grant = automation
-            .grant
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?;
+        let auth = match &automation.owner_key {
+            Some(key) => Some(Authorization::Bound {
+                owner_key: key.clone(),
+                grant: automation.grant.clone(),
+            }),
+            None => automation.grant.clone().map(Authorization::Legacy),
+        };
+        let grant = auth.as_ref().map(serde_json::to_string).transpose()?;
         self.lock().execute(
             &format!(
                 "INSERT INTO automations ({AUTOMATION_COLUMNS}) \
@@ -363,6 +378,25 @@ impl AutomationStore {
             ],
         )?;
         Ok(())
+    }
+
+    pub(crate) fn retry_floor(&self) -> Result<i64, StoreError> {
+        Ok(self.lock().query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM runs",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn retryable(
+        &self,
+        task: AutomationId,
+        run: RunId,
+        floor: i64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.lock().query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE automation_id = ?1 AND run_id = ?2 AND id > ?3 AND status IN (?4, ?5))",
+            params![task.to_string(), run.to_string(), floor, RunStatus::Failed.as_str(), RunStatus::Interrupted.as_str()], |row| row.get(0))?)
     }
 
     /// Records that the run's result was written back to the conversation.
@@ -563,6 +597,15 @@ fn known<T>(value: Option<T>, text: &str) -> ParseResult<T> {
 }
 
 fn automation_from_row(row: &Row<'_>) -> rusqlite::Result<Automation> {
+    let (owner_key, grant) = match decode_optional(row, 8, |text| {
+        Ok(serde_json::from_str(text)?)
+    })? {
+        Some(Authorization::Bound { owner_key, grant }) => {
+            (Some(owner_key), grant)
+        }
+        Some(Authorization::Legacy(grant)) => (None, Some(grant)),
+        None => (None, None),
+    };
     Ok(Automation {
         id: decode(row, 0, |text| Ok(AutomationId::parse(text)?))?,
         conversation_id: row.get(1)?,
@@ -574,7 +617,8 @@ fn automation_from_row(row: &Row<'_>) -> rusqlite::Result<Automation> {
         paused_reason: decode_optional(row, 7, |text| {
             known(PausedReason::parse(text), text)
         })?,
-        grant: decode_optional(row, 8, |text| Ok(serde_json::from_str(text)?))?,
+        grant,
+        owner_key,
         next_run_at_ms: row.get(9)?,
         created_at_ms: row.get(10)?,
         updated_at_ms: row.get(11)?,

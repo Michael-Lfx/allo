@@ -181,6 +181,7 @@ impl FlowyApp {
         self.cloud_sync
             .update(cx, runtime::cloud_sync::CloudSyncRuntime::reset);
         self.local_engine.update(cx, |rt, _| rt.stop());
+        self.studio.read(cx).agent.set_automation_account(None);
         self.automations.read(cx).pause_all_for_service_switch();
         self.studio.update(cx, |panel, cx| {
             panel.prepare_for_sign_out(Self::disconnected_config(), cx);
@@ -575,9 +576,33 @@ impl FlowyApp {
 
     pub(in crate::app) fn start_automation(&self, cx: &mut Context<'_, Self>) {
         let agent = self.studio.read(cx).agent.clone();
-        let signed_in = self.auth.read(cx).is_signed_in();
+        let signed_in = self.bind_automation_account(cx);
         self.automations
             .update(cx, |rt, cx| rt.start(&agent, signed_in, cx));
+    }
+
+    fn bind_automation_account(&self, cx: &Context<'_, Self>) -> bool {
+        // The principal is the signed-in host account, even with a local model
+        // or while waiting for the cloud catalog. Never use a JWT or email.
+        let issuer = flowy_auth::AuthClient::from_env()
+            .config()
+            .effective_base_url();
+        let key = self.auth.read(cx).session().and_then(|session| {
+            flowy_agent::ServiceRouteDescriptor {
+                channel: "flowy_cloud".into(),
+                issuer: issuer.clone(),
+                service: "automation".into(),
+                endpoint: issuer,
+                verified_subject: Some(format!("uid:{}", session.user_id?)),
+                billing_identity: "flowy_cloud_jwt".into(),
+                credential_ref_version: None,
+            }
+            .canonical_route_key()
+            .ok()
+        });
+        let verified = key.is_some();
+        self.studio.read(cx).agent.set_automation_account(key);
+        verified
     }
 
     pub(in crate::app) fn set_automation_signed_in(
@@ -585,7 +610,9 @@ impl FlowyApp {
         signed_in: bool,
         cx: &Context<'_, Self>,
     ) {
-        self.automations.read(cx).set_signed_in(signed_in);
+        self.automations
+            .read(cx)
+            .set_signed_in(signed_in && self.bind_automation_account(cx));
     }
 
     pub(in crate::app) fn stop_automation_runtime(
@@ -647,6 +674,10 @@ impl FlowyApp {
         action: &flowy_studio::AutomationUiAction,
         cx: &mut Context<'_, Self>,
     ) {
+        if matches!(action, flowy_studio::AutomationUiAction::StartupSettings) {
+            self.open_settings_page(settings::Page::General, cx);
+            return;
+        }
         let agent = self.studio.read(cx).agent.clone();
         let active_session = agent.active_session_id();
         let active_scope = agent.active_context_scope_key();
@@ -714,6 +745,12 @@ impl FlowyApp {
                 if active.as_deref() == Some(session_id.as_str()) {
                     let target = *target;
                     self.studio.update(cx, |panel, cx| {
+                        if panel.surface != flowy_studio::StudioSurface::Chat {
+                            panel.set_surface(
+                                flowy_studio::StudioSurface::Chat,
+                                cx,
+                            );
+                        }
                         panel.open_automations_popover(target, cx);
                     });
                 }

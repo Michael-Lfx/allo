@@ -291,15 +291,15 @@ impl StudioPanel {
         let retry_auto_sub = cx.subscribe(
             &feed,
             |panel, _, event: &crate::feed::RetryAutomation, cx| {
-                match flowy_automation::AutomationId::parse(&event.0) {
-                    Ok(id) => {
-                        cx.emit(StudioEvent::Automation(Box::new(
-                            crate::AutomationUiAction::Retry(id),
-                        )));
-                    }
-                    Err(_) => {
-                        panel.emit_notice(Some("auto.not_found"), cx);
-                    }
+                if let (Ok(id), Ok(run_id)) = (
+                    flowy_automation::AutomationId::parse(&event.automation_id),
+                    flowy_automation::RunId::parse(&event.run_id),
+                ) {
+                    cx.emit(StudioEvent::Automation(Box::new(
+                        crate::AutomationUiAction::Retry(id, run_id),
+                    )));
+                } else {
+                    panel.emit_notice(Some("auto.not_found"), cx);
                 }
             },
         );
