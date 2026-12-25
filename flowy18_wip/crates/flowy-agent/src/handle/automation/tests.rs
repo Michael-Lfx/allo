@@ -1660,3 +1660,87 @@ impl AgentHandle {
         );
     }
 }
+
+fn await_delivery(service: &AutomationService, run_id: RunId) -> Run {
+    let deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(Duration::from_secs(15));
+    loop {
+        let run = service.run(run_id).unwrap().unwrap();
+        if run.delivered_at_ms.is_some() {
+            return run;
+        }
+        assert!(std::time::Instant::now() < deadline, "undelivered: {run:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn ab_relative_read_uses_persisted_project() {
+    use crate::handle::router_tests::common::{
+        MockReply, PromptGate, RouterMockServer,
+    };
+    use flowy_agent_core::TurnScope;
+
+    let scratch = Scratch::new("relative-read");
+    let a = scratch.0.join("A");
+    let b = scratch.0.join("B");
+    let files = [
+        (a.join("测试记录.md"), "离线重试仍然失败（A-472）"),
+        (b.join("测试记录.md"), "已全部通过（B-819）"),
+    ];
+    for (path, body) in &files {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    let observed = Arc::new(std::sync::Mutex::new(None));
+    let result = observed.clone();
+    let server = RouterMockServer::start(
+        PromptGate::new(),
+        Arc::new(move |req, _| {
+            if let Some(text) = &req.last_tool_result {
+                *result.lock().unwrap() = Some(text.clone());
+                MockReply::Text("检查完成。".into())
+            } else {
+                MockReply::ToolCalls(vec![(
+                    "ab-read".into(),
+                    "read_file".into(),
+                    serde_json::json!({"path":"测试记录.md"}),
+                )])
+            }
+        }),
+    );
+    let handle = AgentHandle::with_config(scratch.0.clone(), server.config());
+    handle.set_autonomous_drain(true);
+    install_service(&handle);
+    let service = lock(&handle.inner.state.automation).clone().unwrap();
+    service.set_signed_in(true);
+    let router = handle.ensure_primary_router_session().unwrap();
+    handle.rename_session(&router, "AB").unwrap();
+    let scope = TurnScope::project(Some("alpha".into()), a);
+    let task = service
+        .create_in_scope(
+            &router,
+            flowy_automation::AutomationInput {
+                title: "AB".into(),
+                action: Action::AgentTask {
+                    prompt: "读取测试记录.md".into(),
+                },
+                trigger: TriggerSpec::Once {
+                    scheduled_at_ms: now_ms() + 3_600_000,
+                },
+                access: Access::Read,
+            },
+            &serde_json::to_string(&scope).unwrap(),
+        )
+        .unwrap();
+    handle.set_workspace_for_new_sessions(Some(
+        crate::AgentWorkspace::for_root(b),
+    ));
+    let run = service.run_now(task.id).unwrap();
+    await_delivery(&service, run.id);
+    for (path, body) in files {
+        assert_eq!(std::fs::read_to_string(path).unwrap(), body);
+    }
+    let text = observed.lock().unwrap().clone().expect("read_file result");
+    assert!(text.contains("A-472") && !text.contains("B-819"), "{text}");
+}
